@@ -347,9 +347,6 @@ fn fields(values: &[top_host_api::NgpBiosValue]) -> String {
 
 fn busy(chip: &NgpFlashChip) -> String {
     match chip.busy {
-        NgpFlashBusy::Idle if chip.stalled => {
-            "Program stalled: the byte needs an erase first".into()
-        }
         NgpFlashBusy::Idle => "Idle".into(),
         NgpFlashBusy::Program { offset, data } => {
             format!("Programming ${:06X} with ${data:02X}", chip.base + offset)

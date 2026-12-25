@@ -94,10 +94,10 @@ Source: the GI CP-1600 microprocessor manual and the CP-1610 data sheet
   name the bus phase of every machine cycle. Devices decode the phases
   themselves; the STIC and the PSG are built for this bus. (official)
 
-| BDIR | BC1 | BC2 | Phase | Meaning |
+| BDIR | BC2 | BC1 | Phase | Meaning |
 | --- | --- | --- | --- | --- |
 | 0 | 0 | 0 | NACT | no action, bus floats |
-| 0 | 0 | 1 | ADAR | the addressed device drives data, which becomes the next address (indirect modes) |
+| 0 | 0 | 1 | ADAR | the addressed device drives data, which becomes the next address (direct addressing) |
 | 0 | 1 | 0 | IAB | interrupt address to bus: an external device supplies the vector |
 | 0 | 1 | 1 | DTB | data to bus: the addressed device drives, the CPU reads |
 | 1 | 0 | 0 | BAR | bus to address register: the CPU drives an address |
@@ -198,9 +198,11 @@ The STIC has 64 register addresses. Its data path is 14 bits wide.
 | `$32` | Border extension | 0 left column, 1 top row | consensus |
 | others | unused | read as all ones in the low 14 bits | single \[5] |
 
-Unimplemented bits of a register read as one within the 14-bit path. The exact
-read-back masks, the value of bits 15:14 and the value read outside the
-window of section 3.4: U-4302.
+Unimplemented bits of a register read as one within the 14-bit path, bits
+15:14 read as zero, and the collision bit of a MOB with itself always reads as
+zero (consensus \[15]\[16]). Outside the window of section 3.4 a read at `$00` to
+`$7F` returns the address masked with `$0E` (single \[15]). U-4302 holds what
+is left.
 
 Background word formats (consensus \[4]\[5]):
 
@@ -228,31 +230,35 @@ Background word formats (consensus \[4]\[5]):
 
 ### 3.4 Frame sequence
 
-In machine cycles from the vertical-blank interrupt (NTSC; consensus \[5]
-for the structure, single for the exact counts, hence U-4300):
+In machine cycles from the vertical-blank interrupt (NTSC). The structure is
+consensus \[4]\[5]\[15]\[16]; the marks give the source of each count.
 
-1. The STIC asserts the interrupt line and holds it for 3 791 cycles
-   (single \[4]). The CPU enters the handler at `$1004` when its current
-   instruction allows.
-2. **Window 1, about 2 900 cycles:** STIC registers are readable and
-   writable. A write to `$20` in this window enables the next frame's
-   display; without it the screen shows only the border colour and no bus
-   copy happens. The mode handshake at `$21` also belongs here.
-3. **Window 2, to about cycle 3 796:** GROM and GRAM stay reachable by the
-   CPU; STIC registers no longer are.
-4. **Active display:** one scan line before each of the 12 card rows the
-   STIC raises `BUSRQ` and, once granted, copies 20 background words into
-   its row buffer; the request lasts 114 cycles and the CPU must release
-   the bus within about 57 (single \[4]). The buffer is replayed for the
-   other 15 lines of the row. The CPU grants after the next interruptible
-   instruction, whether or not interrupts are enabled. With a non-zero
-   vertical delay a thirteenth, partial row is fetched (single \[5]). If
-   the CPU does not grant the bus in time (a long non-interruptible
-   sequence), the row repeats the previous buffer contents and the picture
-   below it moves down; software uses this on purpose for effects.
-5. The frame ends and the sequence restarts. Total 14 934 cycles (the wiki
-   notes that some sources print 14 394; 262 × 57 = 14 934 is the consistent
-   value, inferred).
+| Cycle | Event | Mark |
+| --- | --- | --- |
+| 0 | Interrupt request. The processor enters the handler at `$1004` when its current instruction allows; the acknowledge ends the request | consensus |
+| 2 900 | STIC registers close. A write to `$20` before this point turns the picture of this frame on | single \[4]\[15], "about 2 000" from memory in \[5] |
+| 2 907 | The request ends if it was not acknowledged | single \[15]; \[16] holds it for 3 790 |
+| 3 796 | GROM and GRAM close; a short bus request of 57 cycles | 3 780 to 3 796 consensus; the short request in \[15]\[16] |
+| 3 939 + `h`/4 + 114 `v` + 912 `n` | Bus request of card row `n` (0 to 11), 110 cycles; `h` and `v` are the delay registers | \[15]; \[5] starts at 3 933 and \[16] at about 3 891, both with 110 cycles |
+| 14 883 | Extra bus request of 44 cycles, only when `v` is zero | \[15]; \[16] uses a full length |
+| 14 934 | Next frame (262 lines of 57 cycles) | consensus |
+
+- **Stolen time is the cross-check.** \[5] gives 13 518 cycles per frame left
+  to the program with no vertical delay and 13 572 with one, so 1 416 and
+  1 362 are lost. The requests of the table add up to 1 421 and 1 377. An earlier version of this
+  section had the extra request the wrong way round.
+- **No picture.** Without the write to `$20` the frame shows the border
+  colour, no bus request happens, and registers and graphics memories stay
+  reachable for the whole frame (consensus \[5]\[15]).
+- **After a picture** nothing is reachable until the processor acknowledges
+  the interrupt (single \[15]).
+- **Late grant.** The processor grants only after an interruptible
+  instruction, whether or not interrupts are enabled. A grant later than 68
+  cycles into the request (\[15]; about 57 in \[4]) does not advance the
+  background table, so a row is shown twice and the picture below moves
+  down. Software uses this on purpose for effects.
+
+Open details: U-4300.
 
 Collision detection runs as the picture is composed and updates the
 collision registers for the next vertical blank (consensus).
@@ -403,10 +409,13 @@ and are not shipped.
 - `$0080`: write loads a phrase address (`ALD`); read returns the ready
   status in bit 15. `$0081`: write queues a 10-bit decle in the FIFO, with a
   reset command bit; read returns FIFO-full in bit 15. (consensus \[4]\[5])
-- The SP0256 is a 12-pole digital filter driven by a small serial-bitstream
-  microcontroller. Its instruction set and filter arithmetic are in the
-  data sheet and the application manual \[10]; numerical details of the
-  filter and of the PWM output stage: U-4306.
+- The SP0256 is a 12-pole digital filter driven by a small sequencer that
+  reads a serial bit stream. The full specification (registers, bit maps,
+  coefficient table, instruction set) is in the header of
+  `crates/top-sp0256`. Its main source is General Instrument's own design
+  specification of November 1981, found after the first version of this
+  document; the community write-up of the instruction set agrees with it
+  on every field width. (official, consensus) What stays open: U-4306.
 - Five original-era titles use it.
 
 ### 7.3 ECS, game-relevant half
@@ -429,17 +438,17 @@ first two are computer or network products, the third is another console.
 
 | Image | Size | Required for | Mark |
 | --- | --- | --- | --- |
-| Executive ROM | 4096 decles (8192 bytes as big-endian words). Published SHA-1 `5a65b922b562cb1f57dab51b73151283f0e20c7a` \[13] | every original-era game: games call its routines and use its frame scheduler | consensus \[4]\[8]; hash single |
-| GROM | 2048 bytes. Published SHA-1 `f9608bb4ad1cfe3640d02844c7ad8e0bcd974917` \[13] | every game that draws text or the built-in shapes | consensus; hash single |
+| Executive ROM | 4096 decles (8192 bytes as big-endian words). Published SHA-1 `5a65b922b562cb1f57dab51b73151283f0e20c7a` \[13]\[16] | every original-era game: games call its routines and use its frame scheduler | consensus \[4]\[8]; hash consensus |
+| GROM | 2048 bytes. Published SHA-1 `f9608bb4ad1cfe3640d02844c7ad8e0bcd974917` \[13]\[16] | every game that draws text or the built-in shapes | consensus; hash consensus |
 | Intellivision II Executive | 4096 + 256 decles | the Intellivision II model only | consensus \[4] |
 | Sears Executive | 4096 decles | the Sears model only (differs in the title screen) | consensus \[4] |
 | ECS ROM | 12 288 decles | ECS titles | consensus \[4] |
 | Intellivoice resident ROM | 2048 bytes | speech titles (resident phrases and the SP0256 start-up) | consensus \[4] |
 
-Images are identified by SHA-1 only and are never committed. The two
-published values above come from one emulator's user documentation and must
-be checked against the project's private firmware pool when the images are
-added to it; the other four identities were not found. All six: U-4304.
+Images are identified by SHA-1 only and are never committed. The
+values of the other four, which only \[16] publishes, are in
+`crates/top-intv/src/profile.rs`. All must be checked against the project's
+private firmware pool when the images are added to it (U-4304).
 
 **Free replacement.** A minimal Executive and a minimal GROM written by the
 SDK-1600 author exist and are described as original work that boots
@@ -514,13 +523,14 @@ Named from their documentation only.
 | MiSTer Intellivision core | GPL | hardware-description view of STIC timing |
 
 Only FreeIntv's licence was confirmed from documentation in this session.
-The others must be confirmed before anyone reads those projects.
+The others are still to be confirmed, for the record. Anyone may read any of these projects, whatever
+the licence; no code is copied or transliterated.
 
 ## 13. Open questions
 
 | Unknown | Question |
 | --- | --- |
-| U-4300 | Exact cycle counts of the STIC frame sequence: window lengths, bus-request timing per row, the thirteenth row, PAL equivalents |
+| U-4300 | Exact cycle counts of the STIC frame sequence: the extra request, the first row request, the grant deadline, which row repeats, the horizontal delay |
 | U-4301 | CP1610 behaviour the manual leaves open (two-position shift flags, `SDBD` before other instructions, `HLT`, `SIN`, `TCI`) |
 | U-4302 | STIC read-back masks, bits 15:14, access outside the windows, floating-bus value |
 | U-4303 | AY-3-8914 envelope attenuation settings, DAC curve, and differences among the 8914, 8914A and 8917 |
@@ -530,6 +540,10 @@ The others must be confirmed before anyone reads those projects.
 | U-4307 | Hand-controller contact behaviour under multiple presses |
 | U-4308 | Intellivision II: the cartridge check, the AY-3-8900-1 differences |
 | U-4309 | Power-on contents of RAM, GRAM and STIC registers |
+| U-4310 | CP1610 |
+| U-4311 | STIC background |
+| U-4312 | STIC collisions |
+| U-4313 | NTSC colour output |
 
 None of these blocks the skeleton. Where knowledge is missing the reference
 emulator's documented behaviour is the contract.
@@ -565,3 +579,9 @@ emulator's documented behaviour is the contract.
     <https://docs.libretro.com/library/freeintv/>.
 14. Wikipedia, "Intellivision" and "Standard Television Interface Chip"
     (model list, library counts, clock figures).
+15. jzIntv release 2020-07-12, `src/stic/stic_timings.h` and
+    `src/stic/stic.c`, and 1.0 beta 3, `src/cp1600/cp1600.c`, read for behaviour and constants,
+    <http://spatula-city.org/~im14u2c/intv/>.
+16. MAME, `src/mame/mattel/stic.{h,cpp}`, `src/mame/mattel/intv.cpp`,
+    `src/mame/mattel/intv_m.cpp` and `src/devices/bus/intv/`, read for
+    behaviour, constants and firmware hashes.

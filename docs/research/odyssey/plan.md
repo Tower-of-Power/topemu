@@ -2,14 +2,18 @@
 # Magnavox Odyssey (1972): implementation plan
 
 - Date: 2026-12-23
-- Status: draft for the architecture guardian. No issue and no epic exists
-  yet; the guardian creates them from the ticket list below.
+- Status: executing. Epic
+  [#2854](https://github.com/Tower-of-Power/topemu/issues/2854) carries the
+  ticket checklist. The first milestone (R1 to R3, T2 to T4, T6 to T8, T11
+  and T12) has issues; the later tickets get theirs when their milestone
+  opens.
 - Inputs: the [hardware inventory](README.md), unknowns U-4240 to U-4250
   (range U-4240..U-4299), [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md),
   ADR-0002 (time), ADR-0003 (state), ADR-0005 (presentation), ADR-0031
   (video spans), ADR-0039 and `top-machine-a8` (the newest family pattern),
   ADR-0043 (packs).
-- Slug: `odyssey`. Proposed machine tag: `ODY1`.
+- Slug: `odyssey`. Machine tag `ODY1`; the family record is
+  [ADR-0047](../../adr/0047-magnavox-odyssey-family.md).
 
 ## 1. What is different about this system
 
@@ -39,7 +43,8 @@ most carry no licence. Rejected: adopting one of them as the contract
 under the "reference emulator decides" rule. Where the manual is silent,
 the value comes from a circuit simulation of the manual's own part values
 (D3), then from a capture of a real console when one exists. Simulators
-may be used as black boxes for a sanity check, by a research thread only.
+may be run for a sanity check and read as evidence, by anyone; no code is
+copied or transliterated.
 
 **D2. Closed-form sub-circuits, not a general circuit simulator.** Each
 module becomes a small state machine or formula: an oscillator is a
@@ -68,8 +73,7 @@ project already has (161,079,525 ticks per second) with a nominal line of
 10,238 ticks (15,733.5 Hz, 0.003 % from the target). Rejected: a new grid
 in which 15,734 Hz is exact (for instance 241,674,240 Hz): it buys
 nothing for an oscillator with no exact frequency and costs a new domain.
-The guardian decides whether the machine still needs its own `DomainId`
-(KERNEL-GAP K5).
+The machine uses `DomainId::Md` and adds no domain (ADR-0047 §2).
 
 **D5. Two timing profiles for the vertical oscillator.** *Locked* (the
 default): a field is exactly 262 lines, which is 2,682,356 ticks or
@@ -102,8 +106,8 @@ double-ended card, an experiment) is then free.
 
 **D8. Board profiles are named, and only one is implemented first.**
 `Blak1972Run1`, `BlakRun2` (default), `Bk12`, and `Export50Hz`. Only
-`BlakRun2` gets parameters in the first pass; the others refuse to start
-until their tables exist (U-4249). Rejected: one "generic" Odyssey that
+`BlakRun2` got parameters in the first pass. T19 added `Blak1972Run1` and
+`Bk12`; `Export50Hz` refuses to start until a schematic exists (U-4249). Rejected: one "generic" Odyssey that
 mixes values of several runs.
 
 **D9. Knobs are absolute positions with a stored value.** A real knob
@@ -168,7 +172,7 @@ Sizes: S up to half a day of a thread, M one day, L two to three days.
 | R3 | Card behaviour sheet: for each card, the expected picture and reactions, from R1 and the user manual; the acceptance list for T12 | M | R1 |
 | T1 | `top-odyssey` skeleton: modules, state structs, link sets, pin table (this run) | M | — |
 | T2 | `top-machine-odyssey` skeleton: `Machine`, `Config`, state description, identity (this run if time allows) | M | T1 |
-| K0 | Integration numbers from the guardian: machine tag, `SourceId`, domain, workspace membership, schema lock | S | T1, T2 |
+| K0 | Integration numbers (ADR-0047): machine tag, `SourceId`, domain, workspace membership, schema lock | S | T1, T2 |
 | T3 | Timing and sync: line and field periods, locked and free profiles, sync spans | M | T1 |
 | T4 | Spot generators: windows per line from the control voltages, with the provisional curve | M | T3 |
 | T5 | Video output: line edges to spans, three levels, field cut | M | T4, K0, K4 |
@@ -179,14 +183,14 @@ Sizes: S up to half a day of a thread, M one day, L two to three days.
 | T10 | Inputs: knob positions, RESET, console panel, mapping defaults | M | T2, K3 |
 | T11 | Derived tables in: replace the provisional curve and constants with R2's tables | S | R2, T4, T6 |
 | T12 | Card acceptance tests: one synthetic test per card against R3 | M | T8, R3 |
-| T13 | Rifle: light-level input, window, cards 9 and 10; front-end light probe | M | T8, K6 |
-| T14 | Library entries without files: twelve cards and their games | M | K1 |
-| T15 | Screen overlay slot in the desktop: user image, geometry, opacity | M | K7 |
-| T16 | Desktop page: knobs, SPEED and CENTER, card picker, game notes (what the box contained) | M | T10, T14 |
+| T13 | Rifle: light-level input, window, cards 9 and 10; front-end light probe. Done (ADR-0047 §9, ADR-0065 step 7) | M | T8, K6 |
+| T14 | Library entries without files: twelve cards and their games. Done as built-in entries (ADR-0066 step 5) | M | K1 |
+| T15 | Screen overlay slot in the desktop: user image, geometry, opacity. Done (ADR-0074) | M | K7 |
+| T16 | Desktop page: knobs, SPEED and CENTER, card picker, game notes (what the box contained). Done: the Controls page (ADR-0065 step 4a), the card picker, the game notes and the Console controls window | M | T10, T14 |
 | T17 | Debugger: signal view (per-line windows, control voltages, flip-flop and crowbar state, coincidences), trimmer panel | M | T8 |
-| T18 | States, rewind and movies: state round trip, movie input rows for knobs | S | T10 |
+| T18 | States, rewind and movies: state round trip, movie input rows for knobs. Done through the shared history and the container of ADR-0042 (ADR-0047 §9) | S | T10 |
 | T19 | Board runs: BK12 and run 1 tables, 50 Hz profile | M | R2, T11 |
-| T20 | Play profile and cost: confirm one profile is enough (expected cost is negligible) | S | T8 |
+| T20 | Play profile and cost: one profile is enough. Done: up to 1.8 million host instructions for each field (ADR-0047 §8) | S | T8 |
 | T21 | Documentation: user guide page, known differences, unknowns closed or queued for the hardware lab | S | T12 |
 
 Twenty-five items with R1 to R3 and K0. T1 and T2 are the only ones that
@@ -194,38 +198,41 @@ need no decision from outside.
 
 ## 5. Foundations needed from the shared architecture
 
-Each is marked KERNEL-GAP for the guardian.
+An open one is marked KERNEL-GAP for the guardian.
 
 - **K1, KERNEL-GAP: content that is not a file.** The library, the
   launch path and the identity of a session assume a medium with bytes
   and a hash. The Odyssey needs a built-in catalogue entry (card number
   and board profile) that launches with no file, and an identity made of
   the profile and the link set.
-- **K2, KERNEL-GAP: a composition with no bus master.**
+- **K2, done in T9 (#3092, ADR-0047 §4): one nominal master and an empty
+  processor list.** The text below is the original request.
   `ResourceTable::exact` asserts at least one master, and the run loop,
   the debugger and the profiler assume a processor. The Odyssey has none.
   Either the kernel admits zero masters, or the machine declares one
   nominal master (the line stepper) and the debugger learns that it has
   no registers, no trace and no code/data log.
-- **K3, KERNEL-GAP: analogue inputs with three axes per player and
-  machine panel knobs.** The host API has a two-paddle input and a
+- **K3, decided (ADR-0065, ADR-0047 §9): declared device controls.** Done in
+  T10. The original request was: analogue inputs with three axes per player
+  and machine panel knobs. The host API has a two-paddle input and a
   light-gun input per family. The Odyssey needs three absolute axes and a
   button per player, two console knobs that change during play, and a
   place in the input mapping for "knob from a relative device". A shared
   analogue-control description would serve the later systems with dials
   and analogue sticks too.
-- **K4, KERNEL-GAP: a video source that is spans of analogue level.** A
+- **K4, decided (ADR-0063 §§6–7, ADR-0047 §6): the span contract, one
+  code per level.** The original request was: a
   new `SourceId`, a pixel code of three levels, lines whose spans are
   given in ticks with no dot clock, and (free profile) fields whose
-  length is not a whole number of lines. To be checked against ADR-0031,
-  which is still Proposed.
-- **K5, KERNEL-GAP: the time domain.** Reuse of the existing reference
+  length is not a whole number of lines. Done in T5 with
+  `SourceId::OdysseySummer`.
+- **K5, decided (ADR-0047 §2): `DomainId::Md`.** The question was: reuse of the existing reference
   grid (D4) or a new `DomainId`; either way a number from the guardian.
 - **K6, KERNEL-GAP: a light probe for light guns that see light.** The
   front end reports the luminance under the pointer over a short window,
   with an "off-screen bright source" case. Today's light-gun input is a
   coordinate.
-- **K7, KERNEL-GAP: a screen overlay slot.** A user-supplied image
+- **K7, done (ADR-0074): a screen overlay slot.** A user-supplied image
   composited over the machine picture, per library entry, with geometry
   and opacity, excluded from state and movies. It is not the overlay of
   ADR-0043.

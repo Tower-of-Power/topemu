@@ -433,10 +433,38 @@ fn a_claim_refuses_the_debugger_and_still_pauses() {
 }
 
 #[test]
+fn the_play_profile_refuses_the_debugger_and_runs_on() {
+    let mut session = TdoSession::boot(
+        TdoConfig::default().with_execution(TdoExecutionProfile::Play),
+        fixture_firmware(0),
+        None,
+        NonZeroU64::MIN,
+        None,
+    )
+    .unwrap();
+    let refused = Some(DebugError::RefusedBecause(TDO_PLAY_PROFILE_DEBUG_REFUSAL));
+    let rule = Rule {
+        source: ARM60,
+        selector: RuleSelector::Instruction { pc: ROM },
+    };
+    let into = StepUnit::Instruction { master: ARM60 };
+    assert_eq!(session.set_rule(rule).err(), refused);
+    assert_eq!(session.step(into).err(), refused);
+    assert_eq!(session.registers(ARM60).err(), refused);
+    assert_eq!(session.record_portfolio_swi(true).err(), refused);
+    assert!(!session.armed());
+    assert_eq!(session.pause().unwrap(), session.cut());
+    assert_eq!(
+        field(&mut session, &mut Output::default()),
+        RunOutcome::FrameDone
+    );
+}
+
+#[test]
 fn prediction_does_not_stop_and_rules_outlive_a_reset() {
     // This program stores to SRAM in the odd field, so the field predicted
     // after the first one reaches the store before the retained timeline does.
-    let mut session = boot(0, None, None, 1);
+    let mut session = super::boot(0, None, None, 1);
     session.set_run_ahead(NonZeroU8::new(1)).unwrap();
     let id = break_at(&mut session, 0x18);
     run(&mut session, ExecutionPhase::Retained);
@@ -469,6 +497,39 @@ fn a_plain_pause_has_a_location() {
     run(&mut session, ExecutionPhase::Retained);
     assert_eq!(session.location(ARM60).unwrap().pc, IDLE);
     assert_eq!(register(&session, "r15"), u64::from(IDLE));
+}
+
+#[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let mut session = boot_program();
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: DRAM,
+        address: 0x100,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session.add_freeze(DRAM, 0x100, 1).unwrap();
+    assert!(session.armed());
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
 }
 
 #[test]

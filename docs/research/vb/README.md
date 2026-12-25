@@ -2,9 +2,10 @@
 # Nintendo Virtual Boy: hardware research (slug `vb`)
 
 - **Date:** 2026-12-23
-- **Status:** research note for a new family. No implementation yet. The plan is in [plan.md](plan.md).
+- **Status:** research note for a new family. The plan is in [plan.md](plan.md), and colour in the presentation in [colour.md](colour.md).
+- **Superseded for sections 2.3 to 2.5 (2026-12-24):** the board, video and sound sections of [1] have since been read in full, and the pinned reference was read for what [1] leaves open. The module headers of `top-vb`, `top-vip` and `top-vsu` are the specification; a `doc-recalled` label below no longer marks an open re-read.
 - **Unknown range:** U-4120..U-4179.
-- **Policy:** [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md). This note was written from documentation only. No emulator source, vendor source or firmware disassembly was opened. Numbers in square brackets refer to [References](#references).
+- **Policy:** [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md). The first version of this note was written from documentation only. No vendor source or firmware disassembly was opened. Numbers in square brackets refer to [References](#references).
 
 ## Confidence labels used here
 
@@ -80,7 +81,7 @@ Interrupts and exceptions (`doc-verified` \[1]):
 Open points on the processor: the cycle counts of loads, stores and I/O on
 this bus, of floating-point operand cases, of bit-string operations and of a
 taken branch to the next instruction are flagged as needing research in \[1]
-(`open`, U-4121). The meaning of system registers 29 to 31 is not documented
+(`open`, U-4121). What system registers 29 to 31 are for is not documented
 (`open`, U-4122).
 
 ### 2.2 Memory map
@@ -208,11 +209,13 @@ emulator uses, and whether the period should be a board constant, is `open`
 
 **Brightness.** The display has four levels per pixel. Level 0 is dark. For
 levels 1, 2 and 3 the LED is lit for BRTA, BRTB and BRTA+BRTB+BRTC units
-within each column time. The column table gives, for groups of columns, the
+within each column time, and pulses that do not fit are cut. The column table gives, for groups of columns, the
 column duration (low byte, plus one, in 200 ns units) and a repeat count
 (high byte, plus one) that multiplies the lit time. The result is a
-continuous brightness per pixel, not four fixed shades. (`doc-recalled` \[1];
-the unit of the BRT registers and the saturation rule are `open`, U-4126.)
+continuous brightness per pixel, not four fixed shades. The brightness
+registers count units of 5 ns (`doc-verified` \[1], with the column table
+entry format and the cut). How the lit time maps to a perceived shade is
+`open` (U-4126).
 
 **Drawing.** When drawing is enabled the chip fills the idle frame-buffer
 pair once per game frame (FRMCYC+1 display frames). It works in 28 blocks of
@@ -260,11 +263,16 @@ interval and repeat. (`doc-verified` \[1] for the channel blocks; details
 | `0x0100_0400 + 0x40·c` (c = 0..5) | channel c: `+0x00` INT, `+0x04` LRV, `+0x08` FQL, `+0x0C` FQH, `+0x10` EV0, `+0x14` EV1, `+0x18` RAM (wave select; noise tap on channel 6), `+0x1C` SWP (channel 5) |
 | `0x0100_0580` | SSTOP: bit 0 stops all channels |
 
-Clocks (`doc-recalled` \[1], to re-verify in the VSU spec ticket): the chip
-runs from 5 MHz (processor clock ÷ 4). A wave channel advances one sample
-every `2048 − F` periods of 5 MHz; the noise channel shifts every `2048 − F`
-periods of 500 kHz. The output is sampled at 5 MHz ÷ 120 = 41,666.67 Hz, 10
-bits per side. The interval unit is about 3.84 ms, the envelope unit about
+Clocks: the base clock is 5 MHz (processor clock ÷ 4). A wave channel
+advances one sample every `2048 − F` periods of 5 MHz; the noise channel
+shifts every `2048 − F` periods of 500 kHz (`doc-verified` \[1]). The
+documentation gives the output rate as 41,700 Hz; 5 MHz ÷ 120 =
+41,666.67 Hz is the derivation assumed here (`doc-recalled`). Each side is
+10 bits: level times envelope keeps its highest 5 bits plus one when
+neither is zero, times the 6-bit sample, summed over the channels, highest
+10 of 14 bits, at most 685 (`doc-verified`). A write to the interval
+register restarts the channel's counters and clears the noise register
+(`doc-verified`). The interval unit is about 3.84 ms, the envelope unit about
 15.36 ms, and the sweep/modulation unit about 0.96 ms or 7.68 ms. Wave tables
 can be written only while every channel is stopped. All registers are
 write-only. The noise generator is a 15-bit shift register with eight

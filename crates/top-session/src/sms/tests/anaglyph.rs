@@ -424,3 +424,147 @@ fn segascope_swap_eyes_exchanges_anaglyph_lenses_without_changing_state() {
         );
     }
 }
+
+/// The samples of a new picture, or `None` for a repeat. Its sound plays anyway.
+fn delivery(session: &mut SmsSession, video: bool) -> Option<[u32; 2]> {
+    let mut pcm = Pcm::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut pcm,
+        effects: &mut Effects,
+    };
+    let control = RunControl {
+        video,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+    let shown = (out.video != VideoOut::Duplicate && video).then(|| samples(&out.video));
+    assert!(!pcm.0.is_empty());
+    shown
+}
+
+const LEFT_PICTURE: Option<[u32; 2]> = Some([0x0055_aaff, 0x00ff_55aa]);
+const RIGHT_PICTURE: Option<[u32; 2]> = Some([0x00aa_5555, 0x0055_ffaa]);
+
+/// A session on the left eye only, before a field of the right eye.
+fn left_eye_only() -> SmsSession {
+    let rom = program(&[LEFT, RIGHT, LEFT, RIGHT, LEFT, RIGHT, LEFT, RIGHT]);
+    let mut session = boot(SMS, &rom, 1);
+    option(&mut session, SMS_GLASSES_KEY, "on");
+    option(&mut session, SMS_3D_KEY, "left");
+    assert!(session.configure_rewind(16 << 20, 8));
+    // The first field has no shutter write at its start.
+    assert!(delivery(&mut session, true).is_some());
+    for expected in [LEFT_PICTURE, None, LEFT_PICTURE] {
+        assert_eq!(delivery(&mut session, true), expected);
+        session.capture_rewind().unwrap().unwrap();
+    }
+    session
+}
+
+fn assert_starts_with_the_right_eye(session: &mut SmsSession, event: &str) {
+    for expected in [RIGHT_PICTURE, LEFT_PICTURE, None] {
+        assert_eq!(delivery(session, true), expected, "after {event}");
+    }
+}
+
+#[test]
+fn a_one_eye_view_never_repeats_a_picture_of_an_older_timeline() {
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let mut session = left_eye_only();
+        let state = bytes(&mut session, context);
+        assert_eq!(delivery(&mut session, true), None);
+        session
+            .load_state(context, StateSource::Bytes(&state))
+            .unwrap();
+        assert_starts_with_the_right_eye(&mut session, "a load");
+    }
+
+    let mut session = left_eye_only();
+    assert_eq!(delivery(&mut session, true), None);
+    session.capture_rewind().unwrap().unwrap();
+    session.rewind(1).unwrap();
+    assert_starts_with_the_right_eye(&mut session, "a rewind");
+
+    let mut session = left_eye_only();
+    option(&mut session, SMS_3D_KEY, "both");
+    option(&mut session, SMS_3D_KEY, "left");
+    assert_starts_with_the_right_eye(&mut session, "an option change");
+
+    let mut session = left_eye_only();
+    session.reset(ResetKind::Soft).unwrap();
+    assert!(delivery(&mut session, true).is_some(), "after a reset");
+}
+
+#[test]
+fn a_one_eye_view_does_not_freeze_on_a_program_that_stays_on_the_other_eye() {
+    let mut session = boot(SMS, &program(&[LEFT, RIGHT]), 1);
+    option(&mut session, SMS_GLASSES_KEY, "on");
+    option(&mut session, SMS_3D_KEY, "left");
+    delivery(&mut session, true);
+    assert_eq!(delivery(&mut session, true), LEFT_PICTURE);
+    for _ in 0..4 {
+        assert_eq!(delivery(&mut session, true), None);
+    }
+    for _ in 0..4 {
+        assert!(delivery(&mut session, true).is_some());
+    }
+}
+
+#[test]
+fn run_ahead_keeps_a_one_eye_view_on_its_eye() {
+    let mut session = left_eye_only();
+    // Each turn runs a field unseen, shows the next one and takes it back.
+    // The first shown field is of the left eye.
+    for expected in [LEFT_PICTURE, None, LEFT_PICTURE, None] {
+        delivery(&mut session, false);
+        let state = bytes(&mut session, StateContext::SameBinary);
+        assert_eq!(delivery(&mut session, true), expected);
+        session.load_runahead_state(&state).unwrap();
+    }
+}
+
+#[test]
+fn a_game_gear_mode_without_a_known_picture_blanks_the_screen_once() {
+    // Select 240 lines in Mode 4 with registers 0 and 1, then halt.
+    let program = [
+        0x3e, 0x06, 0xd3, 0xbf, 0x3e, 0x80, 0xd3, 0xbf, 0x3e, 0x48, 0xd3, 0xbf, 0x3e, 0x81, 0xd3,
+        0xbf, 0x76,
+    ];
+    let mut session = boot(GG, &program, 1);
+    let blank = |session: &mut SmsSession| {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Pcm::default(),
+            effects: &mut Effects,
+        };
+        let control = RunControl {
+            video: true,
+            audio: false,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        };
+        assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+        match out.video {
+            VideoOut::Software(frame) => {
+                assert_eq!((frame.width, frame.height), (160, 144));
+                assert!(frame.pixels.iter().all(|&byte| byte == 0));
+                true
+            }
+            video => {
+                assert_eq!(video, VideoOut::Duplicate);
+                false
+            }
+        }
+    };
+    assert!(blank(&mut session), "after power-on");
+    assert!(!blank(&mut session));
+    let state = bytes(&mut session, StateContext::File);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&state))
+        .unwrap();
+    assert!(blank(&mut session), "after a load");
+    assert!(!blank(&mut session));
+}

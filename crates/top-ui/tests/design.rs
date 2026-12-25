@@ -20,6 +20,7 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, TapeKey};
 use top_session::MdSettings;
 use top_ui::{
     Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
+    a8_keyboard::{A8Keyboard, A8KeyboardModel},
     accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId, TreeUpdate},
     design::{self, Button, Chip, DARK, Toggle, Tone, ToolButton, space, text},
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
@@ -476,7 +477,7 @@ fn settings_window_opens_from_the_toolbar() {
     let model = SettingsModel {
         options: &options,
         running_options: None,
-        systems: &top_ui::game_list::System::CATALOG,
+        systems: top_ui::game_list::System::CATALOG,
         game_system: None,
         video: Some(&video),
         audio_output: Some(&output),
@@ -500,9 +501,9 @@ fn settings_window_opens_from_the_toolbar() {
             rewind_enabled: true,
             rewind_seconds: 10,
             maximum_seconds: 60,
-            estimated_mib: 96,
-            budget_mib: 256,
-            memory_limited: false,
+            rewind_mib: 512,
+            memory_choices: &[128, 256, 512, 1024, 2048, 4096],
+            rewind_line: top_ui::settings::RewindLine::Full { used_mib: 140 },
             fast_forward_speed: Some(4),
             rewind_controller: None,
         }),
@@ -1491,7 +1492,7 @@ fn library_zero_count_systems_dim_without_disappearing() {
         let i = (y * state.size[0] as usize + x) * 4;
         <[u8; 4]>::try_from(&state.pixels[i..i + 4]).unwrap()
     };
-    let color = System::S32x.info().color;
+    let color = top_ui::game_list::system_color(System::S32x);
     assert_eq!(system_dot(&open, "Sega - 32X, 2 games"), color.to_array());
 
     let search = [true, false].map(|pressed| UiEvent::Key {
@@ -1695,7 +1696,7 @@ fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
     assert!(band(untested, design::DARK.muted.to_array(), true).is_empty());
     let right_tile = grid.node(Role::Button, untested).1.bounds().unwrap();
     let refresh = grid
-        .node(Role::Button, "Refresh library")
+        .node(Role::Button, "Refresh library and clear the search")
         .1
         .bounds()
         .unwrap();
@@ -2634,6 +2635,15 @@ fn atari_2600_bar_buttons_send_console_commands() {
             "{name}"
         );
     }
+    // Power is a reset, which waits until locked games are where they were.
+    let mut waiting = model;
+    for rejoining in [false, true] {
+        waiting.status.rejoining = rejoining;
+        let click = state.click(Role::Button, "Power");
+        let pressed = gallery.frame(waiting, [click], |_, _| {});
+        let sent = pressed.output.commands.contains(&ShellCommand::Reset);
+        assert_eq!(sent, !rejoining);
+    }
     // A switch already in that position sends nothing.
     let click = state.click(Role::Button, "TV type Color");
     let same = gallery.frame(model, [click], |_, _| {});
@@ -3231,7 +3241,8 @@ fn atari_2600_secam_console_ignores_the_tv_type_hotkey() {
 #[allow(clippy::too_many_lines)] // One fixture per screen.
 fn the_pocket_bios_settings_controls_and_refusal_screens() {
     use top_ui::settings::{
-        BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow, PortBindings,
+        BindingEdit, BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow,
+        PortBindings, Vibration, VibrationEdit,
     };
 
     let (categories, rows) = top_session::ngp_option_schema();
@@ -3276,6 +3287,13 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         options: vec![],
         players: vec![],
         conflict: None,
+        vibration: vec![Vibration {
+            port: 0,
+            unit: Some("Motor pack".into()),
+            strength: 60,
+            overrides: None,
+            testable: true,
+        }],
         ports: vec![PortBindings {
             title: "Pocket pad".into(),
             device: None,
@@ -3364,6 +3382,14 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
                     "{name} is a row of the Pocket pad"
                 );
             }
+            let name = "Vibration, Motor pack on pocket pad";
+            let (_, slider) = state.node(Role::Slider, name);
+            assert_eq!(slider.numeric_value(), Some(60.));
+            let click = state.click(Role::Button, &format!("Test {name}"));
+            draw(&mut gallery, vec![click]);
+            draw(&mut gallery, vec![]);
+            let test = BindingEdit::Vibration(0, VibrationEdit::Test);
+            assert_eq!(window.take_edits(), [SettingsEdit::Binding(test)]);
         }
         if open == 0 {
             assert!(
@@ -3918,7 +3944,7 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
         NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
         NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch,
         NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField,
-        NeoProtectionFieldKind, NeoRtcDebug, NeoRtcPolicy, NeoSystemDebug, Time,
+        NeoProtectionFieldKind, NeoRtcDebug, NeoSystemDebug, Time,
     };
     let switches = [
         NeoDipSwitch {
@@ -4066,7 +4092,6 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
             ],
         }),
         rtc: is_mvs.then_some(NeoRtcDebug {
-            policy: NeoRtcPolicy::Retained,
             year: 26,
             month: 12,
             day: 19,
@@ -4848,6 +4873,149 @@ fn neogeo_system_menu_gallery() {
     assert_eq!(manager.len(), 1, "one Memory card & cabinet item");
 }
 
+/// Every state of a memory card row, in the window over a game and in the Saves
+/// tab.
+#[test]
+#[allow(clippy::too_many_lines)] // One fixture for every state of the rows.
+fn memory_cards_gallery() {
+    use top_ui::{
+        game_list::{SidebarData, SidebarFacts, ViewMode},
+        memory_cards::{Action, CardsWindow, Contents, File, FileAction, Pick, Slot},
+    };
+
+    let file = |title: &str, blocks| File {
+        id: [blocks; 32],
+        title: title.into(),
+        blocks: blocks.into(),
+    };
+    let card = |label: &str, chosen, contents| Slot {
+        label: label.into(),
+        chosen,
+        cards: vec![([1; 16], "Alpine Rally '94".into())],
+        contents,
+    };
+    let slots = vec![
+        card(
+            "Memory card slot 1",
+            Pick::Card([1; 16]),
+            Contents::Files {
+                files: vec![
+                    file("ALPINE RALLY SEASON 1", 1),
+                    file("A title that is much longer than the row it is in", 3),
+                ],
+                used: 4,
+                free: 11,
+            },
+        ),
+        card("Memory card slot 2", Pick::Shared, Contents::New),
+    ];
+    let mut others = slots.clone();
+    others[0].chosen = Pick::Empty;
+    others[0].contents = Contents::Empty;
+    others[1].chosen = Pick::Card([2; 16]);
+    others[1].contents =
+        Contents::Refused("This card cannot be used. Its file has the wrong size.".into());
+
+    let mut window = CardsWindow::default();
+    window.set_open(true);
+    for (name, slots) in [("memory-cards", &slots), ("memory-cards-refused", &others)] {
+        let mut gallery = gallery();
+        gallery.page([], |ui| {
+            window.show(ui.ctx(), slots);
+        });
+        let state = gallery.see().page([], |ui| {
+            window.show(ui.ctx(), slots);
+        });
+        state.node(Role::Label, "Memory card slot 1");
+        state.node(Role::Button, "Import…");
+        state.dump(name);
+    }
+
+    let mut gallery = gallery();
+    gallery.shell.library.set_games(library());
+    gallery.shell.library.view.mode = ViewMode::Grid;
+    gallery.window = Some([2100, 1440]);
+    let model = ShellModel::default();
+    let title = library()[0].title.clone();
+    let id = library()[0].id;
+    let initial = gallery.frame(model, [], |_, _| {});
+    gallery.frame(model, [initial.click(Role::Button, &title)], |_, _| {});
+    let dock = gallery.settled(model);
+    gallery.frame(model, [dock.click(Role::Tab, "Saves")], |_, _| {});
+    gallery.shell.library.set_sidebar_facts(
+        (id, SidebarData::Saves),
+        std::sync::Arc::new(SidebarFacts {
+            memory_cards: slots,
+            ..SidebarFacts::default()
+        }),
+    );
+    let saves = gallery.settled(model);
+    saves.node(Role::Label, "Memory cards");
+    saves.node(Role::Label, "Memory card slot 2");
+    saves.dump("memory-cards-saves-tab");
+
+    // A file is chosen, copied, moved and deleted. The last two ask.
+    let line = "ALPINE RALLY SEASON 1 · 1";
+    gallery.frame(model, [saves.click(Role::Button, line)], |_, _| {});
+    let chosen = gallery.settled(model);
+    chosen.dump("memory-cards-file");
+    let sent = |change| {
+        [ShellCommand::MemoryCard(
+            Some(id),
+            Action::File(0, [1; 32], change),
+        )]
+    };
+    let copy = [chosen.click(Role::Button, "Copy")];
+    let copied = gallery.frame(model, copy, |_, _| {});
+    assert_eq!(copied.output.commands, sent(FileAction::Copy(Pick::Shared)));
+    for (ask, confirm, change) in [
+        ("Move…", "Move", FileAction::Move(Pick::Shared)),
+        ("Delete…", "Delete", FileAction::Delete),
+    ] {
+        let shown = gallery.settled(model);
+        let asked = gallery.frame(model, [shown.click(Role::Button, ask)], |_, _| {});
+        assert!(asked.output.commands.is_empty());
+        let question = gallery.settled(model);
+        question.dump(&format!("memory-cards-{}", confirm.to_lowercase()));
+        gallery.frame(model, [question.click(Role::Button, "Cancel")], |_, _| {});
+        let shown = gallery.settled(model);
+        gallery.frame(model, [shown.click(Role::Button, ask)], |_, _| {});
+        let question = gallery.settled(model);
+        let done = [question.click(Role::Button, confirm)];
+        let done = gallery.frame(model, done, |_, _| {});
+        assert_eq!(done.output.commands, sent(change));
+    }
+
+    // The memory of the console itself, which is erased after a question.
+    let memory = |saved| top_ui::console_memory::Memory {
+        label: "Console memory".into(),
+        saved,
+    };
+    gallery.shell.library.set_sidebar_facts(
+        (id, SidebarData::Saves),
+        std::sync::Arc::new(SidebarFacts {
+            console_memories: vec![memory(true), memory(false)],
+            ..SidebarFacts::default()
+        }),
+    );
+    let saves = gallery.settled(model);
+    saves.dump("console-memory");
+    gallery.frame(
+        model,
+        [saves.click(Role::Button, "Factory reset…")],
+        |_, _| {},
+    );
+    let asked = gallery.settled(model);
+    asked.dump("console-memory-question");
+    gallery.frame(model, [asked.click(Role::Button, "Cancel")], |_, _| {});
+    let saves = gallery.settled(model);
+    let again = [saves.click(Role::Button, "Factory reset…")];
+    gallery.frame(model, again, |_, _| {});
+    let asked = gallery.settled(model);
+    let erased = gallery.frame(model, [asked.click(Role::Button, "Erase")], |_, _| {});
+    assert_eq!(erased.output.commands, [ShellCommand::ResetMemory(id, 0)]);
+}
+
 #[test]
 fn neogeo_manager_gallery() {
     use top_ui::neogeo_manager::{CardEntry, ManagerModel, ManagerWindow};
@@ -5408,6 +5576,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         options: vec![],
         players: vec![],
         conflict: None,
+        vibration: vec![],
         ports: vec![PortBindings {
             title: "Game Boy pad".into(),
             device: None,
@@ -5668,18 +5837,21 @@ fn the_keypad_is_in_the_game_menu_of_an_atari_5200_game_only() {
 /// The Atari 5200 keypad window with a game's own key names.
 #[test]
 fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
-    use top_host_api::a5200::Key as PadKey;
-    use top_ui::keypad::{Keypad, KeypadAction, KeypadKind, KeypadModel};
+    use top_host_api::{DevicePath, KeySet, a5200::Key as PadKey};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
 
     let mut gallery = gallery();
     let mut keypad = Keypad::default();
     keypad.open(false);
     let model = KeypadModel {
-        kind: KeypadKind::Atari5200,
-        ports: &[0, 1],
+        devices: &[
+            (DevicePath::port(0), &top_session::A5200_KEYPAD),
+            (DevicePath::port(1), &top_session::A5200_KEYPAD),
+        ],
         labels: Some("*=Level|0=Joystick/Keypad|#=1-2 Players"),
         picture: None,
         picture_problem: None,
+        calibrate: true,
     };
     let mut actions = Vec::new();
     gallery.page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
@@ -5699,10 +5871,13 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
         actions,
         [
             KeypadAction::Keys {
-                port: 0,
-                keys: PadKey::Hash.mask()
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY.with(PadKey::Hash as u8)
             },
-            KeypadAction::Keys { port: 0, keys: 0 },
+            KeypadAction::Keys {
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY
+            },
         ]
     );
     assert!(keypad.is_open(), "a pointer leaves the keypad open");
@@ -5710,19 +5885,19 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
 
 #[test]
 fn a_controller_presses_one_key_and_closes_the_keypad() {
-    use top_host_api::a5200::Key as PadKey;
+    use top_host_api::{DevicePath, KeySet, a5200::Key as PadKey};
     use top_ui::PadAction;
-    use top_ui::keypad::{Keypad, KeypadAction, KeypadKind, KeypadModel};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
 
     let mut gallery = gallery();
     let mut keypad = Keypad::default();
     keypad.open(true);
     let model = KeypadModel {
-        kind: KeypadKind::Atari5200,
-        ports: &[0],
+        devices: &[(DevicePath::port(0), &top_session::A5200_KEYPAD)],
         labels: None,
         picture: None,
         picture_problem: None,
+        calibrate: true,
     };
     let mut actions = Vec::new();
     gallery.page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
@@ -5739,14 +5914,79 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
         actions,
         [
             KeypadAction::Keys {
-                port: 0,
-                keys: PadKey::Two.mask()
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY.with(PadKey::Two as u8)
             },
-            KeypadAction::Keys { port: 0, keys: 0 },
+            KeypadAction::Keys {
+                path: DevicePath::port(0),
+                keys: KeySet::EMPTY
+            },
             KeypadAction::Close,
         ]
     );
     assert!(!keypad.is_open());
+}
+
+/// The window of the player's sheets: an empty slot asks for a file, one with
+/// a file can be hidden and removed, and Escape closes the window.
+#[test]
+fn the_screen_overlay_window_asks_for_a_file_and_changes_a_sheet() {
+    use top_ui::screen_overlay::{
+        Overlays, ScreenOverlay, ScreenOverlayAction, ScreenOverlayModel,
+    };
+
+    let mut gallery = gallery();
+    let mut window = ScreenOverlay::default();
+    let mut overlays = Overlays::default();
+    window.toggle(&overlays);
+    let mut act = |overlays: &Overlays, name: &str, event: Option<(Role, &str)>| {
+        let model = ScreenOverlayModel {
+            overlays,
+            unreadable: false,
+        };
+        let mut action = None;
+        gallery.page([], |ui| action = window.show(ui.ctx(), &model));
+        let shown = gallery
+            .see()
+            .page([], |ui| action = window.show(ui.ctx(), &model));
+        shown.dump(name);
+        assert_eq!(action, None, "{name}");
+        let events = match event {
+            Some((role, name)) => vec![shown.click(role, name)],
+            None => press(Key::Escape).to_vec(),
+        };
+        gallery.page(events, |ui| action = window.show(ui.ctx(), &model));
+        (action, window.is_open())
+    };
+    let empty = act(
+        &overlays,
+        "screen-overlay-empty",
+        Some((Role::Button, "Choose image…")),
+    );
+    assert_eq!(empty, (Some(ScreenOverlayAction::Choose(0)), true));
+
+    overlays.choose(1, "/sheets/Tennis.png".into());
+    let hidden = Overlays {
+        shown: None,
+        ..overlays.clone()
+    };
+    for (name, expected) in [("Show", hidden), ("Remove", Overlays::default())] {
+        let role = if name == "Show" {
+            Role::CheckBox
+        } else {
+            Role::Button
+        };
+        let (action, open) = act(&overlays, "screen-overlay-sheet", Some((role, name)));
+        assert_eq!(
+            action,
+            Some(ScreenOverlayAction::Change {
+                overlays: Box::new(expected),
+                settled: true
+            })
+        );
+        assert!(open);
+    }
+    assert_eq!(act(&overlays, "screen-overlay-sheet", None), (None, false));
 }
 
 #[test]
@@ -5756,7 +5996,7 @@ fn joystick_calibration_saves_only_a_full_circle() {
     let mut gallery = gallery();
     let mut calibration = Calibration::default();
     let at = |position| CalibrationModel {
-        port: 0,
+        title: "Calibrate joystick, port 1",
         position,
         least_travel: 8_000,
     };
@@ -5786,6 +6026,226 @@ fn joystick_calibration_saves_only_a_full_circle() {
             max: [30_000, 30_000],
         }))
     );
+}
+
+/// The adjustments of a knob that a stick drives.
+#[test]
+fn the_adjust_dialog_shows_the_place_and_reports_a_choice() {
+    use top_ui::adjust::{Adjust, AdjustAction, AdjustModel};
+
+    let mut gallery = gallery();
+    let mut dialog = Adjust::default();
+    let model = AdjustModel {
+        name: "Speed on console",
+        place: Some(0.4),
+        one_way: false,
+        moving: false,
+        sensitivity: 100,
+        dead_zone: Some(15),
+        turn: Some(false),
+        center: true,
+        calibrate: true,
+    };
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(dialog.show(ui, &model)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(dialog.show(ui, &model)));
+    shown.dump("adjust-knob");
+    assert_eq!(actions, []);
+    for (role, name, action) in [
+        (
+            Role::RadioButton,
+            "Turn while held",
+            AdjustAction::Turn(true),
+        ),
+        (Role::Button, "Reverse", AdjustAction::Reverse),
+        (Role::Button, "Center", AdjustAction::Center),
+        (Role::Button, "Done", AdjustAction::Done),
+    ] {
+        let click = shown.click(role, name);
+        gallery.page([click], |ui| actions.extend(dialog.show(ui, &model)));
+        gallery.page([], |ui| actions.extend(dialog.show(ui, &model)));
+        assert_eq!(std::mem::take(&mut actions), [action], "{name}");
+    }
+}
+
+/// The switches and knobs of a console, for the mouse and for a controller.
+#[test]
+fn the_console_panel_moves_a_knob_and_a_switch() {
+    use top_host_api::DevicePath;
+    use top_ui::{
+        PadAction,
+        console_panel::{ConsoleAction, ConsoleLevel, ConsolePanel, ConsoleRow},
+    };
+
+    let row = |control, name: &str, level, value| ConsoleRow {
+        path: DevicePath::CONSOLE,
+        control,
+        name: name.into(),
+        level,
+        value,
+        sources: String::new(),
+    };
+    let knob = ConsoleLevel::Knob { low: 0, high: 100 };
+    let rows = [
+        row("speed", "Speed", knob, 20),
+        row("expert", "Expert", ConsoleLevel::Switch, 0),
+    ];
+    let set = |control, value| ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control,
+        value,
+    };
+    let mut gallery = gallery();
+    let mut panel = ConsolePanel::default();
+    panel.open(true);
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    shown.dump("console-panel");
+    for press in [
+        PadAction::Right,
+        PadAction::Confirm,
+        PadAction::Down,
+        PadAction::Confirm,
+    ] {
+        gallery.page([pad_press(press)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+    }
+    assert_eq!(
+        std::mem::take(&mut actions),
+        [set("speed", 25), set("speed", 50), set("expert", 1)]
+    );
+    // A movie sets the controls.
+    gallery.page([pad_press(PadAction::Confirm)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, true));
+    });
+    assert_eq!(actions, []);
+    // The movie's line made the window wider and taller. It keeps the width,
+    // and its height takes a pass to come back, so the switch has moved.
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let settled = gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    // A real press: an accessibility click presses no pointer.
+    let at = settled.node(Role::CheckBox, "Expert").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [
+        f64::midpoint(at.x0, at.x1) as f32 * SCALE,
+        f64::midpoint(at.y0, at.y1) as f32 * SCALE,
+    ];
+    let button = |pressed| UiEvent::PointerButton {
+        pos,
+        button: top_ui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    gallery.page([UiEvent::PointerMoved(pos), button(true)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, false));
+    });
+    gallery.page([button(false)], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, false));
+    });
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    assert_eq!(std::mem::take(&mut actions), [set("expert", 1)]);
+    assert!(!panel.takes_pad(), "the pointer gives the controllers back");
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &[], false)));
+    assert_eq!(actions, [ConsoleAction::Close]);
+    assert!(!panel.is_open());
+}
+
+/// The buttons on a console's case, with what presses each on the host.
+#[test]
+fn the_console_panel_presses_a_button() {
+    use top_host_api::DevicePath;
+    use top_ui::{
+        PadAction,
+        console_panel::{ConsoleAction, ConsoleLevel, ConsolePanel, ConsoleRow},
+    };
+
+    let rows = [
+        ("time", "Time (1)", "A, Controller 1 West"),
+        ("mode", "Mode (2)", "W, Controller 1 North"),
+        ("hold", "Hold (3)", "R, Controller 1 Back"),
+        ("start", "Start (4)", "Enter, Controller 1 Start"),
+        ("reset", "Reset", ""),
+    ]
+    .map(|(control, name, sources)| ConsoleRow {
+        path: DevicePath::CONSOLE,
+        control,
+        name: name.into(),
+        level: ConsoleLevel::Button,
+        value: 0,
+        sources: sources.into(),
+    });
+    let press = |control| ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control,
+        value: 1,
+    };
+    let mut gallery = gallery();
+    let mut panel = ConsolePanel::default();
+    panel.open(true);
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    let shown = gallery
+        .see()
+        .page([], |ui| actions.extend(panel.show(ui.ctx(), &rows, false)));
+    shown.dump("console-panel-buttons");
+    shown.node(Role::Label, "Enter, Controller 1 Start");
+    // Left and right have nothing to change. The second press counts too,
+    // although the machine has not moved in between.
+    for button in [
+        PadAction::Right,
+        PadAction::Confirm,
+        PadAction::Confirm,
+        PadAction::Down,
+        PadAction::Confirm,
+    ] {
+        gallery.page([pad_press(button)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+    }
+    assert_eq!(
+        std::mem::take(&mut actions),
+        [press("time"), press("time"), press("mode")]
+    );
+    for (control, name) in [("start", "Start (4)"), ("reset", "Reset")] {
+        gallery.page([shown.click(Role::Button, name)], |ui| {
+            actions.extend(panel.show(ui.ctx(), &rows, false));
+        });
+        assert_eq!(std::mem::take(&mut actions), [press(control)]);
+    }
+    // A movie sets the controls.
+    gallery.page([shown.click(Role::Button, "Reset")], |ui| {
+        actions.extend(panel.show(ui.ctx(), &rows, true));
+    });
+    assert_eq!(actions, []);
+}
+
+/// The status bar says which buttons start a game, also in the Player view,
+/// and opens the window that presses them.
+#[test]
+fn the_status_bar_names_the_console_buttons_that_start_a_game() {
+    let buttons = "Time (1): A · Mode (2): W · Hold (3): R · Start (4): Enter";
+    let mut model = running(&EMPTY);
+    model.audience = top_ui::shell::Audience::Player;
+    model.status.console_panel = true;
+    model.status.start_buttons = Some(buttons);
+    let mut gallery = gallery();
+    gallery.frame(model, [], |_, _| {});
+    let shown = gallery.see().frame(model, [], |_, _| {});
+    shown.dump("status-start-buttons");
+    let chip = format!("Console buttons: {buttons}");
+    let clicked = gallery.frame(model, [shown.click(Role::Button, &chip)], |_, _| {});
+    let commands = &clicked.output.commands;
+    assert!(commands.contains(&ShellCommand::ToggleConsolePanel));
+    model.status.start_buttons = None;
+    gallery.frame(model, [], |_, _| {});
+    let quiet = gallery.frame(model, [], |_, _| {});
+    assert!(quiet.find(Role::Button, &chip).is_none());
 }
 
 /// A shaded copy into the sample bitmap's rows.
@@ -6356,6 +6816,7 @@ fn jaguar_bios_settings_and_controls_screens() {
             .collect(),
         players: vec![],
         conflict: None,
+        vibration: vec![],
         ports: vec![PortBindings {
             title: "Port 1".into(),
             device: None,
@@ -6435,11 +6896,385 @@ fn jaguar_bios_settings_and_controls_screens() {
     }
 }
 
+/// The panels of the three families that have one.
+const PANELS: [&top_host_api::DeviceKeys; 3] = [
+    &top_session::A5200_KEYPAD,
+    &top_session::jag::KEYPAD,
+    &top_session::odyssey2::KEYBOARD,
+];
+
+/// A keyboard wider than those, with Shift on two caps.
+const WIDE_KEYBOARD: top_host_api::DeviceKeys = {
+    use top_host_api::{
+        DeviceKeys,
+        controls::Hint,
+        keys::{Cap, KeySize, KeySpec},
+    };
+    const fn cap(mark: &'static str, code: u8, width: u8) -> Cap {
+        Cap::Key { mark, code, width }
+    }
+    const fn key(code: u8, key: &'static str, modifier: bool) -> KeySpec {
+        KeySpec {
+            code,
+            key,
+            label: key,
+            usage: [0; 2],
+            hint: Hint::None,
+            quick: false,
+            modifier,
+        }
+    }
+    DeviceKeys {
+        key: "test-keyboard",
+        size: KeySize::Wide,
+        rows: &[
+            &[
+                cap("A", 0, 20),
+                cap("B", 100, 20),
+                Cap::Gap { width: 2 },
+                cap("C", 255, 20),
+            ],
+            &[
+                cap("SHIFT", 200, 8),
+                Cap::Gap { width: 46 },
+                cap("SHIFT", 200, 8),
+            ],
+        ],
+        keys: &[
+            key(200, "shift", true),
+            key(0, "a", false),
+            key(100, "b", false),
+            key(255, "c", false),
+        ],
+        characters: &[],
+        serial: false,
+        tap: 1,
+    }
+};
+
+/// Every cap of a panel as `(row, column, mark, code)`, in reading order.
+fn caps(
+    keys: &'static top_host_api::DeviceKeys,
+) -> impl Iterator<Item = (usize, usize, &'static str, u8)> {
+    keys.rows.iter().enumerate().flat_map(|(row, caps)| {
+        caps.iter()
+            .filter_map(|cap| match *cap {
+                top_host_api::keys::Cap::Key { mark, code, .. } => Some((mark, code)),
+                top_host_api::keys::Cap::Gap { .. } => None,
+            })
+            .enumerate()
+            .map(move |(column, (mark, code))| (row, column, mark, code))
+    })
+}
+
+/// The caps on screen, in reading order: name and bounds in points.
+fn caps_on_screen(
+    shown: &State,
+    keys: &'static top_host_api::DeviceKeys,
+) -> Vec<(String, egui::Rect)> {
+    let marks: std::collections::BTreeSet<_> = caps(keys).map(|(_, _, mark, _)| mark).collect();
+    let mut buttons: Vec<_> = shown
+        .tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Button)
+        .filter_map(|(_, node)| {
+            let name = node.label().filter(|name| marks.contains(name))?;
+            let bounds = node.bounds()?;
+            #[allow(clippy::cast_possible_truncation)]
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+            );
+            Some((name.to_owned(), rect))
+        })
+        .collect();
+    buttons.sort_by(|(_, one), (_, other)| {
+        (one.top(), one.left())
+            .partial_cmp(&(other.top(), other.left()))
+            .unwrap()
+    });
+    buttons
+}
+
+fn keys_held(codes: &[u8]) -> top_ui::keypad::KeypadAction {
+    top_ui::keypad::KeypadAction::Keys {
+        path: top_host_api::DevicePath::port(0),
+        keys: codes
+            .iter()
+            .fold(top_host_api::KeySet::EMPTY, |set, &code| set.with(code)),
+    }
+}
+
+/// An open panel of one device, and what it asked for since the last look.
+struct Panel {
+    gallery: Gallery,
+    keypad: top_ui::keypad::Keypad,
+    devices: [(top_host_api::DevicePath, &'static top_host_api::DeviceKeys); 1],
+    actions: Vec<top_ui::keypad::KeypadAction>,
+}
+
+impl Panel {
+    fn new(
+        keys: &'static top_host_api::DeviceKeys,
+        takes_pad: bool,
+        window: Option<[u32; 2]>,
+    ) -> Self {
+        let mut panel = Self {
+            gallery: Gallery {
+                window,
+                ..gallery()
+            },
+            keypad: top_ui::keypad::Keypad::default(),
+            devices: [(top_host_api::DevicePath::port(0), keys)],
+            actions: Vec::new(),
+        };
+        panel.keypad.open(takes_pad);
+        panel.pass([]);
+        panel
+    }
+
+    fn pass(&mut self, events: impl IntoIterator<Item = UiEvent>) -> State {
+        let Self {
+            gallery,
+            keypad,
+            devices,
+            actions,
+        } = self;
+        gallery.page(events, |ui| {
+            actions.extend(keypad.show(
+                ui.ctx(),
+                &top_ui::keypad::KeypadModel {
+                    devices,
+                    labels: None,
+                    picture: None,
+                    picture_problem: None,
+                    calibrate: false,
+                },
+            ));
+        })
+    }
+
+    fn pointer(&mut self, at: egui::Pos2, pressed: bool) {
+        self.pass([UiEvent::PointerButton {
+            pos: [at.x * SCALE, at.y * SCALE],
+            button: top_ui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn taken(&mut self) -> Vec<top_ui::keypad::KeypadAction> {
+        std::mem::take(&mut self.actions)
+    }
+}
+
+#[test]
+fn a_mouse_presses_every_key_of_every_panel() {
+    for keys in PANELS {
+        let mut panel = Panel::new(keys, false, None);
+        let shown = panel.pass([]);
+        let on_screen = caps_on_screen(&shown, keys);
+        assert_eq!(
+            on_screen.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            caps(keys).map(|(_, _, mark, _)| mark).collect::<Vec<_>>(),
+            "{}",
+            keys.key
+        );
+        for ((name, rect), (_, _, _, code)) in on_screen.into_iter().zip(caps(keys)) {
+            panel.pass([UiEvent::PointerMoved([
+                rect.center().x * SCALE,
+                rect.center().y * SCALE,
+            ])]);
+            panel.pointer(rect.center(), true);
+            assert_eq!(panel.taken(), [keys_held(&[code])], "{} {name}", keys.key);
+            // Held for as long as the button is.
+            panel.pass([]);
+            assert_eq!(panel.taken(), []);
+            panel.pointer(rect.center(), false);
+            assert_eq!(panel.taken(), [keys_held(&[])], "{} {name}", keys.key);
+        }
+        assert!(panel.keypad.is_open());
+    }
+}
+
+#[test]
+fn a_controller_presses_every_key_of_every_panel() {
+    use top_ui::{PadAction, keypad::KeypadAction};
+
+    for keys in PANELS {
+        for (row, column, mark, code) in caps(keys) {
+            let mut panel = Panel::new(keys, true, None);
+            for step in std::iter::repeat_n(PadAction::Down, row)
+                .chain(std::iter::repeat_n(PadAction::Right, column))
+            {
+                panel.pass([pad_press(step)]);
+            }
+            assert_eq!(panel.taken(), []);
+            panel.pass([pad_press(PadAction::Confirm)]);
+            assert_eq!(
+                panel.taken(),
+                [keys_held(&[code]), keys_held(&[]), KeypadAction::Close],
+                "{} {mark}",
+                keys.key
+            );
+            assert!(!panel.keypad.is_open());
+        }
+    }
+}
+
+/// Shift by a controller waits for the next key, and that key closes the
+/// window.
+#[test]
+fn a_controller_holds_a_modifier_for_the_next_key() {
+    use top_ui::{PadAction, keypad::KeypadAction};
+
+    assert_eq!(WIDE_KEYBOARD.validate(), Ok(()));
+    let mut panel = Panel::new(&WIDE_KEYBOARD, true, None);
+    panel.pass([pad_press(PadAction::Down)]);
+    panel.pass([pad_press(PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [keys_held(&[200])]);
+    assert!(panel.keypad.is_open());
+    panel.pass([pad_press(PadAction::Up)]);
+    panel.pass([pad_press(PadAction::Confirm)]);
+    assert_eq!(
+        panel.taken(),
+        [keys_held(&[0, 200]), keys_held(&[]), KeypadAction::Close]
+    );
+}
+
+/// The keys of a wide keyboard get narrower with the window, but not too
+/// narrow for a finger. Below that the keyboard scrolls, and a controller's
+/// selection stays in sight.
+#[test]
+fn a_wide_keyboard_fits_a_narrow_window() {
+    let keys = &top_session::odyssey2::KEYBOARD;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let window = |points: f32| Some([(points * SCALE) as u32, (600. * SCALE) as u32]);
+
+    let mut panel = Panel::new(keys, false, window(560.));
+    let shown = panel.pass([]);
+    let on_screen = caps_on_screen(&shown, keys);
+    assert_eq!(on_screen.len(), 49);
+    for (name, rect) in on_screen {
+        assert!((44. ..56.).contains(&rect.width()), "{name} {rect:?}");
+        assert!(rect.left() >= 0. && rect.right() <= 560., "{name} {rect:?}");
+    }
+
+    let mut panel = Panel::new(keys, true, window(320.));
+    for _ in 0..9 {
+        panel.pass([pad_press(top_ui::PadAction::Right)]);
+    }
+    // The scroll is animated.
+    let mut shown = panel.pass([]);
+    for _ in 0..60 {
+        shown = panel.pass([]);
+    }
+    let on_screen = caps_on_screen(&shown, keys);
+    let (_, last) = on_screen.iter().find(|(name, _)| name == "0").unwrap();
+    assert!((last.width() - 44.).abs() < 0.1, "{last:?}");
+    assert!(last.left() >= 0. && last.right() <= 320., "{last:?}");
+}
+
+/// A controller's first press that closes is the last one the window takes.
+#[test]
+fn nothing_is_pressed_after_the_press_that_closes() {
+    use top_ui::{PadAction, keypad::KeypadAction};
+
+    let mut panel = Panel::new(PANELS[1], true, None);
+    panel.pass([pad_press(PadAction::Back), pad_press(PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [KeypadAction::Close]);
+
+    let mut panel = Panel::new(PANELS[1], true, None);
+    panel.pass([PadAction::Confirm, PadAction::Right, PadAction::Confirm].map(pad_press));
+    assert_eq!(
+        panel.taken(),
+        [keys_held(&[0]), keys_held(&[]), KeypadAction::Close]
+    );
+}
+
+/// A device that goes away with a key held is told that the key is up.
+#[test]
+fn a_device_that_leaves_lets_its_keys_go() {
+    use top_ui::keypad::{KeypadAction, KeypadModel};
+
+    let mut panel = Panel::new(&WIDE_KEYBOARD, true, None);
+    panel.pass([pad_press(top_ui::PadAction::Down)]);
+    panel.pass([pad_press(top_ui::PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [keys_held(&[200])]);
+    let Panel {
+        gallery, keypad, ..
+    } = &mut panel;
+    let mut actions = Vec::new();
+    gallery.page([], |ui| {
+        actions.extend(keypad.show(
+            ui.ctx(),
+            &KeypadModel {
+                devices: &[],
+                labels: None,
+                picture: None,
+                picture_problem: None,
+                calibrate: false,
+            },
+        ));
+    });
+    assert_eq!(actions, [keys_held(&[]), KeypadAction::Close]);
+    assert!(!keypad.is_open());
+}
+
+/// Two devices of different kinds share the window, and choosing one lets the
+/// keys of the other go.
+#[test]
+fn the_window_offers_the_keys_of_the_chosen_device() {
+    use top_host_api::{DevicePath, KeySet};
+    use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
+
+    let mut gallery = gallery();
+    let mut keypad = Keypad::default();
+    keypad.open(false);
+    let model = KeypadModel {
+        devices: &[
+            (DevicePath::port(0), &WIDE_KEYBOARD),
+            (DevicePath::CONSOLE, &top_session::jag::KEYPAD),
+        ],
+        labels: None,
+        picture: None,
+        picture_problem: None,
+        calibrate: false,
+    };
+    let mut actions = Vec::new();
+    let mut draw = |ui: &mut egui::Ui| actions.extend(keypad.show(ui.ctx(), &model));
+    gallery.page([], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    assert!(shown.find(Role::Button, "#").is_none());
+    // A click leaves Shift held.
+    gallery.page([shown.click(Role::Button, "SHIFT")], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    gallery.page([shown.click(Role::Button, "Console")], &mut draw);
+    gallery.page([], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    assert!(shown.find(Role::Button, "SHIFT").is_none());
+    gallery.page([shown.click(Role::Button, "#")], &mut draw);
+    let console = |keys| KeypadAction::Keys {
+        path: DevicePath::CONSOLE,
+        keys,
+    };
+    assert_eq!(
+        actions,
+        [
+            keys_held(&[200]),
+            keys_held(&[]),
+            console(KeySet::EMPTY.with(11)),
+            console(KeySet::EMPTY),
+        ]
+    );
+}
+
 /// The Jaguar keypad: neutral, with a player's overlay picture, and with a
 /// picture that cannot be read.
 #[test]
 fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
-    use top_ui::keypad::{Keypad, KeypadKind, KeypadModel};
+    use top_ui::keypad::{Keypad, KeypadModel};
 
     // GOLDEN: `design-jaguar-keypad.png`, `design-jaguar-keypad-overlay.png`
     // and `design-jaguar-keypad-problem.png` via TOP_UI_DUMP. Not stored in
@@ -6469,11 +7304,11 @@ fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
             actions.extend(keypad.show(
                 ui.ctx(),
                 &KeypadModel {
-                    kind: KeypadKind::Jaguar,
-                    ports: &[0],
+                    devices: &[(top_host_api::DevicePath::port(0), &top_session::jag::KEYPAD)],
                     labels: None,
                     picture: picture.as_ref(),
                     picture_problem: problem,
+                    calibrate: false,
                 },
             ));
         };
@@ -6645,5 +7480,36 @@ fn jaguar_launch_refusals() {
         });
         shown.node(Role::Dialog, title);
         shown.dump(scene);
+    }
+}
+
+#[test]
+fn atari_xegs_console_bar_and_on_screen_keyboard() {
+    let mut gallery = gallery();
+    let board = BoardReading {
+        short: "8K",
+        full: "8 KB cartridge. From the cartridge header.",
+        console: Some(ConsoleReading::xegs(true)),
+        ..ATARI_BOARD
+    };
+    let state = gallery.settled(atari(&EMPTY, &board));
+    for name in ["Reset", "Start", "Select", "Option", "On-screen keyboard"] {
+        state.node(Role::Button, name);
+    }
+    state.node(Role::CheckBox, "Keyboard");
+    state.dump("xegs-console-bar");
+
+    let mut keyboard = A8Keyboard::default();
+    keyboard.open(true);
+    for (attached, scene) in [(true, "xegs-keyboard"), (false, "xegs-keyboard-unplugged")] {
+        let keys = A8KeyboardModel { attached };
+        let mut draw = |ui: &mut egui::Ui| {
+            keyboard.show(ui.ctx(), keys);
+        };
+        gallery.page([], &mut draw);
+        let state = gallery.see().page([], &mut draw);
+        state.node(Role::Button, "Return");
+        assert_eq!(state.find(Role::Button, "Plug in").is_some(), !attached);
+        state.dump(scene);
     }
 }

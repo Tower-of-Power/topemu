@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video generator: register file, cell and sprite formats, tile decode,
-//! palette rules and windows. The dot renderer comes with ticket VID1 and
-//! later; nothing here draws. Citation numbers refer to the crate header.
+//! palette rules and windows. `line` composes a line and `beam` has the clock
+//! at which each register and each byte of RAM counts. Citation numbers refer
+//! to the crate header.
 
+pub mod beam;
+pub mod line;
 pub mod regs;
 pub mod sprite;
 pub mod tile;
 
+pub use beam::Beam;
+pub use line::{LINE_DOTS, compose_layers, dot_colour};
 pub use regs::{DisplayControl, IconLatch, LcdControl, LcdIcons, Registers};
 pub use sprite::{LineSprites, SPRITES_PER_LINE, SpriteEntry, select_line};
 pub use tile::{TileFormat, packed4_row, planar2_row, planar4_row};
@@ -23,16 +28,17 @@ pub const SPRITE_TABLE_BYTES: u16 = 0x200;
 pub const PALETTE_RAM: u16 = 0xFE00;
 
 /// The four video modes selected by port `0x60` (crate header quirk 5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, top_state::Pod)]
+#[repr(u8)]
 pub enum VideoMode {
     /// Shade table and palette ports, 2-bit tiles.
-    Mono,
+    Mono = 0,
     /// Palette RAM, 2-bit tiles.
-    Colour2,
+    Colour2 = 1,
     /// Palette RAM, 4-bit planar tiles.
-    Colour4Planar,
+    Colour4Planar = 2,
     /// Palette RAM, 4-bit packed tiles.
-    Colour4Packed,
+    Colour4Packed = 3,
 }
 
 impl VideoMode {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The controller screens of a running game: the on-screen keypad and the
-//! player's picture over it (Atari 5200 and Jaguar), and the 5200's joystick
-//! calibration.
+//! player's picture over it (Atari 5200, Jaguar and the keyboard of the
+//! Odyssey²), and the 5200's joystick calibration.
 
 use std::{
     io::{self, Cursor},
@@ -9,20 +9,24 @@ use std::{
     sync::mpsc,
 };
 
-use top_host_api::a5200::Profile;
+use top_host_api::{DeviceKeys, DevicePath, KeySet, a5200::Profile};
 use top_i18n::t;
 use top_runtime::{
     Command,
-    input::{self, A5200_JACKS, A5200Method, Layout, StickCalibration},
+    family::FAMILIES,
+    input::{InputProvider, StickCalibration},
+};
+use top_session::{
+    A5200_KEYPAD, jag::KEYPAD as JAG_KEYPAD, odyssey2::KEYBOARD as ODYSSEY2_KEYBOARD,
 };
 use top_ui::{
     ColorImage, TextureHandle, TextureOptions, Ui,
     calibration::{Calibration, CalibrationAction, CalibrationModel},
-    keypad::{Keypad, KeypadAction, KeypadKind, KeypadModel},
+    keypad::{Keypad, KeypadAction, KeypadModel},
     shell::ShellCommand,
 };
 
-use super::Desktop;
+use super::{Desktop, declared_controls::plugged_keys};
 use crate::launch::a5200 as launch;
 
 /// The largest picture file read, and the largest side drawn from it.
@@ -33,16 +37,18 @@ const PICTURE_SIDE: u32 = 4096;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct A5200Running {
     /// The controllers in the jacks.
-    pub profiles: [Profile; A5200_JACKS],
+    pub profiles: [Profile; launch::JACKS],
     /// The catalogue's key names for the game.
     pub labels: Option<&'static str>,
 }
 
 impl A5200Running {
-    fn ports(&self) -> Vec<u8> {
-        (0_u8..)
+    fn ports(&self) -> Vec<DevicePath> {
+        (0..)
             .zip(self.profiles)
-            .filter_map(|(port, profile)| (profile != Profile::Disconnected).then_some(port))
+            .filter_map(|(port, profile)| {
+                (profile != Profile::Disconnected).then_some(DevicePath::port(port))
+            })
             .collect()
     }
 }
@@ -55,39 +61,108 @@ struct Picture {
 
 /// The per-game option naming the player's picture above a Jaguar keypad.
 const JAG_OVERLAY_KEY: &str = "jag_keypad_overlay";
+/// The same for the Odyssey² keyboard, whose games came with overlays.
+const ODYSSEY2_OVERLAY_KEY: &str = "odyssey2_keyboard_overlay";
 
-const fn overlay_key(kind: KeypadKind) -> &'static str {
+/// The games that have a panel of keys on screen. The Jaguar and
+/// the Odyssey² still have a command of their own to the runtime (ADR-0067 step
+/// 4a).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum KeypadKind {
+    Atari5200,
+    Jaguar,
+    /// The keyboard is part of the console.
+    Odyssey2,
+    /// A family that declares its ports, with the keys of its first device.
+    Declared(&'static DeviceKeys),
+}
+
+impl KeypadKind {
+    const fn keys(self) -> &'static DeviceKeys {
+        match self {
+            Self::Atari5200 => &A5200_KEYPAD,
+            Self::Jaguar => &JAG_KEYPAD,
+            Self::Odyssey2 => &ODYSSEY2_KEYBOARD,
+            Self::Declared(keys) => keys,
+        }
+    }
+
+    /// The option with the player's picture (ADR-0067 C3).
+    fn overlay_key(self) -> String {
+        match self {
+            Self::Atari5200 => launch::OVERLAY_KEY.into(),
+            Self::Jaguar => JAG_OVERLAY_KEY.into(),
+            Self::Odyssey2 => ODYSSEY2_OVERLAY_KEY.into(),
+            Self::Declared(keys) => format!("card.{}", keys.key),
+        }
+    }
+}
+
+/// The panel of a running game: the devices with keys, and the catalogue's
+/// names for them.
+type RunningKeypad = (
+    KeypadKind,
+    Vec<(DevicePath, &'static DeviceKeys)>,
+    Option<&'static str>,
+);
+
+/// The jack a path names. These controllers sit directly in the console.
+fn jack(path: DevicePath) -> u8 {
+    u8::try_from(path.port).unwrap_or(0)
+}
+
+/// The runtime command for the keys held on screen. No code of the two older
+/// panels is above 63, and none of a Jaguar keypad above 15.
+pub(super) fn keys_command(kind: KeypadKind, path: DevicePath, down: KeySet) -> Command {
+    let port = jack(path);
+    let [keys, ..] = down.0;
+    let pad = u16::try_from(keys).unwrap_or(0);
     match kind {
-        KeypadKind::Atari5200 => launch::OVERLAY_KEY,
-        KeypadKind::Jaguar => JAG_OVERLAY_KEY,
+        KeypadKind::Jaguar => Command::JagKeypad { port, keys: pad },
+        KeypadKind::Odyssey2 => Command::Odyssey2Keyboard(keys),
+        KeypadKind::Atari5200 | KeypadKind::Declared(_) => Command::PanelKeys { path, down },
     }
 }
 
 impl super::Running {
     /// The Jaguar ports whose controller has a keypad: the pad, Team Tap and
     /// the two rotaries.
-    pub(super) fn jag_keypad_ports(&self) -> Vec<u8> {
+    fn jag_keypad_ports(&self) -> Vec<DevicePath> {
         if self.family != top_content::Family::Jaguar {
             return Vec::new();
         }
         let status = self.core.runtime.status();
-        (0_u8..)
+        (0..)
             .zip([status.port_one_device, status.port_two_device])
             .filter_map(|(port, device)| {
                 (1..=4)
                     .contains(&device.unwrap_or_default())
-                    .then_some(port)
+                    .then_some(DevicePath::port(port))
             })
             .collect()
     }
 
-    /// The keypad this game's controllers have, and the ports that have it.
-    fn keypad(&self) -> Option<(KeypadKind, Vec<u8>, Option<&'static str>)> {
+    /// The keypad this game's controllers have, and the places that have it.
+    pub(super) fn keypad(&self) -> Option<RunningKeypad> {
+        let of = |kind: KeypadKind, ports: Vec<DevicePath>, labels| {
+            let devices = ports.into_iter().map(|path| (path, kind.keys())).collect();
+            Some((kind, devices, labels))
+        };
         if let Some(running) = self.a5200 {
-            return Some((KeypadKind::Atari5200, running.ports(), running.labels));
+            return of(KeypadKind::Atari5200, running.ports(), running.labels);
         }
-        let ports = self.jag_keypad_ports();
-        (self.family == top_content::Family::Jaguar).then_some((KeypadKind::Jaguar, ports, None))
+        if self.family == top_content::Family::Odyssey2 {
+            return of(KeypadKind::Odyssey2, vec![DevicePath::port(0)], None);
+        }
+        if self.family == top_content::Family::Jaguar {
+            return of(KeypadKind::Jaguar, self.jag_keypad_ports(), None);
+        }
+        let (_, family) = FAMILIES
+            .iter()
+            .find(|(family, _)| *family == self.family && self.hosted.is_none())?;
+        let devices = plugged_keys(family.ports(), &self.core.runtime.status().ports);
+        let &(_, keys) = devices.first()?;
+        Some((KeypadKind::Declared(keys), devices, None))
     }
 }
 
@@ -103,8 +178,9 @@ pub(super) struct A5200Desk {
 
 /// What a pass of the screens reads.
 pub(super) struct A5200Model {
-    kind: KeypadKind,
-    ports: Vec<u8>,
+    devices: Vec<(DevicePath, &'static DeviceKeys)>,
+    /// The game's controllers have a stick to calibrate.
+    calibrate: bool,
     labels: Option<&'static str>,
     picture: Option<PathBuf>,
     /// The raw position of the stick being calibrated.
@@ -144,7 +220,7 @@ impl A5200Desk {
             ShellCommand::CalibrateStick => {
                 // The port the open keypad shows, else the first one.
                 let port = if self.keypad.is_open() {
-                    self.keypad.port()
+                    jack(self.keypad.path())
                 } else {
                     0
                 };
@@ -165,11 +241,12 @@ impl A5200Desk {
         let mut actions = A5200Actions::default();
         if let Some((port, calibration)) = &mut self.calibration {
             let port = *port;
+            let title = t!("calibration-title", port = i64::from(port) + 1);
             actions.calibration = calibration
                 .show(
                     ui,
                     CalibrationModel {
-                        port,
+                        title: &title,
                         position: model.position,
                         least_travel: StickCalibration::MIN_TRAVEL,
                     },
@@ -188,11 +265,11 @@ impl A5200Desk {
             actions.keypad = self.keypad.show(
                 ui.ctx(),
                 &KeypadModel {
-                    kind: model.kind,
-                    ports: &model.ports,
+                    devices: &model.devices,
                     labels: model.labels,
                     picture,
                     picture_problem: problem,
+                    calibrate: model.calibrate,
                 },
             );
         }
@@ -226,7 +303,7 @@ impl A5200Desk {
 }
 
 /// A PNG file as a picture, or `None` when it cannot be shown.
-fn read_picture(path: &Path) -> Option<ColorImage> {
+pub(super) fn read_picture(path: &Path) -> Option<ColorImage> {
     let file = std::fs::metadata(path).ok()?;
     if !file.is_file() || file.len() > PICTURE_BYTES {
         return None;
@@ -266,29 +343,22 @@ fn decode_picture(bytes: &[u8]) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(size, &rgba))
 }
 
-impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// What the screens read this pass, while one is open.
     pub(super) fn a5200_model(&self) -> Option<A5200Model> {
         let game = self.game.as_ref()?;
-        let (kind, ports, labels) = game.keypad()?;
+        let (kind, devices, labels) = game.keypad()?;
         if !self.a5200.is_open() {
             return None;
         }
         let position = self.a5200.calibration.as_ref().map_or([0; 2], |(port, _)| {
-            let jack = usize::from(*port);
-            let method = launch::sticks(&self.config.settings, &game.key)
-                .get(jack)
-                .map_or(A5200Method::Analog, |stick| stick.method);
-            let bindings = self.binding_layer(Layout::Atari5200, Some(&game.key));
-            let (controller, axis) = input::a5200_stick_source(&bindings, jack, method);
-            let sticks = self.input.clone().raw_sticks();
-            [sticks[controller][axis], sticks[controller][axis + 1]]
+            self.raw_stick(self.port_stick(DevicePath::port((*port).into())))
         });
         Some(A5200Model {
-            kind,
-            ports,
+            devices,
+            calibrate: kind == KeypadKind::Atari5200,
             labels,
-            picture: launch::option(&self.config.settings, &game.key, overlay_key(kind))
+            picture: launch::option(&self.config.settings, &game.key, &kind.overlay_key())
                 .map(PathBuf::from),
             position,
         })
@@ -298,12 +368,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn handle_a5200(&mut self, actions: A5200Actions) {
         for action in actions.keypad {
             match action {
-                KeypadAction::Keys { port, keys } => self.send_keys(port, keys),
+                KeypadAction::Keys { path, keys } => self.send_keys(path, keys),
                 KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
                 KeypadAction::RemovePicture => self.set_a5200_picture(None),
-                KeypadAction::Calibrate { port } => {
-                    if let Some(KeypadAction::Keys { port, keys }) = self.a5200.calibrate(port) {
-                        self.send_keys(port, keys);
+                KeypadAction::Calibrate { path } => {
+                    if let Some(KeypadAction::Keys { path, keys }) =
+                        self.a5200.calibrate(jack(path))
+                    {
+                        self.send_keys(path, keys);
                     }
                 }
                 KeypadAction::Close => {}
@@ -311,21 +383,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if let Some((port, action)) = actions.calibration {
             self.a5200.calibration = None;
-            self.store_calibration(usize::from(port), action);
+            self.store_stick(self.port_stick(DevicePath::port(port.into())), action);
         }
     }
 
-    /// Tell the running game which on-screen keys are held on a port.
-    fn send_keys(&mut self, port: u8, keys: u16) {
-        let Some(game) = &self.game else {
-            return;
-        };
-        let command = if game.a5200.is_some() {
-            Command::A5200Keypad { port, keys }
-        } else {
-            Command::JagKeypad { port, keys }
-        };
-        self.send_controller(command);
+    /// Tell the running game which on-screen keys are held on a controller.
+    fn send_keys(&mut self, path: DevicePath, keys: KeySet) {
+        if let Some((kind, ..)) = self.game.as_ref().and_then(super::Running::keypad) {
+            self.send_controller(keys_command(kind, path, keys));
+        }
     }
 
     fn send_controller(&mut self, command: Command) {
@@ -334,47 +400,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         if let Err(error) = game.core.send(command) {
             self.report(error);
-        }
-    }
-
-    /// Calibration belongs to the player's controller, so it is saved for
-    /// every game.
-    fn store_calibration(&mut self, jack: usize, action: CalibrationAction) {
-        let Some(&name) = launch::CALIBRATION_KEYS.get(jack) else {
-            return;
-        };
-        let value = match action {
-            CalibrationAction::Cancel => return,
-            CalibrationAction::UseDefaults => None,
-            CalibrationAction::Save(travel) => Some(
-                StickCalibration {
-                    centre: travel.centre,
-                    min: travel.min,
-                    max: travel.max,
-                }
-                .to_setting(),
-            ),
-        };
-        match value {
-            Some(value) => {
-                self.config.settings.options.insert(name.into(), value);
-            }
-            None => {
-                self.config.settings.options.remove(name);
-            }
-        }
-        // A value saved for one game would hide the new one.
-        let key = self.game.as_ref().map(|game| game.key.clone());
-        if let Some(game) = key
-            .as_ref()
-            .and_then(|key| self.config.settings.game_options.get_mut(key))
-        {
-            game.remove(name);
-        }
-        self.save_config();
-        if let Some(key) = key {
-            let sticks = launch::sticks(&self.config.settings, &key);
-            self.send_controller(Command::A5200Sticks(sticks));
         }
     }
 
@@ -398,9 +423,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .entry(key.clone())
             .or_default();
         if let Some(path) = path {
-            options.insert(overlay_key(kind).into(), path.into());
+            options.insert(kind.overlay_key(), path.into());
         } else {
-            options.remove(overlay_key(kind));
+            options.remove(&kind.overlay_key());
             if options.is_empty() {
                 self.config.settings.game_options.remove(&key);
             }
@@ -455,7 +480,35 @@ mod tests {
             ],
             labels: None,
         };
-        assert_eq!(running.ports(), [0, 2]);
+        assert_eq!(running.ports(), [DevicePath::port(0), DevicePath::port(2)]);
+    }
+
+    #[test]
+    fn every_key_of_a_panel_reaches_the_command_of_its_game() {
+        for kind in [
+            KeypadKind::Atari5200,
+            KeypadKind::Jaguar,
+            KeypadKind::Odyssey2,
+            KeypadKind::Declared(&ODYSSEY2_KEYBOARD),
+        ] {
+            for key in kind.keys().keys {
+                let bit = 1_u64 << key.code;
+                let pad = u16::try_from(bit);
+                let expected = match kind {
+                    KeypadKind::Jaguar => Command::JagKeypad {
+                        port: 1,
+                        keys: pad.unwrap(),
+                    },
+                    KeypadKind::Odyssey2 => Command::Odyssey2Keyboard(bit),
+                    KeypadKind::Atari5200 | KeypadKind::Declared(_) => Command::PanelKeys {
+                        path: DevicePath::port(1),
+                        down: KeySet::EMPTY.with(key.code),
+                    },
+                };
+                let sent = keys_command(kind, DevicePath::port(1), KeySet::EMPTY.with(key.code));
+                assert_eq!(format!("{sent:?}"), format!("{expected:?}"));
+            }
+        }
     }
 
     #[test]

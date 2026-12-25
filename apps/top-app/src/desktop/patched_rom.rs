@@ -30,7 +30,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some(image) = game.patched.clone() else {
             return Ok(());
         };
-        let source = game.source.clone();
+        let Some(source) = game.locator.file().cloned() else {
+            return Ok(());
+        };
         let extension = extension(&source);
         let name = format!("{}.{extension}", file_stem(&game.title));
         let (send, receive) = std::sync::mpsc::channel();

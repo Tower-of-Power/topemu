@@ -64,7 +64,7 @@ fn mcp_load_uses_xegs_options_and_keeps_playing_after_a_refused_replacement() {
         {"tool":"session.load_rom", "arguments":{"path":"cart.car","system":"a8",
             "a8":{"testboot":"os.bin","cart_type":1,"video":"pal","seed":"4711",
                 "port1":"joystick","port2":"paddles","rom_cheats":["100:12"],"frames":1}},
-            "expect":{"system":"Atari XEGS","debugger":false}},
+            "expect":{"system":"Atari XEGS","debugger":true}},
         {"tool":"session.load_rom", "arguments":{"path":"-","system":"a8",
             "a8":{"testboot":"os.bin","port2":"invalid"}}, "expect_error":"paddles"},
         {"tool":"run.step_frames", "arguments":{"frames":2},"expect":{"frames":2,"startFrame":1,"targetFrame":3}}
@@ -104,4 +104,46 @@ fn headless_cli_refusals_name_firmware_and_cartridge_inputs() {
         assert!(!output.status.success(), "{stderr}");
         assert!(stderr.contains(reason), "{stderr}");
     }
+}
+
+#[test]
+fn mcp_traces_and_exports_a_project_authored_xegs_cartridge() {
+    let dir = tempfile::tempdir().unwrap();
+    firmware(dir.path());
+    let os = dir.path().join("os.bin");
+    let mut image = fs::read(&os).unwrap();
+    image[0x1800..0x1803].copy_from_slice(&[0x4c, 0x00, 0xa0]); // JMP $A000
+    fs::write(os, image).unwrap();
+    let mut cart = vec![0xea; 0x2000];
+    cart[..5].copy_from_slice(&[0xa9, 0x42, 0x4c, 0x00, 0xa0]); // LDA #$42; JMP $A000
+    fs::write(dir.path().join("cart.car"), cart).unwrap();
+
+    let script = json!({"steps":[
+        {"tool":"session.load_rom", "arguments":{"path":"cart.car","system":"a8",
+            "a8":{"testboot":"os.bin","cart_type":1}}},
+        {"tool":"trace.enable", "arguments":{"cpu":"sally","length":16,"registers":true}},
+        {"tool":"disasm.start", "arguments":{"cpu":"sally"}},
+        {"tool":"run.step_frames", "arguments":{"frames":1}},
+        {"tool":"trace.get", "arguments":{"cpu":"sally","limit":16}},
+        {"tool":"cdl.get", "arguments":{"memory":"Cartridge ROM","offset":0,"length":2}},
+        {"tool":"cdl.stop"},
+        {"tool":"disasm.export", "arguments":{"format":"asm","path":"cart.asm"}},
+        {"tool":"trace.disable"}
+    ]});
+    fs::write(dir.path().join("script.json"), script.to_string()).unwrap();
+    let result = report(&run(dir.path(), &["--mcp-script", "script.json"]));
+    assert_eq!(result["completed"], 9);
+    let trace = result["results"][4]["result"]["entries"]
+        .as_array()
+        .unwrap();
+    assert!(trace.iter().any(|entry| {
+        entry["pc"] == 0xa000 && entry["bank"] == 0 && entry["text"] == "LDA #$42"
+    }));
+    let coverage = &result["results"][5]["result"]["bytes"];
+    assert_eq!(coverage[0]["opcode"], true);
+    assert_eq!(coverage[1]["code"], true);
+    assert_eq!(coverage[1]["opcode"], false);
+    let asm = fs::read_to_string(dir.path().join("cart.asm")).unwrap();
+    assert!(asm.contains("Atari XEGS cartridge payload"));
+    assert!(asm.contains("LDA #$42"));
 }

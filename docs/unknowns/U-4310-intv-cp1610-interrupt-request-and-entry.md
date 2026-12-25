@@ -1,7 +1,7 @@
 ---
 system: intv
 component: "CP1610"
-question: "Is the maskable interrupt request latched on its edge or sampled as a level, and what is the exact machine-cycle sequence of interrupt entry and of reset?"
+question: "Does interrupt entry take the 9 cycles of the CP-1600 manual on a CP1610, and where are the idle cycles of a stack read, a jump and a taken branch?"
 impact: medium
 impact_note: "interrupt latency seen by every frame handler"
 filed_from: "[CP1610 processor](../../crates/top-cp1610/src/lib.rs)"
@@ -9,8 +9,8 @@ filed_from: "[CP1610 processor](../../crates/top-cp1610/src/lib.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4310 — CP1610: interrupt request latching and entry sequence
 
-- **Question** — Is the maskable interrupt request latched on its edge or sampled as a level, and what is the exact machine-cycle sequence of interrupt entry and of reset?
-- **Why it matters** — The video chip holds its request for thousands of cycles while the handler runs with interrupts still enabled. A level-sampled request would re-enter after the handler's first interruptible instruction; the cycle count of entry shifts every frame handler against the video timing.
-- **What the references say** — The Intellivision Wiki states that the request is held for 3 791 cycles and that entry does not change the interrupt enable latch (single-source), which implies edge latching inside the processor (inferred). The General Instrument CP-1600 manual has the timing diagrams for interrupt and reset entry (official); they were not transcribed in the research session.
-- **How it could be settled** — Transcribe the manual's interrupt and reset timing diagrams (plan ticket A3). Confirm edge latching with a probe program that leaves interrupts enabled inside its handler and counts entries per frame.
-- **Current implementation choice** — The request is latched on its asserting edge and consumed when taken. Entry issues INTAK, an idle cycle, DW, DWS, an idle cycle, IAB and an idle cycle; reset issues IAB and an idle cycle. Both sequences are provisional.
+- **Question** — Does interrupt entry take the 9 cycles of the CP-1600 manual on a CP1610, and where are the idle cycles of a stack read, a jump and a taken branch?
+- **Why it matters** — The length of entry shifts every frame handler against the video timing, and the position of the acknowledge inside it decides when the video registers open.
+- **What the references say** — Settled since filing: a maskable request is taken once per assertion and forgotten when the video chip ends it (the reference emulator and MAME agree). The CP-1600 manual (May 1975, §2.3) draws interrupt entry as INTAK, idle, DW, DWS, idle, IAB and three idle cycles, and reset as an idle cycle, IAB and three idle cycles (official). MAME also charges 9 cycles for entry; the reference emulator charges 12. The manual draws the direct and indirect reads and the indirect write, but not the other instructions. It honours bus requests before interrupt requests, samples both in the first quarter of a cycle, and gives INTAK as the sign that an interrupt was accepted (§2.2 C.5 and C.6). It also shows two idle cycles between the end of a bus request and the next address cycle.
+- **How it could be settled** — Record the bus phase lines of a console with a logic analyser over an interrupt, a stack read, a jump and a taken branch.
+- **Current implementation choice** — The sequences of the manual. The idle cycles of a stack read come before the read, those of a jump and a taken branch at the end. Two idle cycles follow the end of a bus request, and the video chip takes INTAK as the acknowledge (ADR-0050 §4).

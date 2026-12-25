@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Joint Exact frontier and cooperative Play windows (32xcd-composition.md, D3/D6).
 use super::{Machine, Profile};
-use crate::x32::cooperative::{deliver_play_irqs, next_irq};
+use crate::mcd::MegaCdUnit;
 use crate::x32::map::CartridgeSlot;
-use crate::{Exec, Execution, RunFault, Time, x32::Serial};
+use crate::x32::{S32xUnit, Serial};
+use crate::{Exec, Execution, RunFault, Time};
 
 impl Machine {
     pub(super) fn advance<X: Exec>(
@@ -35,59 +36,31 @@ impl Machine {
         let mut cd = self.expansion.port(&config.cd);
         let link = &mut self.slot.link;
         if config.profile == Profile::Play {
-            return cd.advance_slices::<false, true, _>(
+            return cd.advance_slices::<false, S32xUnit, _>(
                 &mut self.md,
                 exec,
                 from,
                 target,
                 |md, exec, at, limit, slice_end, mut port| {
-                    deliver_play_irqs(&mut link.irq_edges, &mut link.map, at);
-                    let irq = next_irq(&link.irq_edges);
-                    let mut window = self.slot.island.play_window(
-                        &mut link.map,
+                    self.slot.island.play_step::<MegaCdUnit, _, PRO>(
+                        md,
+                        link,
                         config.overlay.as_slice(),
                         config.service,
-                    );
-                    let mut cursor = at;
-                    exec.fault_window(at, limit.min(irq), |exec, start| {
-                        cursor = md.run_32xcd::<_, true, PRO>(
-                            exec,
-                            start,
-                            &mut window,
-                            &mut port,
-                            config.slot,
-                        );
-                    });
-                    let changes = window.changes;
-                    if let Some((released, edge)) = changes.reset {
-                        self.slot.island.old_reset_tail::<PRO>(
-                            md,
-                            &mut link.map,
-                            released,
-                            edge,
-                            exec,
-                        );
-                    }
-                    if changes.timing_changed {
-                        self.slot.island.rephase_play(md, cursor, exec.exec.hooks());
-                    }
-                    // A CD post or forced effect alone is not a Main offer.
-                    // Keep the cadence and the slice's grant disposition intact.
-                    if cursor == slice_end
-                        || cursor == irq
-                        || changes.map_changed.is_some()
-                        || changes.reset.is_some()
-                        || changes.timing_changed
-                        || exec.device_stop.is_some()
-                    {
-                        md.cooperative_tail::<PRO>(
-                            &mut self.slot.island,
-                            &mut link.map,
-                            cursor,
-                            exec,
-                        );
-                    }
-                    cursor
+                        exec,
+                        at,
+                        limit,
+                        slice_end,
+                        |md, exec, start, window| {
+                            md.run_32xcd::<_, true, PRO>(
+                                exec,
+                                start,
+                                window,
+                                &mut port,
+                                config.slot,
+                            )
+                        },
+                    )
                 },
             );
         }
@@ -117,7 +90,7 @@ impl Machine {
                     main_service: config.service,
                     corrected_wdt: false,
                 }
-                .run_adapter::<true, _>(exec, at, limit, Some(port))
+                .run_adapter::<MegaCdUnit, _>(exec, at, limit, Some(port))
             },
         );
         self.md.materialize_adapter(exec);

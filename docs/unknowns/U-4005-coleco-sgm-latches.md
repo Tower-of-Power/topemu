@@ -13,4 +13,4 @@ filed_from: "[top-coleco](../../crates/top-coleco/src/sgm.rs) (ColecoVision skel
 - **Why it matters** — Detection code and games that reset without a power cycle depend on these.
 - **What the references say** — The vendor's notes, relayed second-hand, give the two ports, the bits, that the upper RAM is off by default and that software should not touch the enable port again.
 - **How it could be settled** — The vendor's technical notes, the reference emulators, a probe program on hardware.
-- **Current implementation choice** — Both latches clear at power-on (firmware visible, upper RAM off), the five ports are matched exactly, nothing reads back and RAM keeps its contents.
+- **Current implementation choice** — Both latches clear at power-on and when the console's reset signal goes active (firmware visible, upper RAM off), as in the reference emulator, the five ports are matched exactly, nothing reads back and RAM keeps its contents.

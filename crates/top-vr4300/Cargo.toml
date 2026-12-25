@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "NEC VR4300 64-bit MIPS III CPU for TopEmu"
 
 [dependencies]
+top-softfloat = { path = "../top-softfloat" }
 top-state = { path = "../top-state" }
 
 [lints]
@@ -15,3 +16,4 @@ workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-softfloat"]

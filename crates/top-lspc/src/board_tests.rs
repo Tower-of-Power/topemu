@@ -486,3 +486,229 @@ fn restored_deadlines_are_checked_on_the_chips_own_grid() {
     assert!(!state.valid_on(BoardGrid::NGCD, 84));
     assert_eq!(Lspc::with_grid(grid).config(), &grid);
 }
+
+#[test]
+fn pal_grid_geometry_mode_bit_and_slots_in_ticks() {
+    let master = 16_000_u64;
+    let dot = 4 * master;
+    let line = 384 * dot;
+    let field = 312 * line;
+    let grid = BoardGrid::new_pal(DomainId::NgAes, master);
+
+    assert!(grid.is_pal());
+    assert_eq!(
+        (
+            grid.lines(),
+            grid.active_height(),
+            grid.first_visible_line(),
+            grid.field_cut_line(),
+            grid.v_start(),
+            grid.field()
+        ),
+        (312, 256, 56, 0, 0x0c8, field)
+    );
+    assert_eq!(grid.vblank_slot(), 58 * master);
+    assert_eq!(grid.animation_slot(), 56 * line + 58 * master);
+    assert_eq!(grid.first_render(), 54 * line + 1_146 * master);
+    assert_eq!(grid.last_render(), 311 * line + 1_146 * master);
+
+    let store = Store::new();
+    let graphics = store.graphics();
+    let mut chip = Lspc::with_grid(grid);
+
+    // Readable V starts at $0C8, carries PAL bit 3 = 1, advances at label 1,424,
+    // crosses $0FF -> $100 at line 55, and wraps $1FF -> $0C8 at line 311.
+    let mode0 = chip.port_read(6, 0);
+    assert_eq!(mode0 >> 7, 0x0c8);
+    assert_eq!(mode0 & 0x0008, 0x0008);
+    assert_eq!(chip.port_read(6, 1_424 * master - 1) >> 7, 0x0c8);
+    assert_eq!(chip.port_read(6, 1_424 * master) >> 7, 0x0c9);
+    assert_eq!(chip.port_read(6, 55 * line) >> 7, 0x0ff);
+    assert_eq!(chip.port_read(6, 55 * line + 1_424 * master) >> 7, 0x100);
+    assert_eq!(chip.port_read(6, 311 * line) >> 7, 0x1ff);
+    assert_eq!(chip.port_read(6, 311 * line + 1_424 * master) >> 7, 0x0c8);
+
+    // VBlank fires at line 0 ($0C8) label 58; auto-animation at line 56 ($100) label 58.
+    assert_eq!(chip.next(0), 58 * master);
+    assert_eq!(
+        chip.service(58 * master, &graphics),
+        Events {
+            timer: false,
+            vblank: true
+        }
+    );
+    assert_eq!(chip.next(58 * master + 1), 56 * line + 58 * master);
+    assert_eq!(chip.port_read(6, 58 * master) & 7, 0);
+    assert_eq!(
+        chip.service(56 * line + 58 * master, &graphics),
+        Events::default()
+    );
+    assert_eq!(chip.port_read(6, 56 * line + 58 * master) & 7, 1);
+
+    // Raising MODE bit 6 while inside PAL VBlank (V < $100) reloads immediately.
+    let mut chip = Lspc::with_grid(grid);
+    chip.port_write(8, 0, 0);
+    chip.port_write(10, 50, 0);
+    chip.port_write(6, 0x50, 10 * line);
+    assert_eq!(chip.timer_deadline(), 10 * line + 50 * dot);
+
+    // Beam flags follow PAL VBlank (lines 0..56) and VSYNC (~16..24).
+    assert!(Beam::on(grid, 0).vblank);
+    assert!(!Beam::on(grid, 0).vsync);
+    assert!(Beam::on(grid, 16 * line).vsync);
+    assert!(!Beam::on(grid, 24 * line).vsync);
+    assert!(Beam::on(grid, 55 * line).vblank);
+    assert!(!Beam::on(grid, 56 * line).vblank);
+    assert!(!Beam::on(grid, 311 * line).vblank);
+}
+
+#[test]
+fn pal_active_window_renders_256_lines_and_all_32_fix_rows() {
+    let grid = BoardGrid::new_pal(DomainId::NgAes, 16_000);
+    let mut store = Store::new();
+    // Solid fix tile 1 with pen 1 (low nibble of each byte).
+    store.fix[32..64].fill(0x11);
+    let graphics = store.graphics();
+
+    let mut chip = Lspc::with_grid(grid);
+    assert_eq!(chip.surface().width(), WIDTH);
+    assert_eq!(chip.surface().height(), PAL_HEIGHT);
+    assert_eq!(Lspc::new().surface().height(), HEIGHT);
+    assert_eq!(
+        chip.picture.len(),
+        WIDTH * PAL_HEIGHT * PIXEL_BYTES,
+        "PAL picture block is 320x256"
+    );
+    assert_eq!(
+        Lspc::new().picture.len(),
+        WIDTH * HEIGHT * PIXEL_BYTES,
+        "NTSC picture block stays 320x224"
+    );
+
+    chip.palette_word_write(0x02, 0x4f00); // palette 0 pen 1 = red
+    chip.palette_word_write(0x1ffe, 0x100f); // backdrop = blue
+    // Put fix tile 1 in column 0 for row 0 (top border), row 2 (NTSC top), row 31 (bottom border).
+    for row in [0_u16, 2, 31] {
+        chip.port_write(0, 0x7000 + row, 0);
+        chip.port_write(2, 1, 0);
+    }
+    chip.enable_video(true);
+
+    let mut at = 0;
+    let end = grid.field();
+    while at < end {
+        let next = chip.next(at);
+        if next >= end {
+            break;
+        }
+        chip.service(next, &graphics);
+        at = next + 1;
+    }
+
+    let surface = chip.surface();
+    assert_eq!(surface.pixel(0, 0).unwrap().word, 0x4f00);
+    assert_eq!(surface.pixel(0, 16).unwrap().word, 0x4f00);
+    assert_eq!(surface.pixel(0, 255).unwrap().word, 0x4f00);
+    assert_eq!(surface.pixel(8, 0).unwrap().word, 0x100f);
+    assert_eq!(surface.pixel(8, 255).unwrap().word, 0x100f);
+    assert!(surface.pixel(0, 256).is_none());
+    assert_eq!(
+        chip.signal(56 * grid.line() + FIRST_VISIBLE_DOT as u64 * grid.dot())
+            .1,
+        Signal::Active(surface.pixel(0, 0))
+    );
+    assert_eq!(
+        chip.signal(55 * grid.line() + FIRST_VISIBLE_DOT as u64 * grid.dot())
+            .1,
+        Signal::Blank
+    );
+}
+
+#[test]
+fn pal_timer_stop_pauses_48_lines_and_toggles_cleanly_mid_field() {
+    let grid = BoardGrid::new_pal(DomainId::NgAes, 16_000);
+    let dot = grid.dot();
+    let line = grid.line();
+    let mut raster = Raster::new(grid, 0);
+    raster.mode = 0x30;
+
+    // Starting at $0C8 (line 0) with 264 * 384 active dots (101,376) pauses across
+    // $0D0..=$0FF (lines 8..56, 48 lines = 18,432 dots) and expires exactly one PAL field later.
+    let active_field_dots = 264 * 384_u32;
+    raster.timer_high(u16::try_from(active_field_dots >> 16).unwrap());
+    raster.timer_low_with_stop(
+        grid,
+        0,
+        u16::try_from(active_field_dots & 0xffff).unwrap(),
+        true,
+    );
+    assert_eq!(raster.expiry, grid.field());
+
+    // Loading 1 dot inside the pause window ($0D0) waits until $100 (line 56) + 1 dot.
+    raster.timer_high(0);
+    raster.timer_low_with_stop(grid, 8 * line, 1, true);
+    assert_eq!(raster.expiry, 56 * line + dot);
+
+    // Mid-frame toggle 0 -> 1 before the pause pushes expiry forward by 48 lines.
+    raster.timer_low_with_stop(grid, 7 * line, 400, false);
+    assert_eq!(raster.expiry, 7 * line + 400 * dot);
+    raster.timer_stop_changed(grid, 7 * line, false, true);
+    assert_eq!(raster.expiry, 7 * line + 400 * dot + 48 * line);
+
+    // Toggling 1 -> 0 restores unpaused countdown from the same remaining active dots.
+    raster.timer_stop_changed(grid, 7 * line, true, false);
+    assert_eq!(raster.expiry, 7 * line + 400 * dot);
+
+    // Service event fires at the paused expiry.
+    let events = raster.service_with_stop(grid, 7 * line + 400 * dot, false, || ());
+    assert!(events.timer);
+}
+
+#[test]
+fn pal_state_validates_on_pal_grid_and_rejects_foreign_dot() {
+    let pal = BoardGrid::new_pal(DomainId::NgAes, 16_000);
+    let mut state = Lspc::with_grid(pal).scalars();
+    state.raster.expiry = 3 * pal.dot();
+    assert_eq!(Lspc::validate(&state, &pal), Ok(()));
+    assert!(state.valid_on(pal, 3 * pal.dot()));
+    assert_eq!(
+        Lspc::validate(&state, &BoardGrid::NGCD),
+        Err(StateError::InvalidScalar)
+    );
+    assert_eq!(Lspc::with_grid(pal).config(), &pal);
+}
+
+#[test]
+fn lspc_chunk_layouts_are_locked() {
+    top_state::file::assert_locked_layout(*b"LSPC", 1, top_state::file::layout::<ScalarsV1>());
+    top_state::file::assert_locked_layout(*b"LSPC", 2, top_state::file::layout::<Scalars>());
+}
+
+#[test]
+fn port_14_timer_stop_pauses_pal_and_is_inert_on_ntsc() {
+    // PAL stores bit 0 and shifts an active countdown across the 48-line pause.
+    let pal = BoardGrid::new_pal(DomainId::NgAes, 16_000);
+    let mut pal_chip = Lspc::with_grid(pal);
+    assert!(!pal_chip.timer_stop());
+    pal_chip.port_write(6, 0x30, 0);
+    pal_chip.port_write(8, 0, 0);
+    pal_chip.port_write(10, 400, 7 * pal.line());
+    let unpaused = pal_chip.timer_deadline();
+    assert_eq!(unpaused, 7 * pal.line() + 400 * pal.dot());
+    assert_eq!(pal_chip.port_write(14, 1, 7 * pal.line()), 0);
+    assert!(pal_chip.timer_stop());
+    assert_eq!(pal_chip.timer_deadline(), unpaused + 48 * pal.line());
+    pal_chip.reset(0);
+    assert!(!pal_chip.timer_stop());
+
+    // NTSC stores bit 0 as well, with zero effect on timer deadlines.
+    let ntsc = BoardGrid::new(DomainId::NgAes, 16_000);
+    let mut ntsc_chip = Lspc::with_grid(ntsc);
+    ntsc_chip.port_write(6, 0x30, 0);
+    ntsc_chip.port_write(8, 0, 0);
+    ntsc_chip.port_write(10, 400, 0);
+    let deadline = ntsc_chip.timer_deadline();
+    assert_eq!(ntsc_chip.port_write(14, 1, 0), 0);
+    assert!(ntsc_chip.timer_stop());
+    assert_eq!(ntsc_chip.timer_deadline(), deadline);
+}

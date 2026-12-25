@@ -1,21 +1,21 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Spec — 3DO / Portfolio OS-Aware Debugging (`T-3DO-DBG3`)
 
-Behaviour specification written under the two-stage clean-room pipeline
+Behaviour specification written under the clean-room policy
 ([`docs/process/CLEAN-ROOM.md`](../process/CLEAN-ROOM.md)): this document
 describes the memory layouts, discovery rules, linked-list invariants, SWI
 dispatch conventions, and passive safety bounds of the 3DO Portfolio operating
 system for debugger inspection (`#898`). It contains no pasted vendor source
 code and no transliteration of another implementation. Stage 2 implementation
-must work from this specification and its tests without opening vendor source.
+works from this specification and its tests, and copies no vendor source.
 
 - System / component: `tdo` / Portfolio OS debugger inspection (`T-3DO-DBG3`, issue `#898`, epic `#422`)
 - Status: draft (Stage 1 research complete)
 - Research provenance: Stage 1 consulted the archived Portfolio OS V24/2.5
   vendor source (`trapexit/portfolio_os@bee7b0c8e4287083c73cb5497b658880c9e7af8e`)
-  and public Portfolio 2.5 SDK documentation. Per the original vendor source
-  rule in [`docs/process/CLEAN-ROOM.md`](../process/CLEAN-ROOM.md), this
-  research agent will **not implement** Stage 2.
+  and public Portfolio 2.5 SDK documentation. Under
+  [`docs/process/CLEAN-ROOM.md`](../process/CLEAN-ROOM.md) this
+  research agent may also implement Stage 2.
 
 ---
 

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-odyssey"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Magnavox Odyssey (1972) modules, game cards and controls for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "family"
+foundation = ["top-state"]

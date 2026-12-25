@@ -230,23 +230,33 @@ fn two_consoles_talk_over_the_telephone_in_both_schedules() {
         }
         (images(&mut bench), host.0.map(|sink| sink.0.frames))
     });
-    assert!(results[0] == results[1]);
+    assert_eq!(results[0], results[1]);
     assert!(results[0].1.iter().all(|frames| !frames.is_empty()));
 }
 
 #[test]
 fn a_file_of_the_whole_bench_keeps_a_call_in_progress() {
+    // All four cuts lie within the first 15 turns; running three turns past
+    // the last cut keeps more than one turn of margin after the 15.6 ms line
+    // latency without re-running the idle tail of TURNS.
+    const CUTS: [usize; 4] = [2, 7, 11, 15];
+    const END: usize = 18;
     let mut whole = bench(Schedule::Lockstep);
-    run(&mut whole, &mut Host::new(), TURNS);
+    let mut host = Host::new();
+    let mut files = Vec::with_capacity(CUTS.len());
+    let mut at = 0;
+    for turns in CUTS {
+        run(&mut whole, &mut host, turns - at);
+        at = turns;
+        files.push((turns, whole.save().unwrap()));
+    }
+    run(&mut whole, &mut host, END - at);
     let expected = images(&mut whole);
-    for turns in [2, 7, 11, 15] {
-        let mut first = bench(Schedule::Lockstep);
-        run(&mut first, &mut Host::new(), turns);
-        let file = first.save().unwrap();
+    for (turns, file) in files {
         let mut second = bench(Schedule::Speculative);
         second.load(&file).unwrap();
-        run(&mut second, &mut Host::new(), TURNS - turns);
-        assert!(images(&mut second) == expected);
+        run(&mut second, &mut Host::new(), END - turns);
+        assert_eq!(images(&mut second), expected);
     }
 }
 

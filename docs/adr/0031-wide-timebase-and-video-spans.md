@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0031 — Wide clocks and video spans
 
-- Status: Proposed (provisional number)
+- Status: Accepted as implemented, 2026-12-24, by [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md)
 - Date: 2026-12-20
 - Scope: Shared clocks, frame sinks, host video spans and canonical evidence
 - Basis: [ADR-0002](0002-timebase-and-scheduling.md),

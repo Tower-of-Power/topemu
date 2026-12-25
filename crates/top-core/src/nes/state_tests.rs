@@ -169,6 +169,37 @@ fn famicom_shutter_portable_v5_migration_keeps_board_state() {
 }
 
 #[test]
+fn portable_file_of_epoch_19_loads_as_migrated() {
+    use top_state::{file, xxh64};
+
+    let config = NesConfig::new(super::NesConsoleProfile::FamicomRf);
+    let mut source = boot(config);
+    let cut = Time::nes(12_345);
+    run(&mut source, cut);
+    let mut prior = save(&source);
+    let epoch = 19u32.to_be_bytes();
+    prior[6..10].copy_from_slice(&epoch);
+    let id = 22;
+    assert_eq!(&prior[id..id + 4], b"IDEN");
+    let len = u32::from_be_bytes(prior[id + 19..id + 23].try_into().unwrap());
+    let body = id + 23;
+    let end = body + usize::try_from(len).unwrap();
+    prior[body..body + 4].copy_from_slice(&epoch);
+    prior[body + 14..body + 18].copy_from_slice(&epoch);
+    let fingerprint = file::FileMachine::prior_file_fingerprint(source.machine(), 19).unwrap();
+    prior[end - 25..end - 9].copy_from_slice(&fingerprint);
+    let checksum = xxh64(0, &prior[id..end]);
+    prior[end..end + 8].copy_from_slice(&checksum.to_be_bytes());
+
+    let mut loaded = boot(config);
+    let mut tools = loaded.nes_file_tools().unwrap();
+    let report = loaded.nes_load_file(&prior, &mut tools).unwrap();
+    assert_eq!(report.compatibility, file::Compatibility::Migrated);
+    assert_eq!(loaded.cut(), cut);
+    assert_eq!(save(&loaded), save(&source));
+}
+
+#[test]
 fn nes_peripherals_portable_v6_migration_preserves_board_zapper_and_shutter() {
     use super::{NesExpansionDevice, ZapperTrigger};
     use top_state::{file, xxh64};

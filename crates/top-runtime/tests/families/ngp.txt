@@ -1,0 +1,60 @@
+family ngp "Neo Geo Pocket" frame-cut=1
+picker ngp "Neo Geo Pocket"
+layout ngp_bindings game_ngp_bindings ports=1
+default ngp_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default ngp_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default ngp_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default ngp_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default ngp_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default ngp_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default ngp_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default ngp_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default ngp_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"B"}
+default ngp_bindings 09 {"control":{"Key":4},"port":"One","button":"B"}
+default ngp_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"A"}
+default ngp_bindings 11 {"control":{"Key":22},"port":"One","button":"A"}
+default ngp_bindings 12 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default ngp_bindings 13 {"control":{"Key":40},"port":"One","button":"Start"}
+mark ngp 32768 0:204c4943454e53454420425920534e4b20434f52504f524154494f4e40002000 35:00
+detect game.ngp auto - | plain small tmr cart-a52 cart-a8 | refused Foreign(NotCartridge)
+detect game.ngp auto - | varied jag jag-program | refused AmbiguousAtari
+detect game.ngp auto - | md | md Header
+detect game.ngp auto - | vectors | md Vectors
+detect game.ngp auto - | 32x | 32x Header
+detect game.ngp auto - | sms | sms Header
+detect game.ngp auto - | gg | gg Header
+detect game.ngp auto - | gb | gb Header
+detect game.ngp auto - | gbc | gbc Header
+detect game.ngp auto - | nes unif | nes Header
+detect game.ngp auto - | fds quick-disk | fds Header
+detect game.ngp auto - | lynx bll | lynx Header
+detect game.ngp auto - | a78 | a78 Header
+detect game.ngp auto - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.ngp auto - | ngp | ngp Header
+detect game.ngp auto - | ngpc | ngpc Header
+detect game.ngp auto - | gamecom | gamecom Header
+detect game.ngp auto - | zip | refused Foreign(Archive("ZIP"))
+detect game.ngp auto ngp | plain varied small vectors tmr gb gbc nes unif fds quick-disk cart-a52 cart-a8 gba jag jag-program zip | ngp Declaration
+detect game.ngp auto ngp | md 32x sms gg | ngp Declaration conflict
+detect game.ngp auto ngp | lynx bll | lynx Header conflict
+detect game.ngp auto ngp | a78 | a78 Header conflict
+detect game.ngp auto ngp | ngp | ngp Header
+detect game.ngp auto ngp | ngpc | ngpc Header
+detect game.ngp auto ngp | gamecom | gamecom Header conflict
+detect game.ngp ngp - | plain varied small vectors tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngp jag jag-program gamecom zip | ngp Explicit
+detect game.ngp ngp - | md 32x sms gg a78 ngpc | ngp Explicit conflict
+detect game.ngp ngp ngp | plain varied small vectors tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngp jag jag-program gamecom zip | ngp Explicit
+detect game.ngp ngp ngp | md 32x sms gg a78 ngpc | ngp Explicit conflict
+detect game.bin auto ngp | plain varied small vectors tmr gb gbc nes unif fds quick-disk gba jag jag-program zip | ngp Declaration
+detect game.bin auto ngp | md 32x sms gg | ngp Declaration conflict
+detect game.bin auto ngp | lynx bll | lynx Header conflict
+detect game.bin auto ngp | a78 | a78 Header conflict
+detect game.bin auto ngp | cart-a52 | refused Ambiguous { first: Atari5200, second: NeoGeoPocket }
+detect game.bin auto ngp | cart-a8 | refused Ambiguous { first: Atari8Bit, second: NeoGeoPocket }
+detect game.bin auto ngp | ngp | ngp Header
+detect game.bin auto ngp | ngpc | ngpc Header
+detect game.bin auto ngp | gamecom | gamecom Header conflict
+detect game.bin ngp - | plain varied small vectors tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngp jag jag-program gamecom zip | ngp Explicit
+detect game.bin ngp - | md 32x sms gg a78 ngpc | ngp Explicit conflict
+detect game.bin ngp ngp | plain varied small vectors tmr gb gbc nes unif fds quick-disk lynx bll cart-a52 cart-a8 gba ngp jag jag-program gamecom zip | ngp Explicit
+detect game.bin ngp ngp | md 32x sms gg a78 ngpc | ngp Explicit conflict

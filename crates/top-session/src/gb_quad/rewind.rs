@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Rewind for the four seats of a DMG-07, at their common delivery cuts.
+//!
+//! One checkpoint holds every console, the adapter and the LCD panels, so a
+//! cut needs no stored picture: the panels draw it again.
+
+use super::{GbQuadExt as _, GbQuadSession, QUAD_DELIVERY_TICKS, StateError};
+use crate::{RewindCapture, RewindResult, history::History};
+
+impl GbQuadSession {
+    /// Set the byte and older-cut limits, and keep the history that fits.
+    /// Refuses limits that cannot hold one state.
+    pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
+        if field_limit == 0 || byte_limit < self.system.gb_quad_positional_len() {
+            return false;
+        }
+        if let Some(history) = &mut self.rewind {
+            history.set_limits(byte_limit, field_limit);
+        } else {
+            self.rewind = Some(History::new(&self.system, byte_limit, field_limit));
+        }
+        true
+    }
+
+    pub fn disable_rewind(&mut self) {
+        self.rewind = None;
+    }
+
+    /// Retained cuts strictly before the live cut.
+    #[must_use]
+    pub fn rewind_available(&self) -> usize {
+        let history = self.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
+    }
+
+    /// Retained cuts and their size, plus whether the byte limit has shortened
+    /// the requested history.
+    #[must_use]
+    pub fn rewind_storage(&self) -> (usize, usize, bool) {
+        self.rewind.as_ref().map_or((0, 0, false), History::usage)
+    }
+
+    /// Capture the current delivery cut once, unless speculative play led to
+    /// it. The returned job may compress the checkpoint on another thread.
+    ///
+    /// # Errors
+    /// Refuses a provisional or incompatible state.
+    pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
+        let cut = self.cut();
+        let Some(history) = &mut self.rewind else {
+            return Ok(None);
+        };
+        if self.unconfirmed_timeline || cut.edge % QUAD_DELIVERY_TICKS != 0 || history.ends_at(cut)
+        {
+            return Ok(None);
+        }
+        history.capture(&mut self.system, None)
+    }
+
+    /// Accept a compressed checkpoint while its rewind branch is live.
+    pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
+        self.rewind
+            .as_mut()
+            .is_some_and(|history| history.accept(result))
+    }
+
+    /// Go back to an earlier retained cut on every seat. The battery images of
+    /// that cut become the ones to save. A recording in progress ends.
+    ///
+    /// # Errors
+    /// Refuses an unavailable cut or an invalid image.
+    pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        let history = self.rewind.as_mut().ok_or(StateError::Unsupported)?;
+        history.rewind(&mut self.system, fields)?;
+        self.movie = None;
+        self.restored();
+        for writer in &mut self.writers {
+            writer.ignored_generation = None;
+        }
+        self.confirm_saves();
+        Ok(())
+    }
+}

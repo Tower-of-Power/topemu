@@ -1,6 +1,6 @@
 # m68000 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 2 f9b9741463913c0c
+behaviour_rev 2 dbaa9306a5547d6e
 AbcdPreStep1Idle 2 a2229d5553da4a08
 AbcdPreStep2ReadByte 2 801de563d6d8a22a
 AbcdPreStep3ReadByte 2 81605564ac656c58
@@ -1124,6 +1124,110 @@ TstStep1Fetch 2 22bb601aded907e7
 UnlkStep1ReadHigh 2 4c6477dbf225141e
 UnlkStep2ReadLow 2 ed64543942fcdc6a
 UnlkStep3Fetch 2 011bbddd8d167e7e
+# scc68070 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
+# pending means the action body has yet to be implemented.
+behaviour_rev 4 eff8e0d491de1650
+ChkShortFrameIr 1 70ad0192fea145e7
+ChkShortFramePcLow 1 e77fd07a20d6c436
+ClrAddressFetch 1 7598d24343c3acc2
+DivsShortFrameIr 1 ac0f1e55d4b14999
+DivsShortFramePcLow 1 6025269c39779d48
+DivsWaitIdle 1 dfd726cd6fb8c54c
+DivuShortFrameIr 1 af34e74afec15b8f
+DivuShortFramePcLow 1 113554d278cb397e
+DivuWaitIdle 1 78d8eef20e2db85e
+EntryAddressErrorFormatFrameIr 1 9743de2638121ff0
+EntryAddressErrorInternalAFrameIr 1 7f37e7c8aa95940b
+EntryAddressErrorInternalBFrameIr 1 1e6e52ce1342d087
+EntryAddressErrorInternalCFrameIr 1 e573208660f01c9b
+EntryAddressErrorLatchIdle 1 6ab2b6e86c67b983
+EntryAddressErrorLongFrameAddrHigh 1 79b9c9435d02eaf7
+EntryAddressErrorLongFrameAddrLow 1 0c388fb77905be65
+EntryAddressErrorLongFramePcHigh 1 3c315b17d875e8fc
+EntryAddressErrorLongFramePcLow 1 57c3461352a2b0ac
+EntryAddressErrorLongFrameSr 1 4b8abc9fe0f017bd
+EntryAddressErrorLongFrameSsw 1 07b1c2e998445523
+EntryAddressErrorMaskFrameIr 1 3fcb0298368e8034
+EntryAddressErrorOpcodeFrameIr 1 f301aa6a20523200
+EntryAddressErrorQueueFrameIr 1 e25e20ff65751abe
+EntryAddressErrorReadHighFrameIr 1 0217bd78a9e100b3
+EntryAddressErrorReadLowFrameIr 1 a6f9751bb503a509
+EntryAddressErrorWriteHighFrameIr 1 6e159a483d109379
+EntryAddressErrorWriteLowFrameIr 1 ca9e84fd44afbae9
+EntryBusErrorFormatFrameIr 1 048d089547c717b6
+EntryBusErrorInternalAFrameIr 1 162f6a17c290f319
+EntryBusErrorInternalBFrameIr 1 87cb8a86d9dc5c35
+EntryBusErrorInternalCFrameIr 1 56c79cb0d12352a9
+EntryBusErrorLatchIdle 1 2d2e79b5ee5ff67b
+EntryBusErrorLongFrameAddrHigh 1 9b99f3ea504a4021
+EntryBusErrorLongFrameAddrLow 1 e3076c8a45ec924f
+EntryBusErrorLongFramePcHigh 1 83a5fdaffecaffd2
+EntryBusErrorLongFramePcLow 1 2394d0ba88b3cd0a
+EntryBusErrorLongFrameSr 1 e7afa3b98b81a2db
+EntryBusErrorLongFrameSsw 1 496253b4dfc95b2d
+EntryBusErrorMaskFrameIr 1 d0b2d0744140437a
+EntryBusErrorOpcodeFrameIr 1 01fa0c288d57b856
+EntryBusErrorQueueFrameIr 1 270c29134c9fd09c
+EntryBusErrorReadHighFrameIr 1 eaeb264124ccefc9
+EntryBusErrorReadLowFrameIr 1 ff0adca5347a0f4f
+EntryBusErrorWriteHighFrameIr 1 ddadac399af2e2bf
+EntryBusErrorWriteLowFrameIr 1 79ee49fc77d0e9c7
+EntryChkNegativeShortFrameIr 1 bb0a0b6264df49b2
+EntryChkNegativeShortFramePcLow 1 37e2ea15145393df
+EntryChkUpperShortFrameIr 1 d0d5cb4a1480198b
+EntryChkUpperShortFramePcLow 1 b6a01d3b83e484a2
+EntryDivideZeroShortFrameIr 1 7068933b96a2970c
+EntryDivideZeroShortFramePcLow 1 2f093c1e07c115d1
+EntryIllegalShortFrameIr 1 4a69d14266b797d7
+EntryIllegalShortFramePcLow 1 42f34ff33365a246
+EntryInterruptShortFrameIr 1 f442002100f5e002
+EntryInterruptShortFramePcLow 1 c34b559f1ca3facf
+EntryLineAShortFrameIr 1 fd5f95db85dfe8ac
+EntryLineAShortFramePcLow 1 b0bf5182c77162f1
+EntryLineFShortFrameIr 1 3991a39bb82086a5
+EntryLineFShortFramePcLow 1 62a008b8e003989c
+EntryPrivilegeShortFrameIr 1 86f41c2ca8e0293e
+EntryPrivilegeShortFramePcLow 1 d45683f7601cafc3
+EntryTraceShortFrameIr 1 2cd58c4182ff0d8c
+EntryTraceShortFramePcLow 1 9931fda7db6d5c51
+EntryTrapShortFrameIr 1 eb8893251badb218
+EntryTrapShortFramePcLow 1 333319cfd31b3465
+EntryTrapVShortFrameIr 1 ee815af9bc2a89aa
+EntryTrapVShortFramePcLow 1 20efac055ffb5ad7
+IllegalShortFrameIr 1 bece7700dbdaef91
+IllegalShortFramePcLow 1 78756cee42160ac0
+LineaShortFrameIr 1 b84b63d2958317f6
+LineaShortFramePcLow 1 1fe37c0b6e3bd55b
+LinefShortFrameIr 1 91e093b660c7807b
+LinefShortFramePcLow 1 f55661e5b3ef6f72
+RteCheckIdleSelectFormatErrorFormatShort 1 6633f5d674775eba
+RteErrorFetch 1 a894cfce41f880da
+RteErrorFramePcHigh 1 628dc63bf0e4877e
+RteErrorFrameSr 1 4848da124723476e
+RteErrorIdle 1 f7be57652d2e4af4
+RteErrorVectorHigh 1 48e3039486c4ca2e
+RteErrorVectorLow 1 e6e480c08b059671
+RteFormatSupervisorReadWord 1 a45f54dde68aae31
+RteLongIdleSelectFormatErrorOrFormatShortLongRerunOrLongReturn 1 4079ca94a5f4c055
+RteRaiseIdle 1 8e16083eff288184
+RteRerunIdleSelectLongRerunLongReturn 1 0b8ddbd072a7b08f
+RteReturnFetch 1 d360ed3b63597d72
+RteReturnLongFetch 1 bc370c7722b67d56
+RteShortFrameIr 1 2f5af44475411916
+RteShortFramePcLow 1 1accbd097c42297b
+RteSkipSupervisorReadWord 1 a4ffb0405de8ec83
+RteSpecialSupervisorReadWord 1 ea0f8b4b61d9db2b
+TrapShortFrameIr 1 e44a3258d14b6526
+TrapShortFramePcLow 1 dcb7b9b9bbd155eb
+TrapvShortFrameIr 1 e63fe75badbc4570
+TrapvShortFramePcLow 1 2e31e7d0c2ef6f5d
+WriteAbsLExtension1Fetch 1 1361783a2abd2bc4
+WriteAbsLExtension2Fetch 1 7e9ad6e97e69b6ce
+WriteAbsWExtension1Fetch 1 80f5956319550cf1
+WriteDispExtension1Fetch 1 fae865b421ce70ec
+WriteIdxExtension2Fetch 1 81156058f91fccca
+WriteIdxIndexIdle1Idle 1 83c5d54f9445e154
+WritePreIndexIdle1Idle 1 0f765d8b6b89ea66
 # z80 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
 behaviour_rev 2 1ebdc2fa1d0372c9
@@ -1383,7 +1487,7 @@ XorByteIndexAddressStep3 1 7429b834501b9c8d
 XorByteOpcodeStep1 1 e1b6e9f3cb4c4627
 # tlcs900 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 4 d800ed85bfcd8527
+behaviour_rev 4 de9a7aa4d4689251
 Adc 1 68ca01f27e49357e
 Add 1 1494cfb11195fa78
 And 1 191258950077e4b0
@@ -1475,29 +1579,29 @@ Xorcf 2 5744c9ebf11cb872
 Zcf 1 68e2455208eba36c
 # sh7604 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 10 484ef89e24efd017
+behaviour_rev 10 34369a56e99f6fe2
 Dma 4 849dba64c14e6231
 Instruction 1 9b95a9142d912661
 Transfer 7 489cd36c3ffbfc00
 # arm60 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 79dd4a685576cff7
+behaviour_rev 1 f444b0740fdac876
 Bus 1 bf655badc53e36a9
-Core 1 b23d35695434c500
+Core 1 0ff682cbdbf1a85f
 Decode 1 c1e735393b960dc0
-Execute 1 5eeabc56a8455c31
+Execute 1 16a4eedb9a528d4a
 # v810 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 34f64a4890318cdb
+behaviour_rev 1 1946d3d15d569103
 Cache 1 169e74ca4408f46a
-Decode 1 05a0889404e1e148
-Exception 1 10a5ae2aba301eab
-Execute 1 ca2b4b6d185a00df
-String 1 64b758e5a9384bc6
-Transfer 1 dbda594002bebe69
+Decode 1 599f6d98e8feecdb
+Exception 1 5525403b6411c5ed
+Execute 1 091aa41afa789179
+String 1 c1ea663a3dba885c
+Transfer 1 2fdf5cc94772954d
 # huc6280 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 737fb4185521589b
+behaviour_rev 1 70300481bd369741
 Alu 1 2263a1b6f7935142
 Bus 1 c4cdfcfe272676fa
 Core 1 2857cbc76b5770c8

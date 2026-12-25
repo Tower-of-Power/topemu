@@ -3,6 +3,8 @@
 
 use sha1::{Digest, Sha1};
 
+pub use top_families::Family;
+
 use crate::{Image, ImageError, a2600, a7800, cart_envelope, jaguar, lynx, ngp, sms};
 
 /// A file this build recognises and does not run, named by its contents
@@ -25,11 +27,6 @@ pub enum Foreign {
     NotJaguar,
 }
 
-/// [`Foreign::OtherSystem`] name of a `.pce` or `.sgx` `HuCard`, which the Sega
-/// checks of [`identify`] reject and the [`Family::PcEngine`] and
-/// [`Family::SuperGrafx`] routes accept.
-pub const PC_ENGINE_LABEL: &str = "PC Engine";
-
 /// Ordinary identification prefix, covering the Master System check at
 /// `$7ff0` and an SMD image's first `$4200` bytes. Known headerless boards
 /// require the entire image to verify their digest.
@@ -41,7 +38,8 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof",
+    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc", "o2", "int", "itv", "vb", "chf",
+    "col", "z64", "n64", "v64",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -138,6 +136,27 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if gba_extension(name) {
         return Err(Foreign::OtherSystem(Family::GameBoyAdvance.label()));
+    }
+    if name.has_extension("tgc") || has_gamecom_mark(head) {
+        return Err(Foreign::OtherSystem(Family::Gamecom.label()));
+    }
+    if n64_extension(name) || crate::n64::has_magic(head) {
+        return Err(Foreign::OtherSystem(Family::N64.label()));
+    }
+    if name.has_extension("o2") {
+        return Err(Foreign::OtherSystem(Family::Odyssey2.label()));
+    }
+    if name.has_extension("vb") {
+        return Err(Foreign::OtherSystem(Family::VirtualBoy.label()));
+    }
+    if name.has_extension("chf") || crate::channelf::is_container(head) {
+        return Err(Foreign::OtherSystem(Family::Channelf.label()));
+    }
+    if intv_extension(name)
+        || (intv_evidence(head, len).is_some()
+            && !head.get(0x100..0x110).is_some_and(has_md_signature))
+    {
+        return Err(Foreign::OtherSystem(Family::Intellivision.label()));
     }
     let jaguar = jaguar::classify(name.extension, head, len).is_some();
     if jaguar_extension(name) {
@@ -267,7 +286,9 @@ fn identify_md(
         && ![0x7ff0, 0x3ff0, 0x1ff0].iter().any(|&o| at(o, b"TMR SEGA"))
         && !a2600::catalogue_match(head, len)
     {
-        return Err(foreign(Foreign::OtherSystem(PC_ENGINE_LABEL)));
+        // The Sega checks reject a `HuCard`, which the routes of
+        // `Family::PcEngine` and `Family::SuperGrafx` accept.
+        return Err(foreign(Foreign::OtherSystem(Family::PcEngine.label())));
     }
     if let Some(family) = sg_family(name) {
         return Err(MdEvidenceError::Headerless(family));
@@ -303,54 +324,6 @@ fn reject_lynx_media_for_md(head: &[u8], len: u64) -> Result<(), MdEvidenceError
     Ok(())
 }
 
-/// Supported content families, including families that boot more than one medium.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Family {
-    S32x,
-    MegaDrive,
-    MasterSystem,
-    GameGear,
-    Sg1000,
-    Sc3000,
-    NeoGeoCd,
-    Atari2600,
-    /// The Neo Geo Pocket, monochrome software. One native family with
-    /// [`Self::NeoGeoPocketColor`]; the library keeps a row for each.
-    NeoGeoPocket,
-    /// The Neo Geo Pocket Color, colour software.
-    NeoGeoPocketColor,
-    /// Neo Geo AES / MVS cartridge family.
-    NeoGeo,
-    /// Game Boy, monochrome software. One native family with
-    /// [`Self::GameBoyColor`]; the library keeps a row for each (ADR-0025 §7).
-    GameBoy,
-    /// Game Boy Color (and dual-mode) software.
-    GameBoyColor,
-    Lynx,
-    /// Super Nintendo Entertainment System / Super Famicom.
-    Snes,
-    /// Nintendo Entertainment System / Famicom (ADR-0029 §1.3).
-    Nes,
-    /// Famicom Disk System (ADR-0029 §1.3).
-    Fds,
-    /// Native Game Boy Advance software.
-    GameBoyAdvance,
-    Atari5200,
-    /// Atari 7800 cartridge software (ADR-0038).
-    Atari7800,
-    /// PC Engine and TurboGrafx-16 `HuCard` software (ADR-0033). The region
-    /// model is a launch choice, not a separate family.
-    PcEngine,
-    /// SuperGrafx `HuCard` software: the same native core and session as
-    /// [`Self::PcEngine`], listed as its own library system.
-    SuperGrafx,
-    /// Atari Jaguar cartridges and executables. No signature covers them all:
-    /// [`crate::jaguar`] states what the contents must show.
-    Jaguar,
-    /// Atari 400/800, XL, XE and XEGS with one library entry (ADR-0039).
-    Atari8Bit,
-}
-
 impl From<sms::System> for Family {
     fn from(system: sms::System) -> Self {
         match system {
@@ -362,80 +335,11 @@ impl From<sms::System> for Family {
     }
 }
 
-impl Family {
-    /// ADR-0005 frame-cut convention as amended by ADR-0020, ADR-0025 and ADR-0027.
-    #[must_use]
-    pub const fn frame_cut(self) -> u8 {
-        match self {
-            Self::Atari2600 => 2,
-            Self::GameBoy | Self::GameBoyColor | Self::Atari7800 => 3,
-            _ => 1,
-        }
-    }
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::S32x => "32X",
-            Self::MegaDrive => "Mega Drive",
-            Self::MasterSystem => "Master System",
-            Self::GameGear => "Game Gear",
-            Self::Sg1000 => "SG-1000",
-            Self::Sc3000 => "SC-3000",
-            Self::NeoGeoCd => "Neo Geo CD",
-            Self::Atari2600 => "Atari 2600",
-            Self::Atari5200 => "Atari 5200",
-            Self::NeoGeoPocket => "Neo Geo Pocket",
-            Self::NeoGeoPocketColor => "Neo Geo Pocket Color",
-            Self::NeoGeo => "Neo Geo",
-            Self::GameBoy => "Game Boy",
-            Self::GameBoyColor => "Game Boy Color",
-            Self::Lynx => "Atari Lynx",
-            Self::Snes => "Super Nintendo",
-            Self::Nes => "NES / Famicom",
-            Self::Fds => "Famicom Disk System",
-            Self::GameBoyAdvance => "Game Boy Advance",
-            Self::Atari7800 => "Atari 7800",
-            Self::PcEngine => PC_ENGINE_LABEL,
-            Self::SuperGrafx => "SuperGrafx",
-            Self::Jaguar => "Jaguar",
-            Self::Atari8Bit => "Atari XEGS",
-        }
-    }
-
-    const fn is_atari(self) -> bool {
-        matches!(self, Self::Atari2600 | Self::Atari5200 | Self::Atari8Bit)
-    }
-
-    /// Either `HuCard` row: one native family, one session.
-    #[must_use]
-    pub const fn is_pc_engine(self) -> bool {
-        matches!(self, Self::PcEngine | Self::SuperGrafx)
-    }
-
-    /// Either NES / Famicom or Famicom Disk System row (ADR-0029 §1.3).
-    #[must_use]
-    pub const fn is_nes_family(self) -> bool {
-        matches!(self, Self::Nes | Self::Fds)
-    }
-
-    /// Either Pocket row: one native family, one session.
-    #[must_use]
-    pub const fn is_pocket(self) -> bool {
-        matches!(self, Self::NeoGeoPocket | Self::NeoGeoPocketColor)
-    }
-
-    /// Neo Geo AES / MVS cartridge family.
-    #[must_use]
-    pub const fn is_neogeo(self) -> bool {
-        matches!(self, Self::NeoGeo)
-    }
-
-    /// Either Game Boy row: one native family, one session (ADR-0025 §7).
-    #[must_use]
-    pub const fn is_game_boy(self) -> bool {
-        matches!(self, Self::GameBoy | Self::GameBoyColor)
-    }
+const fn is_atari(family: Family) -> bool {
+    matches!(
+        family,
+        Family::Atari2600 | Family::Atari5200 | Family::Atari8Bit
+    )
 }
 
 fn sg_family(name: FileName<'_>) -> Option<Family> {
@@ -539,6 +443,17 @@ pub struct FamilyCandidates {
     cart_header: Option<Family>,
     /// The contents are a Jaguar cartridge or executable ([`jaguar`]).
     jaguar: bool,
+    /// A `ColecoVision` cartridge header under a name that says nothing.
+    coleco: bool,
+    /// The prefix holds a Game.com cartridge header ([`has_gamecom_mark`]).
+    gamecom: bool,
+    /// The file starts as a Nintendo 64 cartridge does.
+    n64: bool,
+    /// The whole image is a known Intellivision cartridge, or the prefix
+    /// starts an Intellicart container ([`intv_evidence`]).
+    intv: Option<FamilyProvenance>,
+    /// The prefix starts a `.chf` container of the Channel F.
+    channelf: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -588,6 +503,10 @@ impl FamilyCandidates {
             let foreign = [
                 (self.extension == Some(Family::Atari7800)).then_some(Family::Atari7800),
                 self.has_lynx_header().then_some(Family::Lynx),
+                self.gamecom.then_some(Family::Gamecom),
+                self.n64.then_some(Family::N64),
+                self.intv.map(|_| Family::Intellivision),
+                self.channelf.then_some(Family::Channelf),
                 self.a7800.map(|_| Family::Atari7800),
                 (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600),
                 self.known_md_board.then_some(Family::MegaDrive),
@@ -638,6 +557,13 @@ impl FamilyCandidates {
                                 | Family::PcEngine
                                 | Family::SuperGrafx
                                 | Family::Jaguar
+                                | Family::Coleco
+                                | Family::Gamecom
+                                | Family::Odyssey2
+                                | Family::Intellivision
+                                | Family::VirtualBoy
+                                | Family::N64
+                                | Family::Channelf
                         )
                     })
                     .map(Family::label)
@@ -862,6 +788,10 @@ impl FamilyCandidates {
             self.nes_header.then_some(Family::Nes),
             self.fds_header.then_some(Family::Fds),
             self.has_lynx_header().then_some(Family::Lynx),
+            self.gamecom.then_some(Family::Gamecom),
+            self.n64.then_some(Family::N64),
+            (self.intv == Some(FamilyProvenance::Catalogue)).then_some(Family::Intellivision),
+            self.channelf.then_some(Family::Channelf),
         ]
         .into_iter()
         .flatten()
@@ -872,8 +802,27 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_lynx(choice) {
             return Ok(resolution);
         }
+        for (family, marked) in [(Family::Gamecom, self.gamecom), (Family::N64, self.n64)] {
+            if let Some(resolution) = self.resolve_marked(family, marked, choice) {
+                return Ok(resolution);
+            }
+        }
+        if let Some(resolution) = self.resolve_intv(choice) {
+            return Ok(resolution);
+        }
+        if let Some(resolution) = self.resolve_channelf(choice) {
+            return Ok(resolution);
+        }
         if let Some(resolution) = self.resolve_jaguar(choice) {
             return Ok(resolution);
+        }
+        if let Some(resolution) = self.resolve_coleco(choice) {
+            return Ok(resolution);
+        }
+        for family in [Family::Odyssey2, Family::VirtualBoy] {
+            if let Some(resolution) = self.resolve_by_name(family, choice) {
+                return Ok(resolution);
+            }
         }
         if let Some(resolution) = self.resolve_pocket(choice)? {
             return Ok(resolution);
@@ -897,7 +846,54 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_atari(choice, adapter_header) {
             return Ok(resolution);
         }
-        self.resolve_sega(choice, adapter_header)
+        let sega = self.resolve_sega(choice, adapter_header);
+        // Two bytes are weak evidence: only an image nothing else claims.
+        if choice == FamilyChoice::Auto
+            && self.coleco
+            && self.declaration.is_none()
+            && self.a7800.is_none()
+            && matches!(
+                sega,
+                Err(FamilyError::AmbiguousAtari
+                    | FamilyError::Foreign(Foreign::NotCartridge | Foreign::InvalidImage(_)))
+            )
+        {
+            return Ok(FamilyResolution {
+                family: Family::Coleco,
+                provenance: FamilyProvenance::Header,
+                conflicting_hints: false,
+            });
+        }
+        sega
+    }
+
+    /// Identify `ColecoVision` for routing. The board loader decides whether
+    /// the image fits a cartridge. A filename does not outrank the contents
+    /// of another system.
+    fn resolve_coleco(self, choice: FamilyChoice) -> Option<FamilyResolution> {
+        let coleco = Family::Coleco;
+        if matches!(
+            self.md_error,
+            Some(MdEvidenceError::Foreign(reason)) if reason != Foreign::NotCartridge
+        ) {
+            return None;
+        }
+        let other = self.strong_family_hint();
+        let provenance = match choice {
+            FamilyChoice::Explicit(family) if family == coleco => FamilyProvenance::Explicit,
+            FamilyChoice::Auto if other.is_some() => return None,
+            FamilyChoice::Auto if self.extension == Some(coleco) => FamilyProvenance::Extension,
+            FamilyChoice::Auto if self.declaration == Some(coleco) => FamilyProvenance::Declaration,
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family: coleco,
+            provenance,
+            conflicting_hints: [self.extension, self.declaration, other]
+                .into_iter()
+                .flatten()
+                .any(|family| family != coleco),
+        })
     }
 
     fn has_lynx_header(self) -> bool {
@@ -932,6 +928,117 @@ impl FamilyCandidates {
                 || self
                     .declaration
                     .is_some_and(|family| family != Family::Lynx),
+        })
+    }
+
+    /// The header mark names the family under any file name. The name stands
+    /// for an image whose mark is not there: a Game.com header may lie behind
+    /// the prefix, and Nintendo 64 homebrew may have other first bytes. The
+    /// console's own loader checks the image.
+    fn resolve_marked(
+        self,
+        family: Family,
+        marked: bool,
+        choice: FamilyChoice,
+    ) -> Option<FamilyResolution> {
+        if !marked && matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
+            return None;
+        }
+        let provenance = match choice {
+            FamilyChoice::Explicit(explicit) if explicit == family => FamilyProvenance::Explicit,
+            FamilyChoice::Auto if marked => FamilyProvenance::Header,
+            FamilyChoice::Auto if self.extension == Some(family) => FamilyProvenance::Extension,
+            FamilyChoice::Auto if self.declaration == Some(family) => FamilyProvenance::Declaration,
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: [self.extension, self.declaration]
+                .into_iter()
+                .flatten()
+                .any(|hint| hint != family),
+        })
+    }
+
+    /// The name or the player selects a family whose dumps have no signature:
+    /// an Odyssey² dump is program code from its first byte and shares its
+    /// sizes with Atari 2600 cartridges, and nothing in a Virtual Boy header is
+    /// fixed. A signature of another system outranks the name. The cartridge
+    /// decoder checks the length.
+    fn resolve_by_name(self, family: Family, choice: FamilyChoice) -> Option<FamilyResolution> {
+        if matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
+            return None;
+        }
+        let competing = self.strong_family_hint().is_some() || self.a7800.is_some();
+        let provenance = match choice {
+            FamilyChoice::Explicit(chosen) if chosen == family => FamilyProvenance::Explicit,
+            FamilyChoice::Auto if self.extension == Some(family) && !competing => {
+                FamilyProvenance::Extension
+            }
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: competing
+                || [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != family),
+        })
+    }
+
+    /// A known image counts under any file name. The mark of a container is
+    /// three bytes, so any other evidence comes first. A plain image that is
+    /// not known says nothing about itself: `.int` and `.itv` stand for it,
+    /// and under `.bin` or `.rom` the player chooses the system.
+    fn resolve_intv(self, choice: FamilyChoice) -> Option<FamilyResolution> {
+        let family = Family::Intellivision;
+        let known = self.intv == Some(FamilyProvenance::Catalogue);
+        if !known && matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
+            return None;
+        }
+        let alone = self.strong_family_hint().is_none()
+            && self.sega_header.is_none()
+            && self.extension.is_none_or(|hint| hint == family);
+        let provenance = match choice {
+            FamilyChoice::Explicit(explicit) if explicit == family => FamilyProvenance::Explicit,
+            FamilyChoice::Auto if known => FamilyProvenance::Catalogue,
+            FamilyChoice::Auto if self.intv.is_some() && alone => FamilyProvenance::Header,
+            FamilyChoice::Auto if self.extension == Some(family) => FamilyProvenance::Extension,
+            FamilyChoice::Auto if self.declaration == Some(family) => FamilyProvenance::Declaration,
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: [self.extension, self.declaration, self.strong_family_hint()]
+                .into_iter()
+                .flatten()
+                .any(|hint| hint != family),
+        })
+    }
+
+    /// The 16 characters of the container count under any file name. A plain
+    /// dump has nothing of its own, whatever its name ends in.
+    fn resolve_channelf(self, choice: FamilyChoice) -> Option<FamilyResolution> {
+        let family = Family::Channelf;
+        if !self.channelf {
+            return self.resolve_by_name(family, choice);
+        }
+        let provenance = match choice {
+            FamilyChoice::Explicit(explicit) if explicit == family => FamilyProvenance::Explicit,
+            FamilyChoice::Auto => FamilyProvenance::Header,
+            FamilyChoice::Explicit(_) => return None,
+        };
+        Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: [self.extension, self.declaration]
+                .into_iter()
+                .flatten()
+                .any(|hint| hint != family),
         })
     }
 
@@ -1299,7 +1406,7 @@ impl FamilyCandidates {
         let hard_foreign = matches!(
             self.md_error,
             Some(MdEvidenceError::Foreign(reason))
-                if reason != Foreign::S32x && reason != Foreign::OtherSystem(PC_ENGINE_LABEL)
+                if reason != Foreign::S32x && reason != Foreign::OtherSystem(Family::PcEngine.label())
         );
         if hard_foreign {
             return Ok(None);
@@ -1447,7 +1554,7 @@ impl FamilyCandidates {
             return Ok(resolution(family, FamilyProvenance::Explicit));
         }
         if self.known_md_board {
-            let atari_extension = self.extension.filter(|family| family.is_atari());
+            let atari_extension = self.extension.filter(|&family| is_atari(family));
             if let Some(other) = atari_extension.or(self.declaration)
                 && other != Family::MegaDrive
             {
@@ -1552,6 +1659,41 @@ fn a5200_extension(name: FileName<'_>) -> bool {
     name.has_extension("a52") || name.has_extension("car")
 }
 
+/// The two bytes the console's firmware looks for at the start of a cartridge
+/// of the original board, in an image of a size that board can hold.
+fn coleco_header(name: FileName<'_>, head: &[u8], len: u64) -> bool {
+    cart_raw_name(name)
+        && (0x1000..=0x8000).contains(&len)
+        && (head.starts_with(&[0xaa, 0x55]) || head.starts_with(&[0x55, 0xaa]))
+}
+
+/// Whether the file starts with a Game.com cartridge header: the mark is at
+/// byte 5. A cartridge of 256 KiB or less and a partial dump of 1.75 MiB
+/// start with it.
+fn has_gamecom_mark(head: &[u8]) -> bool {
+    head.get(5..14) == Some(b"TigerDMGC")
+}
+
+fn n64_extension(name: FileName<'_>) -> bool {
+    ["z64", "n64", "v64"]
+        .into_iter()
+        .any(|extension| name.has_extension(extension))
+}
+
+fn intv_extension(name: FileName<'_>) -> bool {
+    name.has_extension("int") || name.has_extension("itv")
+}
+
+/// What the bytes say about an Intellivision cartridge: a known image, if all
+/// of it is in the prefix, or the start of an Intellicart container.
+fn intv_evidence(head: &[u8], len: u64) -> Option<FamilyProvenance> {
+    if head.len() as u64 == len && crate::intv::maps::lookup(head).is_some() {
+        Some(FamilyProvenance::Catalogue)
+    } else {
+        crate::intv::rom::has_mark(head).then_some(FamilyProvenance::Header)
+    }
+}
+
 fn jaguar_extension(name: FileName<'_>) -> bool {
     name.extension.is_some_and(jaguar::owned_extension)
 }
@@ -1581,8 +1723,22 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::GameBoyColor)
             } else if gba_extension(name) {
                 Some(Family::GameBoyAdvance)
+            } else if ext.eq_ignore_ascii_case("o2") {
+                Some(Family::Odyssey2)
+            } else if ext.eq_ignore_ascii_case("vb") {
+                Some(Family::VirtualBoy)
+            } else if ext.eq_ignore_ascii_case("chf") {
+                Some(Family::Channelf)
             } else if jaguar_extension(name) {
                 Some(Family::Jaguar)
+            } else if ext.eq_ignore_ascii_case("col") {
+                Some(Family::Coleco)
+            } else if ext.eq_ignore_ascii_case("tgc") {
+                Some(Family::Gamecom)
+            } else if intv_extension(name) {
+                Some(Family::Intellivision)
+            } else if n64_extension(name) {
+                Some(Family::N64)
             } else if ["sfc", "smc", "swc", "fig"]
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
@@ -1637,6 +1793,7 @@ pub fn identify_family(
     let atari_suggestion = name.extension.and_then(a2600::mapper_extension).is_some()
         || a2600::suggests_family(head, len);
     let known_md_board = known_board(head, len);
+    let intv = intv_evidence(head, len);
     let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
     let head = &head[..head.len().min(count)];
     let legacy = identify_md(name, head, len);
@@ -1680,6 +1837,11 @@ pub fn identify_family(
     }
     Ok(FamilyCandidates {
         jaguar: jaguar::classify(name.extension, head, len).is_some(),
+        coleco: coleco_header(name, head, len),
+        gamecom: has_gamecom_mark(head),
+        n64: crate::n64::has_magic(head),
+        intv,
+        channelf: crate::channelf::is_container(head),
         gba_explicit_name: name.extension.is_none() || name.has_extension("bin"),
         cart_header,
         extension,
@@ -1975,6 +2137,154 @@ mod tests {
         assert_eq!(resolution.provenance, FamilyProvenance::Extension);
         assert_eq!(resolution.family.frame_cut(), 3);
         assert!(has_rom_extension("A78"));
+    }
+
+    #[test]
+    fn game_com_goes_by_its_header_mark_or_its_own_extension() {
+        let resolve = |extension, image: &[u8], choice| {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            identify_family(name, image, image.len() as u64, None)
+                .and_then(|candidates| candidates.resolve(choice))
+        };
+        let found = |extension, image: &[u8], choice| {
+            let resolution = resolve(extension, image, choice).unwrap();
+            assert_eq!(resolution.family, Family::Gamecom);
+            assert!(!resolution.conflicting_hints);
+            resolution.provenance
+        };
+        let auto = FamilyChoice::Auto;
+        let plain = vec![0xa5; 0x8000];
+        let mut marked = plain.clone();
+        marked[5..14].copy_from_slice(b"TigerDMGC");
+
+        assert_eq!(found("bin", &marked, auto), FamilyProvenance::Header);
+        assert_eq!(found("TGC", &plain, auto), FamilyProvenance::Extension);
+        assert!(has_rom_extension("TGC"));
+        let explicit = FamilyChoice::Explicit(Family::Gamecom);
+        assert_eq!(found("bin", &plain, explicit), FamilyProvenance::Explicit);
+        // Without the mark a neutral name says nothing.
+        assert!(!matches!(
+            resolve("bin", &plain, auto),
+            Ok(resolution) if resolution.family == Family::Gamecom
+        ));
+        // Neither the converter nor the Mega Drive loader takes one.
+        let name = FileName::default();
+        let candidates = identify_family(name, &marked, 0x8000, None).unwrap();
+        assert!(candidates.resolve_launch(auto, true).is_err());
+        assert_eq!(
+            identify(name, &marked, 0x8000),
+            Err(Foreign::OtherSystem(Family::Gamecom.label()))
+        );
+    }
+
+    #[test]
+    fn intellivision_goes_by_its_container_or_its_own_extensions() {
+        let intv = Family::Intellivision;
+        let resolve = |extension, image: &[u8], choice| {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            identify_family(name, image, image.len() as u64, None)
+                .and_then(|candidates| candidates.resolve(choice))
+        };
+        let found = |extension, image: &[u8], choice| {
+            let resolution = resolve(extension, image, choice).unwrap();
+            assert_eq!(resolution.family, intv);
+            assert!(!resolution.conflicting_hints);
+            resolution.provenance
+        };
+        let auto = FamilyChoice::Auto;
+        let plain = vec![0xa5; 0x4000];
+        let mut container = plain.clone();
+        container[..5].copy_from_slice(&[0xa8, 0x01, 0xfe, 0x50, 0x5f]);
+
+        for extension in ["int", "ITV"] {
+            assert_eq!(found(extension, &plain, auto), FamilyProvenance::Extension);
+            assert!(has_rom_extension(extension));
+        }
+        for extension in ["rom", "bin"] {
+            assert_eq!(found(extension, &container, auto), FamilyProvenance::Header);
+            let explicit = FamilyChoice::Explicit(intv);
+            assert_eq!(
+                found(extension, &plain, explicit),
+                FamilyProvenance::Explicit
+            );
+            assert!(!matches!(
+                resolve(extension, &plain, auto),
+                Ok(resolution) if resolution.family == intv
+            ));
+        }
+        // The name of another system outranks a mark of three bytes.
+        assert_eq!(
+            resolve("a52", &container, auto).unwrap().family,
+            Family::Atari5200
+        );
+        // A segment that ends before it starts is no container.
+        container[3] = 0x60;
+        assert!(!matches!(
+            resolve("rom", &container, auto),
+            Ok(resolution) if resolution.family == intv
+        ));
+        container[3] = 0x50;
+        // Neither the converter nor the Mega Drive loader takes one.
+        let name = FileName::default();
+        let candidates = identify_family(name, &container, 0x4000, None).unwrap();
+        assert!(candidates.resolve_launch(auto, true).is_err());
+        assert_eq!(
+            identify(name, &container, 0x4000),
+            Err(Foreign::OtherSystem(intv.label()))
+        );
+    }
+
+    #[test]
+    fn a_channel_f_container_counts_under_any_name_and_a_dump_under_its_own() {
+        let family = Family::Channelf;
+        let resolve = |extension, image: &[u8], choice| {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            identify_family(name, image, image.len() as u64, None)
+                .and_then(|candidates| candidates.resolve(choice))
+        };
+        let (auto, chosen) = (FamilyChoice::Auto, FamilyChoice::Explicit(family));
+        let plain = vec![0xa5; 0x800];
+        let mut container = plain.clone();
+        container[..16].copy_from_slice(b"CHANNEL F       ");
+
+        assert!(has_rom_extension("CHF"));
+        for (extension, image, choice, provenance) in [
+            ("CHF", &plain, auto, FamilyProvenance::Extension),
+            ("chf", &container, auto, FamilyProvenance::Header),
+            ("bin", &container, auto, FamilyProvenance::Header),
+            ("bin", &plain, chosen, FamilyProvenance::Explicit),
+            ("bin", &container, chosen, FamilyProvenance::Explicit),
+        ] {
+            let resolution = resolve(extension, image, choice).unwrap();
+            assert_eq!(resolution.family, family, "{extension}");
+            assert_eq!(resolution.provenance, provenance, "{extension}");
+            assert!(!resolution.conflicting_hints);
+        }
+        assert!(!matches!(
+            resolve("bin", &plain, auto),
+            Ok(resolution) if resolution.family == family
+        ));
+        // The contents outrank the name of another system, and say so.
+        let resolution = resolve("a52", &container, auto).unwrap();
+        assert_eq!(resolution.family, family);
+        assert!(resolution.conflicting_hints);
+        // Neither the converter nor the Mega Drive loader takes one.
+        let name = FileName::default();
+        let candidates = identify_family(name, &container, 0x800, None).unwrap();
+        assert!(candidates.resolve_launch(auto, true).is_err());
+        assert_eq!(
+            identify(name, &container, 0x800),
+            Err(Foreign::OtherSystem(family.label()))
+        );
     }
 
     #[test]

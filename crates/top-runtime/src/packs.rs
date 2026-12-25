@@ -188,6 +188,26 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_from_elsewhere_joins_once_and_no_pack_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let rom = format!("rom-sha1 = \"{}\"", "11".repeat(20));
+        let bytes = "form = \"bytes\"\n[[bytes]]\nat = 0\nfile = \"a.bin\"";
+        write(&root.join("packs/one"), &rom, bytes);
+        write(&root.join("other"), &rom, bytes);
+        fs::create_dir(root.join("empty")).unwrap();
+
+        let mut found = scan(&root.join("packs")).unwrap();
+        for path in ["packs/one", "other", "other", "empty", "empty", "gone"] {
+            found.include(root.join(path));
+        }
+        let paths: Vec<_> = found.packs.iter().map(|pack| pack.path.clone()).collect();
+        assert_eq!(paths, [root.join("packs/one"), root.join("other")]);
+        let refused: Vec<_> = found.refused.iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(refused, [root.join("empty"), root.join("gone")]);
+    }
+
+    #[test]
     fn a_disc_overlay_is_no_overlay_of_a_rom() {
         let dir = tempfile::tempdir().unwrap();
         write(

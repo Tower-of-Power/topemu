@@ -25,6 +25,7 @@
 //! | [`NeoFaultKind::CommandNmiDisabled`] | A sound command posted while the Z80 had its NMI disabled | S-NG-SYS quirk 10, U-2405 |
 //! | [`NeoFaultKind::LspcLowByteWrite`] | A 68000 byte write to the odd address of an LSPC register | S-NG-SYS quirk 8, LSPC §1 (consensus) |
 //! | [`NeoFaultKind::PaletteInPicture`] | A 68000 palette access while the beam draws the picture | LSPC §4, visibility contract, U-0734 (single-source) |
+//! | [`NeoFaultKind::OpenBusRead`] | A 68000 data read of an address that nothing drives | S-NG-SYS quirk 19, U-2401 (references differ) |
 //!
 //! Where the evidence leaves a point open the detector reports only what the evidence
 //! supports and the point is an unknown: U-2438 (the measurement points of SNK's access
@@ -49,17 +50,20 @@ pub enum NeoFaultKind {
     LspcLowByteWrite,
     /// The 68000 used the palette RAM while the beam was drawing the picture.
     PaletteInPicture,
+    /// The 68000 read an address that no device drives.
+    OpenBusRead,
 }
 
 impl NeoFaultKind {
     /// Every detector, in the order the view lists them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::VramSpacing,
         Self::WatchdogNearExpiry,
         Self::SpriteOverflow,
         Self::CommandNmiDisabled,
         Self::LspcLowByteWrite,
         Self::PaletteInPicture,
+        Self::OpenBusRead,
     ];
 
     /// A stable identifier for logs and settings.
@@ -72,6 +76,7 @@ impl NeoFaultKind {
             Self::CommandNmiDisabled => "neo-command-nmi-disabled",
             Self::LspcLowByteWrite => "neo-lspc-low-byte-write",
             Self::PaletteInPicture => "neo-palette-in-picture",
+            Self::OpenBusRead => "neo-open-bus-read",
         }
     }
 
@@ -85,6 +90,7 @@ impl NeoFaultKind {
             Self::CommandNmiDisabled => "Z80 command posted with the NMI disabled",
             Self::LspcLowByteWrite => "Byte write to the low half of an LSPC register",
             Self::PaletteInPicture => "Palette access while the picture is drawn",
+            Self::OpenBusRead => "Read of an address that nothing drives",
         }
     }
 
@@ -123,6 +129,11 @@ impl NeoFaultKind {
                  the NeoGeo Development Wiki). TopEmu does not draw this. The exact window is \
                  U-0734."
             }
+            Self::OpenBusRead => {
+                "Board spec quirk 19: no device answers such a read, and the references return \
+                 different values. MAME gives the next instruction word, Geolith and FBNeo give \
+                 all ones. What a console returns is U-2401."
+            }
         }
     }
 }
@@ -154,7 +165,7 @@ pub struct NeoFinding {
     pub pc: Option<u32>,
     /// The measured quantity of the first occurrence: CPU cycles between two accesses,
     /// ticks since the last kick, sprites on the line, the sound command, or the address of
-    /// the ignored LSPC write or of the palette access.
+    /// the ignored LSPC write, of the palette access or of the open-bus read.
     pub measured: u64,
     /// The bound the measurement crossed, in the same unit. Zero where there is none.
     pub bound: u64,

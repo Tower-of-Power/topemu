@@ -33,6 +33,7 @@ fn ports(profile: Profile) -> &'static [usize] {
         | Profile::SnesMultitap
         | Profile::NesHori4p => &[1],
         Profile::ScKeyboard
+        | Profile::Odyssey2Keyboard
         | Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
@@ -67,6 +68,9 @@ pub(super) fn bindings(config: &Config, game: &str) -> ProfileBindings {
         .iter()
         .chain(config.game_options.get(game).into_iter().flatten())
     {
+        if bindings.declared.read(key, value) {
+            continue;
+        }
         let Some((device, action)) = key
             .strip_prefix("input.")
             .and_then(|key| key.split_once('.'))
@@ -74,7 +78,8 @@ pub(super) fn bindings(config: &Config, game: &str) -> ProfileBindings {
             continue;
         };
         let Some(profile) = Profile::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|profile| profile.key() == device)
         else {
             continue;
@@ -160,6 +165,7 @@ fn group(profile: Profile) -> &'static str {
         Profile::PcePad | Profile::PceMultitap => "PC Engine / TurboGrafx-16",
         Profile::PcfxPad | Profile::PcfxMouse => "PC-FX",
         Profile::JagKeypad => "Jaguar",
+        Profile::Odyssey2Keyboard => "Odyssey² / Videopac",
         _ => "Master System",
     }
 }
@@ -171,7 +177,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let system = self.selected_settings_system();
         let board = self.input_board(key);
         let mut profiles: Vec<_> = Profile::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&p| {
                 let Some(system) = system else {
                     return true;
@@ -236,19 +243,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     }
                     System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::Jaguar | System::JaguarCd => p == Profile::JagKeypad,
-                    System::NeoGeoCd
-                    | System::Tdo
-                    | System::Atari2600
-                    | System::Atari7800
-                    | System::Atari5200
-                    | System::Atari8Bit
-                    | System::NeoGeoPocket
-                    | System::NeoGeoPocketColor
-                    | System::GameBoy
-                    | System::GameBoyColor
-                    | System::Gba
-                    | System::Lynx
-                    | System::All => false,
+                    System::Odyssey2 => p == Profile::Odyssey2Keyboard,
+                    _ => false,
                 }
             })
             .collect();
@@ -507,13 +503,16 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.finish_controls_capture("Press a physical keyboard key.");
             return;
         }
-        if profile == Profile::ScKeyboard
+        if matches!(profile, Profile::ScKeyboard | Profile::Odyssey2Keyboard)
             && matches!(control, Control::Key(k) if k != 0x4c && top_runtime::input::sc_reserved_usage(k))
         {
             self.finish_controls_capture("This key is reserved by the host.");
             return;
         }
-        let clear = if profile == Profile::ScKeyboard && action == 0x70 {
+        // Delete clears a row, except the one that Delete is the default of.
+        let clear = if (profile, action) == (Profile::ScKeyboard, 0x70)
+            || (profile, action) == (Profile::Odyssey2Keyboard, input::ODYSSEY2_RESET)
+        {
             Control::Key(0x2a)
         } else {
             Control::Key(0x4c)
@@ -602,6 +601,35 @@ mod tests {
         assert_eq!(Profile::XbandKeyboard.name(), "XBAND keyboard");
         assert_eq!(group(Profile::XbandKeyboard), "Mega Drive / 32X / Mega CD");
         assert_eq!(ports(Profile::XbandKeyboard), &[1]);
+    }
+
+    #[test]
+    fn declared_controls_are_read_for_every_port_and_a_game_replaces_them() {
+        let key = "input.psx-analog.2-1.left-x";
+        let rows = |values: &[&str]| {
+            let mut declared = input::DeclaredBindings::default();
+            for value in values {
+                assert!(declared.read(key, value));
+            }
+            declared
+        };
+        let (every, one) = (r#"{"Key":4}"#, r#"[{"Key":5},{"Gamepad":[2,"L2"]}]"#);
+        let mut config = Config::default();
+        config.options.insert(key.into(), every.into());
+        // The older settings keep their two ports.
+        config
+            .options
+            .insert("input.paddle.2.0".into(), every.into());
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(key.into(), one.into());
+
+        let global = bindings(&config, "other");
+        assert_eq!(global.declared, rows(&[every]));
+        assert!(global.devices.is_empty());
+        assert_eq!(bindings(&config, "game").declared, rows(&[one]));
     }
 
     #[test]

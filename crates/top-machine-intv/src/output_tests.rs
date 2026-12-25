@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Picture and sound of programs assembled here by hand.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::NonZeroU64;
+
+use top_bus::av::{SourceLine, SourceSpan};
+use top_core::{Play, RunOutcome};
+use top_state::file::Directory;
+
+use super::*;
+use crate::{BoardProfile, Firmware, IntellivisionExt, Model, VideoStandard};
+
+const PROFILE: BoardProfile = BoardProfile {
+    model: Model::MasterComponent,
+    video: VideoStandard::Ntsc,
+    voice: false,
+    ecs: false,
+};
+/// Every row of every card.
+const CARD: u8 = 0x5a;
+const FIELD_LINES: usize = super::FIELD_LINES as usize;
+
+/// The handler sets border colour 5, stack colour 2 and both delay registers
+/// every frame and, when asked, turns the picture on. The main program plays a tone of period 254
+/// at full level on channel A.
+fn power_on(picture: bool) -> System<Intellivision> {
+    delayed(picture, 0)
+}
+
+fn delayed(picture: bool, delay: u16) -> System<Intellivision> {
+    let strobe = if picture { 0x0020 } else { 0x0200 };
+    let handler: &[u16] = &[
+        0x02b8, 0x0005, // $1004: MVII #5, R0
+        0x0240, 0x002c, // MVO R0, $002C: border colour
+        0x02b8, 0x0002, // MVII #2, R0
+        0x0240, 0x0028, // MVO R0, $0028: colour stack entry 0
+        0x02b8, delay, // MVII #delay, R0
+        0x0240, 0x0030, // MVO R0, $0030: horizontal delay
+        0x0240, 0x0031, // MVO R0, $0031: vertical delay
+        0x0240, strobe, // MVO R0: the display enable strobe, or RAM
+        0x02b7, // PULR R7
+    ];
+    let main: &[u16] = &[
+        0x02be, 0x0300, // $1020: MVII #$0300, R6
+        0x02b8, 0x00fe, // MVII #254, R0
+        0x0240, 0x01f0, // MVO R0, $01F0: tone period
+        0x02b8, 0x003e, // MVII #$3E, R0
+        0x0240, 0x01f8, // MVO R0, $01F8: tone A only
+        0x02b8, 0x000f, // MVII #15, R0
+        0x0240, 0x01fb, // MVO R0, $01FB: level of channel A
+        0x0002, // EIS
+        0x0220, 0x0001, // B: branch to itself
+    ];
+    let mut executive = vec![0; 4096];
+    // $1000: B $1020.
+    for (at, code) in [(0, [0x0200, 0x001e].as_slice()), (4, handler), (0x20, main)] {
+        executive[at..at + code.len()].copy_from_slice(code);
+    }
+    let firmware = Firmware {
+        executive: executive.into_boxed_slice(),
+        grom: vec![CARD; 2048].into_boxed_slice(),
+        extension: None,
+    };
+    Intellivision::power_on(PROFILE, firmware, None, NonZeroU64::MIN).unwrap()
+}
+
+struct Sink<'a, 'b> {
+    video: &'a mut FieldWriter<'b>,
+    pcm: &'a mut Vec<(u64, [i16; 2])>,
+}
+
+impl FrameSink for Sink<'_, '_> {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        self.video.span(span, codes);
+    }
+
+    fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
+        self.video.raster_span(origin, span, codes);
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, 48_000);
+        self.pcm
+            .extend((batch.first..).zip(batch.frames.iter().copied()));
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct Picture {
+    info: FieldInfo,
+    lines: Vec<SourceLine>,
+    codes: Box<[PixelCode]>,
+}
+
+impl Picture {
+    fn line(&self, index: usize) -> &[PixelCode] {
+        &self.codes[index * LINE_CODES..][..LINE_CODES]
+    }
+}
+
+/// Runs to the end of the field in steps of about `step` ticks.
+fn field(system: &mut System<Intellivision>, step: u64, pcm: &mut Vec<(u64, [i16; 2])>) -> Picture {
+    let mut lines = vec![SourceLine::default(); FIELD_LINES];
+    let mut spans = vec![SourceSpan::default(); FIELD_LINES];
+    let mut codes = vec![PixelCode(0); FIELD_LINES * LINE_CODES];
+    let mut video = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+    let mut recovery = system.slot();
+    let field = system.intv_field_target().unwrap();
+    while system.cut() != field.target {
+        let to = Time::md((system.cut().edge + step).min(field.target.edge));
+        let mut sink = Sink {
+            video: &mut video,
+            pcm,
+        };
+        let outcome = system.run_intv_with_output(&mut Play, to, &mut recovery, &mut sink);
+        assert!(matches!(outcome, RunOutcome::Reached(at) if at == system.cut()));
+    }
+    let captured = system.intv_finish_field(field, video).unwrap();
+    assert_eq!(captured.source, SourceId::Stic);
+    for line in captured.lines {
+        let span = captured.spans[line.first_span as usize];
+        assert_eq!((span.start, span.period), (0, 45));
+        assert_eq!((line.span_count, usize::from(span.count)), (1, LINE_CODES));
+    }
+    let first = captured
+        .lines
+        .first()
+        .map_or(0, |line| line.first_span as usize * LINE_CODES);
+    Picture {
+        info: captured.info,
+        lines: captured.lines.to_vec(),
+        codes: captured.codes[first..].into(),
+    }
+}
+
+fn code(colour: u32) -> PixelCode {
+    PixelCode(SourceId::Stic.pixel_tag() | colour)
+}
+
+const WHOLE: u64 = u64::MAX / 2;
+
+#[test]
+fn a_known_picture_has_its_pixels_and_its_border() {
+    let mut system = power_on(true);
+    let mut pcm = Vec::new();
+    // Power-on opens a field that ends with the border below the picture.
+    let first = field(&mut system, WHOLE, &mut pcm);
+    assert_eq!((first.info.index, first.lines.len()), (0, 24));
+    assert!(!first.info.aligned && !first.info.complete);
+    assert_eq!(first.info.start_cut.unwrap().raster, 238);
+
+    let picture = field(&mut system, WHOLE, &mut pcm);
+    assert!(picture.info.aligned && picture.info.complete);
+    assert_eq!(picture.info.start, 24 * 57 * 180);
+    assert_eq!(picture.info.end - picture.info.start, 2_688_120);
+    let border = code(BORDER | 5);
+    for index in 0..FIELD_LINES {
+        let line = &picture.lines[index];
+        assert_eq!(usize::from(line.raster), index + 22);
+        assert_eq!(
+            line.origin,
+            picture.info.start + u64::from(line.raster) * 57 * 180
+        );
+        for (x, pixel) in picture.line(index).iter().enumerate() {
+            let displayed = (24..216).contains(&index) && (13..172).contains(&x);
+            let expected = if !displayed {
+                border
+            } else if CARD >> (7 - (x - 13) % 8) & 1 == 1 {
+                code(0)
+            } else {
+                code(2)
+            };
+            assert_eq!(*pixel, expected, "line {index}, pixel {x}");
+        }
+    }
+}
+
+#[test]
+fn a_delayed_picture_still_fills_the_field() {
+    for delay in 1..8 {
+        let mut system = delayed(true, delay);
+        let mut pcm = Vec::new();
+        field(&mut system, WHOLE, &mut pcm);
+        let picture = field(&mut system, WHOLE, &mut pcm);
+        assert!(picture.info.complete, "delay {delay}");
+        // The first card moves by a pixel and two lines for every step.
+        let delay = usize::from(delay);
+        let line = picture.line(24 + 2 * delay);
+        for x in 0..8 {
+            let set = CARD >> (7 - x) & 1 == 1;
+            assert_eq!(line[13 + delay + x], code(if set { 0 } else { 2 }));
+        }
+    }
+}
+
+#[test]
+fn a_frame_without_the_strobe_shows_the_border_colour() {
+    let mut system = power_on(false);
+    let mut pcm = Vec::new();
+    field(&mut system, WHOLE, &mut pcm);
+    let picture = field(&mut system, WHOLE, &mut pcm);
+    assert!(picture.info.complete);
+    for index in 0..FIELD_LINES {
+        let line = picture.line(index);
+        assert_eq!(line[0], code(BORDER | 5));
+        let shown = if (24..216).contains(&index) {
+            code(5)
+        } else {
+            code(BORDER | 5)
+        };
+        assert!(line[13..172].iter().all(|pixel| *pixel == shown));
+    }
+}
+
+#[test]
+fn a_tone_has_its_period_and_level() {
+    let mut system = power_on(true);
+    let mut pcm = Vec::new();
+    for _ in 0..8 {
+        field(&mut system, WHOLE, &mut pcm);
+    }
+    assert!(pcm.iter().zip(0..).all(|(frame, index)| frame.0 == index));
+    assert!(pcm.iter().all(|(_, [left, right])| left == right));
+    let level = |index: usize| pcm[index].1[0];
+    // A third of a full channel, at the gain of the mixer.
+    let peak = i16::try_from(32_767 / 3 * 32_767 / 48_000).unwrap();
+    assert_eq!(pcm.iter().map(|frame| frame.1[0]).max(), Some(peak));
+    let rises: Vec<usize> = (1..pcm.len())
+        .filter(|index| level(index - 1) < peak / 2 && level(*index) >= peak / 2)
+        .collect();
+    // Sixteen times 254 clocks of 90 ticks: 109 frames less a thousandth.
+    let periods = rises.len() - 1;
+    let ticks = periods as u64 * 16 * 254 * 90;
+    let expected = grid_index(ticks);
+    let measured = (rises[periods] - rises[0]) as u64;
+    assert!(periods > 40);
+    assert!(measured.abs_diff(expected) <= 1, "{measured} {expected}");
+}
+
+fn grid_index(ticks: u64) -> u64 {
+    ticks * 48_000 / TICKS_PER_SECOND
+}
+
+#[test]
+fn output_does_not_depend_on_where_a_run_is_cut() {
+    let capture = |step| {
+        let mut system = power_on(true);
+        let mut pcm = Vec::new();
+        let fields: Vec<Picture> = (0..3).map(|_| field(&mut system, step, &mut pcm)).collect();
+        (fields, pcm)
+    };
+    let whole = capture(WHOLE);
+    // One machine cycle, and steps that divide neither a line nor a frame.
+    for step in [180, 9_973, 777_777] {
+        assert!(capture(step) == whole, "{step}");
+    }
+}
+
+#[test]
+fn a_restored_state_delivers_the_rest_of_the_field() {
+    let mut system = power_on(true);
+    let mut pcm = Vec::new();
+    field(&mut system, WHOLE, &mut pcm);
+    let start = system.cut().edge;
+    // In the blank lines, in the border, between the start of the picture and
+    // the drawing of its first row, in the picture and in the last line.
+    for (line, cycle) in [
+        (3, 30),
+        (30, 30),
+        (46, 5),
+        (46, 30),
+        (100, 30),
+        (237, 30),
+        (261, 30),
+    ] {
+        let mut whole = power_on(true);
+        pcm.clear();
+        field(&mut whole, WHOLE, &mut pcm);
+        pcm.clear();
+        let expected = field(&mut whole, WHOLE, &mut pcm);
+
+        let mut early = power_on(true);
+        let mut recovery = early.slot();
+        let cut = Time::md(start + line * LINE_TICKS + cycle * 180);
+        assert!(matches!(
+            early.run_until(&mut Play, cut, &mut recovery),
+            RunOutcome::Reached(at) if at == cut
+        ));
+        let mut scratch = early.state_scratch();
+        let (bytes, entries) = early.intv_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let length = early.intv_save_file(&mut file, &mut scratch).unwrap();
+        let mut fresh = power_on(true);
+        let mut directory = Directory::new(entries);
+        fresh
+            .intv_load_file(&file[..length], &mut scratch, &mut directory)
+            .unwrap();
+
+        let mut rest = Vec::new();
+        let partial = field(&mut fresh, WHOLE, &mut rest);
+        assert!(!partial.info.complete && !partial.info.aligned);
+        assert_eq!(partial.info.end, expected.info.end);
+        let skipped = FIELD_LINES - partial.lines.len();
+        assert!(partial.lines.iter().all(|line| line.origin >= cut.edge));
+        for (index, line) in partial.lines.iter().enumerate() {
+            assert_eq!(line.raster, expected.lines[skipped + index].raster);
+            assert_eq!(partial.line(index), expected.line(skipped + index));
+        }
+        assert!(!rest.is_empty() && pcm.ends_with(&rest));
+    }
+}

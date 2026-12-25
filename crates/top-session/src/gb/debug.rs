@@ -565,7 +565,8 @@ impl GbSession {
                 ));
                 if !self.unconfirmed {
                     self.confirm_save();
-                    self.checkpoint_rewind();
+                    // The host does not see this field end.
+                    let _ = self.capture_rewind();
                     self.refresh_levels(true);
                 }
                 self.debug.apu.frame_done();
@@ -602,7 +603,6 @@ impl GbSession {
             && self.debug.reassert_freezes(&mut self.system)
         {
             self.rewind = None;
-            self.movie = None;
             self.gate.record_outside_write();
         }
     }
@@ -610,7 +610,7 @@ impl GbSession {
     fn prepare_frame_open(&mut self, phase: ExecutionPhase, target: Time) {
         if self.capture.start.is_complete() && self.capture.start.start_edge() == self.cut().edge {
             if phase == ExecutionPhase::Retained {
-                self.checkpoint_rewind();
+                self.open_rewind();
             }
             if target.domain == self.cut().domain && target.edge > self.cut().edge {
                 apply_cheats(&mut self.system, &self.cheats);
@@ -687,7 +687,6 @@ impl GbSession {
             ));
             if !self.unconfirmed {
                 self.confirm_save();
-                self.checkpoint_rewind();
                 self.refresh_levels(true);
             }
         }
@@ -728,7 +727,6 @@ impl GbSession {
 
     fn record_mutation(&mut self) {
         self.rewind = None;
-        self.movie = None;
         self.display.invalidate();
         self.gate.record_outside_write();
     }
@@ -826,8 +824,10 @@ impl Probe for GbSession {
             .collect()
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debug.armed()
+        self.debug.armed() || (self.admit_probe().is_ok() && self.debug.has_freezes())
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {

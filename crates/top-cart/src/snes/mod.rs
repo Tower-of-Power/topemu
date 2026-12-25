@@ -355,8 +355,8 @@
 //! accuracy models and stock clocks, with no runtime options changed or
 //! runtime traces collected. snes9x was reserved for black-box comparison;
 //! no authorized observation was available in this pass. No vendor source
-//! or firmware bytes were opened. The Stage 1 author is excluded from
-//! implementing #932 and the corresponding cartridge loader cuts.
+//! or firmware bytes were opened. The Stage 1 author may also implement
+//! #932 and the corresponding cartridge loader cuts.
 //!
 //! ## Fixture list
 //!
@@ -401,10 +401,10 @@ pub use bsx::{
     BSX_REQ_FIRE_EMBLEM, BSX_REQ_FZERO_GP, BSX_REQ_FZERO_GP2, BSX_REQ_MARIO_COLLECTION,
     BSX_REQ_MARIO_USA, BSX_REQ_MARVELOUS, BSX_REQ_WAIWAI_DE_Q, BSX_REQ_ZELDA_AST,
     BSX_REQ_ZELDA_MAPS, BSX_TOWN_SRAM_BYTES, BsxBaseRomError, BsxBaseRomInput, BsxBaseRomSpec,
-    BsxBootProfile, BsxBroadcastRequirement, BsxBroadcastStatus, BsxCatalogEntry, BsxClockSeed,
-    BsxDirectEntry, BsxDurableFlash, BsxExecutionTarget, BsxPackHeader, BsxPackInput, BsxPackKind,
-    BsxPackMapMode, BsxUtcDateTime, STOCK_BROADCAST_TITLES, VerifiedBsxBaseRom,
-    classify_bsx_broadcast, parse_bsx_pack_header, verify_bsx_base_rom_with_hasher,
+    BsxBootProfile, BsxBroadcastRequirement, BsxBroadcastStatus, BsxCatalogEntry, BsxDirectEntry,
+    BsxDurableFlash, BsxExecutionTarget, BsxPackHeader, BsxPackInput, BsxPackKind, BsxPackMapMode,
+    STOCK_BROADCAST_TITLES, VerifiedBsxBaseRom, classify_bsx_broadcast, parse_bsx_pack_header,
+    verify_bsx_base_rom_with_hasher,
 };
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use cx4::verify_cx4_firmware;

@@ -27,7 +27,7 @@ The R-ARM header says the data area is SRAM `$4000_0800-$4000_17FF`, which is ex
 
 ## How it could be settled
 
-Read the CDF driver tables of a retail image against its first frames, or check the references with a research thread that is not the implementer.
+Read the CDF driver tables of a retail image against its first frames, or check the references.
 
 ## Current implementation choice
 

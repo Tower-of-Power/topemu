@@ -30,7 +30,7 @@ use egui::{
     vec2,
 };
 
-use super::System;
+use super::{System, system_color};
 use crate::design::{DARK, radius, space, stroke, text};
 
 /// The shape of a system's retail box, which a grid card's cover takes
@@ -57,33 +57,7 @@ impl BoxAspect {
             | System::MegaCd
             | System::X32Cd
             | System::NeoGeo => Self::Tall,
-            System::All
-            | System::GameGear
-            | System::Sg1000
-            | System::Sc3000
-            | System::Atari2600
-            | System::Atari7800
-            | System::Atari5200
-            | System::Atari8Bit
-            | System::GameBoy
-            | System::GameBoyColor
-            | System::Gba
-            | System::Nes
-            | System::Fds
-            | System::Snes
-            | System::Lynx
-            | System::PcEngine
-            | System::PcEngineCd
-            | System::PcEngineLd
-            | System::SuperGrafx
-            | System::NeoGeoPocket
-            | System::NeoGeoPocketColor
-            | System::Jaguar
-            | System::JaguarCd
-            | System::Tdo
-            | System::PcFx
-            | System::NeoGeoCd
-            | System::MegaLd => Self::Standard,
+            _ => Self::Standard,
         }
     }
 
@@ -109,9 +83,10 @@ fn system_of(system: &str) -> Option<System> {
         "Atari 7800" | "Atari - 7800" => System::Atari7800,
         "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Atari XEGS" | "Atari 8-bit" | "Atari - 8-bit" => System::Atari8Bit,
+        "Odyssey² / Videopac" | "Magnavox / Philips - Odyssey² / Videopac" => System::Odyssey2,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
-        "Game Boy Advance" | "GBA" => System::Gba,
+        "Game Boy Advance" | "GBA" => System::GameBoyAdvance,
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
         "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
@@ -128,6 +103,7 @@ fn system_of(system: &str) -> Option<System> {
         "Jaguar" | "Atari - Jaguar" => System::Jaguar,
         "Jaguar CD" | "Atari - Jaguar CD" => System::JaguarCd,
         "PC-FX" => System::PcFx,
+        "PlayStation" | "Sony - PlayStation" => System::Psx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,
@@ -140,7 +116,7 @@ fn system_of(system: &str) -> Option<System> {
         "SG-1000" => System::Sg1000,
         "SC-3000" => System::Sc3000,
         name => {
-            return System::ROWS.into_iter().skip(1).find(|system| {
+            return System::ROWS.iter().copied().skip(1).find(|system| {
                 let info = system.info();
                 name == info.short || name == info.label
             });
@@ -155,7 +131,7 @@ fn system_of(system: &str) -> Option<System> {
 pub fn system_mark(system: &str) -> (Color32, &'static str) {
     system_of(system).map_or((DARK.system[5], "?"), |system| {
         let info = system.info();
-        (info.color, info.mark)
+        (system_color(system), info.mark)
     })
 }
 
@@ -444,18 +420,24 @@ mod tests {
             ("Game Gear", (gg, "GG")),
             ("SG-1000", (sg, "SG")),
             ("SC-3000", (sg, "SC")),
-            ("Game Boy", (System::GameBoy.info().color, "GB")),
-            ("GB", (System::GameBoy.info().color, "GB")),
-            ("Game Boy Color", (System::GameBoyColor.info().color, "GBC")),
-            ("GBC", (System::GameBoyColor.info().color, "GBC")),
-            ("Game Boy Advance", (System::Gba.info().color, "GBA")),
-            ("GBA", (System::Gba.info().color, "GBA")),
-            ("NES / Famicom", (System::Nes.info().color, "NES")),
-            ("Famicom Disk System", (System::Fds.info().color, "FDS")),
-            ("Super Nintendo", (System::Snes.info().color, "SNES")),
-            ("PC Engine", (System::PcEngine.info().color, "PCE")),
-            ("SuperGrafx", (System::SuperGrafx.info().color, "SGX")),
-            ("PC Engine CD", (System::PcEngineCd.info().color, "PCCD")),
+            ("Game Boy", (system_color(System::GameBoy), "GB")),
+            ("GB", (system_color(System::GameBoy), "GB")),
+            (
+                "Game Boy Color",
+                (system_color(System::GameBoyColor), "GBC"),
+            ),
+            ("GBC", (system_color(System::GameBoyColor), "GBC")),
+            (
+                "Game Boy Advance",
+                (system_color(System::GameBoyAdvance), "GBA"),
+            ),
+            ("GBA", (system_color(System::GameBoyAdvance), "GBA")),
+            ("NES / Famicom", (system_color(System::Nes), "NES")),
+            ("Famicom Disk System", (system_color(System::Fds), "FDS")),
+            ("Super Nintendo", (system_color(System::Snes), "SNES")),
+            ("PC Engine", (system_color(System::PcEngine), "PCE")),
+            ("SuperGrafx", (system_color(System::SuperGrafx), "SGX")),
+            ("PC Engine CD", (system_color(System::PcEngineCd), "PCCD")),
         ] {
             assert_eq!(system_mark(name), expected, "{name}");
         }
@@ -481,33 +463,10 @@ mod tests {
         ] {
             assert_eq!(BoxAspect::of(system), BoxAspect::Tall, "{system:?}");
         }
-        for system in [
-            System::GameGear,
-            System::Sg1000,
-            System::Sc3000,
-            System::Atari2600,
-            System::Atari7800,
-            System::Atari5200,
-            System::GameBoy,
-            System::GameBoyColor,
-            System::Gba,
-            System::Nes,
-            System::Fds,
-            System::Snes,
-            System::Lynx,
-            System::PcEngine,
-            System::PcEngineCd,
-            System::SuperGrafx,
-            System::NeoGeoPocket,
-            System::NeoGeoPocketColor,
-            System::NeoGeoCd,
-            System::MegaLd,
-            System::Jaguar,
-            System::JaguarCd,
-            System::All,
-        ] {
-            assert_eq!(BoxAspect::of(system), BoxAspect::Standard, "{system:?}");
-        }
+        let tall = System::ROWS
+            .iter()
+            .filter(|&&system| BoxAspect::of(system) == BoxAspect::Tall);
+        assert_eq!(tall.count(), 6, "every other system has the standard box");
         assert!((BoxAspect::Tall.ratio() - 2. / 3.).abs() < 1e-6);
         assert!((BoxAspect::Standard.ratio() - 0.75).abs() < 1e-6);
         assert!(BoxAspect::Tall.ratio() < BoxAspect::Standard.ratio());
@@ -602,8 +561,8 @@ mod tests {
     /// every system's field is at least 4.5:1.
     #[test]
     fn generated_title_meets_aa_on_every_system_field() {
-        for system in System::ROWS {
-            let design = Design::new(system.info().color, "Any title");
+        for &system in System::ROWS {
+            let design = Design::new(system_color(system), "Any title");
             let ratio = crate::theme::contrast(DARK.strong, design.top);
             assert!(ratio >= 4.5, "{system:?}: {ratio:.2}");
         }
@@ -645,7 +604,7 @@ mod tests {
         for label in ["Atari - Lynx", "Atari Lynx", "LYNX"] {
             assert_eq!(system_of(label), Some(System::Lynx), "{label}");
             let (color, mark) = system_mark(label);
-            assert_eq!(color, System::Lynx.info().color);
+            assert_eq!(color, system_color(System::Lynx));
             assert_eq!(mark, "LYNX");
         }
         assert_eq!(BoxAspect::of(System::Lynx), BoxAspect::Standard);
@@ -661,7 +620,7 @@ mod tests {
         ] {
             assert_eq!(system_of(label), Some(System::Nes), "{label}");
             let (color, mark) = system_mark(label);
-            assert_eq!(color, System::Nes.info().color);
+            assert_eq!(color, system_color(System::Nes));
             assert_eq!(mark, "NES");
         }
         assert_eq!(BoxAspect::of(System::Nes), BoxAspect::Standard);
@@ -676,7 +635,7 @@ mod tests {
         ] {
             assert_eq!(system_of(label), Some(System::Fds), "{label}");
             let (color, mark) = system_mark(label);
-            assert_eq!(color, System::Fds.info().color);
+            assert_eq!(color, system_color(System::Fds));
             assert_eq!(mark, "FDS");
         }
         assert_eq!(BoxAspect::of(System::Fds), BoxAspect::Standard);

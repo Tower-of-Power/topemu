@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use alloc::{vec, vec::Vec};
+
+use top_dc::{Cable, ConsoleRegion};
+use top_disc::DiscSet;
+use top_state::file::FillProfile;
+use top_time::civil::CivilTime;
+
+use super::*;
+use crate::Setup;
+use crate::schedule::SAMPLE;
+
+fn machine(profile: ConsoleProfile, first: u8, seed: u64) -> Machine {
+    let mut boot = vec![0; 0x20_0000];
+    boot[0] = first;
+    Machine::new(Setup {
+        profile,
+        boot: boot.into(),
+        flash: None,
+        discs: DiscSet::default(),
+        date: CivilTime::new(0).unwrap(),
+        power: PowerOn {
+            seed,
+            profile: FillProfile::Zeros,
+        },
+    })
+    .unwrap()
+}
+
+fn stock() -> Machine {
+    machine(ConsoleProfile::default(), 0, 0)
+}
+
+#[test]
+fn every_unit_is_registered_in_path_order() {
+    struct Witness(Vec<([u8; 4], [u8; 4], u16, u64)>);
+
+    impl Visitor for Witness {
+        fn instance<T: Pod>(
+            &mut self,
+            path: [u8; 4],
+            schema: &Schema<T>,
+            _: &mut T,
+        ) -> Result<(), file::Error> {
+            self.0
+                .push((path, schema.tag, schema.version, file::layout::<T>()));
+            Ok(())
+        }
+
+        fn reading(&self) -> bool {
+            false
+        }
+
+        fn migrated(&mut self) {
+            panic!("writing the registered layout should not migrate")
+        }
+    }
+
+    let mut seen = Witness(Vec::new());
+    Machine::visit(&mut stock().scalars(), &mut seen).unwrap();
+    assert!(seen.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    let missing: Vec<_> = seen
+        .0
+        .iter()
+        .filter(|&&(_, tag, version, digest)| file::locked_layout(tag, version) != Some(digest))
+        .map(|&(_, tag, version, digest)| {
+            alloc::format!("{:08x} {version} {digest:016x}", u32::from_be_bytes(tag))
+        })
+        .collect();
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[test]
+fn the_launch_is_part_of_the_identity() {
+    let fingerprint = |machine: Machine| machine.identity().fingerprint;
+    let stock = fingerprint(stock());
+    assert_eq!(stock, fingerprint(self::stock()));
+    let vga = ConsoleProfile {
+        cable: Cable::Vga,
+        ..ConsoleProfile::default()
+    };
+    let others = [
+        fingerprint(machine(vga, 0, 0)),
+        fingerprint(machine(ConsoleProfile::retail(ConsoleRegion::Europe), 0, 0)),
+        fingerprint(machine(ConsoleProfile::default(), 1, 0)),
+        fingerprint(machine(ConsoleProfile::default(), 0, 1)),
+    ];
+    for (index, other) in others.iter().enumerate() {
+        assert_ne!(stock, *other);
+        assert!(!others[..index].contains(other));
+    }
+    assert!(Machine::resource_table().closed(1));
+}
+
+#[test]
+fn an_impossible_state_is_refused() {
+    let machine = stock();
+    let check = |cut, change: fn(&mut Scalars)| {
+        let mut scalars = machine.scalars();
+        change(&mut scalars);
+        Machine::validate_cut(&scalars, &machine.params, Time::dc(cut))
+    };
+    assert_eq!(check(0, |_| {}), Ok(()));
+    let refused: [fn(&mut Scalars); 13] = [
+        |s| s.board.model[0] += 1,
+        |s| s.board.next = 1,
+        |s| s.board.next = LONGEST_STEP * CORE,
+        |s| s.board.step = CORE,
+        |s| s.board.schedule.sample = SAMPLE - 1,
+        |s| s.board.schedule.sample = 2 * SAMPLE,
+        |s| s.board.schedule.raster = 1,
+        |s| s.board.schedule.render = u64::MAX,
+        |s| s.board.schedule.on_chip[2] = 1,
+        |s| s.board.schedule.crystal = 1,
+        |s| s.board.schedule.maple = Some(1),
+        |s| s.board.schedule.sort = Some(u64::MAX),
+        |s| s.disc.put_in(0),
+    ];
+    for (n, change) in refused.into_iter().enumerate() {
+        assert!(check(0, change).is_err(), "change {n}");
+    }
+    assert_eq!(check(0, |s| s.board.next = CORE), Ok(()));
+    // The machine is never behind its cut, and a cut is a core clock.
+    assert!(check(CORE, |_| {}).is_err());
+    assert!(check(1, |s| s.board.next = CORE).is_err());
+    let other = Time::md(0);
+    assert!(Machine::validate_cut(&machine.scalars(), &machine.params, other).is_err());
+}

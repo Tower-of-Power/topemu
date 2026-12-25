@@ -361,6 +361,7 @@ impl<C: Condition> ArmedRule<C> {
 
 /// Evaluate every armed rule at one sample. Keeps the counts and hits, and
 /// adds the rules that stop to `stops`.
+#[allow(clippy::type_complexity)]
 pub(crate) fn match_rules<C: Condition>(
     (rules, statuses, hits): (
         &BTreeMap<RuleId, ArmedRule<C>>,
@@ -446,6 +447,7 @@ pub(crate) fn record(
 
 /// Frontier probes are evaluated on a disposable cut. Commit their stop
 /// action here, and let the one-use receipt suppress it on the next run.
+#[allow(clippy::type_complexity)]
 pub(crate) fn commit_pending<C: Condition>(
     (rules, statuses, hits): (
         &BTreeMap<RuleId, ArmedRule<C>>,

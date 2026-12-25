@@ -1,0 +1,78 @@
+family ngcd "Neo Geo CD" frame-cut=1
+layout ngcd_bindings game_ngcd_bindings ports=2
+default ngcd_bindings 00 {"control":{"Gamepad":[0,"Up"]},"port":"One","button":"Up"}
+default ngcd_bindings 01 {"control":{"Key":82},"port":"One","button":"Up"}
+default ngcd_bindings 02 {"control":{"Gamepad":[0,"Down"]},"port":"One","button":"Down"}
+default ngcd_bindings 03 {"control":{"Key":81},"port":"One","button":"Down"}
+default ngcd_bindings 04 {"control":{"Gamepad":[0,"Left"]},"port":"One","button":"Left"}
+default ngcd_bindings 05 {"control":{"Key":80},"port":"One","button":"Left"}
+default ngcd_bindings 06 {"control":{"Gamepad":[0,"Right"]},"port":"One","button":"Right"}
+default ngcd_bindings 07 {"control":{"Key":79},"port":"One","button":"Right"}
+default ngcd_bindings 08 {"control":{"Gamepad":[0,"B"]},"port":"One","button":"A"}
+default ngcd_bindings 09 {"control":{"Key":4},"port":"One","button":"A"}
+default ngcd_bindings 10 {"control":{"Gamepad":[0,"A"]},"port":"One","button":"B"}
+default ngcd_bindings 11 {"control":{"Key":22},"port":"One","button":"B"}
+default ngcd_bindings 12 {"control":{"Gamepad":[0,"Y"]},"port":"One","button":"Y"}
+default ngcd_bindings 13 {"control":{"Key":7},"port":"One","button":"Y"}
+default ngcd_bindings 14 {"control":{"Gamepad":[0,"X"]},"port":"One","button":"X"}
+default ngcd_bindings 15 {"control":{"Key":9},"port":"One","button":"X"}
+default ngcd_bindings 16 {"control":{"Gamepad":[0,"Start"]},"port":"One","button":"Start"}
+default ngcd_bindings 17 {"control":{"Key":40},"port":"One","button":"Start"}
+default ngcd_bindings 18 {"control":{"Gamepad":[0,"Select"]},"port":"One","button":"Select"}
+default ngcd_bindings 19 {"control":{"Key":21},"port":"One","button":"Select"}
+default ngcd_bindings 20 {"control":{"Gamepad":[1,"Up"]},"port":"Two","button":"Up"}
+default ngcd_bindings 21 {"control":{"Key":12},"port":"Two","button":"Up"}
+default ngcd_bindings 22 {"control":{"Gamepad":[1,"Down"]},"port":"Two","button":"Down"}
+default ngcd_bindings 23 {"control":{"Key":14},"port":"Two","button":"Down"}
+default ngcd_bindings 24 {"control":{"Gamepad":[1,"Left"]},"port":"Two","button":"Left"}
+default ngcd_bindings 25 {"control":{"Key":13},"port":"Two","button":"Left"}
+default ngcd_bindings 26 {"control":{"Gamepad":[1,"Right"]},"port":"Two","button":"Right"}
+default ngcd_bindings 27 {"control":{"Key":15},"port":"Two","button":"Right"}
+default ngcd_bindings 28 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"A"}
+default ngcd_bindings 29 {"control":{"Key":17},"port":"Two","button":"A"}
+default ngcd_bindings 30 {"control":{"Gamepad":[1,"A"]},"port":"Two","button":"B"}
+default ngcd_bindings 31 {"control":{"Key":16},"port":"Two","button":"B"}
+default ngcd_bindings 32 {"control":{"Gamepad":[1,"Y"]},"port":"Two","button":"Y"}
+default ngcd_bindings 33 {"control":{"Key":54},"port":"Two","button":"Y"}
+default ngcd_bindings 34 {"control":{"Gamepad":[1,"X"]},"port":"Two","button":"X"}
+default ngcd_bindings 35 {"control":{"Key":55},"port":"Two","button":"X"}
+default ngcd_bindings 36 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
+default ngcd_bindings 37 {"control":{"Key":24},"port":"Two","button":"Start"}
+default ngcd_bindings 38 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button":"Select"}
+default ngcd_bindings 39 {"control":{"Key":28},"port":"Two","button":"Select"}
+detect game.bin auto ngcd | plain varied small tmr jag jag-program | ngcd Declaration
+detect game.bin auto ngcd | md vectors | refused Ambiguous { first: NeoGeoCd, second: MegaDrive }
+detect game.bin auto ngcd | 32x | 32x Header
+detect game.bin auto ngcd | sms | refused Ambiguous { first: NeoGeoCd, second: MasterSystem }
+detect game.bin auto ngcd | gg | refused Ambiguous { first: NeoGeoCd, second: GameGear }
+detect game.bin auto ngcd | gb | refused Ambiguous { first: NeoGeoCd, second: GameBoy }
+detect game.bin auto ngcd | gbc | refused Ambiguous { first: NeoGeoCd, second: GameBoyColor }
+detect game.bin auto ngcd | nes unif | refused Ambiguous { first: NeoGeoCd, second: Nes }
+detect game.bin auto ngcd | fds quick-disk | refused Ambiguous { first: NeoGeoCd, second: Fds }
+detect game.bin auto ngcd | lynx bll | lynx Header conflict
+detect game.bin auto ngcd | a78 | a78 Header conflict
+detect game.bin auto ngcd | cart-a52 | refused Ambiguous { first: Atari5200, second: NeoGeoCd }
+detect game.bin auto ngcd | cart-a8 | refused Ambiguous { first: Atari8Bit, second: NeoGeoCd }
+detect game.bin auto ngcd | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto ngcd | ngp | ngp Header
+detect game.bin auto ngcd | ngpc | ngpc Header
+detect game.bin auto ngcd | gamecom | gamecom Header conflict
+detect game.bin auto ngcd | zip | refused Foreign(Archive("ZIP"))
+detect game.bin ngcd - | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | ngcd Explicit
+detect game.bin ngcd - | md vectors sms gg a78 | ngcd Explicit conflict
+detect game.bin ngcd - | 32x | refused Ambiguous { first: S32x, second: NeoGeoCd }
+detect game.bin ngcd - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin ngcd - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin ngcd - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin ngcd - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin ngcd - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin ngcd - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin ngcd ngcd | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | ngcd Explicit
+detect game.bin ngcd ngcd | md vectors sms gg a78 | ngcd Explicit conflict
+detect game.bin ngcd ngcd | 32x | refused Ambiguous { first: S32x, second: NeoGeoCd }
+detect game.bin ngcd ngcd | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin ngcd ngcd | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin ngcd ngcd | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin ngcd ngcd | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin ngcd ngcd | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin ngcd ngcd | zip | refused Foreign(Archive("ZIP"))

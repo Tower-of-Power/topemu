@@ -4,7 +4,8 @@
 - **Date:** 2026-12-23
 - **Slug:** `cdi`. Unknown range: U-4600..U-4699.
 - **Research:** [README.md](README.md), [scc68070.md](scc68070.md).
-- **Status:** proposed. No GitHub issue exists yet; the ticket list below is the input for them.
+- **Status:** in progress. Epic #2801; the first milestone's tickets are its
+  sub-issues. The crates of the first milestone enter the workspace one by one.
 
 **Goal.** A Mono-I player (CDI 210/00 and 220/20 class) that boots the owner's
 system ROM, runs base-case discs with picture, ADPCM and CD-DA sound and a
@@ -16,8 +17,8 @@ separate cuts.
 | # | Decision | Rejected alternative and why |
 | --- | --- | --- |
 | D1 | First board is Mono-I (MCD212, CDIC, SLAVE), 50 Hz and 60 Hz variants. | Mono-III/IV first: better CD chip documentation, but no hardware-checked reference notes and no dumped input firmware story as clear as Mono-I's. The two-chip SCC66470 boards: no register document. |
-| D2 | The processor is a new chip crate, `top-scc68070`, with its own execution engine and timing table taken from the Philips datasheet. | Parameterising `top-m68000`: its micro-program is the MC68000 bus sequence, clock by clock. The SCC68070 has other clock counts, other exception frames and restartable bus errors, and no public bus-cycle-level description. Bending the shared table would put four merged families at risk for a chip that cannot use its precision. |
-| D3 | `top-scc68070` reuses the 68000 instruction-set knowledge (operand decode, flag equations, divide, multiply and BCD results) through a small public module exported by `top-m68000`, not a copy. Until that export exists the crate carries its own decode table written from the Philips manual. | A permanent second copy of the arithmetic: two places to fix the same flag bug. |
+| D2 | The processor of the machine is `top-m68000`, owned by `top-cdi`. What the SCC68070 does differently (exception frames, clock counts, fault details) becomes a processor profile inside `top-m68000`, listed in the `top-scc68070` header as "needs the 68070 profile". Decided by the architecture review on 2026-12-24; it replaces the first form of D2 (an execution engine of its own in `top-scc68070`). | A second 68000-family engine: two places for every instruction and every flag bug. |
+| D3 | `top-scc68070` holds only what the chip has around the processor, and has no dependency on `top-m68000`. | A chip-to-chip dependency, or a second copy of the arithmetic. |
 | D4 | The on-chip peripherals (UART, I²C, timers, DMA, MMU, interrupt controller) live in `top-scc68070` as separate modules behind the processor's internal address decode (bit 31 set). | A `top-cdi` board module for them: they are part of the chip and return on any other SCC68070 machine. |
 | D5 | The video chip is one chip crate, `top-mcd212`, that owns the display control program, both plane decoders, mixing, cursor, and the memory-control facts (DRAM slots, ROM overlay, acknowledge timing). The board crate owns the DRAM and ROM bytes. | Splitting display and system controller into two crates: one chip, one register file, shared timing. |
 | D6 | Video is rendered line by line at the end of each line's control program, into the wide-timebase span model (ADR-0031), at 768 output pixels per line so that normal and double resolution planes mix without scaling decisions. | Per-pixel event rendering: nothing documented changes inside the active line except matte positions, which the line renderer handles as spans. |
@@ -38,13 +39,13 @@ separate cuts.
 
 | Crate | Layer | Content | Depends on |
 | --- | --- | --- | --- |
-| `top-scc68070` | chip | processor core, exception frames, timing table, UART, I²C, timers, DMA, MMU, interrupt controller | `top-bus`, `top-state`, `top-time`, later `top-m68000` (arithmetic export) |
+| `top-scc68070` | chip | UART, I²C, timers, DMA, MMU, interrupt controller, on-chip address decode; the specification of the processor differences | `top-state` |
 | `top-mcd212` | chip | registers, display control program, plane decoders, mixer, cursor, memory-control timing | `top-state`, `top-time` |
-| `top-cdic` | chip | sector buffers, filter, register file, interrupt and DMA requests, audio routing | `top-disc`, `top-xa-adpcm`, `top-state`, `top-time` |
-| `top-xa-adpcm` | chip | sound-group parser, level A/B/C decoder, exact-ratio resampler taps | `top-state` |
+| `top-cdic` | chip | sector buffers, selection, register file, interrupt and DMA start, ADPCM playback. Works on bytes: the family reads the disc | `top-state`; `top-xa-adpcm` once it is a library crate |
+| `top-xa-adpcm` | library | sound-group parser, level A/B/C decoder, exact-ratio resampler taps | `top-state` |
 | `top-m48t08` | chip | 8 KB RAM and timekeeper registers | `top-state` |
 | `top-mpeg1-audio` | chip | MPEG-1 audio layers I and II | `top-state` |
-| `top-cdi` | family | board decode, DRAM and ROM, SLAVE (high-level), pointing devices, attenuator and mixer, cartridge part, profiles, timing constants | the chip crates above, `top-mpeg1`, `top-audio` |
+| `top-cdi` | family | board decode, DRAM and ROM, SLAVE (high-level), pointing devices, attenuator and mixer, cartridge part, profiles, timing constants | the chip crates above, `top-m68000`, `top-disc`, `top-mpeg1`, `top-audio` |
 | `top-machine-cdi` | machine | assembly, run loop, session, state, input and video adapters, as `top-machine-a8` does | `top-cdi`, chip crates, `top-core`, `top-bus`, `top-time`, `top-state` |
 | later: `top-mcd221`, `top-mc68hc05` | chip | CIAP for Mono-III/IV; low-level SLAVE and IKAT | — |
 
@@ -56,7 +57,7 @@ numbered quirks, unknowns, references), as the project rule says.
 | Tag | Need | Why |
 | --- | --- | --- |
 | KERNEL-GAP 1 | `top-disc`: Mode 2 sector kinds (`Mode2Form1`, `Mode2Form2`, formless) on `SectorKind`, with subheader accessors and Form 1 correction entry points. | Every CD-i sector is Mode 2. Today the normalized frame knows Mode 1 and Audio. Shared with the later CD systems. |
-| KERNEL-GAP 2 | `top-m68000`: a public, engine-free module with operand decode and arithmetic results (flags, divide, multiply, BCD, shifts). | D3. Without it the second 68000-family core copies them. |
+| KERNEL-GAP 2 | `top-m68000`: a processor profile for the SCC68070 (frames with a format word, clock table, restartable faults). | D2. Replaces the arithmetic export asked for first. |
 | KERNEL-GAP 3 | A processor-owned internal bus region: accesses the processor answers itself (address bit 31 set) without a bus transaction, still visible to the debugger and watchpoints. | The SCC68070 peripherals. Other planned chips with on-chip peripherals need the same. |
 | KERNEL-GAP 4 | Restartable bus error in the bus protocol: a slave can refuse an access so that the master re-runs the instruction after the handler returns. | The SCC68070 MMU and the MCD212 bus-error timer. |
 | KERNEL-GAP 5 | Expansion parts that add memory and a second video source mixed by the main video chip (the cartridge picture is keyed behind the planes). | The Digital Video Cartridge. Related to ADR-0041 pluggable connections. |
@@ -91,7 +92,7 @@ says otherwise. 96 tickets.
 | A5 | Board header: memory map, interrupts, clocks, reset sequence | S | A1–A4 |
 | A6 | SLAVE protocol and pointing-device header | S | — |
 | A7 | Cartridge header (versions, RAM, decoder model, unknowns) | M | — |
-| A8 | Disc format note: Mode 2 forms, label, real-time records, Ready and bridge | M | — |
+| A8 | Disc format note: Mode 2 forms, label, real-time records (written, `top-cdi`); Ready and bridge open, U-4695 | M | — |
 | A9 | ADR for the CD-i family (domain, crates, profiles, firmware policy) | S | A1–A8 |
 
 ### B. Shared foundations (8)
@@ -113,20 +114,20 @@ says otherwise. 96 tickets.
 | --- | --- | --- | --- |
 | C1 | Crate skeleton: registers, status register, state structures | S | A1 |
 | C2 | Opcode decode table from the Philips manual | M | C1 |
-| C3 | Addressing modes and operand access order | M | C2 |
-| C4 | Data movement and logic instructions | M | C3 |
-| C5 | Arithmetic, multiply, divide, BCD (through B3 when available) | M | C3 |
-| C6 | Shifts, bit operations, `TAS` | S | C3 |
-| C7 | Program control, `MOVEM`, `LINK`, `STOP`, `RESET` | M | C3 |
-| C8 | Exception processing with format-word frames; `RTE` format check | M | C4 |
-| C9 | Bus error and address error long frame; instruction restart | L | C8, B5 |
-| C10 | Timing table per instruction and addressing mode | M | C4–C7 |
-| C11 | Interrupt controller: latched inputs, priority registers, autovectors | M | C8 |
-| C12 | Timer module | M | C11 |
-| C13 | UART | M | C11 |
-| C14 | I²C interface | S | C11 |
-| C15 | DMA channels | M | C11 |
-| C16 | MMU (segment descriptors; off by default if firmware never enables it) | M | C9 |
+| C3 | Addressing modes and operand access order (no work: the addressing modes of `top-m68000` serve, D2) | M | C2 |
+| C4 | Data movement and logic instructions (no work: `top-m68000` executes them, D2) | M | C3 |
+| C5 | List of the processor differences for the profile, with sources | S | A1 |
+| C6 | Shifts, bit operations, `TAS` (no work: `top-m68000` executes them, D2) | S | C3 |
+| C7 | Program control, `MOVEM`, `LINK`, `STOP`, `RESET` (no work: `top-m68000` executes them, D2) | M | C3 |
+| C8 | Exception processing with format-word frames; `RTE` format check (part of the `top-m68000` profile, D2) | M | C4 |
+| C9 | Bus error and address error long frame; instruction restart (part of the `top-m68000` profile, D2) | L | C8, B5 |
+| C10 | Timing table per instruction and addressing mode (part of the `top-m68000` profile, D2) | M | C4–C7 |
+| C11 | Interrupt controller: latched inputs, priority registers, autovectors (written; `top-scc68070`) | M | C8 |
+| C12 | Timer module (written; `top-scc68070`) | M | C11 |
+| C13 | UART (written; `top-scc68070`) | M | C11 |
+| C14 | I²C interface (written; master side; `top-scc68070`) | S | C11 |
+| C15 | DMA channels (written; the bus owner performs the cycles; `top-scc68070`) | M | C11 |
+| C16 | MMU (segment descriptors; off after reset; written, `top-scc68070`) | M | C9 |
 | C17 | Own test programs: instruction results against 68000 vectors, frames and timing against the datasheet | M | C10 |
 
 ### D. Video (18)
@@ -134,21 +135,21 @@ says otherwise. 96 tickets.
 | ID | Ticket | Size | Depends on |
 | --- | --- | --- | --- |
 | D1 | Crate skeleton: register file, control-program instruction decode, state | S | A3 |
-| D2 | Raster timing: line and field counters for 50 Hz, 60 Hz, 28 MHz, interlace | M | D1 |
-| D3 | ICA execution per field | M | D2 |
-| D4 | DCA execution per line, pointer stepping, automatic stop | M | D3 |
-| D5 | Status bits, interrupt sources and acknowledge | S | D3 |
-| D6 | CLUT banks and CLUT8, CLUT7, CLUT7+7, CLUT4 decoding | M | D4 |
-| D7 | RL7 and RL3 decoding | S | D6 |
-| D8 | DYUV decoding with interpolation and conversion | M | D4 |
-| D9 | RGB555 decoding | S | D4 |
-| D10 | Pixel repeat (mosaic file type) and pixel hold | S | D6 |
-| D11 | Transparency conditions and colour key with mask | M | D6 |
-| D12 | Matte registers and flags | M | D11 |
-| D13 | Plane weights and mixing, plane order, backdrop | M | D11 |
-| D14 | Cursor | S | D13 |
-| D15 | Memory control: ROM overlay after reset, DRAM slots, acknowledge delays, bus-error timer | M | D2 |
-| D16 | Standard-window (`ST`) cropping and overscan presentation | S | D13 |
+| D2 | Raster timing: line and field counters for 50 Hz, 60 Hz, 28 MHz, interlace (written, `top-mcd212`) | M | D1 |
+| D3 | ICA execution per field (written, `top-mcd212`) | M | D2 |
+| D4 | DCA execution per line, pointer stepping, automatic stop (written, `top-mcd212`) | M | D3 |
+| D5 | Status bits, interrupt sources and acknowledge (written, `top-mcd212`) | S | D3 |
+| D6 | CLUT banks and CLUT8, CLUT7, CLUT7+7, CLUT4 decoding (written, `top-mcd212`) | M | D4 |
+| D7 | RL7 and RL3 decoding (written, `top-mcd212`) | S | D6 |
+| D8 | DYUV decoding with interpolation and conversion (written, `top-mcd212`) | M | D4 |
+| D9 | RGB555 decoding (written, `top-mcd212`) | S | D4 |
+| D10 | Pixel repeat (mosaic file type) and pixel hold (written, `top-mcd212`) | S | D6 |
+| D11 | Transparency conditions and colour key with mask (written, `top-mcd212`) | M | D6 |
+| D12 | Matte registers and flags (written, `top-mcd212`) | M | D11 |
+| D13 | Plane weights and mixing, plane order, backdrop (written, `top-mcd212`) | M | D11 |
+| D14 | Cursor (written, `top-mcd212`) | S | D13 |
+| D15 | Memory control: ROM overlay after reset, DRAM slots, acknowledge delays, bus-error timer (written, `top-mcd212`) | M | D2 |
+| D16 | Standard-window (`ST`) cropping and overscan presentation (written, `top-mcd212`) | S | D13 |
 | D17 | Interlaced output and field parity to the presentation layer | M | D13 |
 | D18 | Own test programs for every coding and for the control program | M | D14 |
 
@@ -158,7 +159,7 @@ says otherwise. 96 tickets.
 | --- | --- | --- | --- |
 | E1 | `top-xa-adpcm`: sound-group parser and level A/B/C decoder | M | — |
 | E2 | Exact-ratio resampling to 44 100 Hz | S | E1 |
-| E3 | ADPCM vectors computed from the Green Book equations | S | E1 |
+| E3 | ADPCM vectors computed from the Green Book equations (written, `top-xa-adpcm`) | S | E1 |
 | E4 | `top-cdic` skeleton: buffers, register file, state | S | A4 |
 | E5 | Drive model: seek, spin, read at 75 Hz through `top-disc` | M | B1, E4 |
 | E6 | Sector filter on file and channel masks; buffer selection | M | E5 |
@@ -180,7 +181,7 @@ says otherwise. 96 tickets.
 | F3 | `top-m48t08` and NVRAM persistence | M | B6 |
 | F4 | High-level SLAVE: channels, messages, interrupt | M | A6 |
 | F5 | Pointing devices: relative, maneuvering, absolute, screen | M | F4, B7 |
-| F6 | Firmware identification by SHA-1 and model table | S | — |
+| F6 | Firmware identification by SHA-1 and model table (written, `top-cdi`) | S | — |
 | F7 | `top-machine-cdi` skeleton modelled on `top-machine-a8` | M | F1 |
 | F8 | Run loop and scheduling of processor, video, CD | M | F7, C10, D4, E5 |
 | F9 | Save-state chunks and lock rows | M | F8 |

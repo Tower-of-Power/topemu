@@ -244,16 +244,16 @@ pub use controllers::ControllerInput;
 pub use input::{ConsoleInput, InputError, KeyboardInput};
 pub use machine::{Config, Machine};
 pub use run::{A8, A8Ext, FieldTarget, PowerOnError};
-pub use session::{A8SessionExt, GuestInput};
+pub use session::{A8SessionExt, ConsoleContact, GuestInput, GuestLevel};
 pub use state::{Parameters, Scalars};
 pub use top_a8::{
     MACHINE_TAG,
     board::BusSample,
     console::ConsoleKey,
-    controller::{ControllerChange, ControllerKind, Direction, Joystick, Paddle},
+    controller::{ControllerChange, ControllerDevice, ControllerKind, Direction, Joystick, Paddle},
     controller_peripherals::xg1::Xg1Levels,
     keyboard::{Key as MatrixKey, Modifier as KeyboardModifier},
-    mmu::{Region, RomImages},
+    mmu::{Io, Region, RomImages},
     profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},
     xegs::MissingGameRom,
 };

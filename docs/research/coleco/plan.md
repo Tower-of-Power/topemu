@@ -2,8 +2,18 @@
 # ColecoVision: plan
 
 Builds on the [hardware inventory](README.md). Slug `coleco`, unknown range
-U-4000..U-4059 (U-4000..U-4014 are planned there). Nothing here was compiled
-or run. Sizes: S is up to a day of a thread, M two to three days, L a week.
+U-4000..U-4059 (U-4000..U-4014 are planned there). Sizes: S is
+up to a day of a thread, M two to three days, L a week.
+
+**Status.** Epic #2814 tracks every ticket. Milestone 1 (R0 #2818, M0 #2824,
+B2 #2830, C1 #2838, C2 #2846, CART1 #2856, CART2 #2867) is done. Milestone 2 has
+started: M1 (#3364) assembles the machine on the kernel, runs a program, and
+saves and restores at any cut. It is checked with synthetic programs; the
+firmware title screen waits for an image. M2 (#3512) delivers the picture as
+canonical fields and the console's sound as 48 kHz frames. M4 (#3522) queues
+controller changes with their tick and adds the host session. DESK1 (#3713)
+starts a cartridge from the library, with the firmware row, and plays it with
+the declared controls and keypad (ADR-0065, ADR-0067). The debugger is DBG1.
 
 ## 1. Summary
 
@@ -12,7 +22,7 @@ The ColecoVision is the cheapest new family on the list: its three chips
 Super Game Module's AY-3-8910 is too, and the console fits the tick grid the
 SG-1000 already runs on. The new work is the board (decode, controllers,
 interrupt wiring, wait states), three cartridge boards, the Super Game Module
-and the desktop pieces around a controller with a keypad. Twenty-four tickets,
+and the desktop pieces around a controller with a keypad. Twenty-five tickets,
 two of them optional.
 
 ## 2. Decisions
@@ -31,7 +41,11 @@ two of them optional.
 | D10 | **Keypad overlays are user content.** The desktop draws a generic 12-key pad and can show a per-game overlay image supplied through the content overlay mechanism (ADR-0043). No artwork is bundled. | Shipping scanned overlays. |
 | D11 | **Models in the first cut**: the 60 Hz console and the 50 Hz console (same grid, 313 lines, European firmware). The Dina / Personal Arcade clone and the ADAM are out. | — |
 | D12 | **Wait states follow the reference emulator until hardware settles them** (one wait per opcode fetch, the sound-chip READY stall), recorded as U-4001. | Ignoring them: they change the number of CPU clocks per frame that software gets. |
-| D13 | **Own firmware is a later, separate project.** No free replacement exists that can run the library. A clean-room firmware would be written from Coleco's published programmers' documentation by an agent that has never seen a listing; it is not part of this plan. | Blocking the family on it. |
+| D13 | **Own firmware is a later, separate project.** No free replacement exists that can run the library. A clean-room firmware would be written from Coleco's published programmers' documentation without copying or transliterating any listing; it is not part of this plan. | Blocking the family on it. |
+
+*Note of 2026-12-24 on D10:* [ADR-0067](../../adr/0067-keypads-and-keyboards.md)
+§6 replaces the route through ADR-0043. The picture of a keypad card is a setting
+of the player for that game. It is still user content, and none is bundled.
 
 ## 3. Crate map
 
@@ -39,7 +53,7 @@ two of them optional.
 |---|---|---|---|
 | `top-coleco` (new) | family | `timing` (clock tree), `profile` (model, field rate, firmware sockets, launch errors), `memory` (decode, RAM mirrors, firmware socket), `io` (port decode, mode latch), `controller` (port units, keypad codes, spinner), `cart` (standard, MegaCart, Activision), `sgm` (Super Game Module latches and RAM) | `top-state`; later `top-cart` for the EEPROM engine |
 | `top-machine-coleco` (new) | machine | assembly: `Z80` + `TiVdp` + `Psg` + optional `AyChip`, bus and interrupt wiring, wait states, state chunks, session extension | `top-core`, `top-coleco`, `top-z80`, `top-vdp`, `top-psg`, `top-ay`, `top-audio`, `top-bus`, `top-state`, `top-time` |
-| `top-z80`, `top-vdp`, `top-psg`, `top-ay` | chip | reused unchanged, except the Z80 wait-state entry (KERNEL-GAP 2) | — |
+| `top-z80`, `top-vdp`, `top-psg`, `top-ay` | chip | reused unchanged | — |
 | `top-a2600` and its chips | family | reused whole for Expansion Module #1 | — |
 | `top-audio` | — | a board entry for PSG plus AY | — |
 | `top-host-api` | — | `debug/family/coleco.rs` | — |
@@ -52,8 +66,8 @@ reach the machine through `top-systems`).
 
 | # | KERNEL-GAP | Needed by |
 |---|---|---|
-| 1 | **Domain id and grid for a second family on the Sega tick grid.** `Z80Config` and the receivers name `DomainId::Md` for the SG-1000. The guardian assigns either a `Coleco` id on the same rate or the rule for sharing the existing one. Also the machine tag, `schemas/coleco.lock` and workspace membership. | M1 |
-| 2 | **Z80 wait states from the board**: a per-opcode-fetch wait and an external stall of N clocks (sound-chip READY). `Z80Config` has no such field today; the Mega Drive charges stalls from its own bus code. | M1, D12 |
+| 1 | **Identity for the family on the shared 161,079,525 Hz grid.** The SG-1000 and the Atari XEGS assemblies both name `DomainId::Md` for this rate, so the ColecoVision does the same and needs no new domain id (found while writing the skeleton; an earlier revision of this plan asked for one). **Settled by [ADR-0045](../../adr/0045-colecovision-family.md):** machine tag `CLCO`, `schemas/coleco.lock` and the instance paths. | M1, M3 |
+| 2 | **Z80 wait states from the board**: a per-opcode-fetch wait and an external stall of N clocks (sound-chip READY). **Not a gap:** the board already sets the length of every bus cycle, so the assembly charges both waits itself (ADR-0045 §4). | M1, D12 |
 | 3 | **Neutral 24C EEPROM entry point in `top-cart`**: the protocol engine is crate-private and its wirings are Mega Drive boards. Two lines in, one line out, part chosen by the caller. | CART3 |
 | 4 | **A pluggable unit that is a whole machine of another family** (Expansion Module #1 hosts the 2600): its own bus master, its own video and sound source, selected by a switch on the host. Includes the `contains = ["top-a2600"]` edge, which needs the guardian's agreement. | EM1 |
 | 5 | **A controller unit that spans two ports and owns downstream units** (Roller Controller). ADR-0041 describes external connectors of a unit for the Mega Drive; this needs the same rule stated for any family. | C3 |
@@ -65,27 +79,28 @@ reach the machine through `top-systems`).
 
 | Ticket | Size | Depends on | Content |
 |---|---|---|---|
-| R0 | S | — | Pin the reference emulators, add the CLEAN-ROOM row, answer U-4001, U-4008, U-4009 from the references (research agent, never an implementer). |
-| K1 | S | — | Guardian: domain id, machine tag, schema lock file, workspace membership (KERNEL-GAP 1). |
-| K2 | S | — | Z80 wait-state entry (KERNEL-GAP 2). |
-| B1 | S | — | `top-coleco` skeleton: timing, profile, memory decode, port decode, cartridge boards, controllers, Super Game Module structures. **Started in this run.** |
-| B2 | S | B1 | Board behaviour and its tests: RAM mirrors, undriven reads, mode latch, firmware socket. |
-| C1 | S | B1 | Hand controller and keypad: port read in both modes, two-key AND, tests from the code table. |
-| C2 | M | C1 | Spinner pulse and INT: Super Action Controller, driving module (U-4009). |
+| R0 | S | — | Pin the reference emulators, add the CLEAN-ROOM row, answer U-4001, U-4008, U-4009 from the references (read as evidence, never copied). **Done in pull request #2538.** |
+| K1 | S | — | Family decision record: machine tag, schema lock file, time domain, instance paths. ADR-0045. |
+| K2 | — | — | Z80 wait-state entry. Not needed: M1 charges the waits through the bus cycle length (ADR-0045 §4). |
+| B1 | S | — | `top-coleco` skeleton: timing, profile, memory decode, port decode, cartridge boards, controllers, Super Game Module structures. **Done: written in pull requests #2514 and #2569; a workspace member whose check, clippy and 23 unit tests pass.** |
+| M0 | S | B1 | Bus half of `top-machine-coleco` in the workspace with bus-level tests; no kernel side. **Done in pull request #2538.** |
+| B2 | S | M0, R0 | Board behaviour and its tests: RAM mirrors, undriven reads, mode latch, firmware socket. **Done in pull request #2538.** |
+| C1 | S | B1 | Hand controller and keypad: port read in both modes, two-key AND, tests from the code table. **Done in pull request #2538.** |
+| C2 | M | C1 | Spinner pulse and INT: Super Action Controller, driving module (U-4009). **Done in pull request #2538.** |
 | C3 | S | C2, gap 5 | Roller Controller (U-4011). |
-| CART1 | S | B1 | Standard board, header classification, loader and identification. |
-| CART2 | S | CART1 | MegaCart (U-4004). |
+| CART1 | S | B1 | Standard board, header classification, loader and identification. **Done in pull request #2538.** |
+| CART2 | S | CART1 | MegaCart (U-4004). **Done in pull request #2538.** |
 | CART3 | M | CART1, gap 3 | Activision board with the shared EEPROM engine and its save file (U-4006). |
-| M1 | L | B2, C1, CART1, K1, K2 | `top-machine-coleco`: assembly, NMI from the video chip, wait states, runs the firmware to its title screen. |
-| M2 | S | M1 | Sound path: PSG into `top-audio` with the TI levels. |
-| M3 | M | M1 | State: chunks, schema lock rows, standalone ids, rewind. |
-| M4 | M | M1 | Session and input: family session, controller selection, keypad and spinner bindings (gap 7). |
+| M1 | L | M0, B2, C1, CART1, K1, K2 | `top-machine-coleco`: assembly, NMI from the video chip, wait states, runs the firmware to its title screen. **Kernel side in #3364**, with the state of M3; the title screen waits for a firmware image. |
+| M2 | S | M1 | Picture and sound path: fields of the `DiscreteTiVdp` source, PSG into `top-audio`. **Done in #3512**; the module's AY is silent until SGM2. |
+| M3 | M | M1 | State. Chunks, schema lock rows and restore at any cut are done in #3364; the pinned identity and rewind over several fields in #3516. |
+| M4 | M | M1 | Session and input: family session, controller selection, keypad and spinner events (gap 7). **Done in #3522** with the host events that exist. The reset button followed in #3651. |
 | SGM1 | S | M1 | Super Game Module RAM and firmware switch (U-4005). |
 | SGM2 | S | SGM1, gap 8 | AY wiring and mix (U-4002). |
 | PAL1 | S | M1 | 50 Hz console profile and European firmware (U-4000). |
-| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. |
+| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. **Done in #3713**: the sticks, buttons, keys, mapping page and keypad panel come from the declarations (ADR-0065, ADR-0067). The page of the keys and the overlays come with later steps of those ADRs. The expansion picker waits for SGM1. |
 | DBG1 | S | M1 | `debug/family/coleco.rs`: board latches, cartridge bank, Super Game Module state, controller lines. |
-| T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. |
+| T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. **Done in #3525**: `testroms/coleco`. |
 | CAT1 | S | CART3, SGM1 | Catalogue rows: board, EEPROM part, required controller and module per hash. |
 | EM1 (optional) | L | gap 4 | Expansion Module #1 as a hosted 2600 unit (U-4013). |
 | PERF1 (optional) | S | M3 | Census entry; Play paths only if the numbers ask. |

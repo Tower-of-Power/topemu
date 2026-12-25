@@ -1,0 +1,12 @@
+family ngcd snk.ngcd layout=NeoGeoCd recording=ngcd disc=ngcd
+files ngcd old/games/<key>/save.ram old/games/<key>/slot-1.topstate
+system snk.ngcd "SNK - Neo Geo CD" "Neo Geo CD" NGCD cea4ee catalog
+page snk.ngcd shader.snk.ngcd layout=NeoGeoCd console=- controls=- enhanced-psg=false
+options snk.ngcd ngcd_model=top ngcd_bios=stock ngcd_region=japan ngcd_cd_speed=native ngcd_copy_protection=off ngcd_run_ahead=0 shader=off
+bios snk.ngcd ngcd-front ngcd-top ngcd-cdz ngcd-universe ngcd-zoom
+bios-row ngcd-cdz "Neo Geo CD · CDZ BIOS"
+bios-row ngcd-front "Neo Geo CD · Front loader BIOS"
+bios-row ngcd-top "Neo Geo CD · Top loader BIOS"
+bios-row ngcd-universe "Neo Geo CD · Universe BIOS"
+bios-row ngcd-zoom "Neo Geo CD · Zoom ROM"
+play ngcd cheats=None advance=debugger

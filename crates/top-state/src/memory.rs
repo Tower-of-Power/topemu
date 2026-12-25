@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{Pod, Put, StateError, zeros};
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 
 pub const PAGE: usize = 4096;
 const CELL: usize = 64;
+const CELLS: usize = PAGE / CELL;
+static ZERO: [u8; PAGE] = [0; PAGE];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MemId {
@@ -47,9 +49,17 @@ pub struct MemBlock {
     pub(crate) id: MemId,
     pub(crate) class: MemClass,
     pub(crate) data: Box<[u8]>,
+    /// One for each page. 0: the page has held its origin since the block was
+    /// built (ADR-0071 §2). A write stores `sync`, which is at least 1, and
+    /// nothing sets a page back to 0.
     pub(crate) stamp: Box<[u64]>,
     pub(crate) sync: u64,
-    base: Option<Box<[u8]>>,
+    pub(crate) base: Option<Arc<[u8]>>,
+}
+
+/// The origin of a page: the page of the base image, or zeros.
+pub(crate) fn origin(base: Option<&Arc<[u8]>>, page: usize, len: usize) -> &[u8] {
+    base.map_or(&ZERO[..len], |base| &base[page * PAGE..][..len])
 }
 
 impl MemBlock {
@@ -60,7 +70,7 @@ impl MemBlock {
             id,
             class,
             data: vec![0; len].into_boxed_slice(),
-            stamp: vec![1; len.div_ceil(PAGE)].into_boxed_slice(),
+            stamp: vec![0; len.div_ceil(PAGE)].into_boxed_slice(),
             sync: 1,
             base: None,
         }
@@ -70,7 +80,7 @@ impl MemBlock {
     pub fn media_backed(id: MemId, base: Box<[u8]>) -> Self {
         let mut block = Self::new(id, MemClass::MediaBacked, base.len());
         block.data.copy_from_slice(&base);
-        block.base = Some(base);
+        block.base = Some(base.into());
         block
     }
 
@@ -145,9 +155,57 @@ impl MemBlock {
         self.update(at, src.len(), |dst| dst.copy_from_slice(src))
     }
 
+    /// Zeros change nothing in a page that was never written, so an allocator
+    /// may clear memory it never used without a cost.
     #[must_use = "an out-of-range write is refused, and that is a core bug"]
     pub fn fill(&mut self, at: usize, len: usize, v: u8) -> bool {
-        self.update(at, len, |dst| dst.fill(v))
+        if v != 0 || self.base.is_some() || len == 0 {
+            return self.update(at, len, |dst| dst.fill(v));
+        }
+        let Some(end) = at.checked_add(len).filter(|&end| end <= self.len()) else {
+            return false;
+        };
+        for page in at / PAGE..=(end - 1) / PAGE {
+            if self.stamp[page] != 0 {
+                self.stamp[page] = self.sync;
+                self.data[at.max(page * PAGE)..end.min((page + 1) * PAGE)].fill(0);
+            }
+        }
+        true
+    }
+
+    /// The pages in order, without touching memory that was never written.
+    pub(crate) fn pages(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.stamp.len()).map(|page| self.page(page))
+    }
+
+    pub(crate) fn page(&self, page: usize) -> &[u8] {
+        let start = page * PAGE;
+        let len = PAGE.min(self.data.len() - start);
+        if self.stamp[page] == 0 {
+            origin(self.base.as_ref(), page, len)
+        } else {
+            &self.data[start..][..len]
+        }
+    }
+
+    /// Replaces one page and stamps it. `None` is its origin, which a page
+    /// that still has it keeps without a stamp.
+    pub(crate) fn replace_page(&mut self, page: usize, bytes: Option<&[u8]>) {
+        if bytes.is_none() && self.stamp[page] == 0 {
+            return;
+        }
+        let end = self.data.len().min((page + 1) * PAGE);
+        let dst = &mut self.data[page * PAGE..end];
+        dst.copy_from_slice(bytes.unwrap_or(origin(self.base.as_ref(), page, dst.len())));
+        self.stamp[page] = self.sync;
+    }
+
+    /// Gives every written page the oldest stamp. Pages at their origin stay.
+    pub(crate) fn rebase_stamps(&mut self) {
+        for stamp in &mut self.stamp {
+            *stamp = (*stamp).min(1);
+        }
     }
 
     /// Edit a checked byte range in place and stamp its pages.
@@ -219,19 +277,23 @@ impl MemBlock {
     }
 
     fn put_patch(&self, w: &mut impl Put, base: &[u8]) -> usize {
-        let pairs = || self.data.chunks(CELL).zip(base.chunks(CELL));
+        let pairs = || self.data.chunks(CELL).zip(base.chunks(CELL)).enumerate();
+        // A page at its origin has no changed cell, and is not read.
+        let differs = |index: usize, cell: &[u8], original: &[u8]| {
+            self.stamp[index / CELLS] != 0 && cell != original
+        };
         let mut changed = 0;
-        for (index, (cell, original)) in pairs().enumerate() {
+        for (index, (cell, original)) in pairs() {
             let bit = index % 8;
-            changed |= u8::from(cell != original) << bit;
+            changed |= u8::from(differs(index, cell, original)) << bit;
             if bit == 7 || index + 1 == self.len().div_ceil(CELL) {
                 w.put(&[changed]);
                 changed = 0;
             }
         }
         let mut written = 0;
-        for (cell, original) in pairs() {
-            if cell != original {
+        for (index, (cell, original)) in pairs() {
+            if differs(index, cell, original) {
                 let mut xor = [0; CELL];
                 for (result, (new, old)) in xor.iter_mut().zip(cell.iter().zip(original)) {
                     *result = new ^ old;
@@ -253,16 +315,19 @@ impl MemBlock {
             self.put_patch(w, base);
             return;
         }
-        for pages in self.data.chunks(PAGE * 8) {
+        // A page at its origin is zero, and is not read.
+        let used =
+            |(page, bytes): (usize, &[u8])| self.stamp[page] != 0 && bytes.iter().any(|b| *b != 0);
+        for (index, pages) in self.data.chunks(PAGE * 8).enumerate() {
             let mut bitmap = 0;
-            for (bit, page) in pages.chunks(PAGE).enumerate() {
-                bitmap |= u8::from(page.iter().any(|b| *b != 0)) << bit;
+            for (bit, bytes) in pages.chunks(PAGE).enumerate() {
+                bitmap |= u8::from(used((index * 8 + bit, bytes))) << bit;
             }
             w.put(&[bitmap]);
         }
-        for page in self.data.chunks(PAGE) {
-            if page.iter().any(|b| *b != 0) {
-                w.put(page);
+        for page in self.data.chunks(PAGE).enumerate() {
+            if used(page) {
+                w.put(page.1);
             }
         }
     }
@@ -306,8 +371,9 @@ impl MemBlock {
             self.import(body);
             return;
         }
-        Self::expand_file(body, &mut self.data);
-        self.stamp.fill(self.sync);
+        for (page, bytes) in Self::file_pages(body, self.len()) {
+            self.replace_page(page, bytes);
+        }
     }
 
     // Called after File framing has been validated. Semantic validation of
@@ -317,22 +383,26 @@ impl MemBlock {
         if self.base.is_some() {
             return alloc::borrow::Cow::Borrowed(body);
         }
-        let mut bytes = alloc::vec![0; self.len()];
-        Self::expand_file(body, &mut bytes);
-        alloc::borrow::Cow::Owned(bytes)
-    }
-
-    fn expand_file(body: &[u8], data: &mut [u8]) {
-        let (bits, mut payload) = body.split_at(data.len().div_ceil(PAGE).div_ceil(8));
-        for (i, page) in data.chunks_mut(PAGE).enumerate() {
-            if bit_set(bits, i) {
-                let (value, rest) = payload.split_at(page.len());
-                page.copy_from_slice(value);
-                payload = rest;
-            } else {
-                page.fill(0);
+        let mut expanded = alloc::vec![0; self.len()];
+        for (page, bytes) in Self::file_pages(body, self.len()) {
+            if let Some(bytes) = bytes {
+                expanded[page * PAGE..][..bytes.len()].copy_from_slice(bytes);
             }
         }
+        alloc::borrow::Cow::Owned(expanded)
+    }
+
+    /// The pages of a validated File body. `None` is a page of zeros.
+    fn file_pages(body: &[u8], len: usize) -> impl Iterator<Item = (usize, Option<&[u8]>)> {
+        let (bits, mut payload) = body.split_at(len.div_ceil(PAGE).div_ceil(8));
+        (0..len.div_ceil(PAGE)).map(move |page| {
+            let bytes = bit_set(bits, page).then(|| {
+                let (bytes, rest) = payload.split_at(PAGE.min(len - page * PAGE));
+                payload = rest;
+                bytes
+            });
+            (page, bytes)
+        })
     }
 
     pub(crate) fn validate_wire(&self, wire: &[u8]) -> Result<(), StateError> {
@@ -370,22 +440,25 @@ impl MemBlock {
             return;
         };
         let (bitmap, mut payload) = wire.split_at(self.bitmap_len());
-        for (index, (cell, original)) in self
-            .data
-            .chunks_mut(CELL)
-            .zip(base.chunks(CELL))
-            .enumerate()
-        {
-            cell.copy_from_slice(original);
-            if bit_set(bitmap, index) {
-                let (xor, rest) = payload.split_at(cell.len());
-                for (byte, diff) in cell.iter_mut().zip(xor) {
-                    *byte ^= diff;
-                }
-                payload = rest;
+        let pages = self.data.chunks_mut(PAGE).zip(base.chunks(PAGE));
+        for (page, (bytes, original)) in pages.enumerate() {
+            let first = page * CELLS;
+            let cells = first..first + bytes.len().div_ceil(CELL);
+            if self.stamp[page] == 0 && !cells.clone().any(|cell| bit_set(bitmap, cell)) {
+                continue;
             }
+            bytes.copy_from_slice(original);
+            for (cell, bytes) in cells.zip(bytes.chunks_mut(CELL)) {
+                if bit_set(bitmap, cell) {
+                    let (xor, rest) = payload.split_at(bytes.len());
+                    for (byte, diff) in bytes.iter_mut().zip(xor) {
+                        *byte ^= diff;
+                    }
+                    payload = rest;
+                }
+            }
+            self.stamp[page] = self.sync;
         }
-        self.stamp.fill(self.sync);
     }
 }
 

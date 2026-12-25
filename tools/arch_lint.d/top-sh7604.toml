@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+[island_local_cells."crates/top-sh7604/src/calendar.rs"]
+cell = "Cell"
+reason = "derived deadlines keyed by generation"

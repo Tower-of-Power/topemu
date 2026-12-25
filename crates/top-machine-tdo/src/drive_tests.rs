@@ -6,8 +6,11 @@
 //! All inline `ARMv3` big-endian instruction words below were assembled with
 //! `/usr/bin/llvm-mc --triple=armeb-none-eabi --show-encoding`.
 
+extern crate std;
+
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU64;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use top_bus::{Apply, CycleKind, CycleStatus, Event, Flow, Observer, ProbeEvent, Size};
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, xxh64};
@@ -3216,6 +3219,31 @@ fn fz1_usa_stock_bios_cd2_data_disc_milestone_c_smoke() {
     );
 }
 
+/// A new directory under the system temporary directory, removed on drop.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let count = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(std::format!("top-tdo-chd-{}-{count}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("create {}: {error}", dir.display()),
+            }
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub(super) fn load_cd2_data_disc_from_path(path_str: &str) -> (TdoDisc, String) {
     extern crate std;
     let path = std::path::Path::new(path_str);
@@ -3224,9 +3252,9 @@ pub(super) fn load_cd2_data_disc_from_path(path_str: &str) -> (TdoDisc, String) 
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or("");
     if ext.eq_ignore_ascii_case("chd") {
-        let dir = tempfile::tempdir().expect("create temporary CHD extraction directory");
-        let cue_path = dir.path().join("disc.cue");
-        let bin_path = dir.path().join("disc.bin");
+        let dir = Scratch::new();
+        let cue_path = dir.0.join("disc.cue");
+        let bin_path = dir.0.join("disc.bin");
         let status = std::process::Command::new("chdman")
             .arg("extractcd")
             .arg("-i")

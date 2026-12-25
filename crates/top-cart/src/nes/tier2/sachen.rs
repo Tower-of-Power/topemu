@@ -113,9 +113,9 @@
 //!
 //! # Known unknowns
 //!
-//! - Whether mapper 137 really encodes `MM` 0 and 1 the other way round than the
+//! - `U-3486`: whether mapper 137 really encodes `MM` 0 and 1 the other way round than the
 //!   other `SA8259A` boards. The two wiki pages disagree, and no test is cited.
-//! - The registers at power-on and after a reset, and what `$4100`, and `$4101` of
+//! - `U-3487`: the registers at power-on and after a reset, and what `$4100`, and `$4101` of
 //!   the `SA8259A`, return on a read. They are open bus here.
 //! - The effect of the solder pad on the mapper 150 board that connects `D2` of
 //!   the chip to `Vcc` instead of the CPU. The CPU connection is modelled.

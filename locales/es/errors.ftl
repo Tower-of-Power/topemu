@@ -88,6 +88,8 @@ error-ambiguous-family = El cartucho podría ser de { $first } o de { $second }.
 error-unidentified = { -product-name } no pudo identificar este cartucho. Si sabes a qué sistema pertenece, elige su sistema de cartucho y vuelve a abrirlo.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = La partida guardada en batería no encaja con este cartucho. Aparta { $path } para iniciar sin ella.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = El archivo de guardado { $path } no tiene el tamaño de este juego, así que el juego no se inició. Sin él, el juego empieza sin partidas guardadas y el archivo queda como está.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = No se pudo usar la ROM interna SVP de 2.048 bytes en { $path }. Elige su archivo en Ajustes → BIOS.
 
@@ -124,6 +126,18 @@ error-image-part-chain = Esto es una parte de una imagen de copiadora dividida. 
 error-image-allocation = No había memoria suficiente para cargar este archivo.
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = La partida guardada de este cartucho no cabe en su memoria de guardado, así que el juego no se inició. Para iniciar sin ella, mueve este archivo a otro lugar: { $path }
+# Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
+save-detached-loaded = El estado cargado tiene otros datos de guardado, así que las partidas que guarda el propio juego ya no se escriben en su archivo. El archivo conserva lo guardado antes de la carga. Para escribir en el archivo las partidas de ahora, elige «Conservar estas partidas» en el menú Juego. Para volver al archivo, inicia el juego de nuevo.
+# Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
+save-detached-locked = Otro juego en marcha usa este archivo de guardado, así que las partidas que guarda el propio juego ya no se escriben en él. Guarda un estado para conservar el progreso nuevo. Para usar el archivo, cierra el otro juego e inicia este de nuevo.
+# Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
+save-detached-replaced = Otro programa cambió el archivo de guardado, así que las partidas que guarda el propio juego ya no se escriben en él. Para escribir en el archivo las partidas de ahora, elige «Conservar estas partidas» en el menú Juego. Para usar el archivo cambiado, inicia el juego de nuevo.
+# Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
+save-detached-unfit = El archivo de guardado no tiene el tamaño o el formato de este juego, así que queda como estaba y las partidas que guarda el propio juego no se escriben en él. Para escribir en el archivo las partidas de ahora, elige «Conservar estas partidas» en el menú Juego. Se guarda una copia del archivo anterior.
+# Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
+save-keep-done = Las partidas del juego vuelven a escribirse en su archivo
+# Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
+save-keep-refused = No se pudieron conservar estas partidas en su archivo. Guarda un estado para conservar el progreso nuevo.
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = Este cartucho tiene { $bytes } bytes, pero la placa seleccionada solo puede direccionar { $capacity } bytes. Elige una placa más grande en los ajustes de este juego.
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
@@ -233,6 +247,8 @@ error-a7800-conflict = La cabecera del archivo y la base de datos de cartuchos n
 error-a7800-signature-refused = La BIOS de la consola rechazó este cartucho y pasó al modo Atari 2600, así que el juego no puede funcionar. El archivo puede estar dañado o sin firma; solo la BIOS NTSC comprueba una firma.
 # Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
 error-a7800-2600-video = El juego cambió la consola al vídeo de Atari 2600, así que no puede continuar como juego de Atari 7800.
+# Context: Message when foreign code changed the floating-point mode and the session refused to go on. Room: a paragraph.
+error-float-mode = Otro programa o controlador cambió la forma en que esta aplicación hace los cálculos, así que el juego se detuvo antes de que fallara. Rebobina o carga un estado guardado. Si vuelve a ocurrir, reinicia { -product-name }.
 
 ## PC Engine CD.
 
@@ -396,7 +412,7 @@ jaguar-mouse-amiga = Ratón de Amiga
 # Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Ratón de Amiga en adaptador ST
 # Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
-jaguar-launch-usage = topemu --jaguar --console ARCHIVO --wave ARCHIVO [--cart ARCHIVO] [--boot k|m|stub93|stub94|open] [--cd ARCHIVO] [--cd-eeprom ARCHIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--execution-profile exact|play]
+jaguar-launch-usage = topemu --jaguar --console ARCHIVO --wave ARCHIVO [--cart ARCHIVO] [--boot k|m|stub93|stub94|open|topemu] [--cd ARCHIVO] [--cd-eeprom ARCHIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--execution-profile exact|play]
 # Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = No se pudo leer { $role } desde { $path }. { $error }
 # Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.
@@ -496,3 +512,22 @@ error-overlay-not-plain = `md-checksum` necesita una imagen de ROM simple. Esta 
 error-overlay-no-checksum = `md-checksum` necesita un tamaño par y espacio para la cabecera del cartucho. El resultado tiene { $length } bytes.
 # Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
 error-overlay-other-result = El resultado no es el que espera este overlay. La ROM o los archivos del paquete han cambiado. Se esperaba { $expected } y se obtuvo { $found }.
+
+## Media attached to a game (ADR-0066).
+
+# Context: Launch-failure reason: media attached to this game were not found; $media lists them, each on its own line as error-attached-medium. Buttons: error-action-choose-attached and error-action-start-without. Room: a paragraph and the list.
+error-attached-missing =
+    Este juego se configuró con medios que no están en la biblioteca:
+    { $media }
+    Elige el archivo o inicia sin él. Al iniciar sin él, la ranura queda vacía.
+# Context: One medium in error-attached-missing; $slot is the slot's name, $size a plain number, $digest hexadecimal, $scheme tells a SHA-256 of the whole file from a fingerprint of a disc. Room: two lines.
+error-attached-medium = { $slot }, { $size } bytes, { $scheme ->
+        [fingerprint] huella
+       *[sha256] SHA-256
+    } { $digest }
+# Context: Launch-failure reason: the stored setting that says what is in this slot cannot be read; $slot is the slot's name. Room: a paragraph.
+error-attached-unreadable = No se puede leer el ajuste de «{ $slot }». Vuelve a elegir su contenido en la página del juego.
+# Context: Launch-failure dialog button: open a file dialog for the missing medium. Room: ~20 characters.
+error-action-choose-attached = Elegir el archivo…
+# Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
+error-action-start-without = Iniciar sin él

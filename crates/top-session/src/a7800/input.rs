@@ -10,6 +10,7 @@ use top_core::{
 use top_host_api::{ControlError, EventError, HostEventKind, PortDevice, PortSet};
 
 use super::A7800Session;
+use crate::verify::{check_live, check_live_port};
 
 // Only the two low phase bits reach the mouse encoder. Reducing the full
 // host axis first keeps large motions and i32::MIN well defined.
@@ -173,9 +174,6 @@ impl A7800Session {
         if self.system.a7800_controllers().get(port) == Some(&controller) {
             return Ok(());
         }
-        if self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify) {
-            return Err(EventError::Refused);
-        }
         let event = HostEventKind::AtariAttach {
             port: u32::try_from(port).map_err(|_| EventError::Unsupported)?,
             device: attach_code(controller).ok_or(EventError::Unsupported)?,
@@ -186,18 +184,26 @@ impl A7800Session {
             edge: cut.edge + 1,
             ..cut
         };
-        self.submit_input(at, event).map_err(event_error)
+        self.accept_input(at, &event).map_err(event_error)
     }
 
     /// Queue input in the resolved board profile at an exclusive reference edge.
     ///
     /// # Errors
-    /// Refuses a foreign or past edge, a mismatched device or a full queue.
-    pub fn submit_input(&mut self, at: Time, event: HostEventKind) -> Result<(), SubmitError> {
-        if self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify) {
-            return Err(SubmitError::Invalid);
-        }
-        let input = board_input(&event)?;
+    /// Refuses a foreign or past edge, a mismatched device, a full queue and
+    /// Verify, where the movie is the only input.
+    pub fn submit_input(&mut self, at: Time, event: &HostEventKind) -> Result<(), SubmitError> {
+        check_live(self.active_integrity_claim()).map_err(|_| SubmitError::Invalid)?;
+        self.accept_input(at, event)
+    }
+
+    /// [`Self::submit_input`] for the player or for a movie.
+    pub(super) fn accept_input(
+        &mut self,
+        at: Time,
+        event: &HostEventKind,
+    ) -> Result<(), SubmitError> {
+        let input = board_input(event)?;
         let accepted_at = self.cut();
         self.system.a7800_submit_input(at, input)?;
         self.input_submitted = true;
@@ -206,10 +212,23 @@ impl A7800Session {
         {
             debugger.invalidate_resume();
         }
-        if let Some(movie) = &mut self.movie {
-            movie.record(accepted_at, at, event);
-        }
         Ok(())
+    }
+
+    /// Plug a device in, for the player or for a movie.
+    pub(super) fn plug(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if !self.devices(port).iter().any(|choice| choice.id == device) {
+            return Err(ControlError::Unsupported);
+        }
+        let controller = ATTACH_CODES
+            .into_iter()
+            .find(|&controller| port_device(controller).id == device)
+            .ok_or(ControlError::Unsupported)?;
+        self.attach(port as usize, controller)
+            .map_err(|error| match error {
+                EventError::Unsupported => ControlError::Invalid,
+                _ => ControlError::Refused,
+            })
     }
 }
 
@@ -226,67 +245,7 @@ impl PortSet for A7800Session {
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if !self.devices(port).iter().any(|choice| choice.id == device) {
-            return Err(ControlError::Unsupported);
-        }
-        let controller = ATTACH_CODES
-            .into_iter()
-            .find(|&controller| port_device(controller).id == device)
-            .ok_or(ControlError::Unsupported)?;
-        self.attach(port as usize, controller)
-            .map_err(|error| match error {
-                EventError::Unsupported => ControlError::Invalid,
-                _ => ControlError::Refused,
-            })
+        check_live_port(self.active_integrity_claim())?;
+        self.plug(port, device)
     }
-}
-
-/// Whether every recorded input fits the jacks it meets, starting from
-/// `controllers`. An attach changes what the later samples must match.
-pub(super) fn inputs_fit<'a>(
-    mut controllers: [Controller; 2],
-    eeprom: bool,
-    events: impl IntoIterator<Item = &'a HostEventKind>,
-) -> bool {
-    events.into_iter().all(|event| match board_input(event) {
-        Ok(Input::Attach { port, controller }) => {
-            let fits = controller != Controller::AtariVox || (port == 1 && eeprom);
-            if let Some(jack) = controllers.get_mut(usize::from(port)) {
-                *jack = controller;
-            }
-            fits
-        }
-        Ok(input) => validate_device(controllers, input).is_ok(),
-        Err(_) => false,
-    })
-}
-
-fn validate_device(controllers: [Controller; 2], input: Input) -> Result<(), SubmitError> {
-    let valid = match input {
-        Input::Pad { port, .. } => matches!(
-            controllers.get(usize::from(port)),
-            Some(Controller::ProLine | Controller::Joystick | Controller::Snes2Atari)
-        ),
-        Input::Paddles { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Paddles)
-        }
-        Input::Gun { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::LightGun)
-        }
-        Input::Driving { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Driving)
-        }
-        Input::Keypad { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Keypad)
-        }
-        Input::Trackball { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Trackball)
-        }
-        Input::Mouse { port, .. } => matches!(
-            controllers.get(usize::from(port)),
-            Some(Controller::StMouse | Controller::AmigaMouse)
-        ),
-        Input::Switches { .. } | Input::Pause { .. } | Input::Attach { .. } => true,
-    };
-    valid.then_some(()).ok_or(SubmitError::Invalid)
 }

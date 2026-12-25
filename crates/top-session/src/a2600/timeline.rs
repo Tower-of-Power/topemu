@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Rewind checkpoints at field cuts. Every cut a retained field ends at is a
-//! canonical Positional image, so the ring needs no field-length assumption.
-use top_core::a2600::{A2600Ext, A2600StateExt};
+//! canonical cut, so the history needs no field-length assumption. The shown
+//! picture is stored packed beside each cut (ADR-0071 §3.4), because the TIA
+//! races the beam and a field cannot be redrawn from restored memory.
+use alloc::sync::Arc;
 use top_host_api::StateError;
 
 use super::A2600Session;
-use crate::{RewindCapture, RewindResult, rewind::Ring, state::positional_error};
+use crate::{
+    HostedRewindPicture, RewindCapture, RewindResult, history::History,
+    hosted_rewind::StoredPicture,
+};
 
 const DEFAULT_FIELDS: usize = 600;
 
 impl A2600Session {
-    /// Start a fresh rewind ring with at most this many stored payload bytes
-    /// and 600 fields of history. Returns false if a keyframe exceeds the limit.
+    /// Start a fresh rewind history with at most this many bytes and 600
+    /// fields. Returns false if the state does not fit the limit.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
+        self.clear_rewind();
         self.configure_rewind(byte_limit, DEFAULT_FIELDS)
     }
 
@@ -25,7 +31,11 @@ impl A2600Session {
             self.disable_rewind();
             return false;
         }
-        self.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
+        if let Some(history) = &mut self.states.rewind {
+            history.set_limits(byte_limit, field_limit);
+        } else {
+            self.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
+        }
         true
     }
 
@@ -34,86 +44,91 @@ impl A2600Session {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.states.rewind {
+            history.forget();
         }
     }
 
-    /// `(entries, payload bytes, memory limited)`.
+    /// `(cuts, bytes, memory limited)`.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
         self.states
             .rewind
             .as_ref()
-            .map_or((0, 0, false), Ring::usage)
+            .map_or((0, 0, false), History::usage)
     }
 
-    /// Capture the current cut unless the ring already ends there. A refused
-    /// capture (a provisional cut) leaves the ring as it was.
-    pub(super) fn checkpoint_rewind(&mut self) {
-        let _ = self.capture_rewind();
+    /// Keep the cut at which a run starts, if no cut is kept yet. A refused
+    /// capture (a provisional cut) leaves the history as it was.
+    pub(super) fn open_rewind(&mut self) {
+        if self.states.rewind.as_ref().is_some_and(History::is_empty) {
+            let _ = self.capture_rewind();
+        }
     }
 
+    /// Keep the current cut. The host calls this after each field that it wants
+    /// in the history.
+    ///
     /// # Errors
     /// Refuses a provisional or invalid checkpoint.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
-        let len = self.positional_len();
-        let sequence = self
-            .system
-            .a2600_timing()
-            .boundary()
-            .map_or(0, |boundary| boundary.sequence);
-        let Some(ring) = &mut self.states.rewind else {
+        let Some(history) = &self.states.rewind else {
             return Ok(None);
         };
-        if ring.ends_at(cut) {
-            // The field captured itself. The worker still wants its bytes.
-            return Ok(ring.latest_capture());
+        if history.ends_at(cut) {
+            // The worker still wants its bytes.
+            return Ok(history.latest_capture());
         }
-        ring.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (sequence, len),
-            None,
-        )
+        let picture = self.retained_picture().and_then(|frame| {
+            let info = *frame.field?;
+            let pixels = HostedRewindPicture::copy_of(&frame);
+            Some(Arc::new(StoredPicture::new(Arc::new(pixels), info)))
+        });
+        let Some(history) = &mut self.states.rewind else {
+            return Ok(None);
+        };
+        history.capture(&mut self.system, picture)
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
         self.states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
-    /// Fields the ring can still step back.
+    /// Fields the history can still step back.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
         self.states
             .rewind
             .as_ref()
-            .map_or(0, |ring| ring.available(self.cut()))
+            .map_or(0, |history| history.available(self.cut()))
     }
 
-    /// Step back `fields` retained fields.
+    /// Step back `fields` retained fields and restore that cut's picture.
     ///
     /// # Errors
-    /// Refuses an unavailable cut, an active claim or an invalid image.
+    /// Refuses an unavailable cut, an active claim or a damaged history.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         if self.claim.is_some() {
             return Err(StateError::Refused);
         }
-        let cut = self.cut();
-        let states = &mut *self.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let system = &mut self.system;
-        ring.restore_cut(cut, fields, |bytes| {
-            system
-                .a2600_decode(bytes, &mut states.scratch)
-                .map_err(positional_error)
-        })?;
+        let history = self.states.rewind.as_mut();
+        let history = history.ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.system, fields)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
+        // A damaged picture loses only itself: the machine state is intact.
+        // `grid_predicted` stays true so live option changes do not repaint
+        // from the stale raster grid before the next field runs.
+        if let Some(stored) = picture
+            && let Ok(pixels) = stored.pixels()
+            && self.shown.picture.restore(&pixels)
+        {
+            self.shown.info = Some(stored.about);
+        }
         Ok(())
     }
 }

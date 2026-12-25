@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exception model of the `PowerPC` 603 (\[2] ch. 6, \[1] ch. 4).
+//! Exception model of the `PowerPC` 603 (\[2] ch. 6, \[1] ch. 4; the order
+//! of simultaneous conditions is \[1] p. 4-8).
 //!
 //! ```text
 //! vector   exception                      SRR0 holds
@@ -9,7 +10,7 @@
 //! 0x0400   ISI (instruction access)       the instruction
 //! 0x0500   external interrupt             next instruction
 //! 0x0600   alignment                      the instruction
-//! 0x0700   program                        the instruction
+//! 0x0700   program                        the instruction (note 1)
 //! 0x0800   floating-point unavailable     the instruction
 //! 0x0900   decrementer                    next instruction
 //! 0x0C00   system call                    next instruction
@@ -25,10 +26,17 @@
 //! only `ME`, `IP` and `ILE` (machine check also clears `ME`; a TLB miss
 //! sets `TGPR`), `LE` takes the value of `ILE`, and execution continues at
 //! the vector under the prefix chosen by `MSR[IP]`.
+//!
+//! Numbered notes:
+//!
+//! 1. An `MSR` write that sets `FE0` or `FE1` while `FPSCR[FEX]` is set
+//!    raises the program exception after it completes. `SRR0` then holds
+//!    the next instruction and `SRR1` bit 15 says so \[2] p. 6-30, table
+//!    6-16.
 
 use crate::reg::{Registers, msr};
 
-/// `SRR1` cause bits of the program exception (manual bits 11-14).
+/// `SRR1` cause bits of the program exception (manual bits 11-15).
 pub mod program {
     /// Enabled floating-point exception.
     pub const FLOATING_POINT: u32 = 0x0010_0000;
@@ -38,6 +46,8 @@ pub mod program {
     pub const PRIVILEGED: u32 = 0x0004_0000;
     /// Trap instruction.
     pub const TRAP: u32 = 0x0002_0000;
+    /// `SRR0` holds the instruction after the one that raised it (note 1).
+    pub const NEXT: u32 = 0x0001_0000;
 }
 
 /// `DSISR` bits of the DSI exception.
@@ -46,8 +56,18 @@ pub mod dsisr {
     pub const NOT_FOUND: u32 = 0x4000_0000;
     /// Access not permitted by the protection bits.
     pub const PROTECTION: u32 = 0x0800_0000;
+    /// The instruction cannot access a direct-store segment.
+    pub const WRONG_ACCESS: u32 = 0x0400_0000;
     /// The access was a store.
     pub const STORE: u32 = 0x0200_0000;
+    /// `eciwx` or `ecowx` while `EAR[E]` is clear.
+    pub const EXTERNAL_CONTROL: u32 = 0x0010_0000;
+}
+
+/// `SRR1` cause bits of the machine check exception.
+pub mod machine_check {
+    /// The transfer-error acknowledge input ended a transfer.
+    pub const TEA: u32 = 0x0004_0000;
 }
 
 /// `SRR1` bits of the ISI exception.
@@ -60,11 +80,10 @@ pub mod isi {
     pub const PROTECTION: u32 = 0x0800_0000;
 }
 
-/// `SRR1` bits of the three TLB miss exceptions (manual bits 12-15; bits
-/// 0-3 receive a copy of CR0) \[1] ch. 5 (manual, recalled).
+/// `SRR1` bits of the three TLB miss exceptions (manual bits 13-15; bits
+/// 0-3 receive a copy of CR0) \[1] p. 4-11. The 603e also reports the
+/// protection key in bit 12; the 603 leaves it clear \[1] p. C-15.
 pub mod tlb_miss {
-    /// Protection key of the segment for the current privilege.
-    pub const KEY: u32 = 0x0008_0000;
     /// Set for an instruction miss, clear for a data miss.
     pub const INSTRUCTION: u32 = 0x0004_0000;
     /// TLB way that `tlbld` / `tlbli` will replace.
@@ -79,24 +98,20 @@ pub mod tlb_miss {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProgramCause {
     FloatingPoint,
+    /// An `MSR` write enabled a pending floating-point condition (note 1).
+    PendingFloatingPoint,
     Illegal,
     Privileged,
     Trap,
 }
 
 /// What the processor recorded for a TLB miss.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "four independent one-bit fields of SRR1"
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TlbMiss {
     /// Instruction fetch (`true`) or data access.
     pub instruction: bool,
     /// Data store. Always `false` for an instruction miss.
     pub store: bool,
-    /// Segment protection key for the current privilege.
-    pub key: bool,
     /// Way to replace.
     pub way: bool,
 }
@@ -118,6 +133,58 @@ pub enum Exception {
     TlbMiss(TlbMiss),
     InstructionBreakpoint,
     SystemManagement,
+}
+
+/// Why an access or an instruction did not complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The processor takes this exception.
+    Exception(Exception),
+    /// A data access to a direct-store segment. Its bus protocol is not
+    /// modelled; the instructions that treat the segment specially replace
+    /// this with their own result.
+    DirectStore,
+    /// The storage attributes forbid the access: `dcbz` to memory that is
+    /// write-through or not cached.
+    Attributes,
+    /// The processor stops.
+    Checkstop,
+}
+
+impl From<Exception> for Fault {
+    fn from(exception: Exception) -> Self {
+        Self::Exception(exception)
+    }
+}
+
+impl Fault {
+    /// `exception` in place of a direct-store access.
+    #[must_use]
+    pub fn or_direct_store(self, exception: Exception) -> Self {
+        if self == Self::DirectStore {
+            Self::Exception(exception)
+        } else {
+            self
+        }
+    }
+}
+
+/// The alignment exception of an instruction. `DSISR` bits 15-21 identify
+/// the operation from its opcode bits, bits 22-31 copy the two register
+/// fields \[1] table 4-14, \[2] table 6-15.
+#[must_use]
+pub const fn alignment(word: u32, dar: u32) -> Exception {
+    let opcode = word >> 26;
+    let extended = word >> 1;
+    let operation = if opcode == 31 {
+        (extended & 3) << 15 | (extended >> 5 & 1) << 14 | (extended >> 6 & 15) << 10
+    } else {
+        (opcode & 1) << 14 | (opcode >> 1 & 15) << 10
+    };
+    Exception::Alignment {
+        dar,
+        dsisr: operation | word >> 16 & 0x3FF,
+    }
 }
 
 impl Exception {
@@ -163,6 +230,7 @@ impl Exception {
                 | Self::SystemCall
                 | Self::Trace
                 | Self::SystemManagement
+                | Self::Program(ProgramCause::PendingFloatingPoint)
         )
     }
 
@@ -170,16 +238,17 @@ impl Exception {
     #[must_use]
     pub const fn srr1_cause(self, cr: u32) -> u32 {
         match self {
+            Self::MachineCheck => machine_check::TEA,
             Self::Isi { srr1 } => srr1,
             Self::Program(ProgramCause::FloatingPoint) => program::FLOATING_POINT,
+            Self::Program(ProgramCause::PendingFloatingPoint) => {
+                program::FLOATING_POINT | program::NEXT
+            }
             Self::Program(ProgramCause::Illegal) => program::ILLEGAL,
             Self::Program(ProgramCause::Privileged) => program::PRIVILEGED,
             Self::Program(ProgramCause::Trap) => program::TRAP,
             Self::TlbMiss(miss) => {
                 let mut bits = cr & tlb_miss::CR0;
-                if miss.key {
-                    bits |= tlb_miss::KEY;
-                }
                 if miss.instruction {
                     bits |= tlb_miss::INSTRUCTION;
                 }

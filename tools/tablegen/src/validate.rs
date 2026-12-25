@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::clocks::{Clocks, Long};
 use crate::graph::{Graph, Target};
 use crate::model::{
     Contract, Description, Extract, Form, Kind, Map, POLL, Result, Term, require, signature, totals,
@@ -28,6 +29,8 @@ pub struct Entry {
     pub dst: Option<String>,
     pub graph: Graph,
     pub continuation: u64,
+    /// Paths that run longer than the clock table says.
+    pub long: Vec<Long>,
 }
 
 #[derive(Clone, Copy)]
@@ -232,14 +235,19 @@ fn continuation(
     form: &Form,
     exec: &Graph,
     operands: &[&Graph],
-    actions: &Map<u16>,
-    behaviour_rev: u16,
+    revisions: Revisions<'_>,
 ) -> Result<u64> {
+    let Revisions {
+        identity,
+        actions,
+        behaviour: behaviour_rev,
+        clocks,
+    } = revisions;
     // Relative PCs are deliberately local to the form's segments. Table packing
     // and unrelated forms may change without changing the saved meaning.
     let mut digest = Digest::new();
     digest.add(&format!(
-        "m68000.v2:{behaviour_rev}:{}:{}:{:?}:{:?}:{:?}:{}\n",
+        "{identity}:{behaviour_rev}:{}:{}:{:?}:{:?}:{:?}:{}\n",
         form.name, form.size, form.ea, form.dst, form.count, form.privileged
     ));
     digest.add(&format!("{:?}:{:?}\n", form.source, form.destination));
@@ -256,6 +264,9 @@ fn continuation(
                 "{:?}:{}:{rev}:{:?}:{:?}\n",
                 n.op, n.action, n.edges, n.fault
             ));
+            if clocks.is_some() {
+                digest.add(&format!("clocks:{}\n", n.clocks));
+            }
         }
     }
     if exec.starts.len() > 1 {
@@ -357,6 +368,7 @@ fn parse_shared(desc: &Description, name: &str) -> Result<Vec<Term>> {
 fn shared<'a>(
     desc: &Description,
     form: &Form,
+    clocks: Option<&Clocks>,
     bank: &'a mut BTreeMap<(String, bool), Graph>,
 ) -> Result<Vec<&'a Graph>> {
     let mut keys = Vec::new();
@@ -366,11 +378,28 @@ fn shared<'a>(
     {
         let key = (name.clone(), keys.is_empty());
         if let std::collections::btree_map::Entry::Vacant(slot) = bank.entry(key.clone()) {
-            slot.insert(Graph::segment(name, &parse_shared(desc, name)?, key.1)?);
+            let mut graph = Graph::segment(name, &parse_shared(desc, name)?, key.1)?;
+            if let Some(clocks) = clocks {
+                clocks.segment(name, &mut graph)?;
+            }
+            slot.insert(graph);
         }
         keys.push(key);
     }
     Ok(keys.iter().map(|key| &bank[key]).collect())
+}
+
+/// What a continuation digest takes from the processor besides its forms.
+#[derive(Clone, Copy)]
+pub struct Revisions<'a> {
+    /// Digest prefix: the processor and the version of the digest's own rule.
+    pub identity: &'a str,
+    /// No revisions means that the actions are only being listed.
+    pub actions: &'a Map<u16>,
+    pub behaviour: u16,
+    /// The processor's own times. Without them an idle has 2 clocks and a bus
+    /// cycle 4.
+    pub clocks: Option<&'a Clocks>,
 }
 
 pub fn validate(
@@ -378,6 +407,20 @@ pub fn validate(
     extract: &Extract,
     revs: &Map<u16>,
     behaviour_rev: u16,
+) -> Result<Program> {
+    let revisions = Revisions {
+        identity: "m68000.v2",
+        actions: revs,
+        behaviour: behaviour_rev,
+        clocks: None,
+    };
+    validate_as(desc, extract, revisions)
+}
+
+pub fn validate_as(
+    desc: &Description,
+    extract: &Extract,
+    revisions: Revisions<'_>,
 ) -> Result<Program> {
     require(extract.version == 1 && extract.cpu == "m68000", || {
         "unsupported extract".into()
@@ -427,7 +470,7 @@ pub fn validate(
         paths: 0,
     };
     for form in forms {
-        let entry = build_entry(form, desc, extract, revs, behaviour_rev, &mut program.ea)
+        let entry = build_entry(form, desc, extract, revisions, &mut program.ea)
             .map_err(|e| format!("{}: {e}", form.name))?;
         program.paths += form.paths.len();
         program.entries.push(entry);
@@ -471,8 +514,7 @@ fn build_entry(
     form: &Form,
     desc: &Description,
     extract: &Extract,
-    revs: &Map<u16>,
-    behaviour_rev: u16,
+    revisions: Revisions<'_>,
     ea: &mut BTreeMap<(String, bool), Graph>,
 ) -> Result<Entry> {
     let expected = expected_paths(form, extract)?;
@@ -490,7 +532,7 @@ fn build_entry(
         !form.paths.is_empty() && (expected.is_empty() || expected.keys().eq(form.paths.keys())),
         || "check 2: wrong set of outcomes".into(),
     )?;
-    let operands = shared(desc, form, ea)?;
+    let operands = shared(desc, form, revisions.clocks, ea)?;
     let mut prefix = Vec::new();
     for graph in &operands {
         let (steps, end) = graph.walk("normal")?;
@@ -504,7 +546,7 @@ fn build_entry(
         .iter()
         .map(|(name, p)| Ok((name.clone(), (Term::parse(&p.code, false)?, p.contract))))
         .collect::<Result<_>>()?;
-    let graph = Graph::compile(
+    let mut graph = Graph::compile(
         &form.family,
         &paths,
         count,
@@ -522,10 +564,14 @@ fn build_entry(
         }
         sample_contract(&full, p.contract, end)?;
     }
-    let continuation = if revs.is_empty() {
+    let long = match revisions.clocks {
+        Some(clocks) => clocks.form(form, &mut graph, &operands)?,
+        None => Vec::new(),
+    };
+    let continuation = if revisions.actions.is_empty() {
         0
     } else {
-        continuation(form, &graph, &operands, revs, behaviour_rev)?
+        continuation(form, &graph, &operands, revisions)?
     };
     Ok(Entry {
         id: form.id,
@@ -538,5 +584,6 @@ fn build_entry(
         dst: form.dst.clone(),
         graph,
         continuation,
+        long,
     })
 }

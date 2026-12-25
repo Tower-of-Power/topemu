@@ -10,7 +10,7 @@
 //!    `$6000–7FFF`.
 //! 2. A write under the firmware select reaches nothing.
 //! 3. With no expansion unit, `$2000–5FFF` selects nothing and a read is not
-//!    driven. What the CPU then samples is U-4008.
+//!    driven. The CPU then samples `$FF` (`consensus`, U-4008).
 
 extern crate alloc;
 

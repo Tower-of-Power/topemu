@@ -169,7 +169,7 @@ impl<'a> Volume<'a> {
         let frame = self.frame(block)?;
         let absolute = self.first + block;
         if frame.kind == SectorKind::Audio
-            || coding::header_anomaly(&frame.raw, absolute)?.is_some()
+            || coding::header_anomaly(&frame.raw, absolute, false)?.is_some()
         {
             return Err(OverlayProblem::MarkedSector {
                 path: path.to_owned(),
@@ -291,6 +291,7 @@ impl Planner<'_> {
     }
 
     /// The records of a file: the one `path` names, then its other names.
+    #[allow(clippy::similar_names)]
     fn names(&self, path: &str) -> Result<Vec<usize>, OverlayProblem> {
         let records = &self.tree.records;
         let named = find(records, path)?;

@@ -24,7 +24,10 @@ use top_host_api::{
     StateToken, StopReason, Time, VideoOut,
 };
 
-use crate::{PauseHandle, WriteAck, md::NoMemory, profile::Callbacks, system::profiled_play};
+use crate::{
+    PauseHandle, WriteAck, debug::byte_console::ByteConsole, md::NoMemory, profile::Callbacks,
+    system::profiled_play,
+};
 
 mod blit_debug;
 mod bus_debug;
@@ -33,6 +36,7 @@ mod debug;
 mod device_debug;
 mod faults;
 mod input;
+mod keys;
 mod metrics;
 mod movie;
 mod options;
@@ -47,8 +51,9 @@ pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE, TIMING_DEBUGGER_REQUIRES_EXACT};
 
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
-    EXECUTION_PROFILE_KEY, IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity,
-    PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL, UNQUALIFIED_CLAIM_REFUSAL, option_schema,
+    DEVELOPMENT_BOARD_CLAIM_REFUSAL, EXECUTION_PROFILE_KEY, IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY,
+    JagReplayIdentity, OPEN_BOOT_CLAIM_REFUSAL, PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL,
+    UNQUALIFIED_CLAIM_REFUSAL, option_schema,
 };
 
 pub use top_core::jag::{STATE_REQUIRES_EXACT, STATE_REQUIRES_OLDER_PLAY, STATE_REQUIRES_PLAY};
@@ -60,6 +65,7 @@ pub const STATE_SAVES: &str = "Jaguar initial save images";
 /// Host presentation option. Use 0, 1 or 2 predicted fields.
 pub const RUN_AHEAD_KEY: &str = "jag_run_ahead";
 
+pub use keys::KEYPAD;
 pub use movie::JagMovie;
 pub use state::JagCheckpoint;
 
@@ -69,6 +75,8 @@ const MOTION_LIMIT: i32 = 64;
 const INPUT_LIMIT: usize = 1024;
 /// Integrity report key that labels an uploaded executable (ADR-0035).
 pub const SIDELOAD_OPTION: &str = "jag-development-sideload";
+/// The board around the cartridge image; standard when it is not reported.
+pub const CARTRIDGE_BOARD_KEY: &str = "jag_cartridge_board";
 type InputQueue = VecDeque<(Time, Input)>;
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
@@ -150,11 +158,12 @@ pub struct JagSession {
     slot_owner: Arc<()>,
     slots: BTreeMap<[u8; 16], JagCheckpoint>,
     next_slot: u64,
-    history: crate::HostedRewindRing,
-    rewind_enabled: bool,
+    history: Option<timeline::Timeline>,
     run_ahead: Option<NonZeroU8>,
     prediction: Option<timeline::Prediction>,
     debug: stops::Debug,
+    /// Text from the program, while someone wants it.
+    console: Option<ByteConsole>,
     profiling: Option<Callbacks>,
 }
 
@@ -331,10 +340,10 @@ impl JagSession {
             slot_owner: Arc::new(()),
             slots: BTreeMap::new(),
             next_slot: 0,
-            history: crate::HostedRewindRing::new(0, 0),
-            rewind_enabled: false,
+            history: None,
             run_ahead: None,
             prediction: None,
+            console: system.jag_sends_text().then(ByteConsole::default),
             system,
             recovery,
             events: VecDeque::new(),
@@ -593,6 +602,7 @@ impl JagSession {
         self.advance_field(ctl, audio, false)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn advance_field(
         &mut self,
         ctl: RunControl,
@@ -676,6 +686,7 @@ impl JagSession {
                 };
                 (cut, Vec::new())
             };
+            self.collect_text(ctl.phase);
             self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
             if complete || end.edge >= field.cap {
@@ -702,6 +713,23 @@ impl JagSession {
                     field_finalized: complete,
                 });
             }
+        }
+    }
+
+    /// Keep the text of a run that stays, and drop that of a predicted one.
+    fn collect_text(&mut self, phase: ExecutionPhase) {
+        let text = self.video.text.drain(..);
+        let Some(console) = self
+            .console
+            .as_mut()
+            .filter(|_| phase == ExecutionPhase::Retained)
+        else {
+            return;
+        };
+        for (edge, byte) in text {
+            // The makers' console clears its screen on a form feed.
+            let byte = if byte == 0x0c { b'\n' } else { byte };
+            console.byte(Time::jag(edge), byte);
         }
     }
 
@@ -943,6 +971,12 @@ impl CoreSession for JagSession {
         };
         if self.system.jag_is_sideload() {
             report.options.push((SIDELOAD_OPTION.into(), "on".into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        if let Some(board) = options::development_board(self.system.jag_cartridge_board()) {
+            report
+                .options
+                .push((CARTRIDGE_BOARD_KEY.into(), board.into()));
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
         if let Some(depth) = self.run_ahead {

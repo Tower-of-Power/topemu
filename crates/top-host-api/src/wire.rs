@@ -18,7 +18,8 @@
 //! A new [`HostEventKind`] variant needs a row in the table of this module,
 //! or the crate does not compile, and a golden row in the tests.
 //!
-//! - Give it the next free tag. A tag is never reused or renumbered.
+//! - Ask the architecture guardian for its tag (ADR-0065 §3). A tag is never
+//!   reused or renumbered.
 //! - The fields of a tag never change once it is on `main`. A variant that
 //!   gains a field gets a new tag, and the old tag keeps decoding.
 //! - A payload type owned by another module is written out field by field
@@ -57,8 +58,10 @@
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use crate::{
-    DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind, ResetKind, TapeKey, Time,
-    TrackballInput, a8, a5200,
+    DeviceInput, DevicePath, DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind,
+    KeySet, ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
+    clock::{CivilTime, ClockAct},
+    gb::{BarcodeDigits, SonarSamples},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -238,6 +241,56 @@ impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
     }
 }
 
+impl Wire for KeySet {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.0.put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Wire::get(from).map(Self)
+    }
+}
+
+/// Seconds since 1970-01-01 00:00:00 on the wall of the machine.
+impl Wire for CivilTime {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.seconds().put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Self::new(u64::get(from)?).ok_or(WireError::Malformed)
+    }
+}
+
+/// The digits in ASCII, without a count.
+impl Wire for BarcodeDigits {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend(self.ascii());
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Self::new(&take::<{ BarcodeDigits::LEN }>(from)?).ok_or(WireError::Malformed)
+    }
+}
+
+/// A `u64` count and the samples.
+impl Wire for SonarSamples {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.as_slice().len() as u64).put(out);
+        out.extend(self.as_slice());
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        let count = usize::try_from(u64::get(from)?)
+            .ok()
+            .filter(|&count| count <= Self::MAX)
+            .ok_or(WireError::Malformed)?;
+        let (samples, rest) = from.split_at_checked(count).ok_or(WireError::Truncated)?;
+        *from = rest;
+        Self::new(samples).ok_or(WireError::Malformed)
+    }
+}
+
 impl<const N: usize> Wire for Box<[u8; N]> {
     fn put(&self, out: &mut Vec<u8>) {
         out.extend(self.as_slice());
@@ -261,6 +314,24 @@ impl Wire for String {
         core::str::from_utf8(head)
             .map(Self::from)
             .map_err(|_| WireError::Malformed)
+    }
+}
+
+impl Wire for Vec<String> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u64).put(out);
+        for text in self {
+            text.put(out);
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        // No capacity from the count: it is not checked yet.
+        let mut texts = Self::new();
+        for _ in 0..u64::get(from)? {
+            texts.push(String::get(from)?);
+        }
+        Ok(texts)
     }
 }
 
@@ -430,6 +501,15 @@ tagged!(HostEventKind {
     37 JagTapSocket { port, socket, connected };
     38 JagTapKeypad { port, socket, rows };
     39 Activator { port, sensors };
+    40 PortDevice { port, device };
+    41 Cheats { codes };
+    42 Device { path, input };
+    43 Attach { path, device };
+    44 Keys { path, down };
+    45 Clock { path, act };
+    46 Insert { path, device, medium, image, protected, away };
+    47 GbBarcodeSwipe { seat, digits };
+    48 GbSonarProfile { seat, samples };
 });
 
 tagged!(TapeKey {
@@ -437,6 +517,11 @@ tagged!(TapeKey {
     2 Stop;
     3 Rewind;
     4 Cue(load);
+});
+
+tagged!(ClockAct {
+    1 Set(date);
+    2 Advance(seconds);
 });
 
 tagged!(ResetKind {
@@ -494,9 +579,21 @@ tagged!(DomainId {
     15 Jag;
     16 Pcfx;
     17 A7800;
+    18 Odyssey2;
+    19 Gamecom;
+    20 Psx;
+    21 Cdi;
+    22 Saturn;
+    23 Dc;
+    24 Cd32;
+    25 N64;
+    26 Pippin;
+    27 Marty;
 });
 
 records! {
+    DevicePath { port, sockets }
+    DeviceInput { actions, axes }
     GunInput { x, y, offscreen, buttons }
     TrackballInput { delta, buttons }
     a5200::ControllerInput { port, axes, keys, lower_fire, upper_fire }

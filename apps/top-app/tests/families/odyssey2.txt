@@ -1,0 +1,13 @@
+family odyssey2 magnavox.odyssey2 layout=Odyssey2 recording=odyssey2 disc=odyssey2
+files odyssey2 data/Saves/odyssey2-<key>.sav data/States/odyssey2-<key>.slot1.state
+system magnavox.odyssey2 "Magnavox / Philips - Odyssey² / Videopac" "Odyssey²" O² ceaa6c catalog
+page magnavox.odyssey2 shader.magnavox.odyssey2 layout=Odyssey2 console=- controls=- enhanced-psg=false
+options magnavox.odyssey2 odyssey2.model=odyssey2 odyssey2.voice=off odyssey2.swap_joysticks=off shader=off
+bios magnavox.odyssey2 odyssey2-firmware odyssey2-c52-firmware odyssey2-characters odyssey2-voice-processor odyssey2-voice-speech
+bios-row odyssey2-c52-firmware "Videopac C52 firmware"
+bios-row odyssey2-characters "Odyssey² / Videopac character ROM"
+bios-row odyssey2-firmware "Odyssey² / Videopac G7000 firmware"
+play odyssey2 cheats=Some(Odyssey2) advance=field
+sample odyssey2 a.o2 2048 ea
+bios-row odyssey2-voice-processor "The Voice speech processor ROM"
+bios-row odyssey2-voice-speech "The Voice speech ROM"

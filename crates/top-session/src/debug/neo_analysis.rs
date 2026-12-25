@@ -78,7 +78,7 @@
 //!
 //! # Guest-fault detectors
 //!
-//! Six passive checks, each with the spec statement it rests on
+//! Seven passive checks, each with the spec statement it rests on
 //! ([`top_host_api::NeoFaultKind::evidence`]). A detector reports what the evidence
 //! supports and nothing else; where the evidence is open the point is an unknown.
 //!
@@ -120,6 +120,12 @@
 //!    it. The detector reports a read or a write that completes in the 320×224 active
 //!    rectangle of the board's grid (LSPC §5.1). The exact window is U-0734. Palette DMA of
 //!    the Neo Geo CD is not a 68000 access and is not reported.
+//! 7. **Read of an address nothing drives.** The references disagree on the value: MAME
+//!    returns the next instruction word, Geolith and `FBNeo` all ones (S-NG-SYS quirk 19,
+//!    U-2401), so a program that depends on it works in one emulator only. The detector
+//!    takes the open status the board puts on the cycle. Opcode fetches are not
+//!    reported, and neither are the memory card and battery RAM windows, which some boards
+//!    lack and programs probe.
 //!
 //! Each detector keeps one finding per capture and counts the rest.
 
@@ -167,6 +173,12 @@ const PICTURE_DOTS: core::ops::Range<u32> = 28..348;
 /// Whether a 68000 address selects the palette RAM. Both boards mirror it over this range.
 const fn is_palette(addr: u32) -> bool {
     matches!(addr, 0x40_0000..=0x7f_ffff)
+}
+
+/// Whether a 68000 address belongs to a device that only some boards have: the memory card
+/// and the battery RAM.
+const fn is_optional(addr: u32) -> bool {
+    matches!(addr, 0x80_0000..=0xbf_ffff | 0xd0_0000..=0xdf_ffff)
 }
 
 /// What a board contributes to the detectors.
@@ -224,12 +236,14 @@ pub(crate) enum Fact {
         at: u64,
         pc: Option<u32>,
     },
+    /// The 68000 read an address that no device drove.
+    OpenRead { addr: u32, at: u64, pc: Option<u32> },
 }
 
 impl Fact {
     const fn at(&self) -> u64 {
         match *self {
-            Self::Insn { at, .. } | Self::Access { at, .. } => at,
+            Self::Insn { at, .. } | Self::Access { at, .. } | Self::OpenRead { at, .. } => at,
         }
     }
 }
@@ -443,6 +457,20 @@ impl Stage {
             } else {
                 self.lost = self.lost.saturating_add(1);
             }
+        }
+    }
+
+    /// The 68000 completed a data read that no device drove.
+    pub(crate) fn open_read(&mut self, addr: u32, at: u64, pc: Option<u32>) {
+        let addr = addr & NeoCpu::M68k.mask();
+        // The detectors are on when their ports are known.
+        if self.cap.is_none_or(|cap| cap.lspc.is_none()) || is_optional(addr) {
+            return;
+        }
+        if self.facts.len() < MAX_FACTS {
+            self.facts.push(Fact::OpenRead { addr, at, pc });
+        } else {
+            self.lost = self.lost.saturating_add(1);
         }
     }
 
@@ -963,6 +991,21 @@ impl NeoFaults {
         }
     }
 
+    /// A read that no device drove.
+    fn open_read(&mut self, fact: &Fact) {
+        if let Fact::OpenRead { addr, at, pc } = *fact {
+            self.record(
+                NeoFaultKind::OpenBusRead,
+                at,
+                Some(NeoCpu::M68k.source()),
+                pc,
+                (u64::from(addr), 0),
+                None,
+                None,
+            );
+        }
+    }
+
     /// The minimum time between two word accesses of the 68000 to the VRAM ports.
     fn spacing(&mut self, addr: u32, data: u32, write: bool, at: u64, pc: Option<u32>) {
         let cycle = self.profile.cpu_cycle_ticks;
@@ -1139,6 +1182,7 @@ impl NeoFaults {
                 self.port(fact);
                 self.palette(fact);
             }
+            self.open_read(fact);
         }
         for event in bus {
             self.bus(*event);
@@ -1480,6 +1524,7 @@ impl Analysis {
         let mut current: [Option<(u32, u8, u16)>; 2] = [None; 2];
         for fact in facts.iter().filter(|fact| fact.at() < cut.edge) {
             match *fact {
+                Fact::OpenRead { .. } => {}
                 Fact::Insn {
                     cpu,
                     pc,
@@ -1684,6 +1729,34 @@ mod tests {
         assert_eq!(found.kind, NeoFaultKind::PaletteInPicture);
         assert_eq!((found.measured, found.count), (0x40_0012, 2));
         assert_eq!((found.line, found.pc), (Some(0), Some(0x1000)));
+    }
+
+    #[test]
+    fn an_open_read_is_reported_and_a_probe_of_an_optional_device_is_not() {
+        let mut stage = Stage {
+            cap: Some(Capture {
+                time: Time::ngcd,
+                insn: false,
+                data: false,
+                profile: false,
+                lspc: Some(0x3c_0000),
+            }),
+            ..Stage::default()
+        };
+        for addr in [0x80_0000, 0xd0_0000, 0x36_0000, 0xe0_0000] {
+            stage.open_read(addr, 100, Some(0x1000));
+        }
+        let mut f = faults();
+        // The run ends after the reads.
+        f.fold(&stage.facts, &[], 200);
+        let found = f.view().found[0];
+        assert_eq!(found.kind, NeoFaultKind::OpenBusRead);
+        assert_eq!((found.measured, found.count), (0x36_0000, 2));
+        assert_eq!(found.pc, Some(0x1000));
+        // Without the detectors nothing is staged.
+        let mut off = Stage::default();
+        off.open_read(0x36_0000, 100, None);
+        assert!(off.facts.is_empty());
     }
 
     #[test]

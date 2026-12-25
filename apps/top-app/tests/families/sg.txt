@@ -1,0 +1,9 @@
+family sg sega.sg1000 layout=MasterSystem recording=sg1000 disc=sg1000
+files sg data/Saves/sg-<key>.srm data/States/sg-<key>.slot1.state
+files-pbc sg data/Saves/pbc-<key>.srm data/States/pbc-<key>.slot1.state
+system sega.sg1000 "Sega - SG-1000" "SG-1000" SG 8a97ad catalog
+page sega.sg1000 shader.sega.sg1000 layout=MasterSystem console=- controls=Shared_with_Master_System,_SG-1000_and_SC-3000. enhanced-psg=false
+options sega.sg1000 sms_aperture=active shader=off
+bios sega.sg1000
+play sg cheats=Some(MasterSystem) advance=debugger
+sample sg a.sg 32768 00

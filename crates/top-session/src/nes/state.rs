@@ -10,7 +10,7 @@ use top_state::{HashCache, Scratch, StateHash};
 
 use super::{NesOutput, NesSession};
 use crate::{
-    rewind::Ring,
+    history::History,
     state::{file_error, positional_error},
 };
 
@@ -152,13 +152,14 @@ impl NesSession {
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
         if let Some(history) = &mut self.rewind {
-            history.clear();
+            history.forget();
         }
         self.restored();
         Ok(())
     }
 
-    /// Enable Positional field history with the given byte and field limits.
+    /// Keep field history within the given byte and field limits, with the part
+    /// of the present one that fits them.
     ///
     /// # Errors
     /// Refuses unsupported limits or rewind under an integrity claim.
@@ -167,7 +168,11 @@ impl NesSession {
         if byte_limit < self.system.nes_positional_len() || fields == 0 || fields == usize::MAX {
             return Err(StateError::Invalid);
         }
-        self.rewind = Some(Ring::new(byte_limit, fields));
+        if let Some(history) = &mut self.rewind {
+            history.set_limits(byte_limit, fields);
+        } else {
+            self.rewind = Some(History::new(&self.system, byte_limit, fields));
+        }
         Ok(())
     }
 
@@ -183,35 +188,29 @@ impl NesSession {
             .map_or(0, |history| history.available(self.cut()))
     }
 
-    pub(super) fn capture_rewind(&mut self) -> Result<(), StateError> {
-        let cut = self.cut();
-        if let Some(history) = self.rewind.as_mut().filter(|h| !h.ends_at(cut)) {
-            let len = self.system.nes_positional_len();
-            history.capture(
-                &mut self.system,
-                &mut self.states.scratch,
-                (cut.edge, len),
-                None,
-            )?;
+    /// Keep the cut at which a run starts, if no cut is kept yet.
+    pub(super) fn open_rewind(&mut self) -> Result<(), StateError> {
+        if self.rewind.as_ref().is_some_and(History::is_empty) {
+            self.capture_rewind_for_worker()?;
         }
         Ok(())
     }
 
     /// Restore a prior retained field boundary and truncate the abandoned branch.
+    /// Shows the picture that was on screen at that cut, if one was drawn there.
     ///
     /// # Errors
     /// Refuses unavailable history, invalid state and rewind under integrity claims.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
-        let cut = self.cut();
         let history = self.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        history.restore_cut(cut, fields, |bytes| {
-            self.system
-                .nes_decode(bytes, &mut self.states.scratch)
-                .map_err(positional_error)
-        })?;
+        let picture = history.rewind(&mut self.system, fields)?;
         self.gate.invalidate_cold_boot();
+        // This clears the picture, so the one of the cut comes after it.
         self.restored();
+        if let Some(stored) = picture {
+            self.desktop.restore_picture(&stored);
+        }
         Ok(())
     }
 

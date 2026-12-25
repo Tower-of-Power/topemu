@@ -29,7 +29,9 @@
 //!
 //! 1. After power-on the upper RAM is off and the firmware is visible, so
 //!    the console behaves as if nothing were plugged in. \[1]
-//!    (`single-source`; the reset value of the `$7F` latch is U-4005.)
+//!    (`single-source`; the reset value of the `$7F` latch is U-4005.) The
+//!    board gives the reset signal of the expansion connector the same
+//!    effect.
 //! 2. Software is told to write only `$0F` (firmware) or `$0D` (RAM) to
 //!    `$7F`, for compatibility with the ADAM, where the other bits of that
 //!    port do other things. This module looks at bit 1 only. \[1]
@@ -84,10 +86,16 @@ const RAM_MASK: usize = RAM_LEN - 1;
 const _: () = assert!(RAM_LEN.is_power_of_two());
 
 /// The two mapping latches of the module.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SgmState {
     upper_ram: bool,
     firmware_hidden: bool,
+}
+
+impl Default for SgmState {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
 }
 
 pod_struct!(SgmState {
@@ -96,6 +104,12 @@ pod_struct!(SgmState {
 });
 
 impl SgmState {
+    /// Upper RAM off and firmware visible (note 1; the second is U-4005).
+    pub const POWER_ON: Self = Self {
+        upper_ram: false,
+        firmware_hidden: false,
+    };
+
     /// Whether module RAM answers at `$2000–7FFF`.
     #[must_use]
     pub const fn upper_ram(self) -> bool {
@@ -138,7 +152,7 @@ impl SuperGameModule {
             debug_assert!(written);
         }
         Self {
-            state: SgmState::default(),
+            state: SgmState::POWER_ON,
             ram,
         }
     }

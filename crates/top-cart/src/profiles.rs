@@ -319,7 +319,19 @@
 //!   gives a size or they disagree.
 //!
 //!
-//! 8. **Required tests.**
+//! 8. ***Pier Solar* (`T-5740`).**
+//!
+//! `PicoDrive` (\[21\]), GPGX (\[45\]) and MAME (\[46\]) all show the first 32 KiB of
+//! the image as the boot slice, so the five rows select
+//! `Mapper::PierSolar { boot_offset: 0 }`. None of them tells the releases apart.
+//! `BlastEm` and ares do not model this board.
+//!
+//! The EEPROM is part of the mapper. Its 64 KiB size with 128-byte pages is
+//! `single-source`: `PicoDrive` and GPGX share that code, and MAME names an `M95320`
+//! (4 KiB, 32-byte pages) instead ([U-0168]).
+//!
+//!
+//! 9. **Required tests.**
 //!
 //! - One synthetic header test per rule in §6.2 (rules 1–5).
 //! - Boundary length tests at exactly `4 MiB`, `8 MiB`, `16 MiB`, and `32 MiB`,
@@ -428,6 +440,10 @@
 //! 43. Save hardware by serial number (source key `I1`, read again at this revision) | ref: Genesis-Plus-GX@6f6d34f4:core/cart_hw/eeprom_i2c.c:139–150, 748–888, `sram.c`:94–256 | as 42
 //!
 //! 44. Save hardware by image hash (source key `AR`) | ref: ares@99a40a48:mia/medium/mega-drive.cpp:329–395, 684–870 | as 42. Its entries were matched to our rows by title, not by hash
+//!
+//! 45. T-5740 selection, boot mirror and banks | ref: Genesis-Plus-GX@6f6d34f4:core/cart_hw/md_cart.c:577–590, 1595–1671 | `consensus` with 21 and 46 for the boot slice and the bank windows
+//!
+//! 46. T-5740 boards (source key `MA`) | ref: MAME@43299ee9:src/devices/bus/megadrive/cart/t5740.cpp:47–88, `stm95.cpp`:44–101 | as 45; `single-source` for the `M95320`
 //!
 //! [U-0018]: archived source
 //! [U-0161]: archived source
@@ -628,6 +644,29 @@ mod tests {
             let board = board(prefix);
             assert_eq!(board.save, Save::Eeprom(Eeprom::new(part, wiring, 0, 1000)));
             assert_eq!(board.jcart, jcart);
+        }
+    }
+
+    // consensus (PicoDrive, Genesis Plus GX and MAME, see the module header).
+    #[test]
+    fn pier_solar_releases_start_from_the_first_slice() {
+        for prefix in [
+            0x0990_e7dd_u32,
+            0x7815_bda3,
+            0x59f7_5577,
+            0x2e2b_03cd,
+            0x2e77_10b1,
+        ] {
+            let row = ROWS
+                .iter()
+                .find(|row| row.sha1[..4] == prefix.to_be_bytes())
+                .unwrap();
+            assert_eq!(row.bytes, 0x80_0000);
+            let board = row.profile.unwrap().board(1000);
+            assert_eq!(board.mapper, Mapper::PierSolar { boot_offset: 0 });
+            // The mapper contains the EEPROM.
+            assert_eq!(board.save, Save::None);
+            assert_eq!(board.provenance, Provenance::Exception);
         }
     }
 

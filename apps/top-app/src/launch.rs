@@ -10,15 +10,16 @@ use std::{
     path::Path,
 };
 
-use top_content::{Family, FamilyError, FamilyProvenance, FamilyResolution, Source};
-use top_host_api::OptionSet;
+use top_content::{Family, FamilyError, FamilyProvenance, FamilyResolution, Locator, Source};
+use top_host_api::{OptionSet, patch_entry, wire::Entry};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     content::{
         CARTRIDGE_SYSTEM, CartridgeLaunch, LinkedBootError, PBC_LABEL, cartridge_system,
-        family_key, family_label, seat_label,
+        family_label, seat_label,
     },
+    content_key,
 };
 use top_session::{
     DebugSession, Format, MdSettings, PbcLaunch, Provenance, SmsBatterySave, SmsBoard,
@@ -39,35 +40,46 @@ pub(crate) mod a5200;
 pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
 pub(crate) mod a8;
+pub(crate) mod channelf;
+pub(crate) mod clock;
+pub(crate) mod coleco;
+pub(crate) mod gamecom;
 pub(crate) mod gb;
 pub(crate) mod gba;
+pub(crate) mod intv;
 pub(crate) mod jag;
 pub(crate) mod libretro;
 pub(crate) mod lynx;
 pub(crate) mod mld;
 pub(crate) mod mode1;
+pub(crate) mod n64;
 mod neo_symbols;
 pub(crate) mod neogeo;
 pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod odyssey;
+pub(crate) mod odyssey2;
 pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
 pub(crate) mod pceld;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
+pub(crate) mod psx;
 mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
+mod unfit_save;
+pub(crate) mod vb;
 pub(crate) mod xband;
 
 /// A file that did not start: why, and the game's key once it is known,
 /// so its settings can offer a cartridge board.
 #[derive(Debug)]
 pub(crate) struct Refusal {
-    pub source: Box<Source>,
+    pub locator: Box<Locator>,
     pub key: Option<String>,
     pub choose_system: bool,
     pub disc_choice: Option<Box<ngcd::Candidate>>,
@@ -75,9 +87,11 @@ pub(crate) struct Refusal {
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
     /// An Atari 5200 file that fits two cartridge types.
     pub a5200_scheme: Option<Box<a5200::SchemeChoice>>,
+    /// An Atari XEGS file that fits several cartridge types.
+    pub a8_type: Option<Box<a8::TypeChoice>>,
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     /// The game key of a `HuCard` whose bit order the player has to choose.
-    pub pce_order: Option<String>,
+    pub pce_order: Option<Box<str>>,
     /// A 7800 image waiting for the player to pick its cartridge layout.
     pub a7800_board: Option<Box<a7800::BoardPrompt>>,
     pub problem: Box<Problem>,
@@ -85,14 +99,20 @@ pub(crate) struct Refusal {
 
 impl Refusal {
     fn new(source: &Source, key: Option<String>, problem: Problem) -> Self {
+        Self::of(source.into(), key, problem)
+    }
+
+    /// A refusal of a title that may have no file.
+    pub(crate) fn of(locator: Locator, key: Option<String>, problem: Problem) -> Self {
         Self {
-            source: Box::new(source.clone()),
+            locator: Box::new(locator),
             key,
             choose_system: false,
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
             a5200_scheme: None,
+            a8_type: None,
             nes_board: None,
             pce_order: None,
             a7800_board: None,
@@ -140,14 +160,11 @@ impl DiscGame {
         discs: impl IntoIterator<Item = &'a top_content::ResidentDisc>,
         region: Option<top_session::CdRegion>,
     ) -> Self {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(b"tower-of-power/mega-cd-disc-set/v1\0");
-        for disc in discs {
-            digest.update(disc.fingerprint());
-        }
+        let discs = discs
+            .into_iter()
+            .map(top_content::ResidentDisc::fingerprint);
         Self {
-            key: format!("mega-cd-disc-{:x}", digest.finalize()),
+            key: content_key::mega_cd_set(discs),
             region,
         }
     }
@@ -213,10 +230,7 @@ fn stage_tray(
             format!("{error} Choose a Mega CD BIOS in Settings → BIOS.")
         })
     })?;
-    let key = format!(
-        "mega-cd-{}",
-        top_runtime::mdcd::cd_region_key(media.region())
-    );
+    let key = content_key::mega_cd_empty(media.region());
     let files = crate::folders::GameFiles {
         save: folders
             .path(top_ui::settings::DataFolder::Saves, config)
@@ -240,7 +254,8 @@ fn stage_tray(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
-        source: Source::file(Path::new("Mega CD")),
+        content: Vec::new(),
+        locator: Source::file(Path::new("Mega CD")).into(),
         key,
         files,
         board: BoardStatus {
@@ -334,16 +349,13 @@ fn stage_disc_boot(
     staged.trace = trace.clone();
     let session = media.session(None)?;
     let id = session.mounted_media();
-    staged.key = format!(
-        "mega-cd-{:032x}",
-        u128::from_be_bytes(id.machine_fingerprint)
-    );
+    staged.key = content_key::mega_cd_machine(id.machine_fingerprint);
     staged.files.slots = std::array::from_fn(|i| {
         folders
             .path(top_ui::settings::DataFolder::States, config)
             .join(format!("{}.slot{}.state", staged.key, i + 1))
     });
-    staged.source = source.clone();
+    staged.locator = source.into();
     staged.board.full = media.status();
     staged.launch = Launch::MegaCd(Box::new(media));
     Ok(staged)
@@ -374,6 +386,16 @@ pub(crate) enum AchievementMedia<'a> {
     },
 }
 
+/// The active-entry list's row of a patch applied from a file (ADR-0042 §2.4).
+pub(crate) fn file_patch(base: &[u8], patch: &[u8], result: &[u8]) -> Vec<Entry> {
+    vec![patch_entry(0, [base, patch, result].map(sha256).to_vec())]
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(bytes).into()
+}
+
 /// A file checked and ready to start.
 pub(crate) struct Staged {
     pub trace: crate::load_trace::Trace,
@@ -384,7 +406,9 @@ pub(crate) struct Staged {
         top_session::MegaSdFirmware,
     )>,
     pub patch_title: Option<String>,
-    pub source: Source,
+    /// Rows of the active-entry list that the session does not know.
+    pub content: Vec<Entry>,
+    pub locator: Locator,
     pub key: String,
     pub files: crate::folders::GameFiles,
     pub board: BoardStatus,
@@ -404,15 +428,25 @@ enum Launch {
     Ngcd(Box<ngcd::Media>),
     Tdo(Box<tdo::Media>),
     Pcfx(Box<pcfx::Media>),
+    Psx(Box<psx::Media>),
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
     A7800(Box<a7800::A7800Start>),
     A5200(Box<a5200::A5200Start>),
+    A8(Box<a8::A8Start>),
+    Coleco(Box<coleco::ColecoStart>),
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
+    Gamecom(Box<gamecom::GamecomStart>),
+    Odyssey(Box<odyssey::OdysseyStart>),
+    Odyssey2(Box<odyssey2::Odyssey2Start>),
+    Intv(Box<intv::IntvStart>),
+    Vb(vb::VbStart),
+    Channelf(Box<channelf::ChannelfStart>),
+    N64(Box<n64::N64Start>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -479,6 +513,8 @@ pub(crate) struct MdLaunch {
     pub symbols: Sidecars,
     xband: Option<xband::Game>,
     pro: Option<top_session::ProMount>,
+    /// The movie to play on the machine of its manifest, without a save.
+    movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
 }
 
 #[derive(Default)]
@@ -656,6 +692,7 @@ pub(crate) fn resolve(
         bytes,
         bytes.len() as u64,
         system_choice(config, key),
+        top_content::intv::declared(source, bytes.len() as u64),
     )
 }
 
@@ -732,6 +769,25 @@ impl PbcStart {
     }
 }
 
+/// The save file and the state slots of a game, under the names that every
+/// family has unless an older rule names them: `<key>-<game>.sav` and
+/// `<key>-<game>.slotN.state`. A family that never saves writes no save file.
+pub(crate) fn own_save_files(
+    folders: &crate::folders::Folders,
+    config: &Config,
+    family: Family,
+    game: &str,
+) -> crate::folders::GameFiles {
+    let family = family.key();
+    let saves = folders.path(top_ui::settings::DataFolder::Saves, config);
+    let states = folders.path(top_ui::settings::DataFolder::States, config);
+    crate::folders::GameFiles {
+        save: saves.join(format!("{family}-{game}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{family}-{game}.slot{}.state", i + 1))),
+        notice: None,
+    }
+}
+
 pub(crate) fn read(source: &Source) -> io::Result<(Vec<u8>, Source)> {
     source.read_library_payload()
 }
@@ -765,26 +821,7 @@ pub(crate) fn sms_settings(
         Family::Sg1000 | Family::Sc3000 => {
             SmsBoard::for_sg_cartridge(family == Family::Sc3000, system_choice(config, key))
         }
-        Family::MegaDrive
-        | Family::S32x
-        | Family::NeoGeoCd
-        | Family::Atari2600
-        | Family::Atari5200
-        | Family::Atari8Bit
-        | Family::NeoGeoPocket
-        | Family::NeoGeoPocketColor
-        | Family::NeoGeo
-        | Family::GameBoy
-        | Family::GameBoyColor
-        | Family::Lynx
-        | Family::Snes
-        | Family::Nes
-        | Family::Fds
-        | Family::GameBoyAdvance
-        | Family::PcEngine
-        | Family::SuperGrafx
-        | Family::Jaguar
-        | Family::Atari7800 => {
+        _ => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -1009,13 +1046,14 @@ pub(crate) fn stage_game_traced(
                 }
             }
             return Err(Refusal {
-                source: Box::new(source.clone()),
+                locator: Box::new(source.clone().into()),
                 key: None,
                 choose_system: false,
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
                 a5200_scheme: None,
+                a8_type: None,
                 nes_board: None,
                 pce_order: None,
                 a7800_board: None,
@@ -1053,9 +1091,10 @@ pub(crate) fn stage_disc(
 ) -> Result<Staged, Refusal> {
     use top_content::{DiscFamily, DiscIdentification};
     if crate::disc_target::is_playlist(&source.path) {
-        // A playlist is a Sega set unless its first disc is a PC-FX disc.
+        // A playlist is a Sega set unless its first disc is of a system that
+        // takes playlists too.
         // An unreadable one keeps the Sega path's diagnosis.
-        let pcfx = top_content::read_disc_playlist(&source.path)
+        let set = top_content::read_disc_playlist(&source.path)
             .ok()
             .and_then(|members| members.into_iter().next())
             .and_then(|member| {
@@ -1066,29 +1105,33 @@ pub(crate) fn stage_disc(
                 )
                 .ok()
             })
-            .filter(|probe| {
-                probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
+            .and_then(|probe| match probe.evidence.identification {
+                DiscIdentification::Identified(
+                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation),
+                ) => Some((probe, family)),
+                _ => None,
             });
-        let (choice, family) = match pcfx {
-            Some(probe) => (
+        let (choice, family) = match set {
+            Some((probe, family)) => (
                 Some(ngcd::Candidate {
                     path: source.path.clone(),
                     probe,
                 }),
-                DiscFamily::PcFx,
+                family,
             ),
             None => (None, DiscFamily::Sega),
         };
         return stage_selected_disc(config, folders, source, choice, family, trace);
     }
     let refuse = |error: String| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: None,
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -1123,15 +1166,28 @@ pub(crate) fn stage_disc(
             "This disc identifies as PC-FX. Open it again to choose its system.".into(),
         ));
     }
+    if retry_mega_cd
+        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PlayStation)
+    {
+        return Err(refuse(
+            "This disc identifies as PlayStation. Open it again to choose its system.".into(),
+        ));
+    }
     let explicit_sega = retry_mega_cd
         && match probe.evidence.identification {
             DiscIdentification::Identified(
-                DiscFamily::PceCd | DiscFamily::JaguarCd | DiscFamily::PcFx,
+                DiscFamily::PceCd
+                | DiscFamily::JaguarCd
+                | DiscFamily::PcFx
+                | DiscFamily::PlayStation,
             ) => false,
+            DiscIdentification::Identified(family) if family.is_import_only() => false,
             DiscIdentification::Ambiguous { candidates }
                 if candidates.contains(DiscFamily::PceCd)
                     || candidates.contains(DiscFamily::JaguarCd)
-                    || candidates.contains(DiscFamily::PcFx) =>
+                    || candidates.contains(DiscFamily::PcFx)
+                    || candidates.contains(DiscFamily::PlayStation)
+                    || candidates.iter().any(DiscFamily::is_import_only) =>
             {
                 candidates.contains(DiscFamily::Sega)
             }
@@ -1169,13 +1225,14 @@ pub(crate) fn stage_disc(
     }
     let detail = ngcd::disc_details(&choice.probe.evidence);
     Err(Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: None,
         choose_system: false,
         disc_choice: Some(Box::new(choice)),
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -1218,6 +1275,16 @@ pub(crate) fn stage_selected_disc(
     family: top_content::DiscFamily,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
+    if family.is_import_only() {
+        return Err(Refusal::new(
+            source,
+            None,
+            Problem::new(
+                format!("{} disc launch is not available.", family.label()),
+                "Disc import",
+            ),
+        ));
+    }
     if matches!(
         family,
         top_content::DiscFamily::Sega
@@ -1250,6 +1317,12 @@ pub(crate) fn stage_selected_disc(
         }
         top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::PlayStation => {
+            psx::stage(config, folders, source, imported, trace)
+        }
+        top_content::DiscFamily::Cdi
+        | top_content::DiscFamily::Saturn
+        | top_content::DiscFamily::Dreamcast => unreachable!("import-only family refused above"),
     }
 }
 
@@ -1305,13 +1378,7 @@ struct SegaDiscSet {
 
 impl SegaDiscSet {
     fn x32cd_key(&self) -> String {
-        use sha2::{Digest, Sha256};
-        let mut digest = Sha256::new();
-        digest.update(b"tower-of-power/32x-cd-disc-set/v1\0");
-        for (_, disc) in &self.imported {
-            digest.update(disc.fingerprint());
-        }
-        format!("32x-cd-{:x}", digest.finalize())
+        content_key::x32cd_set(self.imported.iter().map(|(_, disc)| disc.fingerprint()))
     }
 }
 
@@ -1585,7 +1652,8 @@ fn stage_x32cd(
         mdplus_off: None,
         mdplus: None,
         patch_title: None,
-        source: source.clone(),
+        content: Vec::new(),
+        locator: source.clone().into(),
         key,
         files: crate::folders::GameFiles {
             save: save.clone(),
@@ -1622,7 +1690,7 @@ fn stage_x32cd(
 }
 
 pub(crate) fn x32cd_game_key(key: &str) -> bool {
-    key.starts_with("32x-cd-")
+    content_key::is_x32cd(key)
 }
 
 fn report_conflicting_hints(resolution: FamilyResolution) {
@@ -1667,7 +1735,8 @@ pub(crate) fn stage_pce_patched(
         source.game_path(),
         &bytes,
         bytes.len() as u64,
-        Some(top_runtime::content::family_key(family)),
+        Some(family.key()),
+        None,
     )
     .map_err(|error| {
         Refusal::new(
@@ -1692,6 +1761,33 @@ pub(crate) fn stage_bytes_traced(
     let key = game_key(&bytes);
     drop(span);
     stage_bytes_with_key(config, folders, source, bytes, key, fallback, trace)
+}
+
+/// Stage a title wherever it comes from. `entry` is the library's declaration
+/// of a title of the build: its family starts it, with no file to read.
+pub(crate) fn stage_located(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    locator: &Locator,
+    entry: Option<&crate::library::built_in::Entry>,
+    fallback: Option<(&str, &crate::folders::GameFiles)>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    let id = match locator {
+        Locator::File(source) => {
+            return stage_game_traced(config, folders, source, fallback, trace);
+        }
+        Locator::BuiltIn(id) => id,
+    };
+    let Some(entry) = entry else {
+        let problem = Problem::new("This version does not have this title.", id.as_str());
+        return Err(Refusal::of(locator.clone(), None, problem));
+    };
+    let mut staged = (entry.start)(config, folders, entry)?;
+    // The marks are stored under it, so it is not left to the family.
+    staged.locator = locator.clone();
+    staged.trace = trace.clone();
+    Ok(staged)
 }
 
 #[allow(clippy::too_many_lines)] // Stage metadata, firmware and saves under one cartridge identity.
@@ -1814,13 +1910,11 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Atari5200 {
         return a5200::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Coleco {
+        return coleco::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Atari8Bit {
-        return Err(refuse(
-            Some(&key),
-            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                resolution.family.label(),
-            )),
-        ));
+        return a8::stage(config, folders, &source, &key, bytes, resolution);
     }
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
@@ -1840,8 +1934,26 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Jaguar {
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
+    if resolution.family == Family::Gamecom {
+        return gamecom::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Intellivision {
+        return intv::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::VirtualBoy {
+        return vb::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Channelf {
+        return channelf::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::N64 {
+        return n64::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Odyssey2 {
+        return odyssey2::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family.is_pc_engine() {
         return pce::stage(config, folders, source, key, bytes, resolution, None);
@@ -1950,7 +2062,8 @@ fn stage_bytes_with_key(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
-        source,
+        content: Vec::new(),
+        locator: source.into(),
         key,
         files,
         board,
@@ -1965,6 +2078,7 @@ fn stage_bytes_with_key(
             symbols,
             xband: None,
             pro,
+            movie: None,
         })),
         save_enabled,
         bytes,
@@ -2038,13 +2152,14 @@ fn stage_pbc(
     bytes: Vec<u8>,
 ) -> Result<Staged, Refusal> {
     let refuse = |error: &io::Error, path: &Path| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -2090,13 +2205,14 @@ fn stage_pbc(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
+        content: Vec::new(),
         board: BoardStatus {
             short: PBC_LABEL.into(),
             full: pbc.status(),
             source: BoardSource::Converter,
             sms_profile: None,
         },
-        source,
+        locator: source.into(),
         key,
         files,
         svp_cartridge_boot: false,
@@ -2123,13 +2239,14 @@ fn stage_sms(
     standalone: bool,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal {
-        source: Box::new(source.clone()),
+        locator: Box::new(source.clone().into()),
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
         a5200_scheme: None,
+        a8_type: None,
         nes_board: None,
         pce_order: None,
         a7800_board: None,
@@ -2148,7 +2265,7 @@ fn stage_sms(
     let session = load_sms(sms.clone(), bytes.clone(), None, bios.clone())
         .map_err(|error| refuse(load_error::from_start(&error, rom)))?;
     let family = resolution.family;
-    let stem = format!("{}-{key}", family_key(family));
+    let stem = format!("{}-{key}", family.key());
     let save_name = session.battery_save_filename();
     let save_enabled = save_name.is_some();
     let board_warning = config
@@ -2199,7 +2316,8 @@ fn stage_sms(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
-        source,
+        content: Vec::new(),
+        locator: source.into(),
         key,
         files,
         board: {
@@ -2239,13 +2357,14 @@ fn stage_gg_seat(
             seat_refusal(
                 seat,
                 Refusal {
-                    source: Box::new(insert.source.clone()),
+                    locator: Box::new(insert.source.clone().into()),
                     key: None,
                     choose_system: false,
                     disc_choice: None,
                     lynx_geometry: None,
                     libretro_choice: None,
                     a5200_scheme: None,
+                    a8_type: None,
                     nes_board: None,
                     pce_order: None,
                     a7800_board: None,
@@ -2259,13 +2378,14 @@ fn stage_gg_seat(
         seat_refusal(
             seat,
             Refusal {
-                source: Box::new(source.clone()),
+                locator: Box::new(source.clone().into()),
                 key: Some(key.clone()),
                 choose_system: false,
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
                 a5200_scheme: None,
+                a8_type: None,
                 nes_board: None,
                 pce_order: None,
                 a7800_board: None,
@@ -2462,6 +2582,7 @@ impl Staged {
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Tdo(media) => return media.diagnostic_media(),
             Launch::Pcfx(media) => return media.diagnostic_media(),
+            Launch::Psx(media) => return media.diagnostic_media(),
             Launch::Jag(jaguar) => {
                 use top_runtime::launch::jag::ExecutionProfile;
 
@@ -2470,6 +2591,7 @@ impl Staged {
                     ExecutionProfile::Exact => "Exact",
                     ExecutionProfile::Play => "Play",
                 });
+                info.firmware.extend(jaguar.diagnostic_firmware());
             }
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
@@ -2481,16 +2603,44 @@ impl Staged {
                 info.region = Some("NTSC".into());
                 info.firmware.push(start.diagnostic_firmware());
             }
+            Launch::A8(start) => {
+                info.region = Some(start.region().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
+            Launch::Coleco(start) => {
+                info.region = Some("NTSC".into());
+                info.firmware.push(start.diagnostic_firmware());
+            }
             Launch::Gb(gb) => {
                 info.region = Some(gb.console().into());
                 info.firmware.extend(gb.diagnostic_firmwares());
             }
             Launch::Gba(gba) => info.firmware.push(gba.diagnostic_firmware()),
+            Launch::Gamecom(start) => {
+                info.region = Some(start.model_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
+            Launch::Intv(start) => {
+                info.region = Some(start.model_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
+            Launch::Channelf(start) => info.firmware.extend(start.diagnostic_firmware()),
+            Launch::N64(start) => {
+                info.region = Some(start.standard_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
             }
+            Launch::Odyssey(start) => info.region = Some(start.board_label().into()),
+            Launch::Odyssey2(start) => {
+                info.region = Some(start.model_name().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
+            // One model for every country, and no firmware.
+            Launch::Vb(_) => {}
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
             Launch::Nes(nes) => return nes.diagnostic_media(),
@@ -2547,6 +2697,13 @@ impl Staged {
     pub(crate) fn tdo_titles(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::Tdo(media) => Some(&media.titles),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn psx_titles(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::Psx(media) => Some(&media.titles),
             _ => None,
         }
     }
@@ -2676,11 +2833,13 @@ impl Staged {
             || self.family != Family::MegaDrive
             || self.is_pbc()
             || self.is_xband()
-            || self.source.member.is_some()
         {
             return;
         }
-        let path = &self.source.path;
+        let Some(source) = self.locator.file().filter(|file| file.member.is_none()) else {
+            return;
+        };
+        let path = &source.path;
         let cd = top_runtime::companion_cue(path).map_err(|error| error.to_string());
         let mdplus = cd
             .as_ref()
@@ -2709,6 +2868,28 @@ impl Staged {
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    /// Whether symbols or source lines were found beside the image.
+    pub(crate) fn has_symbols(&self) -> bool {
+        match &self.launch {
+            Launch::Md(md) => !md.symbols.symbols().is_empty(),
+            Launch::Gba(start) => !start.symbols.is_empty(),
+            Launch::A2600(start) => !start.symbols.is_empty(),
+            Launch::A5200(start) => !start.symbols().is_empty(),
+            Launch::A7800(start) => start.has_symbols(),
+            Launch::Ngp(start) => !start.symbols().is_empty(),
+            Launch::Ngcd(media) => !media.symbols.symbols().is_empty(),
+            Launch::Pce(start) => !start.symbols.is_empty(),
+            Launch::Pcfx(media) => media.symbols.has_symbols(),
+            _ => false,
+        }
+    }
+
+    /// Whether the cartridge is a known release, and `None` for a system
+    /// with no release catalogue.
+    pub(crate) fn catalogued_release(&self) -> Option<bool> {
+        top_content::is_catalogued_release(self.family, &self.bytes)
     }
 
     /// Whether [`Self::rom_sha1`] names one game, so its cheats have a place.
@@ -2783,6 +2964,11 @@ impl Staged {
         }
     }
 
+    /// The TopEmu boot ROM starts a Jaguar image that no ROM at hand can.
+    pub(crate) fn jag_boot_fallback(&self) -> bool {
+        matches!(&self.launch, Launch::Jag(start) if start.boot_fallback())
+    }
+
     pub(crate) fn a5200_bios_fallback(&self) -> bool {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
     }
@@ -2794,14 +2980,8 @@ impl Staged {
         }
     }
 
-    /// The Atari 5200 jacks and how the host drives them, for the input
-    /// sampler of this start.
-    pub(crate) fn a5200_jacks(
-        &self,
-    ) -> Option<(
-        [top_host_api::a5200::Profile; top_runtime::input::A5200_JACKS],
-        [top_runtime::input::A5200Stick; top_runtime::input::A5200_JACKS],
-    )> {
+    /// The controllers in the Atari 5200 jacks of this start.
+    pub(crate) fn a5200_jacks(&self) -> Option<[top_host_api::a5200::Profile; a5200::JACKS]> {
         match &self.launch {
             Launch::A5200(start) => Some(start.jacks()),
             _ => None,
@@ -2822,7 +3002,10 @@ impl Staged {
     #[expect(clippy::too_many_lines, reason = "One arm per system.")]
     pub(crate) fn achievement_media(&self) -> Option<AchievementMedia<'_>> {
         use top_host_api::achievements::AchievementConsole;
-        let path_hint = self.source.game_path().file_name().and_then(|n| n.to_str());
+        let file = self.locator.file();
+        let path_hint = file
+            .and_then(|file| file.game_path().file_name())
+            .and_then(|n| n.to_str());
         let is_patched = self.patch_title.is_some() || self.is_xband();
         match &self.launch {
             // An overlaid disc is another game than the file it came from,
@@ -2830,31 +3013,19 @@ impl Staged {
             Launch::MegaCd(_) | Launch::X32Cd(_) | Launch::Ngcd(_) if is_patched => None,
             Launch::MegaCd(media) => media.has_discs().then_some(AchievementMedia::DiscPath {
                 console: AchievementConsole::SegaCd,
-                path: &self.source.path,
+                path: &file?.path,
             }),
             // 32X CD maps to RC_CONSOLE_SEGA_CD = 9 (U-0084, ADR-0022 §4).
             Launch::X32Cd(_) => Some(AchievementMedia::DiscPath {
                 console: AchievementConsole::SegaCd,
-                path: &self.source.path,
+                path: &file?.path,
             }),
             Launch::Ngcd(media) => {
                 (!media.titles.is_empty()).then_some(AchievementMedia::DiscPath {
                     console: AchievementConsole::NeoGeoCd,
-                    path: &self.source.path,
+                    path: &file?.path,
                 })
             }
-            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
-            Launch::Mld(_)
-            | Launch::NeoGeo(_)
-            | Launch::Gb(_)
-            | Launch::Jag(_)
-            | Launch::Lynx(_)
-            | Launch::Nes(_)
-            | Launch::Pce(_)
-            | Launch::A5200(_)
-            | Launch::Tdo(_)
-            | Launch::A7800(_)
-            | Launch::Pcfx(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -2900,6 +3071,12 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
+            Launch::Odyssey2(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::Odyssey2,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
             Launch::A2600(_) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::Atari2600,
                 bytes: &self.bytes,
@@ -2928,13 +3105,18 @@ impl Staged {
                 rom_bytes: hosted.rom_bytes.as_deref(),
                 is_disc: hosted.is_disc,
             }),
+            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
+            _ => None,
         }
     }
 
     /// Mark this launch as the patched `image`. A family that hands its
     /// cartridge over at staging kept no bytes here, so the image fills them.
-    pub fn set_patch(&mut self, title: String, image: Vec<u8>) {
+    /// `content` says how the image came about: see [`file_patch`] and
+    /// [`overlay::Overlaid`].
+    pub fn set_patch(&mut self, title: String, image: Vec<u8>, content: Vec<Entry>) {
         self.patch_title = Some(title);
+        self.content = content;
         if self.bytes.is_empty() {
             self.bytes = image;
         }
@@ -2948,6 +3130,63 @@ impl Staged {
             .map(|_| std::mem::take(&mut self.bytes))
             .filter(|bytes| !bytes.is_empty())
             .map(std::sync::Arc::new)
+    }
+
+    /// Start the machine of `movie` instead. False if this is no cartridge
+    /// that a movie can hold.
+    pub fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> bool {
+        if self.family != Family::MegaDrive || self.mdplus.is_some() {
+            return false;
+        }
+        let Launch::Md(md) = &mut self.launch else {
+            return false;
+        };
+        if md.xband.is_some() || md.pro.is_some() {
+            return false;
+        }
+        md.movie = Some(std::sync::Arc::new(movie));
+        true
+    }
+
+    /// The movie that this start is to play.
+    pub fn movie(&self) -> Option<&top_runtime::movie::BenchMovie> {
+        self.md().and_then(|md| md.movie.as_deref())
+    }
+
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
+    fn spawn_replay(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        md: &MdLaunch,
+        movie: &std::sync::Arc<top_runtime::movie::BenchMovie>,
+    ) -> Result<GameRuntime, Refusal> {
+        let refuse = |error: io::Error| self.refusal(&error);
+        let movie = movie.clone();
+        let settings = md.settings.clone();
+        let symbols = md.symbols.symbols.clone();
+        let bytes = self.bytes.clone();
+        // Another image than the movie's is left aside by its hash, so what
+        // the user has is offered whatever the settings say.
+        let tmss = md.firmware.tmss(&settings).map_err(refuse)?;
+        let svp = match &md.firmware.svp {
+            Some(path) => crate::svp_irom(path).map_err(refuse)?,
+            None => Vec::new(),
+        };
+        // No save path: a playback writes nothing to the user's files.
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = top_runtime::launch::md::MdMedia {
+                cartridge: &bytes,
+                tmss: &tmss,
+                svp: &svp,
+            };
+            let mut session = top_runtime::launch::md::from_movie(&movie, media, &settings)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            *session.symbols() = symbols;
+            Ok(session)
+        })
+        .map(GameRuntime::new)
+        .map_err(refuse)
     }
 
     pub fn is_linked(&self) -> bool {
@@ -3000,11 +3239,20 @@ impl Staged {
         }
     }
 
-    /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
+    /// Why a colour pack for a Virtual Boy game was left out.
+    pub(crate) fn vb_pack_notice(&self) -> Option<String> {
+        match &self.launch {
+            Launch::Vb(start) => start.pack_notice(),
+            _ => None,
+        }
+    }
+
+    /// Sidecar discovery diagnostics for an Atari 2600, 7800 or XEGS launch.
     pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
             Launch::A7800(a7800) => Some(&a7800.symbol_diagnostics),
+            Launch::A8(a8) => Some(a8.sidecars.diagnostics()),
             _ => None,
         }
     }
@@ -3037,28 +3285,7 @@ impl Staged {
     pub fn md(&self) -> Option<&MdLaunch> {
         match &self.launch {
             Launch::Md(md) => Some(md),
-            Launch::MegaCd(_)
-            | Launch::X32Cd(_)
-            | Launch::Ngcd(_)
-            | Launch::Tdo(_)
-            | Launch::Pcfx(_)
-            | Launch::Mld(_)
-            | Launch::Sms(_)
-            | Launch::A2600(_)
-            | Launch::A7800(_)
-            | Launch::Gb(_)
-            | Launch::Gba(_)
-            | Launch::Jag(_)
-            | Launch::Lynx(_)
-            | Launch::A5200(_)
-            | Launch::Ngp(_)
-            | Launch::NeoGeo(_)
-            | Launch::Snes(_)
-            | Launch::Nes(_)
-            | Launch::Pce(_)
-            | Launch::Pbc(_)
-            | Launch::Linked(_)
-            | Launch::Libretro(_) => None,
+            _ => None,
         }
     }
 
@@ -3070,31 +3297,10 @@ impl Staged {
 
     pub fn enhanced_psg(&self) -> Option<bool> {
         match &self.launch {
-            Launch::MegaCd(_)
-            | Launch::X32Cd(_)
-            | Launch::Ngcd(_)
-            | Launch::Tdo(_)
-            | Launch::Pcfx(_)
-            | Launch::Mld(_)
-            | Launch::Md(_)
-            | Launch::A2600(_)
-            | Launch::A7800(_)
-            | Launch::Gb(_)
-            | Launch::Gba(_)
-            | Launch::Jag(_)
-            | Launch::Lynx(_)
-            | Launch::A5200(_)
-            | Launch::Ngp(_)
-            | Launch::NeoGeo(_)
-            | Launch::Snes(_)
-            | Launch::Nes(_)
-            | Launch::Pce(_)
-            | Launch::Pbc(_)
-            | Launch::Linked(_)
-            | Launch::Libretro(_) => None,
             Launch::Sms(sms) => {
                 (!sms.settings.board().is_discrete_ti()).then(|| sms.settings.enhanced_psg())
             }
+            _ => None,
         }
     }
 
@@ -3114,9 +3320,10 @@ impl Staged {
     pub fn spawn_with_media(
         &self,
         clock: impl Clock + Send + 'static,
-        options: RuntimeOptions,
+        mut options: RuntimeOptions,
         media: Option<std::sync::Arc<top_runtime::mdcd::MdCdMedia>>,
     ) -> Result<GameRuntime, Refusal> {
+        options.content.clone_from(&self.content);
         let save_path = self.save_enabled.then(|| self.files.save.clone());
         if let Some(path) = &save_path {
             fs::create_dir_all(path.parent().expect("save has a folder"))
@@ -3145,6 +3352,11 @@ impl Staged {
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Pcfx(media) = &self.launch {
+            return media
+                .spawn(clock, &self.files.save, options)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Psx(media) = &self.launch {
             return media
                 .spawn(clock, &self.files.save, options)
                 .map_err(|error| self.refusal(&error));
@@ -3220,6 +3432,100 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::A8(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari XEGS start cannot take a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Coleco(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A ColecoVision cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Gamecom(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Game.com cartridge cannot start with a companion disc.",
+                )));
+            }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
+            return start
+                .spawn(clock, saves, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Odyssey(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Odyssey card cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Intv(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Intellivision cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Channelf(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Channel F cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::N64(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Nintendo 64 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Vb(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Virtual Boy cartridge cannot start with a companion disc.",
+                )));
+            }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
+            return start
+                .spawn(clock, saves, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| {
+                    let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
+                    let problem = vb::refused(&error, file);
+                    Refusal::of(self.locator.clone(), Some(self.key.clone()), problem)
+                });
+        }
         if let Launch::Lynx(lynx) = &self.launch {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
@@ -3227,6 +3533,17 @@ impl Staged {
                 )));
             }
             return lynx
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Odyssey2(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Odyssey² cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
                 .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
@@ -3330,12 +3647,15 @@ impl Staged {
         if let Some(game) = &md.xband {
             return self.spawn_xband(clock, options, game);
         }
+        if let Some(movie) = &md.movie {
+            return self.spawn_replay(clock, options, md, movie);
+        }
         let settings = md.settings.clone();
         let firmware = md.firmware.clone();
         if self.family == Family::S32x {
             if media.is_some() {
-                return Err(Refusal::new(
-                    &self.source,
+                return Err(Refusal::of(
+                    self.locator.clone(),
                     Some(self.key.clone()),
                     Problem::new(
                         "A 32X cartridge cannot start with a companion disc yet.",
@@ -3428,8 +3748,8 @@ impl Staged {
     ) -> Result<GameRuntime, Refusal> {
         let path = launch.bram.clone();
         let refuse = |error| {
-            Refusal::new(
-                &self.source,
+            Refusal::of(
+                self.locator.clone(),
                 Some(self.key.clone()),
                 Problem::x32cd_boot(&error),
             )
@@ -3514,13 +3834,14 @@ impl Staged {
                 |error| Problem::new(error.to_string(), error.detail()),
             );
         Refusal {
-            source: Box::new(self.source.clone()),
+            locator: Box::new(self.locator.clone()),
             key: Some(self.key.clone()),
             choose_system: false,
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
             a5200_scheme: None,
+            a8_type: None,
             nes_board: None,
             pce_order: None,
             a7800_board: None,
@@ -3530,13 +3851,14 @@ impl Staged {
 
     pub(crate) fn refusal(&self, error: &io::Error) -> Refusal {
         Refusal {
-            source: Box::new(self.source.clone()),
+            locator: Box::new(self.locator.clone()),
             key: Some(self.key.clone()),
             choose_system: false,
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
             a5200_scheme: None,
+            a8_type: None,
             nes_board: None,
             pce_order: None,
             a7800_board: None,
@@ -3552,6 +3874,12 @@ mod elf_fixture;
 #[cfg(test)]
 #[path = "../tests/support/s32x.rs"]
 pub(crate) mod mars_fixture;
+
+#[cfg(test)]
+pub(crate) mod identity_tests;
+
+#[cfg(test)]
+mod save_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -4119,12 +4447,18 @@ pub(crate) mod tests {
         };
 
         let mut patched = stage();
-        patched.set_patch("Patch".into(), image.clone());
+        let content = file_patch(b"base", b"patch", &image);
+        assert_eq!(
+            content[0].digests,
+            [sha256(b"base"), sha256(b"patch"), sha256(&image)]
+        );
+        patched.set_patch("Patch".into(), image.clone(), content.clone());
+        assert_eq!(patched.content, content);
         assert_eq!(patched.take_patch_bytes().as_deref(), Some(&image));
         // Jaguar staging hands the cartridge over and keeps no bytes.
         let mut handed_over = stage();
         handed_over.bytes.clear();
-        handed_over.set_patch("Patch".into(), image.clone());
+        handed_over.set_patch("Patch".into(), image.clone(), Vec::new());
         assert_eq!(handed_over.take_patch_bytes().as_deref(), Some(&image));
         // A LaserDisc title is named the same way and has no image.
         let mut disc = stage();
@@ -4204,7 +4538,10 @@ pub(crate) mod tests {
         let folders = crate::folders::Folders::legacy(root);
         let plain = stage_game(&config, &folders, &Source::file(&loose), None).unwrap();
         let packed = stage_game(&config, &folders, &Source::file(&archive), None).unwrap();
-        assert_eq!(packed.source.game_path(), Path::new("Member.md"));
+        assert_eq!(
+            packed.locator.file().unwrap().game_path(),
+            Path::new("Member.md")
+        );
         assert_eq!(packed.key, game_key(&rom));
         assert_eq!(packed.key, plain.key);
         assert_eq!(packed.files.save, plain.files.save);
@@ -4216,7 +4553,7 @@ pub(crate) mod tests {
         let symbols = archive.with_extension("sym");
         fs::write(&symbols, "bad format").unwrap();
         fs::write(archive_dir.join("svp.bin"), [0; 2048]).unwrap();
-        let packed = stage_game(&config, &folders, &packed.source, None).unwrap();
+        let packed = stage_game(&config, &folders, packed.locator.file().unwrap(), None).unwrap();
         assert_eq!(
             packed.md().unwrap().symbols.diagnostics,
             ["symbols not loaded: Collection.sym:1: unknown CPU"]

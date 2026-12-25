@@ -106,7 +106,7 @@ impl Arm60 {
 
     const fn operand_pc(&self, offset: u32) -> u32 {
         let addr = self.pc_at(offset);
-        if self.mode().is_26bit() {
+        if self.in_26bit_mode() {
             self.packed_pc(addr)
         } else {
             addr
@@ -153,7 +153,7 @@ impl Arm60 {
         restore: bool,
     ) {
         if dest == 15 {
-            let target = if self.mode().is_26bit() {
+            let target = if self.in_26bit_mode() {
                 value & PC26
             } else {
                 value
@@ -419,7 +419,7 @@ impl Arm60 {
             cycle,
             self.s.data.addr,
             data,
-            !force_user && !self.mode().is_user(),
+            !force_user && !self.in_user_mode(),
         )
     }
 

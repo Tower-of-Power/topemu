@@ -10,7 +10,10 @@ use top_ui::{
         AudioBufferFallback, AudioLatencyPage, ControlsPage, DataFolder, HotkeyRow,
         NgcdCardPrepPage, SettingsChange, SettingsModel, SettingsWindow,
     },
-    shell::{Audience, BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
+    shell::{
+        Audience, AudioBand, BoardReading, ConsoleReading, Notice, RunningGame, SLOT_COUNT, Screen,
+        ShellCommand, ShellModel, ShellStatus, SideStatus,
+    },
 };
 
 use super::{
@@ -18,7 +21,10 @@ use super::{
     settings_ui::{open_settings, running_system},
     slots,
 };
-use crate::{library, presenter::shell_status};
+use crate::{
+    library,
+    presenter::{shell_audio, shell_status},
+};
 
 /// The pages of the settings window that take work to build. The rest of its
 /// model borrows the desktop's state.
@@ -47,6 +53,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         folders.offline = !self
             .database_online
             .load(std::sync::atomic::Ordering::Acquire);
+        folders.own_titles = !super::names::enabled(&self.config.settings);
         folders.pictures = top_ui::settings::LibraryPictures {
             download: super::library_media::download_enabled(&self.config.settings),
             limit: super::library_media::budget(&self.config.settings),
@@ -121,6 +128,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }));
         let (mut output, mut changes) = Default::default();
         self.shell.set_sc_capture(self.sc_capture());
+        self.shell.set_console_keyboard(
+            self.game
+                .as_ref()
+                .is_some_and(|game| game.family == top_content::Family::Odyssey2),
+        );
         self.shell.set_md_keyboard(self.md_keyboard());
         self.refresh_cartridge_page();
         let game_system = self
@@ -159,12 +171,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             )
         });
         self.options.set_cd_bios(cd_bios);
-        let status = self.game.as_ref().map(|game| game.core.runtime.status());
-        if let Some(cd) = self.game.as_mut().and_then(|game| game.cd.as_mut()) {
-            cd.reading.tray = status
-                .and_then(|status| status.cd_tray)
-                .map(top_runtime::CdTrayStatus::state);
-        }
+        let status = self.game.as_mut().map(read_status);
+        let status_two = (self.compare.as_mut()).map(|compare| read_status(compare.running_mut()));
         if let Some(status) = status {
             self.vdp_viewers.set_status(
                 status.debug_modified,
@@ -179,8 +187,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // With screen 2 active, the playback hotkeys, menus, main toolbar
         // and slot picker act on it, so they read its state (issue #291).
         let jag_in_use = self.jag_saves_in_use();
+        let start_buttons = self.start_buttons();
         let two = super::compare::Compare::active_two(self.compare.as_ref());
-        let screen_two = two.map(|running| running.core.runtime.status());
+        let screen_two = two.and(status_two);
         self.presenter.compare_rotation =
             screen_two.map_or(top_gfx::Rotation::R0, |s| s.video_rotation);
         // With time locked, a slot holds both games.
@@ -196,89 +205,49 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let hacks: Vec<_> =
             top_session::fired_video_hack_titles(status.map_or(0, |s| s.fired_video_hacks))
                 .collect();
-        let notice = self.notice.as_ref().map(|(message, until)| Notice {
-            reveal_screenshot: self.screenshot_file.is_some(),
-            message,
-            until: *until,
-        });
+        let now = self.clock.now().as_secs_f64();
+        let covered =
+            (self.notice.as_ref()).is_some_and(|(_, until)| until.is_finite() && *until > now);
+        let saves_detached = !self.active_kept_apart().1.is_empty();
+        let running = self.running_ids();
+        self.detached_saves.update(now, covered, running);
+        let notice = if let Some((message, until)) = self.detached_saves.shown() {
+            Some(Notice {
+                reveal_screenshot: false,
+                message,
+                until,
+            })
+        } else {
+            self.notice.as_ref().map(|(message, until)| Notice {
+                reveal_screenshot: self.screenshot_file.is_some(),
+                message,
+                until: *until,
+            })
+        };
         let backend = if self.gl_active() {
             "OpenGL"
         } else {
             self.presenter.backend.renderer_name().unwrap_or("SDL")
         };
+        let shader_off = (self.shader_off.as_ref())
+            .filter(|(preset, _)| self.shader == Some(*preset))
+            .map(|(_, reason)| reason.as_str());
+        let board = (self.game.as_ref()).and_then(|game| board_reading(game, status.as_ref()));
         let mut status_model = status_bar(
             self.game.as_ref(),
             status.as_ref(),
-            backend,
+            (backend, shader_off),
             self.audio_config,
             &hacks,
-            self.shader_off
-                .as_ref()
-                .filter(|(preset, _)| self.shader == Some(*preset))
-                .map(|(_, reason)| reason.as_str()),
+            board.as_ref(),
         );
-        let console = status
-            .as_ref()
-            .and_then(|status| status.console)
-            .filter(|_| {
-                self.game.as_ref().is_some_and(|game| {
-                    game.hosted.is_none() && game.family == top_content::Family::Atari2600
-                })
-            })
-            .map(|console| {
-                top_ui::shell::ConsoleReading::new(
-                    console.reset,
-                    console.select,
-                    console.colour,
-                    console.colour_wired,
-                    console.difficulty_a,
-                )
-            })
-            .or_else(|| {
-                let console = status.as_ref().and_then(|status| status.a7800_console)?;
-                self.game
-                    .as_ref()
-                    .is_some_and(|game| {
-                        game.hosted.is_none()
-                            && game.hardware_family == top_content::Family::Atari7800
-                    })
-                    .then(|| {
-                        top_ui::shell::ConsoleReading::a7800(
-                            console.reset,
-                            console.select,
-                            console.pause,
-                            console.difficulty_a,
-                        )
-                    })
-            });
+        status_model.saves_detached = saves_detached;
         self.presenter.neogeo_crop_304 = self
             .game
             .as_ref()
             .filter(|game| game.hosted.is_none() && game.family == top_content::Family::NeoGeo)
             .is_some_and(|game| {
                 crate::launch::neogeo::crop_304_enabled(&self.config.settings, Some(&game.key))
-            });
-        let board = self
-            .game
-            .as_ref()
-            .filter(|game| game.hosted.is_none())
-            .map(|game| BoardReading {
-                short: &game.board.short,
-                full: &game.board.full,
-                source: game.board.source,
-                console,
-                tape: status
-                    .as_ref()
-                    .and_then(|status| status.tape)
-                    .filter(|_| game.family == top_content::Family::Atari2600),
-                pocket: game.family.is_pocket(),
-                neogeo: (game.family == top_content::Family::NeoGeo).then(|| {
-                    let ng = status.as_ref().and_then(|s| s.neogeo);
-                    top_ui::shell::NeoGeoBoardReading {
-                        is_mvs: ng.is_some_and(|s| s.is_mvs),
-                        has_card_slot: ng.is_none_or(|s| s.has_card_slot),
-                    }
-                }),
             });
         status_model.mars_view = self
             .game
@@ -289,7 +258,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         status_model.keypad = self
             .game
             .as_ref()
-            .is_some_and(|game| game.a5200.is_some() || !game.jag_keypad_ports().is_empty());
+            .and_then(super::Running::keypad)
+            .is_some_and(|(_, ports, _)| !ports.is_empty())
+            || self.xegs_game();
+        let console_rows = self.console_rows();
+        status_model.console_panel = !console_rows.is_empty();
+        status_model.start_buttons = start_buttons.as_deref();
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(
@@ -310,26 +284,49 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     audio_b: status.and_then(|status| status.gg_audio_focus)
                         == Some(top_session::GgSeat::B),
                 });
-        status_model.board = board.as_ref();
-        status_model.hosted_core = self.game.as_ref().and_then(|game| {
-            game.hosted
-                .as_ref()
-                .map(|hosted| top_ui::shell::HostedCoreReading {
-                    name: &hosted.snapshot.info.name,
-                    version: &hosted.snapshot.info.version,
-                    serialization_note: hosted.serialization_note.as_deref(),
-                })
-        });
         let ra_pill_data = self
             .achievements
             .status_pill(&self.config.settings.retroachievements);
         let ra_pill =
             super::achievements::DesktopAchievements::as_status_pill(ra_pill_data.as_ref());
         status_model.achievements = ra_pill.as_ref();
+        // Each of two machines has a status bar of its own, built the same way.
+        let running_two = self.compare.as_ref().map(super::compare::Compare::running);
+        let hacks_two: Vec<_> =
+            top_session::fired_video_hack_titles(status_two.map_or(0, |s| s.fired_video_hacks))
+                .collect();
+        let board_two = running_two.and_then(|two| board_reading(two, status_two.as_ref()));
+        let status_model_two = status_bar(
+            running_two,
+            status_two.as_ref(),
+            (backend, shader_off),
+            self.audio_config,
+            &hacks_two,
+            board_two.as_ref(),
+        );
+        let sides =
+            self.compare
+                .as_ref()
+                .zip(status.zip(status_two))
+                .map(|(compare, (one, two))| {
+                    let owners = [self.game.as_ref(), running_two].map(|running| {
+                        running.is_some_and(|running| running.audio_owner.is_some())
+                    });
+                    let sound = SideSound {
+                        active: compare.active,
+                        owners,
+                        bench: compare.bench.as_deref().map(super::locked::Bench::state),
+                    };
+                    [
+                        sound.side(Screen::One, status_model, &one),
+                        sound.side(Screen::Two, status_model_two, &two),
+                    ]
+                });
         if let Some(two) = screen_two {
             status_model.rewind_fields = two.rewind_fields;
             status_model.rewinding = two.rewinding;
         }
+        status_model.rejoining = self.bench_rejoining();
         status_model.recording_seconds = self.recording.as_ref().map(|r| r.elapsed().as_secs_f64());
         let now = self.clock.now();
         let launching = self
@@ -348,6 +345,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // A game started in the living room plays full screen with the
         // living room's quick menu, in the Player view (UX-D3).
         let living_game = self.living_room_game();
+        status_model.can_link_handhelds = self.game.is_none() && !living_game;
         let living_players = if living_game {
             self.living_room_players()
         } else {
@@ -390,6 +388,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     },
                 }),
             status: status_model,
+            sides: sides.as_ref(),
             integer_scaling: self.integer_scaling,
             fullscreen,
             notice,
@@ -431,6 +430,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut neogeo_action = None;
         let mut a5200_actions = None;
         let a5200_model = self.a5200_model();
+        let mut screen_overlay_action = None;
+        let screen_overlay_model = self.screen_overlay_model();
+        let mut a8_actions = None;
+        let a8_model = self.a8_keyboard_model();
+        let mut console_actions = Vec::new();
+        let movie_plays = self.movie_plays();
+        let adjust_pass = self.adjust_pass();
+        if adjust_pass.is_none() {
+            self.declared_adjust = None;
+        }
+        let mut adjust_actions = None;
         let neogeo_model = self
             .neogeo_manager
             .is_open()
@@ -438,6 +448,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut disc_answer = None;
         let mut lynx_geometry_answer = None;
         let mut a5200_scheme_answer = None;
+        let mut a8_type_answer = None;
         let mut libretro_picker_answer = None;
         let mut nes_board_answer = None;
         let mut pce_order_answer = None;
@@ -452,22 +463,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_open()
             .then(|| self.settings_pages());
         let mut frame = self.bridge.run(input, events, |ui| {
-            if self.game.is_none() && !living_game {
-                ui.horizontal(|ui| {
-                    if ui.button("Link Game Boys…").clicked() {
-                        self.gb_pair.open = true;
-                        ui.ctx().request_repaint();
-                    }
-                    if ui.button("Link Atari Lynxes…").clicked() {
-                        self.lynx_link.open = true;
-                        ui.ctx().request_repaint();
-                    }
-                    if ui.button(top_i18n::t!("gba-link-open")).clicked() {
-                        self.gba_link.open = true;
-                        ui.ctx().request_repaint();
-                    }
-                });
-            }
             if status_model.recording_seconds.is_some() {
                 ui.request_repaint_after(Duration::from_secs(1));
             }
@@ -517,6 +512,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
                     && self.a5200_scheme_prompt.is_none()
+                    && self.a8_type_prompt.is_none()
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
                     && self.pce_order_prompt.is_none()
@@ -529,9 +525,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(model) = &neogeo_model {
                 neogeo_action = self.neogeo_manager.show(ui.ctx(), model);
             }
+            let cards = &mut self.memory_cards;
+            if let Some(action) = cards.window.show(ui.ctx(), &cards.rows) {
+                output.commands.push(ShellCommand::MemoryCard(None, action));
+            }
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
             }
+            screen_overlay_action = self.screen_overlay.show(ui, screen_overlay_model.as_ref());
+            if let Some(model) = a8_model {
+                a8_actions = Some(self.a8.keyboard.show(ui.ctx(), model));
+            }
+            console_actions = self.console_panel.show(ui.ctx(), &console_rows, movie_plays);
             if !fullscreen
                 && !status_model.integrity
                 && self.audience.is_developer()
@@ -547,6 +552,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 && self.debugger.show_memory_windows(ui, &game.view)
             {
                 self.show_debugger = true;
+            }
+            if !status_model.integrity
+                && self.audience.is_developer()
+                && let Some(game) = &self.game
+            {
+                self.debugger.show_watch_overlay(ui, &game.view);
             }
             if self
                 .hack_browser
@@ -631,10 +642,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             |hosted| hosted as &dyn top_host_api::OptionSet,
                         )
                     });
-                let scoped_bios = self
-                    .settings_window
-                    .selected_system()
-                    .map(|system| crate::bios::scoped_page(&self.bios.page, system));
+                let shown_bios = crate::bios::shown_page(
+                    &self.bios.page,
+                    self.settings_window.selected_system(),
+                    config,
+                );
                 let show_enhanced_psg = if self.settings_window.game().is_some() {
                     self.cartridge_page
                         .as_ref()
@@ -701,7 +713,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         }),
                         options: active_options,
                         running_options,
-                        systems: &System::CATALOG,
+                        systems: System::CATALOG,
                         game_system: settings_game_system,
                         video: Some(&pages.video),
                         audio_output: Some(&pages.audio_output),
@@ -715,7 +727,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         running_game: self.game.as_ref().map(|game| game.key.as_str()),
                         integrity_mode: status.is_some_and(|status| status.integrity),
                         library: Some(&pages.library),
-                        bios: Some(scoped_bios.as_ref().unwrap_or(&self.bios.page)),
+                        bios: Some(&shown_bios),
                         folders: Some(&pages.locations),
                         controls: Some(&pages.controls),
                         hotkeys: Some(&pages.hotkeys),
@@ -737,6 +749,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 ui.ctx().request_repaint();
             } else {
                 self.settings_window.show_closed(ui);
+            }
+            if let Some((open, pass)) = self.declared_adjust.as_mut().zip(adjust_pass.as_ref()) {
+                adjust_actions = Some(open.show(ui, pass));
             }
             if let Some(import) = &self.import
                 && notice::importing(ui, &import.label())
@@ -787,6 +802,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .collect();
                 a5200_scheme_answer =
                     notice::choose_from_list(ui, "choose a5200 type", &title, &body, None, &choices);
+            }
+            if let Some((source, choice, _)) = &self.a8_type_prompt {
+                let title = top_i18n::t!("a8-type-title", title = source.title());
+                let body = top_i18n::t!("a8-type-body");
+                let choices: Vec<String> = choice
+                    .candidates
+                    .iter()
+                    .copied()
+                    .map(crate::launch::a8::type_label)
+                    .collect();
+                a8_type_answer =
+                    notice::choose_from_list(ui, "choose a8 type", &title, &body, None, &choices);
             }
             if let Some(ctx) = &self.libretro.picker_context {
                 let model = top_ui::libretro_picker::LibretroPickerModel {
@@ -865,7 +892,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(prompt) = &self.mdplus_prompt
                 && let Some(answer) = notice::mdplus_pairing(
                     ui,
-                    &prompt.staged.source.title(),
+                    &prompt
+                        .staged
+                        .locator
+                        .file()
+                        .map(top_content::Source::title)
+                        .unwrap_or_default(),
                     &prompt.cue.file_name().unwrap_or_default().to_string_lossy(),
                 )
             {
@@ -939,6 +971,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
                     && self.a5200_scheme_prompt.is_none()
+                    && self.a8_type_prompt.is_none()
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
                     && self.pce_order_prompt.is_none()
@@ -981,6 +1014,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Some(DialogOutcome::FindDisc(source)) => self.find_moved_disc(source),
             Some(DialogOutcome::LocateFile(source)) => self.locate_missing = Some(source),
             Some(DialogOutcome::RemoveFromLibrary(source)) => self.remove_missing_file(&source),
+            Some(DialogOutcome::ChooseAttached(action)) => self.replace_attached(action),
+            Some(DialogOutcome::StartWithoutAttached(action)) => {
+                self.start_without_attached(&action);
+            }
+            Some(DialogOutcome::StartWithoutSave(start)) => self.start_without_save(start),
+            Some(DialogOutcome::CardForState(wanted)) => {
+                if let Err(error) = self.change_card_for_state(wanted) {
+                    self.report(error);
+                }
+            }
             None => {}
         }
         if let Some(action) = neogeo_action {
@@ -988,6 +1031,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if let Some(actions) = a5200_actions {
             self.handle_a5200(actions);
+        }
+        if let Some(action) = screen_overlay_action {
+            self.handle_screen_overlay(action);
+        }
+        if let Some(actions) = a8_actions {
+            self.handle_a8_keyboard(actions);
+        }
+        self.handle_console_panel(console_actions);
+        if let Some(actions) = adjust_actions {
+            self.handle_adjust(actions);
         }
         if let Some(answer) = disc_answer {
             let prompt = self.disc_prompt.take();
@@ -1009,6 +1062,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 && let Some(&scheme) = choice.candidates.get(index)
             {
                 self.apply_a5200_scheme_choice(&source, &choice.key, scheme);
+            }
+        }
+        if let Some(answer) = a8_type_answer {
+            let prompt = self.a8_type_prompt.take();
+            if let Some(((source, choice, _), index)) = prompt.zip(answer)
+                && let Some(&type_id) = choice.candidates.get(index)
+            {
+                self.apply_a8_type_choice(&source, &choice.key, type_id);
             }
         }
         if let Some(answer) = libretro_picker_answer {
@@ -1046,10 +1107,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(reboot) = ra_reset_answer {
             if reboot {
                 self.achievements.reset_prompt = None;
-                if let Some(source) = self.game.as_ref().map(|g| g.source.clone()) {
+                if let Some(locator) = self.game.as_ref().map(|g| g.locator.clone()) {
                     self.config.settings.retroachievements.hardcore = true;
                     self.save_config();
-                    if let Err(error) = self.open_source(&source) {
+                    if let Err(error) = self.open_source(&locator) {
                         self.report(error);
                     }
                 }
@@ -1086,15 +1147,134 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
+/// A machine's published status, with what its disc drive holds now.
+fn read_status(game: &mut Running) -> top_runtime::Status {
+    let status = game.core.runtime.status();
+    if let Some(cd) = game.cd.as_mut() {
+        cd.reading.tray = status.cd_tray.map(top_runtime::CdTrayStatus::state);
+    }
+    status
+}
+
+/// The switches of a running console that has them.
+fn console_reading(game: &Running, status: &top_runtime::Status) -> Option<ConsoleReading> {
+    use top_content::Family;
+    if game.hosted.is_some() {
+        return None;
+    }
+    if game.family == Family::Atari2600
+        && let Some(console) = status.console
+    {
+        return Some(ConsoleReading::new(
+            console.reset,
+            console.select,
+            console.colour,
+            console.colour_wired,
+            console.difficulty_a,
+        ));
+    }
+    if game.hardware_family == Family::Atari7800
+        && let Some(console) = status.a7800_console
+    {
+        return Some(ConsoleReading::a7800(
+            console.reset,
+            console.select,
+            console.pause,
+            console.difficulty_a,
+        ));
+    }
+    (status.a8_keyboard)
+        .filter(|_| game.family == Family::Atari8Bit)
+        .map(ConsoleReading::xegs)
+}
+
+/// The board of a running game, unless a hosted core runs it.
+fn board_reading<'a>(
+    game: &'a Running,
+    status: Option<&top_runtime::Status>,
+) -> Option<BoardReading<'a>> {
+    use top_content::Family;
+    game.hosted.is_none().then(|| BoardReading {
+        short: &game.board.short,
+        full: &game.board.full,
+        source: game.board.source,
+        console: status.and_then(|status| console_reading(game, status)),
+        tape: status
+            .and_then(|status| status.tape)
+            .filter(|_| game.family == Family::Atari2600),
+        pocket: game.family.is_pocket(),
+        neogeo: (game.family == Family::NeoGeo).then(|| {
+            let ng = status.and_then(|status| status.neogeo);
+            top_ui::shell::NeoGeoBoardReading {
+                is_mvs: ng.is_some_and(|s| s.is_mvs),
+                has_card_slot: ng.is_none_or(|s| s.has_card_slot),
+            }
+        }),
+    })
+}
+
+/// Which of two machines is heard, and the timeline they may share.
+struct SideSound {
+    active: Screen,
+    /// Whether each game holds a sound output of its own.
+    owners: [bool; 2],
+    bench: Option<top_runtime::bench::BenchState>,
+}
+
+impl SideSound {
+    /// Complete one machine's readings with what the pair decides: whether it
+    /// is heard and, with time locked, that it waits and how far back the
+    /// shared history goes.
+    fn side<'a>(
+        &self,
+        screen: Screen,
+        mut status: ShellStatus<'a>,
+        read: &top_runtime::Status,
+    ) -> SideStatus<'a> {
+        let index = screen.index();
+        // A bench plays both machines through one output, which one of the two
+        // games holds.
+        let (output, heard) = match &self.bench {
+            Some(bench) => {
+                let away = [100, -100][index];
+                (self.owners.contains(&true), bench.balance.percent() != away)
+            }
+            None => (self.owners[index], self.active == screen),
+        };
+        if let Some(audio) = status.audio.as_mut() {
+            *audio = shell_audio(read);
+            if !output {
+                audio.band = AudioBand::Muted;
+                audio.muted = true;
+            } else if !heard {
+                audio.band = AudioBand::OtherScreen;
+                audio.muted = true;
+            }
+        }
+        if let Some(bench) = &self.bench {
+            status.rewind_seconds = bench.rewind_span.map(|span| span.as_secs_f64());
+            status.waiting = bench.seats.get(index).is_some_and(|seat| seat.held);
+            if let Some(audio) = &mut status.audio {
+                audio.muted |= status.waiting;
+            }
+        }
+        SideStatus {
+            paused: read.paused,
+            debug_modified: read.debug_modified,
+            status,
+        }
+    }
+}
+
 /// The status bar's readings: the runtime's, the board in use, a muted
 /// audio device, and why a preset was turned off.
 fn status_bar<'a>(
     game: Option<&'a Running>,
     status: Option<&top_runtime::Status>,
-    backend: &'a str,
+    (backend, shader_off): (&'a str, Option<&'a str>),
     audio: AudioConfig,
     hacks: &'a [(&'a str, &'a str)],
-    shader_off: Option<&'a str>,
+    board: Option<&'a BoardReading<'a>>,
 ) -> top_ui::shell::ShellStatus<'a> {
     let mut model = status.map_or_else(top_ui::shell::ShellStatus::default, |status| {
         let mut model = shell_status(status, audio, backend, hacks);
@@ -1104,11 +1284,15 @@ fn status_bar<'a>(
                 && game.family == top_content::Family::MegaDrive
                 && !game.no_disc
                 && game.core.runtime.status().cd_tray.is_none()
-                && game.source.member.is_none()
+                && game
+                    .locator
+                    .file()
+                    .is_some_and(|file| file.member.is_none())
                 && game.patched.is_none()
         });
         model.no_disc = game.is_some_and(|game| game.no_disc);
         model.patched_rom = game.is_some_and(|game| game.patched.is_some());
+        model.can_record_movie = game.is_some_and(super::movies::can_record);
         model.sms_vdp = game.is_some_and(|game| {
             game.hosted.is_none()
                 && matches!(
@@ -1123,6 +1307,9 @@ fn status_bar<'a>(
                 std::array::from_fn(|i| files[i].is_some())
             });
         model.ereader = game.is_some_and(|game| game.ereader);
+        model.memory_cards = game.is_some_and(|game| {
+            game.hosted.is_none() && super::memory_cards::has_slots(game.family)
+        });
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));
@@ -1135,6 +1322,14 @@ fn status_bar<'a>(
         model
     });
     model.shader_off = shader_off;
+    model.board = board;
+    model.hosted_core =
+        game.and_then(|game| game.hosted.as_ref())
+            .map(|hosted| top_ui::shell::HostedCoreReading {
+                name: &hosted.snapshot.info.name,
+                version: &hosted.snapshot.info.version,
+                serialization_note: hosted.serialization_note.as_deref(),
+            });
     model
 }
 
@@ -1453,14 +1648,27 @@ fn show_dialog(
     let secondary = mega_cd
         .clone()
         .filter(|_| shown.cartridge_action.is_some())
-        .or(remove);
+        .or(remove)
+        .or_else(|| {
+            let without = shown.attached.is_some() || shown.without_save.is_some();
+            without.then(|| top_i18n::t!("error-action-start-without"))
+        });
     let action = shown
         .cartridge_action
         .as_ref()
         .map(|(_, _, choice)| choice.label())
         .or(mega_cd)
         .or(find_disc)
-        .or(locate);
+        .or(locate)
+        .or_else(|| {
+            let attached = shown.attached.as_ref().filter(|attached| attached.choose);
+            attached.map(|_| top_i18n::t!("error-action-choose-attached"))
+        })
+        .or_else(|| {
+            shown
+                .card_for_state
+                .map(super::memory_cards::CardForState::label)
+        });
     let answer = notice::ask(
         ui,
         &Message {
@@ -1483,7 +1691,9 @@ fn show_dialog(
                     dialog
                         .missing_file
                         .map(|missing| DialogOutcome::RemoveFromLibrary(missing.source))
-                });
+                })
+                .or_else(|| dialog.attached.map(DialogOutcome::StartWithoutAttached))
+                .or_else(|| dialog.without_save.map(DialogOutcome::StartWithoutSave));
         }
         Answer::Done => *dialog = None,
         Answer::Action(opener) => {
@@ -1503,7 +1713,9 @@ fn show_dialog(
                         dialog
                             .missing_file
                             .map(|missing| DialogOutcome::LocateFile(missing.source))
-                    });
+                    })
+                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached))
+                    .or_else(|| dialog.card_for_state.map(DialogOutcome::CardForState));
             }
         }
     }
@@ -1563,4 +1775,53 @@ fn select_disc_family(
         .collect::<Vec<_>>();
     notice::choose_from_list(ui, "choose disc family", &title, &body, detail, &labels)
         .map(|answer| answer.and_then(|index| families.get(index).copied()))
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::*;
+    use top_runtime::{Balance, bench::BenchState};
+    use top_ui::shell::AudioState;
+
+    fn band(sound: &SideSound, screen: Screen) -> AudioBand {
+        let read = top_runtime::Status::default();
+        let status = ShellStatus {
+            audio: Some(shell_audio(&read)),
+            ..ShellStatus::default()
+        };
+        let AudioState { band, .. } = sound.side(screen, status, &read).status.audio.unwrap();
+        band
+    }
+
+    /// Unlocked, the active screen is heard. Locked, the slider says who is.
+    #[test]
+    fn each_side_says_whether_it_is_heard() {
+        use AudioBand::{Dynamic, Muted, OtherScreen};
+        let bands = |sound: &SideSound| Screen::BOTH.map(|screen| band(sound, screen));
+        let mut sound = SideSound {
+            active: Screen::Two,
+            owners: [true, true],
+            bench: None,
+        };
+        assert_eq!(bands(&sound), [OtherScreen, Dynamic]);
+        sound.owners = [false, true];
+        assert_eq!(bands(&sound), [Muted, Dynamic]);
+
+        // One output plays both, whichever game holds it.
+        sound.owners = [true, false];
+        for (percent, expected) in [
+            (-100, [Dynamic, OtherScreen]),
+            (-99, [Dynamic, Dynamic]),
+            (0, [Dynamic, Dynamic]),
+            (100, [OtherScreen, Dynamic]),
+        ] {
+            sound.bench = Some(BenchState {
+                balance: Balance::new(percent),
+                ..BenchState::default()
+            });
+            assert_eq!(bands(&sound), expected, "{percent}");
+        }
+        sound.owners = [false, false];
+        assert_eq!(bands(&sound), [Muted, Muted]);
+    }
 }

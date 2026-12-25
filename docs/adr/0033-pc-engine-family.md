@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0033 — PC Engine family
 
-- Status — Proposed for acceptance with #500 before CORE1 #514.
+- Status — Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below.
 - Date — 2026-12-21.
 - Scope — M-PCE (#854), native `System<Pce>` architecture and implementation gates.
 - Basis — The five in-tree device/board specs listed below. No reference emulator source was consulted for this decision.
@@ -591,3 +591,20 @@ is consulted in `top-core`.
 - [ADR-0030 pixel codes](0030-pixelcode-and-source-id.md),
   [ADR-0031 wide periods and spans](0031-wide-timebase-and-video-spans.md),
   [ADR-0032 DMA](0032-multi-master-dma-arbitration.md).
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The gate issue #500, the epic #854 and all 10
+implementation issues are closed. The numbers and names this record
+reserves were compared with `main` at `c7d4a85c1`. The design was not read
+again line by line. The notes say where the text and the code differ
+today; in each of them the code and the lock file are the later word, and
+none changes the decision.
+
+1. The numbers are final: `DomainId::Pce = 13` and `SourceId::PceVce = 15`.
+2. Machines with a CD unit use behaviour epoch 2. `PCCA` and `PCMX` have
+   reached version 3, `PCIO` and `PCVT` version 2. `schemas/pce.lock` is the
+   authority.
+3. LD-ROM² support, which the text holds back until a profile and a grid
+   proof exist, is in the code (`PCLD`).
+4. Still open, without effect on the design: U-1673, U-1674 and U-1675.

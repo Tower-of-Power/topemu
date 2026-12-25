@@ -1,0 +1,27 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Nintendo 64 (ADR-0059): the VR4300 with its caches and the rest of a cut
+# instruction.
+4e364350 1 501aec9d191ab1af
+# The RDP: attributes, texture memory and the primitive in work.
+4e364450 1 89c4a14944832582
+# The same with the noise registers.
+4e364450 2 8e5e0379f5be64e3
+# The board: the time of each unit's next part, the MI, memory, PI and SI
+# registers, and why the processor stands still.
+4e364244 1 acadb1956aa12c64
+# The RSP with its memories, and the interface of the RDP.
+4e365350 1 1c799e24c0e344cc
+4e364449 1 e16acbbcb889bfe5
+# Video, audio and the PIF.
+4e365649 1 47c70ef4f52f84ab
+4e364149 1 d86c5d52a0bfb8d3
+4e365049 1 75b3902c44cf86b3
+# The save chips of the cartridge, a controller and its pak.
+4e365356 1 4367ef33bf48e911
+4e364354 1 2b5458aecf335fc2
+4e36504b 1 3848efe0cc38210f
+# Multi-bank Controller Pak state (active bank register, U-5182).
+4e36504b 2 45e1173ba220a4fd
+# Machine chunk bumped to v2 when the cartridge clock instance (N6CK) was added.
+4e364244 2 acadb1956aa12c64
+4e36434b 1 e01c86527bf1ea0d

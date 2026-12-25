@@ -23,10 +23,10 @@ use top_ui::{
     accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate},
     game_list::GameId,
     shell::{
-        Audience, AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Hotkey,
-        KeyboardShortcut, Notice, ReservedShortcut, RunningGame, SAVE_NEEDS_PICTURE,
-        SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
-        ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
+        Audience, AudioBand, AudioState, BoardReading, BoardSource, ConsoleReading, ConsoleSwitch,
+        GameVideo, GuestCard, Hotkey, KeyboardShortcut, Notice, ReservedShortcut, RunningGame,
+        SAVE_NEEDS_PICTURE, SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell,
+        ShellCommand, ShellModel, ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
     },
 };
 
@@ -1595,6 +1595,24 @@ fn guest_diagnostic_is_a_quiet_note_in_the_player_view() {
     assert_eq!(script.shell.library.developer_notes(id), [card]);
 }
 
+/// A diagnostic of a released game is a note in every view, the Developer
+/// view included.
+#[test]
+fn guest_diagnostic_of_a_released_game_draws_no_toast() {
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    let id = model.game.unwrap().id;
+    let card = guest_card();
+    script.frame(model, []);
+    script.shell.note_guest_diagnostic(id, card.clone());
+    script.frame(model, []);
+    let developer = script.frame(model, []);
+    developer.no_text(&card.title);
+    assert!(developer.find(Role::Button, "Copy prompt").is_none());
+    assert_eq!(script.shell.guest_diagnostic(), Some((id, &card)));
+    assert_eq!(script.shell.library.developer_notes(id), [card]);
+}
+
 #[test]
 fn rebinding_refuses_navigation_keys() {
     let mut script = UiScript::default();
@@ -2048,7 +2066,9 @@ fn refresh_library_from_toolbar_menu_and_shortcuts() {
     let idle = ShellModel::default();
     let state = script.frame(idle, []);
     // With no folder there is nothing to rescan.
-    let refresh = state.node(Role::Button, "Refresh library").1;
+    let refresh = state
+        .node(Role::Button, "Refresh library and clear the search")
+        .1;
     assert!(refresh.is_disabled());
     assert_eq!(refresh.description(), Some("Add a library folder first."));
     script.shell.library.set_status(LibraryStatus {
@@ -2056,11 +2076,13 @@ fn refresh_library_from_toolbar_menu_and_shortcuts() {
         scanning: false,
     });
     let state = script.frame(idle, []);
-    let refresh = state.node(Role::Button, "Refresh library").1;
+    let refresh = state
+        .node(Role::Button, "Refresh library and clear the search")
+        .1;
     assert!(!refresh.is_disabled());
     assert_eq!(
         script
-            .frame(idle, [state.click("Refresh library")])
+            .frame(idle, [state.click("Refresh library and clear the search")])
             .output
             .commands,
         [ShellCommand::RefreshLibrary]
@@ -2074,7 +2096,7 @@ fn refresh_library_from_toolbar_menu_and_shortcuts() {
         .bounds()
         .unwrap();
     let refresh = state
-        .node(Role::Button, "Refresh library")
+        .node(Role::Button, "Refresh library and clear the search")
         .1
         .bounds()
         .unwrap();
@@ -2102,7 +2124,9 @@ fn refresh_library_from_toolbar_menu_and_shortcuts() {
     });
     let busy = script.press(idle, Key::F5);
     assert!(busy.output.commands.is_empty());
-    let button = busy.node(Role::Button, "Refresh library").1;
+    let button = busy
+        .node(Role::Button, "Refresh library and clear the search")
+        .1;
     assert!(button.is_disabled());
     assert_eq!(button.description(), Some("Scanning library folders."));
     script.frame(idle, [busy.click("View")]);
@@ -2390,7 +2414,7 @@ fn toolbar_and_library_controls_never_overlap_when_narrow() {
         "Recently played",
         "Filters",
         "7 games",
-        "Refresh library",
+        "Refresh library and clear the search",
     ];
     for width in [560, 480, 400, 320] {
         for scanning in [false, true] {
@@ -2630,6 +2654,43 @@ fn tab_navigates_a_dialog_over_a_running_game() {
     let after = script.frame_with(model, [key_event(Key::Tab, true)], &mut dialog);
     assert_ne!(before.tree.focus, after.tree.focus);
     assert!(after.output.commands.is_empty());
+}
+
+#[test]
+fn atari_xegs_console_bar_has_the_console_keys_and_the_keyboard() {
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let board = BoardReading {
+        short: "8K",
+        full: "8 KB cartridge. From the cartridge header.",
+        source: BoardSource::Header,
+        console: Some(ConsoleReading::xegs(false)),
+        tape: None,
+        pocket: false,
+        neogeo: None,
+    };
+    let mut model = running(&EMPTY);
+    model.status.board = Some(&board);
+    script.frame(model, []);
+    let shown = script.frame(model, []);
+    // The XEGS has no difficulty or TV type switches.
+    assert!(shown.find(Role::Button, "Game Reset").is_none());
+    for (label, command) in [
+        ("Reset", ShellCommand::Reset),
+        ("Start", ShellCommand::Console(ConsoleSwitch::Start)),
+        ("Select", ShellCommand::Console(ConsoleSwitch::Select)),
+        ("Option", ShellCommand::Console(ConsoleSwitch::Option)),
+        ("On-screen keyboard", ShellCommand::ShowXegsKeyboard),
+    ] {
+        let shown = script.frame(model, []);
+        let clicked = script.frame(model, [shown.click(label)]);
+        assert_eq!(clicked.output.commands, [command], "{label}");
+    }
+    let shown = script.frame(model, []);
+    let clicked = script.frame(model, [shown.click("Keyboard")]);
+    assert_eq!(clicked.output.commands, [ShellCommand::XegsKeyboard(true)]);
 }
 
 #[path = "support/vdp.rs"]
@@ -3200,7 +3261,7 @@ fn list_view_controls_wrap_in_a_narrow_window() {
                 "Table view",
                 "Grid view",
                 "List view",
-                "Refresh library",
+                "Refresh library and clear the search",
             ],
             width,
         );
@@ -3232,7 +3293,7 @@ fn library_controls_stay_on_one_line_at_1000_points() {
         let state = script.frame(ShellModel::default(), []);
         let filter = state.node(Role::Label, "Filter").1.bounds().unwrap();
         let refresh = state
-            .node(Role::Button, "Refresh library")
+            .node(Role::Button, "Refresh library and clear the search")
             .1
             .bounds()
             .unwrap();
@@ -3287,7 +3348,7 @@ fn library_controls_do_not_shift_while_typing_or_scanning_at_1000_points() {
         let measure = |state: &State| {
             let field = filter_node(state).1;
             let refresh = state
-                .node(Role::Button, "Refresh library")
+                .node(Role::Button, "Refresh library and clear the search")
                 .1
                 .bounds()
                 .unwrap();
@@ -3574,6 +3635,144 @@ fn sega_disc_details_show_and_change_the_disc_system() {
         GameId(9),
         DiscTargetChoice::X32Cd
     )));
+}
+
+/// One line for each slot beside the game's own: what is in it, the other
+/// games of the system, and a file (ADR-0066 rule B5).
+#[test]
+fn a_game_with_a_second_slot_shows_and_changes_what_is_in_it() {
+    use top_ui::game_list::{AttachChoice, AttachedSlot, CartridgeDetails, Game, GameId, System};
+    let game = |id, title: &str, system, attached| Game {
+        id: GameId(id),
+        title: title.into(),
+        details: CartridgeDetails {
+            attached,
+            ..CartridgeDetails::default()
+        },
+        sha1: None,
+        system: None,
+        catalogue_system: system,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    let slot = |current: Option<&str>| {
+        vec![AttachedSlot {
+            label: "library-slot-gamecom-second",
+            current: current.map(Into::into),
+        }]
+    };
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    let model = ShellModel::default();
+    script
+        .shell
+        .library
+        .set_games([game(9, "Alpha", System::Gamecom, Vec::new())]);
+    script.frame(model, []);
+    let plain = script.frame(model, []);
+    assert!(plain.find(Role::Label, "Attached").is_none());
+
+    let click = |target_node| {
+        UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    };
+    for (current, shown, choose, choice) in [
+        (None, "Nothing", "Beta", AttachChoice::Game(GameId(10))),
+        (Some("Beta"), "Beta", "Nothing", AttachChoice::Nothing),
+        (Some("Beta"), "Beta", "Choose a file…", AttachChoice::File),
+    ] {
+        script.shell.library.set_games([
+            game(9, "Alpha", System::Gamecom, slot(current)),
+            game(10, "Beta", System::Gamecom, Vec::new()),
+            game(11, "Gamma", System::Lynx, Vec::new()),
+        ]);
+        script.frame(model, []);
+        let closed = script.frame(model, []);
+        closed.node(Role::Label, "Attached");
+        closed.node(Role::Label, "Second cartridge slot");
+        let combo = closed.node(Role::ComboBox, shown).0;
+        script.frame(model, [click(combo)]);
+        let open = script.frame(model, []);
+        // The library has a row of the same name, so take the button that
+        // came with the menu.
+        let entry = open.tree.nodes.iter().find(|(id, node)| {
+            node.role() == Role::Button
+                && node.label() == Some(choose)
+                && closed.tree.nodes.iter().all(|(known, _)| known != id)
+        });
+        let entry = entry.unwrap_or_else(|| panic!("no entry {choose:?}")).0;
+        let chosen = script.frame(model, [click(entry)]);
+        let command = ShellCommand::Attach(GameId(9), 0, choice);
+        assert!(chosen.output.commands.contains(&command), "{choose}");
+        script.frame(model, []);
+    }
+}
+
+/// A title of the build has no file, so what needs one is absent, not
+/// disabled (ADR-0066 rule B2).
+#[test]
+fn a_title_of_the_build_has_no_file_commands() {
+    use top_ui::game_list::{CartridgeDetails, Game, GameId, System};
+    let game = |built_in| Game {
+        id: GameId(9),
+        title: "Synthetic card".into(),
+        details: CartridgeDetails {
+            built_in,
+            ..CartridgeDetails::default()
+        },
+        sha1: None,
+        system: None,
+        catalogue_system: System::GameGear,
+        region: None,
+        size_bytes: None,
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    };
+    let model = ShellModel::default();
+    for built_in in [false, true] {
+        let mut script = UiScript {
+            surface: Some(([1152, 820], 1.)),
+            ..UiScript::default()
+        };
+        script.shell.library.set_games([game(built_in)]);
+        script
+            .shell
+            .library
+            .set_status(top_ui::game_list::LibraryStatus {
+                folders: 1,
+                ..Default::default()
+            });
+        script.frame(model, []);
+        let page = script.frame(model, []);
+        for tab in ["Soundtrack", "ROM hacks"] {
+            assert_eq!(page.find(Role::Tab, tab).is_none(), built_in, "{tab}");
+        }
+        for tab in ["Details", "Saves", "Cheats"] {
+            page.node(Role::Tab, tab);
+        }
+        script.frame(model, [page.click("More game actions")]);
+        let menu = script.frame(model, []);
+        for item in ["Find ROM hacks…", "Show in folder"] {
+            assert_eq!(menu.find(Role::Button, item).is_none(), built_in, "{item}");
+        }
+        let chosen = script.frame(model, [menu.click("Game settings")]);
+        assert!(
+            chosen
+                .output
+                .commands
+                .contains(&ShellCommand::OpenLibraryGameSettings(GameId(9)))
+        );
+    }
 }
 
 #[test]
@@ -4336,6 +4535,11 @@ fn game_menu_starts_a_console_without_a_game() {
         ("Mega LD (Japan)", ShellCommand::OpenMegaLd { japan: true }),
         ("Neo Geo CD", ShellCommand::OpenNeoGeoCd),
         ("3DO (no disc)", ShellCommand::OpenTdo),
+        (
+            "Atari XEGS (built-in game)",
+            ShellCommand::OpenXegs { basic: false },
+        ),
+        ("Atari XEGS (BASIC)", ShellCommand::OpenXegs { basic: true }),
     ] {
         let mut script = UiScript::default();
         let closed = script.frame(model, []);
@@ -4973,14 +5177,15 @@ fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
             "Rewind",
             "Reset",
             "Keypad",
+            "Console controls",
             "Controls",
             "Settings",
             "Back to library"
         ]
     );
-    // Keypad is listed only for a console that has one.
+    // Keypad and Console are listed only for a machine that has them.
     for item in QuickMenuItem::ALL {
-        if item == QuickMenuItem::Keypad {
+        if item.optional() {
             assert!(shown.find(Role::MenuItem, &item.label()).is_none());
         } else {
             shown.node(Role::MenuItem, &item.label());
@@ -5290,6 +5495,10 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         c(ShellCommand::OpenGame),
         c(ShellCommand::OpenWithLibretroCore),
         c(ShellCommand::OpenTape),
+        c(ShellCommand::LinkGameBoys),
+        c(ShellCommand::LinkAtariLynxes),
+        c(ShellCommand::LinkGameBoyAdvances),
+        c(ShellCommand::LinkGameGears(None)),
         c(ShellCommand::TogglePause),
         c(ShellCommand::Reset),
         c(ShellCommand::RewindField),
@@ -5313,6 +5522,7 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         c(ShellCommand::EnterLivingRoom),
         A::HideInterface,
         c(ShellCommand::SetIntegerScaling(true)),
+        c(ShellCommand::ToggleScreenOverlay),
         c(ShellCommand::FindHacks(None)),
         c(ShellCommand::ApplyPatchFile(None)),
         c(ShellCommand::About),
@@ -5557,4 +5767,175 @@ fn tdo_compare_and_game_only_keep_the_native_picture_area() {
             height: 800
         })
     );
+}
+
+/// Two machines side by side have a status bar each, from their own facts.
+/// One machine has the one bar it always had.
+#[test]
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)] // One journey through the bars.
+fn each_of_two_machines_has_its_own_status_bar() {
+    use egui::PointerButton;
+    use top_ui::achievements::{AchievementsState, StatusPill};
+    use top_ui::shell::{
+        CompareCommand, CompareModel, CompareSide, Screen, ShellStatus, SideStatus,
+    };
+
+    const WIDTH: u32 = 1800;
+    let reading = |ratio, rewind| ShellStatus {
+        speed: Some(SpeedReading {
+            ratio,
+            band: SpeedBand::Full,
+        }),
+        rewind_seconds: Some(rewind),
+        video_backend: Some("OpenGL"),
+        audio: Some(AudioState {
+            band: AudioBand::Dynamic,
+            muted: false,
+        }),
+        ..ShellStatus::default()
+    };
+    let one = SideStatus {
+        status: reading(1., 10.),
+        ..SideStatus::default()
+    };
+    let mut two = SideStatus {
+        paused: true,
+        status: reading(1., 3.5),
+        ..SideStatus::default()
+    };
+    two.status.audio.as_mut().unwrap().band = AudioBand::OtherScreen;
+    let sides = [one, two];
+    let mut model = running(&EMPTY);
+    model.status = one.status;
+    model.sides = Some(&sides);
+    let mut script = UiScript {
+        surface: Some(([WIDTH, 700], 1.)),
+        ..UiScript::default()
+    };
+    // The labels of the bar, from left to right, in each half of the window.
+    let chips = |state: &State| {
+        let mut found = [Vec::new(), Vec::new()];
+        for (_, node) in &state.tree.nodes {
+            let label = node.value().or(node.label()).unwrap_or_default();
+            let known = ["Speed", "Paused", "Rewind ", "Video ", "Audio ", "Slot "];
+            if node.role() == Role::Label && known.iter().any(|start| label.starts_with(start)) {
+                let bounds = node.bounds().unwrap();
+                let half = usize::from(bounds.x0 > f64::from(WIDTH / 2));
+                found[half].push((bounds.x0 as i64, label.to_owned()));
+            }
+        }
+        found.map(|mut side| {
+            side.sort();
+            side.into_iter().map(|(_, label)| label).collect::<Vec<_>>()
+        })
+    };
+
+    // The sides alone change nothing for one machine.
+    let first = [
+        "Speed 100 %",
+        "Rewind 10.0 s",
+        "Video OpenGL",
+        "Audio on",
+        "Slot 1",
+    ];
+    let alone = script.frame(model, []);
+    let [bar, rest] = chips(&alone);
+    assert_eq!(bar, first);
+    assert!(rest.is_empty(), "{rest:?}");
+    assert!(alone.find(Role::Group, "Status of screen 1").is_none());
+
+    let video = model.game.unwrap().video;
+    let side = |title: &str| CompareSide {
+        title: title.into(),
+        system: "Mega Drive".into(),
+        video,
+        ..CompareSide::default()
+    };
+    script.shell.set_compare(Some(CompareModel {
+        sides: [side("Port A"), side("Port B")],
+        active: Screen::One,
+        ..CompareModel::default()
+    }));
+    let both = script.frame(model, []);
+    let [left, right] = chips(&both);
+    assert_eq!(left, first);
+    assert_eq!(
+        right,
+        [
+            "Paused",
+            "Rewind 3.5 s",
+            "Video OpenGL",
+            "Audio muted",
+            "Slot 1"
+        ]
+    );
+    both.node(Role::Group, "Status of screen 1");
+    both.node(Role::Group, "Status of screen 2");
+    let (_, muted) = both.node(Role::Label, "Audio muted");
+    assert_eq!(
+        muted.description(),
+        Some("Silent: the other screen has the sound.")
+    );
+    // Each bar is under its own picture.
+    let bounds = muted.bounds().unwrap();
+    let picture = both.output.compare_rect.unwrap();
+    assert!(bounds.y0 >= f64::from(picture.y + picture.height));
+    assert_eq!(picture.width, both.output.video_rect.unwrap().width);
+
+    // The accent line marks the bar of the active screen and no other.
+    let marks = |state: &State| {
+        let line = &state.pixels[((698 * WIDTH + 4) * 4) as usize..][..4];
+        let other = &state.pixels[((698 * WIDTH + WIDTH - 5) * 4) as usize..][..4];
+        (line.to_vec(), other.to_vec())
+    };
+    let (active, passive) = marks(&both);
+    assert_ne!(active, passive);
+    script.shell.set_compare(Some(CompareModel {
+        sides: [side("Port A"), side("Port B")],
+        active: Screen::Two,
+        ..CompareModel::default()
+    }));
+    let swapped = script.frame(model, []);
+    assert_eq!(marks(&swapped), (passive, active));
+    // The bar of the other screen makes it the active one, as its caption does.
+    let at = [6., 690.];
+    let press = |pressed| UiEvent::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    script.frame(model, [UiEvent::PointerMoved(at)]);
+    script.frame(model, [press(true)]);
+    let clicked = script.frame(model, [press(false)]);
+    assert_eq!(
+        clicked.output.commands,
+        [ShellCommand::Compare(CompareCommand::Activate(Screen::One))]
+    );
+    // A chip of that bar keeps its click to itself.
+    let pill = StatusPill {
+        state: AchievementsState::Hardcore,
+        rich_presence: None,
+        detail: None,
+    };
+    let mut sides = sides;
+    sides[0].status.achievements = Some(&pill);
+    model.sides = Some(&sides);
+    let shown = script.frame(model, []);
+    let (_, node) = shown.node(Role::Button, "RA: Hardcore");
+    let bounds = node.bounds().unwrap();
+    let at = [
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    ];
+    let press = |pressed| UiEvent::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    script.frame(model, [UiEvent::PointerMoved(at)]);
+    script.frame(model, [press(true)]);
+    let clicked = script.frame(model, [press(false)]);
+    assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
 }

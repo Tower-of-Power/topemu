@@ -1,4 +1,4 @@
-behaviour_rev 4 d800ed85bfcd8527 Only debugger and board support was added since revision 4 was locked: instruction and block-repeat observer hooks that are off by default, register pokes admitted only between instructions, debugger edits of queued code bytes, read-only queries, a power_on constructor that calls the existing reset, and a power_on_at constructor that also sets the first PC and stack pointer. No instruction path or saved continuation changes meaning.
+behaviour_rev 4 de9a7aa4d4689251 Only the provenance comment in lib.rs changed (913fec8f3), to state the clean-room rule. No code changed. Before that: Only debugger and board support was added since revision 4 was locked: instruction and block-repeat observer hooks that are off by default, register pokes admitted only between instructions, debugger edits of queued code bytes, read-only queries, a power_on constructor that calls the existing reset, and a power_on_at constructor that also sets the first PC and stack pointer. No instruction path or saved continuation changes meaning.
 Adc 1 Normal
 Add 1 Normal
 And 1 Normal

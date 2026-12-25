@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+[inspect_observers]
+PcfxObserver = ["crates/top-session/src/debug/pcfx.rs"]
+
+[single_view_sinks."crates/top-session/src/pcfx/present.rs"]
+DebugOutput = "one television picture"

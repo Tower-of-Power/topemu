@@ -865,7 +865,7 @@
 //! authored and updated this specification (including the `U-1001` /
 //! cold-boot POST update, the `U-1078` XBUS/DIPIR handoff update, and the
 //! `U-1039` SPORT/`ABORT`/`PRIVINT`/`ROD` update) read pinned Opera, MAME
-//! and Portfolio source and will **not implement this component**.
+//! and Portfolio source. They may also implement this component.
 //!
 //! Pinned Opera comparison profile for future traces (source inspection
 //! only here) is fixed `opera_random_seed=0x00000001`, matched retail

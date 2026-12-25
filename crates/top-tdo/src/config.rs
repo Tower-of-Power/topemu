@@ -732,6 +732,29 @@ impl TdoCelSpeed {
     }
 }
 
+/// Scheduling policy of a 3DO machine, fixed at power-on (ADR-0026).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum TdoExecutionProfile {
+    /// Services every device deadline at its own tick.
+    #[default]
+    Exact = 0,
+    /// Services devices once per turn of 64 bus ticks and before each ARM60
+    /// access outside memory.
+    Play = 1,
+}
+
+impl TdoExecutionProfile {
+    /// Stable key for reports and session schemas.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Play => "play",
+        }
+    }
+}
+
 /// Construction-bound 3DO machine configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TdoConfig {
@@ -745,6 +768,8 @@ pub struct TdoConfig {
     pub cel_speed: TdoCelSpeed,
     /// Durable power-on seed bound into machine identity.
     pub seed: u64,
+    /// Device scheduling policy (defaults to Exact).
+    pub execution: TdoExecutionProfile,
 }
 
 impl TdoConfig {
@@ -758,6 +783,7 @@ impl TdoConfig {
             cd_speed: TdoCdSpeed::Native,
             cel_speed: TdoCelSpeed::Exact,
             seed: DEFAULT_SEED,
+            execution: TdoExecutionProfile::Exact,
         }
     }
 
@@ -782,6 +808,13 @@ impl TdoConfig {
     #[must_use]
     pub const fn with_cel_speed(mut self, cel_speed: TdoCelSpeed) -> Self {
         self.cel_speed = cel_speed;
+        self
+    }
+
+    /// Returns a copy with `execution` selected.
+    #[must_use]
+    pub const fn with_execution(mut self, execution: TdoExecutionProfile) -> Self {
+        self.execution = execution;
         self
     }
 

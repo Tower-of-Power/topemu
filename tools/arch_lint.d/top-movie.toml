@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+# Reads the container only: no kernel, session or family (ADR-0042 2.14).
+[crates.top-movie]
+deps = ["top-host-api", "top-workbench"]

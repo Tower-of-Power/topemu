@@ -9,7 +9,7 @@ use top_runtime::{
     gba_sensors::{GbaSensorSample, HostMotion},
     input::{
         Button, Control, ControlChange, InputChange, InputProvider, InputStamp, Sticks,
-        TrackballInput,
+        TrackballInput, Triggers,
     },
 };
 
@@ -30,6 +30,11 @@ struct TrackballState {
     pending_press: u8,
 }
 
+/// A trigger is a button from half its travel, and stays one until it is
+/// below 40 percent.
+const TRIGGER_PRESS: i16 = i16::MAX / 2 + 1;
+const TRIGGER_RELEASE: i16 = 13_107;
+
 type Trackball = Arc<Mutex<TrackballState>>;
 
 #[derive(Clone, Default)]
@@ -44,6 +49,9 @@ struct Levels {
     sticks: Sticks,
     /// The sticks even while the UI has the pads, for calibration.
     raw_sticks: Sticks,
+    triggers: Triggers,
+    /// The same for the triggers, for a mapping row that waits.
+    raw_triggers: Triggers,
     /// Numbers this publication, for latency measurement only.
     stamp: InputStamp,
 }
@@ -203,11 +211,25 @@ impl InputProvider for SdlInput {
             .sticks
     }
 
+    fn triggers(&mut self) -> Triggers {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .triggers
+    }
+
     fn raw_sticks(&mut self) -> Sticks {
         self.shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .raw_sticks
+    }
+
+    fn raw_triggers(&mut self) -> Triggers {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .raw_triggers
     }
 
     fn gun(&mut self) -> Option<top_runtime::input::GunInput> {
@@ -233,6 +255,12 @@ impl InputProvider for SdlInput {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .publish(input);
+    }
+    fn set_contact_pointer(&self, contact: bool) {
+        self.gun
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_contact(contact);
     }
     fn trackball(&mut self) -> TrackballInput {
         let mut state = self
@@ -317,6 +345,9 @@ pub(crate) struct Controls {
     mouse: Trackball,
     /// The sticks as the controllers report them, and whether the UI has them.
     sticks: Sticks,
+    triggers: Triggers,
+    /// The triggers past their press point, whether or not a game sees them.
+    triggers_down: BTreeSet<Control>,
     sticks_blocked: bool,
     gba_sensors: GbaSensors,
     /// The runtime's host clock. Without one, changes are not numbered.
@@ -365,12 +396,13 @@ impl Controls {
             });
         }
         levels.held.clone_from(&self.held);
-        levels.sticks = if self.sticks_blocked {
-            Sticks::default()
+        (levels.sticks, levels.triggers) = if self.sticks_blocked {
+            (Sticks::default(), Triggers::default())
         } else {
-            self.sticks
+            (self.sticks, self.triggers)
         };
         levels.raw_sticks = self.sticks;
+        levels.raw_triggers = self.triggers;
         levels.sc_capture = self.sc_capture();
         if levels.suspended {
             self.pad_presses.clear();
@@ -565,15 +597,21 @@ impl Controls {
         u8::try_from(slot).ok()
     }
 
-    /// Record one stick axis of an open pad. Only the first four controller
-    /// numbers have sticks a game can use.
+    /// Record one stick axis or trigger of an open pad. Only the first four
+    /// controller numbers have analog values a game can use; the triggers of
+    /// the others are still buttons.
     pub fn pad_axis(&mut self, id: JoystickId, axis: Axis, value: i16) {
         let index = match axis {
             Axis::LeftX => 0,
             Axis::LeftY => 1,
             Axis::RightX => 2,
             Axis::RightY => 3,
-            Axis::TriggerLeft | Axis::TriggerRight => return,
+            Axis::TriggerLeft | Axis::TriggerRight => {
+                if let Some(slot) = self.slot(id) {
+                    self.trigger(slot, axis == Axis::TriggerRight, value);
+                }
+                return;
+            }
         };
         if let Some(stick) = self
             .slot(id)
@@ -583,7 +621,32 @@ impl Controls {
         }
     }
 
-    /// While the UI has the pads, the game sees centred sticks.
+    fn trigger(&mut self, slot: u8, right: bool, value: i16) {
+        if let Some(triggers) = self.triggers.get_mut(usize::from(slot)) {
+            triggers[usize::from(right)] = value.max(0);
+        }
+        let control = Control::Gamepad(slot, if right { Button::R2 } else { Button::L2 });
+        if value < TRIGGER_RELEASE {
+            self.triggers_down.remove(&control);
+            self.set(control, false);
+        } else if value >= TRIGGER_PRESS
+            && self.triggers_down.insert(control)
+            && !self.sticks_blocked
+        {
+            self.set(control, true);
+        }
+    }
+
+    /// Release the trigger buttons. One that is still held presses again only
+    /// after it was let go.
+    pub fn release_triggers(&mut self) {
+        self.release_controls(|control| {
+            !matches!(control, Control::Gamepad(_, Button::L2 | Button::R2))
+        });
+    }
+
+    /// While the UI has the pads, the game sees centred sticks and triggers at
+    /// rest.
     pub fn set_sticks_blocked(&mut self, blocked: bool) {
         self.sticks_blocked = blocked;
     }
@@ -593,6 +656,11 @@ impl Controls {
             if let Some(stick) = self.sticks.get_mut(usize::from(slot)) {
                 *stick = [0; 4];
             }
+            if let Some(triggers) = self.triggers.get_mut(usize::from(slot)) {
+                *triggers = [0; 2];
+            }
+            self.triggers_down
+                .retain(|control| !matches!(control, Control::Gamepad(s, _) if *s == slot));
             self.slots[usize::from(slot)] = None;
             self.release_controls(
                 |control| !matches!(control, Control::Gamepad(s, _) if *s == slot),
@@ -697,9 +765,71 @@ impl Controls {
             SdlButton::DPadRight => Button::Right,
             SdlButton::LeftShoulder => Button::L,
             SdlButton::RightShoulder => Button::R,
+            SdlButton::LeftStick => Button::L3,
+            SdlButton::RightStick => Button::R3,
             _ => return None,
         };
         Some(Control::Gamepad(slot, button))
+    }
+}
+
+#[cfg(test)]
+mod trigger_tests {
+    use super::*;
+
+    const L2: Control = Control::Gamepad(0, Button::L2);
+
+    #[test]
+    fn a_trigger_is_an_axis_and_a_button_with_hysteresis() {
+        let mut controls = Controls::default();
+        let mut input = controls.provider();
+        for (value, held) in [
+            (0, false),
+            (16_383, false),
+            (16_384, true),
+            (13_107, true),
+            (13_106, false),
+            (16_383, false),
+            (i16::MAX, true),
+        ] {
+            controls.trigger(0, false, value);
+            controls.publish();
+            assert_eq!(input.triggers()[0], [value, 0]);
+            assert_eq!(controls.held(L2), held, "{value}");
+        }
+        controls.trigger(1, true, i16::MAX);
+        controls.publish();
+        assert_eq!(input.triggers()[1], [0, i16::MAX]);
+        assert!(controls.held(Control::Gamepad(1, Button::R2)));
+        // A fifth controller has no analog values but still has the button.
+        controls.trigger(4, true, i16::MAX);
+        assert!(controls.held(Control::Gamepad(4, Button::R2)));
+    }
+
+    #[test]
+    fn a_trigger_held_across_the_interface_waits_for_its_release() {
+        let mut controls = Controls::default();
+        let mut input = controls.provider();
+        controls.trigger(0, false, i16::MAX);
+        controls.release_pads();
+        controls.set_sticks_blocked(true);
+        controls.publish();
+        assert!(!controls.held(L2));
+        assert_eq!(input.triggers(), Triggers::default());
+        // Pressed or still held while the interface has the pads.
+        controls.trigger(0, true, i16::MAX);
+        controls.set_sticks_blocked(false);
+        controls.trigger(0, false, 30_000);
+        controls.trigger(0, true, 30_000);
+        assert!(!controls.held(L2));
+        assert!(!controls.held(Control::Gamepad(0, Button::R2)));
+        controls.trigger(0, false, 0);
+        controls.trigger(0, false, 30_000);
+        assert!(controls.held(L2));
+
+        controls.release_triggers();
+        controls.trigger(0, false, 31_000);
+        assert!(!controls.held(L2));
     }
 }
 

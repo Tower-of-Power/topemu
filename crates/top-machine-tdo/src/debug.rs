@@ -32,6 +32,7 @@ use top_time::Time;
 use super::{
     Tdo, TdoDebugExt, TdoExt, TdoFaultProbe, TdoMachine,
     bus::{TdoBus, TdoTarget},
+    config::TdoExecutionProfile,
     machine::{KEY, VideoOut, drive, finish_pcm, validate_target},
     video::{NoVideo, SinkOut},
 };
@@ -241,6 +242,8 @@ pub enum Error {
     InvalidRule,
     UnknownRule,
     Unavailable,
+    /// Tracing, stops and replay need the Exact execution profile.
+    PlayProfile,
     State(StateError),
 }
 
@@ -1123,7 +1126,9 @@ pub(super) fn checked_ram_writes(system: &mut System<Tdo>, target: Time) -> Vec<
         ram_writes: Some(&mut writes),
         ..Taps::default()
     };
-    let outcome = DebugState::new(false).run_with_sinks(system, target, &mut (), &mut (), taps);
+    let execution = system.tdo_config().execution;
+    let outcome =
+        DebugState::new(false, execution).run_with_sinks(system, target, &mut (), &mut (), taps);
     assert!(matches!(outcome, Ok(Outcome::Reached(cut)) if cut == target));
     for write in &writes {
         assert!(write.at < target.edge);
@@ -1162,10 +1167,11 @@ pub struct Taps<'a> {
 ///
 /// Every call takes the system it debugs. The owner calls [`Self::forget_cut`]
 /// after it moves the system in any other way, and [`Self::rebind`] after it
-/// replaces the system. Integrity is fixed at attachment so every view,
-/// mutation and debugger command shares the gate.
+/// replaces the system. Integrity and the execution profile are fixed at
+/// attachment so every view, mutation and debugger command shares the gate.
 pub struct DebugState {
     integrity: bool,
+    execution: TdoExecutionProfile,
     recording: bool,
     rules: BTreeMap<u64, Rule>,
     nav: Navigation,
@@ -1182,9 +1188,10 @@ pub struct DebugState {
 
 impl DebugState {
     #[must_use]
-    pub const fn new(integrity: bool) -> Self {
+    pub const fn new(integrity: bool, execution: TdoExecutionProfile) -> Self {
         Self {
             integrity,
+            execution,
             recording: false,
             rules: BTreeMap::new(),
             nav: Navigation::new(),
@@ -1244,6 +1251,15 @@ impl DebugState {
         }
     }
 
+    /// Admits an operation that depends on the Exact schedule (ADR-0026).
+    fn permit_exact(&self) -> Result<(), Error> {
+        self.permit()?;
+        match self.execution {
+            TdoExecutionProfile::Exact => Ok(()),
+            TdoExecutionProfile::Play => Err(Error::PlayProfile),
+        }
+    }
+
     fn allocate_id(&mut self) -> Result<u64, Error> {
         let id = self.next_id;
         self.next_id = id.checked_add(1).ok_or(Error::Unavailable)?;
@@ -1251,9 +1267,9 @@ impl DebugState {
     }
 
     /// # Errors
-    /// Refuses integrity sessions or selectors outside the CPU's address space.
+    /// Refuses integrity sessions, the Play profile, or selectors outside the CPU's address space.
     pub fn set_rule(&mut self, rule: Rule) -> Result<u64, Error> {
-        self.permit()?;
+        self.permit_exact()?;
         let valid = match (rule.space, rule.access) {
             (Space::Arm, _) => true,
             (Space::Data, Access::Read | Access::Write)
@@ -1290,9 +1306,9 @@ impl DebugState {
     }
 
     /// # Errors
-    /// Refuses integrity sessions or exhausted rule IDs.
+    /// Refuses integrity sessions, the Play profile, or exhausted rule IDs.
     pub fn step(&mut self, system: &System<Tdo>, cpu: Cpu, mode: Step) -> Result<u64, Error> {
-        self.permit()?;
+        self.permit_exact()?;
         let id = self.allocate_id()?;
         // Standing before the target already, a run to it goes round once more.
         let standing = match cpu {
@@ -1318,9 +1334,9 @@ impl DebugState {
     }
 
     /// # Errors
-    /// Refuses integrity sessions.
+    /// Refuses integrity sessions or the Play profile.
     pub fn record(&mut self, enabled: bool) -> Result<(), Error> {
-        self.permit()?;
+        self.permit_exact()?;
         if enabled != self.recording {
             self.history.sample_start = None;
             self.history.sample.clear();
@@ -1332,9 +1348,9 @@ impl DebugState {
     /// Enable SWI tracing with a passive guest metadata resolver, or suspend it.
     ///
     /// # Errors
-    /// Refuses integrity sessions.
+    /// Refuses integrity sessions or the Play profile.
     pub fn record_swi(&mut self, resolver: Option<SwiResolver>) -> Result<(), Error> {
-        self.permit()?;
+        self.permit_exact()?;
         self.swi_resolver = resolver;
         Ok(())
     }
@@ -1619,13 +1635,13 @@ impl DebugState {
     /// Advance with instruction tracking for an attached ARM debugger.
     ///
     /// # Errors
-    /// Refuses integrity sessions or an invalid target or state.
+    /// Refuses integrity sessions, the Play profile, or an invalid target or state.
     pub fn run_for_arm_debugger(
         &mut self,
         system: &mut System<Tdo>,
         target: Time,
     ) -> Result<Outcome, Error> {
-        self.permit()?;
+        self.permit_exact()?;
         self.run(
             system,
             target,
@@ -1890,10 +1906,11 @@ pub struct Debugger {
 
 impl Debugger {
     #[must_use]
-    pub const fn new(system: System<Tdo>, integrity: bool) -> Self {
+    pub fn new(system: System<Tdo>, integrity: bool) -> Self {
+        let execution = system.tdo_config().execution;
         Self {
             system,
-            state: DebugState::new(integrity),
+            state: DebugState::new(integrity, execution),
         }
     }
 
@@ -2346,7 +2363,7 @@ mod tests {
     fn taps_see_each_instruction_once_across_a_stop() {
         let mut free = Vec::new();
         let mut system = fixture();
-        let mut state = DebugState::new(false);
+        let mut state = DebugState::new(false, TdoExecutionProfile::Exact);
         let run = |state: &mut DebugState, system: &mut System<Tdo>, seen: &mut Vec<u32>| {
             let mut issues = Vec::new();
             let outcome = state
@@ -2371,7 +2388,7 @@ mod tests {
 
         let mut split = Vec::new();
         let mut system = fixture();
-        let mut state = DebugState::new(false);
+        let mut state = DebugState::new(false, TdoExecutionProfile::Exact);
         let id = state
             .set_rule(rule(Space::Arm, Access::Execute, ROM_PC + 4))
             .unwrap();

@@ -34,8 +34,10 @@
 //!    oscillators. The video clock is modelled as an exact ratio of the
 //!    system clock (plan decision D4): 15625/9856 on NTSC boards, which is
 //!    15 × the colour standard's subcarrier of 315/88 MHz (53,693,181.8 Hz,
-//!    0.13 parts per million above the nominal crystal); 709379/451584 on
-//!    PAL boards, exactly 53,203,425 Hz; 11/7 on the European PSone.
+//!    0.13 parts per million above the nominal crystal); 2804/1785 on PAL
+//!    boards (53,203,425.88 Hz, 0.017 parts per million above it); 11/7 on
+//!    the European PSone. The PAL ratio is a `choice` of ADR-0053: the exact
+//!    one, 709379/451584, needs a tick too fine for a 64-bit time.
 //!    `inferred` by arithmetic from the values in \[1].
 //! 2. **Line length.** 3412.5 video clocks on NTSC and 3405 on PAL, kept
 //!    here in half clocks. The older figures in \[1] are 3413 and 3406; the
@@ -50,6 +52,10 @@
 //!    profile gives it the NTSC ratio (U-4570).
 //! 6. Region of the models whose number ends in 3: NTSC with the Japanese
 //!    video standard, as recorded in the research note; `inferred`.
+//! 7. **Models.** The board of a model number follows the research note
+//!    (`docs/research/psx/README.md`, section 1.13). SCPH-1001 and 1002 were
+//!    also made with the late PU-8 board, and SCPH-3000 to 5003 are given
+//!    that board here (`choice`); [`ConsoleProfile::new`] can name another.
 //!
 //! # Known unknowns
 //!
@@ -108,8 +114,8 @@ pub const VIDEO_NTSC: Ratio = Ratio {
 };
 /// Video clocks per system clock on PAL boards (quirk 1).
 pub const VIDEO_PAL: Ratio = Ratio {
-    num: 709_379,
-    den: 451_584,
+    num: 2_804,
+    den: 1_785,
 };
 /// Video clocks per system clock on the European PSone (quirk 1).
 pub const VIDEO_PSONE_PAL: Ratio = Ratio { num: 11, den: 7 };
@@ -226,6 +232,30 @@ pub struct ConsoleProfile {
 }
 
 impl ConsoleProfile {
+    /// The profile of a model number, `1000` for SCPH-1000 (quirk 7).
+    /// `None` for a number that is not a retail console in scope.
+    #[must_use]
+    pub const fn for_model(number: u16) -> Option<Self> {
+        let board = match number {
+            1000 => Board::Pu7,
+            1001 | 1002 => Board::Pu8Early,
+            3000 | 3500 | 5000 | 5001 | 5003 => Board::Pu8Late,
+            5500..=5503 | 5552 => Board::Pu18,
+            7000..=7003 => Board::Pu20,
+            7500..=7503 => Board::Pu22,
+            9000..=9003 => Board::Pu23,
+            100..=103 => Board::Pm41,
+            _ => return None,
+        };
+        let region = match number % 10 {
+            0 => ConsoleRegion::Japan,
+            1 => ConsoleRegion::NorthAmerica,
+            2 => ConsoleRegion::Europe,
+            _ => ConsoleRegion::Asia,
+        };
+        Some(Self::new(board, region))
+    }
+
     /// The profile of a board sold in a region.
     #[must_use]
     pub const fn new(board: Board, region: ConsoleRegion) -> Self {

@@ -11,6 +11,6 @@ filed_from: "[PowerPC 603 specification](../../crates/top-ppc/src/lib.rs)"
 
 - **Question** — Can a misaligned store that crosses a page boundary write the first page before a miss or fault on the second page is taken?
 - **Why it matters** — Restart of faulting unaligned stores.
-- **What the references say** — Not stated in what was read. The architecture allows partial completion for some multi-access instructions.
-- **How it could be settled** — The 603 manual, alignment and DSI sections.
+- **What the references say** — The manual says an access that crosses a page can raise the alignment exception (603e user's manual, p. 4-26), and does not say whether part of a store is performed first.
+- **How it could be settled** — A hardware test.
 - **Current implementation choice** — Both pages are translated before any byte is written.

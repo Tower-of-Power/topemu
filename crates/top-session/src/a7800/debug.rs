@@ -464,7 +464,7 @@ impl A7800Session {
     /// Passive probe discovery does not end a claim.
     ///
     /// # Errors
-    /// Refuses a speculative cut, movie recording or active run-ahead.
+    /// Refuses a speculative cut or active run-ahead.
     pub fn open_debugger(&mut self) -> Result<&mut dyn Probe, DebugError> {
         self.check_debug_cut()?;
         self.leave_integrity_claim();
@@ -472,7 +472,7 @@ impl A7800Session {
     }
 
     fn check_debug_cut(&self) -> Result<(), DebugError> {
-        if self.speculative || self.movie.is_some() || self.run_ahead.is_some() {
+        if self.speculative || self.run_ahead.is_some() {
             return Err(DebugError::Refused);
         }
         Ok(())

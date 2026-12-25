@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single-thread Atari XEGS native blank and wide-DMA workloads.
+//! Single-thread Atari XEGS blank, spin and wide-DMA workloads.
 
 use std::{collections::BTreeMap, hint::black_box, num::NonZeroU64};
 
@@ -14,6 +14,7 @@ use super::{Options, Report, Row, Sink, save_and_compare};
 #[derive(Clone, Copy)]
 pub(super) enum Workload {
     Blank,
+    Spin,
     Wide,
 }
 
@@ -21,6 +22,7 @@ impl Workload {
     pub(super) fn parse(name: &str) -> Option<Self> {
         match name {
             "a8-blank" => Some(Self::Blank),
+            "a8-spin" => Some(Self::Spin),
             "a8-wide" => Some(Self::Wide),
             _ => None,
         }
@@ -50,16 +52,18 @@ impl Workload {
         ] {
             write(&mut code, address, value);
         }
-        let wait_vblank = code.len();
-        code.extend_from_slice(&[0xad, 0x0b, 0xd4, 0xc9, 124]); // VCOUNT = 248 / 2.
-        branch(&mut code, 0xd0, wait_vblank); // BNE
-        // Reload during blanking so even the last active line uses mode E.
-        write(&mut code, 0xd402, list_lo);
-        write(&mut code, 0xd403, list_hi);
-        let wait_exit = code.len();
-        code.extend_from_slice(&[0xad, 0x0b, 0xd4, 0xc9, 124]);
-        branch(&mut code, 0xf0, wait_exit); // BEQ
-        let [lo, hi] = (ENTRY + u16::try_from(wait_vblank).expect("fixture fits OS")).to_le_bytes();
+        let loop_entry = code.len();
+        if !matches!(self, Self::Spin) {
+            code.extend_from_slice(&[0xad, 0x0b, 0xd4, 0xc9, 124]); // VCOUNT = 248 / 2.
+            branch(&mut code, 0xd0, loop_entry); // BNE
+            // Reload during blanking so even the last active line uses mode E.
+            write(&mut code, 0xd402, list_lo);
+            write(&mut code, 0xd403, list_hi);
+            let wait_exit = code.len();
+            code.extend_from_slice(&[0xad, 0x0b, 0xd4, 0xc9, 124]);
+            branch(&mut code, 0xf0, wait_exit); // BEQ
+        }
+        let [lo, hi] = (ENTRY + u16::try_from(loop_entry).expect("fixture fits OS")).to_le_bytes();
         code.extend_from_slice(&[0x4c, lo, hi]);
 
         let mut os = vec![0xea; 0x4000];
@@ -146,10 +150,12 @@ pub(super) fn run(workload: Workload, opts: &Options, cpu: Option<usize>) -> Res
     let seconds = meter.wall[Stage::Scheduler as usize].as_secs_f64();
     let instructions = meter.instructions.map(|n| n[Stage::Scheduler as usize]);
     let simulated_seconds = ticks as f64 / hz as f64;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let ips = instructions.map(|n| (n as f64 / simulated_seconds).round() as u64);
     let per_field = 1000.0 * seconds / f64::from(opts.fields);
     let multiple = simulated_seconds / seconds;
     println!(
-        "{} Atari XEGS: {multiple:.2}x real time on one thread (target 10x)",
+        "{} Atari XEGS: {multiple:.2}x real time on one thread (target 10x), host instructions {instructions:?}",
         opts.workload
     );
     let report = Report {
@@ -165,13 +171,13 @@ pub(super) fn run(workload: Workload, opts: &Options, cpu: Option<usize>) -> Res
         width: 456,
         vdp_columns: 0,
         state: session.state_hash().map_err(|error| format!("{error:?}"))?,
-        plain_instructions_per_second: None,
+        plain_instructions_per_second: ips,
         plain_ms_per_field: per_field,
         profiled_ms_per_field: None,
         stages: BTreeMap::from([(
             "Play".into(),
             Row {
-                instructions_per_second: None,
+                instructions_per_second: ips,
                 host_instructions: instructions,
                 work: ticks,
                 milliseconds_per_field: per_field,

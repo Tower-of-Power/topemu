@@ -5,7 +5,7 @@ use alloc::{boxed::Box, string::String};
 
 use top_host_api::{
     EnhancementClass,
-    wire::{Entry, EntryKind},
+    wire::{Entry, EntryKind, encode_entries},
 };
 
 use super::{
@@ -476,13 +476,17 @@ fn the_seat_digests_hash_the_bytes_of_the_manifest() {
     assert!(holds(&media[..media.len() - durable]));
     assert!(holds(&media[media.len() - durable..]));
 
-    // Every entry of the sample binds; the boot record and the ports follow.
+    // The region and the cheat, then the boot record and the ports.
     let options = seat.options_bytes();
     let boot = 8 + 8 + 4 + 8 + 2 + 8 + 2 * 4;
-    assert!(holds(&options[..options.len() - boot]));
+    let mut binding = Vec::new();
+    encode_entries(&seat.entries[1..], &mut binding);
+    assert_eq!(options[..options.len() - boot], binding);
     assert!(holds(&options[options.len() - boot..]));
-    // Presentation does not bind.
+    // Neither the patch of a medium nor presentation binds.
     let mut other = seat.clone();
+    let patch = other.entries.remove(0);
+    assert_eq!(patch.kind, EntryKind::ContentPatch);
     for class in [
         EnhancementClass::FinalPresentation,
         EnhancementClass::InformedPresentation,
@@ -491,8 +495,21 @@ fn the_seat_digests_hash_the_bytes_of_the_manifest() {
             .entries
             .push(entry("pack", EntryKind::Pack, class, "x"));
     }
+    // Nor does the start of a clock, which the movie still names.
+    for id in ["gba.rtc", "neogeo_rtc"] {
+        let class = EnhancementClass::Configuration;
+        other
+            .entries
+            .push(entry(id, EntryKind::Option, class, "fixed"));
+    }
+    let start = [1, 0, 0, 0, 0, 0, 0, 0, 9].to_vec();
+    other.consoles[0]
+        .boot
+        .insert(0, ("clock.start".into(), start));
+    let away = ("clock.away.cartridge".into(), [0; 8].to_vec());
+    other.consoles[0].boot.push(away);
     assert_eq!(other.options_bytes(), options);
-    other.entries.remove(1);
+    other.entries.remove(0);
     assert_ne!(other.options_bytes(), options);
 }
 

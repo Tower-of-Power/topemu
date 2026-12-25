@@ -4,8 +4,9 @@ use core::{cmp::Ordering, num::NonZeroU32};
 
 use top_bus::{
     Apply, Class, CycleReq, CycleStatus, Event, Flow, Observer, ProbeEvent, Reservation,
+    work::{Serial, Workers},
 };
-use top_state::{Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced};
+use top_state::{HashCache, Scratch, Slot, StateError, Stateful, Synced, UndoRecord};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use crate::{
@@ -309,6 +310,21 @@ pub trait Composition: 'static {
         master
     }
 
+    /// Whether a run of this machine can end in a device stop or a [`RunFault`].
+    /// [`System::run_until`] checks this once before the run starts (never per
+    /// instruction) and saves a recovery state when it returns `true` (or on an
+    /// audit table).
+    ///
+    /// Without a recovery mark:
+    /// - A [`RunFault`] returned from [`Self::run_interval`] cannot roll back
+    ///   to a cut; the machine stays provisional and the run returns
+    ///   [`RunOutcome::StateError`]`(`[`StateError::IncompatibleOption`]`(`[`UNDECLARED_FAULT`]`))`.
+    /// - A stop raised through [`Execution::stop_device`] is kept at its own
+    ///   cut and returns [`RunOutcome::DeviceStopped`]. Machines that cannot
+    ///   save a recovery state during `Play` rely on this: a 32X with a Pro
+    ///   cartridge accelerator returns `false` from `S32xProfile::device_can_stop`
+    ///   because `state_refusal` is `Some`, while `admits` still allows `Play`
+    ///   and `run_adapter` can still call `stop_device` on `Receiver::failed()`.
     #[doc(hidden)]
     #[must_use]
     fn device_can_stop(_machine: &Self::Machine) -> bool {
@@ -336,6 +352,22 @@ pub trait Composition: 'static {
             .then_some((from.edge, target.edge))
     }
 
+    /// Domain of a second oscillator whose masters announce boundaries on
+    /// their own grid. It turns on [`JointReceipts`]. A composition has at most
+    /// one: a board with more independent oscillators puts them on one grid.
+    const SECOND_DOMAIN: Option<DomainId> = None;
+
+    /// Order of two instants on the joint timebase of a composition with a
+    /// [`Self::SECOND_DOMAIN`]. The comparison must be exact. Returns `None`
+    /// when either instant is outside the timebase of this machine.
+    fn joint_order(_machine: &Self::Machine, _a: Time, _b: Time) -> Option<Ordering> {
+        None
+    }
+
+    /// Private switch of the observation bank that [`System::run_until`]
+    /// installs for the Mega CD unit under the 32X. It may answer only when
+    /// [`Self::SECOND_DOMAIN`] is declared. The migration step of ADR-0041
+    /// that generalises live probes (step 7) folds it into the public door.
     #[doc(hidden)]
     fn cd_observation_clock(_machine: &Self::Machine) -> Option<(DomainTimebase, bool)> {
         None
@@ -420,6 +452,11 @@ pub trait Exec {
     fn resume_set(&self) -> Option<&ResumeSet> {
         None
     }
+    /// Who runs the render jobs of this run (ADR-0068 §3.1). A board asks for
+    /// it through [`Execution::policy`] and never stores it.
+    fn workers(&self) -> &dyn Workers {
+        &Serial
+    }
 }
 
 /// Keep the caller's observation and recovery policy while the development
@@ -480,6 +517,9 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     fn resume_set(&self) -> Option<&ResumeSet> {
         self.0.resume_set()
     }
+    fn workers(&self) -> &dyn Workers {
+        self.0.workers()
+    }
     #[cfg(test)]
     fn path_hit(&self, path: SchedulerPath) {
         self.0.path_hit(path);
@@ -503,6 +543,105 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     #[cfg(feature = "serial-measurement")]
     fn cd_measurement(&mut self, at: Time, work: crate::measurement::CdWork) {
         self.0.cd_measurement(at, work);
+    }
+}
+
+/// A policy, and who runs the render jobs of its runs (ADR-0068 §3.1).
+///
+/// A family with render jobs ships `WithWorkers<Play>` in place of [`Play`], so
+/// that the number of shipped copies stays the same. That is UNVERIFIED until
+/// the first such family (W2). A family without them keeps [`Play`].
+///
+/// A policy with [`Exec::OBSERVED`] and a run off the fast table use
+/// [`Serial`], whatever this holds. The bytes are the same; only a debugger
+/// could see the difference.
+pub struct WithWorkers<'a, X> {
+    /// The policy that makes every other decision.
+    pub exec: X,
+    pub workers: &'a dyn Workers,
+}
+
+impl<'a, X: Exec> Exec for WithWorkers<'a, X> {
+    type Obs = X::Obs;
+    const OBSERVED: bool = X::OBSERVED;
+    const STEPPED: bool = X::STEPPED;
+    const COUNTED: bool = X::COUNTED;
+
+    fn steps(&self) -> NonZeroU32 {
+        self.exec.steps()
+    }
+    fn table_kind(&self) -> TableKind {
+        self.exec.table_kind()
+    }
+    fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
+        self.exec.calendar_policy_id()
+    }
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.exec.wants_pc_registers(master, pc)
+    }
+    fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
+        self.exec.hooks()
+    }
+    fn run_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.exec.run_hooks()
+    }
+    fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.exec.md_device_hooks()
+    }
+    fn md_hooks(
+        &self,
+        cause: impl FnOnce() -> top_bus::observe::Cause,
+    ) -> impl crate::profile::Hooks + '_ {
+        self.exec.md_hooks(cause)
+    }
+    fn activity(&mut self, master: u8) -> Option<&mut MasterActivity> {
+        self.exec.activity(master)
+    }
+    fn counters(&mut self) -> Option<&mut Counters> {
+        self.exec.counters()
+    }
+    fn observer(&mut self) -> Option<&mut X::Obs> {
+        self.exec.observer()
+    }
+    fn stopping(&self) -> bool {
+        self.exec.stopping()
+    }
+    fn resumed(&self, event: &ProbeEvent) -> bool {
+        self.exec.resumed(event)
+    }
+    fn resume_set(&self) -> Option<&ResumeSet> {
+        self.exec.resume_set()
+    }
+    fn workers(&self) -> &dyn Workers {
+        if X::OBSERVED || self.exec.table_kind() != TableKind::Fast {
+            return &Serial;
+        }
+        self.workers
+    }
+    #[cfg(test)]
+    #[allow(private_interfaces)]
+    fn path_hit(&self, path: SchedulerPath) {
+        self.exec.path_hit(path);
+    }
+    #[cfg(feature = "x32-bench")]
+    const STRUCTURAL: bool = X::STRUCTURAL;
+    #[cfg(feature = "x32-bench")]
+    fn structural(&self, record: crate::structural::Record) {
+        self.exec.structural(record);
+    }
+    #[cfg(feature = "serial-measurement")]
+    const MEASURE: bool = X::MEASURE;
+    #[cfg(feature = "serial-measurement")]
+    fn measurement(&mut self, value: crate::measurement::Measurement) {
+        self.exec.measurement(value);
+    }
+    #[cfg(feature = "serial-measurement")]
+    fn measurement_frame(&mut self, value: crate::measurement::FrameBoundary) {
+        self.exec.measurement_frame(value);
+    }
+    #[cfg(feature = "serial-measurement")]
+    fn cd_measurement(&mut self, at: Time, work: crate::measurement::CdWork) {
+        self.exec.cd_measurement(at, work);
     }
 }
 
@@ -1235,6 +1374,13 @@ pub enum AuditDeclaration {
     },
 }
 
+/// Reason inside [`StateError::IncompatibleOption`] when a run ended with a
+/// [`RunFault`] and the composition does not declare
+/// [`Composition::device_can_stop`]. The machine stays inside the unfinished
+/// run: it refuses to run or save until a state is restored. The observer and
+/// the counters keep what the unfinished run recorded.
+pub const UNDECLARED_FAULT: &str = "Composition::device_can_stop is not declared";
+
 /// A fallible composition's reason for stopping before an exclusive edge.
 #[derive(Debug, Eq, PartialEq)]
 pub enum RunFault {
@@ -1338,6 +1484,17 @@ impl Boundary {
         }
     }
 
+    /// Whether a joint history keeps this boundary at a cut. `order` compares
+    /// its instant with the cut. At the cut a handler entry stays, because the
+    /// handler has not run, and an instruction end is consumed.
+    const fn stays(&self, order: Ordering) -> bool {
+        match order {
+            Ordering::Greater => true,
+            Ordering::Equal => self.handler.is_some(),
+            Ordering::Less => false,
+        }
+    }
+
     pub(crate) fn handler_fact(self) -> Option<top_bus::observe::ObservationFact> {
         let (pc, accepted_at) = self.handler?;
         Some(top_bus::observe::ObservationFact::handler(
@@ -1380,11 +1537,14 @@ impl Boundary {
 }
 
 /// Read-only view of a boundary announced by an earlier commit.
+///
+/// [`Self::hit`] and [`Self::handler_fact`] serve loops that match the
+/// announcements themselves.
 #[derive(Clone, Copy)]
 pub struct Receipt(Boundary);
 
 impl Receipt {
-    /// Announced instant in the pass's reference domain.
+    /// Announced instant, in the domain of the clock that announced it.
     #[must_use]
     pub const fn at(self) -> Time {
         self.0.at
@@ -1406,6 +1566,20 @@ impl Receipt {
     #[must_use]
     pub fn accepted_at(self) -> Option<Time> {
         self.0.handler.and_then(|(_, accepted_at)| accepted_at)
+    }
+
+    /// Stop candidate for an observer that matched this announcement. Its cut
+    /// is the announced instant.
+    #[must_use]
+    pub fn hit<R>(self, reason: R) -> Hit<R> {
+        self.0.hit(reason)
+    }
+
+    /// Observation fact of an announced handler entry. Returns `None` for an
+    /// instruction end and for a master without a CPU source.
+    #[must_use]
+    pub fn handler_fact(self) -> Option<top_bus::observe::ObservationFact> {
+        self.0.handler_fact()
     }
 }
 
@@ -1431,7 +1605,7 @@ impl ReceiptUpdate {
 /// Keep it with the current machine history and clear it on history replacement.
 /// The [`run`](crate::run) module explains when to keep one and when to use the
 /// history of the system.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Receipts {
     domain: Option<DomainId>,
     boundaries: Boundaries,
@@ -1500,6 +1674,133 @@ impl Receipts {
         let entry = RunMark::take(policy);
         match_announced(policy, &self.boundaries, target.edge, &entry)
     }
+}
+
+/// Local slots available to the masters of a second reference domain.
+pub const MAX_SECOND_MASTERS: usize = 3;
+
+const _: () = assert!(CD_SLOTS <= MAX_SECOND_MASTERS);
+
+/// Accepted boundary history of a composition with a
+/// [`Composition::SECOND_DOMAIN`]: the receipts of the reference domain and
+/// those of the second one, retained at one cut.
+///
+/// Take it with [`System::joint_receipts`], lend it to each pass with
+/// [`Execution::with_joint_matches`], update it with [`Self::accept`] and
+/// publish it with
+/// [`MachineAccess::accept_joint_receipts`](crate::MachineAccess::accept_joint_receipts).
+#[derive(Clone)]
+pub struct JointReceipts {
+    reference: Receipts,
+    second: SecondHistory,
+    epoch: u64,
+    cut: Time,
+}
+
+impl JointReceipts {
+    /// Receipts of the reference domain alone.
+    #[must_use]
+    pub const fn reference(&self) -> &Receipts {
+        &self.reference
+    }
+
+    /// View the retained announcements of both domains.
+    ///
+    /// They are not in time order: those of the reference domain come first,
+    /// whatever their instants. A caller that needs the earliest one compares
+    /// them with [`Composition::joint_order`].
+    pub fn announcements(&self) -> impl Iterator<Item = Receipt> + '_ {
+        self.reference.announcements().chain(
+            self.second
+                .boundaries
+                .iter()
+                .flatten()
+                .flatten()
+                .copied()
+                .map(Receipt),
+        )
+    }
+
+    /// Whether an instruction end of this slot of the second domain is still
+    /// announced. Returns `false` for a slot outside [`MAX_SECOND_MASTERS`].
+    #[must_use]
+    pub fn second_instruction_end_announced(&self, slot: u8) -> bool {
+        self.second
+            .boundaries
+            .get(usize::from(slot))
+            .is_some_and(|[end, _]| end.is_some())
+    }
+
+    /// Accept the updates of the pass that started from these receipts and
+    /// whose machine prefix, up to the exclusive `cut`, was retained. The cut
+    /// can be in either domain.
+    ///
+    /// An announcement after the cut stays. At the cut a handler entry stays,
+    /// because the handler has not run, and an instruction end is consumed.
+    ///
+    /// Returns `false` and changes nothing when the composition has no second
+    /// domain, when an update is from another domain, or when
+    /// [`Composition::joint_order`] does not know the cut or an announcement.
+    #[must_use]
+    pub fn accept<C: Composition>(
+        &mut self,
+        machine: &C::Machine,
+        reference: &ReceiptUpdate,
+        second: &SecondReceiptUpdate,
+        cut: Time,
+    ) -> bool {
+        if C::SECOND_DOMAIN.is_none()
+            || second.domain != C::SECOND_DOMAIN
+            || reference.domain != C::reference_domain(machine)
+            || self.reference.domain != Some(reference.domain)
+            || C::joint_order(machine, cut, cut).is_none()
+        {
+            return false;
+        }
+        // `None` refuses the update. Both histories are complete before either
+        // is stored.
+        let retain = |slot: &mut Option<Boundary>| {
+            if let Some(boundary) = *slot
+                && !boundary.stays(C::joint_order(machine, boundary.at, cut)?)
+            {
+                *slot = None;
+            }
+            Some(())
+        };
+        let mut boundaries = self.reference.boundaries;
+        for (old, new) in boundaries.iter_mut().zip(&reference.boundaries) {
+            *old = new.or(*old);
+        }
+        let mut history = second.history;
+        if boundaries
+            .iter_mut()
+            .chain(history.boundaries.iter_mut().flatten())
+            .try_for_each(retain)
+            .is_none()
+        {
+            return false;
+        }
+        self.reference.boundaries = boundaries;
+        self.reference.irq_at = reference.irq_at;
+        self.second = history;
+        self.cut = cut;
+        true
+    }
+}
+
+/// Proposed receipts of the second reference domain from a finished pass. They
+/// include those the pass started from.
+pub struct SecondReceiptUpdate {
+    domain: Option<DomainId>,
+    history: SecondHistory,
+}
+
+/// Observations of a finished pass on two reference domains.
+pub struct JointReport<R> {
+    /// Report of the pass, with the receipt update of the reference domain.
+    pub pass: PassReport<R>,
+    /// Receipt update of the second domain.
+    pub second: SecondReceiptUpdate,
 }
 
 /// A device fault that ends execution at an exclusive edge.
@@ -1655,18 +1956,21 @@ impl<'a, X: Exec> Execution<'a, X> {
         }
     }
 
-    pub(crate) fn seed_cd(&mut self, history: &CdHistory, from: Option<Time>) {
-        let cd = self.cd.as_mut().expect("combined observation bank");
-        cd.history = *history;
-        cd.from = from;
+    fn seed_cd(&mut self, history: &SecondHistory) {
+        self.cd.as_mut().expect("combined observation bank").history = *history;
     }
 
-    fn seed_cd_for<C: Composition>(&mut self, machine: &C::Machine, history: &CdHistory) {
+    /// Drop hits whose cut is before the domain-qualified entry of the pass.
+    pub(crate) fn bound_cd(&mut self, from: Time) {
+        self.cd.as_mut().expect("combined observation bank").from = Some(from);
+    }
+
+    fn seed_cd_for<C: Composition>(&mut self, machine: &C::Machine, history: &SecondHistory) {
         if X::STEPPED
             && let Some((timebase, reverse)) = C::cd_observation_clock(machine)
         {
             self.install_cd(timebase, reverse);
-            self.seed_cd(history, None);
+            self.seed_cd(history);
         }
     }
 
@@ -1792,6 +2096,63 @@ impl<'a, X: Exec> Execution<'a, X> {
         }
         self.with_matches();
         self
+    }
+
+    /// Configure stop collection as [`Self::with_rule_matches`] does, for a
+    /// composition with a [`Composition::SECOND_DOMAIN`]. The pass then also
+    /// carries the announcements of the second domain; end it with
+    /// [`Self::finish_joint`].
+    ///
+    /// `from` is the entry edge in the reference domain. [`Pass::Armed`] does
+    /// not lower the scheduler target here, because an edge of one domain cannot
+    /// bound the other. The loop scans, picks its cut with
+    /// [`Composition::joint_order`] and replays up to it.
+    ///
+    /// The observer is not offered the live probes of the second domain. The
+    /// composition matches those itself.
+    #[must_use]
+    pub fn with_joint_matches<C: Composition, R>(
+        mut self,
+        from: u64,
+        pass: Pass,
+        receipts: &JointReceipts,
+    ) -> Self
+    where
+        X::Obs: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self = self.with_rule_matches(from, pass, &receipts.reference);
+        if let Some(domain) = C::SECOND_DOMAIN {
+            if self.cd.is_none() {
+                // Only the Mega CD unit's probes and entry cut read the
+                // timebase, and that unit installs the bank with its own.
+                self.install_cd(DomainTimebase::new(top_time::Epoch::NTSC_CD), false);
+            }
+            self.seed_cd(&receipts.second);
+            if let Some(bank) = &mut self.cd {
+                bank.domain = domain;
+            }
+        }
+        self
+    }
+
+    /// Finish a pass set up by [`Self::with_joint_matches`] and return its
+    /// report with the receipt updates of both domains.
+    #[must_use]
+    pub fn finish_joint(mut self) -> JointReport<Reason<X>> {
+        let second = self.cd.take().map_or(
+            SecondReceiptUpdate {
+                domain: None,
+                history: SecondHistory::EMPTY,
+            },
+            |bank| SecondReceiptUpdate {
+                domain: Some(bank.domain),
+                history: bank.history,
+            },
+        );
+        JointReport {
+            pass: self.finish(),
+            second,
+        }
     }
 
     /// Finish the interval and return the collected report and receipt update.
@@ -1980,7 +2341,67 @@ impl<X: Exec> Execution<'_, X> {
         self.irq_at[slot] = None;
     }
 
+    /// Announce a boundary of a master that runs on the second domain, like
+    /// [`Self::announce_boundary`]. `slot` is its local slot in the history,
+    /// `master` the ID that observers see and `at` an edge of the second domain.
+    ///
+    /// Returns `false` and records nothing for a slot outside
+    /// [`MAX_SECOND_MASTERS`], or when [`Self::with_joint_matches`] did not
+    /// set up a second domain.
+    #[must_use]
+    pub fn announce_second_boundary(
+        &mut self,
+        slot: u8,
+        master: u8,
+        at: u64,
+        handler_pc: Option<u32>,
+    ) -> bool {
+        let slot = usize::from(slot);
+        let Some(bank) = self.cd.as_mut().filter(|_| slot < MAX_SECOND_MASTERS) else {
+            return false;
+        };
+        bank.history.boundaries[slot][usize::from(handler_pc.is_some())] =
+            Some(Boundary::with_time(
+                master,
+                Time {
+                    domain: bank.domain,
+                    edge: at,
+                },
+                handler_pc,
+                bank.history.irq_at[slot],
+            ));
+        true
+    }
+
+    /// Record when a master of the second domain accepted the interrupt it is
+    /// entering, or clear it, like [`Self::set_interrupt_acceptance`].
+    /// `accepted` is an edge of the second domain.
+    ///
+    /// Returns `false` and records nothing in the cases of
+    /// [`Self::announce_second_boundary`].
+    #[must_use]
+    pub fn set_second_interrupt_acceptance(&mut self, slot: u8, accepted: Option<u64>) -> bool {
+        let slot = usize::from(slot);
+        let Some(bank) = self.cd.as_mut().filter(|_| slot < MAX_SECOND_MASTERS) else {
+            return false;
+        };
+        bank.history.irq_at[slot] = accepted.map(|edge| Time {
+            domain: bank.domain,
+            edge,
+        });
+        true
+    }
+
     /// Record a device fault from `source` and lower the stop bound to its edge.
+    ///
+    /// In [`System::run_until`], a run with a recovery mark replays the prefix
+    /// before `at` and rolls back if an earlier stop or fault appears. A run
+    /// without a recovery mark commits `at` and returns
+    /// [`RunOutcome::DeviceStopped`] directly; this keeps live `Play` stops
+    /// working on machines that cannot save a recovery state (such as a 32X
+    /// with a Pro cartridge accelerator, where `state_refusal` is `Some` and
+    /// `device_can_stop` returns `false`, yet `run_adapter` may still call
+    /// `stop_device` on `Receiver::failed()`).
     #[inline]
     pub fn stop_device(&mut self, at: u64, source: top_bus::SourceId, error: top_bus::DeviceError) {
         self.stop_at = self.stop_at.min(at);
@@ -2446,11 +2867,12 @@ fn probe_site(event: ProbeEvent, master: u8, accepted_at: Option<Time>) -> StopS
 /// The combined pass lends this bank alongside the existing MX execution.
 /// It is observer scratch and is never part of a standalone or combined save.
 pub(crate) struct CdObservations {
+    domain: DomainId,
     timebase: DomainTimebase,
     table: &'static ResourceTable,
     reverse: bool,
-    masters: [CdMasterHistory; CD_SLOTS],
-    history: CdHistory,
+    masters: [CdMasterHistory; MAX_SECOND_MASTERS],
+    history: SecondHistory,
     from: Option<Time>,
 }
 
@@ -2460,26 +2882,28 @@ struct CdMasterHistory {
     ordinals: [(u64, u64); 7],
 }
 
+/// Announcements and interrupt context of the masters of a second domain.
 #[derive(Clone, Copy)]
-pub(crate) struct CdHistory {
-    pub(crate) boundaries: [[Option<Boundary>; 2]; CD_SLOTS],
-    irq_at: [Option<Time>; CD_SLOTS],
+pub(crate) struct SecondHistory {
+    pub(crate) boundaries: [[Option<Boundary>; 2]; MAX_SECOND_MASTERS],
+    irq_at: [Option<Time>; MAX_SECOND_MASTERS],
 }
 
-impl CdHistory {
+impl SecondHistory {
     const EMPTY: Self = Self {
-        boundaries: [[None; 2]; CD_SLOTS],
-        irq_at: [None; CD_SLOTS],
+        boundaries: [[None; 2]; MAX_SECOND_MASTERS],
+        irq_at: [None; MAX_SECOND_MASTERS],
     };
 }
 
 impl CdObservations {
     pub(crate) const fn new(timebase: DomainTimebase, kind: TableKind, reverse: bool) -> Self {
         Self {
+            domain: DomainId::Cd,
             timebase,
             table: ids::tables(kind).1,
             reverse,
-            history: CdHistory::EMPTY,
+            history: SecondHistory::EMPTY,
             from: None,
             masters: [const {
                 CdMasterHistory {
@@ -2487,7 +2911,7 @@ impl CdObservations {
                     last_commit: None,
                     ordinals: [(u64::MAX, 0); 7],
                 }
-            }; CD_SLOTS],
+            }; MAX_SECOND_MASTERS],
         }
     }
 }
@@ -2713,7 +3137,7 @@ impl<X: Exec> CdEvents<'_, '_, X> {
 #[derive(Clone, Copy)]
 pub(crate) struct BoundaryHistory {
     pub(crate) epoch: u64,
-    pub(crate) cd: CdHistory,
+    pub(crate) cd: SecondHistory,
     pub(crate) boundaries: Boundaries,
     pub(crate) irq_at: [Option<Time>; MAX_MASTERS],
 }
@@ -2728,7 +3152,7 @@ impl BoundaryHistory {
     const fn new(epoch: u64) -> Self {
         Self {
             epoch,
-            cd: CdHistory::EMPTY,
+            cd: SecondHistory::EMPTY,
             boundaries: [None; MAX_MASTERS * 2],
             irq_at: [None; MAX_MASTERS],
         }
@@ -2744,22 +3168,50 @@ impl BoundaryHistory {
         self.irq_at = irq_at;
     }
 
-    pub(crate) fn retain_exact<X: Exec>(&mut self, run: &Execution<'_, X>, cut: Time) {
-        let Some(cd) = &run.cd else {
-            self.retain(&run.boundaries, run.irq_at, run.time(run.target));
-            return;
-        };
-        let keep = |b: &Boundary| match cd.timebase.cmp(b.at, cut) {
-            Ordering::Greater => true,
-            Ordering::Equal => b.handler.is_some(),
-            Ordering::Less => false,
-        };
-        for (old, new) in self.boundaries.iter_mut().zip(&run.boundaries) {
-            *old = new.or(*old).filter(keep);
+    /// Accept the announcements of a run without an observation bank. Such a
+    /// run announces nothing in the second domain, but it consumes what an
+    /// earlier stoppable run left there. `reference_cut` is the cut on the
+    /// reference grid.
+    #[inline]
+    fn retain_plain<C: Composition, X: Exec>(
+        &mut self,
+        machine: &C::Machine,
+        run: &Execution<'_, X>,
+        reference_cut: Time,
+        cut: Time,
+    ) {
+        if C::SECOND_DOMAIN.is_some() {
+            self.retain_joint(run, |b| {
+                // The timebase of a machine is fixed, so an instant outside it
+                // is owed to nobody.
+                C::joint_order(machine, b.at, cut).is_some_and(|order| b.stays(order))
+            });
+        } else {
+            self.retain(&run.boundaries, run.irq_at, reference_cut);
         }
-        self.cd = cd.history;
+    }
+
+    fn retain_exact<C: Composition, X: Exec>(
+        &mut self,
+        machine: &C::Machine,
+        run: &Execution<'_, X>,
+        cut: Time,
+    ) {
+        if let Some(cd) = &run.cd {
+            self.cd = cd.history;
+            self.retain_joint(run, |b| b.stays(cd.timebase.cmp(b.at, cut)));
+        } else {
+            self.retain_plain::<C, X>(machine, run, run.time(run.target), cut);
+        }
+    }
+
+    /// Merge the reference announcements of a run, then filter both histories.
+    fn retain_joint<X: Exec>(&mut self, run: &Execution<'_, X>, keep: impl Fn(&Boundary) -> bool) {
+        for (old, new) in self.boundaries.iter_mut().zip(&run.boundaries) {
+            *old = new.or(*old).filter(&keep);
+        }
         for b in self.cd.boundaries.iter_mut().flatten() {
-            *b = b.filter(keep);
+            *b = b.filter(&keep);
         }
         self.irq_at = run.irq_at;
     }
@@ -2829,8 +3281,8 @@ impl<C: Composition> System<C> {
     /// result with
     /// [`MachineAccess::accept_receipts`](crate::MachineAccess::accept_receipts).
     /// A composition that never calls `run_until` may hold its own [`Receipts`]
-    /// instead. Never use both for the same machine. The copy leaves out the
-    /// second history of a composition with two reference domains.
+    /// instead. Never use both for the same machine. A composition with a
+    /// [`Composition::SECOND_DOMAIN`] uses [`Self::joint_receipts`].
     #[must_use]
     pub fn receipts(&self) -> Receipts {
         let mut receipts = Receipts::new();
@@ -2842,11 +3294,48 @@ impl<C: Composition> System<C> {
         receipts
     }
 
+    /// Copy of the receipts accepted at the published cut in both reference
+    /// domains. Empty when they belong to an older debug epoch. Without a
+    /// [`Composition::SECOND_DOMAIN`] the second history is always empty.
+    ///
+    /// Publish the result of a stoppable run with
+    /// [`MachineAccess::accept_joint_receipts`](crate::MachineAccess::accept_joint_receipts).
+    #[must_use]
+    pub fn joint_receipts(&self) -> JointReceipts {
+        JointReceipts {
+            reference: self.receipts(),
+            second: if self.receipts.epoch == self.debug_epoch {
+                self.receipts.cd
+            } else {
+                SecondHistory::EMPTY
+            },
+            epoch: self.debug_epoch,
+            cut: self.cut(),
+        }
+    }
+
+    pub(crate) fn accept_joint_receipts(&mut self, receipts: &JointReceipts) -> bool {
+        if self.machine.canonical().is_err()
+            || C::SECOND_DOMAIN.is_none()
+            || receipts.epoch != self.debug_epoch
+            || C::joint_order(&self.machine.sys, receipts.cut, self.cut()) != Some(Ordering::Equal)
+        {
+            return false;
+        }
+        self.receipts = BoundaryHistory {
+            epoch: receipts.epoch,
+            cd: receipts.second,
+            boundaries: receipts.reference.boundaries,
+            irq_at: receipts.reference.irq_at,
+        };
+        true
+    }
+
     pub(crate) fn accept_receipts(&mut self, update: &ReceiptUpdate) -> bool {
         let cut = self.cut();
         if self.machine.canonical().is_err()
             || update.domain != cut.domain
-            || C::cd_observation_clock(&self.machine.sys).is_some()
+            || C::SECOND_DOMAIN.is_some()
         {
             return false;
         }
@@ -2863,9 +3352,15 @@ impl<C: Composition> System<C> {
 
     /// Advance to an exclusive target with the session's recovery workspace.
     ///
-    /// # Panics
-    /// A composition reporting a strict stop must support recovery and replay
-    /// its committed prefix without a second, earlier stop.
+    /// If [`Composition::run_interval`] returns a [`RunFault`] without a
+    /// recovery mark (when [`Composition::device_can_stop`] returned `false`
+    /// and the table is not an audit table), the machine stays provisional and
+    /// this returns
+    /// [`RunOutcome::StateError`]`(`[`StateError::IncompatibleOption`]`(`[`UNDECLARED_FAULT`]`))`.
+    /// A stop raised through [`Execution::stop_device`] replays to its prefix
+    /// when a recovery mark exists, or commits the stop's own cut and returns
+    /// [`RunOutcome::DeviceStopped`] when no mark exists (for machines that
+    /// cannot save a recovery state during `Play`).
     pub fn run_until<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -2925,6 +3420,9 @@ impl<C: Composition> System<C> {
             return RunOutcome::StateError(error);
         }
         let mark = recover.then(|| RunMark::take(exec));
+        debug_assert!(
+            C::SECOND_DOMAIN.is_some() || C::cd_observation_clock(&self.machine.sys).is_none()
+        );
         self.validate_receipts();
         let mut run = Execution::new_reference(
             exec,
@@ -2940,9 +3438,9 @@ impl<C: Composition> System<C> {
         if let Err((cut, fault)) =
             C::run_interval(&mut self.machine.sys, &mut run, reference_from, target)
         {
-            let mark = mark
-                .as_ref()
-                .expect("a fallible composition saves recovery");
+            let Some(mark) = &mark else {
+                return RunOutcome::StateError(StateError::IncompatibleOption(UNDECLARED_FAULT));
+            };
             return match self.retain_fault_prefix(
                 &mut run,
                 recovery,
@@ -2973,15 +3471,34 @@ impl<C: Composition> System<C> {
             );
         }
         if X::STEPPED && run.cd.is_some() {
-            self.receipts.retain_exact(&run, target);
-        } else {
             self.receipts
-                .retain(&run.boundaries, run.irq_at, run.time(reference_target));
+                .retain_exact::<C, X>(&self.machine.sys, &run, target);
+        } else {
+            self.receipts.retain_plain::<C, X>(
+                &self.machine.sys,
+                &run,
+                run.time(reference_target),
+                target,
+            );
         }
         self.machine.set_cut(target);
         RunOutcome::Reached(target)
     }
 
+    /// Finalise a run that called [`Execution::stop_device`].
+    ///
+    /// With a recovery mark, replay rolls back to `recovery` and shrinks `cut`
+    /// until the prefix completes without an earlier stop or fault. Without a
+    /// mark, keep the stop at its own cut and return
+    /// [`RunOutcome::DeviceStopped`] rather than [`UNDECLARED_FAULT`]: a
+    /// machine that cannot save a recovery state in `Play` still needs this
+    /// path. Specifically, on a 32X with a Pro cartridge accelerator
+    /// (`orfx` / `cartfx-hur` / `live-m92`), `S32xProfile::state_refusal`
+    /// returns `Some`, `device_can_stop` returns `false`, and `admits` still
+    /// permits `Play` (`!X::STEPPED && kind == TableKind::Fast`); `run_serial`
+    /// enters `run_adapter` (`GRID == true`), which calls `exec.stop_device`
+    /// (`driver.rs:1375`, `1407`, `3447`) if `Receiver::push` overflows its
+    /// queue (`CAPACITY = 64`).
     fn retain_device_stop<X: Exec>(
         &mut self,
         run: &mut Execution<'_, X>,
@@ -3032,7 +3549,8 @@ impl<C: Composition> System<C> {
                     stop = earlier;
                     continue;
                 }
-                self.receipts.retain_exact(&retained, cut);
+                self.receipts
+                    .retain_exact::<C, X>(&self.machine.sys, &retained, cut);
                 break;
             }
         }
@@ -3083,7 +3601,8 @@ impl<C: Composition> System<C> {
             self.machine.begin_provisional();
             match C::run_interval(&mut self.machine.sys, &mut retained, reference_from, stop.0) {
                 Ok(()) if retained.device_stop.is_none() => {
-                    self.receipts.retain_exact(&retained, stop.0);
+                    self.receipts
+                        .retain_exact::<C, X>(&self.machine.sys, &retained, stop.0);
                     self.machine.set_cut(stop.0);
                     return Ok(stop);
                 }
@@ -3123,6 +3642,28 @@ impl<C: Composition> System<C> {
         top_state::save(&mut self.machine, slot)
     }
 
+    /// [`Self::save`] into a slot that holds an older cut, with the way back to
+    /// that cut (ADR-0071 §3).
+    ///
+    /// # Errors
+    /// Refuses a provisional cut and an empty or incompatible slot.
+    pub fn save_with_undo(
+        &mut self,
+        slot: &mut Slot<C::Machine>,
+    ) -> Result<UndoRecord, StateError> {
+        self.check_state_support()?;
+        top_state::save_with_undo(&mut self.machine, slot)
+    }
+
+    /// Take a slot back by one record. The machine changes at the next
+    /// [`Self::load`].
+    ///
+    /// # Errors
+    /// Refuses a record that does not fit the slot, which is then unchanged.
+    pub fn undo(&self, slot: &mut Slot<C::Machine>, record: &UndoRecord) -> Result<(), StateError> {
+        top_state::undo(&self.machine, slot, record)
+    }
+
     /// # Errors
     /// Rejects snapshots with a different identity or invalid state.
     pub fn load(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
@@ -3153,34 +3694,6 @@ impl<C: Composition> System<C> {
         let mut scratch = self.state_scratch();
         let cache = HashCache::new(&self.machine, &mut scratch);
         (scratch, cache)
-    }
-
-    /// Encode a Positional keyframe and return the mark for subsequent deltas.
-    ///
-    /// # Errors
-    /// Refuses a short output or a provisional cut.
-    pub fn positional_checkpoint(
-        &mut self,
-        out: &mut [u8],
-        scratch: &mut Scratch<C::Machine>,
-    ) -> Result<Pending, StateError> {
-        self.check_state_support()?;
-        top_state::positional_checkpoint(&mut self.machine, out, scratch)
-    }
-
-    /// Offer the F2 dirty pages and scalars as replacement ranges in a
-    /// Positional image. The mark is acknowledged just like a typed delta.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut.
-    pub fn positional_delta(
-        &mut self,
-        cursor: &Cursor,
-        out: &mut impl Put,
-        scratch: &mut Scratch<C::Machine>,
-    ) -> Result<Pending, StateError> {
-        self.check_state_support()?;
-        top_state::positional_delta(&mut self.machine, cursor, out, scratch)
     }
 
     pub(crate) fn check_state_support(&self) -> Result<(), StateError> {
@@ -3528,6 +4041,58 @@ mod tests {
         Time {
             domain: DomainId::Cd,
             edge,
+        }
+    }
+
+    /// Lists the declarations only: `cd_observation_clock` needs a machine, so
+    /// each run of a debug build checks it against the declaration instead.
+    #[test]
+    fn only_the_mega_cd_unit_declares_a_second_domain() {
+        macro_rules! second_domains {
+            ($($composition:ty),* $(,)?) => {
+                [$((stringify!($composition), <$composition as Composition>::SECOND_DOMAIN)),*]
+            };
+        }
+        for (name, domain) in second_domains![crate::MdCd, crate::S32xCd] {
+            assert_eq!(domain, Some(DomainId::Cd), "{name}");
+        }
+        for (name, domain) in second_domains![
+            crate::Md,
+            crate::S32x,
+            crate::x32::S32xProfile<true>,
+            crate::x32::S32xProfile<false, false>,
+            crate::x32::S32xProfile<true, false>,
+            crate::x32::S32xPeer,
+            crate::x32::S32xPeer<true>,
+            crate::a2600::A2600,
+            crate::a5200::A5200,
+            crate::a7800::A7800,
+            crate::gb::Gb,
+            crate::gb::pair::GbPair,
+            crate::gb::dmg07::GbQuad,
+            crate::gba::Gba,
+            crate::gba::link::GbaLink,
+            crate::jag::Jag,
+            crate::lynx::Lynx,
+            crate::lynx::link::LynxLink,
+            crate::neogeo::NeoGeo,
+            crate::nes::Nes,
+            crate::ngcd::Ngcd,
+            crate::ngp::Ngp,
+            crate::pce::Pce,
+            crate::pcfx::Pcfx,
+            crate::sms::GgPair,
+            crate::sms::Sms,
+            crate::snes::Snes,
+        ] {
+            assert_eq!(domain, None, "{name}");
+        }
+        #[cfg(feature = "md-bench")]
+        for (name, domain) in second_domains![
+            crate::md::benchmark::MdCpuOnly,
+            crate::md::benchmark::MdWithDormantMaster,
+        ] {
+            assert_eq!(domain, None, "{name}");
         }
     }
 

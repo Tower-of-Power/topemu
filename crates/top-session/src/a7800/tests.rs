@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use top_core::{
-    SubmitError,
     a7800::A7800StateExt,
     cartridge::a7800::{Controller, Region},
 };
@@ -43,53 +42,36 @@ fn step(session: &mut A7800Session) {
 }
 
 #[test]
-fn compatibility_movie_replays_through_handoff_and_detected_tia_fields() {
+fn compatibility_handoff_and_detected_tia_fields() {
     use top_core::{a7800::FrameEnd, av::SourceId};
 
-    let launch = || {
-        let board = System::a7800_compatibility_fixture(NonZeroU64::MIN).unwrap();
-        A7800Session::from_system(board, [0; 32])
-    };
-    let mut recorded = launch();
-    recorded.begin_movie().unwrap();
-    step(&mut recorded);
-    let handoff = recorded.system.a7800_boundary().unwrap();
+    let launch = || A7800Session::compatibility_fixture(NonZeroU64::MIN).unwrap();
+    let mut session = launch();
+    step(&mut session);
+    let handoff = session.system.a7800_boundary().unwrap();
     assert_eq!(handoff.reason, FrameEnd::Atari2600HandOff);
     assert!(!handoff.aligned);
-    assert!(recorded.tia_regime());
-    assert_eq!(recorded.av_info().width, 160);
-    assert!(recorded.digests().is_none());
+    assert!(session.tia_regime());
+    assert_eq!(session.av_info().width, 160);
+    assert!(session.digests().is_none());
 
-    recorded
+    session
         .push_event(HostEvent {
-            at: Some(recorded.cut()),
+            at: Some(session.cut()),
             kind: HostEventKind::AtariPause { pressed: true },
         })
         .unwrap();
-    let first = run(&mut recorded);
-    assert_eq!(recorded.native_field().unwrap().source, SourceId::Tia);
-    let second = run(&mut recorded);
-    assert!(recorded.last_field.unwrap().aligned);
+    run(&mut session);
+    assert_eq!(session.native_field().unwrap().source, SourceId::Tia);
+    run(&mut session);
+    assert!(session.last_field.unwrap().aligned);
     assert_eq!(
-        recorded
+        session
             .system
             .a7800_peek(top_core::a7800::BusMaster::Sally, 0x8f)
             & 8,
         0
     );
-
-    let movie = A7800Movie::decode(&recorded.finish_movie().unwrap().encode().unwrap()).unwrap();
-    assert!(movie.restore_start(&mut fixture(|_| {})).is_err());
-    let mut replay = launch();
-    movie.restore_start(&mut replay).unwrap();
-    step(&mut replay);
-    assert_eq!(replay.system.a7800_boundary(), Some(handoff));
-    let mut cursor = 0;
-    movie.replay_due(&mut replay, &mut cursor).unwrap();
-    assert_eq!(cursor, 1);
-    assert_eq!(run(&mut replay), first);
-    assert_eq!(run(&mut replay), second);
-    assert_eq!(recorded.state_hash(), replay.state_hash());
 
     let mut claim = launch();
     claim.qualification.catalogued = true;
@@ -127,6 +109,27 @@ fn rewind_and_prediction_keep_the_authoritative_cut_and_digests() {
 }
 
 #[test]
+fn a_power_cycle_empties_the_history_and_the_next_cuts_are_kept() {
+    let mut session = fixture(|_| {});
+    assert!(session.configure_rewind(8 << 20, 4));
+    for _ in 0..2 {
+        run(&mut session);
+        session.capture_rewind().unwrap().unwrap();
+    }
+    let instance = NonZeroU64::new(2).unwrap();
+    let new = A7800Session::dma_fixture(Config::default(), instance).unwrap();
+    session.system = new.system;
+    session.states.power_cycled(&session.system);
+    assert_eq!(session.rewind_available(), 0);
+    run(&mut session);
+    let first = session.state_hash().unwrap();
+    session.capture_rewind().unwrap().unwrap();
+    run(&mut session);
+    session.rewind(1).unwrap();
+    assert_eq!(session.state_hash().unwrap(), first);
+}
+
+#[test]
 fn a_rewind_cut_keeps_the_picture_as_packed_codes() {
     let mut session = fixture(|_| {});
     assert!(session.configure_rewind(8 << 20, 4));
@@ -144,13 +147,98 @@ fn a_rewind_cut_keeps_the_picture_as_packed_codes() {
 
     run(&mut session);
     session.rewind(1).unwrap();
-    assert!(session.picture.codes == codes);
+    assert_eq!(session.picture.codes, codes);
     let back = session.retained_picture().unwrap();
     assert_eq!(
         (back.width, back.height, back.pitch, back.field.copied()),
         shape
     );
-    assert!(back.pixels == pixels.as_slice());
+    assert_eq!(back.pixels, pixels.as_slice());
+}
+
+#[test]
+fn a_non_speculative_load_clears_the_pre_load_picture() {
+    use super::debug::mutation::RIOT_RAM;
+    use top_host_api::{RegisterPoke, Rule, RuleSelector, SourceId};
+
+    let slot_thumb = |picture: Option<top_host_api::FrameRef<'_>>| {
+        let slot = crate::wrap_slot(0, [0; 32], "test", picture, &[]).unwrap();
+        let mut dir = top_state::file::Directory::new(128);
+        crate::inspect_slot(&slot, &mut dir)
+            .unwrap()
+            .thumbnail_rgb
+            .to_vec()
+    };
+
+    // Run a copy of the synthetic fixture with P0C1 set to $84 instead of $3f
+    // so its picture differs from the default live session's frame. Place it
+    // in RIOT RAM at $0480, which stays mapped both before and after INPTCTRL
+    // enables MARIA (unlike $1800 SRAM, which is open bus while MARIA is off).
+    let alt_program = [
+        0xa9, 0x02, 0x85, 0x08, // Enable MARIA.
+        0xa9, 0x07, 0x85, 0x08, // Lock MARIA and select the cartridge.
+        0xa9, 0x01, 0x8d, 0x00, 0x80, // Select cartridge bank 1.
+        0xa9, 0xc0, 0x85, 0x2c, // DPPH = $C0.
+        0xa9, 0x00, 0x85, 0x30, // DPPL = $00.
+        0xa9, 0x40, 0x85, 0x3c, // Enable DMA.
+        0xa9, 0x84, 0x85, 0x21, // P0C1 = $84 (different from default $3f).
+        0x4c, 0x29, 0xf0, // Jump to the fixture's idle loop.
+    ];
+    let mut target = fixture(|_| {});
+    let cpu = SourceId(0);
+    let debug = target.open_debugger().unwrap();
+    let entry = debug
+        .set_rule(Rule {
+            source: cpu,
+            selector: RuleSelector::Instruction { pc: 0xf000 },
+        })
+        .unwrap();
+    target.edit_memory(RIOT_RAM, 0, &alt_program).unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut target) else {
+        panic!("no stop at the first opcode");
+    };
+    assert_eq!(stop.stops[0].rule_id, entry);
+    target.clear_rule(entry).unwrap();
+    target
+        .poke_registers(&[RegisterPoke {
+            master: cpu,
+            name: "PC",
+            value: 0x0480,
+        }])
+        .unwrap();
+    run(&mut target);
+    let target_thumb = slot_thumb(target.retained_picture());
+    assert!(
+        target_thumb.iter().any(|&b| b != 0),
+        "loaded state picture must not be black"
+    );
+    let target_hash = target.state_hash();
+
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let saved = target.save_bytes(context).unwrap();
+        let mut live = fixture(|_| {});
+        run(&mut live);
+        let before_thumb = slot_thumb(live.retained_picture());
+        assert!(
+            before_thumb.iter().any(|&b| b != 0),
+            "live picture must not be black"
+        );
+        assert_ne!(before_thumb, target_thumb);
+
+        // A rejected load leaves the live picture intact.
+        assert!(live.load_bytes(context, &saved[..saved.len() - 1]).is_err());
+        assert_eq!(slot_thumb(live.retained_picture()), before_thumb);
+
+        // A non-speculative load clears the pre-load picture so a save right
+        // after the load carries no stale frame and top-runtime's loaded-slot
+        // thumbnail fallback can take effect.
+        assert!(!live.speculative);
+        live.load_bytes(context, &saved).unwrap();
+        assert_eq!(live.state_hash(), target_hash);
+        assert!(live.retained_picture().is_none());
+        assert!(live.picture.codes.is_empty());
+        assert!(slot_thumb(live.retained_picture()).iter().all(|&b| b == 0));
+    }
 }
 
 #[test]
@@ -183,47 +271,6 @@ fn file_and_positional_refusals_are_atomic() {
         same.load_bytes(context, &bytes).unwrap();
         assert_eq!(same.state_hash(), original.state_hash());
     }
-}
-
-#[test]
-fn movie_keeps_future_inputs_and_same_edge_order() {
-    let mut original = fixture(|config| config.cartridge.controllers[0] = Controller::LightGun);
-    let at = Time::a7800(44);
-    let press = HostEventKind::AtariPause { pressed: true };
-    original.submit_input(at, press.clone()).unwrap();
-    original.begin_movie().unwrap();
-    assert_eq!(
-        original.submit_input(
-            at,
-            HostEventKind::Pad {
-                port: 0,
-                buttons: 1
-            }
-        ),
-        Err(SubmitError::Invalid)
-    );
-    original
-        .submit_input(at, HostEventKind::AtariPause { pressed: false })
-        .unwrap();
-    original
-        .submit_input(
-            at,
-            HostEventKind::Gun {
-                port: 0,
-                secondary: false,
-                input: top_host_api::GunInput::default(),
-            },
-        )
-        .unwrap();
-    let movie = original.finish_movie().unwrap();
-    let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
-    assert_eq!(movie.entries().len(), 2);
-    assert_eq!(movie.entries()[1].ordinal, 1);
-    let mut replay = fixture(|config| config.cartridge.controllers[0] = Controller::LightGun);
-    movie.restore_start(&mut replay).unwrap();
-    movie.replay_due(&mut replay, &mut 0).unwrap();
-    assert_eq!(run(&mut original), run(&mut replay));
-    assert_eq!(original.state_hash(), replay.state_hash());
 }
 
 #[test]
@@ -270,11 +317,10 @@ fn the_artifact_option_is_read_back_and_leaves_the_machine_alone() {
 }
 
 #[test]
-fn a_controller_swap_applies_live_and_replays() {
+fn a_controller_swap_applies_live_and_auto_restores() {
     let mut original = fixture(|_| {});
     let identity = original.replay_identity();
     run(&mut original);
-    original.begin_movie().unwrap();
     original.set_option(A7800_PORT_KEYS[0], "driving").unwrap();
     assert_eq!(original.value(A7800_PORT_KEYS[0]), Some("driving"));
     assert_eq!(original.device(0), Some(769));
@@ -284,7 +330,7 @@ fn a_controller_swap_applies_live_and_replays() {
                 edge: original.cut().edge + 2,
                 ..original.cut()
             },
-            HostEventKind::AtariDriving {
+            &HostEventKind::AtariDriving {
                 port: 0,
                 steps: 1,
                 fire: true,
@@ -292,16 +338,6 @@ fn a_controller_swap_applies_live_and_replays() {
         )
         .unwrap();
     assert_eq!(original.replay_identity(), identity);
-    let movie = original.finish_movie().unwrap();
-    let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
-    assert_eq!(movie.entries().len(), 2);
-
-    let mut replay = fixture(|_| {});
-    movie.restore_start(&mut replay).unwrap();
-    movie.replay_due(&mut replay, &mut 0).unwrap();
-    assert_eq!(run(&mut original), run(&mut replay));
-    assert_eq!(original.state_hash(), replay.state_hash());
-    assert_eq!(replay.device(0), Some(769));
 
     // "From the game" brings back what the session started with.
     original.set_option(A7800_PORT_KEYS[0], "auto").unwrap();
@@ -618,85 +654,78 @@ fn assert_hsc_retained_write(mut session: A7800Session) {
 }
 
 #[test]
-fn tier_b_movies_replay_the_same_queued_input_edges() {
-    use top_host_api::TrackballInput;
+fn rewind_keeps_hsc_attached_and_writes_restored_and_second_save() {
+    use crate::WriteAck;
+    use top_core::cartridge::a7800::Expansion;
 
-    let cases = [
-        (
-            [Controller::Snes2Atari, Controller::Trackball],
-            [
-                HostEventKind::Pad {
-                    port: 0,
-                    buttons: 0x0a53,
-                },
-                HostEventKind::Trackball {
-                    port: 1,
-                    input: TrackballInput {
-                        delta: [1, -2],
-                        buttons: 1,
-                    },
-                },
-            ],
-        ),
-        (
-            [Controller::Driving, Controller::Keypad],
-            [
-                HostEventKind::AtariDriving {
-                    port: 0,
-                    steps: -3,
-                    fire: true,
-                },
-                HostEventKind::AtariKeypad {
-                    port: 1,
-                    rows: [1, 2, 4, 7],
-                },
-            ],
-        ),
-        (
-            [Controller::StMouse, Controller::AmigaMouse],
-            [
-                HostEventKind::Mouse {
-                    port: 0,
-                    dx: 38_001,
-                    dy: i32::MIN,
-                    buttons: 1,
-                },
-                HostEventKind::Mouse {
-                    port: 1,
-                    dx: -1,
-                    dy: 1,
-                    buttons: 0,
-                },
-            ],
-        ),
-    ];
-    for (controllers, events) in cases {
-        let config = |config: &mut Config| config.cartridge.controllers = controllers;
-        let mut original = fixture(config);
-        let mut replay = fixture(config);
-        original.begin_movie().unwrap();
-        for event in &events {
-            original
-                .submit_input(Time::a7800(100), event.clone())
-                .unwrap();
+    let mut session = fixture(|config| config.cartridge.expansion = Expansion::HighScore);
+    let mut battery = session.system.a7800_hsc_sram().unwrap().to_vec();
+    let flush = |session: &mut A7800Session, battery: &mut Vec<u8>| {
+        if let Some((write, base)) = session.hsc_write() {
+            let mut image = base.to_vec();
+            for page in write.pages() {
+                image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+            }
+            let id = write.id();
+            *battery = image;
+            assert!(session.acknowledge_hsc(id, WriteAck::Complete));
         }
-        let movie = original.finish_movie().unwrap();
-        let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
-        movie.restore_start(&mut replay).unwrap();
-        let mut cursor = 0;
-        movie.replay_due(&mut replay, &mut cursor).unwrap();
-        assert_eq!(
-            movie
-                .entries()
-                .iter()
-                .map(|entry| &entry.event)
-                .collect::<Vec<_>>(),
-            events.iter().collect::<Vec<_>>()
-        );
-        assert_eq!(cursor, events.len());
-        assert_eq!(run(&mut original), run(&mut replay));
-        assert_eq!(original.state_hash(), replay.state_hash());
+    };
+
+    assert!(session.configure_rewind(4 * 1024 * 1024, 8));
+    assert!(session.capture_rewind().unwrap().is_some());
+    run(&mut session);
+    assert!(session.capture_rewind().unwrap().is_some());
+    flush(&mut session, &mut battery);
+    assert_eq!(battery[0], 0x42);
+    let saved_file = session.save_bytes(StateContext::File).unwrap();
+
+    session.rewind(1).unwrap();
+    assert!(session.take_save_notice().is_none());
+    flush(&mut session, &mut battery);
+    assert_eq!(battery[0], 0xff);
+
+    run(&mut session);
+    flush(&mut session, &mut battery);
+    assert_eq!(battery[0], 0x42);
+
+    // Rewind back to the blank baseline, then load the divergent File state.
+    session.rewind(1).unwrap();
+    flush(&mut session, &mut battery);
+    assert_eq!(battery[0], 0xff);
+    session.load_bytes(StateContext::File, &saved_file).unwrap();
+    assert!(session.take_save_notice().is_some());
+    assert!(session.take_save_notice().is_none());
+    assert!(session.hsc_write().is_none());
+    assert_eq!(battery[0], 0xff);
+}
+
+#[test]
+fn rewind_with_in_flight_hsc_offer_writes_restored_image_next() {
+    use crate::WriteAck;
+    use top_core::cartridge::a7800::Expansion;
+
+    let mut session = fixture(|config| config.cartridge.expansion = Expansion::HighScore);
+    assert!(session.configure_rewind(4 * 1024 * 1024, 8));
+    assert!(session.capture_rewind().unwrap().is_some());
+    run(&mut session);
+    let flight_id = session.hsc_write().unwrap().0.id();
+
+    // Rewind while the future HSC offer is in flight, then acknowledge it.
+    session.rewind(1).unwrap();
+    assert!(session.take_save_notice().is_none());
+    assert!(session.acknowledge_hsc(flight_id, WriteAck::Complete));
+
+    // Next offer replaces the completed future write with the restored blank image.
+    let (write, base) = session.hsc_write().unwrap();
+    let mut image = base.to_vec();
+    for page in write.pages() {
+        image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
     }
+    let restored_id = write.id();
+    assert_eq!(image[0], 0xff);
+    assert!(session.acknowledge_hsc(restored_id, WriteAck::Complete));
+    assert!(session.hsc_write().is_none());
 }
 
 #[test]
@@ -1059,6 +1088,40 @@ fn atari7800_listening_mix_preserves_native_pcm_and_state() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth, Probe as _,
+    };
+
+    let mut session = fixture(|_| {});
+    assert!(!session.armed());
+    let request = MemorySearchRequest {
+        space: super::debug::mutation::BASE_RAM,
+        address: 0,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session.memory_search_start(request).unwrap();
+    assert!(session.memory_search_page(0, 1).is_ok());
+    assert!(!session.armed());
+
+    let id = session
+        .add_freeze(super::debug::mutation::BASE_RAM, 0, 1)
+        .unwrap();
+    assert!(session.armed());
+    run(&mut session);
+    assert!(session.armed());
+    session.remove_freeze(id).unwrap();
+    assert!(!session.armed());
+}
+
+#[test]
 fn debugger_search_refines_physical_ram_samples_and_clears_results() {
     use super::debug::mutation::BASE_RAM;
     use top_host_api::{DebugError, MemorySearchRefinement, MemorySearchRequest};
@@ -1240,15 +1303,16 @@ fn a_condition_that_cannot_be_evaluated_is_recorded_and_disables_the_rule() {
         })
         .unwrap();
 
-    // Both rules meet the same fetch. It is still ahead of the machine at this
-    // stop, so the failure is not part of the history yet.
+    // Both rules meet the same fetch. It starts where the previous cycle ends, so
+    // the machine is past it at this stop and the next run does not meet it again.
     let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
         panic!("breakpoint missed");
     };
     assert_eq!(stop.stops.len(), 1);
     assert_eq!(stop.stops[0].rule_id, plain);
     assert_eq!(session.rule_status(plain).unwrap().actions, 1);
-    assert_eq!(session.rule_status(failing).unwrap().unavailable, 0);
+    assert!(!stop.stops[0].pending);
+    assert_eq!(session.rule_status(failing).unwrap().unavailable, 1);
     session.clear_rule(plain).unwrap();
 
     for _ in 0..2 {
@@ -1375,7 +1439,10 @@ fn memory_page_hsc_edit_and_freeze_use_the_workspace_journal() {
 
 mod claims {
     use super::*;
-    use crate::{IntegrityClaim, a7800::claims::HardcoreApproval};
+    use crate::{
+        IntegrityClaim, VerifyGate, a7800::claims::HardcoreApproval,
+        verify::proof::only_the_movie_reaches,
+    };
     use top_host_api::{CoreSession, DebugError, EventError, HostEvent, HostEventKind, Probe};
 
     /// The DMA fixture standing in for catalogued content, which tests cannot
@@ -1412,22 +1479,6 @@ mod claims {
             title: session.content_identity,
             configuration: session.system.a7800_fingerprint(),
         }
-    }
-
-    fn record() -> (A7800Movie, A7800Sealed) {
-        let mut session = qualified();
-        session.begin_movie().unwrap();
-        session.submit_input(session.cut(), pad(1)).unwrap();
-        for _ in 0..2 {
-            run(&mut session);
-        }
-        session.submit_input(session.cut(), pad(0)).unwrap();
-        run(&mut session);
-        let end = A7800Sealed {
-            cut: session.cut(),
-            state: session.state_hash().unwrap(),
-        };
-        (session.finish_movie().unwrap(), end)
     }
 
     #[test]
@@ -1492,56 +1543,29 @@ mod claims {
     }
 
     #[test]
-    fn verify_reproduces_a_sealed_movie() {
-        let (movie, end) = record();
+    fn verify_takes_its_input_from_the_movie_only() {
         let mut session = qualified();
-        assert!(
-            session
-                .enter_integrity_claim(IntegrityClaim::Verify, None)
-                .is_err()
-        );
-        session.start_verification(movie, end).unwrap();
-        assert_eq!(session.push_event(event(pad(1))), Err(EventError::Refused));
-        assert_eq!(
-            session.submit_input(session.cut(), pad(1)),
-            Err(SubmitError::Invalid)
-        );
-        assert_eq!(session.begin_movie(), Err(StateError::Refused));
-        for _ in 0..3 {
-            assert_eq!(session.verification_result(), Ok(false));
-            run(&mut session);
-        }
-        assert_eq!(session.verification_result(), Ok(true));
-    }
-
-    #[test]
-    fn verify_rejects_a_foreign_end_and_a_foreign_start() {
-        let (movie, end) = record();
-        let mut session = qualified();
-        let wrong = A7800Sealed {
-            state: session.state_hash().unwrap(),
-            ..end
-        };
-        session.start_verification(movie, wrong).unwrap();
-        for _ in 0..3 {
-            run(&mut session);
-        }
-        assert!(session.verification_result().is_err());
-        assert_eq!(session.active_integrity_claim(), None);
-
-        let mut late = qualified();
-        run(&mut late);
-        late.begin_movie().unwrap();
-        let movie = late.finish_movie().unwrap();
+        let peer = Some(session.claim_identity());
         assert!(matches!(
-            qualified().start_verification(movie, end),
+            session.enter_integrity_claim(IntegrityClaim::Verify, peer),
             Err(DebugError::IntegrityOption(_))
         ));
+        let hold = session.enter_verify().unwrap();
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Verify)
+        );
+        assert!(session.submit_input(session.cut(), &pad(1)).is_err());
+        assert_eq!(
+            session.push_event(option(super::A7800_PORT_KEYS[1], "none")),
+            Err(EventError::Refused)
+        );
+        only_the_movie_reaches(&mut session, hold, &pad(1), true);
     }
 
     #[test]
     fn each_machine_altering_option_refuses_entry() {
-        let changes: [fn(&mut A7800Session); 5] = [
+        let changes: [fn(&mut A7800Session); 4] = [
             |s| s.qualification.catalogued = false,
             |s| s.qualification.forced_standard = true,
             |s| s.qualification.stock_seed = false,
@@ -1551,7 +1575,6 @@ mod claims {
                     value: 1,
                 }]);
             },
-            |s| s.begin_movie().unwrap(),
         ];
         for change in changes {
             let mut session = qualified();
@@ -1570,7 +1593,7 @@ mod claims {
             |s| {
                 run(s);
             },
-            |s| s.submit_input(s.cut(), pad(1)).unwrap(),
+            |s| s.submit_input(s.cut(), &pad(1)).unwrap(),
             |s| {
                 let bytes = s.save_bytes(StateContext::File).unwrap();
                 s.load_bytes(StateContext::File, &bytes).unwrap();
@@ -1750,24 +1773,6 @@ fn a_saved_state_loads_under_another_set_of_cheats() {
         session.load_bytes(context, &cheated).unwrap();
         assert_eq!(session.state_hash(), hash);
     }
-}
-
-#[test]
-fn a_changed_cheat_set_ends_the_recording() {
-    let mut session = fixture(|_| {});
-    session.begin_movie().unwrap();
-    session.set_cheats(&top_cheats::Patches::new());
-    assert!(session.movie.is_some());
-    session.set_cheats(&ram_cheat(0x27ff, 7));
-    assert!(session.finish_movie().is_none());
-
-    session.begin_movie().unwrap();
-    let movie = session.finish_movie().unwrap();
-    session.set_cheats(&top_cheats::Patches::new());
-    assert_eq!(
-        movie.restore_start(&mut session),
-        Err(StateError::Incompatible)
-    );
 }
 
 /// Builds before live cheats hashed the RAM codes into the prefix.

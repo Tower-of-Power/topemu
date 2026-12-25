@@ -12,10 +12,10 @@ use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, InputKind, Limit, Master,
     MasterId, ProbeEvent, Received, SampleAt, Size, Stop, Timing,
 };
-use top_m68000::{Config, Inputs, M68000, Registers, Scalars};
+use top_m68000::{Config, Cpu, Inputs, M68000, Registers, Scc68070};
 use top_state::{
-    MachineIdentity, Pod, Put, Scratch, StateError, Stateful, Synced,
-    file::{self, Compatibility, CpuFile, Directory, Identity, MediaPolicy, PowerOn},
+    MachineIdentity, Pod, Put, Scratch, StateError, Synced,
+    file::{self, Compatibility, CpuFile, Directory, FileMachine, Identity, MediaPolicy, PowerOn},
 };
 use top_time::{ClockDef, DomainId, Ratio};
 
@@ -272,6 +272,32 @@ impl Bus for FuzzBus {
     }
 }
 
+/// What the tests below need of a processor of the family.
+trait Core: Master<Inputs = Inputs> + FileMachine<Config = Config, Scalars: CpuFile> {
+    /// At a prefilled boundary, or at the start of the reset sequence.
+    fn start(cfg: Config, regs: Registers, reset: bool) -> Self;
+    fn seed(regs: Registers) -> Self::Scalars;
+}
+
+macro_rules! core {
+    ($cpu:ty) => {
+        impl Core for $cpu {
+            fn start(cfg: Config, regs: Registers, reset: bool) -> Self {
+                if reset {
+                    Self::power_on(cfg, regs, 0)
+                } else {
+                    Self::from_registers(cfg, regs, 0)
+                }
+            }
+            fn seed(regs: Registers) -> Self::Scalars {
+                Self::scalar_seed(regs, 0).into()
+            }
+        }
+    };
+}
+core!(M68000);
+core!(Cpu<Scc68070>);
+
 struct Bytes(Vec<u8>);
 
 impl Put for Bytes {
@@ -282,10 +308,10 @@ impl Put for Bytes {
 
 /// Save, validate, encode, decode and restore: the core continues from the
 /// decoded copy, so a state the codec or `validate` rejects fails the test.
-fn round_trip(cpu: &mut M68000, seed: &Scalars) -> Result<(), StateError> {
+fn round_trip<M: Core>(cpu: &mut M, seed: &M::Scalars) -> Result<(), StateError> {
     let mut saved = *seed;
     cpu.save_scalars(&mut saved);
-    M68000::validate(&saved, cpu.config())?;
+    M::validate(&saved, cpu.config())?;
     let mut bytes = Bytes(Vec::new());
     saved.put(&mut bytes);
     let mut decoded = *seed;
@@ -304,10 +330,10 @@ fn round_trip(cpu: &mut M68000, seed: &Scalars) -> Result<(), StateError> {
 /// The File form of the same stop point (ADR-0003 §6.2): the table indices
 /// leave as a form-local address and come back as indices. A stop point the
 /// adapter cannot name, or one that returns changed, fails the test.
-struct FileRig {
-    src: Synced<M68000>,
-    dst: Synced<M68000>,
-    scratch: Scratch<M68000>,
+struct FileRig<M: Core> {
+    src: Synced<M>,
+    dst: Synced<M>,
+    scratch: Scratch<M>,
     directory: Directory,
     bytes: Vec<u8>,
 }
@@ -323,7 +349,7 @@ const FILE_ID: Identity<'static> = Identity {
     manifest: &[],
 };
 
-impl FileRig {
+impl<M: Core> FileRig<M> {
     fn new(cfg: Config, regs: Registers) -> Self {
         let identity = MachineIdentity {
             fingerprint: [0; 16],
@@ -334,14 +360,14 @@ impl FileRig {
         };
         let synced = |instance| {
             Synced::new(
-                M68000::from_registers(cfg, regs, 0),
+                M::start(cfg, regs, false),
                 NonZeroU64::new(instance).expect("nonzero"),
                 &identity,
             )
             .expect("a CPU without blocks")
         };
         let (src, dst) = (synced(1), synced(2));
-        let mut scratch = Scratch::new(M68000::scalar_seed(regs, 0));
+        let mut scratch = Scratch::new(M::seed(regs));
         let bytes = vec![
             0;
             file::buffer_requirements(&src, &FILE_ID, &mut scratch)
@@ -357,7 +383,7 @@ impl FileRig {
         }
     }
 
-    fn round_trip(&mut self, saved: &Scalars) -> Result<(), file::Error> {
+    fn round_trip(&mut self, saved: &M::Scalars) -> Result<(), file::Error> {
         self.src.sys.load_scalars(saved);
         let used = file::encode(&self.src, &FILE_ID, &mut self.bytes, &mut self.scratch)?;
         let report = file::decode(
@@ -412,6 +438,16 @@ fn change_inputs(inputs: &mut Inputs, rng: &mut Rng, bus: &mut FuzzBus, now: u64
 
 #[test]
 fn random_guest_data_and_inputs_never_panic() {
+    random_guest::<M68000>(4_000);
+}
+
+#[test]
+fn random_guest_data_and_inputs_never_panic_on_the_scc68070() {
+    // Its address errors take longer, so fewer instructions fit in a call.
+    random_guest::<Cpu<Scc68070>>(5_000);
+}
+
+fn random_guest<M: Core>(calls: u64) {
     let mut totals = [0_u64; 5];
     for seed in 1..=32_u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
@@ -453,16 +489,12 @@ fn random_guest_data_and_inputs_never_panic() {
             ird: rng.word() as u16,
             irc: rng.word() as u16,
         };
-        let mut cpu = if rng.below(2) == 0 {
-            M68000::from_registers(cfg, regs, 0)
-        } else {
-            M68000::power_on(cfg, regs, 0)
-        };
-        let codec_seed = M68000::scalar_seed(regs, 0);
-        let mut file_rig = FileRig::new(cfg, regs);
+        let mut cpu = M::start(cfg, regs, rng.below(2) != 0);
+        let codec_seed = M::seed(regs);
+        let mut file_rig = FileRig::<M>::new(cfg, regs);
         let mut inputs = Inputs::default();
         let mut last = cpu.now();
-        for call in 0..4_000 {
+        for call in 0..calls {
             let now = cpu.now();
             change_inputs(&mut inputs, &mut rng, &mut bus, now);
             let until = now + 1 + rng.below(64);
@@ -547,9 +579,9 @@ fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     result.map_err(|_| CAUGHT.take())
 }
 
-impl FileRig {
+impl<M: Core> FileRig<M> {
     /// The File image of a stop point.
-    fn image(&mut self, saved: &Scalars) -> Vec<u8> {
+    fn image(&mut self, saved: &M::Scalars) -> Vec<u8> {
         self.src.sys.load_scalars(saved);
         let used = file::encode(&self.src, &FILE_ID, &mut self.bytes, &mut self.scratch)
             .expect("a stop point has a File image");
@@ -559,7 +591,7 @@ impl FileRig {
     /// Loads an edited image into the second machine. A refusal must leave
     /// that machine as it was; an accepted image must be the one encoding
     /// of the state it produced, which is returned.
-    fn load(&mut self, bad: &[u8], seed: &Scalars) -> Result<Scalars, file::Error> {
+    fn load(&mut self, bad: &[u8], seed: &M::Scalars) -> Result<M::Scalars, file::Error> {
         let mut state = *seed;
         self.dst.sys.save_scalars(&mut state);
         let mut before = Bytes(Vec::new());
@@ -583,10 +615,10 @@ impl FileRig {
     }
 }
 
-impl FileRig {
+impl<M: Core> FileRig<M> {
     /// A continuation written for another digest, or by a later revision, is
     /// refused by the name of the CPU and of the form (ADR-0003 §6.2).
-    fn refuses_other_keys(&mut self, good: &[u8], seed: &Scalars, has_form: bool) {
+    fn refuses_other_keys(&mut self, good: &[u8], seed: &M::Scalars, has_form: bool) {
         // The address is the payload's last 60 bytes: six fields, each
         // behind a 7-byte header. Form at 7, digest at 16, revision at 31.
         let chunk = cpu_chunk(good);
@@ -594,7 +626,7 @@ impl FileRig {
         let at = chunk.start + 23 + key + 7;
         let form = u16::from_be_bytes(good[at..at + 2].try_into().expect("form"));
         let cpu = file::Key {
-            tag: M68000::CHUNK,
+            tag: M::CHUNK,
             path: [0; 4],
             kind: 1,
         };
@@ -636,7 +668,7 @@ impl FileRig {
 /// Runs a core from a state an edited File produced. The record that state
 /// expects is gone, so an assertion of this harness about it is not the
 /// core's; a panic inside the core is, and is returned.
-fn runs(mut cpu: M68000, mut bus: FuzzBus) -> Result<(), String> {
+fn runs<M: Core>(mut cpu: M, mut bus: FuzzBus) -> Result<(), String> {
     let inputs = Inputs::default();
     let outcome = caught(|| {
         for _ in 0..40 {
@@ -660,6 +692,15 @@ fn runs(mut cpu: M68000, mut bus: FuzzBus) -> Result<(), String> {
 /// by the name of the CPU and the form.
 #[test]
 fn edited_file_images_are_refused_or_run() {
+    edited_images::<M68000>();
+}
+
+#[test]
+fn edited_file_images_are_refused_or_run_on_the_scc68070() {
+    edited_images::<Cpu<Scc68070>>();
+}
+
+fn edited_images<M: Core>() {
     let (mut refused, mut accepted, mut ran) = (0_u64, 0_u64, 0_u64);
     for seed in 1..=3_u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
@@ -700,9 +741,9 @@ fn edited_file_images_are_refused_or_run() {
             ird: rng.word() as u16,
             irc: rng.word() as u16,
         };
-        let mut cpu = M68000::from_registers(cfg, regs, 0);
-        let seed_scalars = M68000::scalar_seed(regs, 0);
-        let mut rig = FileRig::new(cfg, regs);
+        let mut cpu = M::start(cfg, regs, false);
+        let seed_scalars = M::seed(regs);
+        let mut rig = FileRig::<M>::new(cfg, regs);
         let mut inputs = Inputs::default();
         for _ in 0..400 {
             let now = cpu.now();
@@ -731,7 +772,7 @@ fn edited_file_images_are_refused_or_run() {
                     continue;
                 };
                 accepted += 1;
-                let mut probe = M68000::from_registers(cfg, regs, 0);
+                let mut probe = M::start(cfg, regs, false);
                 probe.load_scalars(&loaded);
                 let outcome = runs(probe, new_bus(ram.clone(), rng.next()));
                 if let Err(panic) = outcome {

@@ -794,7 +794,7 @@ use top_state::{
     Form, MachineIdentity, MemBlock, MemClass, MemId, Pod, Put, Scratch, StateError, Stateful,
     Synced,
 };
-use top_time::{DomainId, GbTimebase, Time};
+use top_time::{DomainId, GbTimebase, Time, civil::ClockAct};
 
 pub use top_gb::link::{GbSeat, IrRoute, LINK_DELAY_TICKS, SerialTopology};
 pub use top_gb::printer::PrintedPage;
@@ -1803,6 +1803,19 @@ impl GbPairExt for System<GbPair> {
 
     fn gb_pair_cart(&self, seat: GbSeat) -> &GbCart {
         &self.machine().boards[seat as usize].cart
+    }
+
+    fn gb_pair_change_clock(&mut self, seat: GbSeat, act: ClockAct) -> Result<(), SubmitError> {
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.boards[seat as usize]
+                    .cart
+                    .change_clock(act)
+                    .then_some(())
+                    .ok_or(SubmitError::Invalid)
+            },
+        )
     }
 
     fn gb_pair_confirm_saved(&mut self, seat: GbSeat, generation: u64) -> bool {

@@ -23,7 +23,8 @@
 use alloc::{string::String, vec::Vec};
 
 use top_host_api::{
-    EnhancementClass,
+    clock::is_start_key,
+    entry_binds,
     wire::{Entry, WireError, decode_entries, encode_entries},
 };
 
@@ -183,23 +184,22 @@ impl SeatManifest {
     }
 
     /// What the seat's `options` digest hashes with SHA-256: the encoded list
-    /// of the entries that bind (content, configuration and machine-altering),
-    /// then per console the encoded boot record and ports.
+    /// of the entries that bind ([`entry_binds`]), then per console the encoded
+    /// boot record and ports. The start of a clock is left out ([`is_start_key`],
+    /// ADR-0069 M2), so a bench file loads on another day.
     #[must_use]
     pub fn options_bytes(&self) -> Vec<u8> {
-        let binds = |entry: &&Entry| {
-            matches!(
-                entry.class,
-                EnhancementClass::Content
-                    | EnhancementClass::Configuration
-                    | EnhancementClass::MachineAltering
-            )
-        };
-        let binding: Vec<_> = self.entries.iter().filter(binds).cloned().collect();
+        let binding: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry_binds(entry) && !is_start_key(&entry.id))
+            .cloned()
+            .collect();
         let mut out = Vec::new();
         encode_entries(&binding, &mut out);
         for console in &self.consoles {
-            console.put_boot_and_ports(&mut out);
+            let boot = console.boot.iter().filter(|(key, _)| !is_start_key(key));
+            console.put_boot_and_ports(&boot.collect::<Vec<_>>(), &mut out);
         }
         out
     }
@@ -219,7 +219,7 @@ impl SeatManifest {
                 out.extend(image.sha256);
                 put_bytes(out, &image.bytes);
             }
-            console.put_boot_and_ports(out);
+            console.put_boot_and_ports(&console.boot.iter().collect::<Vec<_>>(), out);
         }
     }
 
@@ -250,9 +250,9 @@ impl ReplayLaw {
 }
 
 impl Console {
-    fn put_boot_and_ports(&self, out: &mut Vec<u8>) {
-        put_len(out, self.boot.len());
-        for (key, value) in &self.boot {
+    fn put_boot_and_ports(&self, boot: &[&(String, Vec<u8>)], out: &mut Vec<u8>) {
+        put_len(out, boot.len());
+        for (key, value) in boot {
             put_text(out, key);
             put_bytes(out, value);
         }

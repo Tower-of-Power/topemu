@@ -6,12 +6,28 @@
 
 mod archive;
 mod classify;
+mod content_id;
 mod disc;
 /// The Atari 2600 cartridge resolver, for hosts that may not depend on
 /// `top-cart` directly (ADR-0020, "Resolution and firmware").
 pub mod a2600 {
     pub use top_cart::a2600::{CatalogueEntry, MapperSource, ResolveError, classify};
     pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
+}
+/// Why a Virtual Boy game pak cannot be plugged in, and its usual save size.
+pub mod vb {
+    pub use top_cart::vb::{DEFAULT_RAM_BYTES, PakError};
+    pub use top_core::vb::LaunchError;
+}
+/// The Channel F cartridge reader and firmware, shared by every host.
+pub mod channelf {
+    pub use top_core::channelf::{Firmware, Image, ImageError, Model, load_cartridge};
+}
+/// The Nintendo 64 cartridge image and its header, shared by every host.
+pub mod n64 {
+    pub use top_cart::n64::{
+        DeclaredSave, Television, declared_save, in_console_order, television,
+    };
 }
 /// Atari 5200 resolver and mounted cartridge, shared by every host.
 pub mod a5200 {
@@ -22,8 +38,11 @@ pub mod a5200 {
     };
 }
 
+pub mod floppy;
 pub mod gba;
 pub mod gsf;
+pub mod intv;
+mod locator;
 
 /// The Atari Lynx cartridge resolver, for hosts that may not depend on
 /// `top-cart` directly (ADR-0027 §6.2, "Single shared resolver").
@@ -41,6 +60,7 @@ mod identify;
 pub mod mmi;
 pub mod neogeo;
 pub mod nes;
+pub mod odyssey2;
 pub mod pack;
 pub mod patch;
 pub mod patch_file;
@@ -53,9 +73,11 @@ mod snes_msu1;
 
 pub use archive::{
     ArchiveError, ArchiveFormat, ArchiveScan, CartridgeKind, MAX_ARCHIVE_ENTRIES,
-    MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, read_prefix,
+    MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, jaguar_headerless,
+    read_prefix,
 };
 pub use classify::{DiscClass, classify_disc};
+pub use content_id::{ContentId, MediumId, MediumScheme, Profile};
 pub use disc::operafs;
 pub use disc::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscCandidates,
@@ -71,17 +93,19 @@ pub use disc::{
     SessionDiagnostic, StreamOptions, TRACK_META_BOUND, TRIM_POLICY, TextRecord, TrimRecord,
     VORBIS_TRIM_POLICY, cue_bin_members, cue_watch_paths, disc_read_time, identify_disc,
     import_cooked_iso, import_cue, import_mdplus_cue, import_pro_cue, open_paired_disc,
-    overlay_disc, overlay_disc_with_report, probe_disc, probe_disc_file, read_disc_playlist,
-    stream_disc,
+    overlay_disc, overlay_disc_with_report, playstation_lead_in, probe_disc, probe_disc_file,
+    read_disc_playlist, stream_disc,
 };
+pub use disc::{CdiEvidence, dreamcast_boot_sector};
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,
     FamilyCandidates, FamilyChoice, FamilyError, FamilyProvenance, FamilyResolution, Foreign, HEAD,
     PBC_KEY, PBC_LABEL, ROM_EXTENSIONS, SmsImageFormat, SmsPayloadError, XegsCartFact,
     has_rom_extension, identify, identify_family, resolve_atari_cartridge, sms_payload,
 };
+pub use locator::{BuiltInId, Locator};
 pub use region::{cartridge_region, preferred_region};
-pub use top_cart::{jaguar, lynx::has_bll_signature};
+pub use top_cart::{a8, jaguar, lynx::has_bll_signature, releases::is_catalogued_release};
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.
 pub use top_music::nsf;
 

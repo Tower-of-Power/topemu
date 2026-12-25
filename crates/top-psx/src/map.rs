@@ -55,8 +55,8 @@
 //! # Behaviour and quirks
 //!
 //! 1. Main RAM is 2 MiB and appears four times in the first 8 MiB with the
-//!    window the firmware selects \[1]. Other windows lock part of that
-//!    range (see [`crate::memctl::RamWindow`], U-4581).
+//!    bank size the firmware selects \[1]. Other settings end the range
+//!    earlier or later (see [`crate::memctl::RamBanks`]).
 //! 2. The scratchpad is reachable through KUSEG and KSEG0 but not through
 //!    KSEG1 \[1]. What a KSEG1 access to its address does is not stated;
 //!    [`translate`] reports [`Access::Fault`] meanwhile (U-4582).
@@ -65,13 +65,15 @@
 //! 4. KSEG2 holds only the cache control register \[1]. Other KSEG2 addresses
 //!    are reported as [`Access::Fault`] meanwhile (U-4582).
 //! 5. Addresses inside the I/O page that belong to no block decode to
-//!    [`Region::IoUnused`]. Their read values are not settled (U-4582).
+//!    [`Region::IoUnused`]. \[1] says that gaps in the I/O page raise a bus
+//!    error, but lists several as readable garbage (U-4582).
 //! 6. That KUSEG fetches use the instruction cache like KSEG0 fetches is
 //!    `inferred` from the segment description in \[1].
+//! 7. The scratchpad cannot hold code: an instruction fetch from it raises
+//!    a bus error \[1]. The board enforces this.
 //!
 //! # Known unknowns
 //!
-//! - U-4581: what locked and floating parts of the RAM window do.
 //! - U-4582: read values and faults of unused addresses.
 //!
 //! # References

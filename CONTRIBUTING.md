@@ -1,19 +1,23 @@
 # Contributing to TopEmu
 
 Write issues, pull requests, code comments and documentation in English.
-Follow the [clean-room policy](docs/process/CLEAN-ROOM.md). Research may use
-existing emulators as evidence. Explain the hardware behaviour in your own
-words, cite sources and state confidence. Implement from the spec and tests
-without consulting reference source code. Keep research and implementation
-separate for the component. Never copy or transliterate reference code.
+Follow the [clean-room policy](docs/process/CLEAN-ROOM.md). Any source may be
+read to learn, existing emulators included, and whoever reads it may also
+implement the component. Explain the hardware behaviour in your own words, cite
+sources and state confidence, then implement from the spec and tests. Never
+copy or transliterate reference code.
 
 Keep ROMs, BIOS files, disc images, extracted assets, dumps and other game data
 out of commits, issues and pull requests. Identify external test media by hash.
 Project-authored test ROM source and synthetic fixtures belong in the repository.
 
-Before opening a pull request, run `cargo fmt --all -- --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`, and the focused Cargo
-tests for your changes. Include the commands and results in the pull request.
+Before you push, run `cargo fmt --all -- --check` and the focused Cargo tests
+that help you. GitHub Actions then checks the pull request: formatting, lints,
+Clippy and all tests on Linux. It merges when those checks are green on its
+merge with `main`. [The merge gate](docs/process/MERGE-GATE.md) says what runs,
+what a change to text skips and what to do with a failing test. Include in the
+pull request the result of any test you ran that the checks cannot run, such as
+one that needs external media.
 
 ## Architecture decisions
 
@@ -38,15 +42,54 @@ raises the MD scheduler instantiation count above baseline or increases
 than 10% must measure and report before/after `/usr/bin/time -v` wall time,
 peak RSS, and scheduler symbol counts in its description.
 
-## Registering family and chip crates
+## Registering family, chip, library and os crates
+
+A new folder under `crates/` or `apps/` with a `Cargo.toml` is a workspace
+member as soon as it exists. Do not add it to `members` in the root
+`Cargo.toml`. Commit the `Cargo.lock` entry that Cargo writes for it. A crate
+that must stay out of the workspace, for example because it does not compile
+yet, goes into the sorted `exclude` list there and leaves the list when it
+joins. Only a crate under `tools/` needs its own line in `members`. A folder
+under `crates/` or `apps/` with no `Cargo.toml` makes every Cargo command fail:
+remove what an old branch left behind.
 
 At the end of the new crate's `Cargo.toml`, add `[package.metadata.top-arch]`
-with `layer = "family"` or `layer = "chip"`. The optional `deps` list names
+with `layer = "family"`, `layer = "chip"`, `layer = "library"` or
+`layer = "os"`. The optional `deps` list names
 allowed workspace edges beyond the foundation. A family may name only
-foundation crates, chip crates, `top-audio` and `top-laseractive`, and never
+foundation crates, libraries, chip crates and `top-audio`, and never
 `top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
 another family in `deps`. Use the optional `foundation` list if the family needs fewer
-than the default four foundation crates. Chips may name only foundation crates.
+than the default four foundation crates. Chips, libraries and os crates may name
+only foundation crates and libraries in `deps`.
+
+A library is shared, pure code below the chips: data formats, parsers,
+decoders, arithmetic. It owns no clock or time domain, implements no bus,
+takes no observer or tap, and names no chip, family or machine. It may define
+plain state types that a chip embeds in its own saved state. A chip that uses
+one lists it: `deps = ["top-disc"]`. A chip never depends on another chip,
+even one it physically contains: the family composes the two, or the shared
+part moves into a library.
+
+`top-families` is the exception: it holds names and other data about systems,
+and no behaviour. It depends on no workspace crate. No crate of the core layer (a
+chip, library, family, os or machine crate) depends on it, except `top-cart`. A new console adds one file under
+`crates/top-families/src/family/`. The header of that crate says what the file
+holds.
+
+An os crate is a re-implemented operating environment, such as BREW on the
+Zeebo. It is part of the core, so every core-layer source rule applies to it. It
+never names a chip, a family or a machine: what it needs from the hardware is a
+set of traits that it defines and the machine implements. A chip, a library and
+a family never name an os crate. A machine may. An os crate may name another os
+crate only when its own declaration lists it, with the key a family uses:
+`contains = ["top-<os>"]`. The list takes only other os crates and cannot form a
+cycle.
+
+Lint rows that are not a layer declaration (a `dyn` site, a debugger observer,
+an island cell, the edges of a crate outside these layers) go in
+`tools/arch_lint.d/<family>.toml` or `tools/arch_lint.d/<crate>.toml`, never in
+`tools/arch_lint.py`. The header of that script lists the tables.
 
 A family crate may also carry `contains = ["top-<family>"]`, which allows an
 edge to another family crate. It states physical containment: the console has
@@ -56,7 +99,7 @@ Adding an entry needs the architecture guardian's agreement in the pull request.
 
 CD media types (`CdMedia`, `FrameSource`, `MediaFault`, disc layout, sector
 evidence, Mode 1 error correction and ISO 9660 discovery) live in `top-disc`,
-a chip-layer crate. Family and machine crates name it directly; `top-core`
+a library crate. Chip, family and machine crates name it directly; `top-core`
 re-exports the same types.
 
 ## Machine assemblies and consumer imports
@@ -64,7 +107,7 @@ re-exports the same types.
 A `top-machine-<family>` crate declares `layer = "machine"` under
 `[package.metadata.top-arch]`. Use `deps` to name the kernel (`top-core`)
 and any hardware dependencies beyond the default foundation. Machines may
-name chip and family crates, `top-audio` and `top-laseractive`.
+name library, chip, family and os crates, and `top-audio`.
 
 Every crate above the machine layer (session, runtime, UI, app, content,
 front-ends and tools) depends on the assembly facade `top-systems`, never on

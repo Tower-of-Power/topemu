@@ -506,6 +506,11 @@ impl Composition for Snes {
         Some((grid.frontiers(from)?.0, grid.frontiers(target)?.0))
     }
 
+    /// Only a read of the attached MSU-1 pack can fail.
+    fn device_can_stop(machine: &Machine) -> bool {
+        machine.msu1.is_some()
+    }
+
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
         let _ = machine.run(
             Time::snes_master(exec.target()),
@@ -1521,12 +1526,13 @@ fn count_pass(system: &mut System<Snes>) {
 }
 
 /// Run to an exact exclusive cut using the bit-exact Play fast path.
-pub(super) fn run_play_fast(
+pub(super) fn run_play_fast<H: Hooks>(
     system: &mut System<Snes>,
     target: Time,
     video: &mut super::video::DirectVideoSink<'_, '_>,
     pcm: &mut alloc::vec::Vec<SnesSample>,
     pcm_stereo: &mut alloc::vec::Vec<[i16; 2]>,
+    hooks: H,
 ) -> StopOutcome {
     let from = system.cut();
     let grid = system.machine().board.clocks();
@@ -1543,7 +1549,7 @@ pub(super) fn run_play_fast(
     let mut pass = access.begin_pass();
     let result = pass
         .machine_mut()
-        .run_play_fast(target, video, pcm, pcm_stereo);
+        .run_play_fast(target, video, pcm, pcm_stereo, hooks);
     let (Ok(cut) | Err((cut, _))) = result;
     pass.commit(cut);
     if cut != from {
@@ -1556,7 +1562,7 @@ pub(super) fn run_play_fast(
 }
 
 #[allow(clippy::large_types_passed_by_value)]
-fn run_inner<H: Hooks>(
+pub(super) fn run_inner<H: Hooks>(
     system: &mut System<Snes>,
     target: Time,
     request: DebugRequest<'_>,

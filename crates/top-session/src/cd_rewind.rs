@@ -2,7 +2,7 @@
 //! Rewind of the Mega CD and 32X CD sessions.
 //!
 //! Tray, disc selection, backup RAM and queued inputs are part of the machine
-//! state, so a restored cut brings all of them back together. The ring keeps
+//! state, so a restored cut brings all of them back together. The history keeps
 //! one picture beside each cut: the native picture without the internal
 //! resolution enhancement, and for the 32X CD the active composite whatever
 //! view is selected. The rewind worker packs state and picture in one job.
@@ -14,12 +14,12 @@ use top_host_api::{FieldInfo, FrameRef, StateError};
 
 use crate::{
     NativeSession, RewindCapture, RewindResult,
+    history::History,
     hosted_rewind::{HostedRewindPicture, Picture},
-    rewind::{RawPicture, RewindPicture, Ring, SmallPicture},
-    state::positional_error,
+    rewind::{RawPicture, RewindPicture, SmallPicture},
 };
 
-pub(crate) type CdRing = Ring<FieldPicture>;
+pub(crate) type CdHistory<S> = History<S, FieldPicture>;
 
 /// The picture of one field, raw until the worker has packed it. The 32X
 /// cartridge history uses it too.
@@ -83,15 +83,6 @@ impl RewindPicture for FieldPicture {
     }
 }
 
-fn configure(ring: &mut Option<CdRing>, bytes: usize, fields: usize) {
-    let fields = fields.min(usize::MAX - 1);
-    if let Some(ring) = ring {
-        ring.resize_limits(bytes, fields);
-    } else {
-        *ring = Some(Ring::new(bytes, fields));
-    }
-}
-
 impl NativeSession<MdCd> {
     /// Keep up to this many bytes and older fields of history. Returns false,
     /// without history, during integrity mode or if one state does not fit.
@@ -100,7 +91,12 @@ impl NativeSession<MdCd> {
             self.disable_rewind();
             return false;
         }
-        configure(&mut self.staging.states.rewind, bytes, fields);
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.set_limits(bytes, fields);
+        } else {
+            self.staging.states.rewind = Some(History::new(&self.system, bytes, fields));
+            self.staging.recovery = None;
+        }
         true
     }
 
@@ -109,8 +105,8 @@ impl NativeSession<MdCd> {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.staging.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.forget();
         }
     }
 
@@ -118,15 +114,15 @@ impl NativeSession<MdCd> {
     /// limit has shortened the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        let ring = self.staging.states.rewind.as_ref();
-        ring.map_or((0, 0, false), Ring::usage)
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Retained boundaries strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let ring = self.staging.states.rewind.as_ref();
-        ring.map_or(0, |ring| ring.available(self.cut()))
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Capture the current field boundary once. A stop inside a field, or a
@@ -143,7 +139,7 @@ impl NativeSession<MdCd> {
                 .states
                 .rewind
                 .as_ref()
-                .is_none_or(|ring| ring.ends_at(cut))
+                .is_none_or(|history| history.ends_at(cut))
         {
             return Ok(None);
         }
@@ -151,23 +147,16 @@ impl NativeSession<MdCd> {
             .picture()
             .and_then(|frame| FieldPicture::new(&frame))
             .map(Arc::new);
-        let len = self.positional_len();
-        let states = &mut self.staging.states;
-        let Some(ring) = &mut states.rewind else {
+        let Some(history) = &mut self.staging.states.rewind else {
             return Ok(None);
         };
-        ring.capture(
-            &mut self.system,
-            &mut states.scratch,
-            (self.next_index, len),
-            picture,
-        )
+        history.capture_numbered(&mut self.system, self.next_index, picture)
     }
 
     /// Accept a compressed capture only while its branch and entry are live.
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        let ring = self.staging.states.rewind.as_mut();
-        ring.is_some_and(|ring| ring.accept(result))
+        let history = self.staging.states.rewind.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     /// Move to the requested older cut and discard newer entries. The restored
@@ -177,16 +166,11 @@ impl NativeSession<MdCd> {
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.check_load()?;
-        let cut = self.cut();
-        let system = &mut self.system;
         let states = &mut self.staging.states;
-        let scratch = &mut states.scratch;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let (index, picture) = ring.restore_cut(cut, fields, |image| {
-            system.decode_cd(image, scratch).map_err(positional_error)
-        })?;
+        let history = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.system, fields)?;
+        self.next_index = history.index();
         states.undo = None;
-        self.next_index = index;
         self.integrity_gate.invalidate_cold_boot();
         self.restored_timeline(false);
         if let Some((info, picture)) = picture.and_then(|picture| picture.restore()) {
@@ -222,7 +206,12 @@ impl NativeSession<S32xCd> {
             self.disable_rewind();
             return false;
         }
-        configure(&mut self.staging.states.rewind, bytes, fields);
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.set_limits(bytes, fields);
+        } else {
+            self.staging.states.rewind = Some(History::new(&self.system, bytes, fields));
+            self.staging.recovery = None;
+        }
         true
     }
 
@@ -231,8 +220,8 @@ impl NativeSession<S32xCd> {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.staging.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.forget();
         }
     }
 
@@ -240,15 +229,15 @@ impl NativeSession<S32xCd> {
     /// limit has shortened the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        let ring = self.staging.states.rewind.as_ref();
-        ring.map_or((0, 0, false), Ring::usage)
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Retained boundaries strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let ring = self.staging.states.rewind.as_ref();
-        ring.map_or(0, |ring| ring.available(self.cut()))
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Capture the current cut once. A debugger stop inside a field stores
@@ -264,7 +253,7 @@ impl NativeSession<S32xCd> {
                 .states
                 .rewind
                 .as_ref()
-                .is_none_or(|ring| ring.ends_at(cut))
+                .is_none_or(|history| history.ends_at(cut))
         {
             return Ok(None);
         }
@@ -272,23 +261,16 @@ impl NativeSession<S32xCd> {
             .native_composite()
             .and_then(|frame| FieldPicture::new(&frame))
             .map(Arc::new);
-        let len = self.system.x32cd_positional_len();
-        let staging = &mut *self.staging;
-        let Some(ring) = &mut staging.states.rewind else {
+        let Some(history) = &mut self.staging.states.rewind else {
             return Ok(None);
         };
-        ring.capture(
-            &mut self.system,
-            &mut staging.hash.0,
-            (self.next_index, len),
-            picture,
-        )
+        history.capture_numbered(&mut self.system, self.next_index, picture)
     }
 
     /// Accept a compressed capture only while its branch and entry are live.
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        let ring = self.staging.states.rewind.as_mut();
-        ring.is_some_and(|ring| ring.accept(result))
+        let history = self.staging.states.rewind.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     /// Move to the requested older cut and discard newer entries. The restored
@@ -299,22 +281,11 @@ impl NativeSession<S32xCd> {
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.check_x32cd_load()?;
         self.stage_live_pcb_battery();
-        let cut = self.cut();
-        let system = &mut self.system;
-        let staging = &mut *self.staging;
-        let scratch = &mut staging.hash.0;
-        let ring = staging
-            .states
-            .rewind
-            .as_mut()
-            .ok_or(StateError::Unsupported)?;
-        let (index, picture) = ring.restore_cut(cut, fields, |image| {
-            system
-                .decode_x32cd(image, scratch)
-                .map_err(positional_error)
-        })?;
-        staging.states.undo = None;
-        self.next_index = index;
+        let states = &mut self.staging.states;
+        let history = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.system, fields)?;
+        self.next_index = history.index();
+        states.undo = None;
         self.integrity_gate.invalidate_cold_boot();
         self.restore_x32cd_timeline();
         if let Some((info, picture)) = picture.and_then(|picture| picture.restore()) {

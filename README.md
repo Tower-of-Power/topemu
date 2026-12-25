@@ -11,15 +11,21 @@ covers these systems:
 | Maker | Systems |
 | --- | --- |
 | Sega | Mega Drive / Genesis, Mega CD / Sega CD, 32X, 32X CD, Master System, Game Gear, SG-1000, SC-3000, Mega LD (Pioneer LaserActive with the Sega PAC) |
-| Nintendo | NES / Famicom, Famicom Disk System, Super Nintendo / Super Famicom, Game Boy, Game Boy Color, Game Boy Advance |
+| Nintendo | NES / Famicom, Famicom Disk System, Super Nintendo / Super Famicom, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, Nintendo 64 |
 | NEC | PC Engine / TurboGrafx-16, SuperGrafx, CD-ROM² / TurboGrafx-CD, LD-ROM² (LaserActive), PC-FX |
 | SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |
 | Atari | 2600, 5200, 7800, XEGS (cartridges), Lynx, Jaguar, Jaguar CD |
 | 3DO | 3DO Interactive Multiplayer |
+| Coleco | ColecoVision |
+| Fairchild | Channel F |
+| Magnavox | Odyssey (1972) |
+| Mattel | Intellivision, Intellivision II |
+| Tiger | Game.com, Game.com Pocket Pro |
 
 Being listed does not mean that every game runs. The
 [compatibility pages](docs/compatibility/README.md) record what has been
-tested, and most systems have no sweep yet. Jaguar and Jaguar CD have yet to
+tested, and most systems have no sweep yet. Jaguar, Jaguar CD, Game.com,
+Intellivision, Virtual Boy, ColecoVision, Channel F and Nintendo 64 have yet to
 be verified with real software.
 
 ## Build from source
@@ -111,6 +117,8 @@ teach a coding agent to use it.
 For an Atari 2600 game, see the [Atari 2600 debugger guide](docs/debug-atari-2600.md).
 For a Game Boy or Game Boy Color game, see the [Game Boy debugger guide](docs/debug-game-boy.md).
 For an Atari 5200 game, see the [Atari 5200 debugger guide](docs/debug-atari-5200.md).
+
+For an Atari XEGS game, see the [Atari XEGS debugger guide](docs/debug-atari-xegs.md).
 
 For an Atari Lynx game, see the [Atari Lynx debugger guide](docs/debug-atari-lynx.md).
 For an Atari 7800 game, see the [Atari 7800 debugger guide](docs/debug-atari-7800.md).

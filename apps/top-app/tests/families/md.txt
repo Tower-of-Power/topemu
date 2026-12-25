@@ -1,0 +1,9 @@
+family md sega.md layout=MegaDrive recording=md disc=mcd
+files md old/games/<key>/save.ram old/games/<key>/slot-1.topstate
+system sega.md "Sega - Mega Drive - Genesis" "Mega Drive" MD 4f8df7 catalog
+page sega.md shader.sega.md layout=MegaDrive console=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. controls=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. enhanced-psg=false
+options sega.md md_region=auto md_board=region md_pad_1=3 md_pad_2=3 md_strict_video=off dac_profile=measured/1 md_tmss=off md_interlace=bob md_aperture=active HACK-0001=off HACK-0002=off HACK-0003=off HACK-0004=on HACK-0005=off HACK-0006=off HACK-0007=off HACK-0008=off HACK-0009=on HACK-0010=on HACK-0011=on HACK-0013=off HACK-0021=1 md_mix_profile=model1_va3 md_fm_volume=100 md_psg_volume=100 md_fm_1=on md_fm_2=on md_fm_3=on md_fm_4=on md_fm_5=on md_fm_6=on md_dac=on md_psg_tone_0=on md_psg_tone_1=on md_psg_tone_2=on md_psg_noise=on md_gun_crosshair=on md_gun_shot_marker=off run_ahead=0 mcd_internal_resolution=native shader=off md_dither_blending=off guest_diagnostics=on
+bios sega.md tmss svp
+bios-row svp "SVP internal ROM"
+bios-row tmss "Mega Drive TMSS boot ROM"
+play md cheats=Some(MegaDrive) advance=debugger

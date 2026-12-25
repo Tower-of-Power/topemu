@@ -1172,22 +1172,29 @@ mod tests {
             patched.configuration_fingerprint(),
             source.configuration_fingerprint()
         );
-        let check_profile = |mut other: System<Md>| {
-            let (mut scratch, mut cache) = other.hash_tools();
-            let before = other.state_hash(&mut scratch, &mut cache).unwrap();
-            let battery = other.export_save().map(<[u8]>::to_vec);
-            // Reserve enough directory entries to parse foreign profiles
-            // while using the target's scalar scratch and layout.
-            let mut other_tools = other.file_tools(32).unwrap();
-            let result = other.load_file(&file[..used], &mut other_tools);
-            assert!(
-                matches!(result, Err(top_state::file::Error::Identity(_))),
-                "{result:?}"
-            );
-            assert_eq!(other.state_hash(&mut scratch, &mut cache).unwrap(), before);
-            assert_eq!(other.export_save().map(<[u8]>::to_vec), battery);
+        let check_refusal =
+            |mut other: System<Md>, expected: fn(&top_state::file::Error) -> bool| {
+                let (mut scratch, mut cache) = other.hash_tools();
+                let before = other.state_hash(&mut scratch, &mut cache).unwrap();
+                let battery = other.export_save().map(<[u8]>::to_vec);
+                // Reserve enough directory entries to parse foreign profiles
+                // while using the target's scalar scratch and layout.
+                let mut other_tools = other.file_tools(32).unwrap();
+                let result = other.load_file(&file[..used], &mut other_tools);
+                assert!(result.as_ref().is_err_and(expected), "{result:?}");
+                assert_eq!(other.state_hash(&mut scratch, &mut cache).unwrap(), before);
+                assert_eq!(other.export_save().map(<[u8]>::to_vec), battery);
+            };
+        let check_profile = |other| {
+            check_refusal(other, |error| {
+                matches!(error, top_state::file::Error::Identity(_))
+            });
         };
-        check_profile(native);
+        // The converter's behaviour epoch is above the native one, and the
+        // header is read before the identity (STATE-FILE-FORMAT §8).
+        check_refusal(native, |error| {
+            matches!(error, top_state::file::Error::Newer)
+        });
         check_profile(card);
         check_profile(patched);
         check_profile(boot(Host::Md2, false, false, None));
@@ -1852,7 +1859,7 @@ mod tests {
         );
         assert_eq!(
             restored.import_save(&[]),
-            Err(top_cart::CartError::SaveLength)
+            Err(crate::EditError::Rejected(top_cart::CartError::SaveLength))
         );
         assert!(matches!(
             restored.cartridge_board(),

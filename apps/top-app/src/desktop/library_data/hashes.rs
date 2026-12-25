@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use top_content::{Family, Source};
-use top_runtime::{config::Config, content::family_key};
+use top_runtime::config::Config;
 use top_ui::{
     game_list::{CartridgeHashes, GameId},
     settings::DataFolder,
@@ -452,7 +452,7 @@ impl<'a> Saves<'a> {
                 @ (Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000),
             ) => {
                 let key = key.to_owned();
-                let identity = (family_key(family).to_owned(), key.clone());
+                let identity = (family.key().to_owned(), key.clone());
                 self.battery.contains(&identity)
                     || self.states.contains(&identity)
                     || (family == Family::MasterSystem
@@ -470,6 +470,25 @@ impl<'a> Saves<'a> {
                 self.lynx_durable.contains(key)
                     || self.states.contains(&("lynx".to_owned(), key.to_owned()))
             }
+            // These never save, so no save file is looked for.
+            Some(
+                family @ (Family::Gamecom
+                | Family::Odyssey2
+                | Family::Intellivision
+                | Family::Channelf
+                | Family::Coleco),
+            ) => self
+                .states
+                .contains(&(family.key().to_owned(), key.to_owned())),
+            // Its cards are in the build and are never hashed.
+            Some(Family::Odyssey) => false,
+            // The name of its save file holds the kind of memory.
+            Some(Family::N64) => {
+                self.states.contains(&("n64".to_owned(), key.to_owned()))
+                    || crate::launch::n64::save_files(self.folders, self.config, key)
+                        .save
+                        .is_file()
+            }
             Some(Family::PcEngine | Family::SuperGrafx) => {
                 self.states.contains(&("pce".to_owned(), key.to_owned()))
             }
@@ -485,11 +504,32 @@ impl<'a> Saves<'a> {
                 self.fds_delta.contains(key)
                     || self.states.contains(&("fds".to_owned(), key.to_owned()))
             }
-            _ => self.folders.library_has_save(
+            None
+            | Some(
+                Family::MegaDrive
+                | Family::S32x
+                | Family::Atari2600
+                | Family::Atari5200
+                | Family::Atari7800
+                | Family::Atari8Bit
+                | Family::Jaguar
+                | Family::NeoGeo
+                | Family::NeoGeoCd
+                | Family::NeoGeoPocket
+                | Family::NeoGeoPocketColor
+                | Family::Psx,
+            ) => self.folders.library_has_save(
                 self.config,
                 key,
                 self.named.get(key).map(String::as_str),
             ),
+            Some(family) => {
+                let state = (family.key().to_owned(), key.to_owned());
+                self.states.contains(&state)
+                    || crate::launch::own_save_files(self.folders, self.config, family, key)
+                        .save
+                        .is_file()
+            }
         }
     }
 }

@@ -622,14 +622,14 @@
 //! was measured; `hw-measured` appears nowhere. The link section (issue #974)
 //! was added the same day by a research agent that read the three emulator
 //! sources above; it has no vendor source, hardware trace or MCU image, and
-//! that agent does not implement the link.
+//! that agent may also implement the link.
 //!
 //! Amended 2026-12-18 for issue #1064 by a research agent that ran the three
 //! link games under the MAME oracle and read the game routines that touch the
 //! window (reference 15). It read no vendor source and no MCU image, measured no
-//! hardware, and did not read emulator source again for this amendment. That
-//! agent does not implement the link devices (I-NG-LINK1 #1063, I-NG-LINK2
-//! #1065 are separate, clean-room pipeline work). The ROM and BIOS ZIPs were
+//! hardware, and did not read emulator source again for this amendment. The
+//! link devices (I-NG-LINK1 #1063, I-NG-LINK2 #1065) are separate work that
+//! any agent may take, this one included. The ROM and BIOS ZIPs were
 //! fetched to a scratch directory and deleted after the traces were captured.
 
 /// 68000 byte address of the hard DIP byte (odd byte). Consensus \[1]\[6]\[8].

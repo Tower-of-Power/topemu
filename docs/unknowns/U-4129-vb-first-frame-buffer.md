@@ -9,12 +9,12 @@ filed_from: "[Virtual Boy research note](../research/vb/README.md)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4129 — Frame buffer selection after reset
 
-**Question** — The documentation asks for research on the toggle instant and the default pair.
+**Question** — Which pair is shown first after reset, and does the toggle happen exactly when the game frame starts?
 
-**Why it matters** — The first pictures after power-on and software that draws directly into a frame buffer.
+**Why it matters** — The first pictures after boot, and software that draws into the frame buffer itself.
 
-**What the references say** — Sacred Tech Scroll, VIP section (doc-recalled).
+**What the references say** — Sacred Tech Scroll, read in full on 2026-12-24 (doc-verified): both points need research; the toggle "may occur when FCLK goes high". Mednafen 1.32.1 (`src/vb/vip.cpp:1435-1455`): the pairs toggle when a game frame starts with drawing enabled, and a drawing reset toggles them too (single-source).
 
-**How it could be settled** — Direct frame-buffer write test on a console.
+**How it could be settled** — A test program that reads the busy flags of DPSTTS and XPSTTS after reset and after XPRST.
 
-**Current implementation choice** — Pair 0 displayed first; toggle at GAMESTART when drawing is enabled.
+**Current implementation choice** — Pair 0 first; toggle at GAMESTART when drawing is enabled; XPRST does not toggle.

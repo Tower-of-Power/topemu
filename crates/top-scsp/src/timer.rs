@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Timers and the two interrupt systems. The rules are in the crate header,
+//! quirks 7 and 8.
+
+use crate::{Scsp, ScspState, interrupt, reg};
+
+/// Bit of `ScspState::reload` for a count that waits for the next clock.
+const RELOAD_WAITS: u16 = 0x100;
+
+const fn merge(old: u16, value: u16, lanes: u16) -> u16 {
+    old & !lanes | value & lanes
+}
+
+impl ScspState {
+    fn common_mut(&mut self, offset: u32) -> &mut u16 {
+        &mut self.common[(offset - reg::COMMON) as usize / 2]
+    }
+
+    /// Raise interrupt sources on both sides.
+    pub(crate) fn raise(&mut self, sources: u16) {
+        *self.common_mut(reg::SCIPD) |= sources;
+        *self.common_mut(reg::MCIPD) |= sources;
+    }
+
+    /// One sample period of the timers.
+    pub(crate) fn run_timers(&mut self) {
+        for timer in 0..3 {
+            let control = self.common[(reg::TIMER_A - reg::COMMON) as usize / 2 + timer] >> 8 & 7;
+            if self.time & ((1 << control) - 1) != 0 {
+                continue;
+            }
+            let [waits, value] = core::mem::take(&mut self.reload[timer]).to_be_bytes();
+            self.timers[timer] = if waits == 0 {
+                self.timers[timer].wrapping_add(1)
+            } else {
+                value
+            };
+            if self.timers[timer] == 0xFF {
+                self.raise(interrupt::TIMER_A << timer);
+            }
+        }
+        self.raise(interrupt::SAMPLE);
+    }
+
+    /// Write the bits `lanes` of a common register.
+    pub(crate) fn write_common(&mut self, offset: u32, value: u16, lanes: u16) {
+        let word = self.common_mut(offset);
+        match offset {
+            reg::SCIPD | reg::MCIPD => *word |= value & lanes & interrupt::MANUAL,
+            reg::SCIRE => *self.common_mut(reg::SCIPD) &= !(value & lanes),
+            reg::MCIRE => *self.common_mut(reg::MCIPD) &= !(value & lanes),
+            // The rest of the monitor register is written by the slots.
+            reg::MONITOR => *word = merge(*word, value, lanes & 0xF800),
+            _ => *word = merge(*word, value, lanes),
+        }
+        if (reg::TIMER_A..=reg::TIMER_C).contains(&offset) && lanes & 0xFF != 0 {
+            let timer = (offset - reg::TIMER_A) as usize / 2;
+            self.reload[timer] = RELOAD_WAITS | value & 0xFF;
+        }
+    }
+
+    /// The bits of a common register that can be read. The others read 0.
+    /// Official \[1] p. 35 and the register descriptions.
+    pub(crate) const fn read_common(&self, offset: u32) -> u16 {
+        let readable = match offset {
+            reg::MIDI_IN => 0x1FFF,
+            reg::MONITOR => 0x07FF,
+            reg::DGATE => 0x7000,
+            reg::SCIEB | reg::SCIPD | reg::MCIPD => interrupt::ALL,
+            _ => 0,
+        };
+        self.common_at(offset) & readable
+    }
+}
+
+impl Scsp {
+    /// The interrupt level on the pins of the sound processor, 0 for none:
+    /// the highest level of the enabled pending sources.
+    #[must_use]
+    pub fn sound_interrupt(&self) -> u16 {
+        let s = self.state();
+        let pending = s.common_at(reg::SCIPD) & s.common_at(reg::SCIEB);
+        (0..11)
+            .filter(|bit| pending >> bit & 1 != 0)
+            .map(|bit| s.sound_interrupt_level(bit))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The sound request signal to the SCU: an enabled source is pending.
+    #[must_use]
+    pub fn main_interrupt(&self) -> bool {
+        let s = self.state();
+        s.common_at(reg::MCIPD) & s.common_at(reg::MCIEB) & interrupt::ALL != 0
+    }
+
+    /// Raise external sources (bits 0 to 2 of [`interrupt`]).
+    pub fn external_interrupt(&mut self, sources: u16) {
+        let external = interrupt::EXTERNAL0 | interrupt::EXTERNAL1 | interrupt::EXTERNAL2;
+        self.state.raise(sources & external);
+    }
+}

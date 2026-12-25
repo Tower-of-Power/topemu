@@ -4,8 +4,9 @@
 - **Date:** 2026-12-23
 - **Slug:** `odyssey2`. Unknowns: U-4180..U-4239.
 - **Input:** [research note](README.md). Section numbers below refer to it.
-- **Status:** proposal for the architecture guardian. No GitHub issue or epic
-  exists yet; the guardian creates them from the work breakdown.
+- **Status:** in execution. Epic
+  [#2882](https://github.com/Tower-of-Power/topemu/issues/2882); the M1
+  tickets that need no kernel number are its sub-issues. CPU0 is merged.
 
 ## 1. Goal and scope
 
@@ -32,7 +33,7 @@ boards (user-supplied images at most).
 | D1 | **Reference emulator: MAME** (`odyssey2`, `videopac`, `videopacp` and relatives) is the contract where documents are silent; **O2Hawk** is the comparison. The guardian adds the row to CLEAN-ROOM.md with a pinned commit. | O2EM: plays recorded samples for the Voice and other developers do not treat it as hardware-accurate (section 6). |
 | D2 | **Firmware is required**, identified by SHA-1 per model. No high-level replacement. | A replacement firmware: cartridges call firmware routines by address and rely on its interrupt handlers, and the keyboard and joysticks can only be read by code running from the internal ROM (section 2.5). |
 | D3 | **One processor crate, `top-mcs48`,** with profiles for the 8048, 8035, 8049 and 8039 (they differ in ROM and RAM size). It advances **one machine cycle at a time** and reports the bus activity of that cycle, so the board can place the `MOVX` strobe against the video chip's dot clock. | Stepping whole instructions: a two-cycle `MOVX` would land up to one cycle (10 dots) away from its real position, which is the accuracy this plan is about. |
-| D4 | **One family time domain with a region-local rate.** NTSC: 3 ticks per crystal period (21,477,272.7 Hz), so oscillator = 4 ticks, state clock = 12, machine cycle = 60, video-chip clock = 6, line = 1,368. PAL: 1 tick per crystal period (17,734,475 Hz), so oscillator = 3, state = 9, machine cycle = 45, video-chip clock = 5, line = 1,140. Every edge is an integer in both. | Reusing another family's grid: no existing grid makes the PAL ratios integer, and domain ids are append-only. |
+| D4 | **One family time domain with a region-local rate.** The video chip works in half dots, and an NTSC line has 455 of them. NTSC: 3 ticks per crystal period (21,477,272.7 Hz), so oscillator = 4 ticks, machine cycle = 60, half dot = 3, line = 1,365. PAL: 2 ticks per crystal period (35,468,950 Hz), so oscillator = 6, machine cycle = 90, half dot = 5, line = 2,280. The C52 is PAL with a 17.812 MHz crystal. Every edge is an integer. | Reusing another family's grid: no existing grid makes the PAL ratios integer, and domain ids are append-only. |
 | D5 | **One video chip crate, `top-i8244`,** with two profiles (8244, 8245). It is advanced per chip clock and produces two picture samples per clock (the half-pixel sprite shift). Collisions, overlap and the beam registers come from the same per-dot evaluation. | A line renderer that latches registers per line: wrong for mid-line colour changes and for collision timing, which the library uses. |
 | D6 | **Exact is the only execution profile at first.** The machine has 358 thousand machine cycles and 3.6 million dots per second; the exact model is expected to be far above the speed target. The performance ticket measures it and only then decides whether a Play engine is needed. | Writing a Play renderer up front: cost without evidence of need. |
 | D7 | **The Voice is a real SP0256 model** (`top-sp0256`) running its speech ROMs, plugged between console and cartridge as a part. | Sample playback: needs recordings that are neither hardware nor ours, and cannot run a cartridge's own speech ROM. |
@@ -40,7 +41,7 @@ boards (user-supplied images at most).
 | D9 | **The Brazilian Philips Odyssey is its own model** with the North American board behaviour and firmware hash until U-4180 is measured. The library shows Brazilian release names for that model. | Treating it as an alias of the North American model: the product should show the console the owner's country had, and a measured clock difference would then need a state-format change. |
 | D10 | **The chess module is a cartridge-slot part** that contains the existing `top-z80` core, its ROM and RAM and the two latches. | A high-level chess engine: not the hardware. |
 | D11 | **The G7400 is a board variant, not a new family.** `top-ef934x` is a separate chip crate; the board mixes its picture behind the 8245's by the transparency mask. | A separate family: it shares every other component and the library. |
-| D12 | **Processor tests are our own vectors**, generated per opcode from the Intel manual, and a differential trace against the reference emulator run by a research-side agent. | Waiting for a public single-step suite: none exists for the MCS-48. |
+| D12 | **Processor tests are our own vectors**, generated per opcode from the Intel manual, and a differential trace against the reference emulator. | Waiting for a public single-step suite: none exists for the MCS-48. |
 | D13 | **Names:** family crate `top-odyssey2`, machine crate `top-machine-odyssey2`, machine tag `ODY2`, locale file `odyssey2.ftl`, debugger family file `odyssey2.rs`. | — |
 
 ## 3. Crate map
@@ -49,7 +50,7 @@ boards (user-supplied images at most).
 |---|---|---|---|
 | chip | `top-mcs48` | Intel MCS-48 processor: instruction table, machine-cycle execution, timer/counter, interrupts, ports, internal RAM | new (phase 3 of this run) |
 | chip | `top-i8244` | Intel 8244/8245: registers, raster, objects, collisions, sound | new |
-| chip | `top-sp0256` | General Instrument SP0256 speech processor | new (M2) |
+| chip | `top-sp0256` | General Instrument SP0256 speech processor | written once for all systems by the Intellivision work, reused here (M2) |
 | chip | `top-ef934x` | Thomson EF9340/EF9341 | new (M3) |
 | chip | `top-z80` | Chess module processor | exists |
 | family | `top-odyssey2` | Board: port wiring, `MOVX` decode, external RAM, keyboard matrix, joysticks, cartridge boards, models and profiles, timing constants, the Voice and chess parts, the G7400 variant | new |
@@ -64,8 +65,9 @@ Dependencies: `top-odyssey2` → `top-mcs48`, `top-i8244`, `top-sp0256`,
 ## 4. Work breakdown
 
 Sizes: S (under a day of thread time), M, L. "Needs" lists the tickets that
-must be merged first. Tickets marked R are research-side: their agent may
-read the reference emulator and never implements.
+must be merged first. Tickets marked R read documents and the reference
+emulator and write down the behaviour; the same thread may implement it. No
+code is copied or transliterated.
 
 | # | Ticket | Size | Needs |
 |---|---|---|---|
@@ -87,15 +89,15 @@ read the reference emulator and never implements.
 | 16 | FW: firmware identities (four dumps) pinned from dumps, firmware slots per model | S | 14 |
 | 17 | MACH0: `top-machine-odyssey2`: assembly, exact run loop, state, video and audio out | L | 6, 8, 14 |
 | 18 | INT: integration with numbers from the guardian: time domain, workspace members, core and facade registration, schema lock, standalone identities | M | 17 |
-| 19 | SESSION: session, save states, input mapping, joystick swap, cheats and achievement memory map | M | 18 |
-| 20 | DESK: desktop entry, models, keyboard panel on screen, locale strings | M | 19 |
-| 21 | DB: game database with one row per regional release (North America, Europe by Videopac number, Brazil with Portuguese names), board type per title | M | 15 |
-| 22 | DBG: debugger family extension (section 7) and MCS-48 disassembler | M | 19 |
-| 23 | PAL: G7000 and C52 profiles, 8245 raster, palette | M | 17 |
+| 19 | SESSION: session, save states, input mapping, joystick swap, cheats and achievement memory map. Done | M | 18 |
+| 20 | DESK: desktop entry, models, keyboard panel on screen, locale strings. The entry exists, for the four consoles and with one keyboard layout; **no original firmware has run in it (ticket FW)** | M | 19 |
+| 21 | DB: game database with one row per regional release (North America, Europe by Videopac number, Brazil with Portuguese names), board type per title. The boards are in: a table by hash for the dumps whose length does not tell. **Regional names wait for step 11 of ADR-0066** (KERNEL-GAP 3) | M | 15 |
+| 22 | DBG: debugger family extension (section 7) and MCS-48 disassembler. In: disassembly, breakpoints, watchpoints, steps, edits, breakpoints per cartridge bank, registers, memories, the processor page (register banks, stack as return addresses, timer, interrupts, ports, bank), the video chip page, the register write log and the picture of its objects | M | 19 |
+| 23 | PAL: G7000 and C52 profiles, 8245 raster, palette. In: both PAL consoles match MAME instruction by instruction on the board programs and dot by dot on whole pictures (README section 8). The colour values stay open in U-4185 | M | 17 |
 | 24 | BR: Brazilian model tag, product text, library view; U-4180 follow-up when a board is measured | S | 20, 21 |
-| 25 | CART2: data-readable, latched 12/16 KiB and homebrew boards (U-4194) | M | 15 |
-| 26 | VOICE1: `top-sp0256` from the data sheet | L | 1 |
-| 27 | VOICE2: the Voice as a part: bus decode, bank select, T0, cartridge speech ROM, mix (U-4196) | M | 17, 26 |
+| 25 | CART2: data-readable, latched 12/16 KiB and homebrew boards (U-4194). All are in: the homebrew board is the A10-decoding one with 4 KiB banks | M | 15 |
+| 26 | VOICE1: The Voice on `top-sp0256`: strobe, reset, T0 and the map of the speech ROMs are in `top-odyssey2` | S | 1 |
+| 27 | VOICE2: the Voice as a part: bus decode, bank select, T0, cartridge speech ROM, mix (U-4196). The module in the slot, its sound and its state are in `top-machine-odyssey2`, its ROMs and its option in the front end; to do: a cartridge's own speech ROM (issue #4195, after ADR-0066) | M | 17, 26 |
 | 28 | CHESS: chess module part with `top-z80` (U-4197, service manual first) | M | 17 |
 | 29 | PLUS1: `top-ef934x` from the data sheet | L | 1 |
 | 30 | PLUS2: G7400 and Jopac board variant: chip select, transparency mask, extra RAM, keyboard, firmware (U-4198) | M | 23, 29 |
@@ -118,9 +120,12 @@ Each item is something this family cannot decide alone.
   (part with a state chunk, a clocked device, an audio source, a slot it
   re-exposes) for a second family.
 - **KERNEL-GAP 3: regional release names in the library.** One dump can be
-  the North American, European and Brazilian release under three names. The
-  content database and the library view need "name by region of the selected
-  model" (D9). Other families with Brazilian releases would use it too.
+  the North American, European and Brazilian release under three names.
+  Decided in ADR-0066 §2.14, built in its step 11, of which this family is
+  the first user. The first region with a name counts, in this order:
+  Odyssey² USA, Europe; G7000 Europe, USA; C52 France, Europe, USA;
+  Brazilian Odyssey Brazil, USA, Europe (its catalogue numbers are the
+  American ones and its names are translated from them).
 - **KERNEL-GAP 4: a console keyboard as an input device.** A 48-key membrane
   matrix that most titles need for game selection: host keyboard mapping, a
   touch or pointer panel on screen, and controller shortcuts for the digits.
@@ -137,7 +142,7 @@ Each item is something this family cannot decide alone.
 ## 6. Execution profiles
 
 - **Exact (reference, always present):** the processor advances one machine
-  cycle (60 or 45 ticks); the video chip advances per chip clock inside it;
+  cycle (60 or 90 ticks); the video chip advances per chip clock inside it;
   the board samples `INT` and T1 at the manual's sample points and applies a
   `MOVX` write at its strobe tick. The Voice and the chess processor are
   clocked devices on the same grid, with their own crystals as rationals.
@@ -189,9 +194,9 @@ Desktop:
 4. **The Brazilian console is undocumented at board level** (U-4180). The
    model ships with North American behaviour and may need a clock correction
    later.
-5. **Clean room.** The reference emulator is the contract and implementers
-   may not read it; two search extracts of its comments already reached the
-   research and were set aside. Research-side tickets (R) keep the
-   separation.
-6. **Everything in this run is unbuilt.** The phase 3 crates are outside the
-   workspace and have never been compiled; ticket 5 pays that first.
+5. **Clean room.** The reference emulator is the contract and may be read
+   by whoever implements; its code is never copied or transliterated. What
+   was read is cited in the chip headers.
+6. **The machine is not assembled yet.** The chip and board crates build and
+   pass their own tests, but nothing has run the firmware; the machine crate
+   waits for the family's time domain.

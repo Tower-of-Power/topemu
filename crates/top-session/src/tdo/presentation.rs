@@ -12,7 +12,7 @@
 //! PAL    24..=311 (288)          176..=943 (768)         944 x 313
 //! ```
 //!
-//! Both fields of a frame show the same rows. The window keeps the 4:3
+//! Both fields of a frame show the same raster rows. The window keeps the 4:3
 //! display aspect of the active area. A dot is half a framebuffer pixel wide
 //! and a row is one line of one field.
 //!
@@ -35,6 +35,21 @@
 //!   the bitmap on for one line in the vertical interval, the vendor's line
 //!   19, for the vertical reference signal (`top-clio`, quirk 11). The
 //!   machine emits it at row 18. A television hides it, and so does the window.
+//!
+//! # Rows of the two fields
+//!
+//! The field that CLIO counts as odd (`F0` = 1) is the upper one of a pair, so
+//! the host sees it as [`Parity::Even`] (ADR-0063 §4). `VID2` keeps `F0`.
+//!
+//! - **Row order** (`high`). For row `k` of each field CLIO blends the current
+//!   source line with the one above it. In US 5,481,275 (The 3DO Company,
+//!   Fig. 2) one pass over the source lines `k - 1` and `k` gives display row
+//!   `k` in field F1 and row `k - 0.5` in field F2. With the vertical filter
+//!   on and the samples at the top of each cell, `top-clio` gives the plain
+//!   line for `F0` = 0 and the blend for `F0` = 1, which are F1 and F2. In the
+//!   other order the rows of a smooth picture go up and down.
+//! - **Which field the raster scans half a line higher** (`medium`). The
+//!   patent does not name `F0`, and no board trace does, see U-1043.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -42,10 +57,12 @@ use top_core::{
     av::{self, Field, FieldPrefix, FieldWriter, PixelCode, SourceLine, SourceSpan},
     tdo::{TDO_VIDEO_CODES_CAP, TDO_VIDEO_LINES_CAP, TDO_VIDEO_SPANS_CAP, TdoField},
 };
-use top_host_api::{FieldInfo, FrameRef, PcmBatch, PixelFormat, Ratio, Time, VideoStandard};
+use top_host_api::{
+    FieldInfo, FrameRef, Parity, PcmBatch, PixelFormat, Ratio, Time, VideoStandard,
+};
 use top_state::Xxh64;
 
-use crate::{FrameDigests, HostedRewindPicture};
+use crate::{FrameDigests, HostedRewindPicture, video::rgb888::Window};
 
 pub const TDO_RGB_REVISION: u8 = 2;
 
@@ -71,47 +88,12 @@ impl TdoPresentation {
     }
 
     pub(super) fn render(&mut self, field: &Field<'_>, dot: u64) {
-        let window = Window::new(field.info.standard);
+        let window = window(field.info.standard);
         let (width, height) = (window.width, window.height);
-        let pitch = width * 4;
         if self.image.width != width || self.image.height != height {
             self.image = new_image(width, height);
         }
-        let pitch = pitch as usize;
-        self.image.pixels.fill(0);
-        for line in field.lines {
-            let Some(row) = usize::from(line.raster)
-                .checked_sub(window.y)
-                .and_then(|row| self.image.pixels.chunks_exact_mut(pitch).nth(row))
-            else {
-                continue;
-            };
-            let first = line.first_span as usize;
-            let spans = field
-                .spans
-                .iter()
-                .skip(first)
-                .take(line.span_count as usize);
-            for span in spans {
-                let first = span.first as usize;
-                let Ok(column) = usize::try_from(span.start / dot) else {
-                    continue;
-                };
-                let hidden = window.x.saturating_sub(column);
-                let codes = field.codes.iter().skip(first);
-                let codes = codes.take(usize::from(span.count)).skip(hidden);
-                let columns = row.chunks_exact_mut(4);
-                let columns = columns.skip(column.saturating_sub(window.x));
-                for (pixel, code) in columns.zip(codes) {
-                    let rgb = if code.0 & 0x8000_0000 == 0 {
-                        code.0 & 0x00ff_ffff
-                    } else {
-                        0
-                    };
-                    pixel.copy_from_slice(&rgb.to_ne_bytes());
-                }
-            }
-        }
+        window.paint(field, dot, &mut self.image.pixels);
         self.info = Some(project(field.info));
     }
 }
@@ -139,31 +121,22 @@ impl super::TdoSession {
 }
 
 /// The active display inside the emitted raster (module header).
-struct Window {
-    x: usize,
-    y: usize,
-    width: u32,
-    height: u32,
-}
-
-impl Window {
-    const fn new(standard: VideoStandard) -> Self {
-        let (x, y, width, height) = if matches!(standard, VideoStandard::Pal) {
-            (176, 24, 768, 288)
-        } else {
-            (140, 21, 640, 240)
-        };
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
+const fn window(standard: VideoStandard) -> Window {
+    let (x, y, width, height) = if matches!(standard, VideoStandard::Pal) {
+        (176, 24, 768, 288)
+    } else {
+        (140, 21, 640, 240)
+    };
+    Window {
+        x,
+        y,
+        width,
+        height,
     }
 }
 
 pub(super) fn dimensions(standard: VideoStandard) -> (u32, u32) {
-    let window = Window::new(standard);
+    let window = window(standard);
     (window.width, window.height)
 }
 
@@ -183,7 +156,12 @@ pub(super) fn project(info: av::FieldInfo) -> FieldInfo {
         index: info.index,
         start: Time::tdo(info.start),
         end: Time::tdo(info.end),
-        parity: info.parity,
+        // The other way round, see the module header.
+        parity: match info.parity {
+            Parity::Even => Parity::Odd,
+            Parity::Odd => Parity::Even,
+            Parity::Progressive => Parity::Progressive,
+        },
         aligned: info.aligned,
         start_cut: info.start_cut,
         complete: info.complete,

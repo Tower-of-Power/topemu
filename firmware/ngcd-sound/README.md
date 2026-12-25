@@ -15,6 +15,13 @@ Build the runtimes with GNU Binutils 2.44 for `z80-elf` and
 bash firmware/ngcd-sound/build-runtime.sh /path/to/firmware-output
 ```
 
+There is no separate environment variable for a prebuilt Neo Geo CD
+runtime: `crates/top-music/build.rs` reads `ngcd-player.bin` and
+`ngcd-loader.bin` from `TOP_MD_SOUND_RUNTIME` and verifies them against
+[runtime.sha256](runtime.sha256). See the
+[Mega Drive runtime README](../md-sound/README.md) for the full list of
+files expected in that directory.
+
 ## Host integration contract
 
 Link or copy `loader.bin` into 68000 memory and call its jump-table

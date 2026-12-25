@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exception causes and vector selection (`official-recalled` \[1] ch. 6).
+//! Exception causes and vector selection (`official` \[1] tables 6-2, 6-3
+//! and 6-4).
 
 /// Exception cause. The discriminant is the `Cause.ExcCode` value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

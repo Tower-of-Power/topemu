@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 mod arm60;
+mod clocks;
 mod emit;
 mod graph;
 mod group0;
 mod huc6280;
 mod locks;
 mod model;
+mod scc68070;
 mod sh7604;
 mod tlcs900;
 mod v810;
@@ -145,7 +147,10 @@ fn generate(
     generated.behaviour_item(|out| out.push_str(&continuations.dispatch));
     let continuations = continuations.text;
     let (generated, generated_behaviour) = generated.finish();
-    let behaviour = locks::behaviour_digest(&chip, &output_file, generated_behaviour)?;
+    let mut excluded = vec![output_file.clone()];
+    let left_out = locks::left_out(cpu)?;
+    excluded.extend(left_out.iter().map(|directory| chip.join(directory)));
+    let behaviour = locks::behaviour_digest_excluding(&chip, &excluded, generated_behaviour)?;
     let actions = locks::action_lock(
         cpu,
         &chip.join("src/actions.rs"),
@@ -320,17 +325,26 @@ fn run_tables(root: &Path, check: bool, update: bool, trusted: Option<&str>) -> 
     let (legacy, sh_actions) = sh7604::split(legacy);
     let (legacy, tlcs_actions) = tlcs900::split(legacy);
     let (old_cont_legacy, tlcs_cont) = tlcs900::split(legacy_cont);
-    let (m68k_actions, z80_actions) = locks::split_cpu_sections(legacy);
-    let (m68k_cont, z80_cont) = locks::split_cpu_sections(old_cont_legacy);
-    let (base_m68k, base_z80, base_tlcs) = trusted.map_or((None, None, None), |lock| {
-        let (legacy, tlcs) = tlcs900::split(sh7604::split(arm60::split(lock).0).0);
-        let (m68k, z80) = locks::split_cpu_sections(legacy);
-        (Some(m68k), Some(z80), (!tlcs.is_empty()).then_some(tlcs))
-    });
+    let (m68k_actions, scc_actions, z80_actions) = locks::split_cpu_sections(legacy);
+    let (m68k_cont, scc_cont, z80_cont) = locks::split_cpu_sections(old_cont_legacy);
+    let (base_m68k, base_scc, base_z80, base_tlcs) =
+        trusted.map_or((None, None, None, None), |lock| {
+            let (legacy, tlcs) = tlcs900::split(sh7604::split(arm60::split(lock).0).0);
+            let (m68k, scc, z80) = locks::split_cpu_sections(legacy);
+            (
+                Some(m68k),
+                (!scc.is_empty()).then_some(scc),
+                Some(z80),
+                (!tlcs.is_empty()).then_some(tlcs),
+            )
+        });
     let v810 = v810::generate(root, v810_actions, v810_cont, base_v810)?;
+    let m68000 = generate(root, "m68000", m68k_actions, m68k_cont, base_m68k, false)?
+        .expect("generation mode");
+    let scc68070 = scc68070::generate(root, &m68000.generated, scc_actions, scc_cont, base_scc)?;
     let outputs = [
-        generate(root, "m68000", m68k_actions, m68k_cont, base_m68k, false)?
-            .expect("generation mode"),
+        m68000,
+        scc68070,
         generate(root, "z80", z80_actions, z80_cont, base_z80, false)?.expect("generation mode"),
         generate(root, "tlcs900", tlcs_actions, tlcs_cont, base_tlcs, false)?
             .expect("generation mode"),

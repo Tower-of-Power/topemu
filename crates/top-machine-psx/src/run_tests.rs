@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The console on the kernel: runs, saved states and host access.
+
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use core::{
+    num::NonZeroU64,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
+use top_core::{Play, RunOutcome, System};
+use top_disc::{CdMedia, DiscSet, Frame, FrameSource, LidAction, MediaFault, SectorKind};
+use top_psx::{Board, ConsoleProfile, ConsoleRegion, DigitalPad, pad::button};
+use top_state::{Slot, StateHash, file::Directory};
+use top_time::Time;
+
+use crate::{
+    Machine, Psx, PsxExt,
+    debug::tests as debug,
+    run::owner,
+    tests::{Program, card_of, data_disc},
+};
+
+const PROFILE: ConsoleProfile = ConsoleProfile::new(Board::Pu18, ConsoleRegion::Europe);
+/// System clocks of a run.
+const RUN: u64 = 120_000;
+
+/// Everything a run gives.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct Log {
+    frames: Vec<(u64, [i16; 2])>,
+    /// Line, line origin, start, period and codes.
+    spans: Vec<(u16, u64, u64, u64, Vec<PixelCode>)>,
+}
+
+impl FrameSink for Log {
+    fn span(&mut self, _: Span, _: &[PixelCode]) {
+        panic!("every span has a line origin")
+    }
+
+    fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
+        let Span {
+            raster,
+            start,
+            period,
+        } = span;
+        self.spans
+            .push((raster, origin, start, period, codes.to_vec()));
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, 48_000);
+        self.frames
+            .extend((batch.first..).zip(batch.frames.iter().copied()));
+    }
+}
+
+/// Keeps every device busy: noise, a chopped burst to the sound chip, a long
+/// ordering table, a list for the graphics chip, a timer, a byte to the pad
+/// and a command of the CD controller.
+fn busy() -> Program {
+    let mut program = Program::start();
+    program.store(0x1f80_1014, 0x2009_31e1);
+    program.store(0x1f80_1018, 0x0002_0843);
+    program.store(0x1f80_1114, 0x0100);
+    // The sound chip: on, one voice of noise at the fastest rate.
+    program.store(0x1f80_1da8, 0xff00_0000);
+    program.store(0x1f80_1d80, 0x3fff_3fff);
+    program.store(0x1f80_1c00, 0x3fff_3fff);
+    program.store(0x1f80_1c04, 0x0200_1000);
+    program.store(0x1f80_1c08, 0x1fc0_000f);
+    program.store(0x1f80_1d94, 1);
+    program.store(0x1f80_1d88, 1);
+    // The pad's address byte.
+    program.store_half(0x1f80_104e, 0x0088);
+    program.store_half(0x1f80_104a, 0x1003);
+    program.store_byte(0x1f80_1040, 0x01);
+    // The CD controller's identification command.
+    program.store_byte(0x1f80_1801, 0x1a);
+    program.store(0x1f80_10f0, 0x0808_0800);
+    program.store(0x1f80_10c0, 0x0000_4000);
+    program.store(0x1f80_10c4, 0x40);
+    program.store(0x1f80_10c8, 0x1142_0101);
+    program.store(0x1f80_10e0, 0x0001_0000);
+    program.store(0x1f80_10e4, 0x0800);
+    program.store(0x1f80_10e8, 0x1100_0002);
+    program.store(0x8000_2000, 0x03ff_ffff);
+    program.store(0x8000_2004, 0x0200_00f8);
+    program.store(0x8000_2008, 0x0004_0010);
+    program.store(0x8000_200c, 0x0002_0010);
+    program.store(0x1f80_1814, 0x0400_0002);
+    program.store(0x1f80_10a0, 0x0000_2000);
+    program.store(0x1f80_10a8, 0x0100_0401);
+    program
+}
+
+fn plain() -> Machine {
+    let mut machine = Machine::new(PROFILE, busy().image(), DiscSet::default()).unwrap();
+    machine.set_pad(0, Some(DigitalPad::new()));
+    machine
+}
+
+fn power_on() -> System<Psx> {
+    let mut system =
+        Psx::power_on(PROFILE, busy().image(), DiscSet::default(), NonZeroU64::MIN).unwrap();
+    system.psx_set_pad(0, true).unwrap();
+    system
+}
+
+fn run_to(system: &mut System<Psx>, tick: u64) -> Log {
+    let mut recovery = system.slot();
+    let mut log = Log::default();
+    let at = Time::psx(tick);
+    assert_eq!(
+        system.run_psx_with_output(&mut Play, at, &mut recovery, &mut log),
+        RunOutcome::Reached(at)
+    );
+    log
+}
+
+fn hash(system: &mut System<Psx>) -> StateHash {
+    let (mut scratch, mut cache) = system.hash_tools();
+    system.state_hash(&mut scratch, &mut cache).unwrap()
+}
+
+/// The kernel run gives what the plain run loop gives, with or without a
+/// receiver.
+#[test]
+fn the_kernel_run_matches_the_plain_loop() {
+    let mut machine = plain();
+    machine.run(RUN).unwrap();
+    let end = RUN * machine.board().timebase().system_clock();
+    let expected = machine.take_audio();
+    assert!(expected.iter().any(|sample| *sample != [0; 2]));
+
+    let mut system = power_on();
+    let log = run_to(&mut system, end);
+    assert!(log.frames.iter().zip(0..).all(|(entry, n)| entry.0 == n));
+    assert!(!log.spans.is_empty());
+    let heard: Vec<_> = log.frames.into_iter().map(|(_, frame)| frame).collect();
+    assert_eq!(heard, expected);
+    assert_eq!(system.machine().now(), machine.now());
+    // The list has drawn and the pad has answered.
+    let board = system.machine().board();
+    assert_eq!(board.video_memory().get(4 * 1024 + 16), 0x001f);
+
+    let mut silent = power_on();
+    let mut recovery = silent.slot();
+    let at = Time::psx(end);
+    assert_eq!(
+        silent.run_until(&mut Play, at, &mut recovery),
+        RunOutcome::Reached(at)
+    );
+    assert_eq!(hash(&mut silent), hash(&mut system));
+}
+
+/// Saves at a cut, by slot and by file, then compares both continuations
+/// with the run that never stopped.
+fn check_cut(cut: u64, end: u64, expected: StateHash) {
+    let mut system = power_on();
+    run_to(&mut system, cut);
+    let at_cut = hash(&mut system);
+    let mut slot: Slot<Machine> = system.slot();
+    system.save(&mut slot).unwrap();
+    let mut scratch = system.state_scratch();
+    let (bytes, entries) = system.psx_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = system.psx_save_file(&mut file, &mut scratch).unwrap();
+    let rest = run_to(&mut system, end);
+    assert_eq!(hash(&mut system), expected, "stopped at {cut}");
+
+    system.load(&mut slot).unwrap();
+    assert_eq!(system.cut(), Time::psx(cut));
+    assert_eq!(hash(&mut system), at_cut);
+    assert_eq!(run_to(&mut system, end), rest);
+    assert_eq!(hash(&mut system), expected, "slot at {cut}");
+
+    let mut fresh = power_on();
+    let mut directory = Directory::new(entries);
+    fresh
+        .psx_load_file(&file[..length], &mut scratch, &mut directory)
+        .unwrap();
+    assert_eq!(fresh.cut(), Time::psx(cut));
+    assert_eq!(run_to(&mut fresh, end), rest);
+    assert_eq!(hash(&mut fresh), expected, "file at {cut}");
+}
+
+/// ADR-0053, acceptance tests. The cuts fall on the first and the last tick
+/// of a step, one tick to either side and in the middle: in ordinary
+/// instructions, in the longest transfer and between the parts of a chopped
+/// one. The middle ones are inside rounds, where the state holds the end of
+/// the part (crate note 12).
+#[test]
+fn a_restored_run_is_the_same_run() {
+    let mut machine = plain();
+    let mut steps = Vec::new();
+    while machine.board().clock() < RUN {
+        let start = machine.now().edge;
+        machine.step().unwrap();
+        steps.push((start, machine.now().edge, machine.board().open != 0));
+    }
+    let end = RUN * machine.board().timebase().system_clock();
+    let longest = *steps.iter().max_by_key(|step| step.1 - step.0).unwrap();
+    assert!(longest.1 - longest.0 > 0x800 * machine.board().timebase().system_clock());
+    let chopped = *steps.iter().find(|step| step.2).unwrap();
+    let ordinary = steps[steps.len() / 2];
+
+    let mut whole = power_on();
+    run_to(&mut whole, end);
+    let expected = hash(&mut whole);
+    for (start, stop, _) in [longest, chopped, ordinary] {
+        for cut in [start, start + 1, start.midpoint(stop), stop - 1, stop] {
+            check_cut(cut.max(1), end, expected);
+        }
+    }
+}
+
+#[test]
+fn the_host_changes_the_machine_at_a_cut() {
+    let mut system = power_on();
+    run_to(&mut system, 1_000);
+    system.psx_set_buttons(0, button::CROSS).unwrap();
+    system.psx_set_buttons(1, button::CROSS).unwrap();
+    system.psx_move_lid(LidAction::Open).unwrap().unwrap();
+    assert!(system.psx_move_lid(LidAction::Insert(0)).unwrap().is_err());
+    let pads = system.machine().board().front.pads();
+    let mut pressed = DigitalPad::new();
+    pressed.set_buttons(button::CROSS);
+    assert_eq!(pads, [Some(pressed), None]);
+
+    let first = card_of(1);
+    system.psx_set_card(0, Some(&first)).unwrap();
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    let with_card = hash(&mut system);
+    system.psx_set_card(0, Some(&card_of(2))).unwrap();
+    assert_ne!(hash(&mut system), with_card);
+    system.psx_set_card(0, None).unwrap();
+    assert_eq!(system.psx_card(0), None);
+    system.load(&mut slot).unwrap();
+    assert_eq!(system.psx_card(0), Some(&first[..]));
+    assert_eq!(hash(&mut system), with_card);
+
+    system.psx_set_pad(0, false).unwrap();
+    assert_eq!(system.machine().board().front.pads(), [None; 2]);
+}
+
+/// A disc image that cannot always be read.
+struct Loose {
+    disc: CdMedia,
+    lost: Arc<AtomicBool>,
+}
+
+impl FrameSource for Loose {
+    fn identity(&self) -> [u8; 32] {
+        self.disc.media_digest()
+    }
+
+    fn media_digest(&self) -> [u8; 32] {
+        self.disc.media_digest()
+    }
+
+    fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
+        if self.lost.load(Ordering::Relaxed) {
+            return Err(MediaFault {
+                frame,
+                container: "test".into(),
+                path: "disc".into(),
+                code: 5,
+                reason: "gone".into(),
+            });
+        }
+        let sector = self.disc.sector(frame).expect("a frame of the disc");
+        out.raw = sector.raw;
+        out.subcode = sector.subcode;
+        out.kind = SectorKind::Mode1;
+        Ok(())
+    }
+}
+
+fn with_disc() -> (System<Psx>, Arc<AtomicBool>) {
+    let lost = Arc::new(AtomicBool::new(false));
+    let disc = data_disc();
+    let source = Loose {
+        disc: disc.clone(),
+        lost: Arc::clone(&lost),
+    };
+    let disc = CdMedia::new(disc.tracks().into(), disc.lead_out())
+        .unwrap()
+        .with_lead_in(disc.lead_in())
+        .with_frame_source(Arc::new(source))
+        .unwrap();
+    let discs = DiscSet::new(Box::new([disc])).unwrap();
+    let system = Psx::power_on(PROFILE, busy().image(), discs, NonZeroU64::MIN).unwrap();
+    (system, lost)
+}
+
+/// Crate note 18: the run stops at a cut with the error of the host, and what
+/// is saved there goes on wherever the disc can be read.
+#[test]
+fn a_frame_that_cannot_be_read_stops_the_run() {
+    const STOP: u32 = 2_000_000;
+    let tick = plain().board().timebase().system_clock();
+    let (mut system, lost) = with_disc();
+    // A stopped processor, so that the motor starts in few steps.
+    let mut clocks = 0;
+    while clocks < 34_000_000 {
+        let start = |machine: &mut Machine| {
+            machine.board.stopped = STOP;
+            Ok::<_, top_state::StateError>(())
+        };
+        system.access(&owner::KEY).admit(start).unwrap();
+        clocks += u64::from(STOP);
+        run_to(&mut system, clocks * tick);
+    }
+
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    let end = Time::psx((clocks + 1_500_000) * tick);
+    run_to(&mut system, end.edge);
+    let expected = hash(&mut system);
+
+    system.load(&mut slot).unwrap();
+    lost.store(true, Ordering::Relaxed);
+    let mut recovery = system.slot();
+    let mut log = Log::default();
+    let outcome = system.run_psx_with_output(&mut Play, end, &mut recovery, &mut log);
+    let RunOutcome::MediaFault { cut, fault } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(fault.code, 5);
+    // The head rests at the start of the program.
+    assert!((141..=150).contains(&fault.frame), "{}", fault.frame);
+    assert!(cut.edge < end.edge);
+    assert_eq!(system.cut(), cut);
+    // The kernel's own loop stops at the same place.
+    let mut other = system.slot();
+    system.save(&mut other).unwrap();
+    let stopped = hash(&mut system);
+    system.load(&mut slot).unwrap();
+    assert_eq!(
+        system.run_until(&mut Play, end, &mut recovery),
+        RunOutcome::MediaFault {
+            cut,
+            fault: fault.clone()
+        }
+    );
+    assert_eq!(hash(&mut system), stopped);
+    // A debugger that waits for something else keeps the same interval.
+    system.load(&mut slot).unwrap();
+    let mut heard = debug::Log::default();
+    let outcome = debug::seek(
+        &mut system,
+        &mut debug::watch(debug::Want::Nothing),
+        end.edge,
+        &mut heard,
+    );
+    assert_eq!(outcome, RunOutcome::MediaFault { cut, fault });
+    assert_eq!(hash(&mut system), stopped);
+    assert_eq!(heard.heard(), log.frames.len());
+
+    let mut scratch = system.state_scratch();
+    let (bytes, entries) = system.psx_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = system.psx_save_file(&mut file, &mut scratch).unwrap();
+    let (mut elsewhere, _) = with_disc();
+    let mut directory = Directory::new(entries);
+    elsewhere
+        .psx_load_file(&file[..length], &mut scratch, &mut directory)
+        .unwrap();
+    run_to(&mut elsewhere, end.edge);
+    assert_eq!(hash(&mut elsewhere), expected);
+
+    lost.store(false, Ordering::Relaxed);
+    run_to(&mut system, end.edge);
+    assert_eq!(hash(&mut system), expected);
+}
+
+/// Crate note 16: the button acts once, and its position is saved.
+#[test]
+fn the_reset_button_acts_as_it_goes_down() {
+    let mut system = power_on();
+    let tick = system.machine().board().timebase().system_clock();
+    run_to(&mut system, 1_000 * tick);
+    let start = 0xbfc0_0000;
+    assert_ne!(system.machine().cpu().pc(), start);
+    system.psx_set_reset_button(true, &mut ()).unwrap();
+    assert_eq!(system.machine().cpu().pc(), start);
+    assert!(system.machine().reset_button());
+
+    run_to(&mut system, 2_000 * tick);
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    let held = hash(&mut system);
+    system.psx_set_reset_button(true, &mut ()).unwrap();
+    assert_eq!(hash(&mut system), held);
+    system.psx_set_reset_button(false, &mut ()).unwrap();
+    assert_ne!(system.machine().cpu().pc(), start);
+    assert_ne!(hash(&mut system), held);
+    system.load(&mut slot).unwrap();
+    assert!(system.machine().reset_button());
+}
+
+/// Crate note 20.
+#[test]
+fn the_power_switch_leaves_what_is_plugged_in() {
+    let mut fresh = power_on();
+    let first = hash(&mut fresh);
+    run_to(&mut fresh, 5_000_000);
+    assert_ne!(hash(&mut fresh), first);
+    let mut fresh = Psx::power_cycle(&fresh, NonZeroU64::MIN).unwrap();
+    assert_eq!(fresh.cut(), Time::psx(0));
+    assert_eq!(hash(&mut fresh), first);
+
+    let (mut system, _) = with_disc();
+    system.psx_set_pad(1, true).unwrap();
+    system.psx_set_buttons(1, button::START).unwrap();
+    system.psx_set_card(1, Some(&card_of(9))).unwrap();
+    let whole = hash(&mut system);
+    let mut again = Psx::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    assert_eq!(hash(&mut again), whole);
+
+    system.psx_move_lid(LidAction::Open).unwrap().unwrap();
+    run_to(&mut system, 5_000_000);
+    let mut again = Psx::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    let machine = again.machine();
+    assert_eq!(machine.lid(), (true, Some(0)));
+    assert_eq!(machine.buttons(0), None);
+    assert_eq!(machine.buttons(1), Some(button::START));
+    assert_eq!(machine.card(1), Some(&card_of(9)[..]));
+    // The state of an open lid is one that loads.
+    let mut slot = again.slot();
+    again.save(&mut slot).unwrap();
+    again.load(&mut slot).unwrap();
+}

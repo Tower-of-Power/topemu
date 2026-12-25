@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Reusable backend conformance inputs. All pixels are synthetic.
-use crate::{OwnedFrame, Rect, Rotation, Scaling, SurfaceEvent, viewport};
+use crate::{
+    Blend, Filter, FrameParams, GfxBackend, OwnedFrame, PresentRequest, ReadTarget, Rect, Rotation,
+    Sampler, Scaling, SourceRef, SurfaceConfig, SurfaceEvent, TexDesc, Vertex2D, Vsync, Wrap,
+    viewport,
+};
 use top_host_api::{FrameRef, PixelFormat, Ratio};
 
 pub struct SourceScene {
@@ -75,6 +79,107 @@ pub fn source_scenes() -> impl Iterator<Item = SourceScene> {
     })
 }
 
+/// The surface of [`film_scene`].
+pub const FILM_SIZE: [u32; 2] = [8, 6];
+/// Sheet colours whose two passes over [`film_scene`]'s picture have no
+/// fraction: every backend must give the reference's bytes. Red film, no
+/// film, black film, white film.
+pub const FILM_EXACT: [[u8; 4]; 4] = [[255, 0, 0, 255], [0; 4], [0, 0, 0, 255], [255; 4]];
+/// Half films and in-between colours. Backends round a blend differently,
+/// by at most one level in each of the two passes.
+pub const FILM_ROUNDED: [[u8; 4]; 4] = [
+    [128, 0, 0, 128],
+    [10, 20, 30, 77],
+    [200, 100, 50, 255],
+    [90, 90, 90, 90],
+];
+
+/// A sheet over a picture, in the two passes of ADR-0074: the light through
+/// the film with [`Blend::Multiply`], then the film lit from the front, which
+/// is [`Blend::Premultiplied`] with the alpha of the vertices at zero. The
+/// picture has three rows, black, the grey `0x40` and white, and the sheet has
+/// one column for each of `film`, premultiplied. Returns the target's pixels.
+///
+/// # Panics
+/// When the backend refuses a step.
+pub fn film_scene(backend: &mut dyn GfxBackend, film: [[u8; 4]; 4], room: u8) -> Vec<[u8; 4]> {
+    let [width, height] = FILM_SIZE;
+    let all = Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let picture: Vec<u8> = [0u32, 0x0040_4040, 0x00ff_ffff]
+        .into_iter()
+        .flat_map(u32::to_ne_bytes)
+        .collect();
+    let picture = FrameRef {
+        pixels: &picture,
+        width: 1,
+        height: 3,
+        pitch: 4,
+        format: PixelFormat::Xrgb8888,
+        aspect: Ratio {
+            numerator: 4,
+            denominator: const { core::num::NonZeroU64::new(3).unwrap() },
+        },
+        field: None,
+    };
+    let sampler = Sampler {
+        min: Filter::Nearest,
+        mag: Filter::Nearest,
+        wrap: Wrap::Clamp,
+    };
+    backend
+        .configure_surface(&SurfaceConfig { size: FILM_SIZE })
+        .unwrap();
+    let sheet = backend
+        .tex_create(&TexDesc {
+            size: [4, 1],
+            sampler,
+        })
+        .unwrap();
+    let texels = Rect {
+        width: 4,
+        height: 1,
+        ..all
+    };
+    backend.tex_update(sheet, texels, &film, sampler).unwrap();
+    let mut frame = backend.begin_frame().unwrap();
+    backend
+        .draw_source(
+            &mut frame,
+            SourceRef::Software(picture),
+            all,
+            None,
+            &FrameParams::default(),
+        )
+        .unwrap();
+    for (blend, color) in [
+        (Blend::Multiply, [255; 4]),
+        (Blend::Premultiplied, [room, room, room, 0]),
+    ] {
+        let corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|uv: [f32; 2]| Vertex2D {
+            pos: [uv[0] * 8., uv[1] * 6.],
+            uv,
+            color,
+        });
+        backend
+            .draw_mesh(&mut frame, sheet, &corners, &[0, 1, 2, 0, 2, 3], all, blend)
+            .unwrap();
+    }
+    backend
+        .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+        .unwrap();
+    let mut pixels = vec![[0; 4]; (width * height) as usize];
+    backend
+        .read_back(ReadTarget::Composed, pixels.as_flattened_mut())
+        .unwrap();
+    backend.tex_free(sheet);
+    pixels
+}
+
 pub use crate::Loss;
 
 #[derive(Clone, Copy, Debug)]
@@ -112,10 +217,32 @@ pub const SURFACE_SCENE: &[SurfaceStep] = &{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        FrameParams, GfxBackend, PresentRequest, ReadTarget, SourceRef, SurfaceConfig, Vsync,
-        reference::Reference,
-    };
+    use crate::reference::Reference;
+
+    /// ADR-0074: black shows the sheet at the room light, white shows it at
+    /// full colour, and no film changes nothing.
+    #[test]
+    fn a_film_tints_the_light_and_is_lit_by_the_room() {
+        let pixels = film_scene(&mut Reference::default(), FILM_EXACT, 89);
+        let at = |column: usize, row: usize| pixels[row * 2 * 8 + column * 2];
+        let expected = [
+            [[89, 0, 0], [0; 3], [0; 3], [89; 3]],
+            [[64 + 89, 0, 0], [64; 3], [0; 3], [64 + 89; 3]],
+            [[255, 0, 0], [255; 3], [0; 3], [255; 3]],
+        ];
+        for (row, colors) in expected.into_iter().enumerate() {
+            for (column, [r, g, b]) in colors.into_iter().enumerate() {
+                assert_eq!(at(column, row), [r, g, b, 255], "column {column} row {row}");
+            }
+        }
+        // Without room light the sheet is a plain filter.
+        let dark = film_scene(&mut Reference::default(), FILM_EXACT, 0);
+        assert_eq!(dark[0], [0, 0, 0, 255]);
+        assert_eq!(dark[2 * 8], [64, 0, 0, 255]);
+        // Half a red film over white: all of the red, half of the rest.
+        let half = film_scene(&mut Reference::default(), FILM_ROUNDED, 0);
+        assert_eq!(half[4 * 8], [255, 127, 127, 255]);
+    }
     #[test]
     fn padded_formats_orient_the_same_six_pixels() {
         let mut backend = Reference::default();

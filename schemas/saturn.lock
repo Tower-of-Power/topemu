@@ -1,0 +1,17 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Sega Saturn (ADR-0056 §3): the board, with the relation of the processors'
+# clocks to its time and the NMI line. The SH7604 and the 68000 are shared chips
+# (schemas/shared.lock).
+# SACU is the SCU, SASM the SMPC, SAV1 and SAV2 the video chips, SASP the SCSP and
+# SACD the CD block. Version 1 of each had a provisional tag and was never
+# registered.
+53414244 1 4ede5d02ffcafd68
+53414244 2 4e9ec8c547545cbf
+53414244 3 62923e2807382835
+53414355 2 1c1310ddf4866442
+5341534d 2 2fc56db4a71b50bb
+53415631 2 538ea702482a1634
+53415632 2 7304fd4ab645607a
+53415350 2 b05c5809b275733f
+53414344 2 580f2b424be7cd44
+53414244 4 b3e7e295a0cfeb33

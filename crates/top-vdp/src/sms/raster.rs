@@ -222,9 +222,58 @@ impl Vdp {
         if ordinal > MAX_DOT {
             return None;
         }
+        let position = position(ordinal, self.config.lines_per_field());
+        self.step_dot(ordinal, position, emit)
+    }
+
+    /// Process every dot that starts before `end`, as repeated
+    /// [`Self::advance_dot_with_video`] calls would. `emit` returns whether
+    /// its sample raises TH, which latches H at that dot.
+    ///
+    /// The run stops after a dot that moves /INT and returns that dot's start
+    /// tick, so that the board can drive the new level at the right instant.
+    /// Port accesses belong between calls. `None` means that `end` is reached.
+    pub fn advance_dots_with_video(
+        &mut self,
+        end: u64,
+        mut emit: impl FnMut(VideoSample) -> bool,
+    ) -> Option<u64> {
+        let end = end.div_ceil(DOT_TICKS).min(MAX_DOT + 1);
+        let mut ordinal = self.state.raster.next_dot;
+        if ordinal >= end {
+            return None;
+        }
         let lines = self.config.lines_per_field();
-        let (line, dot) = position(ordinal, lines);
-        self.state.raster.next_dot += 1;
+        let (mut line, mut dot) = position(ordinal, lines);
+        let irq = self.irq_asserted();
+        while ordinal < end {
+            let mut latch = false;
+            self.step_dot(ordinal, (line, dot), |sample| latch = emit(sample));
+            if latch {
+                self.state.h_latch = h_counter(dot);
+            }
+            if self.irq_asserted() != irq {
+                return Some(ordinal * DOT_TICKS);
+            }
+            ordinal += 1;
+            dot += 1;
+            if dot == DOTS_PER_LINE {
+                dot = 0;
+                line = if line + 1 == lines { 0 } else { line + 1 };
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn step_dot(
+        &mut self,
+        ordinal: u64,
+        (line, dot): (u16, u16),
+        emit: impl FnOnce(VideoSample),
+    ) -> Option<u16> {
+        let lines = self.config.lines_per_field();
+        self.state.raster.next_dot = ordinal + 1;
 
         if dot == 0 {
             self.start_picture_line(ordinal == 0);
@@ -388,7 +437,10 @@ pub(super) fn encoded_v(line: u16, height: u16, pal: bool) -> u8 {
 // U-0400: slots start two dots apart, with slot 14 at the falling sync
 // edge. For lines outside the Mode 4 fetch schedule, expose each slot start.
 fn raster_slot(dot: u16) -> Option<u16> {
-    let from_slot_zero = (dot + DOTS_PER_LINE + 2 * SYNC_SLOT - SYNC_SLOT_DOT) % DOTS_PER_LINE;
+    let mut from_slot_zero = dot + DOTS_PER_LINE + 2 * SYNC_SLOT - SYNC_SLOT_DOT;
+    if from_slot_zero >= DOTS_PER_LINE {
+        from_slot_zero -= DOTS_PER_LINE;
+    }
     (from_slot_zero % 2 == 0).then_some(from_slot_zero / 2)
 }
 

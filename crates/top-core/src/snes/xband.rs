@@ -274,8 +274,8 @@
 //! material. No Catapult or Nintendo vendor source, keyboard firmware,
 //! service patch, SRAM dump or ROM image was opened in this session. The MD
 //! spec and nocash's Genesis-derived cross-reference are secondary evidence
-//! for prior vendor-source findings. The Stage 1 author is excluded from
-//! implementing #945, #947 and #949.
+//! for prior vendor-source findings. The Stage 1 author may also implement
+//! #945, #947 and #949.
 //!
 //! # Known unknowns
 //!

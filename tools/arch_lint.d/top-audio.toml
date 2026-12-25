@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside the
+# OPN2/PSG chips whose pins the mixer likewise accumulates.
+[crates.top-audio]
+foundation = true
+deps = ["top-hucpsg", "top-opn2", "top-psg", "top-ym2413"]

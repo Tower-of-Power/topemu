@@ -5,7 +5,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 
 use top_core::{
-    Apply, InputKind, ProbeEvent, Size, Time,
+    Apply, CycleKind, CycleStatus, InputKind, ProbeEvent, Size, Time,
     pcfx::{
         PCFX_CPU_MASTER, PcfxBusRegion, PcfxProbeContext, PcfxRetirement, PcfxStorage,
         PcfxStorageWrite, PcfxTraceItem,
@@ -97,10 +97,74 @@ struct Start {
     profile: bool,
 }
 
+/// The first finding of each rule, and whether the host still has to receive it.
 #[derive(Clone, Default)]
 struct Faults {
-    found: Option<GuestDiagnostic>,
-    pending: bool,
+    found: [Option<GuestDiagnostic>; 2],
+    pending: [bool; 2],
+}
+
+/// The places of the rules in [`Faults`].
+const FATAL: usize = 0;
+const UNANSWERED: usize = 1;
+
+impl Faults {
+    fn report(&mut self, rule: usize, finding: GuestDiagnostic) {
+        if self.found[rule].is_none() {
+            self.found[rule] = Some(finding);
+            self.pending[rule] = true;
+        }
+    }
+
+    /// Report a data access that the board marked open: no device answered it (PC-FX board
+    /// spec, "Memory space" and "I/O space"). Instruction fetches are left out, because the
+    /// V810 can fetch ahead of the code it runs.
+    fn unanswered(&mut self, event: &ProbeEvent) {
+        let ProbeEvent::AfterWithStatus {
+            master: PCFX_CPU_MASTER,
+            addr,
+            pc,
+            status: CycleStatus::OpenBus,
+            kind,
+            at,
+            ..
+        } = *event
+        else {
+            return;
+        };
+        let (access, io) = match kind {
+            CycleKind::Read => (GuestAccess::Read, false),
+            CycleKind::Write => (GuestAccess::Write, false),
+            CycleKind::IoRead => (GuestAccess::Read, true),
+            CycleKind::IoWrite => (GuestAccess::Write, true),
+            _ => return,
+        };
+        if expansion(addr, io) {
+            return;
+        }
+        self.report(
+            UNANSWERED,
+            GuestDiagnostic {
+                kind: GuestDiagnosticKind::PcfxUnansweredAccess,
+                cpu: GuestCpu::V810,
+                access,
+                address: addr,
+                at,
+                cause: None,
+                detail: GuestDetail::PcfxUnanswered { pc, io },
+            },
+        );
+    }
+}
+
+/// Where optional hardware answers when it is fitted: the FXGA and SCSI adapters, and the
+/// FX-BMP card with its battery status (U-1717). A program probes these to find it.
+const fn expansion(address: u32, io: bool) -> bool {
+    if io {
+        matches!(address, 0x50_0000..=0x7f_ffff)
+    } else {
+        matches!(address, 0x8050_0000..=0x807f_ffff | 0xe800_0000..=0xefff_ffff)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -287,6 +351,9 @@ impl Capture {
     }
 
     pub(super) fn probe(&mut self, event: ProbeEvent) {
+        if let Some(faults) = self.live.faults.as_mut() {
+            faults.unanswered(&event);
+        }
         match event {
             ProbeEvent::Insn {
                 master: PCFX_CPU_MASTER,
@@ -410,21 +477,22 @@ impl Capture {
         }
         if effect.sampled == 0
             && let Some(faults) = self.live.faults.as_mut()
-            && faults.found.is_none()
         {
             let [lo, hi, ..] = effect.written.to_le_bytes();
-            faults.pending = true;
-            faults.found = Some(GuestDiagnostic {
-                kind: GuestDiagnosticKind::PcfxFatalException,
-                cpu: GuestCpu::V810,
-                access: GuestAccess::Exception,
-                address: effect.addr,
-                at: effect.at.edge,
-                cause: None,
-                detail: GuestDetail::PcfxFatal {
-                    code: u16::from_le_bytes([lo, hi]),
+            faults.report(
+                FATAL,
+                GuestDiagnostic {
+                    kind: GuestDiagnosticKind::PcfxFatalException,
+                    cpu: GuestCpu::V810,
+                    access: GuestAccess::Exception,
+                    address: effect.addr,
+                    at: effect.at.edge,
+                    cause: None,
+                    detail: GuestDetail::PcfxFatal {
+                        code: u16::from_le_bytes([lo, hi]),
+                    },
                 },
-            });
+            );
         }
     }
 
@@ -685,18 +753,16 @@ impl Capture {
     pub(crate) fn fault_view(&self) -> Result<GuestFaultsView, DebugError> {
         let faults = self.live.faults.as_ref().ok_or(DebugError::Unavailable)?;
         Ok(GuestFaultsView {
-            found: faults.found.into_iter().collect(),
+            found: faults.found.into_iter().flatten().collect(),
             ram_armed: false,
         })
     }
 
     pub(crate) fn take_fault(&mut self) -> Option<GuestDiagnostic> {
         let faults = self.live.faults.as_mut()?;
-        if core::mem::take(&mut faults.pending) {
-            faults.found
-        } else {
-            None
-        }
+        let rule = faults.pending.iter().position(|&pending| pending)?;
+        faults.pending[rule] = false;
+        faults.found[rule]
     }
 }
 

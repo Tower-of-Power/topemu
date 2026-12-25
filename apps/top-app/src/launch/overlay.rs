@@ -18,6 +18,7 @@ use top_content::{
     patch::{self, BaseImage},
     rom_overlay,
 };
+use top_host_api::{patch_entry, wire::Entry};
 use top_runtime::config::Config;
 
 use super::{Staged, ngcd};
@@ -26,6 +27,9 @@ use crate::{folders::Folders, load_error};
 /// The image that a chain of overlays makes.
 pub(crate) struct Overlaid {
     pub image: Vec<u8>,
+    /// A row of the active-entry list for each pack (ADR-0042 §2.4). Each
+    /// starts from the result of the row before.
+    pub content: Vec<Entry>,
     /// The packs' names, in the order they apply.
     pub title: String,
     pub source: Source,
@@ -98,13 +102,26 @@ pub(crate) fn apply(config: &Config, base: &Source, packs: &[PathBuf]) -> io::Re
         card,
     } = Base::read(config, base)?;
     let mut names = Vec::with_capacity(packs.len());
+    let mut content = Vec::with_capacity(packs.len());
+    let mut beneath = super::sha256(&image);
     for path in packs {
-        let (result, pack) = link(path, &image, family)?;
+        let (result, mut pack) = link(path, &image, family)?;
         image = result;
-        names.push(pack.manifest().name.clone());
+        let digest = pack
+            .digest()
+            .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
+        let result = super::sha256(&image);
+        let manifest = pack.manifest();
+        content.push(Entry {
+            value: format!("{} {}", manifest.id, manifest.version),
+            ..patch_entry(content.len(), vec![beneath, digest.0, result])
+        });
+        beneath = result;
+        names.push(manifest.name.clone());
     }
     Ok(Overlaid {
         image,
+        content,
         title: names.join(" + "),
         source,
         family,
@@ -127,6 +144,7 @@ pub(crate) fn stage(
     }
     let Overlaid {
         image,
+        content,
         title,
         source,
         family,
@@ -145,7 +163,7 @@ pub(crate) fn stage(
         ),
     };
     let mut staged = staged.map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-    staged.set_patch(title, image);
+    staged.set_patch(title, image, content);
     Ok(staged)
 }
 
@@ -260,6 +278,28 @@ mod tests {
         assert_eq!(staged.key, crate::game_key(&result));
         assert_eq!(staged.rom_sha1(), rom_sha1(&result));
         assert_eq!(staged.patch_title.as_deref(), Some("first + second"));
+        let row = |index: usize, value: &str, beneath, result| Entry {
+            value: value.into(),
+            ..patch_entry(
+                index,
+                vec![
+                    super::super::sha256(beneath),
+                    crate::pack::open(&packs[index])
+                        .unwrap()
+                        .digest()
+                        .unwrap()
+                        .0,
+                    super::super::sha256(result),
+                ],
+            )
+        };
+        assert_eq!(
+            staged.content,
+            [
+                row(0, "first 1", &base, &middle),
+                row(1, "second 1", &middle, &result),
+            ]
+        );
         assert_ne!(staged.files.save, original.files.save);
         assert_eq!(staged.take_patch_bytes().as_deref(), Some(&result));
         assert_eq!(fs::read(&rom).unwrap(), base);

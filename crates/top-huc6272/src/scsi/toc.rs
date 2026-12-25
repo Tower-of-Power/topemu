@@ -1,52 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
 
-use super::{ADDRESS, CdDisc, CdDrive, INVALID, PAUSED, PW, STOPPED, Sense};
+use top_scsi::{
+    cd::{self, set_length},
+    position::{LEAD_IN_FRAMES, bcd, bcd_frames, bcd_msf, unbcd},
+    sense::Sense,
+};
 
-pub(super) fn bcd(value: u32) -> u8 {
-    u8::try_from((value / 10) * 16 + value % 10).unwrap_or_default()
-}
-
-pub(super) const fn unbcd(byte: u8) -> Option<u8> {
-    let (hi, lo) = (byte >> 4, byte & 15);
-    if hi < 10 && lo < 10 {
-        Some(hi * 10 + lo)
-    } else {
-        None
-    }
-}
-
-pub(super) fn bcd_frames(bytes: [u8; 3]) -> Option<u32> {
-    let [m, s, f] = bytes.map(unbcd);
-    let (m, s, f) = (m?, s?, f?);
-    (s < 60 && f < 75).then(|| frames([m, s, f]))
-}
-
-pub(super) fn frames([m, s, f]: [u8; 3]) -> u32 {
-    (u32::from(m) * 60 + u32::from(s)) * 75 + u32::from(f)
-}
-
-fn msf(frame: u32) -> [u32; 3] {
-    [frame / 4500, (frame / 75) % 60, frame % 75]
-}
-
-fn bcd_msf(frame: u32) -> [u8; 3] {
-    msf(frame).map(bcd)
-}
-
-pub(super) fn position(lba: u32, as_msf: bool) -> [u8; 4] {
-    if as_msf {
-        let [m, s, f] = msf(lba + 150).map(|v| u8::try_from(v).unwrap_or_default());
-        [0, m, s, f]
-    } else {
-        lba.to_be_bytes()
-    }
-}
-
-fn set_length(reply: &mut [u8], offset: usize, excluded: usize) {
-    let length = u16::try_from(reply.len() - excluded).unwrap_or_default();
-    reply[offset..offset + 2].copy_from_slice(&length.to_be_bytes());
-}
+use super::{ADDRESS, CdDisc, CdDrive, INVALID, PAUSED, PW, STOPPED};
 
 impl CdDrive {
     pub(super) fn cache_q(&mut self, pw: &[u8; PW]) {
@@ -116,29 +77,26 @@ impl CdDrive {
             PAUSED => 0x12,
             _ => 0x11,
         };
-        let mut bytes = Vec::from([0, status, 0, 0]);
+        let mut bytes = Vec::new();
         if cdb[2] & 0x40 != 0 {
             let format = cdb[3];
             let control_adr = q[0].rotate_left(4);
             match format {
                 0 | 1 => {
-                    bytes.extend_from_slice(&[format, control_adr, q[1], q[2]]);
                     let rel = [q[3], q[4], q[5]];
                     let abs = [q[7], q[8], q[9]];
-                    if cdb[1] & 2 != 0 {
-                        for stamp in [abs, rel] {
+                    let [abs, rel] = if cdb[1] & 2 != 0 {
+                        [abs, rel].map(|stamp| {
                             let [m, s, f] = stamp.map(|x| unbcd(x).unwrap_or_default());
-                            bytes.extend_from_slice(&[0, m, s, f]);
-                        }
+                            [0, m, s, f]
+                        })
                     } else {
-                        bytes.extend_from_slice(
-                            &bcd_frames(abs)
-                                .unwrap_or_default()
-                                .wrapping_sub(150)
-                                .to_be_bytes(),
-                        );
-                        bytes.extend_from_slice(&bcd_frames(rel).unwrap_or_default().to_be_bytes());
-                    }
+                        let [abs, rel] =
+                            [abs, rel].map(|stamp| bcd_frames(stamp).unwrap_or_default());
+                        [abs.wrapping_sub(LEAD_IN_FRAMES), rel].map(u32::to_be_bytes)
+                    };
+                    let id = [control_adr, q[1], q[2]];
+                    bytes.extend_from_slice(&cd::current_position(format, id, abs, rel));
                     if format == 0 {
                         bytes.extend_from_slice(&[0; 32]);
                     }
@@ -154,8 +112,7 @@ impl CdDrive {
                 _ => return Err(INVALID),
             }
         }
-        set_length(&mut bytes, 2, 4);
-        Ok(bytes)
+        Ok(cd::subchannel(status, &bytes))
     }
 }
 
@@ -163,23 +120,12 @@ fn toc(disc: &impl CdDisc, cdb: &[u8; 12], allocation: usize) -> Result<Vec<u8>,
     if allocation == 0 {
         return Ok(Vec::new());
     }
-    let start = cdb[6].max(1);
-    let last = disc.last_track();
-    if cdb[1] & !2 != 0 || cdb[2..6] != [0; 4] || cdb[9] != 0 || (start > last && start != 0xaa) {
+    if cdb[1] & !2 != 0 || cdb[2..6] != [0; 4] || cdb[9] != 0 {
         return Err(INVALID);
     }
-    let mut bytes = Vec::from([0, 0, 1, last]);
     let as_msf = cdb[1] & 2 != 0;
-    for number in start..=last {
-        let track = disc.track(number).ok_or(INVALID)?;
-        bytes.extend_from_slice(&[0, track.adr_control(), number, 0]);
-        bytes.extend_from_slice(&position(track.lba, as_msf));
-    }
-    let flags = disc.track(last).map_or(0x10, super::Track::adr_control);
-    bytes.extend_from_slice(&[0, flags, 0xaa, 0]);
-    bytes.extend_from_slice(&position(disc.lead_out(), as_msf));
-    set_length(&mut bytes, 0, 2);
-    Ok(bytes)
+    let track = |number| disc.track(number);
+    cd::toc(cdb[6], disc.last_track(), track, disc.lead_out(), as_msf).ok_or(INVALID)
 }
 
 fn directory(disc: &impl CdDisc, kind: u8, select: u8) -> Result<Vec<u8>, Sense> {
@@ -188,12 +134,12 @@ fn directory(disc: &impl CdDisc, kind: u8, select: u8) -> Result<Vec<u8>, Sense>
     match kind {
         0 => bytes.extend_from_slice(&[1, bcd(u32::from(last)), 0, 0]),
         1 => {
-            bytes.extend_from_slice(&bcd_msf(disc.lead_out() + 150));
+            bytes.extend_from_slice(&bcd_msf(disc.lead_out() + LEAD_IN_FRAMES));
             bytes.push(0);
         }
         2 => {
             let track = disc.track(unbcd(select).ok_or(ADDRESS)?).ok_or(ADDRESS)?;
-            bytes.extend_from_slice(&bcd_msf(track.lba + 150));
+            bytes.extend_from_slice(&bcd_msf(track.lba + LEAD_IN_FRAMES));
             bytes.push(track.control);
         }
         _ => return raw_toc(disc, select),
@@ -215,7 +161,7 @@ fn raw_toc(disc: &impl CdDisc, select: u8) -> Result<Vec<u8>, Sense> {
         for (point, p) in [
             (0xa0, [1, 0, 0]),
             (0xa1, [bcd(u32::from(last)), 0, 0]),
-            (0xa2, bcd_msf(disc.lead_out() + 150)),
+            (0xa2, bcd_msf(disc.lead_out() + LEAD_IN_FRAMES)),
         ] {
             if select == 0 || select == point {
                 lead_in.push(flags, point, p);
@@ -227,7 +173,7 @@ fn raw_toc(disc: &impl CdDisc, select: u8) -> Result<Vec<u8>, Sense> {
                 lead_in.push(
                     track.control,
                     bcd(u32::from(number)),
-                    bcd_msf(track.lba + 150),
+                    bcd_msf(track.lba + LEAD_IN_FRAMES),
                 );
             }
         }

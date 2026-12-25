@@ -88,6 +88,8 @@ error-ambiguous-family = このカートリッジは { $first } 用か { $second
 error-unidentified = { -product-name } はこのカートリッジを識別できませんでした。対応するシステムがわかる場合は、カートリッジのシステムを選んでもう一度開いてください。
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = バッテリーセーブがこのカートリッジに合いません。{ $path } を別の場所に移すと、セーブなしで起動できます。
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = セーブファイル { $path } のサイズがこのゲームに合わないため、ゲームを起動しませんでした。このファイルなしで起動すると、ゲームはセーブがない状態で始まり、ファイルは元のまま残ります。
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = { $path } にある 2,048 バイトの SVP 内蔵 ROM を使用できませんでした。「設定 → BIOS」でファイルを選んでください。
 
@@ -124,6 +126,18 @@ error-image-part-chain = これは分割されたコピー機イメージの一�
 error-image-allocation = このファイルを読み込むためのメモリが足りませんでした。
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = このカートリッジのセーブデータがセーブメモリに収まらないため、ゲームを起動しませんでした。セーブなしで起動するには、このファイルを別の場所に移してください: { $path }
+# Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
+save-detached-loaded = ロードしたステートのセーブデータが異なるため、ゲーム内のセーブはセーブファイルに書き込まれなくなりました。ファイルにはロード前のセーブが残ります。今のセーブをファイルに書き込むには、「ゲーム」メニューの「このセーブを残す」を選んでください。ファイルの内容に戻すには、ゲームを起動し直してください。
+# Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
+save-detached-locked = 実行中の別のゲームがこのセーブファイルを使っているため、ゲーム内のセーブはファイルに書き込まれなくなりました。新しい進行状況を残すにはステートをセーブしてください。ファイルを使うには、別のゲームを閉じてからこのゲームを起動し直してください。
+# Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
+save-detached-replaced = 別のプログラムがセーブファイルを変更したため、ゲーム内のセーブはファイルに書き込まれなくなりました。今のセーブをファイルに書き込むには、「ゲーム」メニューの「このセーブを残す」を選んでください。変更後のファイルを使うには、ゲームを起動し直してください。
+# Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
+save-detached-unfit = セーブファイルのサイズまたは形式がこのゲームに合わないため、ファイルは元のまま残り、ゲーム内のセーブは書き込まれません。今のセーブをファイルに書き込むには、「ゲーム」メニューの「このセーブを残す」を選んでください。元のファイルのコピーは保存されます。
+# Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
+save-keep-done = ゲームのセーブは再びファイルに書き込まれます
+# Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
+save-keep-refused = このセーブをファイルに残せませんでした。新しい進行状況を残すにはステートをセーブしてください。
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = このカートリッジは { $bytes } バイトですが、選択した基板は { $capacity } バイトまでしか扱えません。このゲームの設定でより大きな基板を選んでください。
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
@@ -233,6 +247,8 @@ error-a7800-conflict = ファイルのヘッダーとカートリッジデータ
 error-a7800-signature-refused = 本体の BIOS がこのカートリッジを拒否して Atari 2600 モードに切り替えたため、ゲームは動きません。ファイルが壊れているか、署名がない可能性があります。署名を確認するのは NTSC の BIOS だけです。
 # Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
 error-a7800-2600-video = ゲームが本体を Atari 2600 の映像に切り替えたため、Atari 7800 のゲームとして続行できません。
+# Context: Message when foreign code changed the floating-point mode and the session refused to go on. Room: a paragraph.
+error-float-mode = ほかのプログラムまたはドライバーがこのアプリの計算方法を変更したため、問題が起きる前にゲームを停止しました。巻き戻すか、ステートをロードしてください。再び発生する場合は { -product-name } を再起動してください。
 
 ## PC Engine CD.
 
@@ -394,7 +410,7 @@ jaguar-mouse-amiga = Amiga マウス
 # Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = ST アダプター経由の Amiga マウス
 # Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
-jaguar-launch-usage = topemu --jaguar --console ファイル --wave ファイル [--cart ファイル] [--boot k|m|stub93|stub94|open] [--cd ファイル] [--cd-eeprom ファイル] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--execution-profile exact|play]
+jaguar-launch-usage = topemu --jaguar --console ファイル --wave ファイル [--cart ファイル] [--boot k|m|stub93|stub94|open|topemu] [--cd ファイル] [--cd-eeprom ファイル] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--execution-profile exact|play]
 # Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = { $path } から { $role } を読み込めませんでした。{ $error }
 # Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.
@@ -494,3 +510,22 @@ error-overlay-not-plain = `md-checksum` には通常の ROM イメージが必�
 error-overlay-no-checksum = `md-checksum` には偶数の長さと、カートリッジヘッダーの領域が必要です。結果は { $length } バイトです。
 # Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
 error-overlay-other-result = 結果がこのオーバーレイの想定と異なります。ROM またはパックのファイルが変わっています。想定：{ $expected }、実際：{ $found }。
+
+## Media attached to a game (ADR-0066).
+
+# Context: Launch-failure reason: media attached to this game were not found; $media lists them, each on its own line as error-attached-medium. Buttons: error-action-choose-attached and error-action-start-without. Room: a paragraph and the list.
+error-attached-missing =
+    このゲームに設定されているメディアがライブラリにありません:
+    { $media }
+    ファイルを選択するか、なしで起動してください。なしで起動するとスロットは空になります。
+# Context: One medium in error-attached-missing; $slot is the slot's name, $size a plain number, $digest hexadecimal, $scheme tells a SHA-256 of the whole file from a fingerprint of a disc. Room: two lines.
+error-attached-medium = { $slot }, { $size } バイト, { $scheme ->
+        [fingerprint] フィンガープリント
+       *[sha256] SHA-256
+    } { $digest }
+# Context: Launch-failure reason: the stored setting that says what is in this slot cannot be read; $slot is the slot's name. Room: a paragraph.
+error-attached-unreadable = 「{ $slot }」の設定を読み取れません。ゲームのページで中身をもう一度選んでください。
+# Context: Launch-failure dialog button: open a file dialog for the missing medium. Room: ~20 characters.
+error-action-choose-attached = ファイルを選択…
+# Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
+error-action-start-without = なしで起動

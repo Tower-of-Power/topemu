@@ -9,7 +9,7 @@
 //! settles its colors in batches, so the board asks the arbiter for a pin
 //! deadline shortly after the last pixel of each aperture row. The batch
 //! before the deadline carries that pixel, and the calibrated sensor edge
-//! is always later. A sensor edge is a deadline of its own. It moves TRIGn,
+//! is always later. A sensor edge is a deadline of its own. It moves `TRIGn`,
 //! and latches the ANTIC pen position when it pulls the shared line low.
 
 use top_a8::{
@@ -134,6 +134,10 @@ impl Controllers {
         self.queue.copy_within(1..len, 0);
         self.queue[len - 1] = Stamped::EMPTY;
         self.len -= 1;
+        self.apply(ControllerInput { port, change });
+    }
+
+    pub(super) fn apply(&mut self, ControllerInput { port, change }: ControllerInput) {
         let jack = &mut self.jacks[usize::from(port)];
         let sensor = &mut self.sensors[usize::from(port)];
         let aim = jack.gun_aim();
@@ -289,7 +293,7 @@ impl Machine {
     /// clock grid. Call at the end of the state change that moves it.
     pub(super) fn schedule_guns(&mut self, from: u64) {
         let beam = self.antic.beam();
-        let half = u64::from(!self.bus.next_half.is_multiple_of(SLOT_TICKS));
+        let half = u64::from(self.bus.next_half % SLOT_TICKS != 0);
         let origin = self.bus.next_half - (2 * u64::from(beam.cycle) + half) * COLOUR_TICKS;
         let field = self.profile().video().field_ticks();
         let lines = field / LINE_TICKS;
@@ -324,7 +328,7 @@ impl Machine {
         self.ports = self.controllers.devices();
         self.publish_triggers();
         if !before && self.controllers.pen_low() {
-            self.antic.light_pen(!at.is_multiple_of(SLOT_TICKS));
+            self.antic.light_pen(at % SLOT_TICKS != 0);
         }
         self.schedule_guns(at + 1);
     }
@@ -357,10 +361,14 @@ impl Machine {
     pub(super) fn apply_controller(&mut self) -> bool {
         let pots = self.ports.map(ControllerDevice::pot_drives);
         self.controllers.step();
+        self.publish_controllers();
+        pots != self.ports.map(ControllerDevice::pot_drives)
+    }
+
+    pub(super) fn publish_controllers(&mut self) {
         self.ports = self.controllers.devices();
         self.publish_triggers();
         self.schedule_guns(self.bus.next_half);
-        pots != self.ports.map(ControllerDevice::pot_drives)
     }
 }
 

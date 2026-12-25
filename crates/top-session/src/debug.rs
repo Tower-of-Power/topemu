@@ -12,6 +12,7 @@ mod access_observer;
 mod audio;
 mod bus_irq;
 pub(crate) mod byte_console;
+mod call_paths;
 pub(crate) mod cdl;
 pub(crate) mod cpu_profile;
 mod dma_fifo;
@@ -2351,8 +2352,12 @@ impl Probe for DebugSession {
     fn rule_hits(&self) -> Vec<top_host_api::RuleHit> {
         self.staging.debug.conditional.hits()
     }
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
         self.staging.debug.armed()
+            || !self.staging.debug.freezes.is_empty()
+            || self.staging.debug.palette_locks.iter().any(Option::is_some)
     }
 
     fn field(&self) -> Option<Field<'_>> {

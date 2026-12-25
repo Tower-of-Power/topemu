@@ -5,6 +5,7 @@
 fn chunk_layouts() {
     use top_arm::armv3::Arm60State;
     use top_clio::ClioState;
+    use top_core::Composition;
     use top_dspp::DsppState;
     use top_machine_tdo::{
         ARM_CHUNK, ARM_VERSION, AUDIO_CHUNK, AUDIO_VERSION, BOARD_CHUNK, BOARD_VERSION,

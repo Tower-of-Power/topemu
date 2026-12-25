@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Playback of a slot: phase, loops, samples and the envelope. The rules are
+//! in the crate header, quirks 1 to 3 and 9 to 11.
+
+use top_state::pod_struct;
+
+use crate::{Loop, SLOTS, SOUND_RAM_BYTES, Scsp, SlotRegisters, Source, reg};
+
+/// The highest attenuation: silence.
+pub const LEVEL_MAX: u16 = 0x3FF;
+/// The attenuation at key on.
+const LEVEL_ATTACK: u16 = 0x280;
+/// From this attenuation on a slot stops reading sound RAM.
+const LEVEL_SILENT: u16 = 0x3C0;
+/// Fraction bits of the phase, and those that the interpolation uses.
+const PHASE_BITS: u32 = 14;
+const BLEND_BITS: u32 = 6;
+
+/// Envelope stage, in the coding of the slot monitor register.
+pub mod stage {
+    pub const ATTACK: u8 = 0;
+    pub const DECAY_1: u8 = 1;
+    pub const DECAY_2: u8 = 2;
+    pub const RELEASE: u8 = 3;
+}
+
+/// Playback state of one slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SlotState {
+    /// Sample number from the start address.
+    pub address: u16,
+    /// Fraction of the way to the next sample, 14 bits. In a backward loop it
+    /// counts towards the sample before.
+    pub phase: u16,
+    /// The loop start was reached once.
+    pub in_loop: bool,
+    pub backward: bool,
+    /// The slot reads sound RAM.
+    pub playing: bool,
+    /// Envelope stage, see [`stage`].
+    pub stage: u8,
+    /// Envelope attenuation, 10 bits.
+    pub level: u16,
+    /// The output of the last sample period.
+    pub output: i16,
+}
+
+pod_struct!(SlotState {
+    1 => address: u16,
+    2 => phase: u16,
+    3 => in_loop: bool,
+    4 => backward: bool,
+    5 => playing: bool,
+    6 => stage: u8,
+    7 => level: u16,
+    8 => output: i16,
+});
+
+impl SlotState {
+    pub const SILENT: Self = Self {
+        address: 0,
+        phase: 0,
+        in_loop: false,
+        backward: false,
+        playing: false,
+        stage: stage::RELEASE,
+        level: LEVEL_MAX,
+        output: 0,
+    };
+
+    pub(crate) const fn valid(&self) -> bool {
+        self.stage <= stage::RELEASE && self.level <= LEVEL_MAX && self.phase >> PHASE_BITS == 0
+    }
+
+    fn key(&mut self, registers: &SlotRegisters) {
+        if (self.stage == stage::RELEASE) != registers.key_on() {
+            return;
+        }
+        if registers.key_on() {
+            let fastest = registers.rates().0 + registers.rate_scaling() >= 0x20;
+            *self = Self {
+                playing: true,
+                stage: stage::ATTACK,
+                level: if fastest { 0 } else { LEVEL_ATTACK },
+                output: self.output,
+                ..Self::SILENT
+            };
+        } else {
+            self.stage = stage::RELEASE;
+        }
+    }
+
+    /// One sample period of the envelope. `time` counts the periods.
+    fn run_envelope(&mut self, registers: &SlotRegisters, time: u32) {
+        let (attack, decay_1, decay_2, release) = registers.rates();
+        let set = match self.stage {
+            stage::ATTACK => attack,
+            stage::DECAY_1 => decay_1,
+            stage::DECAY_2 => decay_2,
+            _ => release,
+        };
+        let sum = set + registers.rate_scaling();
+        let before = self.level;
+        let held = self.stage == stage::ATTACK && sum >= 0x20;
+        if set != 0
+            && !held
+            && let Some(shift) = envelope_step(sum.min(0x1F), time)
+        {
+            self.level = if self.stage == stage::ATTACK {
+                before - ((before >> shift) + 1).min(before)
+            } else {
+                (before + (0x10 >> shift)).min(LEVEL_MAX)
+            };
+        }
+        let (decay_level, _) = registers.decay_level_and_scaling();
+        let link = registers.attack_ends_at_loop();
+        match self.stage {
+            stage::DECAY_1 if before >> 5 == decay_level => self.stage = stage::DECAY_2,
+            stage::ATTACK if (link && self.in_loop) || (!link && before == 0) => {
+                self.stage = stage::DECAY_1;
+            }
+            _ => {}
+        }
+    }
+
+    /// Follow the loop points.
+    fn run_loop(&mut self, registers: &SlotRegisters) {
+        let (start, end) = registers.loop_points();
+        let mode = registers.loop_mode();
+        let next = self.address.wrapping_add(1);
+        if !self.in_loop {
+            if next > start {
+                self.in_loop = true;
+                if mode == Loop::Reverse {
+                    // Turn at the start point and go on from the end point.
+                    self.address = start.wrapping_add(end).wrapping_sub(next);
+                    self.backward = true;
+                }
+            }
+            return;
+        }
+        let turns = matches!(mode, Loop::Reverse | Loop::Alternating);
+        let past = if self.backward {
+            next <= if turns { start } else { end }
+        } else {
+            next > end
+        };
+        if !past {
+            return;
+        }
+        if mode == Loop::Off {
+            self.playing = false;
+        }
+        if mode == Loop::Alternating {
+            // Reflect at the point that was passed.
+            let point = if self.backward { start } else { end };
+            self.address = point.wrapping_mul(2).wrapping_sub(next);
+            self.backward = !self.backward;
+        } else if self.backward && turns {
+            self.address = self.address.wrapping_add(end).wrapping_sub(start);
+        } else {
+            self.address = self.address.wrapping_add(start).wrapping_sub(end);
+        }
+    }
+
+    /// The interpolated sample at the current phase.
+    fn read(&self, registers: &SlotRegisters, sound_ram: &[u8]) -> i16 {
+        let mask = registers.short_wave_mask();
+        let sample = |number: u16| {
+            let number = u32::from(number & mask);
+            let base = registers.start_address();
+            let byte = |address: u32| {
+                // Sound RAM fills the lower half of the 20-bit space.
+                let address = address as usize & 0xF_FFFF;
+                if address < SOUND_RAM_BYTES {
+                    sound_ram[address]
+                } else {
+                    0
+                }
+            };
+            let word = if registers.pcm8() {
+                u16::from_be_bytes([byte(base + number), 0])
+            } else {
+                let at = (base & !1) + 2 * number;
+                u16::from_be_bytes([byte(at), byte(at + 1)])
+            };
+            i32::from(signed(word ^ registers.reversed_bits()))
+        };
+        // A backward loop goes from the sample above to the one below.
+        let phase = if self.backward {
+            !self.phase
+        } else {
+            self.phase
+        };
+        let blend = i32::from(phase >> (PHASE_BITS - BLEND_BITS) & 0x3F);
+        let [near, far] = [self.address, self.address.wrapping_add(1)].map(sample);
+        let sum = near * (0x40 - blend) + far * blend;
+        // A mean of two 16-bit values.
+        i16::try_from(sum >> BLEND_BITS).unwrap_or_default()
+    }
+
+    fn advance(&mut self, step: u32) {
+        let phase = u32::from(self.phase) + step;
+        let [_, _, high, low] = (phase & ((1 << PHASE_BITS) - 1)).to_be_bytes();
+        self.phase = u16::from_be_bytes([high, low]);
+        // The highest step is 256 samples.
+        let samples = u16::try_from(phase >> PHASE_BITS).unwrap_or_default();
+        self.address = if self.backward {
+            self.address.wrapping_sub(samples)
+        } else {
+            self.address.wrapping_add(samples)
+        };
+    }
+
+    /// The envelope attenuation that takes part in the output.
+    fn audible_level(&self, registers: &SlotRegisters) -> u16 {
+        let held = self.stage == stage::ATTACK && registers.attack_hold();
+        if held || registers.envelope_off() {
+            0
+        } else {
+            self.level
+        }
+    }
+
+    /// What the monitor register shows of this slot.
+    fn monitor(&self, registers: &SlotRegisters) -> u16 {
+        let page = if self.playing { self.address >> 12 } else { 0 };
+        page << 7 | u16::from(self.stage) << 5 | self.audible_level(registers) >> 5
+    }
+
+    /// Put the envelope and the total level on a sample.
+    fn attenuate(&self, registers: &SlotRegisters, sample: i16) -> i16 {
+        if registers.direct() {
+            return sample;
+        }
+        let level = (self.audible_level(registers) + registers.total_level() * 4).min(LEVEL_MAX);
+        // 6 dB per 40h, straight lines in between.
+        let scaled = i32::from(sample) * i32::from(level & 0x3F ^ 0x7F);
+        i16::try_from(scaled >> ((level >> 6) + 7)).unwrap_or_default()
+    }
+}
+
+/// Whether the envelope moves in period `time` at `rate` (1 to 1Fh), and the
+/// shift of its step: 10h >> shift in the decays.
+fn envelope_step(rate: u16, time: u32) -> Option<u32> {
+    let rate = u32::from(rate);
+    let half = rate & 1;
+    if rate >= 0x18 {
+        // Every second period; odd rates mix two step sizes.
+        let base = (0x20 - rate.min(0x1E)) / 2;
+        let slower = if rate < 0x1E { half & time >> 1 } else { 0 };
+        return (time & 1 == 0).then_some(base + slower);
+    }
+    // Each two rates less take twice as long. An odd rate has three steps in
+    // the time in which the even one below has two.
+    let period = (0x18 - rate) / 2;
+    let zeros = time.trailing_zeros();
+    let due = if half == 0 {
+        zeros == period
+    } else {
+        zeros == period + 1 || zeros == period + 2
+    };
+    due.then_some(4)
+}
+
+fn signed(word: u16) -> i16 {
+    i16::from_be_bytes(word.to_be_bytes())
+}
+
+impl SlotRegisters {
+    /// The attack ends at the loop start and not at level 0 (LPSLNK).
+    #[must_use]
+    pub const fn attack_ends_at_loop(&self) -> bool {
+        self.words[5] & 0x4000 != 0
+    }
+
+    /// The envelope is replaced by no attenuation. The bit is not in \[1].
+    /// Reading of \[3].
+    #[must_use]
+    pub const fn envelope_off(&self) -> bool {
+        self.words[5] & 0x8000 != 0
+    }
+
+    /// The attack stage plays at full level (EGHOLD).
+    #[must_use]
+    pub const fn attack_hold(&self) -> bool {
+        self.words[4] & 0x20 != 0
+    }
+
+    /// The sample skips the envelope and the total level (SDIR).
+    #[must_use]
+    pub const fn direct(&self) -> bool {
+        self.words[6] & 0x100 != 0
+    }
+
+    /// The bits that SBCTL reverses.
+    #[must_use]
+    pub const fn reversed_bits(&self) -> u16 {
+        match self.words[0] >> 9 & 3 {
+            0 => 0,
+            1 => 0x7FFF,
+            2 => 0x8000,
+            _ => 0xFFFF,
+        }
+    }
+
+    /// What KRS and OCT add to the rates, 0 to Fh.
+    #[must_use]
+    pub fn rate_scaling(&self) -> u16 {
+        let (_, scaling) = self.decay_level_and_scaling();
+        if scaling == 0xF {
+            return 0;
+        }
+        scaling
+            .saturating_add_signed(self.pitch().0.into())
+            .min(0xF)
+    }
+
+    /// Phase step in 1/4000h samples.
+    #[must_use]
+    pub fn phase_step(&self) -> u32 {
+        // Bit 10 is not in \[1]; it takes away the leading one.
+        let mantissa = u32::from(self.words[8] & 0x7FF ^ 0x400);
+        let octave = u32::from(self.words[8] >> 11 & 0xF ^ 8);
+        mantissa << octave >> 4
+    }
+
+    /// The mask on sample numbers: with bit 15 of the pitch word a slot
+    /// repeats a wave of 80h, 100h, 200h or 400h samples by the lowest set bit
+    /// of LEA bits 10..7. The bit is not in \[1]. Reading of \[3].
+    #[must_use]
+    pub const fn short_wave_mask(&self) -> u16 {
+        let size = self.words[3] & 0x780;
+        if self.words[8] & 0x8000 == 0 || size == 0 {
+            return 0xFFFF;
+        }
+        (1 << size.trailing_zeros()) - 1
+    }
+}
+
+impl Scsp {
+    /// One sample period of all slots.
+    pub(crate) fn run_slots(&mut self) {
+        let sound_ram = self.sound_ram.bytes();
+        let s = &mut *self.state;
+        let keys = core::mem::take(&mut s.key_execute);
+        for (slot, registers) in s.playback.iter_mut().zip(&s.slots) {
+            slot.playing &= slot.level < LEVEL_SILENT || registers.envelope_off();
+            slot.run_envelope(registers, s.time);
+            if keys {
+                slot.key(registers);
+            }
+            slot.run_loop(registers);
+        }
+        let monitor = &mut s.common[(reg::MONITOR - reg::COMMON) as usize / 2];
+        let monitored = usize::from(*monitor >> 11);
+        *monitor = *monitor & 0xF800 | s.playback[monitored].monitor(&s.slots[monitored]);
+        for number in 0..SLOTS {
+            let registers = &s.slots[number];
+            let slot = &mut s.playback[number];
+            let mut sample = match registers.source() {
+                Source::Noise => {
+                    let [_, _, _, low] = s.noise.to_be_bytes();
+                    signed(u16::from_be_bytes([low, 0]) ^ registers.reversed_bits())
+                }
+                _ => signed(registers.reversed_bits()),
+            };
+            if slot.playing {
+                if registers.source() == Source::SoundRam {
+                    sample = slot.read(registers, sound_ram);
+                }
+                slot.advance(registers.phase_step());
+            }
+            // A shift register of 17 bits, one step per slot.
+            let feedback = (s.noise >> 5 ^ s.noise) & 1;
+            s.noise = s.noise >> 1 | feedback << 16;
+            slot.output = slot.attenuate(registers, sample);
+        }
+    }
+}

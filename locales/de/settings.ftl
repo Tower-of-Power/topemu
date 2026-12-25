@@ -370,12 +370,33 @@ settings-playback-heading = Zurückspulen und Vorspulen
 settings-rewind-enable = Zurückspulen aktivieren
 # Context: Hotkeys page, slider of the rewind history length in seconds. Room: ~16 characters.
 settings-rewind-length = Zurückspuldauer
-# Context: Hotkeys page, under the rewind slider. $seconds is the history length, $estimate and $budget are memory sizes in MiB. Room: one line.
-settings-rewind-estimate = Geschätzter RAM-Bedarf für { $seconds } s: etwa { $estimate } MiB. Budget: { $budget } MiB.
+# Context: Hotkeys page, choice of the most memory that the rewind history may take. Also named inside the messages below. Room: ~16 characters.
+settings-rewind-memory = Zurückspulspeicher
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of MiB. Room: ~8 characters.
+settings-rewind-memory-mib = { $size } MiB
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of GiB. Room: ~8 characters.
+settings-rewind-memory-gib = { $size } GiB
+# Context: Hotkeys page, help under "Rewind memory". Room: two lines.
+settings-rewind-memory-help = So viel Speicher darf das Zurückspulen höchstens belegen. Spiele mit viel Speicher brauchen mehr, um die volle Dauer zu behalten.
+# Context: Hotkeys page, about the running game. $seconds is the history length, $used and $limit are memory sizes in MiB. Room: one line.
+settings-rewind-full = Zurückspulen behält { $seconds ->
+        [one] die letzte Sekunde
+       *[other] die letzten { $seconds } Sekunden
+    } dieses Spiels ({ $used } von { $limit } MiB).
+# Context: Hotkeys page, warning about the running game: the memory holds $kept of the $seconds that were asked for. Room: two lines.
+settings-rewind-short = Zurückspulen behält nur die letzten { $kept } von { $seconds } Sekunden dieses Spiels. Für mehr „{ settings-rewind-memory }“ erhöhen.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-short-largest = Zurückspulen behält nur die letzten { $kept } von { $seconds } Sekunden dieses Spiels: Die Speichergrenze ist erreicht.
+# Context: Hotkeys page, about the running game, when its console starts without rewind. Room: two lines.
+settings-rewind-off-by-default = Zurückspulen ist für diese Konsole aus, bis du es einschaltest: Es kann das Spiel verlangsamen.
+# Context: Hotkeys page, warning about the running game: the memory does not hold one second. Room: two lines.
+settings-rewind-stopped-memory = Zurückspulen wurde beendet: Dieses Spiel braucht mehr Speicher, als „{ settings-rewind-memory }“ erlaubt. Zum erneuten Versuch den Wert erhöhen.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-stopped-memory-largest = Zurückspulen wurde beendet: Dieses Spiel braucht mehr Speicher, als Zurückspulen nutzen kann.
+# Context: Hotkeys page, warning about the running game: keeping the history took too much time. Room: two lines.
+settings-rewind-stopped-time = Zurückspulen wurde beendet: Es hat dieses Spiel verlangsamt. Zum erneuten Versuch eine Einstellung zum Zurückspulen ändern.
 # Context: Hotkeys page, under the rewind slider while integrity mode is on. Room: one line.
 settings-rewind-locked = Zurückspulen ist durch den Integritätsmodus gesperrt.
-# Context: Hotkeys page, warning when the memory budget limits rewind. A field is half a video frame. Room: two lines.
-settings-rewind-budget-warning = Das RAM-Budget kann den Verlauf beim Zurückspulen verkürzen. Zurückspulen geht weiterhin Halbbild für Halbbild.
 # Context: Hotkeys page, menu of the fast-forward speed cap. Room: ~20 characters.
 settings-fast-forward-speed = Tempo beim Vorspulen
 # Context: Hotkeys page, fast-forward speed choice with no cap. Room: ~12 characters.
@@ -626,6 +647,10 @@ settings-library-scanning = Suche läuft…
 settings-library-rescan-scanning = Neu suchen, Suche läuft
 # Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
 settings-library-online-database = Online-Spieldatenbank
+# Context: Library page, check box: show the name from the game database for the console's region instead of the file name. Room: ~28 characters.
+settings-library-database-names = Namen aus der Datenbank
+# Context: Library page, tooltip of Use database names.
+settings-library-database-names-help = Zeigt den Namen, den das Spiel in der Region der gewählten Konsole hatte. Aus: der Name der Datei.
 # Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
 settings-library-typed = Oder Pfad eines Ordners eingeben
 # Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.
@@ -681,6 +706,68 @@ controls-capture-prompt = Drücke eine Taste oder Controller-Taste. Escape brich
 controls-capture-prompt-sc3000 = Drücke eine Taste oder Controller-Taste. Entf belegt SC Reset, Rücktaste löscht, Escape bricht ab.
 # Context: Controls tab, after the capture prompt: which row waits. $action is the pad button, $port the port's name in lower case. Room: one line.
 controls-capture-binding = Belege { $action } an { $port }.
+# Context: Controls tab, note while a row that also takes a stick or a trigger waits. Room: one line.
+controls-capture-prompt-analog = Drücke eine Taste oder Controller-Taste, oder bewege einen Stick oder Trigger. Escape bricht ab, Entf löscht.
+# Context: Controls tab, painted across a row that also takes a stick or a trigger while it waits. Room: ~48 characters, truncated.
+controls-row-waiting-analog = Drücke eine Taste oder bewege einen Stick…
+# Context: Controls tab, name of a row for one direction of a stick, a knob or a pedal. $control is its name, $way the direction. Room: ~24 characters.
+controls-way-row = { $control }: { $way }
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-left = links
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-right = rechts
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-up = hoch
+# Context: Controls tab, direction of a stick or the mouse, after its name. Room: ~10 characters.
+controls-way-down = runter
+# Context: Controls tab, a lever or slider moved towards its low end, after its name. Room: ~10 characters.
+controls-way-lower = niedriger
+# Context: Controls tab, a lever or slider moved towards its high end, after its name. Room: ~10 characters.
+controls-way-higher = höher
+# Context: Controls tab, a knob or wheel turned to the right, after its name. Room: ~16 characters.
+controls-way-clockwise = im Uhrzeigersinn
+# Context: Controls tab, a knob or wheel turned to the left, after its name. Room: ~18 characters.
+controls-way-counterclockwise = gegen den Uhrzeigersinn
+# Context: Controls tab, a controller's left stick in one direction. $number is the controller, from 1, $way the direction. Room: ~36 characters.
+controls-source-left-stick = Controller { $number }, linker Stick: { $way }
+# Context: Controls tab, a controller's right stick in one direction. $number is the controller, from 1, $way the direction. Room: ~36 characters.
+controls-source-right-stick = Controller { $number }, rechter Stick: { $way }
+# Context: Controls tab, a controller's left analog trigger. $number is the controller, from 1. Room: ~28 characters.
+controls-source-left-trigger = Controller { $number }, linker Trigger
+# Context: Controls tab, a controller's right analog trigger. $number is the controller, from 1. Room: ~28 characters.
+controls-source-right-trigger = Controller { $number }, rechter Trigger
+# Context: Controls tab, the mouse moved in one direction. $way is the direction. Room: ~20 characters.
+controls-source-mouse = Maus: { $way }
+# Context: Controls tab, what drives a control: how bright the game's picture is where the mouse pointer aims. Room: ~28 characters.
+controls-source-pointer-light = Licht unter dem Zeiger
+# Context: Controls tab, what drives a control: a click with the main mouse button on the game. Room: ~28 characters.
+controls-source-pointer-press = Primäre Maustaste
+# Context: Controls tab, warning under a row: its key is a hotkey too. $control is the key, $hotkey the action. Room: one line.
+controls-also-hotkey = { $control } ist auch das Tastenkürzel für { $hotkey }.
+# Context: Controls tab, warning under a row: its key or button is on another row too. $control is the key or button, $row the other row. Room: one line.
+controls-also-row = { $control } liegt auch auf { $row }.
+# Context: Controls tab, note when the waiting row is no longer on the page. Room: one line.
+controls-row-gone = Nichts geändert.
+# Context: Controls tab, note after Escape while a row waited. $row is the row's name. Room: one line.
+controls-row-cancelled = Abgebrochen. { $row } bleibt unverändert.
+# Context: Controls tab, note after Tab while a row waited. $row is the row's name. Room: one line.
+controls-row-tab = Tab wechselt zwischen Bedienelementen und lässt sich nicht belegen. { $row } bleibt unverändert.
+# Context: Controls tab, note after Delete cleared a row. $row is the row's name. Room: one line.
+controls-row-unbound = { $row } ist jetzt nicht belegt.
+# Context: Controls tab, note after a row got its control. $control is the key, button or stick, $row the row's name. Room: one line.
+controls-row-bound = { $control } liegt jetzt auf { $row }.
+# Context: Controls tab, button on the row of a stick, trigger or knob: opens its sensitivity, dead zone and direction. Room: ~10 characters.
+controls-adjust = Anpassen
+# Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
+controls-adjust-for = { $row } anpassen
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for the device in the port. Room: ~20 characters.
+controls-vibration = Vibration
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for a unit plugged into the device. $unit is the unit's name. Room: ~32 characters.
+controls-vibration-unit = Vibration, { $unit }
+# Context: Controls tab, button beside the vibration slider: the player's controller vibrates for a moment. Room: ~12 characters.
+controls-vibration-test = Testen
+# Context: Controls tab, accessible name of "Test". $row is the name of the slider and its port. Read by screen readers only.
+controls-vibration-test-for = { $row } testen
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = Auf Standard zurücksetzen
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.

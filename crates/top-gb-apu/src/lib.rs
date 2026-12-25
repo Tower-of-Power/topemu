@@ -970,8 +970,8 @@
 //! Research provenance for R-APU (#759) and cross-plan decision #462: the
 //! research author inspected the cited `SameBoy`, Pan Docs, gb-ctr, Gambatte,
 //! mGBA and ares sources to establish hardware behaviour, divergences and the
-//! M-GB × M-GBA contract. A separate clean-room agent implements `top-gb-apu`
-//! from this header and tests without opening reference emulator code.
+//! M-GB × M-GBA contract. `top-gb-apu` is implemented from this header and
+//! tests, and copies no reference emulator code.
 //!
 //! [adr0002]: ../../../docs/adr/0002-timebase-and-scheduling.md
 //! [adr0005]: ../../../docs/adr/0005-presentation-enhancement-integrity.md

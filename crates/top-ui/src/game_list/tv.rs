@@ -11,7 +11,7 @@ use egui::{Color32, Context, Painter, Rect, TextureId, Vec2};
 
 use super::{
     Game, GameId, GameList, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaSlot, SidebarData,
-    SidebarSlot, Soundtrack, SoundtrackCommand, Transport, media,
+    SidebarSlot, Soundtrack, SoundtrackCommand, Transport, media, system_color,
 };
 use crate::save_thumbnails::LatestSave;
 
@@ -52,6 +52,16 @@ impl GameList {
     pub(crate) fn tv_games(&self) -> impl Iterator<Item = &Game> + '_ {
         self.entries
             .values()
+            .map(|entry| &entry.game)
+            .filter(|game| !game.details.recent_only && !game.details.missing)
+    }
+
+    /// Those of [`Self::tv_games`] that have `text`, in lower case, in the
+    /// title or in another of their names.
+    pub(crate) fn tv_titled<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a Game> + 'a {
+        self.entries
+            .values()
+            .filter(move |entry| entry.title_contains(text))
             .map(|entry| &entry.game)
             .filter(|game| !game.details.recent_only && !game.details.missing)
     }
@@ -310,7 +320,7 @@ impl GameList {
 /// Fills `rect` with a dim gradient in the system's colour: the backdrop of
 /// a game with no picture of its own.
 pub(crate) fn system_gradient(painter: &Painter, rect: Rect, game: &Game) {
-    let color = game.catalogue_system.info().color;
+    let color = system_color(game.catalogue_system);
     let top = color.gamma_multiply(0.35);
     let bottom = Color32::from_black_alpha(255);
     let mut mesh = egui::Mesh::default();

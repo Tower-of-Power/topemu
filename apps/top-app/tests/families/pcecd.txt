@@ -1,0 +1,11 @@
+system nec.pcecd "NEC - PC Engine CD / TurboGrafx-CD" "PC Engine CD" PCCD d0943e catalog
+page nec.pcecd shader.nec.pcecd layout=PcEngine console=- controls=- enhanced-psg=false
+options nec.pcecd pce.model=auto pce.cd_unit=auto pce.system_card=auto pce.memory_base=off pce.port=pad pce.tap1=pad pce.tap2=pad pce.tap3=pad pce.tap4=pad pce.tap5=pad pce.turbo_i=off pce.turbo_ii=off pce.avenue3_switch=select pce.avenue6_mode=six pce.viewport=active pce.run_ahead=off pce.lcd=off shader=off
+bios nec.pcecd pce-syscard3 pce-syscard3-us pce-syscard2 pce-syscard2-us pce-syscard1 pce-gecard-blue pce-gecard-green
+bios-row pce-gecard-blue "Games Express blue card"
+bios-row pce-gecard-green "Games Express green card"
+bios-row pce-syscard1 "CD-ROM² System Card 1.0"
+bios-row pce-syscard2 "CD-ROM² System Card 2.x"
+bios-row pce-syscard2-us "TurboGrafx CD System Card 2.0"
+bios-row pce-syscard3 "Super CD-ROM² System Card 3.0"
+bios-row pce-syscard3-us "Super System Card 3.0"

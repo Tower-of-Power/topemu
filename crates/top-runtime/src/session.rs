@@ -6,17 +6,21 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
+use top_host_api::clock::ClockReading;
 use top_host_api::{
     CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
     StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
 };
 use top_session::{
-    A2600Session, DebugSession, GgPairSession, GgSeat, GuardError, MediumIdentity, PauseHandle,
-    WriteAck, guarded_load,
+    A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, MediumIdentity,
+    PauseHandle, VerifyGate, WriteAck, guarded_load, inspect_slot, wrap_slot,
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
-use crate::launch::md;
+use crate::{
+    launch::{a2600, a5200, a7800, gb, md, odyssey},
+    neogeo_desktop::NeoGeoDesktop,
+};
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -28,11 +32,13 @@ pub struct Inspected {
 }
 
 impl Inspected {
-    pub(crate) fn of(session: &mut dyn RuntimeSession) -> Self {
+    /// `content` holds the rows only the host knows
+    /// ([`RuntimeOptions::content`](crate::RuntimeOptions::content)).
+    pub(crate) fn of(session: &mut dyn RuntimeSession, content: &[Entry]) -> Self {
         let hosted = session.hosted_snapshot().is_some();
         let texts = session.cheat_texts().into_iter().enumerate();
         let cheats = texts.map(|(index, text)| cheat_entry(index, text));
-        let cheats = cheats.collect();
+        let others = cheats.chain(content.iter().cloned()).collect();
         let core = session.core();
         let report = core.integrity();
         let options = core.options();
@@ -50,7 +56,7 @@ impl Inspected {
         // of ours. Without its schema they are listed as configuration with
         // the value in use, which `rc_libretro` judges.
         let schema: &[OptionDef] = if hosted { &[] } else { options.schema() };
-        let entries = entry_list_with(schema, &full, cheats);
+        let entries = entry_list_with(schema, &full, others);
         Self { report, entries }
     }
 }
@@ -58,10 +64,22 @@ impl Inspected {
 /// Rewind services shared by native cartridge sessions.
 pub trait RuntimeRewind {
     fn integrity_mode(&self) -> bool;
+    /// Whether rewind is on while the player has not chosen. A new console with
+    /// more than 4 MiB of memory blocks answers no until its measured row
+    /// passes (ADR-0071 §5.4 and §5.5).
+    fn rewind_by_default(&self) -> bool {
+        true
+    }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool;
     fn disable_rewind(&mut self);
     fn rewind_available(&self) -> usize;
     fn rewind_storage(&self) -> (usize, usize, bool);
+    /// Keep the present cut. The host calls this after each field that it wants
+    /// in the history, and measures and spaces the calls (ADR-0071 §5.3). So a
+    /// session does not keep the cut of a field that it returns to the host. It
+    /// may keep the cut of a load, and of a field that ends inside a debugger
+    /// run.
+    ///
     /// # Errors
     /// Reports an unavailable or invalid checkpoint.
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError>;
@@ -69,6 +87,11 @@ pub trait RuntimeRewind {
     /// # Errors
     /// Reports an unavailable or invalid checkpoint.
     fn rewind(&mut self, fields: usize) -> Result<(), StateError>;
+}
+
+/// For a session without an integrity gate.
+const fn no_integrity_gate<T>(_: &T) -> bool {
+    false
 }
 
 macro_rules! runtime_rewind {
@@ -111,6 +134,10 @@ runtime_rewind!(
 );
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
+runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
+runtime_rewind!(top_session::gb_quad::GbQuadSession, no_integrity_gate);
+runtime_rewind!(top_session::GamecomSession, no_integrity_gate);
+runtime_rewind!(top_session::OdysseySession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
     top_session::SmsSession::integrity_mode
@@ -163,7 +190,7 @@ impl RuntimeRewind for top_session::mld::MldSession {
         self.rewind_storage()
     }
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
-        Ok(self.take_rewind_capture())
+        self.capture_rewind()
     }
     fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
         self.accept_rewind(result)
@@ -243,6 +270,13 @@ pub trait RuntimeSession {
     /// are those it starts with. `None` for a session that cannot record. The
     /// entries of the manifest are those of [`Inspected`].
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        None
+    }
+
+    /// The gate that keeps every input but the movie's out of the machine
+    /// (ADR-0042 §2.11 V6). `None` for a session that has no such gate, which
+    /// then verifies no movie.
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
         None
     }
 
@@ -437,6 +471,11 @@ pub trait RuntimeSession {
 
     /// Queue card strips on the cartridge reader at the current cut.
     ///
+    /// Every clock of the machine, for the player (ADR-0069 §8).
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        Vec::new()
+    }
+
     /// # Errors
     /// Refuses a machine without a reader, a full queue and a session whose
     /// inputs are claimed.
@@ -487,6 +526,11 @@ pub trait RuntimeSession {
 
     /// The Atari 7800 console switches and picture origin at the current cut.
     fn a7800_observed(&self) -> Option<crate::input::A7800Observed> {
+        None
+    }
+
+    /// An Atari XEGS's keyboard peripheral and console keys at the present cut.
+    fn a8_observed(&self) -> Option<crate::input::A8Observed> {
         None
     }
 
@@ -607,6 +651,25 @@ pub trait RuntimeSession {
         None
     }
 
+    /// The declared save media (ADR-0070 §2.10). A family with a list answers
+    /// here, and has none of the methods for single stores.
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        None
+    }
+
+    /// The files of [`Self::saves`]. The driver takes them once, after the
+    /// start. `None` for a session without a folder of saves and a sealed one.
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        None
+    }
+
+    /// The clock part that goes beside the memory of a medium, for the host's
+    /// time in seconds since 1970. `None` leaves the file as it is (ADR-0070
+    /// C3).
+    fn save_clock(&mut self, _id: top_host_api::SaveId, _utc: u64) -> Option<Vec<u8>> {
+        None
+    }
+
     fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
         None
     }
@@ -702,6 +765,10 @@ pub trait RuntimeSession {
         }
     }
 
+    /// The session ends or commits: queue a cartridge clock that only ticked
+    /// since the last write of its battery file (ADR-0069 K4).
+    fn save_clock_at(&mut self, _seat: GgSeat) {}
+
     fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
         if seat == GgSeat::A {
             self.acknowledge_save_ram(id, ack);
@@ -710,6 +777,10 @@ pub trait RuntimeSession {
 }
 
 impl RuntimeSession for top_session::SnesSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.clock_reading().into_iter().collect()
+    }
+
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         self.gun_geometry()
     }
@@ -782,6 +853,8 @@ impl RuntimeSession for top_session::SnesSession {
         top_host_api::PortSet::device(self, 1)
     }
 
+    /// The runtime doubles the lines of a field, so an interlaced picture
+    /// scales by the same line count as a progressive one.
     fn active_lines(&self) -> Option<u32> {
         Some(self.av_info().height)
     }
@@ -812,11 +885,18 @@ impl RuntimeSession for top_session::SnesSession {
         }
     }
 
+    fn save_clock_at(&mut self, _seat: GgSeat) {
+        if self.has_sgb() {
+            self.set_sgb_save_epoch(crate::launch::gb::now_unix_seconds());
+            self.save_sgb_clock();
+        }
+    }
+
     fn snes_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
-        let (record, generation) = self.rtc_write(force)?;
+        let write = self.rtc_write(crate::snes::rtc_host_epoch(), force)?;
         Some((
-            generation,
-            crate::snes::rtc_image(record, crate::snes::rtc_host_epoch()),
+            write.generation,
+            crate::snes::rtc_image(write.record, write.stamp),
         ))
     }
 
@@ -849,6 +929,131 @@ impl RuntimeSession for top_session::SnesSession {
             self.acknowledge_save(id, ack);
         }
     }
+}
+
+/// The answer to a player's save: `file`, which `save_user` just gave, if it can
+/// be listed as a slot, and otherwise `file` in an envelope that can. Whoever
+/// loads the answer takes the file out again with [`top_session::slot_file`].
+pub(crate) fn listable(
+    session: &mut dyn RuntimeSession,
+    label: &str,
+    file: Vec<u8>,
+) -> Result<Vec<u8>, StateError> {
+    listable_with_thumb(session, label, file, None)
+}
+
+/// [`listable`], using a loaded slot's RGB8 thumbnail when the session has no
+/// picture of its own yet (for example, right after loading a slot).
+pub(crate) fn listable_with_thumb(
+    session: &mut dyn RuntimeSession,
+    label: &str,
+    file: Vec<u8>,
+    fallback_rgb: Option<&[u8]>,
+) -> Result<Vec<u8>, StateError> {
+    if inspect_slot(&file, &mut Directory::new(128)).is_ok() {
+        return Ok(file);
+    }
+    let field = pictured_field(session);
+    let content = content_digest(session.manifest_consoles().as_deref().unwrap_or_default());
+    let pixels = match session.restored_picture() {
+        Some(picture) => return wrap_slot(field, content, label, Some(picture), &file),
+        None => fallback_rgb.and_then(thumb_xrgb),
+    };
+    let picture = pixels.as_deref().and_then(|pixels| {
+        let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+        let width = u32::try_from(width).ok()?;
+        let height = u32::try_from(height).ok()?;
+        Some(top_host_api::FrameRef {
+            pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 1,
+                denominator: NonZeroU64::MIN,
+            },
+            field: None,
+        })
+    });
+    wrap_slot(field, content, label, picture, &file)
+}
+
+/// Expand a `96 * 72 * 3` RGB8 slot thumbnail into tightly packed XRGB8888 so
+/// [`wrap_slot`] samples each pixel back unchanged.
+fn thumb_xrgb(rgb: &[u8]) -> Option<Vec<u8>> {
+    let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+    if rgb.len() != width * height * 3 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for chunk in rgb.chunks_exact(3) {
+        pixels.extend_from_slice(
+            &u32::from_be_bytes([0, chunk[0], chunk[1], chunk[2]]).to_ne_bytes(),
+        );
+    }
+    Some(pixels)
+}
+
+/// The number of the field that ended at the cut, by the machine's own clock. A
+/// session's own count may start again after a load. It counts fields of the
+/// nominal length.
+fn pictured_field(session: &mut dyn RuntimeSession) -> u64 {
+    let (fields, ticks) = (
+        session.core().av_info().fps,
+        session.ticks_per_second_ratio(),
+    );
+    let ended = || {
+        let above = u128::from(session.cut().edge)
+            .checked_mul(fields.numerator.into())?
+            .checked_mul(ticks.denominator.get().into())?;
+        let below = u128::from(fields.denominator.get()) * u128::from(ticks.numerator);
+        u64::try_from((above + below / 2).checked_div(below)?).ok()
+    };
+    ended().unwrap_or(0).saturating_sub(1)
+}
+
+/// The digest of the only medium, or one of all of them in order. Zeros if the
+/// session names none. A battery is not part of it.
+fn content_digest(consoles: &[Console]) -> [u8; 32] {
+    let digests: Vec<_> = consoles
+        .iter()
+        .flat_map(|console| &console.media)
+        .map(|medium| medium.digest)
+        .collect();
+    match digests[..] {
+        [] => [0; 32],
+        [only] => only,
+        _ => Sha256::digest(digests.concat()).into(),
+    }
+}
+
+/// The user state of a session at a field boundary.
+///
+/// It is for the host's own use and never listed, so here and in [`restore`] it
+/// has no envelope ([`listable`]).
+pub(crate) fn checkpoint(session: &mut dyn RuntimeSession) -> Result<Vec<u8>, StateError> {
+    // A user save holds a picture. A machine that has run no field since
+    // power-on or since a load has none.
+    if session.slot_ready() {
+        session.save_user("")
+    } else {
+        save_file(session.core())
+    }
+}
+
+/// Load what [`checkpoint`] gave.
+pub(crate) fn restore(session: &mut dyn RuntimeSession, image: &[u8]) -> Result<(), GuardError> {
+    let result = session.load_user(image);
+    // Some sessions want the label and picture that `checkpoint` had to leave
+    // out. A refused load has changed nothing.
+    if matches!(result, Err(GuardError::Load(StateError::Invalid)))
+        && inspect_slot(image, &mut Directory::new(128)).is_err()
+    {
+        let source = StateSource::Bytes(image);
+        return guarded_load(session.core(), StateContext::File, source);
+    }
+    result
 }
 
 /// The core's File state, without the label and picture of a user save.
@@ -973,6 +1178,10 @@ impl RuntimeSession for DebugSession {
             ],
             ports: Vec::new(),
         }])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn xband_game_write(&mut self) -> Option<(u64, Vec<u8>)> {
@@ -1111,6 +1320,11 @@ impl<const PEER: bool> RuntimeSession
     }
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
         self.picture()
+    }
+    fn video_view_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        top_session::NativeSession::<top_core::S32xProfile<false, true, PEER>>::video_view_picture(
+            self,
+        )
     }
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         if self.has_accelerator() {
@@ -1285,6 +1499,10 @@ impl RuntimeSession for top_session::SmsSession {
 }
 
 impl RuntimeSession for top_session::A2600Session {
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }
@@ -1294,7 +1512,23 @@ impl RuntimeSession for top_session::A2600Session {
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
-        None
+        Some(self.behaviour_epoch())
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        A2600Session::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a2600::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![a2600::console(self)])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
@@ -1419,6 +1653,10 @@ fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, us
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }
@@ -1443,6 +1681,20 @@ impl RuntimeSession for top_session::A7800Session {
     fn ticks_per_second(&self) -> NonZeroU64 {
         NonZeroU64::new(self.ticks_per_second()).expect("Atari 7800 clock")
     }
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::A7800Session::state_hash(self)
+    }
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a7800::replay_law(self))
+    }
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        self.manifest_data().map(|data| vec![a7800::console(&data)])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
+    }
+
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
     }
@@ -1517,6 +1769,10 @@ impl RuntimeSession for top_session::A7800Session {
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_battery(id, ack);
     }
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::A7800Session::take_save_notice(self)
+    }
+
     fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let (write, base) = self.eeprom_write()?;
         Some(save_image(write, base))
@@ -1666,50 +1922,55 @@ impl RuntimeSession for top_session::NgcdSession {
     }
 }
 
-impl RuntimeSession for top_session::NeoGeoSession {
+impl RuntimeSession for NeoGeoDesktop {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.session.clock_reading().into_iter().collect()
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
-        Some(self.cheats())
+        Some(self.session.cheats())
     }
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         // `RuntimeSession::set_cheats` is infallible; map gate refusals to `NONE`.
-        top_session::NeoGeoSession::set_cheats(self, patches).unwrap_or(top_cheats::Support::NONE)
+        top_session::NeoGeoSession::set_cheats(&mut self.session, patches)
+            .unwrap_or(top_cheats::Support::NONE)
     }
 
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
-        Some(self)
+        Some(&mut self.session)
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
-        Some(self.replay_identity().behaviour_epoch)
+        Some(self.session.replay_identity().behaviour_epoch)
     }
 
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
-        top_session::NeoGeoSession::set_profiling(self, hooks);
+        top_session::NeoGeoSession::set_profiling(&mut self.session, hooks);
     }
 
     fn core(&mut self) -> &mut dyn CoreSession {
-        self
+        &mut self.session
     }
 
     fn cut(&self) -> Time {
-        self.cut()
+        self.session.cut()
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        self.ticks_per_second()
+        self.session.ticks_per_second()
     }
 
     fn slot_ready(&self) -> bool {
-        self.slot_ready()
+        self.session.slot_ready()
     }
 
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(self)
+        Some(&mut self.session)
     }
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        self.retained_picture()
+        self.session.retained_picture()
     }
 
     fn video_accuracy_label(&self) -> Option<&'static str> {
@@ -1717,56 +1978,74 @@ impl RuntimeSession for top_session::NeoGeoSession {
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
-        top_session::NeoGeoSession::set_integrity_mode(self, enabled)
+        top_session::NeoGeoSession::set_integrity_mode(&mut self.session, enabled)
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
-        (self.integrity_mode(), false)
+        (self.session.integrity_mode(), false)
     }
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
-        self.digests()
+        self.session.digests()
     }
 
     fn port_one_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 0)
+        top_host_api::PortSet::device(&self.session, 0)
     }
 
     fn port_two_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 1)
+        top_host_api::PortSet::device(&self.session, 1)
     }
 
     fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
-        self.save_named_slot(label)
+        self.session.save_named_slot(label)
     }
 
     fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
-        self.load_named_slot(bytes).map_err(GuardError::Load)
+        self.session
+            .load_named_slot(bytes)
+            .map_err(GuardError::Load)
     }
 
     fn detach_save_card(&mut self) {
-        self.detach_saves();
+        self.session.detach_saves();
     }
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
-        self.take_save_notice()
+        self.session
+            .take_save_notice()
+            .or_else(|| self.take_notice())
+    }
+
+    fn poll_durable(&mut self) {
+        self.pump();
+    }
+
+    fn commit_durable(&mut self) -> io::Result<()> {
+        self.flush()
+    }
+
+    fn finish_console(&mut self) -> io::Result<()> {
+        self.close()
     }
 
     fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
-        let displays = self.slot_displays();
-        let slot_count = self.slot_count();
+        let displays = self.session.slot_displays();
+        let slot_count = self.session.slot_count();
         Some(crate::NeoGeoStatus {
-            is_mvs: self.board() == top_session::NeoGeoBoard::Mvs,
-            has_card_slot: self.has_card_slot(),
-            card_inserted: self.card_inserted(),
-            card_write_protected: self.card_write_protected(),
-            saves_detached: self.saves_detached(),
-            dips: self.current_dips(),
+            is_mvs: self.session.board() == top_session::NeoGeoBoard::Mvs,
+            has_card_slot: self.session.has_card_slot(),
+            card_inserted: self.session.card_inserted(),
+            card_write_protected: self.session.card_write_protected(),
+            saves_detached: self.session.saves_detached(),
+            dips: self.session.current_dips(),
             active_card_id: self
+                .session
                 .saves()
                 .and_then(top_session::NeoGeoSaves::active_card)
                 .map(|id| id.0),
             active_cabinet_id: self
+                .session
                 .saves()
                 .and_then(top_session::NeoGeoSaves::cabinet_id)
                 .map(|id| id.0),
@@ -1785,73 +2064,90 @@ impl RuntimeSession for top_session::NeoGeoSession {
     ) -> Result<crate::Reply, crate::CommandError> {
         use crate::{CommandError, NeoGeoCabinetAction, Reply};
         use top_session::NeoGeoInput;
-        let at = self.cut();
-        let grid = self.grid();
+        let at = self.session.cut();
+        let grid = self.session.grid();
         let release_at = top_host_api::Time {
             domain: at.domain,
             edge: at.edge.saturating_add(grid.field().saturating_mul(2)),
         };
         match action {
             NeoGeoCabinetAction::Coin1 => {
-                self.submit_input(at, NeoGeoInput::Coins(0x01))
+                self.session
+                    .submit_input(at, NeoGeoInput::Coins(0x01))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Coin2 => {
-                self.submit_input(at, NeoGeoInput::Coins(0x02))
+                self.session
+                    .submit_input(at, NeoGeoInput::Coins(0x02))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Coin3 => {
-                self.submit_input(at, NeoGeoInput::Coins(0x04))
+                self.session
+                    .submit_input(at, NeoGeoInput::Coins(0x04))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Coin4 => {
-                self.submit_input(at, NeoGeoInput::Coins(0x08))
+                self.session
+                    .submit_input(at, NeoGeoInput::Coins(0x08))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Coins(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::NextGame => {
                 // S-NG-MVS slots: status B bit 1 (0x02) = next game button.
-                self.submit_input(at, NeoGeoInput::StartSelect(0x02))
+                self.session
+                    .submit_input(at, NeoGeoInput::StartSelect(0x02))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::StartSelect(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::StartSelect(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::PrevGame => {
                 // S-NG-MVS slots: status B bit 3 (0x08) = previous game button.
-                self.submit_input(at, NeoGeoInput::StartSelect(0x08))
+                self.session
+                    .submit_input(at, NeoGeoInput::StartSelect(0x08))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::StartSelect(0x00))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::StartSelect(0x00))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Test => {
-                self.submit_input(at, NeoGeoInput::Test(true))
+                self.session
+                    .submit_input(at, NeoGeoInput::Test(true))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Test(false))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Test(false))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::Service => {
-                self.submit_input(at, NeoGeoInput::Service(true))
+                self.session
+                    .submit_input(at, NeoGeoInput::Service(true))
                     .map_err(CommandError::Input)?;
-                self.submit_input(release_at, NeoGeoInput::Service(false))
+                self.session
+                    .submit_input(release_at, NeoGeoInput::Service(false))
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::SetLiveDip { bit, on } => {
-                self.set_live_dip_bit(bit, on)
+                self.session
+                    .set_live_dip_bit(bit, on)
                     .map_err(CommandError::Input)?;
                 Ok(Reply::Done)
             }
@@ -1861,11 +2157,12 @@ impl RuntimeSession for top_session::NeoGeoSession {
                 expected_head,
                 write_protected,
             } => {
-                if !self.has_card_slot() {
+                if !self.session.has_card_slot() {
                     return Err(CommandError::Input(top_host_api::EventError::Unsupported));
                 }
                 let card_id = top_session::neogeo_persist::CardId(id);
                 let result = self
+                    .session
                     .insert_card_at(
                         at,
                         card_id,
@@ -1882,24 +2179,29 @@ impl RuntimeSession for top_session::NeoGeoSession {
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::EjectCard => {
-                if self.saves().is_some() {
+                if self.session.saves().is_some() {
                     let _ = self
+                        .session
                         .eject_card(at)
                         .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
                 } else {
-                    self.submit_input(at, NeoGeoInput::CardInserted(false))
+                    self.session
+                        .submit_input(at, NeoGeoInput::CardInserted(false))
                         .map_err(CommandError::Input)?;
                 }
                 Ok(Reply::Done)
             }
             NeoGeoCabinetAction::SetCardWriteProtect(wp) => {
-                self.set_card_write_protect(at, wp)
+                self.session
+                    .set_card_write_protect(at, wp)
                     .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
                 Ok(Reply::Done)
             }
-            NeoGeoCabinetAction::ExportCard => Ok(Reply::State(self.export_card().to_vec())),
+            NeoGeoCabinetAction::ExportCard => {
+                Ok(Reply::State(self.session.export_card().to_vec()))
+            }
             NeoGeoCabinetAction::DetachSaves => {
-                self.detach_saves();
+                self.session.detach_saves();
                 Ok(Reply::Done)
             }
         }
@@ -2131,6 +2433,10 @@ runtime_rewind!(
 );
 
 impl RuntimeSession for top_session::GbSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.clock_reading().into_iter().collect()
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }
@@ -2184,22 +2490,38 @@ impl RuntimeSession for top_session::GbSession {
         Some((write.id(), write.into_bytes()))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::GbSession::take_save_notice(self)
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(id, ack);
+    }
+
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.behaviour_epoch())
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::GbSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(gb::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![gb::console(self)?])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         top_session::GbSession::set_integrity_mode(self, enabled);
         Ok(())
     }
-}
-
-/// Rewind points the memory budget holds, besides the present one.
-fn a5200_rewind_limit(session: &top_session::A5200Session) -> usize {
-    use top_core::a5200::A5200StateExt;
-
-    (crate::PlaybackConfig::REWIND_BYTES / session.machine().a5200_positional_len().max(1))
-        .saturating_sub(1)
 }
 
 impl RuntimeSession for top_session::A5200Session {
@@ -2213,6 +2535,22 @@ impl RuntimeSession for top_session::A5200Session {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::A5200Session::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::A5200Session::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a5200::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![a5200::console(self)])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn port_one_device(&self) -> Option<u32> {
@@ -2266,9 +2604,8 @@ impl RuntimeRewind for top_session::A5200Session {
         self.active_integrity_claim().is_some()
     }
 
-    fn configure_rewind(&mut self, _: usize, fields: usize) -> bool {
-        let fields = fields.min(a5200_rewind_limit(self));
-        fields != 0 && top_session::A5200Session::configure_rewind(self, fields).is_ok()
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        fields != 0 && self.configure_rewind_within(bytes, fields).is_ok()
     }
 
     fn disable_rewind(&mut self) {
@@ -2282,16 +2619,15 @@ impl RuntimeRewind for top_session::A5200Session {
 
     fn rewind_storage(&self) -> (usize, usize, bool) {
         let (cuts, bytes) = top_session::A5200Session::rewind_storage(self);
-        (cuts, bytes, cuts > a5200_rewind_limit(self))
+        (cuts, bytes, self.rewind_memory_limited())
     }
 
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
-        // The session keeps its own ring.
-        Ok(None)
+        top_session::A5200Session::capture_rewind(self)
     }
 
-    fn accept_rewind(&mut self, _: top_session::RewindResult) -> bool {
-        false
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        top_session::A5200Session::accept_rewind(self, result)
     }
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
@@ -2302,6 +2638,24 @@ impl RuntimeRewind for top_session::A5200Session {
 impl RuntimeSession for top_session::A8Session {
     fn core(&mut self) -> &mut dyn CoreSession {
         self
+    }
+
+    fn a8_observed(&self) -> Option<crate::input::A8Observed> {
+        Some(crate::input::A8Observed {
+            keyboard: self.keyboard_connected(),
+            console: top_host_api::PortSet::device_state(self, top_host_api::DevicePath::CONSOLE)
+                .unwrap_or_default()
+                .actions,
+            boot: self.boot_console_actions(),
+        })
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let gun = Some(crate::input::A8_LIGHT_GUN);
+        if self.port_one_device() != gun && self.port_two_device() != gun {
+            return None;
+        }
+        self.gun_geometry()
     }
 
     fn cut(&self) -> Time {
@@ -2377,9 +2731,7 @@ impl RuntimeRewind for top_session::A8Session {
     }
 
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
-        let limit = (bytes / self.positional_size().max(1)).saturating_sub(1);
-        let fields = fields.min(limit);
-        fields != 0 && top_session::A8Session::configure_rewind(self, fields).is_ok()
+        fields != 0 && self.configure_rewind_within(bytes, fields).is_ok()
     }
 
     fn disable_rewind(&mut self) {
@@ -2392,15 +2744,15 @@ impl RuntimeRewind for top_session::A8Session {
 
     fn rewind_storage(&self) -> (usize, usize, bool) {
         let (cuts, bytes) = top_session::A8Session::rewind_storage(self);
-        (cuts, bytes, false)
+        (cuts, bytes, self.rewind_memory_limited())
     }
 
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
-        Ok(None)
+        top_session::A8Session::capture_rewind(self)
     }
 
-    fn accept_rewind(&mut self, _: top_session::RewindResult) -> bool {
-        false
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        top_session::A8Session::accept_rewind(self, result)
     }
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
@@ -2423,6 +2775,26 @@ impl RuntimeSession for top_session::LynxSession {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::LynxSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::LynxSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(crate::launch::lynx::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![crate::launch::lynx::console_row(
+            self.manifest_data(),
+            Vec::new(),
+            None,
+        )])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn slot_ready(&self) -> bool {
@@ -2499,6 +2871,10 @@ impl RuntimeSession for top_session::LynxSession {
         Some(save_image(&write, self.persisted_save(store)))
     }
 
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        top_session::LynxSession::take_save_notice(self)
+    }
+
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(top_session::LynxSaveStore::Eeprom, id, ack);
     }
@@ -2545,6 +2921,372 @@ impl RuntimeRewind for top_session::LynxSession {
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         top_session::LynxSession::rewind(self, fields)
+    }
+}
+
+impl RuntimeSession for crate::launch::gamecom::Console {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.session
+    }
+
+    fn cut(&self) -> Time {
+        self.session.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::GamecomSession::ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.session.slot_ready()
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(self.session.pause_handle())
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.session.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 0)
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        Some(top_session::GamecomSession::gun_geometry())
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        Some(self.session.retained_picture())
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.session)
+    }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
+    }
+
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
+    }
+}
+
+impl RuntimeSession for top_session::ColecoSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::ColecoSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::ColecoSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::ColecoSession::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+}
+
+impl RuntimeSession for top_session::IntvSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::IntvSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::IntvSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::IntvSession::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+}
+
+impl RuntimeSession for crate::launch::psx::Console {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.session
+    }
+
+    fn cut(&self) -> Time {
+        self.session.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(self.session.ticks_per_second()).unwrap_or(NonZeroU64::MIN)
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.session.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 1)
+    }
+
+    fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
+        use top_host_api::MediaControl;
+        let session = &mut self.session;
+        crate::CdTrayStatus::new(
+            session.ejected(),
+            session.image_count(),
+            session.image_index(),
+        )
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.session.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.session.digests()
+    }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
+    }
+
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
+    }
+}
+
+impl RuntimeSession for top_session::ChannelFSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::ChannelFSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::ChannelFSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::ChannelFSession::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+}
+
+impl RuntimeSession for top_session::OdysseySession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::OdysseySession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::OdysseySession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::OdysseySession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(odyssey::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![odyssey::console(self.config())])
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+}
+
+impl RuntimeSession for crate::launch::vb::Console {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.session
+    }
+
+    fn cut(&self) -> Time {
+        self.session.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::VbSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.session.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 0)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.session.retained_picture()
+    }
+
+    fn video_view_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.session.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.session.digests()
+    }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
+    }
+
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
+    }
+}
+
+impl RuntimeSession for top_session::Odyssey2Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::Odyssey2Session::cut(self)
+    }
+
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::Odyssey2Session::ticks_per_second(self)
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::Odyssey2Session::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
     }
 }
 
@@ -2710,6 +3452,14 @@ impl crate::Runtime {
 }
 
 impl RuntimeSession for LinkedGbSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.pair.clock_readings()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.pair)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.pair
     }
@@ -2743,8 +3493,18 @@ impl RuntimeSession for LinkedGbSession {
     }
 
     fn save_ram_write_at(&mut self, seat: GgSeat) -> Option<(u64, Vec<u8>)> {
+        if let Some(utc) = crate::launch::gb::now_unix_seconds() {
+            self.pair.set_save_epoch(utc);
+        }
         let write = self.pair.take_save_write(gb_seat(seat))?;
         Some((write.id, write.bytes))
+    }
+
+    fn save_clock_at(&mut self, seat: GgSeat) {
+        if let Some(utc) = crate::launch::gb::now_unix_seconds() {
+            self.pair.set_save_epoch(utc);
+        }
+        self.pair.save_clock(gb_seat(seat));
     }
 
     fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
@@ -2772,7 +3532,11 @@ impl RuntimeSession for LinkedGbSession {
 
     fn finish_console(&mut self) -> io::Result<()> {
         let result = self.commit_durable();
-        result.and(self.mobile.take().map_or(Ok(()), |mobile| mobile.close()))
+        result.and(
+            self.mobile
+                .take()
+                .map_or(Ok(()), crate::gb_mobile::MemoryFile::close),
+        )
     }
 }
 
@@ -2784,9 +3548,22 @@ const fn gb_seat(seat: GgSeat) -> top_core::gb::pair::GbSeat {
     }
 }
 
-struct LinkedLynxSession {
+pub(crate) struct LinkedLynxSession {
     link: top_session::LynxLinkSession,
     saves: Vec<(top_session::LynxSeat, top_session::LynxSaveStore, PathBuf)>,
+}
+
+impl LinkedLynxSession {
+    pub(crate) fn into_link(self) -> top_session::LynxLinkSession {
+        self.link
+    }
+}
+
+pub(crate) fn linked_lynx(link: top_session::LynxLinkSession) -> LinkedLynxSession {
+    LinkedLynxSession {
+        link,
+        saves: Vec::new(),
+    }
 }
 
 impl crate::Runtime {
@@ -2829,6 +3606,26 @@ impl RuntimeSession for LinkedLynxSession {
         top_session::LynxLinkSession::ticks_per_second()
     }
 
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.link.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(crate::launch::lynx::link_replay_law(&self.link))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(crate::launch::lynx::link_manifest_consoles(&self.link))
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(&mut self.link)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.link.active_integrity_claim().is_some(), false)
+    }
+
     fn port_one_device(&self) -> Option<u32> {
         Some(1)
     }
@@ -2859,6 +3656,10 @@ impl RuntimeSession for LinkedLynxSession {
         let write = self.link.save_write(seat, store)?.clone();
         let persisted = self.link.persisted_save(seat, store)?;
         Some(save_image(&write, persisted))
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.link.take_save_notice()
     }
 
     fn acknowledge_lynx_link_save(
@@ -2928,6 +3729,18 @@ impl RuntimeSession for top_session::PceSession {
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::PceSession::ticks_per_second()
     }
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.behaviour_epoch())
+    }
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::PceSession::state_hash(self)
+    }
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(crate::launch::pce::replay_law(self))
+    }
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        crate::launch::pce::console(self).map(|console| vec![console])
+    }
     fn slot_ready(&self) -> bool {
         top_session::PceSession::slot_ready(self)
     }
@@ -2940,6 +3753,7 @@ impl RuntimeSession for top_session::PceSession {
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
     }
+
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
     }

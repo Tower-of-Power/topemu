@@ -1,0 +1,12 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Odyssey² and Videopac (ADR-0048 §3): board RAM and cycle, cartridge bank
+# latch, keyboard and joysticks, and the 8244/8245 video chip. The 8048 is a
+# shared chip (schemas/shared.lock).
+4f324244 1 2ecdd352d9083845
+4f32534c 1 5d48b05d66de8786
+4f32434e 1 b19921c103f80c00
+49383234 1 c2816e529b5f9bd4
+# 48 kHz mixer history on the audio path.
+4f324155 1 5e499de95d3e77f5
+# The Voice between the console and the cartridge: latches, ROM counters and held level.
+4f32564f 1 e7fde750ceee63ce

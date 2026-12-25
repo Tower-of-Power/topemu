@@ -2,6 +2,7 @@
 //! Coprocessor 0: status, cause and the exception entry rules
 //! (specification register map and notes 7 to 9).
 
+use crate::decode::Word;
 use crate::state::Snapshot;
 
 /// `SR` bit 0: interrupts enabled in the current mode.
@@ -85,17 +86,18 @@ pub const fn pop_mode(sr: u32) -> u32 {
     (sr & !0x0f) | ((sr >> 2) & 0x0f)
 }
 
-/// `CAUSE` after exception entry. The software request bits survive.
+/// `CAUSE` after exception entry, raised by the instruction `word` (zero for
+/// a failed fetch). The software request bits survive.
 #[must_use]
 pub const fn cause_on_entry(
     cause: u32,
     code: Excode,
-    coprocessor: u8,
+    word: Word,
     in_delay_slot: bool,
     branch_taken: bool,
 ) -> u32 {
     let mut value = (cause & CAUSE_SOFTWARE) | (code.value() << 2);
-    value |= ((coprocessor & 3) as u32) << 28;
+    value |= ((word.0 >> 26) & 3) << 28;
     if in_delay_slot {
         value |= CAUSE_BRANCH_DELAY;
         if branch_taken {
@@ -118,7 +120,13 @@ pub const fn cause(snapshot: &Snapshot) -> u32 {
 /// Whether an interrupt is taken before the next instruction (note 7).
 #[must_use]
 pub const fn interrupt_pending(snapshot: &Snapshot) -> bool {
-    snapshot.sr & SR_IEC != 0 && snapshot.sr & cause(snapshot) & SR_IM != 0
+    interrupt_pending_at(snapshot, snapshot.irq_line)
+}
+
+/// The same with the external line at `line`.
+pub(crate) const fn interrupt_pending_at(snapshot: &Snapshot, line: bool) -> bool {
+    let cause = snapshot.cause | if line { CAUSE_LINE } else { 0 };
+    snapshot.sr & SR_IEC != 0 && snapshot.sr & cause & SR_IM != 0
 }
 
 /// Reads a coprocessor-0 register. `None` means the move raises reserved

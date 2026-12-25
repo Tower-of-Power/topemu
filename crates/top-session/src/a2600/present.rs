@@ -14,7 +14,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{
     a2600::{HBLANK, VBLANK, VideoStandard},
-    av::{Field, PixelCode},
+    av::{Field, FieldRate, PixelCode},
 };
 
 use crate::tia::palette_data::{NTSC, PAL, SECAM};
@@ -77,9 +77,9 @@ pub enum Layout {
 impl Layout {
     #[must_use]
     pub const fn for_standard(standard: VideoStandard) -> Self {
-        match standard {
-            VideoStandard::Ntsc => Self::Hz60,
-            VideoStandard::Pal | VideoStandard::Secam => Self::Hz50,
+        match standard.fields_per_second_class() {
+            FieldRate::Hz60 => Self::Hz60,
+            FieldRate::Hz50 => Self::Hz50,
         }
     }
 
@@ -314,7 +314,8 @@ impl AutoCrop {
 pub fn rgb(standard: VideoStandard, code: u32) -> u32 {
     let index = (code & 0x7f) as usize;
     let [r, g, b] = match standard {
-        VideoStandard::Ntsc => NTSC[index],
+        // The core refuses PAL-M, whose palette is not measured.
+        VideoStandard::Ntsc | VideoStandard::PalM => NTSC[index],
         VideoStandard::Pal => PAL[index],
         // SECAM ignores hue: luminance alone selects one of eight colours.
         VideoStandard::Secam => SECAM[index & 7],
@@ -367,6 +368,35 @@ impl Picture {
             }
         }
         changed
+    }
+
+    /// Replace the picture with one saved in the rewind history. Returns false
+    /// if its format or geometry does not match tightly packed XRGB8888.
+    pub(super) fn restore(&mut self, frame: &crate::HostedRewindPicture) -> bool {
+        let expected_pitch = frame.width.checked_mul(4);
+        let expected_len = usize::try_from(frame.height)
+            .ok()
+            .and_then(|height| usize::try_from(frame.width).ok()?.checked_mul(height))
+            .and_then(|pixels| pixels.checked_mul(4));
+        if frame.format != top_host_api::PixelFormat::Xrgb8888
+            || frame.width != WIDTH_PX
+            || frame.height == 0
+            || frame.height > MAX_HEIGHT_PX
+            || expected_pitch != Some(frame.pitch)
+            || expected_len != Some(frame.pixels.len())
+        {
+            return false;
+        }
+        self.width = frame.width;
+        self.height = frame.height;
+        self.pixels.clear();
+        self.pixels.extend(
+            frame
+                .pixels
+                .chunks_exact(4)
+                .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]]),
+        );
+        true
     }
 }
 

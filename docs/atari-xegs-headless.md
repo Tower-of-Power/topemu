@@ -52,6 +52,8 @@ CPU-order image. The CART header is outside that address space.
 
 ## Application and MCP
 
+See the [Atari XEGS debugger guide](debug-atari-xegs.md#mcp) for instruction tracing, coverage and assembler export.
+
 `topemu --headless --a8` accepts the same arguments as `top-run --a8`.
 In a JSON headless script, `open_a8` takes an `options` object. Use
 `cartridge`, `frames` and the snake-case forms of the command-line options.
@@ -68,3 +70,14 @@ The MCP breakpoint, step, register and disassembly tools work on an open
 session. To stop in one bank only, pass `breakpoint.create` a `condition`: the
 address `0xA000` with `bank == 3`, or `0xC000` with `in_os`. See
 [Atari XEGS expressions](debug-expressions.md#atari-xegs).
+
+Last-writer tracking covers DRAM and the four PIA registers. The debugger's
+map view lists what each address range reaches. SALLY and ANTIC share it. On the
+desktop it is the **PIA and map** tab.
+
+Edits, freezes and the memory search work on DRAM, including the part a ROM
+covers. An edit through the CPU bus is refused where a ROM or a chip answers.
+The ROM views are read-only and show each fitted ROM whole, mapped or not.
+
+The display list, DMA, GTIA and POKEY views are the Atari 5200's. A PAL field
+has 312 lines in them. Muting a POKEY channel changes host playback only.

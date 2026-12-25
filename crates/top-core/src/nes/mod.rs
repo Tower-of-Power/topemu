@@ -535,8 +535,8 @@
 //!
 //! Stage 1 researcher gpt-6.2-sol, issue #508, M-NES epic #353. Research
 //! used the pinned emulator sources as behavioral evidence. Zero original
-//! vendor source exposure. The Stage 1 researcher must hand this component
-//! to an independent Stage 2 implementer using the spec and tests.
+//! vendor source exposure. The Stage 1 researcher may also implement this
+//! component, using the spec and tests and copying no reference code.
 
 mod apu_stub;
 mod apu_view;
@@ -587,6 +587,12 @@ mod seam_tests;
 mod state_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tier2_mapper165_tests;
+#[cfg(test)]
+mod tier2_mapper519_tests;
+#[cfg(test)]
+mod tier2_maxi15_tests;
 #[cfg(test)]
 mod tier2_tests;
 #[cfg(test)]

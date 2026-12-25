@@ -10,10 +10,12 @@ use std::{
 
 #[cfg(test)]
 use top_content::identify;
-use top_content::{FamilyError, Foreign};
+use top_content::{Family, FamilyError, Foreign, MediumId, MediumScheme};
 use top_i18n::{LocaleSnapshot, t};
-use top_runtime::content::family_label;
+use top_runtime::{attachment::Missing, content::family_label};
 use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
+
+use crate::attached::{Slot, slots};
 
 /// Why the Atari 5200 BIOS cannot be used.
 #[derive(Debug, Eq, PartialEq)]
@@ -21,6 +23,15 @@ pub(crate) enum A5200FirmwareProblem {
     Missing,
     /// The chosen file, with what is wrong with it.
     Unusable(String),
+}
+
+/// Why an Atari XEGS start cannot use its firmware.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum A8FirmwareProblem {
+    /// No image supplies what this slot holds.
+    Missing(top_runtime::firmware::Slot),
+    /// The file for this slot, with what is wrong with it.
+    Unusable(top_runtime::firmware::Slot, String),
 }
 
 /// What went wrong, with the facts its message names (UX-B3). The dialog
@@ -41,13 +52,43 @@ pub(crate) enum ProblemKind {
     X32CdFirmware(X32CdFirmwareProblem),
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
+    GamecomFirmware(top_runtime::launch::gamecom::FirmwareError),
+    GamecomCartridge(top_session::gamecom::CartridgeError),
+    /// Media the player attached to the game, with the slot of each, that are
+    /// neither where they were nor in the library (ADR-0066 rule B7).
+    AttachedMissing(Vec<(&'static Slot, MediumId)>),
+    /// The setting of this slot does not say which medium it is.
+    AttachedUnreadable(&'static Slot),
+    /// The console the player chose does not have this slot.
+    GamecomNoSlot(&'static Slot),
+    Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
+    Odyssey2Speech(top_runtime::launch::odyssey2::SpeechRomError),
+    /// The bytes of a file no Odyssey² cartridge speech ROM can have.
+    Odyssey2SpeechSize(usize),
+    IntvFirmware(top_runtime::launch::intv::FirmwareError),
+    IntvCartridge(top_content::intv::ContentError),
+    PsxFirmware(top_runtime::launch::psx::FirmwareError),
+    PsxNoDisc,
+    ChannelfFirmware(top_runtime::launch::channelf::FirmwareError),
+    ChannelfCartridge(top_content::channelf::ImageError),
+    N64Firmware(top_runtime::launch::n64::FirmwareError),
+    N64Boot(crate::launch::n64::BootProblem),
+    /// The bytes of a file no Virtual Boy cartridge can have.
+    VbCartridge(usize),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
+    ColecoFirmware(top_runtime::launch::coleco::FirmwareError),
+    /// A `ColecoVision` image that fits no known cartridge board.
+    ColecoCartridge(top_runtime::launch::coleco::CartridgeError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
     A7800(A7800Problem),
     /// The Atari 5200 BIOS is missing or is not a known image.
     A5200Firmware(A5200FirmwareProblem),
     /// An Atari 5200 cartridge the resolver cannot start.
     A5200Cartridge(top_content::a5200::ResolveError),
+    /// An Atari XEGS ROM the start needs is missing or is not a known image.
+    A8Firmware(A8FirmwareProblem),
+    /// An Atari XEGS cartridge the resolver cannot start.
+    A8Cartridge(top_content::a8::ResolveError),
     X32CdPairing(PairingProblem),
     /// The library entry has no file any more.
     NotInLibrary,
@@ -72,6 +113,11 @@ pub(crate) enum ProblemKind {
     OtherSystem(&'static str),
     /// A Jaguar extension over contents that are not for the Jaguar.
     NotJaguar,
+    /// The save file at `save` does not fit, and the start can go on without
+    /// it.
+    UnfitSave {
+        save: PathBuf,
+    },
     /// The battery save at `save` does not fit the cartridge.
     BatterySize {
         save: PathBuf,
@@ -240,11 +286,48 @@ impl ProblemKind {
             },
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
+            Self::GamecomFirmware(error) => gamecom_firmware_text(locale, error),
+            Self::GamecomCartridge(error) => crate::launch::gamecom::cartridge_text(locale, *error),
+            Self::AttachedMissing(media) => attached_missing_text(locale, media),
+            Self::AttachedUnreadable(slot) => {
+                t!(locale => "error-attached-unreadable", slot = locale.t(slot.label))
+            }
+            Self::GamecomNoSlot(slot) => {
+                t!(locale => "error-gamecom-no-slot", slot = locale.t(slot.label))
+            }
+            Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
+            Self::Odyssey2Speech(error) => odyssey2_speech_text(locale, error),
+            Self::Odyssey2SpeechSize(size) => {
+                t!(locale => "error-odyssey2-speech-size", size = size.to_string())
+            }
+            Self::IntvFirmware(error) => intv_firmware_text(locale, error),
+            Self::PsxFirmware(error) => psx_firmware_text(locale, error),
+            Self::PsxNoDisc => t!(locale => "error-psx-no-disc"),
+            Self::IntvCartridge(error) => crate::launch::intv::cartridge_text(locale, *error),
+            Self::ChannelfFirmware(error) => channelf_firmware_text(locale, error),
+            Self::ChannelfCartridge(error) => {
+                crate::launch::channelf::cartridge_text(locale, *error)
+            }
+            Self::N64Firmware(error) => {
+                let image = n64_image(locale, error.slot);
+                t!(locale => "error-n64-boot-rom-unusable", image = image, detail = error.detail.as_str())
+            }
+            Self::N64Boot(problem) => crate::launch::n64::problem_text(locale, *problem),
+            Self::VbCartridge(size) => {
+                t!(locale => "error-vb-cart-size", size = size.to_string())
+            }
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
+            Self::ColecoFirmware(error) => coleco_firmware_text(locale, error),
+            Self::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty) => {
+                t!(locale => "error-empty-file")
+            }
+            Self::ColecoCartridge(_) => t!(locale => "error-coleco-cartridge"),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::A7800(problem) => a7800_text(locale, *problem),
             Self::A5200Firmware(problem) => a5200_firmware_text(locale, problem),
             Self::A5200Cartridge(error) => a5200_cartridge_text(locale, *error),
+            Self::A8Firmware(problem) => a8_firmware_text(locale, problem),
+            Self::A8Cartridge(error) => a8_cartridge_text(locale, error),
             Self::MissingFile => t!(locale => "error-file-missing"),
             Self::NotInLibrary => t!(locale => "error-not-in-library"),
             Self::QueueFailed => t!(locale => "error-queue-failed"),
@@ -267,6 +350,9 @@ impl ProblemKind {
             Self::Needs32x => t!(locale => "error-needs-32x"),
             Self::OtherSystem(system) => t!(locale => "error-other-system", system = *system),
             Self::NotJaguar => t!(locale => "error-not-jaguar"),
+            Self::UnfitSave { save } => {
+                t!(locale => "error-unfit-save", path = path_text(save))
+            }
             Self::BatterySize { save } => {
                 t!(locale => "error-battery-size", path = path_text(save))
             }
@@ -375,6 +461,22 @@ fn gba_firmware_text(
     }
 }
 
+fn coleco_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::coleco::FirmwareError,
+) -> String {
+    use top_runtime::launch::coleco::FirmwareError;
+    let slot = slot_name(locale, top_runtime::firmware::Slot::ColecoBios);
+    match error {
+        FirmwareError::Missing => t!(locale => "error-coleco-bios-missing", slot = slot.as_str()),
+        FirmwareError::Unusable(detail) => t!(
+            locale => "error-coleco-bios-unusable",
+            slot = slot.as_str(),
+            detail = detail.as_str()
+        ),
+    }
+}
+
 fn lynx_firmware_text(
     locale: &LocaleSnapshot,
     error: &top_runtime::launch::lynx::LynxFirmwareError,
@@ -398,6 +500,216 @@ fn lynx_firmware_text(
             locale => "error-lynx-firmware-unreadable",
             slot = slot.as_str(),
             detail = message.as_str()
+        ),
+    }
+}
+
+fn gamecom_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::gamecom::FirmwareError,
+) -> String {
+    use top_runtime::launch::gamecom::FirmwareError;
+    let name = |slot, image: &top_session::gamecom::Firmware| {
+        let slot = slot_name(locale, slot);
+        t!(
+            locale => "error-gamecom-firmware-image",
+            slot = slot.as_str(),
+            size = image.len.to_string(),
+            sha1 = image.sha1
+        )
+    };
+    match error {
+        FirmwareError::Missing(images) => {
+            let names: Vec<_> = images
+                .iter()
+                .map(|(slot, image)| name(*slot, image))
+                .collect();
+            t!(locale => "error-gamecom-firmware-missing", images = names.join("; "))
+        }
+        FirmwareError::Unusable {
+            slot,
+            image,
+            detail,
+        } => t!(
+            locale => "error-gamecom-firmware-unusable",
+            image = name(*slot, image),
+            detail = detail.as_str()
+        ),
+    }
+}
+
+/// Each medium is named by its slot, size and content, never by a file.
+fn attached_missing_text(locale: &LocaleSnapshot, media: &[(&'static Slot, MediumId)]) -> String {
+    let media: Vec<_> = media
+        .iter()
+        .map(|(slot, medium)| {
+            t!(
+                locale => "error-attached-medium",
+                slot = locale.t(slot.label),
+                size = medium.size.to_string(),
+                scheme = match medium.scheme {
+                    MediumScheme::Sha256 => "sha256",
+                    MediumScheme::Fingerprint => "fingerprint",
+                },
+                digest = top_runtime::attachment::digest_text(medium)
+            )
+        })
+        .collect();
+    t!(locale => "error-attached-missing", media = media.join("\n"))
+}
+
+/// The cartridge speech ROM is named by its role, length and content, never
+/// by a file.
+fn odyssey2_speech_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::odyssey2::SpeechRomError,
+) -> String {
+    let slot = locale.t(crate::launch::odyssey2::SLOTS[0].label);
+    let bytes = error.expected_len.to_string();
+    match &error.found {
+        None => t!(
+            locale => "error-odyssey2-speech-missing",
+            slot = slot.as_str(),
+            role = error.role,
+            bytes = bytes,
+            sha1 = error.expected_sha1
+        ),
+        Some((found, sha1)) => t!(
+            locale => "error-odyssey2-speech-wrong",
+            slot = slot.as_str(),
+            role = error.role,
+            bytes = bytes,
+            sha1 = error.expected_sha1,
+            found = found.to_string(),
+            found_sha1 = sha1.as_str()
+        ),
+    }
+}
+
+/// The ROM is named by its length and content, never by a file.
+fn odyssey2_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::odyssey2::Odyssey2FirmwareError,
+) -> String {
+    use top_runtime::launch::odyssey2::RomProblem;
+    let slot = slot_name(locale, error.slot);
+    let bytes = error.slot.size().to_string();
+    match &error.problem {
+        RomProblem::Missing => t!(
+            locale => "error-odyssey2-firmware-missing",
+            slot = slot.as_str(),
+            bytes = bytes,
+            sha1 = error.sha1()
+        ),
+        RomProblem::Wrong { found, sha1 } => t!(
+            locale => "error-odyssey2-firmware-wrong",
+            slot = slot.as_str(),
+            bytes = bytes,
+            sha1 = error.sha1(),
+            found = found.to_string(),
+            found_sha1 = sha1.as_str()
+        ),
+        RomProblem::Unreadable(kind) => t!(
+            locale => "error-odyssey2-firmware-unreadable",
+            slot = slot.as_str(),
+            detail = kind.to_string()
+        ),
+    }
+}
+
+fn psx_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::psx::FirmwareError,
+) -> String {
+    use top_runtime::{firmware::psx::digests, launch::psx::FirmwareError};
+    let slot = error.slot();
+    let name = slot_name(locale, slot);
+    let (size, sha1) = (slot.size().to_string(), digests(slot).join(", "));
+    match error {
+        FirmwareError::Missing(_) => t!(
+            locale => "error-psx-firmware-missing",
+            slot = name.as_str(),
+            size = size.as_str(),
+            sha1 = sha1.as_str()
+        ),
+        FirmwareError::Unusable { detail, .. } => t!(
+            locale => "error-psx-firmware-unusable",
+            slot = name.as_str(),
+            size = size.as_str(),
+            sha1 = sha1.as_str(),
+            detail = detail.as_str()
+        ),
+    }
+}
+
+fn channelf_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::channelf::FirmwareError,
+) -> String {
+    use top_runtime::launch::channelf::{FirmwareError, accepted};
+    let name = |slot| {
+        let label = slot_name(locale, slot);
+        t!(
+            locale => "error-channelf-firmware-image",
+            slot = label.as_str(),
+            size = slot.size().to_string(),
+            images = accepted(slot)
+        )
+    };
+    match error {
+        FirmwareError::Missing(slots) => {
+            let names: Vec<_> = slots.iter().map(|&slot| name(slot)).collect();
+            t!(locale => "error-channelf-firmware-missing", images = names.join("; "))
+        }
+        FirmwareError::Unusable { slot, detail } => t!(
+            locale => "error-channelf-firmware-unusable",
+            image = name(*slot),
+            detail = detail.as_str()
+        ),
+    }
+}
+
+/// A boot ROM of the Nintendo 64 by its slot, its size and its digest.
+pub(crate) fn n64_image(locale: &LocaleSnapshot, slot: top_runtime::firmware::Slot) -> String {
+    let label = slot_name(locale, slot);
+    t!(
+        locale => "error-n64-boot-rom-image",
+        slot = label.as_str(),
+        size = slot.size().to_string(),
+        sha1 = top_runtime::firmware::n64::sha1(slot).unwrap_or_default()
+    )
+}
+
+fn intv_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::intv::FirmwareError,
+) -> String {
+    use top_runtime::launch::intv::FirmwareError;
+    let name = |slot, image: &top_content::intv::FirmwareIdentity| {
+        let slot = slot_name(locale, slot);
+        t!(
+            locale => "error-intv-firmware-image",
+            slot = slot.as_str(),
+            size = image.bytes.to_string(),
+            sha1 = image.sha1
+        )
+    };
+    match error {
+        FirmwareError::Missing(images) => {
+            let names: Vec<_> = images
+                .iter()
+                .map(|(slot, image)| name(*slot, image))
+                .collect();
+            t!(locale => "error-intv-firmware-missing", images = names.join("; "))
+        }
+        FirmwareError::Unusable {
+            slot,
+            image,
+            detail,
+        } => t!(
+            locale => "error-intv-firmware-unusable",
+            image = name(*slot, image),
+            detail = detail.as_str()
         ),
     }
 }
@@ -484,6 +796,39 @@ fn a5200_cartridge_text(
             bytes = payload_len.to_string()
         ),
         ResolveError::Ambiguous { .. } => t!(locale => "error-a5200-cart-ambiguous"),
+    }
+}
+
+fn a8_firmware_text(locale: &LocaleSnapshot, problem: &A8FirmwareProblem) -> String {
+    use top_runtime::firmware::Slot;
+    match problem {
+        A8FirmwareProblem::Missing(Slot::A8Basic) => t!(locale => "a8-error-firmware-basic"),
+        A8FirmwareProblem::Missing(Slot::A8XegsGame) => t!(locale => "a8-error-firmware-game"),
+        A8FirmwareProblem::Missing(_) => t!(locale => "a8-error-firmware-os"),
+        A8FirmwareProblem::Unusable(slot, detail) => t!(
+            locale => "a8-error-firmware-unusable",
+            slot = slot_name(locale, *slot),
+            detail = detail.as_str()
+        ),
+    }
+}
+
+fn a8_cartridge_text(locale: &LocaleSnapshot, error: &top_content::a8::ResolveError) -> String {
+    use top_content::a8::ResolveError;
+    match error {
+        ResolveError::TruncatedHeader => t!(locale => "a8-error-cart-truncated"),
+        ResolveError::UnsupportedScheme { type_id, .. } => t!(
+            locale => "a8-error-cart-unsupported",
+            number = type_id.to_string()
+        ),
+        ResolveError::InvalidOverride { .. } => t!(locale => "a8-error-cart-wrong-choice"),
+        ResolveError::InvalidPayloadSize { payload_len, .. } => t!(
+            locale => "a8-error-cart-size",
+            bytes = payload_len.to_string()
+        ),
+        ResolveError::AmbiguousScheme { .. } | ResolveError::AmbiguousFamily { .. } => {
+            t!(locale => "a8-error-cart-ambiguous")
+        }
     }
 }
 
@@ -735,9 +1080,22 @@ impl Problem {
         let detail = error.to_string();
         Self {
             firmware: true,
-            firmware_system: Some(top_ui::game_list::System::Gba),
+            firmware_system: Some(top_ui::game_list::System::GameBoyAdvance),
             ..Self::typed(ProblemKind::GbaFirmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn coleco_firmware(error: top_runtime::launch::coleco::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Coleco),
+            ..Self::typed(ProblemKind::ColecoFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn coleco_cartridge(error: top_runtime::launch::coleco::CartridgeError) -> Self {
+        Self::typed(ProblemKind::ColecoCartridge(error), "", error.to_string())
     }
 
     pub(crate) fn lynx_firmware(error: top_runtime::launch::lynx::LynxFirmwareError) -> Self {
@@ -747,6 +1105,157 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Lynx),
             ..Self::typed(ProblemKind::LynxFirmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn gamecom_firmware(error: top_runtime::launch::gamecom::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Gamecom),
+            ..Self::typed(ProblemKind::GamecomFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn gamecom_cartridge(error: top_session::gamecom::CartridgeError) -> Self {
+        Self::typed(
+            ProblemKind::GamecomCartridge(error),
+            "",
+            format!("Game.com cartridge: {error:?}"),
+        )
+    }
+
+    /// A game does not start without the media the player attached to it: it
+    /// would show other states.
+    pub(crate) fn attached_missing(family: Family, missing: &Missing) -> Self {
+        let slot = |role: &str| slots(Some(family)).iter().find(|slot| slot.role == role);
+        let media = missing
+            .media
+            .iter()
+            .filter_map(|medium| Some((slot(&medium.role)?, medium.clone())))
+            .collect();
+        Self::typed(ProblemKind::AttachedMissing(media), "", missing.to_string())
+    }
+
+    pub(crate) fn attached_unreadable(slot: &'static Slot) -> Self {
+        let detail = format!("The setting of the slot {} is not readable", slot.role);
+        Self::typed(ProblemKind::AttachedUnreadable(slot), "", detail)
+    }
+
+    pub(crate) fn gamecom_no_slot(slot: &'static Slot) -> Self {
+        let detail = format!("The console has no slot {}", slot.role);
+        Self::typed(ProblemKind::GamecomNoSlot(slot), "", detail)
+    }
+
+    /// The slots that keep the game from starting. Without their media it can
+    /// start.
+    pub(crate) fn attached_slots(&self) -> Vec<&'static Slot> {
+        match &self.kind {
+            ProblemKind::AttachedMissing(media) => media.iter().map(|(slot, _)| *slot).collect(),
+            ProblemKind::AttachedUnreadable(slot) | ProblemKind::GamecomNoSlot(slot) => vec![*slot],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether another file in the slot can help. A console without the slot
+    /// takes none.
+    pub(crate) fn attached_file_helps(&self) -> bool {
+        !matches!(self.kind, ProblemKind::GamecomNoSlot(_))
+    }
+
+    pub(crate) fn odyssey2_firmware(
+        error: top_runtime::launch::odyssey2::Odyssey2FirmwareError,
+    ) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Odyssey2),
+            ..Self::typed(ProblemKind::Odyssey2Firmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn odyssey2_speech(error: top_runtime::launch::odyssey2::SpeechRomError) -> Self {
+        let detail = error.to_string();
+        Self::typed(ProblemKind::Odyssey2Speech(error), "", detail)
+    }
+
+    pub(crate) fn odyssey2_speech_size(size: usize) -> Self {
+        let detail = format!("No Odyssey² cartridge speech ROM has {size} bytes.");
+        Self::typed(ProblemKind::Odyssey2SpeechSize(size), "", detail)
+    }
+
+    pub(crate) fn channelf_firmware(error: top_runtime::launch::channelf::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Channelf),
+            ..Self::typed(ProblemKind::ChannelfFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn channelf_cartridge(error: top_content::channelf::ImageError) -> Self {
+        Self::typed(
+            ProblemKind::ChannelfCartridge(error),
+            "",
+            format!("Channel F cartridge: {error}"),
+        )
+    }
+
+    pub(crate) fn n64_firmware(error: top_runtime::launch::n64::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::N64),
+            ..Self::typed(ProblemKind::N64Firmware(error), "", detail)
+        }
+    }
+
+    /// Only a cartridge that needs the boot ROM is a matter of firmware.
+    pub(crate) fn n64_boot(problem: crate::launch::n64::BootProblem, detail: String) -> Self {
+        let firmware = problem.needs_boot_rom();
+        Self {
+            firmware,
+            firmware_system: firmware.then_some(top_ui::game_list::System::N64),
+            ..Self::typed(ProblemKind::N64Boot(problem), "", detail)
+        }
+    }
+
+    pub(crate) fn intv_firmware(error: top_runtime::launch::intv::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Intellivision),
+            ..Self::typed(ProblemKind::IntvFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn psx_firmware(error: top_runtime::launch::psx::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Psx),
+            ..Self::typed(ProblemKind::PsxFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn psx_no_disc() -> Self {
+        Self::typed(ProblemKind::PsxNoDisc, "", "PlayStation without a disc")
+    }
+
+    pub(crate) fn intv_cartridge(error: top_content::intv::ContentError) -> Self {
+        Self::typed(
+            ProblemKind::IntvCartridge(error),
+            "",
+            format!("Intellivision cartridge: {error}"),
+        )
+    }
+
+    /// `size` is the length of the file in bytes.
+    pub(crate) fn vb_cartridge(size: usize) -> Self {
+        Self::typed(
+            ProblemKind::VbCartridge(size),
+            "",
+            format!("Virtual Boy cartridge of {size} bytes"),
+        )
     }
 
     pub(crate) fn a7800(problem: A7800Problem, detail: impl Into<String>) -> Self {
@@ -786,6 +1295,36 @@ impl Problem {
             "",
             format!("Atari 5200 cartridge: {error:?}"),
         )
+    }
+
+    pub(crate) fn a8_firmware_missing(slot: top_runtime::firmware::Slot) -> Self {
+        Self::a8_firmware(A8FirmwareProblem::Missing(slot), "XEGS firmware missing")
+    }
+
+    pub(crate) fn a8_firmware_unusable(
+        slot: top_runtime::firmware::Slot,
+        error: &io::Error,
+    ) -> Self {
+        let detail = error.to_string();
+        Self::a8_firmware(A8FirmwareProblem::Unusable(slot, detail.clone()), &detail)
+    }
+
+    fn a8_firmware(problem: A8FirmwareProblem, detail: &str) -> Self {
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Atari8Bit),
+            ..Self::typed(ProblemKind::A8Firmware(problem), "", detail)
+        }
+    }
+
+    pub(crate) fn a8_cartridge(error: top_content::a8::ResolveError) -> Self {
+        // A saved type that does not fit is fixed on the game's cartridge page.
+        let choose_board = matches!(error, top_content::a8::ResolveError::InvalidOverride { .. });
+        let detail = format!("Atari XEGS cartridge: {error}");
+        Self {
+            choose_board,
+            ..Self::typed(ProblemKind::A8Cartridge(error), "", detail)
+        }
     }
 
     pub(crate) fn fds_firmware(error: top_runtime::nes::FdsFirmwareError) -> Self {
@@ -886,6 +1425,9 @@ impl Problem {
             ProblemKind::UnsupportedFamily => "unsupported_family".into(),
             ProblemKind::Other => "general".into(),
             ProblemKind::MissingFile => "missing_file".into(),
+            ProblemKind::AttachedMissing(_) => "attached_missing".into(),
+            ProblemKind::AttachedUnreadable(_) => "attached_unreadable".into(),
+            ProblemKind::GamecomNoSlot(_) => "gamecom_no_slot".into(),
             ProblemKind::NotInLibrary => "not_in_library".into(),
             ProblemKind::QueueFailed => "queue_failed".into(),
             ProblemKind::WorkerStopped => "worker_stopped".into(),
@@ -901,6 +1443,7 @@ impl Problem {
             ProblemKind::Needs32x => "needs_32x".into(),
             ProblemKind::OtherSystem(_) => "other_system".into(),
             ProblemKind::NotJaguar => "not_jaguar".into(),
+            ProblemKind::UnfitSave { .. } => "unfit_save".into(),
             ProblemKind::BatterySize { .. } => "battery_size".into(),
             ProblemKind::AmbiguousFamily { .. } => "ambiguous_family".into(),
             ProblemKind::Unidentified => "unidentified".into(),
@@ -1034,6 +1577,17 @@ pub(crate) fn battery_size(path: &Path, actual: usize, expected: usize) -> Probl
         },
         "",
         format!("Expected {expected} bytes of battery SRAM, found {actual}."),
+    )
+}
+
+/// The player can start without `path` (ADR-0070 B4).
+pub(crate) fn unfit_save(path: &Path, actual: usize, expected: usize) -> Problem {
+    Problem::typed(
+        ProblemKind::UnfitSave {
+            save: path.to_owned(),
+        },
+        "",
+        format!("Expected {expected} bytes in the save file, found {actual}."),
     )
 }
 
@@ -1848,6 +2402,34 @@ pub(crate) mod tests {
         for kind in [
             ProblemKind::A5200Firmware(A5200FirmwareProblem::Missing),
             ProblemKind::A5200Cartridge(top_content::a5200::ResolveError::TruncatedHeader),
+            ProblemKind::A8Firmware(A8FirmwareProblem::Missing(
+                top_runtime::firmware::Slot::A8XegsOs,
+            )),
+            ProblemKind::A8Firmware(A8FirmwareProblem::Missing(
+                top_runtime::firmware::Slot::A8Basic,
+            )),
+            ProblemKind::A8Firmware(A8FirmwareProblem::Missing(
+                top_runtime::firmware::Slot::A8XegsGame,
+            )),
+            ProblemKind::A8Cartridge(top_content::a8::ResolveError::TruncatedHeader),
+            ProblemKind::ColecoFirmware(top_runtime::launch::coleco::FirmwareError::Missing),
+            ProblemKind::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty),
+            ProblemKind::ColecoCartridge(
+                top_runtime::launch::coleco::CartridgeError::UnknownBoard { len: 1 },
+            ),
+            ProblemKind::GamecomCartridge(top_session::gamecom::CartridgeError::Empty),
+            ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
+            ProblemKind::PsxNoDisc,
+            ProblemKind::VbCartridge(1025),
+            ProblemKind::Odyssey2SpeechSize(1),
+            ProblemKind::AttachedUnreadable(&crate::launch::gamecom::SLOTS[0]),
+            ProblemKind::GamecomNoSlot(&crate::launch::gamecom::SLOTS[0]),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Empty),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::TooLong),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Truncated),
+            ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Unsupported),
+            ProblemKind::N64Boot(crate::launch::n64::BootProblem::UnknownBootCode),
+            ProblemKind::N64Boot(crate::launch::n64::BootProblem::CartridgeSize(16)),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,
@@ -1870,7 +2452,7 @@ pub(crate) mod tests {
         ] {
             let text = kind.format(&source).unwrap_or_default();
             assert!(
-                !text.is_empty() && !text.starts_with("error-"),
+                !text.is_empty() && !text.starts_with("error-") && !text.starts_with("a8-"),
                 "{kind:?}: {text}"
             );
         }
