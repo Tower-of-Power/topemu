@@ -43,7 +43,7 @@ on the `9,702,000,000 Hz` grid (`9,702,000,000 / f`).
 | Mac legacy clock (`C16M` × 2) | `31,334,400` | `2 × 15,667,200`; candidate Athens Prime pass-through | `336,875 / 1,088` | `reference` (use on Pippin `unknown`) | MAME `athensprime.cpp` `[R8]`, Mac logic-board standard `[R18]`; **U-5040** |
 | Mac legacy clock (`C16M`) | `15,667,200` | `31,334,400 / 2` | `336,875 / 544` | `secondary` | Mac logic-board standard `[R18]` |
 | VIA1 timer (`E` / phase-2) | `783,360` | `15,667,200 / 20` = `31,334,400 / 40` | `1,684,375 / 136` | `secondary` (Mac lineage) | `crates/top-time/src/pippin.rs:39`, classic Mac VIA clock `[R18]`; **U-5028** |
-| Cuda RTC crystal (watch) | `32,768` | Standard MC68HC05/RTC crystal (`Y1` on Mac boards) | `296,081 + 17/32` (`9,702,000,000 / 32,768`) | `secondary` | Mac Cuda/Egret lineage `[R19]` |
+| Cuda RTC crystal (watch) | `32,768` | Standard MC68HC05/RTC crystal (`Y1` on Mac boards) | `75,796,875 / 256` (`296,081 + 139/256`) | `secondary` | Mac Cuda/Egret lineage `[R19]` |
 | Cuda MCU clock | `2,097,152` | `64 × 32,768` (`2^21`) | `75,796,875 / 16,384` | `reference` | `crates/top-cuda/src/lib.rs:19,150` |
 | MESH SCSI controller | `50,000,000` | Chip clock | `4,851 / 25` (194.04) | `reference` | `crates/top-mesh/src/lib.rs:124`, `crates/top-time/src/pippin.rs:42` |
 | SCC (`ESCC`) `RTxC` | `3,686,400` | Standard serial baud crystal (`29,491,200 / 8`) | `336,875 / 128` | `reference` | `crates/top-machine-pippin/src/serial.rs:39`, MAME `heathrow.cpp`; **U-5032** |
