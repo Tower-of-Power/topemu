@@ -644,7 +644,7 @@ fn firmware_problem(summary: String, detail: String) -> Problem {
     problem
 }
 
-const fn board_source(request: &Request) -> BoardSource {
+const fn board_source(request: Request) -> BoardSource {
     if request.console.is_some()
         || !matches!(request.unit, UnitChoice::Auto)
         || !matches!(request.card, CardChoice::Auto)
@@ -730,7 +730,7 @@ fn machine(
         firmware,
         card_name: dump.name,
         card_sha1: dump.sha1,
-        source: board_source(&request),
+        source: board_source(request),
     })
 }
 
@@ -1083,27 +1083,27 @@ mod tests {
 
     #[test]
     fn board_source_follows_explicit_machine_choices() {
-        assert_eq!(board_source(&AUTO), BoardSource::Detected);
+        assert_eq!(board_source(AUTO), BoardSource::Detected);
         let tagged = Request {
             name_region: Some(PceRegion::UnitedStates),
             games_express_disc: true,
             ..AUTO
         };
-        assert_eq!(board_source(&tagged), BoardSource::Detected);
+        assert_eq!(board_source(tagged), BoardSource::Detected);
         let console = Request {
             console: Some(PceBase::SuperGrafx),
             ..AUTO
         };
-        assert_eq!(board_source(&console), BoardSource::Explicit);
+        assert_eq!(board_source(console), BoardSource::Explicit);
         let unit = Request {
             unit: UnitChoice::Duo,
             ..AUTO
         };
-        assert_eq!(board_source(&unit), BoardSource::Explicit);
+        assert_eq!(board_source(unit), BoardSource::Explicit);
         let card = Request {
             card: CardChoice::V2,
             ..AUTO
         };
-        assert_eq!(board_source(&card), BoardSource::Explicit);
+        assert_eq!(board_source(card), BoardSource::Explicit);
     }
 }
