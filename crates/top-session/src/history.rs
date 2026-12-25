@@ -18,6 +18,8 @@ use crate::{
 /// A kept cut. The mark tells a worker's result which cut it belongs to.
 struct Cut<P> {
     at: Time,
+    /// The session's number for it.
+    index: u64,
     picture: Option<Arc<P>>,
     mark: Arc<()>,
 }
@@ -240,8 +242,20 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         system: &mut System<C>,
         picture: Option<Arc<P>>,
     ) -> Result<Option<RewindCapture>, StateError> {
+        self.capture_numbered(system, 0, picture)
+    }
+
+    /// [`Self::capture`] for a session whose field numbers do not follow from
+    /// the cut. [`Self::index`] gives the number back.
+    pub(crate) fn capture_numbered<C: Composition<Machine = S>>(
+        &mut self,
+        system: &mut System<C>,
+        index: u64,
+        picture: Option<Arc<P>>,
+    ) -> Result<Option<RewindCapture>, StateError> {
         let cut = Cut {
             at: system.cut(),
+            index,
             picture,
             mark: Arc::default(),
         };
@@ -296,6 +310,27 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         let tag = (Arc::clone(&cut.mark), cut.at);
         let capture = RewindCapture::new(tag, raw, picture, self.counters, pack);
         Some(capture.with_leap(self.leap_job()))
+    }
+
+    /// The number of the newest cut.
+    pub(crate) fn index(&self) -> u64 {
+        self.newest.as_ref().map_or(0, |cut| cut.index)
+    }
+
+    /// Give the newest cut a picture that was drawn after its capture. Older
+    /// cuts make room for it. Without room beside the mirror, the cut stays
+    /// without a picture.
+    pub(crate) fn show_latest(&mut self, picture: Arc<P>) {
+        let len = picture.retained_bytes();
+        let fits = self.mirror.committed_pages() * PAGE + len <= self.byte_limit;
+        if let Some(cut) = self.newest.as_mut()
+            && cut.picture.is_none()
+            && fits
+        {
+            cut.picture = Some(picture);
+            self.counters.picture_bytes += len;
+            self.trim();
+        }
     }
 
     /// The work for the leaps that start at the newest cut, if any belong there.
