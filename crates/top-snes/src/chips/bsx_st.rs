@@ -542,7 +542,7 @@ use top_cart::snes::{
     VerifiedBsxBaseRom, classify_bsx_broadcast, verify_bsx_base_rom_with_hasher,
 };
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
-use top_time::CivilTime;
+use top_time::civil::CivilTime;
 
 use crate::{
     Board,

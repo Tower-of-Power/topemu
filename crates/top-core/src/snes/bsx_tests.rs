@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic integration fixtures for `crates/top-snes/src/chips/bsx_st.rs`
 //! §Fixture list (BS-X MCC latch & priority, PSRAM & Town SRAM, Type 1 flash
-//! modes & erase, offline receiver & UTC clock, irregular cuts, boot selection
+//! modes & erase, offline receiver & clock, irregular cuts, boot selection
 //! & broadcast catalog, and composition identity / rejection). Zero retail ROM
 //! or firmware bytes.
 
