@@ -711,7 +711,7 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
         )
     };
     let mut s = boot();
-    assert!(!s.enable_rewind(1024), "a keyframe must fit the limit");
+    assert!(!s.enable_rewind(1024), "the state must fit the limit");
     assert!(s.enable_rewind(1 << 28));
     retained(&mut s);
     let first_end = s.cut();
