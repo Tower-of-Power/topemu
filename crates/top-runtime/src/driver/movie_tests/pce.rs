@@ -9,7 +9,7 @@ use top_core::{
         cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
     },
 };
-use top_host_api::{ControlError, MediaControl};
+use top_host_api::ControlError;
 use top_session::{PcePadSwitches, PceSession, pce::PCE_TURBO_I_KEY};
 use top_time::PceTimebase as Grid;
 
@@ -48,7 +48,9 @@ fn boot_pce(profile: PceProfile, rom: &[u8], accessories: PceAccessories) -> Pce
     PceSession::boot_with_accessories(profile, rom, accessories, NonZeroU64::MIN).unwrap()
 }
 
-fn session_state(rig: &mut Rig<'_>) -> (Time, u64, Option<top_session::FrameDigests>) {
+type SessionState = (Time, u64, Option<top_session::FrameDigests>);
+
+fn session_state(rig: &mut Rig<'_>) -> SessionState {
     let session = &mut rig.driver.session;
     (
         session.cut(),
@@ -61,10 +63,7 @@ fn send(rig: &mut Rig<'_>, event: HostEvent) {
     rig.driver.command(Command::Input(event)).unwrap();
 }
 
-fn replay(
-    movie: &BenchMovie,
-    rom: &[u8],
-) -> (MovieEvent, (Time, u64, Option<top_session::FrameDigests>)) {
+fn replay(movie: &BenchMovie, rom: &[u8]) -> (MovieEvent, SessionState) {
     let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
     let clock = VirtualClock::default();
     let session = from_movie(&movie, PceMedia { rom }).unwrap();
@@ -405,14 +404,7 @@ fn boot_cd(firmware: &[u8], discs: &[CdMedia], bram: Option<&[u8; 2048]>) -> Pce
     .unwrap()
 }
 
-fn replay_cd(
-    movie: &BenchMovie,
-    media: PceCdMedia<'_>,
-) -> (
-    MovieEvent,
-    (Time, u64, Option<top_session::FrameDigests>),
-    (bool, u32),
-) {
+fn replay_cd(movie: &BenchMovie, media: PceCdMedia<'_>) -> (MovieEvent, SessionState, (bool, u32)) {
     let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
     let clock = VirtualClock::default();
     let session = from_cd_movie(&movie, media).unwrap();
