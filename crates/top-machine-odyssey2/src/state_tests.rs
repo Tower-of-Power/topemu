@@ -2,10 +2,16 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
+use core::num::NonZeroU64;
+
 use top_i8244::CHARACTER_ROM_LEN;
+use top_state::file::Directory;
 
 use super::*;
-use crate::{Key, VoiceModule, stick};
+use crate::{
+    CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, Key, Odyssey2, Odyssey2Ext, SpeechRomLength,
+    VoiceModule, stick,
+};
 
 fn machine(model: Model, cartridge: Option<Cartridge>, fill: u8) -> Machine {
     let characters = CharacterRom([fill; CHARACTER_ROM_LEN]);
@@ -201,4 +207,114 @@ fn a_cut_off_the_machine_cycle_is_refused() {
     let foreign = Time::md(0);
     let scalars = machine.scalars();
     assert!(Machine::validate_cut(&scalars, &machine.params, foreign).is_err());
+}
+
+fn with_speech(voice: bool, fill: Option<u8>) -> Machine {
+    let cartridge = Cartridge::new(Board::Standard, vec![0; 0x1000]).unwrap();
+    let cartridge = match fill {
+        Some(byte) => cartridge
+            .with_speech(vec![byte; CARTRIDGE_SPEECH_LEN])
+            .unwrap(),
+        None => cartridge,
+    };
+    let port = CartridgePort {
+        voice: voice.then(|| VoiceModule {
+            internal: Box::new([0; 0x800]),
+            rom: Box::new([0; 0x4000]),
+        }),
+        cartridge: Some(cartridge),
+    };
+    Machine::new(
+        Model::Odyssey2,
+        Box::new([0; 1024]),
+        CharacterRom([0; CHARACTER_ROM_LEN]),
+        port,
+    )
+}
+
+#[test]
+fn a_cartridge_speech_rom_is_bounded_and_part_of_the_identity() {
+    let base = || Cartridge::new(Board::Standard, vec![0; 0x1000]).unwrap();
+    assert_eq!(base().with_speech(Vec::new()), Err(SpeechRomLength(0)));
+    assert_eq!(
+        base().with_speech(vec![0; CARTRIDGE_SPEECH_MAX_LEN + 1]),
+        Err(SpeechRomLength(CARTRIDGE_SPEECH_MAX_LEN + 1))
+    );
+    let rom = vec![0x42; CARTRIDGE_SPEECH_LEN];
+    assert_eq!(
+        base().with_speech(rom.clone()).unwrap().speech(),
+        Some(rom.as_slice())
+    );
+    assert!(
+        base()
+            .with_speech(vec![0; CARTRIDGE_SPEECH_MAX_LEN])
+            .is_ok()
+    );
+
+    let cases = [
+        (false, None, 3),
+        (false, Some(1), 4),
+        (false, Some(2), 4),
+        (true, None, 5),
+        (true, Some(1), 6),
+        (true, Some(2), 6),
+    ];
+    let mut seen = Vec::new();
+    for (voice, fill, expected_manifest) in cases {
+        let machine = with_speech(voice, fill);
+        let fp = machine.identity().fingerprint;
+        assert!(
+            !seen.contains(&fp),
+            "duplicate identity for {voice} {fill:?}"
+        );
+        seen.push(fp);
+        machine
+            .params
+            .with_file_identity(|id| assert_eq!(id.manifest.len(), expected_manifest));
+    }
+
+    let power = |fill: Option<u8>| {
+        let cartridge = Cartridge::new(Board::Standard, vec![0; 0x1000]).unwrap();
+        let cartridge = match fill {
+            Some(byte) => cartridge
+                .with_speech(vec![byte; CARTRIDGE_SPEECH_LEN])
+                .unwrap(),
+            None => cartridge,
+        };
+        let port = CartridgePort {
+            voice: Some(VoiceModule {
+                internal: Box::new([0; 0x800]),
+                rom: Box::new([0; 0x4000]),
+            }),
+            cartridge: Some(cartridge),
+        };
+        Odyssey2::power_on(
+            Model::Odyssey2,
+            Box::new([0; 1024]),
+            CharacterRom([0; CHARACTER_ROM_LEN]),
+            port,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let source = power(Some(1));
+    let mut scratch = source.state_scratch();
+    let (bytes, entries) = source.odyssey2_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let len = source.odyssey2_save_file(&mut file, &mut scratch).unwrap();
+    assert!(
+        power(Some(1))
+            .odyssey2_load_file(&file[..len], &mut scratch, &mut Directory::new(entries))
+            .is_ok()
+    );
+    assert!(
+        power(Some(2))
+            .odyssey2_load_file(&file[..len], &mut scratch, &mut Directory::new(entries))
+            .is_err()
+    );
+    assert!(
+        power(None)
+            .odyssey2_load_file(&file[..len], &mut scratch, &mut Directory::new(entries))
+            .is_err()
+    );
 }

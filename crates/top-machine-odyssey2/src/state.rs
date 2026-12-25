@@ -58,17 +58,15 @@ const WIRING: &[u8] = b"Odyssey2/Videopac 8048 + 8244/8245; 128 byte external RA
 /// Joins the identity only with the module, whose absence is the older one.
 const VOICE_WIRING: &[u8] =
     b"The Voice; SP0256 at 3.12 MHz, 312 clocks per sample, output step 64, revision 1";
+/// Joins the identity only when the cartridge carries its own speech ROM,
+/// whose absence keeps older identities unchanged.
+const CARTRIDGE_SPEECH_WIRING: &[u8] = b"Cartridge serial speech ROM at $8000";
 
 /// Both RAMs start at zero (note 5), whatever the host's fill choice.
 const POWER: PowerOn = PowerOn {
     seed: 0,
     profile: FillProfile::Zeros,
 };
-
-/// How many of [`Parameters::media`] identify the launch.
-const fn media_count(voice: bool) -> usize {
-    if voice { 5 } else { 3 }
-}
 
 /// Launch inputs a state must agree with.
 #[derive(Clone)]
@@ -77,10 +75,13 @@ pub struct Parameters {
     /// Board in the slot, if a cartridge is inserted.
     board: Option<Board>,
     /// Digest and length of the firmware, the character ROM and the
-    /// cartridge, then of the two ROMs of The Voice. Without a cartridge its
-    /// length is zero; without the module its ROMs are not in the identity.
-    media: [([u8; 32], u64); 5],
+    /// cartridge, then (when present) the two ROMs of The Voice, and (when
+    /// present) the cartridge's own speech ROM. Without a cartridge its
+    /// length is zero.
+    media: [([u8; 32], u64); 6],
+    media_len: usize,
     voice: bool,
+    cartridge_speech: bool,
     geometry: [u8; 2],
     tables: u64,
     fingerprint: [u8; 16],
@@ -94,15 +95,23 @@ impl Parameters {
         port: &CartridgePort,
     ) -> Self {
         let cartridge = port.cartridge.as_ref();
-        let voice = port.voice.as_ref();
+        let voice_module = port.voice.as_ref();
+        let speech = cartridge.and_then(Cartridge::speech);
         let medium = |bytes: &[u8]| (Sha256::digest(bytes).into(), bytes.len() as u64);
-        let media = [
-            medium(firmware),
-            medium(&characters.0),
-            cartridge.map_or(([0; 32], 0), |cartridge| medium(cartridge.dump())),
-            voice.map_or(([0; 32], 0), |voice| medium(&voice.internal[..])),
-            voice.map_or(([0; 32], 0), |voice| medium(&voice.rom[..])),
-        ];
+        let mut media = [([0; 32], 0); 6];
+        media[0] = medium(firmware);
+        media[1] = medium(&characters.0);
+        media[2] = cartridge.map_or(([0; 32], 0), |cartridge| medium(cartridge.dump()));
+        let mut media_len = 3;
+        if let Some(voice) = voice_module {
+            media[media_len] = medium(&voice.internal[..]);
+            media[media_len + 1] = medium(&voice.rom[..]);
+            media_len += 2;
+        }
+        if let Some(speech) = speech {
+            media[media_len] = medium(speech);
+            media_len += 1;
+        }
         let board = cartridge.map(Cartridge::board);
         let geometry = [
             match model {
@@ -132,13 +141,17 @@ impl Parameters {
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
         hash.update(SOUND_REVISION.to_be_bytes());
-        let voice = voice.is_some();
-        for (digest, len) in &media[..media_count(voice)] {
+        let voice = voice_module.is_some();
+        let cartridge_speech = speech.is_some();
+        for (digest, len) in &media[..media_len] {
             hash.update(digest);
             hash.update(len.to_be_bytes());
         }
         if voice {
             hash.update(VOICE_WIRING);
+        }
+        if cartridge_speech {
+            hash.update(CARTRIDGE_SPEECH_WIRING);
         }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
@@ -146,7 +159,9 @@ impl Parameters {
             model,
             board,
             media,
+            media_len,
             voice,
+            cartridge_speech,
             geometry,
             tables,
             fingerprint,
@@ -161,7 +176,7 @@ impl Parameters {
     pub(crate) fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         let tables = self.tables.to_be_bytes();
         let sound = SOUND_REVISION.to_be_bytes();
-        let fields = [
+        let mut fields = [
             IdentityField {
                 name: "composition",
                 bytes: WIRING,
@@ -179,18 +194,36 @@ impl Parameters {
                 bytes: &sound,
             },
             IdentityField {
-                name: "slot module",
-                bytes: VOICE_WIRING,
+                name: "",
+                bytes: &[],
+            },
+            IdentityField {
+                name: "",
+                bytes: &[],
             },
         ];
-        let fields = &fields[..fields.len() - usize::from(!self.voice)];
+        let mut field_len = 4;
+        if self.voice {
+            fields[field_len] = IdentityField {
+                name: "slot module",
+                bytes: VOICE_WIRING,
+            };
+            field_len += 1;
+        }
+        if self.cartridge_speech {
+            fields[field_len] = IdentityField {
+                name: "cartridge speech",
+                bytes: CARTRIDGE_SPEECH_WIRING,
+            };
+            field_len += 1;
+        }
         let manifest = self.media.map(|(hash, len)| Medium { hash, len });
         f(&Identity {
             major: 0,
             release: u32::from(BEHAVIOUR_EPOCH),
             power: POWER,
-            fields,
-            manifest: &manifest[..media_count(self.voice)],
+            fields: &fields[..field_len],
+            manifest: &manifest[..self.media_len],
         })
     }
 }
