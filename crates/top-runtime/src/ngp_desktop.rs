@@ -548,6 +548,9 @@ impl RuntimeSession for NgpDesktop {
 }
 
 impl RuntimeRewind for NgpSession {
+    fn captures_itself(&self) -> bool {
+        true
+    }
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }

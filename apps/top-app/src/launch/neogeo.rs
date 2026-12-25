@@ -34,14 +34,14 @@ use top_content::{
         inventory, recipe,
     },
 };
+use top_host_api::clock::ClockChoice;
 use top_runtime::{
     Clock, NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
-    NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard, NeoGeoBoardVariant,
-    NeoGeoCalendar, NeoGeoControllerKind, NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoRtcChoice,
-    NeoGeoRtcOrigin, NeoGeoSession, ResolvedNeoGeoSettings, Runtime, RuntimeOptions,
-    config::Config, content_key,
+    NEOGEO_FIXED_CLOCK, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard,
+    NeoGeoBoardVariant, NeoGeoControllerKind, NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoSession,
+    ResolvedNeoGeoSettings, Runtime, RuntimeOptions, config::Config, content_key,
 };
 use top_session::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, FileError, Files, Store};
 use top_ui::{
@@ -63,9 +63,6 @@ pub(crate) const DEFAULT_CABINET_ID: CabinetId =
     CabinetId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
 /// Default memory card user object ID (`card-000...001`).
 pub(crate) const DEFAULT_CARD_ID: CardId = CardId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-
-/// Fixed calendar used when the user selects "Fixed calendar" (2026-01-01 00:00:00 UTC).
-const FIXED_CALENDAR_UNIX: u64 = 1_767_225_600;
 
 /// BIOS images known to support the `NEO-FTC1B` four-player splitter
 /// (S-NG-MVS quirk 18: `sp-45.sp1` and `japan-j3.bin`).
@@ -809,16 +806,10 @@ impl NeoGeoStart {
             let loaded = store.load(cabinet_id, card_id, &[]).map_err(|e| {
                 io::Error::other(format!("Failed to load Neo Geo save store: {e:?}"))
             })?;
-            let now_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(FIXED_CALENDAR_UNIX, |d| d.as_secs());
-            let rtc = if fixed_clock {
-                NeoGeoRtcChoice::Fixed(NeoGeoCalendar::from_unix(FIXED_CALENDAR_UNIX))
+            let clock = if fixed_clock {
+                NEOGEO_FIXED_CLOCK
             } else {
-                NeoGeoRtcChoice::Host {
-                    now: now_secs,
-                    calendar: NeoGeoCalendar::from_unix(now_secs),
-                }
+                ClockChoice::Host(super::clock::host_now()?)
             };
             let request = top_runtime::NeoGeoOpenRequest {
                 board,
@@ -826,7 +817,7 @@ impl NeoGeoStart {
                 cabinet_id,
                 card_id,
                 loaded: &loaded,
-                rtc,
+                clock,
                 bios_policy,
                 fit: variant.fit(),
                 dips,
@@ -836,7 +827,6 @@ impl NeoGeoStart {
             let settings = ResolvedNeoGeoSettings {
                 board,
                 firmware_class: fw_class,
-                rtc_origin: NeoGeoRtcOrigin::Default,
                 recipe_supported,
                 enhanced_options: false,
             };

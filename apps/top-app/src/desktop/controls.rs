@@ -318,7 +318,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
-    /// Logical host gamepad slot currently bound to player 1 (used for rumble).
+    /// Logical host gamepad slot currently bound to player 1 (used for motion).
     pub(super) fn port_zero_pad_slot(&self) -> u8 {
         port_slots(&self.live_bindings())[0].unwrap_or(0)
     }

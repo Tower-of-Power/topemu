@@ -6,12 +6,17 @@
 //! the default map and is reported as [`MapSource::Default`]. A description
 //! that asks for the JLP board is refused.
 
-use std::fmt;
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use sha1::{Digest, Sha1};
 pub use top_cart::intv::{Features, MapError, Use, cfg::CfgError, rom::RomError};
 use top_cart::intv::{cfg, image_words, maps, rom::Intellicart};
 use top_core::intv::FirmwareImage;
+
+use crate::{DeclaredSystem, Family, Source};
 pub use top_core::intv::{
     BoardProfile, Cartridge, Firmware, FirmwareIdentity, FirmwareRole, LaunchError, Model,
 };
@@ -73,6 +78,53 @@ impl fmt::Display for ContentError {
 
 impl std::error::Error for ContentError {}
 
+/// Where the `.cfg` description of a cartridge file would be. A file inside an
+/// archive has none.
+#[must_use]
+pub fn description_path(source: &Source) -> Option<PathBuf> {
+    if source.member.is_some() {
+        return None;
+    }
+    let described = source.path.extension().is_none_or(|extension| {
+        ["bin", "rom", "int", "itv"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    });
+    described.then(|| source.path.with_extension("cfg"))
+}
+
+/// Whether this text places the words of an image of `len` bytes. Other
+/// programs keep settings in `.cfg` files, so one without a map says nothing.
+#[must_use]
+pub fn describes(text: &[u8], len: u64) -> bool {
+    let words = u32::try_from(len / 2)
+        .ok()
+        .filter(|_| len.is_multiple_of(2));
+    words.is_some_and(|words| {
+        cfg::parse(text)
+            .is_ok_and(|read| !read.map.rom.is_empty() && read.map.validate(words).is_ok())
+    })
+}
+
+/// What the description beside a cartridge file declares (ADR-0066 §3.2). A
+/// plain image says nothing about itself, and its extension belongs to many
+/// systems.
+#[must_use]
+pub fn declared(source: &Source, len: u64) -> Option<DeclaredSystem> {
+    let path = description_path(source)?;
+    let text = read_description(&path)?;
+    describes(&text, len).then_some(DeclaredSystem::Supported(Family::Intellivision))
+}
+
+/// A longer file is not a description.
+fn read_description(path: &Path) -> Option<Vec<u8>> {
+    let size = std::fs::metadata(path).ok()?.len();
+    if size > cfg::MAX_BYTES as u64 {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
 /// Reads a cartridge file, with its `.cfg` description if there is one. A
 /// container ignores the description, because it carries its own map.
 ///
@@ -93,7 +145,8 @@ pub fn cartridge(bytes: &[u8], description: Option<&[u8]>) -> Result<Content, Co
     let words = image_words(bytes)
         .filter(|words| !words.is_empty())
         .ok_or(ContentError::Length(bytes.len()))?;
-    let (map, source) = if let Some(text) = description {
+    let mut described = None;
+    if let Some(text) = description {
         let read = cfg::parse(text).map_err(ContentError::Description)?;
         let jlp = |(name, value): &(String, String)| {
             name.eq_ignore_ascii_case("jlp") && value.trim() != "0"
@@ -101,11 +154,22 @@ pub fn cartridge(bytes: &[u8], description: Option<&[u8]>) -> Result<Content, Co
         if read.vars.iter().any(jlp) {
             return Err(ContentError::JlpBoard);
         }
-        (read.map, MapSource::Description)
-    } else if let Some(map) = maps::lookup(bytes) {
-        (map, MapSource::Known)
-    } else {
-        (maps::describe(bytes), MapSource::Default)
+        described = Some(read.map);
+    }
+    let (map, source) = match described {
+        Some(map) if !map.rom.is_empty() => (map, MapSource::Description),
+        // A text that places nothing leaves the image to the table. The RAM it
+        // declares still counts.
+        rest => {
+            let (mut map, source) = maps::lookup(bytes).map_or_else(
+                || (maps::describe(bytes), MapSource::Default),
+                |map| (map, MapSource::Known),
+            );
+            if let Some(rest) = rest.filter(|rest| !rest.ram.is_empty()) {
+                map.ram = rest.ram;
+            }
+            (map, source)
+        }
     };
     let features = map.features;
     Ok(Content {
@@ -159,6 +223,60 @@ mod tests {
         assert_eq!(content.cartridge.read(0x5000), Some(0x0123));
         assert_eq!(content.cartridge.read(0x5fff), Some(0x0045));
         assert_eq!(content.cartridge.read(0x6000), None);
+    }
+
+    #[test]
+    fn a_description_without_a_map_leaves_the_image_where_it_was() {
+        let bytes = [0x01, 0x23].repeat(0x1000);
+        for text in ["", "[video]\nscale = 2\n", "[vars]\nname = \"x\"\n"] {
+            let content = cartridge(&bytes, Some(text.as_bytes())).unwrap();
+            assert_eq!(content.map, MapSource::Default, "{text}");
+            assert_eq!(content.cartridge.read(0x5000), Some(0x0123));
+        }
+    }
+
+    #[test]
+    fn a_description_adds_its_ram_with_and_without_a_map() {
+        let bytes = [0x01, 0x23].repeat(0x1000);
+        let ram = "[memattr]\n$D000 - $D3FF = RAM 8\n";
+        let map = "[mapping]\n$0000 - $0FFF = $5000\n";
+        for (text, source) in [
+            (ram.to_owned(), MapSource::Default),
+            (format!("{map}{ram}"), MapSource::Description),
+        ] {
+            let mut content = cartridge(&bytes, Some(text.as_bytes())).unwrap();
+            assert_eq!(content.map, source);
+            assert_eq!(content.cartridge.read(0x5000), Some(0x0123));
+            assert_eq!(content.cartridge.read(0xd400), None);
+            content.cartridge.write(0xd3ff, 0x5a);
+            assert_eq!(content.cartridge.read(0xd3ff), Some(0x5a));
+        }
+    }
+
+    #[test]
+    fn only_a_map_that_fits_describes_an_image() {
+        let map = b"[mapping]\n$0000 - $0FFF = $5000\n";
+        assert!(describes(map, 0x2000));
+        assert!(!describes(map, 0x1ffe), "the map is longer");
+        assert!(!describes(map, 0x2001), "half a word");
+        assert!(!describes(b"", 0x2000));
+        assert!(!describes(&[0xff; 64], 0x2000));
+        assert!(!describes(b"[video]\nscale = 2\n", 0x2000));
+        assert!(!describes(b"volume = 5\n", 0x2000));
+        assert!(!describes(b"[mapping]\nfoo\n", 0x2000));
+        assert!(!describes(b"\x00\xff\x00", 0x2000));
+    }
+
+    #[test]
+    fn a_description_lies_beside_a_loose_file_only() {
+        let beside = |name: &str| description_path(&Source::file(name));
+        for name in ["d/game.bin", "d/game.ROM", "d/game.int", "d/game"] {
+            assert_eq!(beside(name), Some(PathBuf::from("d/game.cfg")));
+        }
+        assert_eq!(beside("d/game.md"), None);
+        assert_eq!(beside("d/game.cfg"), None);
+        let member = Source::archive_member("d/set.zip".into(), 0, "game.bin".into());
+        assert_eq!(description_path(&member), None);
     }
 
     #[test]

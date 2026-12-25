@@ -939,7 +939,6 @@ fn seeded() -> CabinetBoot {
             },
             12_345,
         ),
-        rtc_policy: RtcPolicy::Virgin,
         ..CabinetBoot::default()
     }
 }
@@ -1024,6 +1023,30 @@ fn a_save_in_the_middle_of_an_rtc_serial_transfer_restores_to_the_same_future() 
     assert_eq!(sampled_record(&from_file), a_time().to_record());
 }
 
+/// The recorded file is of the code before `NGRT` v2, from a kept cabinet: its
+/// identity has the byte 2 and its calendar chunk is v1. Do not write it again.
+#[test]
+fn a_state_of_a_kept_cabinet_from_before_the_date_write_count_continues() {
+    let field = Board::Mvs.grid().field();
+    let boot = || boot_program(Board::Mvs, &seeded(), &rtc_read_program()).unwrap();
+    let mut old = boot();
+    let mut scratch = old.state_scratch();
+    old.load_neogeo_file(
+        include_bytes!("../../tests/fixtures/neogeo-mvs-kept-cabinet-epoch-9.topstate"),
+        &mut scratch,
+        &mut top_state::file::Directory::new(64),
+    )
+    .unwrap();
+    assert_eq!(old.cut(), at(Board::Mvs, field / 2));
+    let mut straight = boot();
+    run(&mut straight, field / 2);
+    assert_eq!(hash(&mut old), hash(&mut straight));
+    run(&mut old, field * 2);
+    run(&mut straight, field * 2);
+    assert_eq!(hash(&mut old), hash(&mut straight));
+    assert_eq!(sampled_record(&old), seeded().rtc.calendar().to_record());
+}
+
 #[test]
 fn an_rtc_replay_from_a_sealed_seed_is_bit_identical_and_the_seed_matters() {
     let board = Board::Mvs;
@@ -1040,7 +1063,6 @@ fn an_rtc_replay_from_a_sealed_seed_is_bit_identical_and_the_seed_matters() {
     // The seal carries what a movie header needs.
     let seal = a.neogeo_cabinet_seal().unwrap();
     assert_eq!(seal.rtc, seeded().rtc);
-    assert_eq!(seal.rtc_policy, RtcPolicy::Virgin);
     assert_eq!(sampled_record(&a), seeded().rtc.calendar().to_record());
     // A different divider phase is a different start and a different state.
     let other = CabinetBoot {
@@ -1271,15 +1293,6 @@ fn a_boot_class_dip_and_the_cabinet_wiring_are_identity_and_the_seed_is_not() {
         identity(&base),
         identity(&reseeded),
         "the seed and the initial backup are boot inputs"
-    );
-    let policy = CabinetBoot {
-        rtc_policy: RtcPolicy::Retained,
-        ..CabinetBoot::default()
-    };
-    assert_ne!(
-        identity(&base),
-        identity(&policy),
-        "the RTC policy is identity"
     );
 }
 

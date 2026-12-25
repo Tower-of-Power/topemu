@@ -691,6 +691,7 @@ pub(crate) fn resolve(
         bytes,
         bytes.len() as u64,
         system_choice(config, key),
+        top_content::intv::declared(source, bytes.len() as u64),
     )
 }
 
@@ -1734,6 +1735,7 @@ pub(crate) fn stage_pce_patched(
         &bytes,
         bytes.len() as u64,
         Some(family.key()),
+        None,
     )
     .map_err(|error| {
         Refusal::new(
@@ -3232,6 +3234,14 @@ impl Staged {
     pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
         match &self.launch {
             Launch::Ngp(start) => Some((start.symbols(), start.symbol_diagnostics())),
+            _ => None,
+        }
+    }
+
+    /// Why a colour pack for a Virtual Boy game was left out.
+    pub(crate) fn vb_pack_notice(&self) -> Option<String> {
+        match &self.launch {
+            Launch::Vb(start) => start.pack_notice(),
             _ => None,
         }
     }

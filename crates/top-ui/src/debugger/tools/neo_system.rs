@@ -14,8 +14,7 @@ use crate::{
 use egui::{Button, Grid, TextEdit, Ui};
 use top_host_api::{
     NeoBackupDebug, NeoCabinetDebug, NeoCardDebug, NeoDebugDipsDebug, NeoDipClass, NeoDipsDebug,
-    NeoLatchIrqDebug, NeoProtectionDebug, NeoRtcDebug, NeoRtcPolicy, NeoSystemDebug,
-    WorkspaceCommand as Action,
+    NeoLatchIrqDebug, NeoProtectionDebug, NeoRtcDebug, NeoSystemDebug, WorkspaceCommand as Action,
 };
 
 const LIVE_DIP_MASK: u8 = 0xc0;
@@ -294,11 +293,6 @@ fn rtc_section(ui: &mut Ui, rtc: Option<&NeoRtcDebug>) {
         ui.weak("AES has no uPD4990A calendar chip.");
         return;
     };
-    let policy = match rtc.policy {
-        NeoRtcPolicy::Fixed => "Fixed",
-        NeoRtcPolicy::Virgin => "Virgin",
-        NeoRtcPolicy::Retained => "Retained",
-    };
     let weekday = match rtc.weekday {
         0 => "Sun",
         1 => "Mon",
@@ -310,7 +304,7 @@ fn rtc_section(ui: &mut Ui, rtc: Option<&NeoRtcDebug>) {
         _ => "?",
     };
     ui.monospace(format!(
-        "Date {:02}-{:02}-{:02} ({weekday}) {:02}:{:02}:{:02} · Policy {policy} · Synced {}",
+        "Date {:02}-{:02}-{:02} ({weekday}) {:02}:{:02}:{:02} · Synced {}",
         rtc.year, rtc.month, rtc.day, rtc.hour, rtc.minute, rtc.second, rtc.synced,
     ));
     ui.monospace(format!(

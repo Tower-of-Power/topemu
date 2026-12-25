@@ -37,13 +37,41 @@ option-vb-3d-anaglyph-green-magenta = Green/magenta glasses
 # Context: Virtual Boy setting, on or off: exchange the pictures of the two eyes. Room: ~28 characters.
 option-vb-swap-eyes = Swap eyes
     .help = Shows the left-eye picture to the right eye and the other way round.
-# Context: Virtual Boy setting: the color the single-color picture is shown in. Room: ~28 characters.
+# Context: Virtual Boy setting: the colors the picture is shown in. Room: ~28 characters.
 option-vb-tint = Picture color
-    .help = The color of the picture. Pictures for colored glasses do not use it.
+    .help = The colors of the picture. Pictures for colored glasses do not use red and white.
 # Context: Virtual Boy picture color: red, as on the console. Room: ~28 characters.
 option-vb-tint-red = Red
 # Context: Virtual Boy picture color: white and grays. Room: ~28 characters.
 option-vb-tint-white = White
+# Context: Virtual Boy picture color: three colors on dark blue, one for each brightness level. Room: ~28 characters.
+option-vb-tint-blue-pink-yellow = Blue, pink and yellow
+# Context: Virtual Boy picture color: three colors on dark green, one for each brightness level. Room: ~28 characters.
+option-vb-tint-green-orange-cream = Green, orange and cream
+# Context: Virtual Boy picture color: three colors on dark purple, one for each brightness level. Room: ~28 characters.
+option-vb-tint-purple-teal-gold = Purple, teal and gold
+# Context: Virtual Boy picture color: from dark to light blue, by brightness. Room: ~28 characters.
+option-vb-tint-shades-blue = Shades of blue
+# Context: Virtual Boy picture color: from dark to light green, by brightness. Room: ~28 characters.
+option-vb-tint-shades-green = Shades of green
+# Context: Virtual Boy picture color: from dark to light amber, by brightness. Room: ~28 characters.
+option-vb-tint-shades-amber = Shades of amber
+# Context: Virtual Boy setting, on or off: the emulator colors the parts of the picture; the console itself shows one color. Room: ~28 characters.
+option-vb-auto-colour = Automatic colors
+    .help = Colors the picture by its parts: backgrounds by distance, characters by the palette the game gives them. The console itself shows one color only.
+# Context: Virtual Boy setting, on or off: use the player's color pack file, made for the VBoyColor project, for the running game. Room: ~28 characters.
+option-vb-packs = Color pack
+    .help = Colors the game with your VBoyColor pack (.vbcp). Put the file in the Packs folder, or beside the game with the same name. Parts without a color in the pack keep the color set you chose, or get automatic colors.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is not a pack of a known version; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unknown = Color pack { $file } not used: it is not a pack this version can read.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is too large; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-too-large = Color pack { $file } not used: the file is too large.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is damaged; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-damaged = Color pack { $file } not used: the file is damaged.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because it was made for another game; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-other-game = Color pack { $file } not used: it is for another game.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file cannot be read, and $reason says why; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unreadable = Color pack { $file } not used: { $reason }
 
 ## The debugger.
 

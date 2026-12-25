@@ -26,6 +26,7 @@ use crate::{
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
     performance::latency::{FieldInput, InputTrace},
     performance::recording::{Field as FieldRow, Row},
+    rewind_guard::{CaptureGuard, RewindState, Verdict},
     rewind_worker::RewindWorker,
     save_media::{self, Attached, SaveMedia},
     save_units::Unit,
@@ -537,6 +538,7 @@ fn setup<S: RuntimeSession + 'static>(
         pce_save_dir: None,
         cheats: None,
         rewind,
+        rewind_guard: CaptureGuard::default(),
         status: Status {
             video_accuracy_label,
             behaviour_epoch,
@@ -645,6 +647,7 @@ struct Driver<'a> {
     pce_save_dir: Option<PathBuf>,
     cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
+    rewind_guard: CaptureGuard,
     status: Status,
     pacer: Pacer,
     vsync: VsyncPacer,
@@ -1784,7 +1787,10 @@ impl Driver<'_> {
         let old = std::mem::replace(&mut self.io.playback, playback);
         if playback.rewind_enabled != old.rewind_enabled
             || playback.rewind_seconds != old.rewind_seconds
+            || playback.rewind_bytes != old.rewind_bytes
         {
+            self.rewind_guard = CaptureGuard::default();
+            self.status.rewind_state = RewindState::Off;
             self.configure_rewind();
         }
         self.set_fast_forward(
@@ -2202,7 +2208,7 @@ impl Driver<'_> {
         }
         // The newest capture stays the way back to right results.
         if !wrong_float_mode(&outcome) {
-            self.account_part(|parts| &mut parts.rewind, Self::capture_rewind);
+            self.account_part(|parts| &mut parts.rewind, Self::keep_field);
         }
         self.report_levels();
         for diagnostic in self.session.core().take_guest_diagnostics() {
@@ -2461,42 +2467,120 @@ impl Driver<'_> {
         self.rewind_status();
     }
 
+    /// A field has ended: keep its cut, and see what the history costs.
+    fn keep_field(&mut self) {
+        if !self.rewind_guard.field() {
+            return;
+        }
+        let (before, _) = self.status.rewind_storage;
+        let activity = self.status.rewind_activity;
+        let start = self.clock.now();
+        self.capture_rewind();
+        let spent = self.clock.now().saturating_sub(start);
+        if self.status.rewind_state != RewindState::On {
+            return;
+        }
+        // A new cut that adds none has pushed out others: the history is full.
+        // Fewer cuts after a rewind say nothing about the memory.
+        let (cuts, _) = self.status.rewind_storage;
+        let new = self
+            .status
+            .rewind_activity
+            .captured_since(&activity)
+            .is_some();
+        let own = self
+            .session
+            .rewind_session()
+            .is_some_and(|native| native.captures_itself());
+        let full = cuts == 0 || (new || own) && cuts <= before;
+        if self.status.rewind_memory_limited && full && cuts < self.rewind_cuts(1) {
+            return self.stop_rewind(RewindState::StoppedForMemory);
+        }
+        if own {
+            // Its capture is a part of the field and was not measured.
+            return;
+        }
+        match self.rewind_guard.captured(spent, self.field_period) {
+            Verdict::Keep => {}
+            Verdict::Space => {
+                let cuts = self.rewind_cuts(self.rewind_seconds());
+                if let Some(native) = self.session.rewind_session() {
+                    native.configure_rewind(self.io.playback.rewind_bytes, cuts);
+                }
+                self.rewind_status();
+            }
+            Verdict::Stop => self.stop_rewind(RewindState::StoppedForTime),
+        }
+    }
+
+    fn rewind_seconds(&self) -> u32 {
+        let seconds = self.io.playback.rewind_seconds;
+        seconds.clamp(1, PlaybackConfig::MAX_REWIND_SECONDS)
+    }
+
+    /// The cuts of so many seconds at the present spacing.
+    fn rewind_cuts(&self, seconds: u32) -> usize {
+        let rate = self
+            .status
+            .content_rate
+            .expect("initialized content cadence");
+        let fields =
+            u128::from(seconds) * u128::from(rate.numerator) / u128::from(rate.denominator.get());
+        let cuts = fields / u128::from(self.rewind_guard.every());
+        usize::try_from(cuts).unwrap_or(usize::MAX).max(1)
+    }
+
+    /// Free the history, and keep none until the player changes a setting.
+    fn stop_rewind(&mut self, state: RewindState) {
+        if let Some(native) = self.session.rewind_session() {
+            native.disable_rewind();
+        }
+        if let Some(worker) = &mut self.rewind {
+            worker.reset_activity();
+        }
+        self.status.rewind_state = state;
+        self.set_rewinding(false);
+        self.rewind_status();
+    }
+
     fn configure_rewind(&mut self) {
+        if self.status.rewind_state.stopped() {
+            return self.stop_rewind(self.status.rewind_state);
+        }
+        if self.session.rewind_session().is_none() {
+            self.status.rewind_state = RewindState::Unavailable;
+            return;
+        }
+        let cuts = self.rewind_cuts(self.rewind_seconds());
+        let bytes = self.io.playback.rewind_bytes;
+        let chosen = self.io.playback.rewind_enabled;
         let Some(native) = self.session.rewind_session() else {
             return;
         };
-        if self.io.playback.rewind_enabled && !native.integrity_mode() {
-            let rate = self
-                .status
-                .content_rate
-                .expect("initialized content cadence");
-            let seconds = self
-                .io
-                .playback
-                .rewind_seconds
-                .clamp(1, PlaybackConfig::MAX_REWIND_SECONDS);
-            let fields = u128::from(seconds) * u128::from(rate.numerator)
-                / u128::from(rate.denominator.get());
-            let fields = usize::try_from(fields).unwrap_or(usize::MAX).max(1);
-            if !self.movie.idle() {
-                // Some sessions keep the old fields, and the movie would no
-                // longer know where they stand.
-                native.disable_rewind();
-                self.movie.forget();
-            }
-            if !native.configure_rewind(PlaybackConfig::REWIND_BYTES, fields) {
-                self.status.rewind_memory_limited = true;
-                return;
-            }
-            self.capture_rewind();
-        } else {
-            native.disable_rewind();
-            if let Some(worker) = &mut self.rewind {
-                worker.reset_activity();
-            }
-            self.set_rewinding(false);
-            self.rewind_status();
+        if native.integrity_mode() || chosen == Some(false) {
+            return self.stop_rewind(RewindState::Off);
         }
+        if chosen.is_none() && !native.rewind_by_default() {
+            return self.stop_rewind(RewindState::OffByDefault);
+        }
+        if !self.movie.idle() {
+            // Some sessions keep the old fields, and the movie would no
+            // longer know where they stand.
+            native.disable_rewind();
+            self.movie.forget();
+        }
+        if !native.configure_rewind(bytes, cuts) {
+            // More memory helps only a session that can rewind at all.
+            let small = native.configure_rewind(usize::MAX, cuts);
+            let state = if small {
+                RewindState::StoppedForMemory
+            } else {
+                RewindState::Unavailable
+            };
+            return self.stop_rewind(state);
+        }
+        self.status.rewind_state = RewindState::On;
+        self.capture_rewind();
     }
 
     /// A unit that left can be in another machine a moment later, so no rewind
@@ -2520,7 +2604,7 @@ impl Driver<'_> {
             .session
             .rewind_session()
             .is_some_and(|native| native.rewind_storage().0 == 0);
-        if empty && self.io.playback.rewind_enabled {
+        if empty && self.status.rewind_state == RewindState::On {
             self.configure_rewind();
         }
     }
@@ -2531,6 +2615,10 @@ impl Driver<'_> {
             let (cuts, bytes, limited) = native.rewind_storage();
             self.status.rewind_storage = (cuts, bytes);
             self.status.rewind_memory_limited = limited;
+            self.status.rewind_spacing = match self.status.rewind_state {
+                RewindState::On => self.rewind_guard.every(),
+                _ => 0,
+            };
             self.status.rewind_activity = crate::RewindActivity {
                 cuts,
                 bytes,
@@ -2553,7 +2641,7 @@ impl Driver<'_> {
             if native_integrity || self.integrity_active() {
                 return Err(CommandError::State(StateError::Refused));
             }
-            if !self.io.playback.rewind_enabled {
+            if self.status.rewind_state != RewindState::On {
                 return Ok(());
             }
             // An offered write owns its full image. Finish it before the
@@ -2612,15 +2700,12 @@ impl Driver<'_> {
             self.set_rewinding(false);
             self.emit(Event::RewindCaptureFailed(error));
         } else {
-            let due = self
-                .status
-                .deadline
-                .unwrap_or(now)
-                .saturating_add(self.field_period);
+            let period = self.field_period * self.rewind_guard.every();
+            let due = self.status.deadline.unwrap_or(now).saturating_add(period);
             self.status.deadline = Some(if due > now {
                 due
             } else {
-                now.saturating_add(self.field_period)
+                now.saturating_add(period)
             });
         }
         self.debug_status();
@@ -2762,6 +2847,13 @@ impl Driver<'_> {
                 .filter(|v| v.active)
                 .map(|v| (v.epoch, v.generation, v.revision));
         }
+        self.status.rumble = self
+            .session
+            .core()
+            .levels()
+            .zip(self.io.input.as_ref())
+            .map(|(levels, input)| input.rumble(levels))
+            .unwrap_or_default();
         let status = live_status(&mut *self.session, &self.status);
         *self
             .io
@@ -4047,7 +4139,7 @@ mod cheat_tests;
 #[cfg(test)]
 mod history_bench;
 #[cfg(test)]
-mod movie_tests;
+pub(crate) mod movie_tests;
 #[cfg(test)]
 mod pacing_tests;
 #[cfg(test)]
