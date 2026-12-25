@@ -17,7 +17,8 @@
 //!    backup RAM all the time does not keep the disk busy.
 //! 3. **Failure.** A transient failure is offered again after [`RETRY`], with
 //!    the same bytes. A conflict or a refused store detaches the images of the
-//!    session, and the session tells the player once.
+//!    session, and the session tells the player once. If the worker itself is
+//!    gone, the player is told and every later close reports it.
 //! 4. **Close.** Quitting and a game switch wait until every confirmed image is
 //!    on the disk. The console has no power sequence, so no field runs for it.
 //!
@@ -27,6 +28,7 @@
 use crate::neogeo_store::{NeoGeoStore, NeoGeoWorker};
 use std::{
     io,
+    sync::mpsc::TryRecvError,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use top_host_api::{
@@ -51,6 +53,8 @@ pub struct NeoGeoDesktop {
     /// No job is offered before this.
     due: Option<Instant>,
     failures: u32,
+    /// The worker is gone, so nothing can be written any more.
+    stopped: bool,
     notice: Option<Effect>,
 }
 
@@ -68,6 +72,7 @@ impl NeoGeoDesktop {
             in_flight: None,
             due: None,
             failures: 0,
+            stopped: false,
             notice: None,
         })
     }
@@ -80,12 +85,16 @@ impl NeoGeoDesktop {
     /// One pass of the core loop. It never blocks.
     pub(crate) fn pump(&mut self) {
         self.session.set_save_anchor(now_seconds());
-        while let Some((id, outcome)) = self
-            .worker
-            .as_ref()
-            .and_then(|worker| worker.replies.try_recv().ok())
-        {
-            self.answer(id, outcome);
+        while let Some(worker) = &self.worker {
+            match worker.replies.try_recv() {
+                Ok((id, outcome)) => self.answer(id, outcome),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    // No answer comes for a job that it had.
+                    self.stop();
+                    break;
+                }
+            }
         }
         if self.due.is_none_or(|due| Instant::now() >= due) {
             self.offer();
@@ -117,7 +126,7 @@ impl NeoGeoDesktop {
 
     /// Hand the writer's next job to the worker, unless it has one.
     fn offer(&mut self) {
-        if self.in_flight.is_some() {
+        if self.stopped || self.in_flight.is_some() {
             return;
         }
         let Some(worker) = &self.worker else { return };
@@ -128,8 +137,14 @@ impl NeoGeoDesktop {
         if worker.submit(job).is_ok() {
             self.in_flight = Some(id);
         } else {
-            // Nothing can be written any more, so say it once.
-            self.worker = None;
+            self.stop();
+        }
+    }
+
+    fn stop(&mut self) {
+        self.in_flight = None;
+        if !self.stopped {
+            self.stopped = true;
             self.warn("The Neo Geo save writer stopped. Progress is not being saved.");
         }
     }
@@ -153,21 +168,14 @@ impl NeoGeoDesktop {
 
     /// Wait until every confirmed image is on the disk, or give up.
     pub(crate) fn flush(&mut self) -> io::Result<()> {
-        if self.worker.is_none() {
-            return Ok(());
-        }
         let mut failures = 0;
         loop {
             self.offer();
-            if self.in_flight.is_none() {
-                // Nothing was left to offer, or the images are private now.
-                return if self.worker.is_some() {
-                    Ok(())
-                } else {
-                    Err(io::Error::other("The Neo Geo save writer stopped."))
-                };
+            if self.stopped {
+                return Err(io::Error::other("The Neo Geo save writer stopped."));
             }
-            let Some(worker) = &self.worker else {
+            let Some(worker) = self.worker.as_ref().filter(|_| self.in_flight.is_some()) else {
+                // Nothing is left to write, or the images are private.
                 return Ok(());
             };
             let (id, outcome) = worker

@@ -13,7 +13,7 @@ use top_host_api::{
 };
 use top_session::{
     NeoGeoFirmwareClass, NeoGeoOpenRequest, ResolvedNeoGeoSettings, neogeo_open_saves,
-    neogeo_persist::{BiosChangePolicy, CabinetBody, CabinetId, CardBody, CardId, Loaded},
+    neogeo_persist::{BiosChangePolicy, CabinetBody, CabinetId, CardBody, CardId, Job, Loaded},
 };
 
 const CABINET: CabinetId = CabinetId([1; 16]);
@@ -206,27 +206,94 @@ fn a_hold_writes_what_is_confirmed_and_the_game_goes_on() {
     desktop.finish_console().unwrap();
 }
 
+/// Passes of the core loop until `done`, as with a paused game.
+fn passes(desktop: &mut NeoGeoDesktop, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < end, "nothing was written");
+        desktop.poll_durable();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_running_game_writes_without_a_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = open(dir.path(), game(0x66));
+    field(&mut desktop);
+    field(&mut desktop);
+    passes(&mut desktop, || load(dir.path()).cabinet.is_some());
+    assert_eq!(saved(dir.path()), (0x66, 0x66));
+    // And again after the first write.
+    let at = desktop.session.cut();
+    desktop.session.set_card_write_protect(at, true).unwrap();
+    field(&mut desktop);
+    field(&mut desktop);
+    passes(&mut desktop, || {
+        CardBody::open(&load(dir.path()).card.unwrap())
+            .unwrap()
+            .0
+            .write_protected
+    });
+}
+
+/// A session whose worker does what `publish` says.
+fn with_worker(
+    dir: &Path,
+    value: u8,
+    publish: impl FnMut(&Job) -> (u64, Outcome) + Send + 'static,
+) -> NeoGeoDesktop {
+    let mut desktop = NeoGeoDesktop::new(boot(dir, game(value)), None).unwrap();
+    desktop.worker = Some(StoreWorker::spawn("test", publish).unwrap());
+    field(&mut desktop);
+    field(&mut desktop);
+    desktop
+}
+
+/// A store that fails `left` times first.
+fn failing(dir: &Path, mut left: u32) -> impl FnMut(&Job) -> (u64, Outcome) + Send + 'static {
+    let mut store = NeoGeoStore::open(dir).unwrap();
+    move |job| {
+        if left > 0 {
+            left -= 1;
+            return (job.id, Outcome::Failed { attempt: None });
+        }
+        (job.id, store.publish(job))
+    }
+}
+
 #[test]
 fn a_failed_write_is_offered_again() {
+    // By the running game,
     let dir = tempfile::tempdir().unwrap();
-    let mut store = NeoGeoStore::open(dir.path()).unwrap();
-    let mut desktop = NeoGeoDesktop::new(boot(dir.path(), game(0x44)), None).unwrap();
-    let mut left = 2;
-    desktop.worker = Some(
-        StoreWorker::spawn("test", move |job: &top_session::neogeo_persist::Job| {
-            if left > 0 {
-                left -= 1;
-                return (job.id, Outcome::Failed { attempt: None });
-            }
-            (job.id, store.publish(job))
-        })
-        .unwrap(),
-    );
-    field(&mut desktop);
-    field(&mut desktop);
-    desktop.finish_console().unwrap();
+    let mut desktop = with_worker(dir.path(), 0x44, failing(dir.path(), 1));
+    passes(&mut desktop, || load(dir.path()).cabinet.is_some());
     assert!(text(desktop.take_save_notice()).contains("could not be written"));
     assert_eq!(saved(dir.path()), (0x44, 0x44));
+    // and by a close, which gives up in the end.
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = with_worker(dir.path(), 0x45, failing(dir.path(), 2));
+    desktop.finish_console().unwrap();
+    assert_eq!(saved(dir.path()), (0x45, 0x45));
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = with_worker(dir.path(), 0x46, failing(dir.path(), u32::MAX));
+    assert!(desktop.finish_console().is_err());
+}
+
+#[test]
+fn a_close_reports_a_worker_that_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = with_worker(dir.path(), 0x55, |_| panic!("the test ends this thread"));
+    let end = Instant::now() + Duration::from_secs(30);
+    while !desktop.stopped {
+        assert!(Instant::now() < end);
+        desktop.poll_durable();
+    }
+    assert!(text(desktop.take_save_notice()).contains("stopped"));
+    desktop.poll_durable();
+    assert!(desktop.take_save_notice().is_none(), "said once");
+    assert!(desktop.commit_durable().is_err());
+    assert!(desktop.finish_console().is_err());
 }
 
 #[test]
