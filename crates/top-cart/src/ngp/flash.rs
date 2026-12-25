@@ -1582,6 +1582,31 @@ mod tests {
     }
 
     #[test]
+    fn every_maker_density_and_select_ends_a_program_that_needs_an_erase() {
+        for density in [Density::Mbit4, Density::Mbit8, Density::Mbit16] {
+            for manufacturer in [0x98, 0xec] {
+                for timing in [Timing::IMMEDIATE, Timing::MEASURED_16M, SCRIPT] {
+                    let chip = Some(Chip {
+                        manufacturer,
+                        ..Chip::toshiba(density)
+                    });
+                    let mut rig = Rig::new([chip, chip], timing);
+                    let cell = density.bytes() - 0x2480;
+                    for select in 0..2 {
+                        for (at, value) in [(1, 0xaa), (10_000, 0x55)] {
+                            rig.command(select, 0xa0, at);
+                            rig.put(select, cell, value, at);
+                            rig.settle(at + 406);
+                            assert!(!rig.flash.busy(select));
+                        }
+                        assert_eq!(rig.read(select, cell), 0, "{chip:?} {select}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_program_an_older_file_left_without_an_end_is_over_after_a_load() {
         let mut rig = Rig::new([Some(Chip::toshiba(Density::Mbit16)), None], SCRIPT);
         rig.protect(0, 1);

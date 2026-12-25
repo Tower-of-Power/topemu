@@ -216,16 +216,28 @@
 //!    the requested byte (hardware report, limited to that setup). Do not
 //!    synthesize DQ5 just because a write wanted to raise a bit.
 //!
-//!    Such a program ends in the ordinary time, and the array then reads
-//!    old AND data. The World Color BIOS depends on it. When the logo
-//!    ends it programs $AA and then $55 into each of 128 bytes of the top
-//!    block. With maker ID $98 it polls after the second program for $00
-//!    or DQ5, at $FF3045–$FF304D, with no time limit. It bounds the
-//!    same wait for the other maker IDs. Consoles start 16 Mbit cartridges,
-//!    so one of the two must occur, and the report above excludes DQ5. The
-//!    report fits this rule: a poll for the requested byte never sees it,
-//!    whether the chip is busy or done. Its advice to send $F0 to a chip
-//!    stuck on such a program is not modelled (inferred from firmware, U-1354).
+//!    **A program that asks for a 1 over a 0** ends in the ordinary time, and
+//!    the array then reads old AND data. DQ5 stays clear. Confidence:
+//!    inferred from firmware and one hardware report, with no bus trace of a
+//!    real chip. The sources disagree (U-1323):
+//!
+//!    - The World Color BIOS programs $AA and then $55 into each of 128
+//!      bytes of the top block when the logo ends. With maker ID $98 it polls
+//!      after the second program for $00 or DQ5, at $FF3045–$FF304D, with
+//!      no time limit. For the other maker IDs it polls for the same two
+//!      results with a limit. It accepts either result, because after DQ5 it
+//!      resets the chip and checks for $00 (disassembly).
+//!    - The report above saw no DQ5 on a 16 Mbit cartridge. It fits this rule,
+//!      because a poll for the requested byte never sees it, whether the chip
+//!      is busy or done. It also says that $F0 frees a chip stuck on such a
+//!      program, which is not modelled \[9].
+//!    - The commodity Toshiba part fails the program, raises DQ5 and stays in
+//!      status mode until a reset \[6]. That is another device.
+//!    - Nothing was found for the Samsung and Sharp chips.
+//!
+//!    The rule is the same for every maker, density and select, so also for
+//!    both chips of a 32 Mbit cartridge. Only the duration differs: 4 and 8
+//!    Mbit chips have no measured time and end at once.
 //!
 //!    Hardware deadlines
 //!    should be represented in emulated system time and savestates should
