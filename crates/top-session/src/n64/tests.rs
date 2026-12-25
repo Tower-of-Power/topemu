@@ -4,6 +4,7 @@
 use alloc::{vec, vec::Vec};
 
 use top_core::n64::{Boot, Cic, FlashModel, SaveKind, button};
+use top_core::work::Serial;
 use top_host_api::{
     ControlError, DeviceInput, DevicePath, RumbleMotor, VideoStandard, controls::AXES,
     saves::SaveSize,
@@ -171,7 +172,7 @@ fn session() -> N64Session {
     program.memory();
     program.row();
     program.video();
-    N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN).unwrap()
+    N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap()
 }
 
 #[derive(Default)]
@@ -283,7 +284,7 @@ fn the_nominal_rate_is_that_of_the_standard() {
     ] {
         let mut boot = boot(Program(Vec::new()).cartridge());
         boot.launch.standard = standard;
-        let session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
+        let session = N64Session::boot(boot, NonZeroU64::MIN, &Serial).unwrap();
         let info = session.av_info();
         assert_eq!([info.width, info.height], [640, height]);
         let rate = info.fps.numerator * 1_000 / info.fps.denominator;
@@ -351,7 +352,7 @@ fn a_rumble_pak_moves_the_motor_of_its_port() {
     program.memory();
     program.motor();
     let boot = boot(program.cartridge());
-    let mut session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
+    let mut session = N64Session::boot(boot, NonZeroU64::MIN, &Serial).unwrap();
     assert_eq!(session.levels(), Some(&[][..]));
     assert_eq!(session.socket_devices(SOCKET).len(), 3);
     plug(&mut session, 0, "rumble-pak").unwrap();
@@ -380,7 +381,7 @@ fn a_rumble_pak_moves_the_motor_of_its_port() {
 fn a_pak_changes_while_the_machine_runs() {
     let mut boot = boot(Program(Vec::new()).cartridge());
     boot.cards[0] = Some(vec![5; CONTROLLER_PAK_BYTES]);
-    let mut session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
+    let mut session = N64Session::boot(boot, NonZeroU64::MIN, &Serial).unwrap();
     let attach = |session: &mut N64Session, path, device| {
         event(session, HostEventKind::Attach { path, device })
     };
@@ -442,7 +443,7 @@ fn media_go_in_and_come_out() {
     with_save.save = Some(vec![7; 512]);
     let contents = vec![9; CONTROLLER_PAK_BYTES];
     with_save.cards[0] = Some(contents.clone());
-    let mut session = N64Session::boot(with_save, NonZeroU64::MIN).unwrap();
+    let mut session = N64Session::boot(with_save, NonZeroU64::MIN, &Serial).unwrap();
     assert_eq!(session.cartridge_save(), [7; 512]);
     assert_eq!(session.controller_pak(0), Some(&contents[..]));
     // A pak without a motor declares nothing.
@@ -454,7 +455,7 @@ fn media_go_in_and_come_out() {
     let mut wrong = boot(cartridge());
     wrong.save = Some(vec![7; 511]);
     assert_eq!(
-        N64Session::boot(wrong, NonZeroU64::MIN).err(),
+        N64Session::boot(wrong, NonZeroU64::MIN, &Serial).err(),
         Some(N64BootError::Save {
             expected: 512,
             found: 511
@@ -463,13 +464,13 @@ fn media_go_in_and_come_out() {
     let mut wrong = boot(cartridge());
     wrong.cards[2] = Some(vec![0; 3]);
     assert_eq!(
-        N64Session::boot(wrong, NonZeroU64::MIN).err(),
+        N64Session::boot(wrong, NonZeroU64::MIN, &Serial).err(),
         Some(N64BootError::Card { port: 2, found: 3 })
     );
     let mut short = boot(vec![0; 16].into());
     short.launch.chip = None;
     assert_eq!(
-        N64Session::boot(short, NonZeroU64::MIN).err(),
+        N64Session::boot(short, NonZeroU64::MIN, &Serial).err(),
         Some(N64BootError::Launch(LaunchError::CartridgeSize(16)))
     );
 }
@@ -478,7 +479,7 @@ fn media_go_in_and_come_out() {
 fn a_card_keeps_its_contents_while_something_else_is_plugged_in() {
     let mut boot = boot(Program(Vec::new()).cartridge());
     boot.cards = [1, 2, 3, 4].map(|fill| Some(vec![fill; CONTROLLER_PAK_BYTES]));
-    let mut session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
+    let mut session = N64Session::boot(boot, NonZeroU64::MIN, &Serial).unwrap();
     let card = |session: &N64Session, port| session.controller_pak(port).map(|bytes| bytes[0]);
     assert_eq!([0, 1].map(|port| card(&session, port)), [Some(1), None]);
     for choice in ["rumble-pak", "controller", "nothing"] {
@@ -514,7 +515,8 @@ fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
     program.joybus(&write);
     // Block 0 of the EEPROM, behind the four controllers.
     program.joybus(&[0, 0, 0, 0, 10, 1, 0x05, 0, 6, 6, 6, 6, 6, 6, 6, 6, 0xff]);
-    let mut session = N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN).unwrap();
+    let mut session =
+        N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
     let before = session.save_bytes(StateContext::File).unwrap();
 
     let speculative = RunControl {
@@ -613,7 +615,7 @@ fn a_test_program_writes_and_reads_two_controller_pak_banks() {
 
     let mut two_bank_boot = boot(image);
     two_bank_boot.cards[0] = Some(vec![0; 2 * CONTROLLER_PAK_BYTES]);
-    let mut session = N64Session::boot(two_bank_boot, NonZeroU64::MIN).unwrap();
+    let mut session = N64Session::boot(two_bank_boot, NonZeroU64::MIN, &Serial).unwrap();
     run(&mut session);
     run(&mut session);
     assert_eq!(session.system().machine().stop(), None);
@@ -759,7 +761,7 @@ fn both_boot_paths_have_a_reset_button() {
 
     let mut with = boot(Program(Vec::new()).cartridge());
     with.launch.boot = Boot::Rom(Box::new([0; 1984]));
-    let mut session = N64Session::boot(with, NonZeroU64::MIN).unwrap();
+    let mut session = N64Session::boot(with, NonZeroU64::MIN, &Serial).unwrap();
     assert_eq!(session.controls(DevicePath::CONSOLE), Some(&CONSOLE));
     let press = device(DevicePath::CONSOLE, 1 << 16, [0; 2]);
     event(&mut session, press).unwrap();

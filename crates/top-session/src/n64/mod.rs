@@ -19,11 +19,12 @@ use alloc::{boxed::Box, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use top_core::{
-    Play, Slot, System, av,
+    Play, Slot, System, WithWorkers, av,
     n64::{
         CONTROLLER_PAK_BYTES, Launch, LaunchError, MAX_CONTROLLER_PAK_BANKS, Machine, N64, N64Ext,
         Standard,
     },
+    work::Workers,
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
@@ -156,6 +157,7 @@ pub struct N64Session {
     system: System<N64>,
     recovery: Box<Slot<Machine>>,
     instance: NonZeroU64,
+    workers: &'static dyn Workers,
     standard: Standard,
     capture: Capture,
     picture: Picture,
@@ -175,11 +177,16 @@ pub struct N64Session {
 }
 
 impl N64Session {
-    /// Power the console on.
+    /// Power the console on. `workers` draws render jobs; no byte depends on it
+    /// (ADR-0068 §3.1).
     ///
     /// # Errors
     /// Returns why the console does not start.
-    pub fn boot(boot: N64Boot, instance: NonZeroU64) -> Result<Self, N64BootError> {
+    pub fn boot(
+        boot: N64Boot,
+        instance: NonZeroU64,
+        workers: &'static dyn Workers,
+    ) -> Result<Self, N64BootError> {
         let N64Boot {
             launch,
             save,
@@ -212,6 +219,7 @@ impl N64Session {
             recovery: Box::new(system.slot()),
             system,
             instance,
+            workers,
             standard,
             capture,
             picture: Picture::new(standard, dot),
@@ -292,6 +300,10 @@ impl N64Session {
             &mut self.capture.spans,
             &mut self.capture.codes,
         );
+        let mut exec = WithWorkers {
+            exec: Play,
+            workers: self.workers,
+        };
         // Each run passes the end of at least one line, and the interface
         // counts no more than `LINES` lines.
         loop {
@@ -299,7 +311,7 @@ impl N64Session {
                 return Err(stopped(self.system.cut(), from));
             };
             let outcome = self.system.run_n64_with_output(
-                &mut Play,
+                &mut exec,
                 target,
                 &mut self.recovery,
                 &mut av::AvSink {

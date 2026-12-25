@@ -433,7 +433,7 @@ fn scsi_sector_deadline_and_half_dma_beat_restore() {
 
     let mut core = boot_mixed_disc();
     let command = scsi_command(&mut core, 1, &[8, 0, 0, 0, 1, 0]);
-    let sector = command + u64::from(top_huc6272::scsi::SECTOR_CLOCKS);
+    let sector = command + u64::from(top_core::pcfx::CD_SECTOR_CLOCKS);
     for (register, value) in [(9, 0), (0x0a, 2), (3, 1), (2, 2), (0x0b, 3), (7, 0)] {
         king_reg(&mut core, command + 1, register, value);
         if register == 0x0a {
@@ -619,7 +619,7 @@ fn eject_recovers_at_the_faulting_sector_edge() {
     )
     .unwrap();
     let cmd = scsi_command(&mut core, 1, &[8, 0, 0, 0, 1, 0]);
-    let sector = cmd + u64::from(top_huc6272::scsi::SECTOR_CLOCKS);
+    let sector = cmd + u64::from(top_core::pcfx::CD_SECTOR_CLOCKS);
     let at = Time::pcfx(sector * Q);
     assert!(matches!(
         core.run_pcfx_with_output(&mut Play, Time::pcfx(at.edge + 1), &mut ()),

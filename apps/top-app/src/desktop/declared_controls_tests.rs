@@ -463,7 +463,7 @@ fn the_atari_2600_page_shows_the_paddles_of_a_jack() {
     // the older rows only.
     let before = keyboard(&app, 1);
     let moved = Control::Key(0x1d);
-    let rows = app.config.settings.bindings_mut(Layout::Atari2600);
+    let rows = app.config.settings.bindings_mut(Layout::Atari2600).unwrap();
     input::assign(rows, moved, input::Port::One, input::Button::Right);
     let followed = keyboard(&app, 1);
     assert_ne!(followed, before);
@@ -482,7 +482,7 @@ fn the_atari_2600_page_shows_the_paddles_of_a_jack() {
     assert_eq!(paddle_rows(&app), ["input.a2600-paddles.0.first-knob"]);
     let own = keyboard(&app, 1);
     let down = keyboard(&app, 3);
-    let rows = app.config.settings.bindings_mut(Layout::Atari2600);
+    let rows = app.config.settings.bindings_mut(Layout::Atari2600).unwrap();
     for (key, button) in [(0x05, input::Button::Right), (0x06, input::Button::Down)] {
         input::assign(rows, Control::Key(key), input::Port::One, button);
     }

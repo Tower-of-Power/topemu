@@ -447,6 +447,45 @@ fn mix(first: [u8; 3], second: [u8; 3], weight: u32) -> [u8; 3] {
 }
 
 impl Scan {
+    /// Conservative main-memory byte range `(start, length)` that [`Scan::line`]
+    /// will read on the current line, or `Some((0, 0))` when the line is blank.
+    /// Returns `None` if the range wraps or overflows (Q3.4, Q5).
+    #[must_use]
+    pub fn line_range(&self, vi: &Vi) -> Option<(u32, u32)> {
+        let line = vi.get(Register::VCurrent) >> 1;
+        let first = vi.active_lines >> 17 & 0x1ff;
+        let end = vi.active_lines >> 1 & 0x1ff;
+        if line < first || line >= end {
+            return Some((0, 0));
+        }
+        let control = vi.get(Register::Ctrl);
+        if control & ctrl::TYPE_16 == 0 {
+            return Some((0, 0));
+        }
+        let scale = vi.get(Register::YScale);
+        let position = if line <= first {
+            scale >> 16 & 0x3ff
+        } else {
+            self.position
+        };
+        let row = position >> 10;
+        let origin = vi.get(Register::Origin);
+        let width = vi.get(Register::Width);
+        let bpp = if control & ctrl::TYPE_32 == ctrl::TYPE_32 {
+            4u32
+        } else {
+            2
+        };
+        let row_bytes = width.checked_mul(bpp)?;
+        // Filters look one row above `upper` and one row below `lower`, plus a
+        // small horizontal margin.
+        let start = origin
+            .checked_add(row.saturating_sub(1).checked_mul(row_bytes)?)?
+            .saturating_sub(4 * bpp);
+        let span = row_bytes.checked_mul(4)?.checked_add(16 * bpp)?;
+        start.checked_add(span).map(|_| (start, span))
+    }
+
     /// Writes the colours of the line that starts now, red in bits 23..16 and
     /// blue in bits 7..0. Dots outside the active area are black.
     ///

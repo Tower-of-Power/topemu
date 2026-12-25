@@ -110,3 +110,33 @@ debug-vb-mode-h-bias = Zeilenversatz
 debug-vb-mode-affine = Affin
 # Context: Virtual Boy debugger, video chip page, kind of a layer: group $number of the objects, 0 to 3. Room: ~16 characters.
 debug-vb-mode-group = Objekte { $number }
+# Context: Virtual Boy debugger, tab for the sound chip (VSU). Room: ~16 characters.
+debug-vb-sound = Soundchip
+# Context: Virtual Boy debugger, sound chip page, shown when there is no data yet. Room: a line.
+debug-vb-sound-none = Der Soundchip ist an dieser Stelle nicht verfügbar.
+# Context: Virtual Boy debugger, sound chip page, heading over the six channels table. Room: ~24 characters.
+debug-vb-sound-channels = Kanäle
+# Context: Virtual Boy debugger, sound chip page, heading over channel 5 sweep and modulation. Room: ~28 characters.
+debug-vb-sound-sweep = Sweep und Modulation (S5)
+# Context: Virtual Boy debugger, sound chip page, heading over channel 6 noise generator. Room: ~24 characters.
+debug-vb-sound-noise = Rauschen (S6)
+# Context: Virtual Boy debugger, sound chip page, heading over the five wave tables. Room: ~24 characters.
+debug-vb-sound-waves = Wellentabellen
+# Context: Virtual Boy debugger, sound chip page, heading over the modulation table. Room: ~24 characters.
+debug-vb-sound-modulation = Modulationstabelle
+# Context: Virtual Boy debugger, tab for the board hardware (timer, controller port, link port). Room: ~16 characters.
+debug-vb-hardware = Hardware
+# Context: Virtual Boy debugger, hardware page, shown when there is no data yet. Room: a line.
+debug-vb-hardware-none = Die Platinenhardware ist an dieser Stelle nicht verfügbar.
+# Context: Virtual Boy debugger, hardware page, heading over interrupt request lines. Room: ~24 characters.
+debug-vb-hw-interrupts = Interrupts
+# Context: Virtual Boy debugger, hardware page, heading over the hardware timer. Room: ~24 characters.
+debug-vb-hw-timer = Timer
+# Context: Virtual Boy debugger, hardware page, heading over the game pad port. Room: ~24 characters.
+debug-vb-hw-pad = Controller
+# Context: Virtual Boy debugger, hardware page, checkbox toggling the controller low-battery flag. Room: ~32 characters.
+debug-vb-low-battery = Schwache Batterie
+# Context: Virtual Boy debugger, hardware page, heading over the link port. Room: ~24 characters.
+debug-vb-hw-link = Link-Anschluss
+# Context: Virtual Boy debugger, hardware page, heading over cartridge wait control. Room: ~24 characters.
+debug-vb-hw-wait = Wartesteuerung

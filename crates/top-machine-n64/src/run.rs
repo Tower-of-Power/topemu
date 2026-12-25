@@ -5,6 +5,7 @@ use core::num::NonZeroU64;
 
 use top_bus::DevicePath;
 use top_bus::av::{Field, FieldWriter, FrameSink};
+use top_bus::work::Workers;
 use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
     RunFault, RunOutcome, System, TableKind,
@@ -13,7 +14,7 @@ use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, Slot, StateError, Synced, xxh64};
 use top_time::{DomainId, Time};
 
-use crate::machine::{Launch, LaunchError, Machine};
+use crate::machine::{Caller, Launch, LaunchError, Machine};
 use crate::output;
 use crate::plugs::{Pak, PathError};
 use crate::schedule::Unit;
@@ -100,19 +101,37 @@ impl N64 {
     }
 }
 
+/// The kernel as the caller of a run.
+struct Pass<'a, 'x, X: Exec, S> {
+    exec: &'a mut Execution<'x, X>,
+    sink: &'a mut S,
+}
+
+impl<X: Exec, S: FrameSink> Caller for Pass<'_, '_, X, S> {
+    fn each(&mut self, machine: &mut Machine, unit: Unit, tick: u64, parts: u64) {
+        match unit {
+            Unit::Processor => {
+                self.exec
+                    .count(|counters| counters.masters[usize::from(CPU)].steps += parts);
+                self.exec.note_commit(CPU, tick);
+            }
+            Unit::Video | Unit::Audio => machine.picture.deliver(self.sink),
+            _ => {}
+        }
+    }
+
+    fn workers(&self) -> &dyn Workers {
+        self.exec.policy().workers()
+    }
+}
+
 /// Runs the machine to the exclusive target of the pass.
 fn execute<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, sink: &mut impl FrameSink) {
     let target = exec.target();
     machine.picture.wanted = sink.wants_pixels();
-    machine.run(target, |machine, unit, tick, parts| match unit {
-        Unit::Processor => {
-            exec.count(|counters| counters.masters[usize::from(CPU)].steps += parts);
-            exec.note_commit(CPU, tick);
-        }
-        Unit::Video | Unit::Audio => machine.picture.deliver(sink),
-        _ => {}
-    });
-    machine.picture.deliver(sink);
+    let mut pass = Pass { exec, sink };
+    machine.run(target, &mut pass);
+    machine.picture.deliver(pass.sink);
     machine.picture.wanted = false;
 }
 
@@ -442,6 +461,10 @@ impl N64Ext for System<N64> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod render_tests;
 
 #[cfg(test)]
 #[path = "run_tests.rs"]
