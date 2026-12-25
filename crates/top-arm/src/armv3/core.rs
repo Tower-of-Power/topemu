@@ -566,8 +566,18 @@ impl Arm60 {
         true
     }
 
+    /// `mode().is_26bit()` without decoding the mode.
+    pub(super) const fn in_26bit_mode(&self) -> bool {
+        self.s.cpsr & 0x1C == 0
+    }
+
+    /// `mode().is_user()` without decoding the mode.
+    pub(super) const fn in_user_mode(&self) -> bool {
+        self.s.cpsr.trailing_zeros() >= 4
+    }
+
     pub(super) const fn pc(&self, addr: u32) -> u32 {
-        if self.mode().is_26bit() {
+        if self.in_26bit_mode() {
             addr & PC26
         } else {
             addr & !3
@@ -713,7 +723,7 @@ impl Arm60 {
             kind,
             self.s.r[15],
             0,
-            !self.mode().is_user(),
+            !self.in_user_mode(),
         )
     }
 
@@ -872,7 +882,18 @@ impl Arm60 {
         limit: &mut Limit,
         req: &CycleReq,
     ) -> Result<(), Stop> {
-        match bus.cycle(req) {
+        let access = bus.cycle(req);
+        self.accept_access(bus, limit, req, access)
+    }
+
+    fn accept_access<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        limit: &mut Limit,
+        req: &CycleReq,
+        access: Access,
+    ) -> Result<(), Stop> {
+        match access {
             Access::Posted => {
                 self.s.pending.receipt = Receipt::Posted;
                 self.s.pending.request_edge = req.request.edge;
@@ -1046,6 +1067,13 @@ impl Arm60 {
     ) -> Result<(), Stop> {
         let start = self.s.stage;
         self.next_phase(bus, inputs, limit)?;
+        self.keep_fault_fiq(start, inputs);
+        Ok(())
+    }
+
+    /// Latches an FIQ that a fault taken since stage `start` outranked.
+    #[inline]
+    fn keep_fault_fiq(&mut self, start: Stage, inputs: &Arm60Inputs) {
         if self.s.stage == Stage::RefillFirst
             && start != Stage::RefillFirst
             && self.s.refill == Refill::Handler
@@ -1062,7 +1090,6 @@ impl Arm60 {
                 .unwrap_or_else(|| levels_at(inputs, self.s.phase_floor));
             self.s.fiq_after_abort = levels & 2 != 0 && self.s.cpsr & F == 0;
         }
-        Ok(())
     }
 
     fn next_phase<B: Bus>(
@@ -1106,19 +1133,17 @@ impl Arm60 {
                 Ok(())
             }
             Stage::Shift | Stage::Internal | Stage::TrapInternal => {
-                let edge = self.s.now;
-                self.spend(bus, limit, edge);
-                self.s.now = edge.saturating_add(u64::from(bus.charge(1)));
-                bus.committed(edge);
-                self.finish_internal(bus, edge);
+                self.spend_internal(bus, limit);
                 Ok(())
             }
             _ => self.start_transfer(bus, limit),
         }
     }
 
-    /// Run through the inline fetch path at instruction boundaries. Split
-    /// instructions and deferred transfers resume through the Exact phases.
+    /// Same result as [`Master::run`], for a bus that completes most cycles
+    /// inline. Such a cycle is accepted, sampled and finished in one step. A
+    /// cycle that the bus grants or posts, a reset and a cycle cut by the
+    /// bound go through the phases, which leave the same state at any cut.
     pub fn run_play<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -1126,24 +1151,99 @@ impl Arm60 {
         mut limit: Limit,
     ) -> Stop {
         loop {
-            if self.s.stage == Stage::Boundary
+            if !B::ACCESS_PROBES
                 && inputs.reset.edge_id == self.s.reset_id
-                && limit.steps != 0
-                && self.s.now < limit.until.min(bus.until())
-                && self.config.pins.effective_fetch_addr(self.s.r[15]).is_ok()
+                && self.s.pending == PendingTransfer::EMPTY
+                && let Err(stop) = self.run_inline(bus, inputs, &mut limit)
             {
-                self.start_instruction(bus, levels_at(inputs, self.s.now), &mut limit);
-                if self.s.stage == Stage::Advance && self.s.now < limit.until.min(bus.until()) {
-                    if let Err(stop) = self.start_transfer(bus, &mut limit) {
-                        return stop;
-                    }
-                    continue;
-                }
+                return stop;
             }
             if let Err(stop) = self.phase(bus, inputs, &mut limit) {
                 return stop;
             }
         }
+    }
+
+    /// Runs while no transfer is pending. Returns when the next step belongs
+    /// to the phases.
+    fn run_inline<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        inputs: &Arm60Inputs,
+        limit: &mut Limit,
+    ) -> Result<(), Stop> {
+        // From the later transition on, both pins hold their final level.
+        let settled = inputs.fiq.since.max(inputs.irq.since);
+        let steady = levels_at(inputs, settled);
+        let levels = |at: u64| {
+            if at >= settled {
+                steady
+            } else {
+                levels_at(inputs, at)
+            }
+        };
+        // A step spends at most two steps of the budget.
+        while limit.steps >= 2 && self.s.now < limit.until.min(bus.until()) {
+            let start = self.s.stage;
+            match start {
+                Stage::Boundary => {
+                    self.start_instruction(bus, levels(self.s.now), limit);
+                    self.keep_fault_fiq(start, inputs);
+                }
+                Stage::Shift | Stage::Internal | Stage::TrapInternal => {
+                    self.spend_internal(bus, limit);
+                }
+                Stage::ResetHeld => return Ok(()),
+                _ => {
+                    let req = self.request();
+                    let pins = self.config.pins;
+                    let address = if req.kind == CycleKind::Fetch {
+                        pins.effective_fetch_addr(req.addr)
+                    } else {
+                        pins.effective_data_addr(req.addr)
+                    };
+                    if address.is_err() {
+                        return Ok(());
+                    }
+                    let access = bus.cycle(&req);
+                    let done = match access {
+                        Access::Done(done)
+                            if done.sample == SampleAt::At(done.effect)
+                                && done.effect < limit.until.min(bus.until()) =>
+                        {
+                            done
+                        }
+                        _ => {
+                            self.s.pending.before = true;
+                            return self.accept_access(bus, limit, &req, access);
+                        }
+                    };
+                    self.spend(bus, limit, done.grant);
+                    self.s.irq_sample = Some(levels(done.effect));
+                    self.spend(bus, limit, done.effect);
+                    self.finish_transfer(
+                        bus,
+                        TransferResult {
+                            effect: done.effect,
+                            end: done.end,
+                            data: done.data,
+                            status: TransferStatus::from_bus(done.status),
+                        },
+                    );
+                    self.keep_fault_fiq(start, inputs);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One internal cycle at the current edge.
+    fn spend_internal<B: Bus>(&mut self, bus: &mut B, limit: &mut Limit) {
+        let edge = self.s.now;
+        self.spend(bus, limit, edge);
+        self.s.now = edge.saturating_add(u64::from(bus.charge(1)));
+        bus.committed(edge);
+        self.finish_internal(bus, edge);
     }
 
     /// Step one instruction or exception entry on a synchronous bus.
