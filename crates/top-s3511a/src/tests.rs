@@ -364,3 +364,89 @@ fn pod_round_trip_preserves_serial_state_and_subsecond_phase() {
         assert_eq!(read::<3>(&mut restored, 0x67), [0, 0, 2]);
     }
 }
+
+#[test]
+fn set_date_and_date_writes_follow_adr_0069() {
+    use top_time::civil::CivilTime;
+
+    let mut rtc = chip();
+    assert!(rtc.valid());
+    assert_eq!(rtc.date_writes(), 0);
+    status(&mut rtc, 0x42);
+    write(&mut rtc, 0x68, &[0x34, 0x12]);
+    rtc.set_date(CivilTime::new(1_709_211_909).unwrap()); // 2024-02-29 Thu 13:05:09
+    assert_eq!(rtc.date_writes(), 0);
+    assert_eq!(rtc.status(), 0xc2);
+    assert_eq!(rtc.int_register(), 0x1234);
+    assert_eq!(
+        rtc.calendar_bytes(),
+        [0x24, 0x02, 0x29, 0x04, 0x93, 0x05, 0x09]
+    );
+    // Dates before 2000 clamp to 2000-01-01 00:00:00 (Saturday = 6).
+    rtc.set_date(CivilTime::MIN);
+    assert_eq!(rtc.calendar_bytes(), [0, 1, 1, 6, 0, 0, 0]);
+    assert_eq!(rtc.date_writes(), 0);
+    // Guest writes increment the counter; resets and status/INT writes do not.
+    write(&mut rtc, 0x64, &[0x24, 2, 0x29, 4, 0x13, 5, 9]);
+    assert_eq!(rtc.date_writes(), 1);
+    time(&mut rtc, 0x14, 0, 0);
+    assert_eq!(rtc.date_writes(), 2);
+    write(&mut rtc, 0x60, &[]);
+    assert_eq!(rtc.date_writes(), 2);
+}
+
+#[test]
+fn advance_seconds_matches_ticking_and_handles_large_jumps() {
+    // Compare directly against single-second ticks across month, leap and alarm boundaries.
+    let mut fast = chip();
+    let mut slow = chip();
+    for rtc in [&mut fast, &mut slow] {
+        write(rtc, 0x60, &[]);
+        status(rtc, 0x60); // 24h + alarm
+        write(rtc, 0x64, &[0x24, 2, 0x28, 3, 0x23, 0x59, 0x7b]);
+        write(rtc, 0x68, &[0x80, 0x01]); // unreachable in 24h mode
+    }
+    fast.advance_seconds(3_661);
+    for _ in 0..3_661 {
+        slow.advance(SECOND);
+    }
+    assert_eq!(fast, slow);
+
+    // Alarm matches when jumped over in a multi-hour skip.
+    let mut alarm_fast = chip();
+    let mut alarm_slow = chip();
+    for rtc in [&mut alarm_fast, &mut alarm_slow] {
+        write(rtc, 0x60, &[]);
+        status(rtc, 0x60);
+        write(rtc, 0x68, &[0x93, 0x01]); // 13:01
+        time(rtc, 0x13, 0x01, 0x00);
+    }
+    alarm_fast.advance_seconds(1440 * 60);
+    assert!(alarm_fast.int_low());
+    alarm_slow.advance_seconds(1439 * 60);
+    assert!(!alarm_slow.int_low());
+    alarm_slow.advance_seconds(60);
+    assert!(alarm_slow.int_low());
+
+    // 10-year jump finishes instantaneously and wraps across leap years.
+    let mut decade = chip();
+    write(&mut decade, 0x60, &[]);
+    status(&mut decade, 0x40);
+    write(&mut decade, 0x64, &[0x20, 1, 1, 3, 0, 0, 0]);
+    let days_2020_to_2030 = 365 * 10 + 3; // 2020, 2024, 2028
+    decade.advance_seconds(days_2020_to_2030 * 86_400);
+    assert_eq!(decade.calendar_bytes(), [0x30, 1, 1, 2, 0, 0, 0]);
+    assert!(decade.valid());
+
+    // Steady minute clears at second 30 after a multi-minute jump.
+    let mut steady = chip();
+    write(&mut steady, 0x60, &[]);
+    status(&mut steady, 0x0a);
+    time(&mut steady, 0, 0, 0x59);
+    steady.advance_seconds(121);
+    assert!(steady.int_low());
+    steady.advance_seconds(29);
+    assert!(steady.int_low());
+    steady.advance_seconds(1);
+    assert!(!steady.int_low());
+}

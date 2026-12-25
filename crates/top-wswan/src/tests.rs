@@ -20,7 +20,7 @@ use crate::{
     irq::{Controller, Kind, Source},
     keys::{self, Button, Held},
     map::{PortOwner, Region, port_owner, region, soc_port_exists},
-    rtc::{Clock, Interface},
+    rtc::{Interface, new_clock},
     serial::{Baud, Control as SerialControl, Port as SerialPort, Status},
     sound::{
         HyperVoiceControl, NOISE_SEQUENCE_LENGTHS, OutputControl, Unit, noise_step, speaker_sample,
@@ -1305,7 +1305,7 @@ fn transact(rtc: &mut Interface, command: u8, bytes: &mut [u8], time: u64) -> u6
 }
 
 fn fitted() -> Interface {
-    Interface::new(Some(Clock::default()))
+    Interface::new(Some(new_clock()))
 }
 
 fn date_at(rtc: &mut Interface, time: u64) -> [u8; 7] {
@@ -1322,23 +1322,31 @@ fn clock_transactions() {
     let mut configuration = [0];
     transact(&mut rtc, 0x13, &mut configuration, 2_000);
     assert_eq!(configuration, [0x82]);
+    // Datasheet Fig. 13: reading status arms voltage sampling; POWER stays
+    // latched until the next mid-second sample (1/2 + 1/64 s = 1_584_000
+    // clocks). See U-4384 for the WSdev contradiction.
     transact(&mut rtc, 0x13, &mut configuration, 4_000);
+    assert_eq!(configuration, [0x82]);
+    let latch = (33 * SECOND).div_ceil(64);
+    transact(&mut rtc, 0x13, &mut configuration, latch - 65);
+    assert_eq!(configuration, [0x82]);
+    transact(&mut rtc, 0x13, &mut configuration, latch + 1_000);
     assert_eq!(configuration, [0x02]);
     // Only the bits that exist are kept.
-    transact(&mut rtc, 0x12, &mut [0xFF], 6_000);
-    transact(&mut rtc, 0x13, &mut configuration, 8_000);
+    transact(&mut rtc, 0x12, &mut [0xFF], SECOND);
+    transact(&mut rtc, 0x13, &mut configuration, SECOND + 2_000);
     assert_eq!(configuration, [0x6A]);
     // The program may wait as long as it likes between two bytes.
-    rtc.write_command(0x17, 10_000);
-    assert_eq!(rtc.read_status(20_000), 0x97);
-    let _ = rtc.read_data(20_000);
-    assert_eq!(rtc.read_status(20_063), 0x17);
-    assert_eq!(rtc.read_status(20_064), 0x97);
+    rtc.write_command(0x17, SECOND + 10_000);
+    assert_eq!(rtc.read_status(SECOND + 20_000), 0x97);
+    let _ = rtc.read_data(SECOND + 20_000);
+    assert_eq!(rtc.read_status(SECOND + 20_063), 0x17);
+    assert_eq!(rtc.read_status(SECOND + 20_064), 0x97);
     // An invalid command ends the transaction.
-    rtc.write_command(0x1C, 20_100);
-    assert_eq!(rtc.read_status(30_000), 0x1C);
-    rtc.write_command(0x05, 30_000);
-    assert_eq!(rtc.read_status(40_000), 0x05);
+    rtc.write_command(0x1C, SECOND + 20_100);
+    assert_eq!(rtc.read_status(SECOND + 30_000), 0x1C);
+    rtc.write_command(0x05, SECOND + 30_000);
+    assert_eq!(rtc.read_status(SECOND + 40_000), 0x05);
 
     let mut empty = Interface::new(None);
     assert_eq!(date_at(&mut empty, 0), [0xFF; 7]);
@@ -1415,7 +1423,7 @@ fn clock_calendar() {
     assert_eq!(time, [0x93, 0x05, 0x09]);
     // A reset clears the configuration too.
     transact(&mut rtc, 0x10, &mut [], 5_000);
-    assert_eq!(rtc.clock.unwrap().configuration, 0);
+    assert_eq!(rtc.clock.unwrap().status(), 0);
     assert_eq!(date_at(&mut rtc, 6_000), [0, 1, 1, 0, 0, 0, 0]);
 }
 
@@ -1474,7 +1482,7 @@ fn clock_interrupts() {
     let mut bytes = [0; 2];
     transact(&mut rtc, 0x19, &mut bytes, 0);
     assert_eq!(bytes, [0xFF; 2]);
-    assert_eq!(rtc.clock.unwrap().alarm, [0xFF; 2]);
+    assert_eq!(rtc.clock.unwrap().int_register(), 0xFFFF);
 }
 
 // --- Cartridge flash -----------------------------------------------------
