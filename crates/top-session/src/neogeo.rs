@@ -14,8 +14,10 @@
 //! - Movies ([`NeoGeoMovie`]) carrying the `File` checkpoint, sealed RTC seed
 //!   (MVS), cabinet/card boot seals, and accepted timestamped [`Input`]s.
 //! - Durable persistence wired directly to [`NeoGeoSaves`] (F-NG-PERSIST):
-//!   confirmed cuts only, with external restores and divergent rewinds
-//!   detaching all keys permanently to session-private working copies.
+//!   confirmed cuts only, with external restores detaching all keys
+//!   permanently to session-private working copies. Rewind inside one launch
+//!   stays on the session's lineage (ADR-0021 "Durable storage" rule 4,
+//!   amended 2026-12-25).
 //! - One session gate (plan D10, ADR-0005) covering probes, GDB, memory and
 //!   register mutation, cheats, region-patched cartridges, Debug DIPs and the
 //!   YM2610 sound-command player. RAM codes (`top_cheats::System::NeoGeo`)
@@ -1037,6 +1039,13 @@ impl NeoGeoSession {
         Some(saves.confirm(system, anchor))
     }
 
+    /// Replace any queued future images with the restored cut after a rewind.
+    pub(crate) fn confirm_restored_saves(&mut self) {
+        if let Some(saves) = &mut self.saves {
+            saves.confirm_restored(&self.system, self.save_anchor);
+        }
+    }
+
     /// Offer the next confirmed persistence job (or in-flight retry) to the host.
     pub fn save_write(&mut self) -> Option<&crate::neogeo_persist::Job> {
         if self.saves_detached() {
@@ -1561,32 +1570,6 @@ impl NeoGeoSession {
                 field_info(board, tv, field, self.cut()),
             );
         }
-    }
-
-    /// Check whether the current machine's durable images (backup RAM and
-    /// active memory card) match the writer's newest known baseline.
-    pub(crate) fn durable_matches_writer(&mut self) -> bool {
-        let Some(saves) = &mut self.saves else {
-            return true;
-        };
-        let active_card = saves.active_card();
-        let backup = self.system.neogeo_backup().map(<[u8]>::to_vec);
-        let card_bytes = self.system.neogeo_card_bytes().to_vec();
-        let card_wp = self.system.neogeo_card().write_protected();
-        let writer = saves.writer();
-        if let Some(backup) = backup.as_deref()
-            && let Some(held) = writer.newest_cabinet()
-            && held.backup.as_ref() != backup
-        {
-            return false;
-        }
-        if let Some(card_id) = active_card
-            && let Some(held) = writer.newest_card(&card_id)
-            && (held.bytes.as_slice() != card_bytes.as_slice() || held.write_protected != card_wp)
-        {
-            return false;
-        }
-        true
     }
 }
 

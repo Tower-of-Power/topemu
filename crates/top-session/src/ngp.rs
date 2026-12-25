@@ -22,11 +22,10 @@
 //!    save it holds replace this launch's, and the session is detached.
 //! 3. **Confirmed saves.** Only a completed, retained, non-speculative field
 //!    feeds the durable writer. Run-ahead and rewind never do. An external
-//!    restore (File or Positional bytes, a rewind whose cut holds different
-//!    durable images from the writer's newest) detaches both images for the
-//!    rest of the session and notifies once. A private slot rollback or a
-//!    rewind that reproduces the writer's newest images keeps ordinary
-//!    confirmation (ADR-0019 "One host writer", item 4).
+//!    restore (File or Positional bytes) detaches both images for the rest of
+//!    the session and notifies once. A private slot rollback or a rewind inside
+//!    one launch keeps ordinary confirmation (ADR-0019 "One host writer",
+//!    item 4, amended 2026-12-25).
 //!    A field run in the speculative phase leaves the timeline speculative until
 //!    the host restores a state: nothing after it is a save source, as for the
 //!    Neo Geo CD card.
