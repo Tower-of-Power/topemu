@@ -1058,6 +1058,140 @@ fn spec_derived_reset_revokes_grant_then_reads_manual_vector_pair() {
     assert_eq!(bus.pending.unwrap().request.edge, 147);
 }
 #[test]
+fn warm_restart_vectors_do_not_depend_on_power_on_edge_id() {
+    let warm_cfg = Config {
+        manual_reset: false,
+        warm_restart_vectors: true,
+        ..CONFIG
+    };
+    let make_bus = || {
+        let mut bus = Ram::program(&[0x0009, 0x0009, 0xaffd, 0x0009], false);
+        bus.bytes[8..12].copy_from_slice(&256_u32.to_be_bytes());
+        bus.bytes[12..16].copy_from_slice(&768_u32.to_be_bytes());
+        bus.bytes[256..264].copy_from_slice(&[0x00, 0x09, 0x00, 0x09, 0xaf, 0xfd, 0x00, 0x09]);
+        bus
+    };
+
+    // Case 1: power-on with no initial reset pulse (edge_id = 0), then first
+    // external reset with edge_id = 1 takes warm vectors 8/12.
+    {
+        let mut bus = make_bus();
+        let mut cpu = chip_with(warm_cfg, false);
+        let mut pins = INPUTS;
+        cpu.run(
+            &mut bus,
+            &pins,
+            Limit {
+                steps: 12,
+                until: 500,
+            },
+        );
+        assert_eq!(cpu.state().regs.r[15], 1024);
+        assert!(cpu.state().regs.pc >= 128 && cpu.state().regs.pc < 256);
+
+        pins.reset = AsyncIn {
+            level: 1,
+            edge_id: 1,
+            since: 500,
+            released: None,
+        };
+        cpu.run(
+            &mut bus,
+            &pins,
+            Limit {
+                steps: 4,
+                until: 600,
+            },
+        );
+        let mut cpu = copy_chip(&cpu);
+        pins.reset.level = 0;
+        pins.reset.released = Some(600);
+        cpu.run(
+            &mut bus,
+            &pins,
+            Limit {
+                steps: 12,
+                until: 1200,
+            },
+        );
+        assert_eq!(cpu.state().regs.r[15], 768);
+        assert!(cpu.state().regs.pc >= 256 && cpu.state().regs.pc < 300);
+    }
+
+    // Cases 2 & 3: power-on reset held at an arbitrary edge_id (5, or u64::MAX
+    // wrapping to 0 on the subsequent reset) still takes cold vectors 0/4 on
+    // first release and warm vectors 8/12 on the next reset, including across
+    // savestate round-trips while held.
+    for (cold_edge, warm_edge) in [(5_u64, 6_u64), (u64::MAX, 0_u64)] {
+        let mut bus = make_bus();
+        let mut cpu = chip_with(warm_cfg, false);
+        let mut pins = INPUTS;
+        pins.reset = AsyncIn {
+            level: 1,
+            edge_id: cold_edge,
+            since: 0,
+            released: None,
+        };
+        cpu.run(
+            &mut bus,
+            &pins,
+            Limit {
+                steps: 4,
+                until: 100,
+            },
+        );
+        let mut cpu = copy_chip(&cpu);
+        pins.reset.level = 0;
+        pins.reset.released = Some(100);
+        cpu.run(
+            &mut bus,
+            &pins,
+            Limit {
+                steps: 12,
+                until: 600,
+            },
+        );
+        assert_eq!(cpu.state().regs.r[15], 1024, "cold edge {cold_edge}");
+        assert!(
+            cpu.state().regs.pc >= 128 && cpu.state().regs.pc < 256,
+            "cold edge {cold_edge}, pc={:#x}",
+            cpu.state().regs.pc
+        );
+
+        pins.reset = AsyncIn {
+            level: 1,
+            edge_id: warm_edge,
+            since: 600,
+            released: None,
+        };
+        cpu.run(
+            &mut bus,
+            &pins,
+            Limit {
+                steps: 4,
+                until: 700,
+            },
+        );
+        let mut cpu = copy_chip(&cpu);
+        pins.reset.level = 0;
+        pins.reset.released = Some(700);
+        cpu.run(
+            &mut bus,
+            &pins,
+            Limit {
+                steps: 12,
+                until: 1300,
+            },
+        );
+        assert_eq!(cpu.state().regs.r[15], 768, "warm edge {warm_edge}");
+        assert!(
+            cpu.state().regs.pc >= 256 && cpu.state().regs.pc < 300,
+            "warm edge {warm_edge}, pc={:#x}",
+            cpu.state().regs.pc
+        );
+    }
+}
+#[test]
 fn reset_inside_a_run_observes_the_held_irl_level() {
     // Pins are observed once per run. Reset clears the IRL filter, so a
     // reset taken inside a long run must observe the held level again.
