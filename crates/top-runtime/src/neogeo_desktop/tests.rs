@@ -5,7 +5,7 @@ use super::*;
 use crate::{RuntimeSession as _, store_worker::StoreWorker};
 use sha2::{Digest as _, Sha256};
 use std::path::Path;
-use top_core::neogeo::{Board, BoardVariant, Cartridge, ControllerKind, Firmware, Fit, rtc};
+use top_core::neogeo::{Board, BoardVariant, Cartridge, ControllerKind, Firmware, rtc};
 use top_host_api::{
     AudioSink, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl, RunOutcome,
     VideoOut,
@@ -103,7 +103,7 @@ fn boot(dir: &Path, cartridge: Cartridge) -> NeoGeoSession {
             offset_seconds: 0,
         }),
         bios_policy: BiosChangePolicy::Keep,
-        fit: Fit::default(),
+        fit: BoardVariant::Mv1.fit(),
         dips: 0xff,
     })
     .unwrap();
