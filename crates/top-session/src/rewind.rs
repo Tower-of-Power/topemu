@@ -536,8 +536,8 @@ impl<P: RewindPicture> Ring<P> {
 }
 
 impl NativeSession<Md> {
-    /// Start a fresh rewind ring with at most this many stored payload bytes
-    /// and 600 fields of history. Returns false if a keyframe exceeds the limit.
+    /// Start a fresh history of at most this many bytes and 600 fields. Returns
+    /// false if one state exceeds the limit.
     /// The caller can capture the current cut immediately if it is a boundary.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
         if !self.configure_rewind(byte_limit, DEFAULT_FIELDS) {
@@ -547,33 +547,20 @@ impl NativeSession<Md> {
         true
     }
 
-    /// Start a ring bounded by payload bytes and the number of older cuts.
+    /// Set the byte and older-cut limits, and keep the history that fits them.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
-            || self.check_load().is_err()
-        {
+        if self.positional_len() >= byte_limit || self.check_load().is_err() {
             return false;
         }
-        if let Some(ring) = &mut self.staging.states.rewind
-            && ring.byte_limit == byte_limit
-        {
-            let oldest = ring.entries.get(ring.hidden).map(|entry| entry.cut);
-            let field_limit = field_limit.min(usize::MAX - 1);
-            let increase = field_limit.saturating_sub(ring.field_limit);
-            ring.hidden = ring.hidden.saturating_sub(increase);
-            ring.field_limit = field_limit;
-            ring.trim_length();
-            if oldest.is_some_and(|cut| {
-                ring.entries
-                    .get(ring.hidden)
-                    .is_none_or(|entry| entry.cut.edge > cut.edge)
-            }) {
+        if let Some(history) = &mut self.staging.states.rewind {
+            let oldest = history.cuts().next();
+            history.set_limits(byte_limit, field_limit);
+            if history.cuts().next() != oldest {
                 self.staging.debug.reset_writers(self.cut());
             }
-            return true;
+        } else {
+            self.staging.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
         }
-        self.clear_rewind();
-        self.staging.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
         true
     }
 
@@ -583,10 +570,10 @@ impl NativeSession<Md> {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.staging.states.rewind {
-            let evicted = !ring.entries.is_empty();
-            ring.clear();
-            if evicted {
+        if let Some(history) = &mut self.staging.states.rewind {
+            let dropped = history.cuts().next().is_some();
+            history.forget();
+            if dropped {
                 self.staging.debug.reset_writers(self.cut());
             }
         }
@@ -596,17 +583,8 @@ impl NativeSession<Md> {
     /// budget has shortened the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.staging
-            .states
-            .rewind
-            .as_ref()
-            .map_or((0, 0, false), |ring| {
-                (
-                    ring.entries.len(),
-                    ring.payload_bytes(),
-                    ring.memory_limited,
-                )
-            })
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current field boundary once. The capture is immediately
@@ -622,26 +600,15 @@ impl NativeSession<Md> {
         let picture = self
             .sealed_video()
             .map(|field| Arc::new(SealedPicture::Raw(field)));
-        let len = self.positional_len();
-        let states = &mut self.staging.states;
-        let Some(ring) = &mut states.rewind else {
+        let Some(history) = &mut self.staging.states.rewind else {
             return Ok(None);
         };
-        if ring.entries.back().is_some_and(|last| last.cut == cut) {
+        if history.ends_at(cut) {
             return Ok(None);
         }
-        let oldest = ring.entries.get(ring.hidden).map(|entry| entry.cut);
-        let result = ring.capture(
-            &mut self.system,
-            &mut states.scratch,
-            (self.next_index, len),
-            picture,
-        );
-        if oldest.is_some_and(|old| {
-            ring.entries
-                .get(ring.hidden)
-                .is_none_or(|entry| entry.cut.edge > old.edge)
-        }) {
+        let oldest = history.cuts().next();
+        let result = history.capture_numbered(&mut self.system, self.next_index, picture);
+        if oldest.is_some() && history.cuts().next() != oldest {
             self.staging.debug.reset_writers(cut);
         }
         result
@@ -653,20 +620,14 @@ impl NativeSession<Md> {
             .states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
     /// Retained boundaries strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let Some(ring) = &self.staging.states.rewind else {
-            return 0;
-        };
-        let live_is_last = ring
-            .entries
-            .back()
-            .is_some_and(|last| last.cut == self.cut());
-        (ring.entries.len() - ring.hidden - usize::from(live_is_last)).min(ring.field_limit)
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Move to the requested older cut and discard newer entries. From a
@@ -676,31 +637,11 @@ impl NativeSession<Md> {
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.check_load()?;
-        let older = self.rewind_available();
-        if fields == 0 || fields > older {
-            return Err(StateError::Invalid);
-        }
-        let live_is_last = self
-            .staging
-            .states
-            .rewind
-            .as_ref()
-            .and_then(|ring| ring.entries.back())
-            .is_some_and(|last| last.cut == self.cut());
         let states = &mut self.staging.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let target = ring.entries.len() - usize::from(live_is_last) - fields;
-        let image = ring.restore(target)?;
-        self.system
-            .decode(&image, &mut states.scratch)
-            .map_err(positional_error)?;
-        self.next_index = ring.entries[target].index;
-        let picture = ring.entries[target]
-            .picture
-            .as_ref()
-            .and_then(|picture| picture.restore());
-        ring.drop_newer(target);
-        ring.fork();
+        let history = states.rewind.as_mut().ok_or(StateError::Invalid)?;
+        let picture = history.rewind(&mut self.system, fields)?;
+        self.next_index = history.index();
+        let picture = picture.and_then(|picture| picture.restore());
         states.undo = None;
         self.integrity_gate.invalidate_cold_boot();
         self.restored_rewind_timeline();
@@ -1117,8 +1058,8 @@ impl crate::GgPairSession {
 }
 
 impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
-    /// Start a fresh rewind ring with at most this many stored payload bytes
-    /// and 600 fields of history. Returns false if a keyframe exceeds the limit.
+    /// Start a fresh history of at most this many bytes and 600 fields. Returns
+    /// false if one state exceeds the limit.
     /// The caller can capture the current cut immediately if it is a boundary.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
         if !self.configure_rewind(byte_limit, DEFAULT_FIELDS) {
@@ -1128,24 +1069,16 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         true
     }
 
-    /// Start a ring bounded by payload bytes and the number of older cuts.
+    /// Set the byte and older-cut limits, and keep the history that fits them.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.positional_len() + core::mem::size_of::<Entry<FieldPicture>>() > byte_limit
-            || self.check_load().is_err()
-        {
+        if self.positional_len() >= byte_limit || self.check_load().is_err() {
             return false;
         }
-        if let Some(ring) = &mut self.staging.states.rewind
-            && ring.byte_limit == byte_limit
-        {
-            let field_limit = field_limit.min(usize::MAX - 1);
-            let increase = field_limit.saturating_sub(ring.field_limit);
-            ring.hidden = ring.hidden.saturating_sub(increase);
-            ring.field_limit = field_limit;
-            ring.trim_length();
-            return true;
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.set_limits(byte_limit, field_limit);
+        } else {
+            self.staging.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
         }
-        self.staging.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
         true
     }
 
@@ -1154,8 +1087,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.staging.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.forget();
         }
     }
 
@@ -1163,17 +1096,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     /// budget has shortened the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.staging
-            .states
-            .rewind
-            .as_ref()
-            .map_or((0, 0, false), |ring| {
-                (
-                    ring.entries.len(),
-                    ring.payload_bytes(),
-                    ring.memory_limited,
-                )
-            })
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current field boundary once. The capture is immediately
@@ -1186,26 +1110,18 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             return Ok(None);
         }
         let cut = self.cut();
-
-        let ring = self.staging.states.rewind.as_ref();
-        if ring.is_none_or(|r| r.entries.back().is_some_and(|last| last.cut == cut)) {
+        let history = self.staging.states.rewind.as_ref();
+        if history.is_none_or(|history| history.ends_at(cut)) {
             return Ok(None);
         }
         let picture = self
             .native_composite()
             .and_then(|frame| FieldPicture::new(&frame))
             .map(Arc::new);
-        let len = self.positional_len();
-        let states = &mut self.staging.states;
-        let Some(ring) = &mut states.rewind else {
+        let Some(history) = &mut self.staging.states.rewind else {
             return Ok(None);
         };
-        ring.capture(
-            &mut self.system,
-            &mut states.scratch,
-            (self.next_index, len),
-            picture,
-        )
+        history.capture_numbered(&mut self.system, self.next_index, picture)
     }
 
     /// Accept a compressed capture only while its branch and entry are live.
@@ -1214,20 +1130,14 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
     /// Retained boundaries strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let Some(ring) = &self.staging.states.rewind else {
-            return 0;
-        };
-        let live_is_last = ring
-            .entries
-            .back()
-            .is_some_and(|last| last.cut == self.cut());
-        (ring.entries.len() - ring.hidden - usize::from(live_is_last)).min(ring.field_limit)
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Move to the requested older cut and discard newer entries. From a
@@ -1237,30 +1147,10 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.check_load()?;
-        let older = self.rewind_available();
-        if fields == 0 || fields > older {
-            return Err(StateError::Invalid);
-        }
-        let live_is_last = self
-            .staging
-            .states
-            .rewind
-            .as_ref()
-            .and_then(|ring| ring.entries.back())
-            .is_some_and(|last| last.cut == self.cut());
         let states = &mut self.staging.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let target = ring.entries.len() - usize::from(live_is_last) - fields;
-        let image = ring.restore(target)?;
-        self.system
-            .decode(&image, &mut states.scratch)
-            .map_err(positional_error)?;
-        let entry = &ring.entries[target];
-        let picture = entry.picture.clone();
-        self.next_index = entry.index;
-
-        ring.drop_newer(target);
-        ring.fork();
+        let history = states.rewind.as_mut().ok_or(StateError::Invalid)?;
+        let picture = history.rewind(&mut self.system, fields)?;
+        self.next_index = history.index();
         states.undo = None;
         self.integrity_gate.invalidate_cold_boot();
         self.restored_timeline();
