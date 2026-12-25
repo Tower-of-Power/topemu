@@ -337,7 +337,7 @@ fn rewind_keeps_mvs_saves_attached_and_writes_restored_and_second_save() {
     let settings = ResolvedNeoGeoSettings::new(Board::Mvs, NeoGeoFirmwareClass::Stock);
     let mut session =
         NeoGeoSession::boot_with_saves(Board::Mvs, fw, Some(cart), start, settings).unwrap();
-    let read_backup0 = |store: &Store<MemFiles>| {
+    let read_backup0 = |store: &mut Store<MemFiles>| {
         let loaded = store.load(Some(CAB_1), Some(CARD_1), &[]).unwrap();
         let (body, _) = CabinetBody::open(loaded.cabinet.as_deref().unwrap()).unwrap();
         body.backup[0]
@@ -351,7 +351,7 @@ fn rewind_keeps_mvs_saves_attached_and_writes_restored_and_second_save() {
         session.saves.as_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Committed)
     );
-    assert_eq!(read_backup0(&store), 0xff);
+    assert_eq!(read_backup0(&mut store), 0xff);
     let mut file_bytes = BytesSink(Vec::new());
     session
         .save_state(StateContext::File, &mut file_bytes)
@@ -373,7 +373,7 @@ fn rewind_keeps_mvs_saves_attached_and_writes_restored_and_second_save() {
         session.saves.as_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Committed)
     );
-    assert_eq!(read_backup0(&store), 0xef);
+    assert_eq!(read_backup0(&mut store), 0xef);
 
     // Rewind restores the earlier image and writes it immediately without detaching.
     session.rewind(1).unwrap();
@@ -383,7 +383,7 @@ fn rewind_keeps_mvs_saves_attached_and_writes_restored_and_second_save() {
         session.saves.as_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Committed)
     );
-    assert_eq!(read_backup0(&store), 0xff);
+    assert_eq!(read_backup0(&mut store), 0xff);
 
     // Second in-game save (P1 button B active-low -> 0xdf) reaches disk.
     session
@@ -400,7 +400,7 @@ fn rewind_keeps_mvs_saves_attached_and_writes_restored_and_second_save() {
         session.saves.as_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Committed)
     );
-    assert_eq!(read_backup0(&store), 0xdf);
+    assert_eq!(read_backup0(&mut store), 0xdf);
 
     // External savestate load still detaches and notifies once.
     session
@@ -410,7 +410,7 @@ fn rewind_keeps_mvs_saves_attached_and_writes_restored_and_second_save() {
     assert!(session.take_save_notice().is_some());
     assert!(session.take_save_notice().is_none());
     assert!(session.save_write().is_none());
-    assert_eq!(read_backup0(&store), 0xdf);
+    assert_eq!(read_backup0(&mut store), 0xdf);
 }
 
 /// Compared here, so that a failure does not print two whole states.

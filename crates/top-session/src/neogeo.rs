@@ -1036,6 +1036,13 @@ impl NeoGeoSession {
         Some(saves.confirm(system, anchor))
     }
 
+    /// Replace any queued future images with the restored cut after a rewind.
+    pub(crate) fn confirm_restored_saves(&mut self) {
+        if let Some(saves) = &mut self.saves {
+            saves.confirm_restored(&self.system, self.save_anchor);
+        }
+    }
+
     /// Offer the next confirmed persistence job (or in-flight retry) to the host.
     pub fn save_write(&mut self) -> Option<&crate::neogeo_persist::Job> {
         if self.saves_detached() {

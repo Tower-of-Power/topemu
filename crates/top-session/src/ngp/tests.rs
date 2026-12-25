@@ -713,7 +713,7 @@ fn rewind_steps_back_exactly_and_keeps_saves_attached() {
             Some(&loaded),
         )
     };
-    let read_work_byte = |store: &Store<MemFiles>, offset: usize| {
+    let read_work_byte = |store: &mut Store<MemFiles>, offset: usize| {
         let loaded = store.load(Model::Ngpc as u8, key).unwrap();
         let (body, _) = ProfileBody::open(loaded.profile.as_deref().unwrap()).unwrap();
         body.work[offset]
@@ -767,7 +767,7 @@ fn rewind_steps_back_exactly_and_keeps_saves_attached() {
         d.saves_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Committed)
     );
-    assert_eq!(read_work_byte(&store, 0x10), 0x77);
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x77);
     assert!(!d.saves_mut().unwrap().detached());
 
     d.rewind(1).unwrap();
@@ -780,7 +780,7 @@ fn rewind_steps_back_exactly_and_keeps_saves_attached() {
         d.saves_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Committed)
     );
-    assert_eq!(read_work_byte(&store, 0x10), 0x00);
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x00);
 
     d.set_cheats(top_cheats::Patches::from_patches([
         top_cheats::Patch::RamByte {
@@ -793,7 +793,7 @@ fn rewind_steps_back_exactly_and_keeps_saves_attached() {
         d.saves_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Committed)
     );
-    assert_eq!(read_work_byte(&store, 0x10), 0x88);
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x88);
 
     d.load_state(StateContext::File, StateSource::Bytes(&state_file))
         .unwrap();
@@ -805,7 +805,7 @@ fn rewind_steps_back_exactly_and_keeps_saves_attached() {
         d.saves_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Idle)
     );
-    assert_eq!(read_work_byte(&store, 0x10), 0x88);
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x88);
 }
 
 #[test]

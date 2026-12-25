@@ -910,7 +910,7 @@ impl LynxLinkSession {
     /// Refuses claims and incompatible or corrupt checkpoints.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         self.check_edit().map_err(|_| StateError::Refused)?;
-        self.restore(bytes, true)
+        self.restore(bytes)
     }
 
     /// The notice that cartridge storage is no longer written, once per session.
@@ -939,7 +939,7 @@ impl LynxLinkSession {
     /// Refuses claims and incompatible or corrupt checkpoints.
     pub fn rewind(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         self.check_edit().map_err(|_| StateError::Refused)?;
-        self.restore(bytes, false)?;
+        self.restore_with(bytes, false)?;
         if !self.detached && self.active_integrity_claim() != Some(IntegrityClaim::Verify) {
             for (seat, host) in LynxSeat::ALL.into_iter().zip(&mut self.seats) {
                 host.confirm_restored(&mut self.system, seat);
@@ -948,7 +948,11 @@ impl LynxLinkSession {
         Ok(())
     }
 
-    fn restore(&mut self, bytes: &[u8], detach: bool) -> Result<(), StateError> {
+    fn restore(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.restore_with(bytes, true)
+    }
+
+    fn restore_with(&mut self, bytes: &[u8], detach: bool) -> Result<(), StateError> {
         self.system
             .lynx_link_decode(bytes, &mut self.scratch)
             .map_err(positional_error)?;

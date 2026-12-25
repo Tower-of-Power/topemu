@@ -535,9 +535,7 @@ impl crate::NeoGeoSession {
         history.back_to(&mut self.system, target)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
-        if let Some(saves) = &mut self.saves {
-            saves.confirm_restored(&self.system, self.save_anchor);
-        }
+        self.confirm_restored_saves();
         Ok(())
     }
 }
