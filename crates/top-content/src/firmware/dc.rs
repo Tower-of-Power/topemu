@@ -42,7 +42,7 @@ mod tests {
             assert_eq!(known.slot, Slot::DcBoot);
             assert!(identify(LEN + 1, sha1).is_none());
         }
-        let unknown = Dump::identify("dc_boot.bin".into(), &vec![0; LEN as usize], &[]);
+        let unknown = Dump::identify("dc_boot.bin".into(), &vec![0; 0x20_0000], &[]);
         assert!(unknown.validate_slot(Slot::DcBoot).is_err());
     }
 }

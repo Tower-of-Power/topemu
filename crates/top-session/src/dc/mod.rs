@@ -198,7 +198,8 @@ impl DcSession {
 
     #[must_use]
     pub const fn ticks_per_second() -> NonZeroU64 {
-        NonZeroU64::new(DcTimebase::TICKS_PER_SECOND).unwrap()
+        const RATE: NonZeroU64 = NonZeroU64::new(DcTimebase::TICKS_PER_SECOND).unwrap();
+        RATE
     }
 
     #[must_use]

@@ -272,7 +272,7 @@ pub(crate) mod tests {
 
     /// A console with a synthetic 2 MiB boot ROM that loops in place, and no disc.
     pub(crate) fn synthetic(folders: &Folders, config: &Config) -> Staged {
-        let mut bytes = vec![0u8; firmware::dc::LEN as usize];
+        let mut bytes = vec![0u8; 0x20_0000];
         // BRA -2; NOP.
         bytes[0..4].copy_from_slice(&[0xFE, 0xAF, 0x09, 0x00]);
         let key = content_key::dc_disc([0x44; 32]);

@@ -238,7 +238,7 @@ pub(crate) mod tests {
 
     /// A console with a 2 MiB boot ROM that loops in place, and no disc.
     pub(crate) fn start() -> DcStart {
-        let mut bytes = vec![0u8; dc::LEN as usize];
+        let mut bytes = vec![0u8; 0x20_0000];
         // BRA -2; NOP (tight idle loop at reset vector 0xA000_0000).
         bytes[0..4].copy_from_slice(&[0xFE, 0xAF, 0x09, 0x00]);
         DcStart {
@@ -272,7 +272,7 @@ pub(crate) mod tests {
             assert!(text.contains(sha1), "{text}");
         }
         let path = dir.path().join("private-name.bin");
-        std::fs::write(&path, vec![0; dc::LEN as usize]).unwrap();
+        std::fs::write(&path, vec![0; 0x20_0000]).unwrap();
         assert_eq!(
             resolve_firmware(None, dir.path()).err().unwrap(),
             FirmwareError::Missing
