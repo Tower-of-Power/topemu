@@ -87,6 +87,8 @@ error-ambiguous-family = The cartridge could be for { $first } or { $second }. C
 error-unidentified = { -product-name } could not identify this cartridge. If you know which system it is for, choose its cartridge system and open it again.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = The battery save does not fit this cartridge. Move { $path } aside to start without it.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = The save file { $path } has the wrong size for this game, so the game was not started. Without it, the game starts with no saves and the file stays as it is.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = The 2,048-byte SVP internal ROM at { $path } could not be used. Choose its file in Settings → BIOS.
 
@@ -130,7 +132,7 @@ save-detached-locked = Another running game uses this save file, so the game's o
 # Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
 save-detached-replaced = Another program changed the save file, so the game's own saves are no longer written to it. To write the saves you have now to the file, choose “Keep these saves” in the Game menu. To use the changed file, start the game again.
 # Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
-save-detached-unfit = The save file has the wrong size or format for this game, so it stays as it was and the game's own saves are no longer written to it. Save a state to keep new progress.
+save-detached-unfit = The save file has the wrong size or format for this game, so it stays as it was and the game's own saves are not written to it. To write the saves you have now to the file, choose “Keep these saves” in the Game menu. A copy of the old file is kept.
 # Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
 save-keep-done = The game's saves go to their file again
 # Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.

@@ -29,7 +29,10 @@ use top_runtime::{
 use top_session::vb::{OPTION_KEYS, PackFault, VB_PACKS_KEY, vb_option_schema};
 use top_ui::settings::DataFolder;
 
-use super::{Launch, Refusal, Staged};
+use super::{
+    Launch, Refusal, Staged,
+    unfit_save::{self, UnfitSave},
+};
 use crate::{
     folders::Folders,
     load_error::{self, Problem},
@@ -50,6 +53,7 @@ pub(crate) fn options() -> Vec<OptionDef> {
 pub(crate) struct VbStart {
     options: Vec<(String, String)>,
     colours: Arc<Search>,
+    pub(super) unfit: Option<UnfitSave>,
 }
 
 impl VbStart {
@@ -64,6 +68,7 @@ impl VbStart {
         Self {
             options: options.collect(),
             colours: Arc::default(),
+            unfit: None,
         }
     }
 
@@ -119,6 +124,7 @@ impl VbStart {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let chosen = self.options.clone();
         let colours = self.colours.clone();
+        let saves = saves.map(|path| unfit_save::folder(path, self.unfit.as_ref()));
         Runtime::spawn_with(clock, None, options, move |_| {
             let mut console = rt::open(rom.into(), saves, chosen)?;
             if let Some(pack) = &colours.pack {
@@ -136,13 +142,10 @@ fn file_name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// Why a cartridge did not start. `save` is its save file.
-pub(super) fn refused(error: &io::Error, save: &Path, source: &Path) -> Problem {
+/// Why a cartridge did not start.
+pub(super) fn refused(error: &io::Error, source: &Path) -> Problem {
     match error.get_ref().and_then(|inner| inner.downcast_ref()) {
         Some(LaunchError::Pak(PakError::RomSize(size))) => Problem::vb_cartridge(*size),
-        Some(LaunchError::Pak(PakError::SaveSize(size))) => {
-            load_error::battery_size(save, *size, DEFAULT_RAM_BYTES)
-        }
         _ => load_error::from_start(error, source),
     }
 }
@@ -162,15 +165,11 @@ pub(super) fn stage(
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let files = super::own_save_files(folders, config, Family::VirtualBoy, &key);
     let mut start = VbStart::new(config, &key);
-    // A trial boot, so that a refusal leaves the running game alone.
-    let saved = super::read_save(&files.save)
+    start.unfit = UnfitSave::find(&files.save, DEFAULT_RAM_BYTES)
         .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?;
-    rt::boot(
-        bytes.as_slice().into(),
-        saved.as_deref(),
-        start.options.clone(),
-    )
-    .map_err(|error| refuse(refused(&error, &files.save, &source.path)))?;
+    // A trial boot, so that a refusal leaves the running game alone.
+    rt::boot(bytes.as_slice().into(), None, start.options.clone())
+        .map_err(|error| refuse(refused(&error, &source.path)))?;
     let packs = folders.path(DataFolder::Packs, config);
     start.colours = Arc::new(vb_pack::find(&bytes, Some(&source.path), &packs));
 
@@ -235,15 +234,18 @@ mod tests {
         // The runtime names the file the same way for a headless run.
         assert_eq!(save.file_name().unwrap(), &*rt::save_filename(&rom));
 
-        // A save of another size is refused, named and left as it is.
+        // A save of another size is refused and named, until the player
+        // leaves it out.
         fs::create_dir_all(save.parent().unwrap()).unwrap();
         fs::write(save, [1; 12]).unwrap();
-        let refusal = stage_file(&Config::default(), dir.path(), rom)
-            .err()
-            .expect("12 bytes are no save");
-        assert!(refusal.problem.detail.contains("found 12"));
-        assert!(refusal.problem.detail.contains("8192"));
-        assert_eq!(fs::read(save).unwrap(), [1; 12]);
+        let mut staged = stage_file(&Config::default(), dir.path(), rom)
+            .unwrap_or_else(|refusal| panic!("{}", refusal.problem.summary));
+        let problem = staged.unfit_save().expect("12 bytes are no save");
+        assert!(problem.summary.contains(save.to_str().unwrap()));
+        assert!(problem.detail.contains("found 12"));
+        assert!(problem.detail.contains("8192"));
+        staged.leave_unfit_save();
+        assert!(staged.unfit_save().is_none());
     }
 
     #[test]
