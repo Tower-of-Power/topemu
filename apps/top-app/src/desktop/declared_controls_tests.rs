@@ -1320,15 +1320,7 @@ fn every_declared_device_keys_passes_k7_and_k8() {
     use top_runtime::family::FAMILIES;
     use top_ui::{Modifiers, shell::KeyboardShortcut};
 
-    // Pre-existing defaults on main that overlap with `Hotkeys::default()`.
-    const KNOWN_HOTKEY_OVERLAPS: &[(&str, &str, u16)] = &[
-        ("a5200-keypad", "pause", 0x13),
-        ("a5200-keypad", "hash", 0x63),
-        ("intv-hand", "clear", 0x63),
-    ];
-
     let shortcuts = top_ui::shell::Hotkeys::default();
-    let mut seen_overlaps = BTreeSet::new();
 
     for &(family, runtime) in FAMILIES {
         let ports = runtime.ports();
@@ -1367,18 +1359,14 @@ fn every_declared_device_keys_passes_k7_and_k8() {
                             keys.key,
                             key.key
                         );
-                        if let Some(ui_key) = top_platform_sdl::ui_key_for_usage(usage)
-                            && let Some(action) =
-                                shortcuts.action(KeyboardShortcut::new(Modifiers::NONE, ui_key))
-                        {
-                            let entry = (keys.key, key.key, usage);
-                            assert!(
-                                KNOWN_HOTKEY_OVERLAPS.contains(&entry),
-                                "K8: {family:?} {}.{} quick default {usage:#04x} collides with hotkey {action:?}",
+                        if let Some(ui_key) = top_platform_sdl::ui_key_for_usage(usage) {
+                            assert_eq!(
+                                shortcuts.action(KeyboardShortcut::new(Modifiers::NONE, ui_key)),
+                                None,
+                                "K8: {family:?} {}.{} quick default {usage:#04x} collides with a hotkey",
                                 keys.key,
                                 key.key
                             );
-                            seen_overlaps.insert(entry);
                         }
                     }
                 }
@@ -1402,9 +1390,4 @@ fn every_declared_device_keys_passes_k7_and_k8() {
             }
         }
     }
-    let expected: BTreeSet<_> = KNOWN_HOTKEY_OVERLAPS.iter().copied().collect();
-    assert_eq!(
-        seen_overlaps, expected,
-        "stale entry in KNOWN_HOTKEY_OVERLAPS"
-    );
 }

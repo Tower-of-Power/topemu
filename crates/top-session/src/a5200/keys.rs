@@ -47,7 +47,7 @@ pub const A5200_KEYPAD: DeviceKeys = DeviceKeys {
         key(Key::Six, "digit-6", "6", [0x23, 0x5e]),
         KeySpec {
             hint: Hint::Pad(2),
-            ..key(Key::Pause, "pause", "Pause", [0x13, 0])
+            ..key(Key::Pause, "pause", "Pause", [0; 2])
         },
         key(Key::Seven, "digit-7", "7", [0x24, 0x5f]),
         key(Key::Eight, "digit-8", "8", [0x25, 0x60]),
@@ -55,7 +55,7 @@ pub const A5200_KEYPAD: DeviceKeys = DeviceKeys {
         key(Key::Reset, "reset", "Reset", [0; 2]),
         key(Key::Star, "star", "*", [0x2f, 0x55]),
         key(Key::Zero, "digit-0", "0", [0x27, 0x62]),
-        key(Key::Hash, "hash", "#", [0x30, 0x63]),
+        key(Key::Hash, "hash", "#", [0x30, 0x57]),
     ],
     characters: &[],
     serial: false,
