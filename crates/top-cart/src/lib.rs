@@ -186,6 +186,8 @@ pub mod pce;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
+#[cfg(feature = "identify")]
+pub mod releases;
 mod reset_pair;
 pub mod skunkboard;
 mod slot;

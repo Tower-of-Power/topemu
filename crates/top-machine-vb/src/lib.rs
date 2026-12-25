@@ -60,6 +60,12 @@
 //!    output capacitor, a first-order high-pass filter at about 7.2 Hz. One
 //!    frame is 416 2/3 processor clocks, and all of it is integer arithmetic.
 //!    The output level is a project choice (U-4132).
+//! 10. **What drew the picture.** A run can tell a [`Tap`] the origin of each
+//!     dot ([`top_vip::origin`]) and the columns of each eye, so that a
+//!     presentation can colour the picture. This is a presentation fact only:
+//!     nothing in the machine reads it back, and it never reaches a saved
+//!     state, a movie, a digest or a comparison of two runs. A run for
+//!     nobody draws with code of its own that has none of this.
 //!
 //! ## What is not written yet
 //!
@@ -85,7 +91,7 @@ mod run_tests;
 #[cfg(test)]
 mod tests;
 
-pub use output::{Eye, FrameTarget, Sound};
+pub use output::{Eye, EyeColumn, FrameTarget, Sound, Tap};
 pub use run::{CLOCK, LaunchError, VirtualBoy, VirtualBoyExt};
 pub use state::{Parameters, Scalars};
 pub use top_vb::pad::button;

@@ -7,7 +7,10 @@ use top_cart::vb::Pak;
 use top_v810::{Beat, Bus, BusResult, Event, Grant, InterruptLines, NvcCpu, Space, WordBus};
 use top_vb::map::{Interrupt, Requests};
 use top_vb::pad::button;
-use top_vip::{Column, LEFT_END, RIGHT_END};
+use top_vip::{
+    Column, LEFT_END, RIGHT_END, Vip,
+    origin::{OriginBlock, Tracer},
+};
 use top_vsu::CPU_CLOCKS_PER_CLOCK;
 
 use crate::{
@@ -29,6 +32,14 @@ impl Bus for Wiring {
 
 /// Where a machine puts what the chips produce.
 pub trait Output {
+    /// Whether [`Self::pass`] and [`Self::origins`] are called. The chip
+    /// then draws with code of its own.
+    const ORIGINS: bool = false;
+
+    /// A drawing pass into this frame-buffer pair starts.
+    fn pass(&mut self, _pair: u8, _vip: &Vip) {}
+    /// What drew the dots of one block of one eye ([`top_vip::origin`]).
+    fn origins(&mut self, _pair: u8, _right: bool, _block: u8, _rows: &OriginBlock) {}
     /// The display shows one column of one eye.
     fn column(&mut self, _column: &Column) {}
     /// The window of one eye ends (behaviour 8). A frame that is not shown
@@ -193,16 +204,48 @@ impl Machine {
                 output.sample(sides);
             });
         }
-        self.parts.vip.run(1, |column| {
-            self.picture.store(column);
-            output.column(column);
-        });
+        self.show(output);
         let right = match self.parts.vip.state().phase {
             LEFT_END => false,
             RIGHT_END => true,
             _ => return,
         };
-        output.eye(&Eye::new(self.clock, right, &self.picture));
+        let pair = self.parts.vip.state().shown;
+        output.eye(&Eye::new(self.clock, right, pair, &self.picture));
         self.picture.clear();
+    }
+
+    /// Advance the video chip by one processor clock.
+    fn show<O: Output>(&mut self, output: &mut O) {
+        let mut screen = Screen {
+            picture: &mut self.picture,
+            output,
+        };
+        if O::ORIGINS {
+            self.parts.vip.run_traced(1, &mut screen);
+        } else {
+            self.parts.vip.run(1, |column| screen.column(column));
+        }
+    }
+}
+
+/// Keeps the columns of the open window and passes on what the chip draws.
+struct Screen<'a, O> {
+    picture: &'a mut Picture,
+    output: &'a mut O,
+}
+
+impl<O: Output> Tracer for Screen<'_, O> {
+    fn column(&mut self, column: &Column) {
+        self.picture.store(column);
+        self.output.column(column);
+    }
+
+    fn pass(&mut self, pair: u8, vip: &Vip) {
+        self.output.pass(pair, vip);
+    }
+
+    fn block(&mut self, pair: u8, right: bool, block: u8, rows: &OriginBlock) {
+        self.output.origins(pair, right, block, rows);
     }
 }

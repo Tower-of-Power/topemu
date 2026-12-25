@@ -787,6 +787,8 @@ struct Running {
     last_port_two_device: Option<u32>,
     /// The launched ROM's hash and sidecar labels for the diagnostic prompt.
     guest_rom: Option<guest::GuestRom>,
+    /// What tells the player's own build from a released game.
+    guest_image: guest::GuestImage,
     /// Active hosted libretro core state, when running a third-party core.
     hosted: Option<libretro::HostedCoreState>,
 }

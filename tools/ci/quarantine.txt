@@ -15,3 +15,5 @@ top-app desktop::tests::gg_link_desktop_runs_both_pads_crops_focus_reset_and_res
 top-run measurement::tests::a_branch_loop_matches_its_bus_timing_across_a_field_cut #4331
 top-app mf1 #4332
 top-run cli_play_matches_exact_at_seeded_cuts #4331
+top-run measurement::tests::boot_comm_measurements_match_counters_and_one_step_exact #4331
+top-run boot_comm_measurements_match_unobserved_play #4331
