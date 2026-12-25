@@ -849,7 +849,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 9);
+    assert_eq!(system.ngp_state_identity().1, 10);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
@@ -1477,7 +1477,7 @@ fn snes_board_identity() {
         .unwrap()
     };
     let ntsc = build(Board::Ntsc3Chip213).snes_state_identity();
-    assert_eq!(ntsc.1, 2);
+    assert_eq!(ntsc.1, 3);
     assert_ne!(
         ntsc.0,
         build(Board::Ntsc3Chip21332040).snes_state_identity().0

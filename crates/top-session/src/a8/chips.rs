@@ -10,7 +10,7 @@ use top_host_api::{
     GtiaRenderFrame, GtiaRenderOptions, GtiaView, PokeyMix, PokeyPotView, PokeyView,
 };
 
-use super::{A8Crop, A8Session, VideoStandard, palette::a8_pal_colour};
+use super::{A8Session, VideoStandard, palette::a8_pal_colour};
 use crate::a5200::{
     display_list, dma,
     gtia::{self, Render},
@@ -48,10 +48,7 @@ impl A8Session {
         let layout = self.system.machine().antic_memory_layout();
         let picture = self.retained_picture().and_then(|picture| {
             (Some(picture.field?.index) == frame).then(|| A5200DisplayPicture {
-                top_line: match self.settings.crop {
-                    A8Crop::Active => 8,
-                    A8Crop::FullRaster => 0,
-                },
+                top_line: self.settings.crop.top_line(),
                 width: picture.width,
                 height: picture.height,
                 xrgb: picture.pixels.to_vec(),

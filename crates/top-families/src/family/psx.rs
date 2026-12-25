@@ -16,5 +16,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
 pub const FAMILY: FamilyDecl = FamilyDecl {
     key: "psx",
     label: "PlayStation",
+    single_file: false,
     ..FamilyDecl::BASE
 };

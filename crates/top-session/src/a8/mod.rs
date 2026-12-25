@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
@@ -210,8 +210,8 @@ pub struct A8Staging {
     generation: u64,
     recording: Option<A8Movie>,
     playback: Option<movie::Playback>,
-    rewind: VecDeque<(Time, Slot<Machine>)>,
-    rewind_capacity: usize,
+    /// Bounded by its fields alone.
+    rewind: Option<crate::history::History<Machine>>,
 }
 
 struct Prediction {
@@ -280,8 +280,7 @@ impl SessionSystem for System<A8> {
             generation: 0,
             recording: None,
             playback: None,
-            rewind: VecDeque::new(),
-            rewind_capacity: 0,
+            rewind: None,
         }
     }
 
@@ -454,7 +453,7 @@ impl A8Session {
         Some(match (key, value) {
             (A8_CROP_KEY, "active" | "full") => {
                 self.set_crop(if value == "full" {
-                    A8Crop::FullRaster
+                    A8Crop::Overscan
                 } else {
                     A8Crop::Active
                 });

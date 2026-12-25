@@ -25,6 +25,7 @@
 //! | [`sockets`] | the two controller ports and card slots, joined to that port |
 //! | [`pad`] | the digital pad |
 //! | [`card`] | the memory card |
+//! | [`card_files`] | the files on a memory card, for a host |
 //! | [`sio1`] | the serial port |
 //! | [`expansion`] | parallel port, boot status register, debug serial chip |
 //! | [`firmware`] | the known firmware images |
@@ -57,6 +58,7 @@
 )]
 
 pub mod card;
+pub mod card_files;
 pub mod clock;
 pub mod dma;
 pub mod expansion;

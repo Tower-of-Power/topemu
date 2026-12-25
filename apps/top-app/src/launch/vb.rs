@@ -8,17 +8,16 @@ use std::{
 };
 
 use top_content::{
-    FamilyResolution, Source,
+    Family, FamilyResolution, Source,
     vb::{DEFAULT_RAM_BYTES, LaunchError, PakError},
 };
 use top_host_api::OptionDef;
 use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, launch::vb as rt};
 use top_session::vb::{OPTION_KEYS, vb_option_schema};
-use top_ui::settings::DataFolder;
 
 use super::{Launch, Refusal, Staged};
 use crate::{
-    folders::{Folders, GameFiles},
+    folders::Folders,
     load_error::{self, Problem},
 };
 
@@ -89,7 +88,7 @@ pub(super) fn stage(
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
-    let files = save_files(folders, config, &key);
+    let files = super::own_save_files(folders, config, Family::VirtualBoy, &key);
     let start = VbStart::new(config, &key);
     // A trial boot, so that a refusal leaves the running game alone.
     let saved = super::read_save(&files.save)
@@ -120,17 +119,6 @@ pub(super) fn stage(
         save_enabled: true,
         bytes,
     })
-}
-
-/// The battery RAM and the savestates of one game.
-pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
-    let saves = folders.path(DataFolder::Saves, config);
-    let states = folders.path(DataFolder::States, config);
-    GameFiles {
-        save: saves.join(format!("vb-{key}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("vb-{key}.slot{}.state", i + 1))),
-        notice: None,
-    }
 }
 
 #[cfg(test)]

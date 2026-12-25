@@ -53,7 +53,7 @@ pub use signals::signal_view;
 
 use debug::Step;
 use present::Picture;
-use timeline::History;
+use timeline::Timeline;
 
 const MAGIC: &[u8; 8] = b"TOPODY1\x01";
 const HZ: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
@@ -81,7 +81,7 @@ pub struct OdysseySession {
     digest: Option<u64>,
     step: Option<Step>,
     next_rule: top_host_api::RuleId,
-    history: History,
+    history: Option<Timeline>,
     devices: [Vec<PortDevice>; 3],
     options: Vec<OptionDef>,
     info: CoreInfo,
@@ -96,7 +96,7 @@ impl OdysseySession {
         let system = Odyssey::power_on(config, instance)?;
         Ok(Self {
             recovery: Box::new(system.slot()),
-            history: History::new(system.state_scratch()),
+            history: None,
             system,
             instance,
             capture: Capture::with_capacity(MAX_ROWS, MAX_SPANS, MAX_SPANS),
@@ -253,7 +253,9 @@ impl OdysseySession {
         self.system
             .odyssey_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
-        self.history.clear();
+        if let Some(history) = &mut self.history {
+            history.forget();
+        }
         self.after_restore();
         Ok(())
     }
@@ -277,7 +279,9 @@ impl OdysseySession {
         self.carry_controls(&mut system)?;
         *self.recovery = system.slot();
         self.system = system;
-        self.history.clear();
+        if let Some(history) = &mut self.history {
+            history.restart(&self.system);
+        }
         self.after_restore();
         Ok(())
     }
