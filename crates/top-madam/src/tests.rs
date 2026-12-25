@@ -2042,16 +2042,62 @@ fn cel_packed_alsc_super_clipping() {
 }
 
 #[test]
+fn cel_depth_code_0_clears_a_screen_like_1_bpp() {
+    // One stretched sample covers 320 x 240, as a retail title clears its
+    // screens (spec note 6). The row is 17 samples wide and the rest clips.
+    let clear = |depth: u32, linear: u32| {
+        let mut madam = Madam::power_on(MadamRevision::Green);
+        let mut dram = new_dram();
+        let mut vram = new_vram();
+        setup_cel_fb(&mut madam);
+        let plut = seed_32_entry_plut(&mut madam, &mut dram, 0x0800);
+        // The CCB must load the palette itself.
+        for idx in 0..16 {
+            madam.write_word(0x0180 + idx * 4, 0);
+        }
+        // Leftovers that the clear has to remove.
+        write_words(&mut vram, 0, &[0x6667_6869; 320 * 120]);
+        let mut ccb = build_unit_ccb(
+            ccb_flags::ACW | ccb_flags::LDPLUT | ccb_flags::BGND,
+            0x1000,
+            0x0800,
+            0,
+            0,
+            linear | depth,
+            Some(0x10),
+        );
+        ccb[6] = 320 << 20;
+        ccb[9] = 240 << 16;
+        write_words(&mut dram, 0x0200, &ccb);
+        madam.write_word(0x05A4, 0x0200);
+        madam.write_word(0x0100, 1);
+        let (end, ends) = drive_cel_to_stop(&mut madam, &mut dram, &mut vram, 10, 0, 100_000_000);
+        assert_eq!(ends.len(), 1);
+        let filled = (0..240)
+            .flat_map(|y| (0..320).map(move |x| (x, y)))
+            .filter(|&(x, y)| read_fb_pixel(&vram, 0, 320, x, y) == plut[0])
+            .count();
+        (end, filled)
+    };
+    let one_bpp = clear(1, 0);
+    assert_eq!(one_bpp.1, 320 * 240);
+    assert_eq!(clear(0, 0), one_bpp);
+    // LINEAR with depth code 0 and depth code 7 stay reserved (U-1030).
+    assert_eq!(clear(0, 1 << 4).1, 0);
+    assert_eq!(clear(7, 0).1, 0);
+}
+
+#[test]
 fn cel_reserved_bpp_and_linear_low_bpp_finish_cleanly() {
     let mut madam = Madam::power_on(MadamRevision::Green);
     let mut dram = new_dram();
     let mut vram = new_vram();
     setup_cel_fb(&mut madam);
 
-    // Reserved BPP (0, 7) and reserved LINEAR=1 with 1/2/4/6 bpp (U-1030) finish cleanly.
+    // Reserved BPP 7 and reserved LINEAR=1 below 8 bpp (U-1030) finish cleanly.
     for (idx, pre0) in [
-        0u32,
-        7,
+        7u32,
+        1 << 4,
         (1 << 4) | 1,
         (1 << 4) | 2,
         (1 << 4) | 3,
