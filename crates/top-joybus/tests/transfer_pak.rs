@@ -6,12 +6,12 @@ use top_joybus::{
 };
 
 struct SyntheticCart {
-    bytes: [u8; 0x1_0000],
+    bytes: Box<[u8]>,
 }
 
 impl Default for SyntheticCart {
     fn default() -> Self {
-        let mut bytes = [0u8; 0x1_0000];
+        let mut bytes = vec![0u8; 0x1_0000].into_boxed_slice();
         for (addr, slot) in bytes.iter_mut().enumerate() {
             *slot = ((addr >> 8) ^ addr).to_le_bytes()[0];
         }

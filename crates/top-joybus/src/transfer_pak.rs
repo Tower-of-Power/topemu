@@ -52,8 +52,8 @@
 //! 5. Reads and writes in `0xC000..=0xFFFF` reach the Game Boy cartridge only
 //!    when power is on, a cartridge is present, and `access_mode` is set.
 //!    Addresses are mapped byte-by-byte to
-//!    `(u16::from(bank) << 14) | ((address & 0x3FFF) + offset)` inside the
-//!    selected 16 KiB bank.
+//!    `(u16::from(bank) << 14) | (((address & 0x3FFF) + offset) & 0x3FFF)`,
+//!    wrapping within the selected 16 KiB bank.
 //!
 //! # Known unknowns
 //!
@@ -97,6 +97,9 @@ pub trait CartridgeSlot {
     fn write(&mut self, address: u16, value: u8);
 }
 
+/// Dummy open-bus cartridge slot (returns `0xFF` and ignores writes), for
+/// tests and callers that want an inserted-but-unmapped bus. A missing
+/// cartridge is passed as `None` instead (which reads `0x00`).
 impl CartridgeSlot for () {
     fn read(&mut self, _address: u16) -> u8 {
         0xFF

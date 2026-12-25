@@ -102,6 +102,9 @@ pub(crate) struct Plugs {
     pub controllers: [Option<Controller>; PORTS],
     pub paks: [PakState; PORTS],
     pub pak_memory: [MemBlock; PORTS],
+    // Transfer Pak state and mounted Game Boy cartridge. Intentionally not
+    // persisted in savestates yet (deferred to a follow-up PR so `PakState`,
+    // `schemas/n64.lock`, and `standalone_ids/n64.rs` stay unchanged).
     pub transfer_mounted: [bool; PORTS],
     pub transfer_paks: [TransferPak; PORTS],
     pub transfer_carts: [Option<GbCart>; PORTS],
@@ -318,10 +321,12 @@ impl Plugs {
             self.transfer_mounted[port] = false;
             self.transfer_paks[port] = TransferPak::new();
             self.transfer_carts[port] = None;
-            let contents = before.pak_memory[port].bytes();
-            let _ = with_block(&mut self.pak_memory[port], |bytes| {
-                bytes.copy_from_slice(contents);
-            });
+            if !before.transfer_mounted[port] {
+                let contents = before.pak_memory[port].bytes();
+                let _ = with_block(&mut self.pak_memory[port], |bytes| {
+                    bytes.copy_from_slice(contents);
+                });
+            }
         }
     }
 
