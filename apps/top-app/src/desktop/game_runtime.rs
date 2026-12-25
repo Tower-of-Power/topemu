@@ -8,7 +8,7 @@ use top_runtime::{
 use top_session::M68K;
 use top_ui::{
     debugger::{self, View, ViewRequest},
-    shell::{SAVE_NEEDS_PICTURE, ShellCommand},
+    shell::{SAVE_NEEDS_PICTURE, Screen, ShellCommand},
 };
 
 use super::{Desktop, Dialog, Pending, say, slots};
@@ -794,6 +794,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             Event::SaveFailed(error) => self.report(error),
+            Event::SaveDetached(notice) => self.save_detached(Screen::One, notice.detached),
             Event::MegaNetDialFailed(detail) => {
                 use std::io::Write as _;
                 let message = format!("Mega Net could not connect to {detail}");
