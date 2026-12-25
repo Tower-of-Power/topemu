@@ -66,7 +66,8 @@
 //! 2. **`Mesen2`** (commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`):
 //!    `Core/NES/Mappers/Mmc3Variants/MMC3_165.h:1-55`.
 
-use super::{KIB, Registers, Tier2Board, mmc3::Mmc3Revision};
+use super::super::mmc3::Mmc3Revision;
+use super::{KIB, Registers, Tier2Board};
 
 const LATCH_0: u8 = 1;
 const LATCH_1: u8 = 2;
