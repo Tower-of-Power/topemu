@@ -10,6 +10,7 @@ use top_core::{
 use top_host_api::{DeviceInput, DevicePath};
 
 use super::*;
+use crate::save_set::{DetachReason, SaveKey};
 
 const RETAIN: RunControl = RunControl {
     video: true,
@@ -390,7 +391,7 @@ fn a_console_without_a_disc_has_a_lid() {
 #[test]
 fn a_loaded_state_goes_on_as_before() {
     let card = vec![0x5a; CARD_LEN];
-    let cards = [None, card.first_chunk()];
+    let cards = [None, card.first_chunk().map(|card| ([7; 32], card))];
     let boot = || {
         let program = stripes(COLUMNS, NTSC_LINES, 1);
         PsxSession::boot(NTSC, program, DiscSet::default(), cards, NonZeroU64::MIN).unwrap()
@@ -443,22 +444,60 @@ fn input_acts_at_the_cut_only() {
     assert!(MediaControl::ejected(&session));
 }
 
-#[test]
-fn a_card_goes_to_its_file_until_a_state_brings_another() {
-    let blank = vec![0; CARD_LEN];
-    let card = |fill| -> Box<[u8; CARD_LEN]> {
-        vec![fill; CARD_LEN].into_boxed_slice().try_into().unwrap()
-    };
+fn card(fill: u8) -> Box<[u8; CARD_LEN]> {
+    vec![fill; CARD_LEN].into_boxed_slice().try_into().unwrap()
+}
+
+/// A console with a blank card in the first slot.
+fn with_card(unit: UnitTag) -> PsxSession {
     let program = stripes(COLUMNS, NTSC_LINES, 1);
-    let cards = [blank.first_chunk(), None];
-    let mut session =
-        PsxSession::boot(NTSC, program, DiscSet::default(), cards, NonZeroU64::MIN).unwrap();
+    let blank = card(0);
+    let cards = [Some((unit, &*blank)), None];
+    PsxSession::boot(NTSC, program, DiscSet::default(), cards, NonZeroU64::MIN).unwrap()
+}
+
+/// What a program does over many fields.
+fn write(session: &mut PsxSession, slot: usize, unit: UnitTag, fill: u8) {
+    session
+        .system
+        .psx_insert_card(slot, unit, &card(fill))
+        .unwrap();
+}
+
+fn host_event(kind: HostEventKind) -> HostEvent {
+    HostEvent { at: None, kind }
+}
+
+fn insert(slot: usize, unit: UnitTag, image: ImageDigest) -> HostEvent {
+    host_event(HostEventKind::Insert {
+        path: card_id(slot).at,
+        device: MEMORY_CARD,
+        medium: unit,
+        image,
+        protected: false,
+        away: 0,
+    })
+}
+
+fn take(slot: usize) -> HostEvent {
+    host_event(HostEventKind::Attach {
+        path: card_id(slot).at,
+        device: 0,
+    })
+}
+
+const A: UnitTag = [0xa; 32];
+const B: UnitTag = [0xb; 32];
+
+#[test]
+fn a_card_goes_to_its_file_until_a_state_brings_other_bytes() {
+    let mut session = with_card(A);
     let first = card_id(0);
     run(&mut session);
     assert_eq!(session.saves().waiting().count(), 0, "nothing was written");
     let old = session.save_bytes(StateContext::File).unwrap();
 
-    session.system.psx_set_card(0, Some(&card(1))).unwrap();
+    write(&mut session, 0, A, 1);
     assert_eq!(session.saves().waiting().count(), 0, "not at a field's end");
     run(&mut session);
     let offer = session.saves().offer(first).unwrap();
@@ -479,15 +518,118 @@ fn a_card_goes_to_its_file_until_a_state_brings_another() {
     assert_eq!(session.saves().detached(first), Some(DetachReason::Loaded));
     run(&mut session);
     assert_eq!(session.saves().offer(first), None);
+}
 
-    // The card of a state in a slot that was empty has no file.
-    session.system.psx_set_card(1, Some(&card(2))).unwrap();
-    let both = session.save_bytes(StateContext::File).unwrap();
-    let mut other = self::session(1);
-    other.load_bytes(StateContext::File, &both).unwrap();
-    run(&mut other);
-    for slot in 0..2 {
-        let why = other.saves().detached(card_id(slot));
-        assert_eq!(why, Some(DetachReason::Loaded));
+#[test]
+fn a_card_comes_out_and_goes_into_the_other_slot() {
+    let mut session = with_card(A);
+    run(&mut session);
+    write(&mut session, 0, A, 1);
+    session.push_event(take(0)).unwrap();
+    session.push_event(take(0)).unwrap();
+    assert_eq!(session.card(0), None);
+    run(&mut session);
+    assert!(session.saves().waiting().all(|waiting| waiting.out));
+    // The bytes at the cut are the last ones.
+    let last = card(1);
+    let key = SaveKey::Unit(A);
+    assert_eq!(session.saves().image(key), Some(&last[..]));
+    let image = session.saves().shelve(last.to_vec().into());
+    session.push_event(insert(1, A, image)).unwrap();
+    assert_eq!(session.card(1), Some(&last[..]));
+    run(&mut session);
+    let offer = session.saves().offer(card_id(1)).unwrap();
+    assert_eq!((offer.key, &offer.image[..]), (key, &last[..]));
+
+    // It goes out with the power on and stays out with the power off.
+    session.push_event(take(1)).unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!((session.card(0), session.card(1)), (None, None));
+}
+
+#[test]
+fn an_event_that_cannot_happen_changes_nothing() {
+    let mut session = with_card(A);
+    run(&mut session);
+    let image = session.saves().shelve(card(2).to_vec().into());
+    let short = session.saves().shelve([1, 2, 3].into());
+    let hash = session.state_hash().unwrap();
+    let with = |change: fn(&mut HostEventKind)| {
+        let mut event = insert(1, B, image);
+        change(&mut event.kind);
+        event
+    };
+    for (event, error) in [
+        (insert(1, B, [0; 32]), EventError::Refused),
+        (insert(1, B, short), EventError::Refused),
+        (insert(0, B, image), EventError::Refused),
+        // The card is in the other slot.
+        (insert(1, A, image), EventError::Refused),
+        (
+            with(|kind| {
+                if let HostEventKind::Insert { path, .. } = kind {
+                    *path = DevicePath::port(0);
+                }
+            }),
+            EventError::Unsupported,
+        ),
+        (
+            with(|kind| {
+                if let HostEventKind::Insert { protected, .. } = kind {
+                    *protected = true;
+                }
+            }),
+            EventError::Unsupported,
+        ),
+        (
+            host_event(HostEventKind::Attach {
+                path: card_id(1).at,
+                device: MEMORY_CARD,
+            }),
+            EventError::Unsupported,
+        ),
+    ] {
+        assert_eq!(session.push_event(event.clone()), Err(error), "{event:?}");
     }
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(session.saves().unit(card_id(1)), None);
+    session.push_event(insert(1, B, image)).unwrap();
+}
+
+/// ADR-0070 T3, and its acceptance test 3.
+#[test]
+fn a_state_with_another_card_is_refused_before_anything_changes() {
+    let mut session = with_card(A);
+    run(&mut session);
+    let with_a = session.save_bytes(StateContext::File).unwrap();
+    session.push_event(take(0)).unwrap();
+    run(&mut session);
+    let empty = session.save_bytes(StateContext::File).unwrap();
+    let image = session.saves().shelve(card(2).to_vec().into());
+    let refused = |session: &mut PsxSession, state: &[u8], unit| {
+        let hash = session.state_hash().unwrap();
+        let waiting: Vec<_> = session.saves().waiting().collect();
+        let error = StateError::OtherUnit {
+            at: card_id(0).at,
+            unit,
+        };
+        for context in [StateContext::File, StateContext::SameInstance] {
+            assert_eq!(session.load_bytes(context, state), Err(error));
+        }
+        assert_eq!(session.state_hash().unwrap(), hash);
+        assert!(session.saves().waiting().eq(waiting));
+    };
+    refused(&mut session, &with_a, Some(A));
+    session.push_event(insert(0, B, image)).unwrap();
+    refused(&mut session, &with_a, Some(A));
+    refused(&mut session, &empty, None);
+    assert_eq!(session.card(0), Some(&card(2)[..]));
+    assert_eq!(session.saves().detached(card_id(0)), None);
+
+    session.push_event(take(0)).unwrap();
+    session.load_bytes(StateContext::File, &empty).unwrap();
+    let blank = session.saves().shelve(card(0).to_vec().into());
+    session.push_event(insert(0, A, blank)).unwrap();
+    session.load_bytes(StateContext::File, &with_a).unwrap();
+    assert_eq!(session.saves().detached(card_id(0)), None);
 }

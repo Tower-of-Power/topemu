@@ -9,6 +9,8 @@ use top_host_api::{
     saves::SaveSize,
 };
 
+use crate::save_set::SaveKey;
+
 use super::*;
 
 const RETAIN: RunControl = RunControl {
@@ -478,8 +480,8 @@ fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
         cartridge_medium(SaveKind::Eeprom4k).unwrap(),
         card_medium(0),
     ];
-    let waiting: Vec<_> = session.saves().waiting().map(|(id, _)| id).collect();
-    assert_eq!(waiting, media);
+    let waiting: Vec<_> = session.saves().waiting().map(|w| w.key).collect();
+    assert_eq!(waiting, media.map(SaveKey::Place));
     for id in media {
         let offer = session.saves().offer(id).unwrap();
         assert!([1, 6].contains(&offer.image[0]));

@@ -27,11 +27,14 @@
 //! 4. The families before ADR-0070 keep their names, which are not made here.
 //!    [`is_slug`] refuses the beginnings that they use.
 
+use std::io;
+
 use sha2::{Digest, Sha256};
 use top_host_api::{
     DevicePath, SaveDecl,
     saves::{ClockPart, SaveForm, SaveOwner, SaveSize},
 };
+use top_session::save_set::UnitTag;
 
 use crate::content_key::hex;
 
@@ -140,16 +143,39 @@ pub fn save_files(
 /// The id is part of a file name, so none of this can change.
 #[must_use]
 pub fn default_unit(slug: &str, key: &str, at: DevicePath) -> [u8; 16] {
-    let mut hash = Sha256::new();
-    hash.update(b"topemu/unit-default/v1\0");
-    for text in [slug, key] {
-        hash.update((text.len() as u64).to_be_bytes());
-        hash.update(text);
-    }
+    let mut hash = texts(b"topemu/unit-default/v1\0", slug, key);
     hash.update(at.port.to_be_bytes());
     hash.update(at.sockets);
     let digest = hash.finalize();
     std::array::from_fn(|at| digest[at])
+}
+
+/// The id of a new unit.
+///
+/// # Errors
+/// Reports a host without random numbers.
+pub fn new_unit() -> io::Result<[u8; 16]> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(id)
+}
+
+/// What machines, states and movies know a unit by (ADR-0070 U5).
+#[must_use]
+pub fn unit_tag(slug: &str, key: &str, id: [u8; 16]) -> UnitTag {
+    let mut hash = texts(b"topemu/unit/v1\0", slug, key);
+    hash.update(id);
+    hash.finalize().into()
+}
+
+fn texts(domain: &[u8], slug: &str, key: &str) -> Sha256 {
+    let mut hash = Sha256::new();
+    hash.update(domain);
+    for text in [slug, key] {
+        hash.update((text.len() as u64).to_be_bytes());
+        hash.update(text);
+    }
+    hash
 }
 
 /// Whether the names of a family can begin so: 1 to 12 of a-z and 0-9 with a

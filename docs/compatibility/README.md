@@ -26,6 +26,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | ColecoVision | [No sweep yet](coleco.md) |
 | Mattel Intellivision | [No sweep yet](intellivision.md) |
 | Tiger Game.com | [No sweep yet](gamecom.md) |
+| Fairchild Channel F | [No sweep yet](channelf.md) |
 | Magnavox Odyssey (1972) | [Does not apply: no programs](magnavox-odyssey.md) |
 
 “Runs” means the game ran 2,700 automated fields (~45 s) with a picture and audio.
