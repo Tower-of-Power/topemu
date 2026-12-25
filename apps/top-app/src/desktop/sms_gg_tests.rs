@@ -840,6 +840,37 @@ fn native_debugger_and_vdp_panes_refresh_without_touching_the_machine() {
 }
 
 #[test]
+fn handheld_link_actions_are_inside_the_game_menu() {
+    let scratch = Scratch::new("handheld-link-menu");
+    let mut app = desktop(&scratch.0);
+    let mut time = app.clock.now().as_secs_f64();
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    assert!(!tree.nodes.iter().any(|(_, node)| {
+        [node.label(), node.value()]
+            .into_iter()
+            .flatten()
+            .any(|text| {
+                matches!(
+                    text,
+                    "Link Game Boys…" | "Link Atari Lynxes…" | "Link Game Boy Advances…"
+                )
+            })
+    }));
+    sms_ui(&mut app, &mut time, sms_ui_click(&tree, "Game"), None);
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    sms_ui(
+        &mut app,
+        &mut time,
+        sms_ui_click(&tree, "Link consoles"),
+        None,
+    );
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    for console in ["Game Boy", "Atari Lynx", "Game Boy Advance"] {
+        sms_ui_click(&tree, console);
+    }
+}
+
+#[test]
 fn gg_link_picker_cancels_and_refuses_without_replacing_the_running_game() {
     let scratch = Scratch::new("gg-link-picker");
     let mut app = desktop(&scratch.0.join("config"));
@@ -853,6 +884,13 @@ fn gg_link_picker_cancels_and_refuses_without_replacing_the_running_game() {
     let mut time = app.clock.now().as_secs_f64();
     let tree = sms_ui(&mut app, &mut time, vec![], None);
     sms_ui(&mut app, &mut time, sms_ui_click(&tree, "Game"), None);
+    let tree = sms_ui(&mut app, &mut time, vec![], None);
+    sms_ui(
+        &mut app,
+        &mut time,
+        sms_ui_click(&tree, "Link consoles"),
+        None,
+    );
     let tree = sms_ui(&mut app, &mut time, vec![], None);
     let (_, output, _) = app.layout(
         top_ui::UiInput {
