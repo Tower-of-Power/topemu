@@ -263,6 +263,29 @@ on `top-state` only, so no ticket of one chip waits for another chip.
 5. The rest of the GPU, SPU, MDEC and peripherals in parallel.
 6. Debugger and desktop, then speed.
 
+### 5.1 First start with real firmware (paused 2026-12-25)
+
+- **Works.** A North American firmware, version 3.0 (SHA-1
+  `0555c6fae8906f3f09baf5988f00e55f88e9f30b`), starts in the headless runner:
+  kernel text, grey screen, diamond logo and sound. With the volume fix, two
+  retail discs are identified as PlayStation (SHA-1
+  `3a90dbdfe671d6f101a3111ffa1373e89da9be10` and
+  `43716c707793e9a726ebb397a72d40d4cd6b0ee7`).
+- **Does not work.** The firmware stops after the logo, before the text under
+  it, with a disc or without one. No game code has run. Channel 2 follows a
+  link to address 0: the firmware changes a list that it expects the chip to
+  be still drawing. The likely cause is that drawing takes no time (V11,
+  U-4521). Not confirmed until the firmware runs with the fix.
+- **Branches.** `fix/psx-disc-probe` (volume fix), `fix/psx-drawing-time`
+  (V11 and the runner, U5), `fix/disc-chooser-all-systems` (a draft).
+- **Order of the resume.**
+  1. Volume fix: run its tests, review, merge.
+  2. Drawing time: add the row of `PXBD` version 3 to `schemas/psx.lock`, run
+     the tests, then the firmware with `psx_boot`. If it passes the logo,
+     review and merge. If not, start again from the list in memory.
+  3. The disc to its first picture, one cause for each pull request.
+  4. The list of systems for a disc without one (#4298).
+
 ## 6. Execution profiles
 
 - **Exact.** One instruction at a time; the bus waits of §1.1; devices advance
