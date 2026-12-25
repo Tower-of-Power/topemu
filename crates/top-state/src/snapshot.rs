@@ -258,6 +258,14 @@ impl<S: Stateful> Scratch<S> {
     pub const fn new(seed: S::Scalars) -> Self {
         Self(seed)
     }
+
+    /// The scalars that went through last. After a File that
+    /// [`FileMachine::admits_file`](file::FileMachine::admits_file) refused,
+    /// these are the File's.
+    #[must_use]
+    pub const fn scalars(&self) -> &S::Scalars {
+        &self.0
+    }
 }
 
 /// The content of one block. Memory is touched only for pages that have
