@@ -1063,7 +1063,7 @@ fn cel_waits_for_whole_cpu_cycles_in_pauses_and_after_a_burst() {
         madam.state.cel_phase = phase;
         madam.state.cel_burst_count = burst;
         madam.state.cel_ready_at = 1000 + pause;
-        madam.yield_cel_to_cpu(1000, 30, idle);
+        madam.yield_cel_to_cpu(1000, 30, || idle);
         let state = madam.state();
         (state.cel_ready_at() - 1000, state.cel_burst_count())
     };
@@ -3810,6 +3810,24 @@ fn matrix_short_divide_signed_unsigned_overflow_and_zero() {
             MATRIX_BIGNUM_NEG,
             matrix_status::OVERFLOW,
         ),
+        // The widest quotients: 2^63 / 2^16 and (2^64 - 1) / 2^16.
+        (
+            0x20,
+            0x8000_0000_0000_0000,
+            0xFFFF_FFFF,
+            0,
+            matrix_status::OVERFLOW,
+        ),
+        (
+            0x60,
+            0x8000_0000_0000_0000,
+            0xFFFF_FFFF,
+            MATRIX_BIGNUM_POS,
+            matrix_status::OVERFLOW,
+        ),
+        (0x00, u64::MAX, 1, u32::MAX, matrix_status::OVERFLOW),
+        (0x00, u64::MAX, u32::MAX, 0x0001_0000, 0),
+        (0x20, u64::MAX, 0x8000_0000, 0, 0),
         (0x00, 0x8000_0000_0001_0000, 1, 1, matrix_status::OVERFLOW),
         (
             0x40,
