@@ -17,3 +17,11 @@ option-tdo-interlace-bob = Bob
 option-tdo-interlace-weave = Weave
 # Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
 option-tdo-interlace-single = Single field
+
+# Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
+option-tdo-execution = Execution profile
+    .help = Play is faster and is the right choice for playing. Exact follows the hardware timing step by step: it is much slower, and the debugger and integrity claims need it. Each profile has its own save slots. Applies when the game is opened.
+# Context: Execution profile choice, also shown in the board's status detail.
+option-tdo-execution-exact = Exact
+# Context: Execution profile choice, also shown in the board's status detail.
+option-tdo-execution-play = Play

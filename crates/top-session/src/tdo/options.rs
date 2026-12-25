@@ -21,7 +21,7 @@ pub const TDO_ARM_CLOCK_KEY: &str = "tdo_arm_clock";
 /// Stable option key for 3DO MADAM CEL timing policy (ADR-0026).
 pub const TDO_CEL_SPEED_KEY: &str = "tdo_cel_speed";
 
-/// Integrity report key of the execution profile, listed when it is Play.
+/// Key of the execution profile in the settings and in the integrity report.
 pub const TDO_EXECUTION_KEY: &str = "tdo_execution";
 
 /// Informational note shown beside flow-controlled Fast CD options.
@@ -36,7 +36,7 @@ pub const TDO_FAST_CEL_CLAIM_REFUSAL: &str = "Fast CEL is a machine-altering enh
 /// Explicit claim refusal reason when the machine runs the Play execution profile.
 pub const TDO_PLAY_PROFILE_CLAIM_REFUSAL: &str = "The Play execution profile services devices on a coarser schedule and is refused under Hardcore, Ranked, and Verify.";
 /// Refusal of a debugger operation that needs the Exact schedule (ADR-0026).
-pub const TDO_PLAY_PROFILE_DEBUG_REFUSAL: &str = "The 3DO Play execution profile does not support tracing, stops or replay. Power on with the Exact profile to use them.";
+pub const TDO_PLAY_PROFILE_DEBUG_REFUSAL: &str = "The 3DO debugger needs the Exact execution profile, and this game runs on Play. Set Execution profile to Exact for this game and open it again.";
 /// Explicit claim refusal reason when `-norsa` patched firmware is loaded.
 pub const TDO_PATCHED_NORSA_CLAIM_REFUSAL: &str = "PatchedNoRsa firmware is machine-altering for claim admission and is refused under Hardcore, Ranked, and Verify.";
 /// Explicit claim refusal reason when non-stock `OpenFirmware` / synthetic firmware is loaded.

@@ -578,9 +578,21 @@ its start (P1) have to keep the same total time.
 
 #### Becoming the default
 
-Play becomes the desktop default only after the four checks pass and the
-race scene's p99 on the target machine is measured under 12.5 ms per field,
-through the real runtime with rewind on. Exact stays selectable for good.
+*Original text, superseded 2026-12-25:* Play becomes the desktop default only
+after the four checks pass and the race scene's p99 on the target machine is
+measured under 12.5 ms per field, through the real runtime with rewind on.
+Exact stays selectable for good.
+
+Amended 2026-12-25, under the decisions the owner delegated. Play is the
+desktop default. Exact was the only profile the desktop could start, it costs
+about 1.6 to 1.75 times Play on the two measured scenes, and it ran the
+owner's discs at about 80% speed. The measurement on the target machine is the
+owner's own play, instead of a figure taken before the switch, and the 12.5 ms
+goal stays open as speed work. This does not claim that the four checks have
+passed: Hardcore, Ranked and Verify stay refused on Play. Exact stays
+selectable for good, globally and per game. States of the two profiles are kept
+in separate slot files. The default is one constant in the desktop launch code,
+so the switch can be reverted by changing it.
 
 #### Order of implementation
 
