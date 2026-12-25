@@ -896,12 +896,60 @@ pub(crate) fn listable(
     label: &str,
     file: Vec<u8>,
 ) -> Result<Vec<u8>, StateError> {
+    listable_with_thumb(session, label, file, None)
+}
+
+/// [`listable`], using a loaded slot's RGB8 thumbnail when the session has no
+/// picture of its own yet (for example, right after loading a slot).
+pub(crate) fn listable_with_thumb(
+    session: &mut dyn RuntimeSession,
+    label: &str,
+    file: Vec<u8>,
+    fallback_rgb: Option<&[u8]>,
+) -> Result<Vec<u8>, StateError> {
     if inspect_slot(&file, &mut Directory::new(128)).is_ok() {
         return Ok(file);
     }
     let field = pictured_field(session);
     let content = content_digest(session.manifest_consoles().as_deref().unwrap_or_default());
-    wrap_slot(field, content, label, session.restored_picture(), &file)
+    let pixels = match session.restored_picture() {
+        Some(picture) => return wrap_slot(field, content, label, Some(picture), &file),
+        None => fallback_rgb.and_then(thumb_xrgb),
+    };
+    let picture = pixels.as_deref().and_then(|pixels| {
+        let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+        let width = u32::try_from(width).ok()?;
+        let height = u32::try_from(height).ok()?;
+        Some(top_host_api::FrameRef {
+            pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 1,
+                denominator: NonZeroU64::MIN,
+            },
+            field: None,
+        })
+    });
+    wrap_slot(field, content, label, picture, &file)
+}
+
+/// Expand a `96 * 72 * 3` RGB8 slot thumbnail into tightly packed XRGB8888 so
+/// [`wrap_slot`] samples each pixel back unchanged.
+fn thumb_xrgb(rgb: &[u8]) -> Option<Vec<u8>> {
+    let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+    if rgb.len() != width * height * 3 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for chunk in rgb.chunks_exact(3) {
+        pixels.extend_from_slice(
+            &u32::from_be_bytes([0, chunk[0], chunk[1], chunk[2]]).to_ne_bytes(),
+        );
+    }
+    Some(pixels)
 }
 
 /// The number of the field that ended at the cut, by the machine's own clock. A

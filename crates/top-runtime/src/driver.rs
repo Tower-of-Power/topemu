@@ -535,6 +535,7 @@ fn setup<S: RuntimeSession + 'static>(
         saves,
         media,
         pce_save_dir: None,
+        loaded_thumb: None,
         cheats: None,
         rewind,
         status: Status {
@@ -643,6 +644,9 @@ struct Driver<'a> {
     /// The declared save media. A family has these or `saves`.
     media: Option<SaveMedia>,
     pce_save_dir: Option<PathBuf>,
+    /// Thumbnail of the last loaded slot, kept as a `wrap_slot` fallback until
+    /// a field runs, the timeline rewinds or resets, or another state loads.
+    loaded_thumb: Option<Vec<u8>>,
     cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
     status: Status,
@@ -1427,6 +1431,7 @@ impl Driver<'_> {
                     return Err(CommandError::State(StateError::Refused));
                 }
                 self.session.undo_user_load().map_err(CommandError::State)?;
+                self.loaded_thumb = None;
                 self.after_load();
             }
             Command::Rewind { fields } => {
@@ -1752,6 +1757,7 @@ impl Driver<'_> {
             input.observe_devices([ports.device(0), ports.device(1)]);
         }
         if reset {
+            self.loaded_thumb = None;
             if let Some(input) = &self.io.input {
                 input.clear_gun_pulses();
             }
@@ -2078,6 +2084,7 @@ impl Driver<'_> {
         if !self.begin_turn() {
             return;
         }
+        self.loaded_thumb = None;
         self.io.video.timing = None;
         let started =
             (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
@@ -2537,6 +2544,7 @@ impl Driver<'_> {
             .rewind_session()
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
+        self.loaded_thumb = None;
         self.movie.rewound(self.session.cut().edge);
         self.follow_movie_cheats();
         let packet = restored_picture(&mut *self.session, &mut self.io.video);
