@@ -226,6 +226,25 @@ pub(crate) fn ports(config: &Config, game: &str) -> [u32; 2] {
     })
 }
 
+fn execution_option() -> OptionDef {
+    OptionDef {
+        key: EXECUTION.into(),
+        label: t!("option-tdo-execution"),
+        description: t!("option-tdo-execution.help"),
+        category: Some(PAGE.into()),
+        values: EXECUTIONS
+            .into_iter()
+            .map(|execution| OptionValue {
+                key: execution.key().into(),
+                label: execution_label(execution),
+            })
+            .collect(),
+        default: DEFAULT_EXECUTION.key().into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::MachineAltering),
+    }
+}
+
 pub(crate) fn options() -> Vec<OptionDef> {
     let row =
         |key: &str, label: String, description: String, values, default: &str, class| OptionDef {
@@ -280,17 +299,7 @@ pub(crate) fn options() -> Vec<OptionDef> {
             "configured",
             configuration,
         ),
-        row(
-            EXECUTION,
-            t!("option-tdo-execution"),
-            t!("option-tdo-execution.help"),
-            EXECUTIONS
-                .into_iter()
-                .map(|execution| value(execution.key(), execution_label(execution)))
-                .collect(),
-            DEFAULT_EXECUTION.key(),
-            EnhancementClass::MachineAltering,
-        ),
+        execution_option(),
         row(
             CLOCK,
             t!("tdo-clock"),
