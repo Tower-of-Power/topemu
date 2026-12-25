@@ -442,6 +442,7 @@ fn event_loop(
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
     let mut previous_overlay = false;
+    let mut window_title = String::from(env!("TOP_APP_VERSION"));
     let mut redraw_state = redraw::RedrawCoalescer::new();
     redraw_state.request_immediate();
     let mut ui_events = Vec::new();
@@ -621,6 +622,15 @@ fn event_loop(
         let (changed, ticket) = app.refresh_game();
         let changed = app.refresh_compare() || changed;
         app.sync_presenter(window);
+        let title = app
+            .game
+            .as_ref()
+            .filter(|game| game.is_tdo() && !game.no_disc)
+            .map_or(env!("TOP_APP_VERSION"), |game| game.title.as_str());
+        if title != window_title {
+            let _ = window.set_title(title);
+            title.clone_into(&mut window_title);
+        }
         app.sync_window_orientation(window, fullscreen);
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
@@ -931,7 +941,7 @@ struct Desktop<I = SdlInput> {
     declared_adjust: Option<declared_controls::Adjusting>,
     /// The switches and knobs of the running machine.
     console_panel: top_ui::console_panel::ConsolePanel,
-    /// The families that declare their ports.
+    /// The families that declare their ports and saves.
     families: &'static [(
         top_content::Family,
         &'static dyn top_runtime::family::FamilyRuntime,
@@ -2019,6 +2029,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),
             ShellCommand::ToggleFavourite(id) => self.toggle_favourite(id),
             ShellCommand::RemoveFromRecents(id) => self.remove_xband_recent(id),
+            ShellCommand::LinkGameBoys => self.gb_pair.open = true,
+            ShellCommand::LinkAtariLynxes => self.lynx_link.open = true,
+            ShellCommand::LinkGameBoyAdvances => self.gba_link.open = true,
             ShellCommand::LinkGameGears(id) => self.offer_link(id),
             ShellCommand::GgSameCartridge => self.link_same_cartridge()?,
             ShellCommand::GgCancelLink => self.link_prompt = None,
@@ -2034,7 +2047,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             ShellCommand::AddLibraryFolder => self.browse_folders(window),
             ShellCommand::SetLanguage(language) => self.set_language(language),
-            ShellCommand::RefreshLibrary => self.refresh_library(),
+            ShellCommand::RefreshLibrary => self.refresh_library_from_user(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,

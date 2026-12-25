@@ -41,9 +41,8 @@ library-name-region = { $region ->
     }
 # Context: Systems sidebar entry under All Games that lists the games played most recently. Also its accessible name. Room: ~20 characters.
 library-recently-played = Recently played
-# Context: Library controls, icon-only button that rescans every library folder: its accessible name. Read by screen readers.
-library-refresh-library = Refresh library
-    .tooltip = Rescan the library folders
+# Context: Icon-only Library toolbar button that rescans folders and clears the search and filters. Also its tooltip and accessible name.
+library-refresh-library = Refresh library and clear the search
 
 ## Continue playing shelf at the top of All Games in the Grid. Added in UX-C2.
 

@@ -49,7 +49,8 @@ pub struct MldSession {
 }
 
 struct Prediction {
-    slot: Slot<CdMachine>,
+    /// The confirmed cut, when the mirror of the history cannot hold it.
+    slot: Option<Slot<CdMachine>>,
     capture: Capture,
     output: MdOutput,
 }
@@ -366,6 +367,7 @@ impl MldSession {
             return Err(ControlError::Refused);
         }
         self.depth = depth;
+        self.cd.staging.recovery = None;
         if depth.is_none() {
             self.prediction = None;
         }
@@ -381,6 +383,7 @@ impl MldSession {
             history.set_limits(bytes, fields);
         } else {
             self.rewind = Some(History::new(&self.cd.system, bytes, fields));
+            self.cd.staging.recovery = None;
         }
         true
     }
@@ -568,7 +571,10 @@ impl MldSession {
         phase: ExecutionPhase,
         audio: &mut dyn AudioSink,
         effects: &mut dyn EffectSink,
+        from_mirror: bool,
     ) -> RunOutcome {
+        let history = self.rewind.as_mut().filter(|_| from_mirror);
+        let mirror = history.map(History::recovery);
         self.journal.run_with(
             self.cd.next_index,
             phase,
@@ -577,20 +583,34 @@ impl MldSession {
                 audio,
                 effects,
             },
-            |frame| self.cd.run_frame(ctl, frame),
+            |frame| self.cd.run_field(ctl, mirror, frame),
         )
     }
 
     fn predict(&mut self, depth: NonZeroU8) -> Option<Request> {
         let mut state = self.prediction.take().unwrap_or_else(|| {
             Box::new(Prediction {
-                slot: self.cd.system.slot(),
+                slot: None,
                 capture: Capture::new(),
                 output: MdOutput::default(),
             })
         });
         let mut packet = None;
-        if self.cd.system.save(&mut state.slot).is_ok() {
+        // One hidden field starts at the confirmed cut, so its recovery point is
+        // that cut too, and one slot serves both. A further field starts at a
+        // hidden cut, which the mirror must not hold (ADR-0071 M1). Nothing may
+        // write the machine between this save and the hidden run: such a write
+        // would enter the confirmed cut. This session takes no cheats.
+        let from_mirror = depth.get() == 1 && self.rewind.is_some();
+        if from_mirror {
+            state.slot = None;
+        }
+        let history = self.rewind.as_mut().filter(|_| from_mirror);
+        let slot = match history {
+            Some(history) => history.recovery(),
+            None => state.slot.get_or_insert_with(|| self.cd.system.slot()),
+        };
+        if self.cd.system.save(slot).is_ok() {
             let index = self.cd.next_index;
             mem::swap(&mut self.cd.capture, &mut state.capture);
             mem::swap(&mut self.cd.staging.output, &mut state.output);
@@ -604,17 +624,19 @@ impl MldSession {
                     audio_never_needed: false,
                     phase: ExecutionPhase::Speculative,
                 };
-                if self.run_pass(ctl, ctl.phase, &mut Discard, &mut Discard)
+                if self.run_pass(ctl, ctl.phase, &mut Discard, &mut Discard, from_mirror)
                     != RunOutcome::FrameDone
                 {
                     break;
                 }
                 packet = self.take_mld_request();
             }
-            self.cd
-                .system
-                .load(&mut state.slot)
-                .expect("retained PAC Slot");
+            let confirmed = match &mut state.slot {
+                Some(slot) => slot,
+                None => self.rewind.as_mut().expect("the history").recovery(),
+            };
+            let restored = self.cd.system.load(confirmed);
+            restored.expect("retained PAC Slot");
             self.cd.next_index = index;
             self.cd.staging.partial = None;
             self.journal.discard();
@@ -714,6 +736,7 @@ impl CoreSession for MldSession {
             ctl.phase,
             out.audio,
             out.effects,
+            retained,
         );
         let mut picture = self.take_mld_request();
         if result == RunOutcome::FrameDone {

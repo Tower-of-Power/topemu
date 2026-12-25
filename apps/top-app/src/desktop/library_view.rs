@@ -315,6 +315,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.publish_library_status();
     }
 
+    pub(super) fn refresh_library_from_user(&mut self) {
+        self.shell.library.clear_filters();
+        self.refresh_library();
+    }
+
     pub(super) fn refresh_library(&mut self) {
         if !self.library.scanning() {
             self.disc_reports.clear();

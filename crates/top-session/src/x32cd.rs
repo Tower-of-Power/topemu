@@ -25,6 +25,7 @@ use top_host_api::{
 
 use crate::{
     Capture, MdSettings, NativeSession, S32X_VIDEO_VIEW_KEY, S32xLayers, S32xView, Surface,
+    history::recovery_point,
     mars_debug::MarsDebugger,
     md::{NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     persistence::{CdBramSave, PcbBatterySave, SaveRam},
@@ -47,7 +48,8 @@ pub struct X32CdCheckpoint {
 }
 
 pub struct Staging {
-    pub(crate) recovery: Slot<S32xCdMachine>,
+    /// The recovery point of a run that cannot use the mirror of the history.
+    pub(crate) recovery: Option<Box<Slot<S32xCdMachine>>>,
     pub(crate) hash: (Scratch<S32xCdMachine>, HashCache),
     pub(crate) layers: S32xLayers,
     pub(crate) view: S32xView,
@@ -67,7 +69,7 @@ pub struct Staging {
 impl Staging {
     pub(crate) fn new(system: &System<S32xCd>) -> Self {
         Self {
-            recovery: system.slot(),
+            recovery: None,
             hash: system.hash_tools(),
             layers: S32xLayers::default(),
             view: S32xView::default(),
@@ -599,6 +601,7 @@ impl NativeSession<S32xCd> {
             capture,
             read_work.then_some(&mut dreq),
             false,
+            false,
         );
         self.retain_pcb_writes(false);
         let av = av.map_err(|outcome| X32CdRunError::Stopped {
@@ -675,6 +678,12 @@ impl NativeSession<S32xCd> {
         );
         let debug = self.staging.debugger.as_mut().expect("Exact debugger");
         let layers = ctl.video.then_some(&mut self.staging.layers);
+        let recovery = recovery_point(
+            &mut self.staging.states.rewind,
+            &mut self.staging.recovery,
+            &self.system,
+            retained,
+        );
         let (mut reason, complete) = if debug.active() {
             debug
                 .exec
@@ -686,7 +695,7 @@ impl NativeSession<S32xCd> {
                 debug,
                 interval,
                 self.next_index,
-                &mut self.staging.recovery,
+                recovery,
                 &mut video,
                 pcm,
                 layers,
@@ -719,7 +728,7 @@ impl NativeSession<S32xCd> {
                 &mut Inspect::trace(Silent, TableKind::Exact),
                 Some(interval),
                 self.next_index,
-                &mut self.staging.recovery,
+                recovery,
                 &mut video,
                 pcm,
                 layers,
@@ -821,22 +830,23 @@ impl NativeSession<S32xCd> {
         capture: X32CdCapture,
         dreq: Option<&mut DreqReads>,
         picture: bool,
+        confirmed: bool,
     ) -> Result<Option<X32CdAv>, Outcome> {
         let end = Time::md(interval.end);
         let audio_first = self.system.audio_position();
         self.capture.view = None;
         self.digests = None;
         let (mut video, pcm, projected) = self.capture.start(audio_first, None, None);
+        let recovery = recovery_point(
+            &mut self.staging.states.rewind,
+            &mut self.staging.recovery,
+            &self.system,
+            confirmed,
+        );
         macro_rules! run {
             ($exec:expr) => {
                 if capture == X32CdCapture::Off {
-                    run_silent_parts(
-                        &mut self.system,
-                        $exec,
-                        &mut self.staging.recovery,
-                        splits,
-                        end,
-                    )
+                    run_silent_parts(&mut self.system, $exec, &mut *recovery, splits, end)
                 } else {
                     let layers =
                         (capture == X32CdCapture::Layers).then_some(&mut self.staging.layers);
@@ -845,7 +855,7 @@ impl NativeSession<S32xCd> {
                         $exec,
                         Some(interval),
                         self.next_index,
-                        &mut self.staging.recovery,
+                        &mut *recovery,
                         &mut video,
                         pcm,
                         layers,
@@ -1088,7 +1098,7 @@ impl CoreSession for NativeSession<S32xCd> {
         } else {
             X32CdCapture::Composite
         };
-        let av = self.run_field_parts(interval, &[], capture, None, ctl.video);
+        let av = self.run_field_parts(interval, &[], capture, None, ctl.video, retained);
         self.retain_pcb_writes(retained);
         let av = match av {
             Ok(av) => av,
@@ -1717,7 +1727,7 @@ mod tests {
             assert_eq!(
                 session
                     .system
-                    .run_until(&mut Play, at, &mut session.staging.recovery),
+                    .run_until(&mut Play, at, &mut session.system.slot()),
                 RunOutcome::Reached(at)
             );
         }
@@ -1763,7 +1773,7 @@ mod tests {
         assert_eq!(
             replay
                 .system
-                .run_until(&mut Play, at, &mut replay.staging.recovery),
+                .run_until(&mut Play, at, &mut replay.system.slot()),
             RunOutcome::Reached(at)
         );
         for change in movie.events {

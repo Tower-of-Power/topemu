@@ -52,6 +52,8 @@ CPU-order image. The CART header is outside that address space.
 
 ## Application and MCP
 
+See the [Atari XEGS debugger guide](debug-atari-xegs.md#mcp) for instruction tracing, coverage and assembler export.
+
 `topemu --headless --a8` accepts the same arguments as `top-run --a8`.
 In a JSON headless script, `open_a8` takes an `options` object. Use
 `cartridge`, `frames` and the snake-case forms of the command-line options.

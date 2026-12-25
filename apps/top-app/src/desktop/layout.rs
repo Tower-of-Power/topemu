@@ -381,6 +381,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // A game started in the living room plays full screen with the
         // living room's quick menu, in the Player view (UX-D3).
         let living_game = self.living_room_game();
+        status_model.can_link_handhelds = self.game.is_none() && !living_game;
         let living_players = if living_game {
             self.living_room_players()
         } else {
@@ -497,22 +498,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_open()
             .then(|| self.settings_pages());
         let mut frame = self.bridge.run(input, events, |ui| {
-            if self.game.is_none() && !living_game {
-                ui.horizontal(|ui| {
-                    if ui.button("Link Game Boys…").clicked() {
-                        self.gb_pair.open = true;
-                        ui.ctx().request_repaint();
-                    }
-                    if ui.button("Link Atari Lynxes…").clicked() {
-                        self.lynx_link.open = true;
-                        ui.ctx().request_repaint();
-                    }
-                    if ui.button(top_i18n::t!("gba-link-open")).clicked() {
-                        self.gba_link.open = true;
-                        ui.ctx().request_repaint();
-                    }
-                });
-            }
             if status_model.recording_seconds.is_some() {
                 ui.request_repaint_after(Duration::from_secs(1));
             }

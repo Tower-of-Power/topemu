@@ -330,12 +330,21 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// The page's sections: the places that take a device with controls. A card
     /// slot has none.
     fn declared_sections(&self, scope: &Scope) -> Vec<Section> {
-        let status = self
-            .game
-            .as_ref()
-            .filter(|_| scope.running)
-            .map(|game| game.core.runtime.status().ports)
-            .unwrap_or_default();
+        let status = self.game.as_ref().filter(|_| scope.running).map_or_else(
+            || {
+                let mut status = PortStatus::default();
+                if scope.system == System::Atari8Bit {
+                    // The devices that the settings put in the ports.
+                    let ports =
+                        crate::launch::a8::ports(&self.config.settings, scope.game.as_deref());
+                    for (place, id) in status.devices.iter_mut().zip(ports) {
+                        *place = Some(id);
+                    }
+                }
+                status
+            },
+            |game| game.core.runtime.status().ports,
+        );
         let mut sections: Vec<_> = scope
             .ports
             .iter()
@@ -549,11 +558,16 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     fn declared_sections_page(&self, scope: &Scope) -> ControlsPage {
         let sections = self.declared_sections(scope);
+        let port_keys = (scope.system == System::Atari8Bit).then_some(crate::launch::a8::PORT_KEYS);
         let ports: Vec<_> = sections
             .iter()
-            .map(|&section| PortBindings {
+            .enumerate()
+            .map(|(index, &section)| PortBindings {
                 title: section.port.label.into(),
-                device: None,
+                device: port_keys
+                    .as_ref()
+                    .and_then(|keys| keys.get(index))
+                    .map(ToString::to_string),
                 rows: self.declared_rows(scope, &sections, section),
             })
             .collect();
@@ -587,6 +601,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             catalog,
             ports,
             players,
+            options: if scope.system == System::Atari8Bit {
+                crate::launch::a8::option_schema()
+                    .1
+                    .into_iter()
+                    .filter(|option| crate::launch::a8::PORT_KEYS.contains(&option.key.as_str()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             ..ControlsPage::default()
         }
     }
