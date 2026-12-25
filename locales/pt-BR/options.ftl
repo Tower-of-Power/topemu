@@ -1125,13 +1125,6 @@ option-a5200-artifact-off = Desligadas
 option-a5200-artifact-normal = Ligadas
 # Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
 option-a5200-artifact-reversed = Ligadas, cores trocadas
-# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
-option-a5200-crop = Bordas
-    .help = Esconde as bordas ou mostra a imagem inteira.
-# Context: Border choice. Room: ~16 characters.
-option-a5200-crop-active = Ocultas
-# Context: Border choice. Room: ~16 characters.
-option-a5200-crop-full = Visíveis
 # Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
 option-a5200-aspect = Proporção da imagem
     .help = O formato da imagem.

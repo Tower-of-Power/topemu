@@ -188,8 +188,7 @@
 //!
 //!    An active, timed operation owns its selected chip: ignore competing
 //!    array writes and unlock/program/erase requests on that chip. A reset
-//!    write during active erase was observed to be ignored. An $F0 can
-//!    recover the tested chip from a stalled impossible program. The
+//!    write during active erase was observed to be ignored. The
 //!    related Toshiba family also has explicit suspend/resume commands
 //!    ($B0/$30); retail SNK support for them and reset during successful
 //!    program are unsettled. Keep those commands inactive unless supported
@@ -213,9 +212,34 @@
 //!    elapsed times are about 33 us for a byte program, 57.5 ms for an
 //!    8 KiB erase (53.0 to 62.5 ms over four samples) and 441 ms for a
 //!    64 KiB erase. An attempted zero-to-one program left the bit clear
-//!    and showed no DQ5 failure for roughly 18 seconds of polling
-//!    (hardware report, limited to that setup). Do not synthesize DQ5
-//!    just because a write wanted to raise a bit. Hardware deadlines
+//!    and showed no DQ5 failure for roughly 18 seconds of polling for
+//!    the requested byte (hardware report, limited to that setup). Do not
+//!    synthesize DQ5 just because a write wanted to raise a bit.
+//!
+//!    **A program that asks for a 1 over a 0** ends in the ordinary time, and
+//!    the array then reads old AND data. DQ5 stays clear. Confidence:
+//!    inferred from firmware and one hardware report, with no bus trace of a
+//!    real chip. The sources disagree (U-1323):
+//!
+//!    - The World Color BIOS programs $AA and then $55 into each of 128
+//!      bytes of the top block when the logo ends. With maker ID $98 it polls
+//!      after the second program for $00 or DQ5, at $FF3045–$FF304D, with
+//!      no time limit. For the other maker IDs it polls for the same two
+//!      results with a limit. It accepts either result, because after DQ5 it
+//!      resets the chip and checks for $00 (disassembly).
+//!    - The report above saw no DQ5 on a 16 Mbit cartridge. It fits this rule,
+//!      because a poll for the requested byte never sees it, whether the chip
+//!      is busy or done. It also says that $F0 frees a chip stuck on such a
+//!      program, which is not modelled \[9].
+//!    - The commodity Toshiba part fails the program, raises DQ5 and stays in
+//!      status mode until a reset \[6]. That is another device.
+//!    - Nothing was found for the Samsung and Sharp chips.
+//!
+//!    The rule is the same for every maker, density and select, so also for
+//!    both chips of a 32 Mbit cartridge. Only the duration differs: 4 and 8
+//!    Mbit chips have no measured time and end at once.
+//!
+//!    Hardware deadlines
 //!    should be represented in emulated system time and savestates should
 //!    preserve remaining time and poll phase. The measured times are
 //!    candidates for deterministic values on the measured operations,

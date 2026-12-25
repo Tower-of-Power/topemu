@@ -453,7 +453,7 @@ impl A8Session {
         Some(match (key, value) {
             (A8_CROP_KEY, "active" | "full") => {
                 self.set_crop(if value == "full" {
-                    A8Crop::FullRaster
+                    A8Crop::Overscan
                 } else {
                     A8Crop::Active
                 });

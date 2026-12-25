@@ -4,6 +4,10 @@
 //! A new file needs no registration. This script reads file names only, never
 //! what is in a file: a wrong name, a missing constant or a wrong type fails
 //! where the generated code names it.
+//!
+//! The generated `mod` lines hold the absolute path of the checkout, so a build
+//! cache does not share this crate between checkouts. Crates above it are not
+//! affected. Keep it small.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -23,11 +27,18 @@ fn main() {
     out.push_str(
         "/// Supported content families, including families that boot more than one\n\
          /// medium. One for each file of `src/family/`, whose header describes it.\n\
+         ///\n\
+         /// The numeric value follows the file order and changes when a system is\n\
+         /// added. Never store it, send it or put it in an identity: use `key`.\n\
          #[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum Family {\n",
     );
     variants(&mut out, &family);
     out.push_str(
         "}\n\n/// One row of the library: a file of `src/family/` or `src/listed/`.\n\
+         ///\n\
+         /// The numeric value follows the file order and changes when a system is\n\
+         /// added. It is an index in memory. Never store it, send it or put it in an\n\
+         /// identity: use `key`.\n\
          #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]\n\
          pub enum System {\n    /// Every game, whatever its system.\n    #[default]\n    All,\n",
     );
@@ -99,7 +110,19 @@ fn stems(directory: &Path) -> Vec<String> {
         .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
         .map(|path| {
             let stem = path.file_stem().and_then(|stem| stem.to_str());
-            stem.expect("family file names are UTF-8").to_owned()
+            let stem = stem.expect("family file names are UTF-8");
+            let word = |word: &str| {
+                word.starts_with(|first: char| first.is_ascii_lowercase())
+                    && word
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            };
+            assert!(
+                stem.split('_').all(word),
+                "{}: name the file in lower-case words joined by `_`, each starting with a letter",
+                path.display()
+            );
+            stem.to_owned()
         })
         .collect();
     stems.sort();

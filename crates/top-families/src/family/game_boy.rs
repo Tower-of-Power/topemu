@@ -16,5 +16,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
 pub const FAMILY: FamilyDecl = FamilyDecl {
     key: "gb",
     label: "Game Boy",
+    frame_cut: 3,
     ..FamilyDecl::BASE
 };

@@ -9,3 +9,4 @@ bios-row gb-dmg0 "Game Boy (DMG-0) boot ROM"
 bios-row gb-mgb "Game Boy Pocket (MGB) boot ROM"
 bios-row gb-sgb "Super Game Boy (SGB) boot ROM"
 bios-row gb-sgb2 "Super Game Boy 2 (SGB2) boot ROM"
+play gb cheats=Some(GameBoy) advance=debugger

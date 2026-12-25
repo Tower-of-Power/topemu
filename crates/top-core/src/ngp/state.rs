@@ -94,7 +94,7 @@ impl Stateful for Machine {
         self.sound.load_scalars(&s.sound);
         self.audio.psg.load_scalars(&s.psg);
         self.audio.mixer.load_scalars(&s.mixer);
-        self.flash = s.flash;
+        self.flash.load_scalars(&s.flash);
         self.off.load_scalars(&s.off);
         self.hle.load_scalars(&s.hle);
         // A retained run replays from its recovery image. Pairs captured by the
