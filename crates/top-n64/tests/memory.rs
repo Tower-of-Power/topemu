@@ -194,6 +194,21 @@ fn ninth_bits_follow_the_lowest_bit_of_a_halfword() {
 }
 
 #[test]
+fn long_writes_set_the_ninth_bits_of_short_ones() {
+    let (mut long, _) = booted(false);
+    let (mut short, _) = booted(false);
+    let data: Vec<u8> = (0..64_u8).map(|n| n.wrapping_mul(0x9d) ^ n >> 2).collect();
+    for start in [0x100, 0x204] {
+        Ram::write(&mut long, start, &data);
+        for (at, pair) in (start..).step_by(2).zip(data.chunks_exact(2)) {
+            Ram::write(&mut short, at, pair);
+        }
+        assert!(long.bytes() == short.bytes(), "{start:x}");
+        assert!(long.ninth() == short.ninth(), "{start:x}");
+    }
+}
+
+#[test]
 fn the_ebus_mode_shows_the_ninth_bits() {
     let (mut ram, mut mi) = booted(false);
     ram.write_half(0, 0, 0b10);

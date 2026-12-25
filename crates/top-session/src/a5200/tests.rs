@@ -266,6 +266,110 @@ fn claim_dispatch_requires_eligible_cold_identity() {
 }
 
 #[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    let qualified = || {
+        let mut session = fixture();
+        session.staging.firmware = FirmwareRole::Stock;
+        session.staging.catalogued = true;
+        session
+    };
+    let mut session = qualified();
+    let peer = Some(session.boot_identity().unwrap());
+    assert_eq!(
+        session.enter_integrity_claim(IntegrityClaim::Verify, peer),
+        Err(DebugError::Refused)
+    );
+    let mut cheated = qualified();
+    let _ = cheated.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x80,
+            value: 1,
+        },
+    ]));
+    assert!(cheated.enter_verify().is_err());
+    assert_eq!(cheated.active_integrity_claim(), None);
+
+    let hold = session.enter_verify().unwrap();
+    // An observer that stops nothing stays allowed.
+    assert_eq!(session.inspect(true, None), Ok(()));
+    assert_eq!(
+        session.inspect(true, Some(0xb000)),
+        Err(DebugError::Refused)
+    );
+    session.detach_inspect();
+    let input = HostEventKind::Atari5200(ControllerInput {
+        port: 0,
+        axes: [10, 20],
+        keys: 0,
+        lower_fire: true,
+        upper_fire: false,
+    });
+    crate::verify::proof::only_the_movie_reaches(&mut session, hold, &input, false);
+}
+
+#[test]
+fn hardcore_and_ranked_refuse_active_cheats_on_entry_and_while_held() {
+    let qualified = || {
+        let mut session = fixture();
+        session.staging.firmware = FirmwareRole::Stock;
+        session.staging.provenance = Provenance::Hash;
+        session.staging.catalogued = true;
+        session
+    };
+    let decode =
+        |kind, code| top_cheats::decode(top_cheats::System::Atari5200, kind, code).unwrap();
+    let ram = decode(top_cheats::Kind::Ram, "0123:77");
+    let rom = decode(top_cheats::Kind::Rom, "0:B001:EA");
+
+    for claim in [IntegrityClaim::Hardcore, IntegrityClaim::Ranked] {
+        // Active cheat (RAM or ROM) refuses entry with the named IntegrityOption.
+        for patch in [ram, rom] {
+            let mut cheated = qualified();
+            let peer = (claim == IntegrityClaim::Ranked).then(|| cheated.boot_identity().unwrap());
+            cheated
+                .set_patches(top_cheats::Patches::from_patches([patch]))
+                .unwrap();
+            assert_eq!(
+                cheated.enter_integrity_claim(claim, peer),
+                Err(DebugError::IntegrityOption(CLAIM_CHEATS))
+            );
+            assert_eq!(cheated.active_integrity_claim(), None);
+        }
+
+        // Clearing a cheat leaves the timeline tainted and refuses entry.
+        let mut cleared = qualified();
+        let peer = (claim == IntegrityClaim::Ranked).then(|| cleared.boot_identity().unwrap());
+        cleared
+            .set_patches(top_cheats::Patches::from_patches([ram]))
+            .unwrap();
+        cleared.set_patches(top_cheats::Patches::new()).unwrap();
+        assert_eq!(
+            cleared.enter_integrity_claim(claim, peer),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        assert_eq!(cleared.active_integrity_claim(), None);
+
+        // With no cheat both claims enter as before and refuse enabling cheats.
+        let mut clean = qualified();
+        let peer = (claim == IntegrityClaim::Ranked).then(|| clean.boot_identity().unwrap());
+        assert_eq!(clean.enter_integrity_claim(claim, peer), Ok(()));
+        assert_eq!(clean.active_integrity_claim(), Some(claim));
+        for patch in [ram, rom] {
+            assert_eq!(
+                clean.set_patches(top_cheats::Patches::from_patches([patch])),
+                Err(DebugError::Refused)
+            );
+            assert_eq!(
+                clean.set_cheats(top_cheats::Patches::from_patches([patch])),
+                top_cheats::Support::NONE
+            );
+        }
+        assert!(clean.cheats().is_empty());
+        assert_eq!(clean.active_integrity_claim(), Some(claim));
+    }
+}
+
+#[test]
 fn presentation_is_downstream_of_native_evidence() {
     let mut reference = fixture();
     let mut full = fixture();

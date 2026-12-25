@@ -113,6 +113,12 @@ pub enum Surface {
 pub enum Hint {
     /// A libretro joypad id, 0 to 15. Independent of the action's bit.
     Pad(u8),
+    /// As [`Hint::Pad`], for a momentary button on the console's own case that
+    /// a player needs before a game runs, as to choose one. No picture says so,
+    /// so the host names these buttons and offers the case to the mouse.
+    /// The keys of a keypad ([`DeviceKeys`](crate::DeviceKeys)) do not take it
+    /// yet.
+    Starts(u8),
     SecondPad(Direction),
     /// The two axes of one index are a pair with one dead zone.
     Stick {
@@ -125,6 +131,17 @@ pub enum Hint {
     /// The light the device sees at the host pointer.
     Light,
     None,
+}
+
+impl Hint {
+    /// The libretro joypad id of a pad button.
+    #[must_use]
+    pub const fn pad(self) -> Option<u8> {
+        match self {
+            Self::Pad(id) | Self::Starts(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -256,7 +273,16 @@ impl DeviceControls {
             if !sound {
                 return Err(DeclarationError::Range(key));
             }
-            if matches!(control.hint, Hint::Pad(id) if id > 15) {
+            let momentary = matches!(
+                control.kind,
+                ControlKind::Action {
+                    latching: false,
+                    ..
+                }
+            );
+            if control.hint.pad().is_some_and(|id| id > 15)
+                || (matches!(control.hint, Hint::Starts(_)) && !momentary)
+            {
                 return Err(DeclarationError::Hint(key));
             }
         }

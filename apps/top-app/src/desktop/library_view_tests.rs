@@ -1566,6 +1566,67 @@ fn the_channel_f_starts_from_the_library_with_an_empty_slot() {
     app.close().unwrap();
 }
 
+/// The Channel F waits for a button of its case. The window presses them, and
+/// the status bar names them until the player has started a game.
+#[test]
+fn the_channel_f_names_and_presses_the_buttons_of_its_case() {
+    use crate::launch::channelf;
+    use top_host_api::DevicePath;
+    use top_runtime::input::Button;
+    use top_ui::console_panel::{ConsoleAction, ConsoleLevel};
+
+    let scratch = Scratch::new("console-buttons-channelf");
+    let mut app = desktop(&scratch.0.join("config"));
+    let mut entries = channelf::entries();
+    entries[0].start = channelf::tests::start_authored;
+    app.library.add_built_in(entries);
+    app.publish_library();
+    let (row, _) = app.library.built_in()[0].clone();
+    app.launch(row);
+    wait_for("the Channel F", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    command(&mut game(&mut app).core, Command::Pause);
+    let step = |app: &mut Desktop| {
+        command(&mut game(app).core, Command::RunField);
+    };
+    step(&mut app);
+
+    let rows = app.console_rows();
+    let controls: Vec<_> = rows.iter().map(|row| row.control).collect();
+    assert_eq!(controls, ["time", "mode", "hold", "start", "reset"]);
+    assert!(rows.iter().all(|row| {
+        row.level == ConsoleLevel::Button && row.path == DevicePath::CONSOLE && row.value == 0
+    }));
+    let pad = crate::library::pad_label(0, Button::Start);
+    assert!(rows[3].sources.contains(&pad), "{}", rows[3].sources);
+    assert_eq!(rows[4].sources, "", "reset has no default");
+
+    // The controls on the case, each with its key.
+    let named = app.start_buttons().unwrap();
+    let key = top_platform_sdl::key_label(0x1a);
+    assert!(named.starts_with("Time (1): "), "{named}");
+    assert!(named.contains(&format!("Mode (2): {key}")), "{named}");
+    assert!(!named.contains("Reset"), "{named}");
+
+    // A click is down for a few fields and comes back by itself.
+    app.handle_console_panel(vec![ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control: "time",
+        value: 1,
+    }]);
+    let mut down = 0;
+    for _ in 0..8 {
+        step(&mut app);
+        down += app.console_rows()[0].value;
+        assert!(app.start_buttons().is_some(), "it asks for several buttons");
+    }
+    assert_eq!(down, 4);
+
+    app.close().unwrap();
+}
+
 /// A card has no file to read, so its settings open before it ever ran.
 #[test]
 fn the_settings_of_a_card_open_from_the_library() {

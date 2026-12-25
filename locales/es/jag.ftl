@@ -4,10 +4,16 @@
 error-not-jaguar = Este archivo no es de Jaguar. { -product-name } esperaba una imagen de cartucho (.j64, .jag o .rom) o un ejecutable ABS, COFF o JagServer. Si sabes que es un cartucho de Jaguar, elige su sistema de cartucho y vuelve a abrirlo.
 # Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
 jaguar-headerless-size = Cartucho de { $size } MB sin cabecera
+# Context: Library table, list, grid and details badge: a cartridge image without its first 8 KiB, beside a whole image with the same title. Room: ~16 characters.
+library-badge-no-boot-header = Sin cabecera
+# Context: Library row, a sentence for screen readers only.
+library-row-no-boot-header = Sin cabecera de arranque.
 # Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
 jaguar-executable = Ejecutable { $format }
-# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
-jaguar-need-development-boot = Este archivo solo arranca con una ROM de arranque de desarrollo de Jaguar y no se encontró ninguna. Pon { $newer } o { $older } en la carpeta de BIOS: { $folder }. La ROM de arranque normal de la consola no puede iniciarlo.
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-open-boot = Este archivo de cartucho no tiene cabecera de arranque, así que lo inició la ROM de arranque de TopEmu.
+# Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = Este archivo es un programa de Jaguar, no un cartucho. Solo arranca con la ROM de arranque de una consola de desarrollo y no se encontró ninguna. Pon { $newer } o { $older } en la carpeta de BIOS: { $folder }. La ROM de arranque de una consola normal no puede iniciarlo.
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Perfil de ejecución

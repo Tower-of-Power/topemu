@@ -766,6 +766,10 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     if family == Some(Family::GameBoyAdvance) {
         refine_gba_entry(&mut game, size);
     }
+    if family == Some(Family::Jaguar) {
+        game.details.no_boot_header =
+            top_content::jaguar_headerless(game.source.game_path(), head, size);
+    }
     if family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, system) {
         return None;
     }
@@ -968,6 +972,8 @@ fn scan_archive(
         );
         game.pbc = launch.is_some_and(|launch| launch.pbc);
         game.candidate = candidate;
+        game.details.no_boot_header =
+            game.family == Some(Family::Jaguar) && member.jaguar_headerless;
         game.details.xband = member
             .family
             .is_some_and(top_content::FamilyCandidates::is_xband);
@@ -2113,6 +2119,54 @@ pub(crate) mod tests {
         assert_eq!(gbc_row.games.len(), 1);
         assert_eq!(gbc_row.games[0].family, Some(Family::GameBoyColor));
         assert!(!gbc_row.games[0].details.sgb_enhanced);
+    }
+
+    #[test]
+    fn a_jaguar_image_without_its_boot_header_is_marked_beside_the_whole_one() {
+        let mut code = vec![0; 0x8_0000 - 0x2000];
+        code[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
+        let mut whole = vec![0xff; 0x2000];
+        whole[0x400..0x404].fill(4);
+        whole[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
+        whole.extend_from_slice(&code);
+
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes, marked) in [("Demo.j64", &whole, false), ("Demo.rom", &code, true)] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let stop = AtomicBool::new(false);
+            let row = inspect(&path, &stop, &open, &ScanOptions::default(), None);
+            assert_eq!(row.games[0].family, Some(Family::Jaguar), "{name}");
+            assert_eq!(row.games[0].title(), "Demo");
+            assert_eq!(row.games[0].details.no_boot_header, marked, "{name}");
+        }
+
+        // An archive holds one or both. The rows say the same there.
+        let archive = dir.path().join("Demo.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, bytes) in [("Demo.j64", &whole), ("Demo.rom", &code)] {
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        let systems = Overrides::default();
+        let rows = scan_archive(
+            &archive,
+            ArchiveFormat::Zip,
+            &AtomicBool::new(false),
+            &systems,
+        )
+        .unwrap();
+        let marks: Vec<_> = rows
+            .iter()
+            .map(|game| (game.family, game.details.no_boot_header))
+            .collect();
+        assert_eq!(
+            marks,
+            [(Some(Family::Jaguar), false), (Some(Family::Jaguar), true)]
+        );
     }
 
     /// ADR-0066 rule B4 and §3.2: the `.cfg` makes a plain image a row, and
