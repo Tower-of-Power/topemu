@@ -602,7 +602,7 @@ impl System<Pcfx> {
     pub fn pcfx_cd_debug(&self) -> (super::DriveView, u16, [(u8, u32); 12]) {
         let bus = &self.machine.sys.bus;
         (
-            bus.drive.chip.debug_view(),
+            bus.drive.debug_view(),
             bus.king.peek_port(2),
             [1, 2, 3, 5, 6, 8, 9, 10, 11, 12, 13, 15]
                 .map(|index| (index, bus.king.register_latch(index))),
@@ -622,7 +622,7 @@ impl System<Pcfx> {
     #[must_use]
     pub fn pcfx_drive(&self) -> (Option<u8>, &[u8]) {
         let drive = &self.machine.sys.bus.drive;
-        (drive.mounted, drive.chip.buffer())
+        (drive.mounted, drive.buffer())
     }
 
     /// Read the `V810` bus without acknowledging or advancing any device.

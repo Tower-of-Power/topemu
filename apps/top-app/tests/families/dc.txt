@@ -1,0 +1,8 @@
+family dc sega.dc layout=Declared recording=dc disc=dc
+files dc data/Saves/<key>.sav data/States/<key>.slot1.state
+system sega.dc "Sega - Dreamcast" "Dreamcast" DC e66c2c catalog
+page sega.dc shader.sega.dc layout=Declared console=- controls=- enhanced-psg=false
+options sega.dc dc.region=auto dc.cable=composite shader=off
+bios sega.dc dc-boot
+bios-row dc-boot "Dreamcast boot ROM"
+play dc cheats=None advance=field

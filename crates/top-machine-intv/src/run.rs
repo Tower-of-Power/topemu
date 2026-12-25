@@ -24,7 +24,7 @@ use top_state::{
 use top_time::{DomainId, Time};
 
 use crate::{
-    Cartridge, Firmware, Machine,
+    Cartridge, Firmware, Machine, Units,
     debug::Stops,
     output::{self, Batches, FieldTarget},
     state::Scalars,
@@ -85,28 +85,53 @@ impl Intellivision {
         cartridge: Option<Cartridge>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
+        Self::power_on_with_units(
+            profile,
+            firmware,
+            Units {
+                cartridge,
+                speech_rom: None,
+            },
+            instance,
+        )
+    }
+
+    /// Powers a console on at tick zero with optional pass-through peripherals.
+    ///
+    /// # Errors
+    /// Refuses a profile that cannot run yet, missing firmware and a state
+    /// layout the kernel cannot represent.
+    pub fn power_on_with_units(
+        profile: BoardProfile,
+        firmware: Firmware,
+        units: Units,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
         let machine =
-            Machine::power_on(profile, firmware, cartridge).map_err(PowerOnError::Launch)?;
+            Machine::power_on_with_units(profile, firmware, units).map_err(PowerOnError::Launch)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::md(0));
         Ok(System::from_synced(synced))
     }
 
-    /// A new console with the firmware and the cartridge of `system`, powered
-    /// on at tick zero.
+    /// A new console with the firmware, pass-through peripherals and cartridge
+    /// of `system`, powered on at tick zero.
     ///
     /// # Errors
-    /// See [`Self::power_on`].
+    /// See [`Self::power_on_with_units`].
     pub fn power_cycle(
         system: &System<Self>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
         let board = system.machine().board();
-        Self::power_on(
+        Self::power_on_with_units(
             board.profile(),
             board.firmware().clone(),
-            board.cartridge().map(Cartridge::replugged),
+            Units {
+                cartridge: board.cartridge().map(Cartridge::replugged),
+                speech_rom: board.voice().map(|voice| voice.rom().into()),
+            },
             instance,
         )
     }

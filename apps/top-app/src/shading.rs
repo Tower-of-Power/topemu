@@ -261,11 +261,13 @@ pub(crate) struct DesktopOptions {
     gb: VideoOptions,
     gba: VideoOptions,
     lynx: VideoOptions,
-    gamecom: VideoOptions,
+    /// The families that start through `top_runtime::family`.
+    declared: Vec<(System, VideoOptions)>,
     odyssey: VideoOptions,
     odyssey2: VideoOptions,
     intv: VideoOptions,
     psx: VideoOptions,
+    dc: VideoOptions,
     vb: VideoOptions,
     /// The page of a system without options of its own.
     plain: VideoOptions,
@@ -357,11 +359,12 @@ impl Default for DesktopOptions {
         let gb = gb_options(&shader);
         let gba = gba_options(&shader);
         let lynx = lynx_options(&shader);
-        let gamecom = gamecom_options(&shader, video_category.clone());
+        let declared = declared_options(&shader, &video_category);
         let odyssey = odyssey_options(&shader, video_category.clone());
         let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
         let psx = psx_options(&shader, video_category.clone());
+        let dc = dc_options(&shader, video_category.clone());
         let vb = vb_options(&shader, video_category.clone());
         let plain = VideoOptions {
             rows: vec![shader.clone()],
@@ -437,11 +440,12 @@ impl Default for DesktopOptions {
             gb,
             gba,
             lynx,
-            gamecom,
+            declared,
             odyssey,
             odyssey2,
             intv,
             psx,
+            dc,
             vb,
             plain,
             n64,
@@ -565,16 +569,26 @@ fn lynx_options(shader: &OptionDef) -> VideoOptions {
     }
 }
 
-/// Game.com settings: the console model, the panel's colours and the shader.
-fn gamecom_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
-    let (mut categories, mut rows) = crate::launch::gamecom::options();
-    categories.push(video_category);
-    rows.push(shader.clone());
-    VideoOptions {
-        rows,
-        categories,
-        shader_context: None,
-    }
+/// The settings of the declared families that have any, with the shader.
+fn declared_options(
+    shader: &OptionDef,
+    video_category: &OptionCategory,
+) -> Vec<(System, VideoOptions)> {
+    top_runtime::family::FAMILIES
+        .iter()
+        .filter(|(_, runtime)| !runtime.options().is_empty())
+        .map(|&(family, _)| {
+            let (mut categories, mut rows) = crate::family::options(family);
+            categories.push(video_category.clone());
+            rows.push(shader.clone());
+            let options = VideoOptions {
+                rows,
+                categories,
+                shader_context: None,
+            };
+            (family.system(), options)
+        })
+        .collect()
 }
 
 /// Odyssey² settings: the console, the joystick exchange and the shader.
@@ -616,6 +630,18 @@ fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
 /// `PlayStation` settings: the console region and the shader.
 fn psx_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::psx::options();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Dreamcast settings: the console region, video cable and shader.
+fn dc_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::dc::options();
     categories.push(video_category);
     rows.push(shader.clone());
     VideoOptions {
@@ -900,21 +926,9 @@ impl DesktopOptions {
         ) = match system {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
-            // The page declares its ports, so the layout is never read.
-            System::Atari5200 => (
-                &self.a5200,
-                crate::launch::coleco::stand_in_layout(),
-                None,
-                None,
-                false,
-            ),
-            System::Coleco => (
-                &self.plain,
-                crate::launch::coleco::stand_in_layout(),
-                None,
-                None,
-                false,
-            ),
+            // The page declares its ports, so the layout has no table.
+            System::Atari5200 => (&self.a5200, Layout::Declared, None, None, false),
+            System::Coleco => (&self.plain, Layout::Declared, None, None, false),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
@@ -990,23 +1004,34 @@ impl DesktopOptions {
             ),
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
-            System::Gamecom => (&self.gamecom, Layout::Gamecom, None, None, false),
-            System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
+            System::Odyssey => (&self.odyssey, Layout::Declared, None, None, false),
             System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
-            System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
-            System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
-            System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
-            System::N64 => (&self.n64, Layout::Gamecom, None, None, false),
+            System::Intellivision => (&self.intv, Layout::Declared, None, None, false),
+            System::Psx => (&self.psx, Layout::Declared, None, None, false),
+            System::Dc => (&self.dc, Layout::Declared, None, None, false),
+            System::VirtualBoy => (&self.vb, Layout::Declared, None, None, false),
+            System::N64 => (&self.n64, Layout::Declared, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
-            System::Atari8Bit => (&self.a8, Layout::Gamecom, None, None, false),
+            System::Atari8Bit => (&self.a8, Layout::Declared, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
-            // The layout is borrowed, as in `input_layout`.
-            _ => (&self.plain, Layout::Gamecom, None, None, false),
+            // A family without an older layout declares its ports and controls
+            // (ADR-0064 step 5, ADR-0065). Game.com keeps its older layout.
+            _ => {
+                let mut declared = self.declared.iter();
+                let options = declared.find(|(row, _)| *row == system);
+                let options = options.map_or(&self.plain, |(_, options)| options);
+                let layout = if system == System::Gamecom {
+                    Layout::Gamecom
+                } else {
+                    Layout::Declared
+                };
+                (options, layout, None, None, false)
+            }
         };
         (
             options,
@@ -1249,7 +1274,10 @@ mod tests {
                 top_runtime::launch::gba::gba_option_schema().1,
             ),
             ("Lynx", top_runtime::launch::lynx::lynx_option_schema().1),
-            ("Game.com", crate::launch::gamecom::options().1),
+            (
+                "Game.com",
+                crate::family::options(top_content::Family::Gamecom).1,
+            ),
             (
                 "Odyssey²",
                 top_runtime::launch::odyssey2::odyssey2_option_schema().1,
@@ -1257,6 +1285,7 @@ mod tests {
             ("Magnavox Odyssey", crate::launch::odyssey::options().1),
             ("Intellivision", crate::launch::intv::options().1),
             ("PlayStation", crate::launch::psx::options().1),
+            ("Dreamcast", crate::launch::dc::options().1),
             ("Virtual Boy", crate::launch::vb::options()),
             ("PC Engine", crate::launch::pce::options().1),
             ("PC Engine CD", crate::launch::pce::disc_options().1),

@@ -104,6 +104,7 @@ pub(crate) enum ListedDisc {
     Tdo,
     PcFx,
     Psx,
+    Dc,
     MegaLd,
     PceLd,
     PceCd,
@@ -414,6 +415,7 @@ fn inspect_disc(
             other = match evidence.identification {
                 DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
                 DiscIdentification::Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
+                DiscIdentification::Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
                 _ => None,
             };
         }
@@ -451,11 +453,9 @@ fn listed_disc(identification: top_content::DiscIdentification) -> Option<Listed
         Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
         Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
         Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
+        Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
         Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-        Identified(DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast)
-        | Unidentified
-        | AudioOnly
-        | Empty => None,
+        Identified(DiscFamily::Cdi | DiscFamily::Saturn) | Unidentified | AudioOnly | Empty => None,
     }
 }
 
@@ -662,7 +662,8 @@ const fn disc_system(family: DiscFamily) -> Option<System> {
         DiscFamily::PceCd => System::PcEngineCd,
         DiscFamily::PcFx => System::Pcfx,
         DiscFamily::PlayStation => System::Psx,
-        DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast => return None,
+        DiscFamily::Dreamcast => System::Dc,
+        DiscFamily::Cdi | DiscFamily::Saturn => return None,
     })
 }
 
@@ -1432,6 +1433,7 @@ pub(crate) fn binding_section(
                 NES_PORT1_ROWS.as_slice()
             }
         }
+        Layout::Declared => return None,
     };
     Some((port, port_title(layout, port), rows))
 }
@@ -1508,6 +1510,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
         (Layout::Atari2600 | Layout::Atari7800, Port::One) => "Left jack",
         (Layout::Atari2600 | Layout::Atari7800, Port::Two) => "Right jack",
+        (Layout::Declared, _) => "",
     }
 }
 
@@ -1683,7 +1686,8 @@ where
                 | Layout::Lynx
                 | Layout::Gamecom
                 | Layout::Odyssey2
-                | Layout::Libretro => None,
+                | Layout::Libretro
+                | Layout::Declared => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];

@@ -333,6 +333,13 @@ pub enum System {
     /// raw `ADDRESS:VALUE` patches, decoded as a whole by
     /// [`gba::decode_list`]; [`decode`] refuses it.
     GameBoyAdvance,
+    /// Nintendo Virtual Boy. Raw RAM codes (`ADDRESS:VALUE`, up to eight hex
+    /// digits, byte or little-endian 16-bit word) targeting canonical 64 KiB
+    /// work RAM (`$05000000..=$0500FFFF`) or game pak battery RAM
+    /// (`$06000000..=$0600FFFF`, bounded by the mounted pak RAM length in the
+    /// session). The console has no code device, so Game Genie, PAR and ROM
+    /// forms are refused.
+    VirtualBoy,
 }
 
 impl System {
@@ -356,6 +363,7 @@ impl System {
             Self::Tdo => "tdo",
             Self::PcEngine => "pce",
             Self::GameBoyAdvance => "gba",
+            Self::VirtualBoy => "vb",
         }
     }
 
@@ -379,6 +387,7 @@ impl System {
             "tdo" => Some(Self::Tdo),
             "pce" => Some(Self::PcEngine),
             "gba" => Some(Self::GameBoyAdvance),
+            "vb" => Some(Self::VirtualBoy),
             _ => None,
         }
     }
@@ -642,7 +651,8 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             | System::NeoGeoPocket
             | System::Lynx
             | System::Tdo
-            | System::PcEngine,
+            | System::PcEngine
+            | System::VirtualBoy,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom | Kind::Device(_)) => {
@@ -904,6 +914,10 @@ fn in_ram(system: System, address: u32, last: u32) -> bool {
         System::Tdo => {
             address <= last && last <= 0x001F_FFFF
                 || (0x0020_0000..=last).contains(&address) && last <= 0x002F_FFFF
+        }
+        System::VirtualBoy => {
+            (0x0500_0000..=last).contains(&address) && last <= 0x0500_FFFF
+                || (0x0600_0000..=last).contains(&address) && last <= 0x0600_FFFF
         }
     }
 }
@@ -1452,7 +1466,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
         | System::Odyssey2
         | System::Lynx
         | System::Nes => !address_text.is_empty() && address_text.len() <= 4,
-        System::Tdo => !address_text.is_empty() && address_text.len() <= 8,
+        System::Tdo | System::VirtualBoy => !address_text.is_empty() && address_text.len() <= 8,
         System::GameBoyAdvance => false,
     };
     if !address_ok {
@@ -1682,7 +1696,8 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     | System::Snes
                     | System::Nes
                     | System::PcEngine
-                    | System::GameBoyAdvance => value.to_le_bytes(),
+                    | System::GameBoyAdvance
+                    | System::VirtualBoy => value.to_le_bytes(),
                 };
                 memory.write_word(address, bytes);
             }

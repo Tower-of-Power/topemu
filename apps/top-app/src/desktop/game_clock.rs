@@ -26,7 +26,7 @@ pub(super) struct Clocks {
     /// `None` until the running game answered.
     pub rows: Option<Vec<ClockReading>>,
     /// When to ask again. `None` asks at once.
-    due: Option<Duration>,
+    pub(super) due: Option<Duration>,
     /// The rows are other ones since the last poll: the window needs a new frame.
     changed: bool,
     /// What the player was not told yet.
@@ -129,7 +129,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The running game took the change, or did not.
     pub(super) fn clock_changed(&mut self, taken: bool) {
         self.clocks.due = None;
-        if !taken {
+        if !taken && self.clock_waits() {
+            self.notify(t!("shell-compare-clock-waits"), 3.);
+        } else if !taken {
             self.report(t!("clock-refused"));
         }
     }

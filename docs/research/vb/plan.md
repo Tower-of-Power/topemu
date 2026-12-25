@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Status:** in execution. Epic [#2808](https://github.com/Tower-of-Power/topemu/issues/2808); the tickets of milestone 1 (chips and board) are its sub-issues, later milestones are in its checklist.
 - **Research:** [README.md](README.md). **Unknown range:** U-4120..U-4179 (U-4120..U-4132 filed).
-- **State (2026-12-24):** `top-vsu`, `top-vip`, `top-vb` and `top-machine-vb` are workspace members with unit tests. The chips and the board units are complete to the documentation, and the game pak is `top_cart::vb`. Milestone 1 is done. K5 is done: `top-machine-vb` runs on the console profile of `top-v810`. Bus waits have one place in the machine and cost nothing in timing revision 1 (U-4121). Registers 29 and 31 hold their words in the state of the console profile (U-4122). The machine runs on the kernel, saves and restores, and is `top_systems::vb`. It delivers a view for each eye (ADR-0063) and sound at 48 kHz after the output capacitor (U-4132). `top-session` has the session: the declared controller, the live stereo options, the battery RAM and state files. The desktop does not start it yet. No console software has been run.
+- **State (2026-12-25):** Milestones 1–4 implementation is complete: `top-vsu`, `top-vip`, `top-vb` and `top-machine-vb` are workspace members with unit tests; `top-systems::vb`, `top-session`, `top-runtime`, `top-ui` and `apps/top-app` provide desktop launch, live stereo and colour/pack presentation, battery RAM saves, savestates, full debugger views (VIP, VSU, timer, game pad with D12 low-battery switch, link port), RetroAchievements memory map (`RC_CONSOLE_VIRTUAL_BOY = 28`), RAM cheats, and `top-bench` Exact-profile benchmarks with peripheral clock batching and `NvcCpu::leap`. Retail game compatibility rows (`VB-COMPAT`) remain open for hand testing by the owner; no console software has been run automatically.
 
 ## 1. Scope
 
@@ -27,7 +27,7 @@ head-mounted output (later, see D3), and any firmware (the console has none).
 | D5 | **Time base 20,000,000 ticks per second**, one tick per processor clock. Every hardware clock in the research note is an integer number of ticks. | A finer base for the brightness pulses: not needed, brightness is computed per column, not simulated per pulse. |
 | D6 | **The VIP draws in the 28 blocks of 8 rows the hardware reports**, into the hidden frame-buffer pair, with a cost per block (U-4127). The display pass reads the shown pair column by column at its display time, so direct frame-buffer writes during display are visible where the hardware would show them. | Draw the whole frame at once when drawing starts: SBCOUNT, SBHIT and OVERTIME would be fiction. |
 | D7 | **Display frame of 400,000 ticks** held in one constant of `top-vip` until U-4120 settles. | Model the mirror as a resonator: no evidence it is software-visible beyond the documented status bits. |
-| D8 | **Exact profile only at first.** A Play profile is decided by measurement after the machine runs (ticket VB-PERF). | Design a fast path now: the workload is one 20 MHz processor and two small chips. |
+| D8 | **Exact profile only (settled 2026-12-25, VB-PERF).** With peripheral clock batching, `HALT` skipping to the next interrupt edge, and `NvcCpu::leap` on private memory (bit-identical to single-clock stepping, no savestate layout change), `Exact` runs at 2.42×–8.89× real time across idle, typical, and heavy synthetic scenes (1.39× real time with full-screen colour-origin tracing). No Play profile is needed. | Separate relaxed Play profile: unnecessary now that Exact clears real time by a wide margin. |
 | D9 | **The VSU emits native samples at 125,000/3 Hz**, 10 bits per side, through its own sound source; resampling is the shared path. | Generate 48 kHz directly in the chip: breaks the project rule that chips emit native samples. |
 | D10 | **Battery RAM size comes from the cartridge identification** (hash table first; 8 KiB for an unknown image, fitted from the start). *2026-12-24:* there is no table. Every pak that the MAME software list (CC0) gives a battery RAM has 8 KiB, which is the default, and the host writes no file until a program changes the RAM, so a table of the other paks could only lose a save by being wrong. | Always allocate 16 MiB: wasteful in savestates. |
 | D11 | **The link port is modelled as unconnected hardware** in `top-vb`: registers read and write, an internal-clock transfer completes after 160 µs and receives all ones, an external-clock transfer never completes. | Leave the registers unmapped: homebrew that probes the port would hang differently from hardware. |
@@ -62,11 +62,24 @@ wiring; the machine crate is the only one that sees the kernel.
 
 ## 5. Execution profiles
 
-- **Exact:** the reference. Processor per instruction with bus beats as
-  `top-v810` already models them; the timer, pad and link on the tick grid;
-  the VIP per column for display and per 8-row block for drawing; the VSU per
-  native sample.
-- **Play:** not planned. VB-PERF measures the Exact machine and decides.
+- **Exact:** the only profile. Processor per instruction with bus beats as
+  `top-v810` models them; the timer, pad and link on the tick grid; the VIP
+  per column for display and per 8-row block for drawing; the VSU per native
+  sample. On unobserved, uncounted runs, `Machine::advance_fast` batches
+  peripheral clocks (`tick_many`, `Sound::advance_many`), skips `HALT` to the
+  next interrupt edge, and leaps private-memory instructions via
+  `NvcCpu::leap`, keeping state and A/V output bit-identical to single-clock
+  stepping.
+- **Play:** not needed (D8, settled by VB-PERF on 2026-12-25).
+
+### VB-PERF measurements (`top-bench`, release fat-LTO, `x86_64-linux`, `--warmup 3 --fields 6`)
+
+| Workload | Before (insns/frame) | After (insns/frame) | Delta | After speed |
+| --- | ---: | ---: | ---: | ---: |
+| `vb-idle` | 153.82 M (20.93 ms) | 9.55 M (2.25 ms) | −93.8% | 8.89× RT |
+| `vb-typical` | 438.49 M (61.45 ms) | 97.37 M (8.26 ms) | −77.8% | 2.42× RT |
+| `vb-heavy` | 465.37 M (61.86 ms) | 120.10 M (7.85 ms) | −74.2% | 2.55× RT |
+| `vb-heavy-colour` | 519.88 M (70.60 ms) | 175.67 M (14.35 ms) | −66.2% | 1.39× RT |
 
 ## 6. Debugger and desktop
 

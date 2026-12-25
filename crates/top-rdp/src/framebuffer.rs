@@ -89,6 +89,16 @@ const fn repeated(bit: u32) -> u8 {
 }
 
 impl WriteBuffer {
+    /// Clears a pending even-byte write from before a non-8-bit batch.
+    pub(crate) const fn clear_waiting(&mut self) {
+        self.waiting = 0;
+    }
+
+    /// Updates one slot of the hidden-bit history when merging bands.
+    pub(crate) const fn set_hidden(&mut self, slot: usize, hidden: u8) {
+        self.hidden[slot] = hidden;
+    }
+
     /// Starts a primitive on an 8-bit image.
     pub(crate) fn start(&mut self, image: Image) {
         self.waiting = 0;

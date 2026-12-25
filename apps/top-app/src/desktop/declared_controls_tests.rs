@@ -276,6 +276,10 @@ fn a_mixed_page_edits_the_rows_of_each_port() {
     use top_ui::game_list::System;
     let scratch = Scratch::new("mixed-page");
     let mut app = desktop(&scratch.0.join("config"));
+    app.config
+        .settings
+        .options
+        .insert("a2600_port_2".into(), "paddles".into());
     app.families = &[];
     open_system_controls(&mut app, System::Atari2600);
     let before = app.controls_page();
@@ -427,6 +431,65 @@ fn the_atari_5200_page_shows_the_unit_of_each_port_and_its_start_key() {
     let options = &mut app.config.settings.options;
     options.insert(MODEL_KEY.into(), "two".into());
     assert_eq!(app.controls_page().ports.len(), 2);
+}
+
+/// The paddles of a jack have their own rows, which follow the player's older
+/// rows and are written only when the player changes one of them.
+#[test]
+fn the_atari_2600_page_shows_the_paddles_of_a_jack() {
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("declared-a2600");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::Atari2600);
+    let sticks = app.controls_page();
+    let options = &mut app.config.settings.options;
+    options.insert("a2600_port_1".into(), "paddles".into());
+    let page = app.controls_page();
+    let actions: Vec<_> = page.ports[0].rows.iter().map(|row| &row.action).collect();
+    assert_eq!(actions.len(), 6, "{actions:?}");
+    assert!(actions[0].starts_with("First paddle"), "{actions:?}");
+    assert_eq!(
+        format!("{:?}", page.ports[1]),
+        format!("{:?}", sticks.ports[1])
+    );
+    let paddle_rows = |app: &Desktop| -> Vec<String> {
+        let options = app.config.settings.options.keys();
+        let ours = options.filter(|key| key.starts_with("input.a2600-paddles."));
+        ours.cloned().collect()
+    };
+    let keyboard = |app: &Desktop, row| declared_row(app, 0, row).keyboard;
+
+    // An older row reaches the paddle, and the exchange of controllers writes
+    // the older rows only.
+    let before = keyboard(&app, 1);
+    let moved = Control::Key(0x1d);
+    let rows = app.config.settings.bindings_mut(Layout::Atari2600).unwrap();
+    input::assign(rows, moved, input::Port::One, input::Button::Right);
+    let followed = keyboard(&app, 1);
+    assert_ne!(followed, before);
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    let slots: Vec<_> = app
+        .controls_page()
+        .players
+        .iter()
+        .map(|card| (card.port, card.slot))
+        .collect();
+    assert_eq!(slots, [(0, Some(1)), (1, Some(0))]);
+    assert_eq!(paddle_rows(&app), Vec::<String>::new());
+
+    // A row of its own wins, and the other rows still follow.
+    app.capture(BindingTarget { port: 0, row: 1 }, Control::Key(0x1b));
+    assert_eq!(paddle_rows(&app), ["input.a2600-paddles.0.first-knob"]);
+    let own = keyboard(&app, 1);
+    let down = keyboard(&app, 3);
+    let rows = app.config.settings.bindings_mut(Layout::Atari2600).unwrap();
+    for (key, button) in [(0x05, input::Button::Right), (0x06, input::Button::Down)] {
+        input::assign(rows, Control::Key(key), input::Port::One, button);
+    }
+    assert_eq!(keyboard(&app, 1), own);
+    assert_ne!(keyboard(&app, 3), down);
+    app.binding_edit(BindingEdit::Reset(0));
+    assert_eq!(paddle_rows(&app), Vec::<String>::new());
 }
 
 #[test]

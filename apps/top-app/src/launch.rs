@@ -43,7 +43,8 @@ pub(crate) mod a8;
 pub(crate) mod channelf;
 pub(crate) mod clock;
 pub(crate) mod coleco;
-pub(crate) mod gamecom;
+pub(crate) mod dc;
+pub(crate) mod family;
 pub(crate) mod gb;
 pub(crate) mod gba;
 pub(crate) mod intv;
@@ -429,6 +430,7 @@ enum Launch {
     Tdo(Box<tdo::Media>),
     Pcfx(Box<pcfx::Media>),
     Psx(Box<psx::Media>),
+    Dc(Box<dc::Media>),
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
@@ -440,7 +442,6 @@ enum Launch {
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
-    Gamecom(Box<gamecom::GamecomStart>),
     Odyssey(Box<odyssey::OdysseyStart>),
     Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
@@ -456,6 +457,13 @@ enum Launch {
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
     Libretro(Box<libretro::LibretroLaunch>),
+    /// A family that `top_runtime::family` starts.
+    Family(Box<FamilyLaunch>),
+}
+
+struct FamilyLaunch {
+    start: Box<dyn top_runtime::start::FamilyStart>,
+    unfit: Option<unfit_save::UnfitSave>,
 }
 
 struct X32CdLaunch {
@@ -778,12 +786,20 @@ pub(crate) fn own_save_files(
     family: Family,
     game: &str,
 ) -> crate::folders::GameFiles {
-    let family = family.key();
+    state_files(folders, config, &format!("{}-{game}", family.key()))
+}
+
+/// The save file and the state slots under a stem.
+fn state_files(
+    folders: &crate::folders::Folders,
+    config: &Config,
+    stem: &str,
+) -> crate::folders::GameFiles {
     let saves = folders.path(top_ui::settings::DataFolder::Saves, config);
     let states = folders.path(top_ui::settings::DataFolder::States, config);
     crate::folders::GameFiles {
-        save: saves.join(format!("{family}-{game}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("{family}-{game}.slot{}.state", i + 1))),
+        save: saves.join(format!("{stem}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{stem}.slot{}.state", i + 1))),
         notice: None,
     }
 }
@@ -1107,7 +1123,7 @@ pub(crate) fn stage_disc(
             })
             .and_then(|probe| match probe.evidence.identification {
                 DiscIdentification::Identified(
-                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation),
+                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation | DiscFamily::Dreamcast),
                 ) => Some((probe, family)),
                 _ => None,
             });
@@ -1151,7 +1167,8 @@ pub(crate) fn stage_disc(
             family @ (DiscFamily::NeoGeoCd
             | DiscFamily::Tdo
             | DiscFamily::PcFx
-            | DiscFamily::PlayStation),
+            | DiscFamily::PlayStation
+            | DiscFamily::Dreamcast),
         ) = probe.evidence.identification
     {
         let name = family.label();
@@ -1165,7 +1182,8 @@ pub(crate) fn stage_disc(
                 DiscFamily::PceCd
                 | DiscFamily::JaguarCd
                 | DiscFamily::PcFx
-                | DiscFamily::PlayStation,
+                | DiscFamily::PlayStation
+                | DiscFamily::Dreamcast,
             ) => false,
             DiscIdentification::Identified(family) if family.is_import_only() => false,
             DiscIdentification::Ambiguous { candidates }
@@ -1173,6 +1191,7 @@ pub(crate) fn stage_disc(
                     || candidates.contains(DiscFamily::JaguarCd)
                     || candidates.contains(DiscFamily::PcFx)
                     || candidates.contains(DiscFamily::PlayStation)
+                    || candidates.contains(DiscFamily::Dreamcast)
                     || candidates.iter().any(DiscFamily::is_import_only) =>
             {
                 candidates.contains(DiscFamily::Sega)
@@ -1306,9 +1325,10 @@ pub(crate) fn stage_selected_disc(
         top_content::DiscFamily::PlayStation => {
             psx::stage(config, folders, source, imported, trace)
         }
-        top_content::DiscFamily::Cdi
-        | top_content::DiscFamily::Saturn
-        | top_content::DiscFamily::Dreamcast => unreachable!("import-only family refused above"),
+        top_content::DiscFamily::Dreamcast => dc::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::Cdi | top_content::DiscFamily::Saturn => {
+            unreachable!("import-only family refused above")
+        }
     }
 }
 
@@ -1552,6 +1572,11 @@ fn stage_sega_disc_set(
     } else {
         stage_disc_boot(config, folders, source, imported, initial, region, trace)
             .map_err(refuse)?
+    };
+    staged.board.source = if crate::disc_target::is_chosen(&targets, config) {
+        BoardSource::Explicit
+    } else {
+        BoardSource::Detected
     };
     staged.disc_targets = targets;
     Ok(staged)
@@ -1920,9 +1945,6 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Jaguar {
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
-    if resolution.family == Family::Gamecom {
-        return gamecom::stage(config, folders, source, key, bytes, resolution);
-    }
     if resolution.family == Family::Intellivision {
         return intv::stage(config, folders, source, key, bytes, resolution);
     }
@@ -1940,6 +1962,9 @@ fn stage_bytes_with_key(
     }
     if resolution.family == Family::Odyssey2 {
         return odyssey2::stage(config, folders, source, key, bytes, resolution);
+    }
+    if let Some(runtime) = top_runtime::family::starting(resolution.family) {
+        return family::stage(config, folders, source, key, bytes, resolution, runtime);
     }
     if resolution.family.is_pc_engine() {
         return pce::stage(config, folders, source, key, bytes, resolution, None);
@@ -2569,6 +2594,7 @@ impl Staged {
             Launch::Tdo(media) => return media.diagnostic_media(),
             Launch::Pcfx(media) => return media.diagnostic_media(),
             Launch::Psx(media) => return media.diagnostic_media(),
+            Launch::Dc(media) => return media.diagnostic_media(),
             Launch::Jag(jaguar) => {
                 use top_runtime::launch::jag::ExecutionProfile;
 
@@ -2602,9 +2628,13 @@ impl Staged {
                 info.firmware.extend(gb.diagnostic_firmwares());
             }
             Launch::Gba(gba) => info.firmware.push(gba.diagnostic_firmware()),
-            Launch::Gamecom(start) => {
-                info.region = Some(start.model_label().into());
-                info.firmware.extend(start.diagnostic_firmware());
+            Launch::Family(launch) => {
+                let facts = launch.start.facts();
+                info.region = facts.model.map(str::to_owned);
+                let files = facts.firmware.into_iter();
+                info.firmware.extend(
+                    files.map(|(slot, path)| Firmware::File(crate::bios::slot_label(slot).0, path)),
+                );
             }
             Launch::Intv(start) => {
                 info.region = Some(start.model_label().into());
@@ -2690,6 +2720,13 @@ impl Staged {
     pub(crate) fn psx_titles(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::Psx(media) => Some(&media.titles),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn dc_titles(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::Dc(media) => Some(&media.titles),
             _ => None,
         }
     }
@@ -3081,6 +3118,12 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
+            Launch::Vb(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::VirtualBoy,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
             Launch::Libretro(hosted) => Some(AchievementMedia::Hosted {
                 core_name: &hosted.core_name,
                 core_version: &hosted.core_version,
@@ -3165,6 +3208,7 @@ impl Staged {
                 cartridge: &bytes,
                 tmss: &tmss,
                 svp: &svp,
+                ..top_runtime::launch::md::MdMedia::default()
             };
             let mut session = top_runtime::launch::md::from_movie(&movie, media, &settings)
                 .map_err(|error| io::Error::other(error.to_string()))?;
@@ -3347,6 +3391,11 @@ impl Staged {
                 .spawn(clock, &self.files.save, options)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::Dc(media) = &self.launch {
+            return media
+                .spawn(clock, options)
+                .map_err(|error| self.refusal(&error));
+        }
         if let Launch::Linked(linked) = &self.launch {
             fs::create_dir_all(&linked.saves).map_err(|error| self.refusal(&error))?;
             let owned = linked.as_ref().clone();
@@ -3440,15 +3489,24 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
-        if let Launch::Gamecom(start) = &self.launch {
+        if let Launch::Family(launch) = &self.launch {
             if media.is_some() {
-                return Err(self.refusal(&io::Error::other(
-                    "A Game.com cartridge cannot start with a companion disc.",
-                )));
+                let family = self.family.label();
+                let article = if family.starts_with(['A', 'E', 'I', 'O', 'U']) {
+                    "An"
+                } else {
+                    "A"
+                };
+                return Err(self.refusal(&io::Error::other(format!(
+                    "{article} {family} cartridge cannot start with a companion disc."
+                ))));
             }
-            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
-            return start
-                .spawn(clock, saves, options, bytes)
+            let saves = save_path
+                .and_then(|file| Some(file.parent()?.to_owned()))
+                .map(|path| unfit_save::folder(path, launch.unfit.as_ref()));
+            return launch
+                .start
+                .spawn(Box::new(clock), saves, options)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }

@@ -12,10 +12,11 @@ use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::{CdMachine, InputEvent, MdCd, PortId, Slot, System};
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, Field, FrameOutputs, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionSet, PcmBatch,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, Effect, EffectKind, EventError, Field,
+    FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryMap, OptionSet, PcmBatch, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+    SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource, StateToken, Time,
+    VideoOut,
 };
 
 use crate::{
@@ -24,7 +25,7 @@ use crate::{
     md::{NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     project,
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
-    system::{play_cd, stopped},
+    system::{X32Search, play_cd, stopped},
 };
 
 pub(crate) mod debug;
@@ -452,6 +453,7 @@ impl NativeSession<MdCd> {
             None,
         );
         let prior_hacks = self.staging.fired_video_hacks;
+        let prior_x32 = self.staging.x32;
         let confirmed = ctl.phase == top_host_api::ExecutionPhase::Retained;
         let mut history = self.staging.states.rewind.take();
         let mirror = mirror.or_else(|| {
@@ -463,6 +465,7 @@ impl NativeSession<MdCd> {
         self.staging.states.rewind = history;
         if !confirmed {
             self.staging.fired_video_hacks = prior_hacks;
+            self.staging.x32 = prior_x32;
         }
         if let Some(reason) = stop.as_mut() {
             reason.field_target = target;
@@ -512,6 +515,16 @@ impl NativeSession<MdCd> {
         if ctl.phase == top_host_api::ExecutionPhase::Retained {
             self.staging.saves.confirm(self.system.export_save());
             self.staging.confirm_cd_bram(&self.system);
+            // The field is complete, so nothing takes this back.
+            if self.staging.x32 == X32Search::Seen {
+                self.staging.x32 = X32Search::Reported;
+                out.effects.stage(Effect {
+                    time: self.system.cut(),
+                    source: SourceId(0),
+                    ordinal: 0,
+                    kind: EffectKind::X32Sought,
+                });
+            }
         }
         if let Some(ld) = &self.staging.ld {
             if ctl.video {
@@ -681,6 +694,9 @@ impl CoreSession for NativeSession<MdCd> {
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
                 self.staging.swap_movie = None;
+                if let Some(debug) = &mut self.staging.debug {
+                    debug.clear_search();
+                }
                 Ok(())
             }
             HostEventKind::Option { key, value }
@@ -910,6 +926,101 @@ mod no_disc_tests {
         )
         .unwrap();
         assert!(other.load_slot(&state).is_err());
+    }
+    #[derive(Default)]
+    struct Sent(Vec<top_host_api::Effect>);
+    impl top_host_api::EffectSink for Sent {
+        fn stage(&mut self, effect: top_host_api::Effect) {
+            self.0.push(effect);
+        }
+    }
+
+    /// A session whose firmware double runs `program`, then loops.
+    fn running(program: &[u8]) -> NativeSession<MdCd> {
+        let mut looped = Vec::with_capacity(program.len() + 2);
+        looped.extend_from_slice(program);
+        looped.extend_from_slice(&[0x60, 0xfe]);
+        let system = System::power_on_mode2(
+            config(bios(0, CdBiosStatus::Candidate, &looped)),
+            Box::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        NativeSession::new_no_disc(system).unwrap()
+    }
+
+    fn sent(
+        session: &mut NativeSession<MdCd>,
+        phase: top_host_api::ExecutionPhase,
+        fields: usize,
+    ) -> Vec<top_host_api::Effect> {
+        let mut sent = Sent::default();
+        for _ in 0..fields {
+            let control = RunControl {
+                // A slot needs a picture.
+                video: true,
+                audio: false,
+                audio_never_needed: false,
+                phase,
+            };
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut Discard,
+                effects: &mut sent,
+            };
+            assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+        }
+        sent.0
+    }
+
+    #[test]
+    fn a_program_that_looks_for_a_32x_is_reported_once() {
+        use top_host_api::ExecutionPhase::{Retained, Speculative};
+        for program in [
+            // cmpi.l #'MARS',$a130ec
+            &[0x0c, 0xb9, 0x4d, 0x41, 0x52, 0x53, 0, 0xa1, 0x30, 0xec][..],
+            // move.w $a130ee,d0
+            &[0x30, 0x39, 0, 0xa1, 0x30, 0xee],
+            // tst.b $a130ef
+            &[0x4a, 0x39, 0, 0xa1, 0x30, 0xef],
+            // move.b #1,$a15101 and move.w #1,$a15100, which nothing answers
+            &[0x13, 0xfc, 0, 1, 0, 0xa1, 0x51, 0x01],
+            &[0x33, 0xfc, 0, 1, 0, 0xa1, 0x51, 0x00],
+        ] {
+            // move.w #$ffff,d0; dbra d0,*: some five fields before the search,
+            // so that a slot can be saved before it.
+            let wait = [0x30, 0x3c, 0xff, 0xff, 0x51, 0xc8, 0xff, 0xfe];
+            let mut session = running(&[&wait[..], program].concat());
+            assert_eq!(sent(&mut session, Retained, 1), []);
+            let start = session.save_slot("start").unwrap();
+            assert_eq!(sent(&mut session, Speculative, 12), []);
+            session.load_slot(&start).unwrap();
+            let first = sent(&mut session, Retained, 12);
+            assert_eq!(first.len(), 1, "{program:x?}");
+            assert_eq!(first[0].kind, EffectKind::X32Sought);
+            // Playing the search again is not news.
+            session.load_slot(&start).unwrap();
+            assert_eq!(sent(&mut session, Retained, 12), []);
+        }
+    }
+
+    #[test]
+    fn other_accesses_are_not_a_search_for_a_32x() {
+        let program = [
+            // move.l $a130e8,d0 and move.l $a130f0,d0: the neighbours
+            &[0x20, 0x39, 0, 0xa1, 0x30, 0xe8][..],
+            &[0x20, 0x39, 0, 0xa1, 0x30, 0xf0],
+            // move.w d0,$a130ec: the identification is read only
+            &[0x33, 0xc0, 0, 0xa1, 0x30, 0xec],
+            // move.w $a12000,d0: the gate array
+            &[0x30, 0x39, 0, 0xa1, 0x20, 0x00],
+            // move.w $a15180,d0: open, but not the adapter control register
+            &[0x30, 0x39, 0, 0xa1, 0x51, 0x80],
+        ]
+        .concat();
+        let mut session = running(&program);
+        let retained = top_host_api::ExecutionPhase::Retained;
+        assert_eq!(sent(&mut session, retained, 4), []);
     }
 
     #[cfg(feature = "pac-test-fixtures")]

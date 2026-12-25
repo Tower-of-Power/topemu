@@ -1422,6 +1422,22 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
             x32cd: false,
         })
     };
+    let dc = || {
+        staged.dc_titles().map(|titles| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: top_ui::shell::DiscKind::Dc,
+                video_fault: false,
+                tray: None,
+                titles: titles.to_vec(),
+                short: staged.board.short.clone(),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: String::new(),
+            warnings: false,
+            targets: Vec::new(),
+            x32cd: false,
+        })
+    };
     let fds = || {
         staged.fds_titles().map(|titles| super::disc::Mounted {
             reading: top_ui::shell::DiscReading {
@@ -1447,6 +1463,7 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
         .or_else(tdo)
         .or_else(pcfx)
         .or_else(psx)
+        .or_else(dc)
         .or_else(fds)
 }
 

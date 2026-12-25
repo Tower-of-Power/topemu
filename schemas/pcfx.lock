@@ -22,3 +22,5 @@
 # Epoch 5 corrects CD target selection. Existing PC-FX chunk layouts are reused.
 # FXGA board parallel latch. Aurora uses shared AURA v1.
 46584741 1 da8529273d448dbc
+# PC-FX CD drive on shared top-scsi-cdrom (#3901).
+43443030 2 6c78334a1866d9a4

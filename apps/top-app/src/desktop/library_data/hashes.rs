@@ -323,6 +323,7 @@ struct Saves<'a> {
     lynx_durable: HashSet<String>,
     gba_battery: HashSet<String>,
     states: HashSet<(String, String)>,
+    tdo: crate::launch::tdo::SlotLookup,
 }
 
 fn hashed_saves(dir: &Path, extension: &str, separator: char) -> HashSet<(String, String)> {
@@ -433,13 +434,17 @@ impl<'a> Saves<'a> {
             lynx_durable: lynx_durable_saves(&saves_dir),
             gba_battery: gba_battery_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
+            tdo: crate::launch::tdo::SlotLookup::new(config, folders),
         }
     }
 
-    fn has(&self, job: &Job, key: &str) -> bool {
+    fn has(&mut self, job: &Job, key: &str) -> bool {
         // Backup RAM belongs to the console, so only states are a disc's own.
         if job.disc == Some(DiscKind::PceCd) {
             return self.states.contains(&("pce".to_owned(), key.to_owned()));
+        }
+        if job.disc == Some(DiscKind::Tdo) {
+            return self.tdo.has_slot(self.folders, self.config, key);
         }
         if (job.family == Some(Family::Jaguar) || job.disc == Some(DiscKind::JaguarCd))
             && crate::launch::jag::has_play_slots(self.folders, self.config, key)
@@ -519,7 +524,8 @@ impl<'a> Saves<'a> {
                 | Family::Tdo
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
-                | Family::Psx,
+                | Family::Psx
+                | Family::Dc,
             ) => self.folders.library_has_save(
                 self.config,
                 key,
@@ -557,7 +563,7 @@ pub(super) fn run(
     let has_saved = jobs.iter().any(|job| matches!(job.media, Media::Saved(_)));
     let mut order: VecDeque<_> = jobs.iter().map(|job| job.id).collect();
     let mut pending: HashMap<_, _> = jobs.into_iter().map(|job| (job.id, job)).collect();
-    let saves = Saves::read(folders, config);
+    let mut saves = Saves::read(folders, config);
     let disc = crate::launch::ngcd::stream_options(folders, config);
     let mut cancelled = false;
     while !pending.is_empty() && !stop.load(Ordering::Acquire) {
@@ -583,7 +589,7 @@ pub(super) fn run(
             };
             let local = LocalGame {
                 hashes,
-                has_saves: job.disc != Some(DiscKind::Tdo) && saves.has(&job, &result.save_key),
+                has_saves: saves.has(&job, &result.save_key),
                 save_key: result.save_key.as_str().into(),
             };
             current.insert(key, result);
@@ -684,6 +690,81 @@ mod tests {
         file.set_modified(changed).unwrap();
         let new_size = lookup(&loose, Some(&new_date)).unwrap();
         assert_ne!(new_date.sha1, new_size.sha1);
+    }
+
+    #[test]
+    fn tdo_library_save_marks_follow_the_selected_profile_and_leave_cartridges_unchanged() {
+        fn make_saves<'a>(folders: &'a Folders, config: &'a Config) -> Saves<'a> {
+            let mut saves = Saves::read(folders, config);
+            saves.tdo = crate::launch::tdo::SlotLookup::with_firmware_digests(
+                top_content::firmware::tdo::TdoModel::PanasonicFz1Usa,
+                [0x11; 32],
+                None,
+            );
+            saves
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let mut config = Config::default();
+        let tdo_key = top_runtime::content_key::tdo_disc([0x1a; 32]);
+        let tdo_job = Job {
+            id: GameId(1),
+            source: Source::file(dir.path().join("disc.chd")),
+            family: None,
+            disc: Some(DiscKind::Tdo),
+            media: Media::Read,
+        };
+        let md_key = "b".repeat(64);
+        let md_job = Job {
+            id: GameId(2),
+            source: Source::file(dir.path().join("cart.md")),
+            family: Some(Family::MegaDrive),
+            disc: None,
+            media: Media::Read,
+        };
+        let md_files = folders.game(&config, &md_key, Some("Fixture")).unwrap();
+        fs::create_dir_all(md_files.save.parent().unwrap()).unwrap();
+        fs::write(&md_files.save, b"battery").unwrap();
+
+        let write_slot = |path: &Path, bytes: &[u8]| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+
+        // Console NVRAM alone never marks a 3DO disc as having its own save.
+        let play_files = crate::launch::tdo::library_save_files_for_tests(
+            &folders, &config, &tdo_key, [0x11; 32], None,
+        )
+        .unwrap();
+        write_slot(&play_files.save, b"nvram");
+        assert!(!make_saves(&folders, &config).has(&tdo_job, &tdo_key));
+        assert!(make_saves(&folders, &config).has(&md_job, &md_key));
+
+        // An Exact slot counts only when Exact is selected.
+        config
+            .options
+            .insert(top_session::TDO_EXECUTION_KEY.into(), "exact".into());
+        let exact_files = crate::launch::tdo::library_save_files_for_tests(
+            &folders, &config, &tdo_key, [0x11; 32], None,
+        )
+        .unwrap();
+        write_slot(&exact_files.slots[0], b"exact state");
+        assert!(make_saves(&folders, &config).has(&tdo_job, &tdo_key));
+        config
+            .options
+            .insert(top_session::TDO_EXECUTION_KEY.into(), "play".into());
+        assert!(!make_saves(&folders, &config).has(&tdo_job, &tdo_key));
+
+        // A Play slot counts only when Play is selected.
+        write_slot(&play_files.slots[0], b"play state");
+        assert!(make_saves(&folders, &config).has(&tdo_job, &tdo_key));
+        config
+            .options
+            .insert(top_session::TDO_EXECUTION_KEY.into(), "exact".into());
+        fs::remove_file(&exact_files.slots[0]).unwrap();
+        assert!(!make_saves(&folders, &config).has(&tdo_job, &tdo_key));
+        assert!(make_saves(&folders, &config).has(&md_job, &md_key));
     }
 
     #[test]

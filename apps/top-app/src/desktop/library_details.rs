@@ -115,12 +115,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let pbc = game.pbc;
         let source = game.source.clone();
         let title = source.title();
-        // A Jaguar paused behind the library still loads from its launch profile.
+        // A Jaguar or 3DO game paused behind the library still loads from its launch profile.
         let running_files = self
             .game
             .as_ref()
             .filter(|running| {
-                tab == SidebarData::Saves && running.id == id && running.family == Family::Jaguar
+                tab == SidebarData::Saves
+                    && running.id == id
+                    && (running.family == Family::Jaguar || running.is_tdo())
             })
             .map(|running| running.files.clone());
         let folders = self.folders.clone();
@@ -221,6 +223,9 @@ pub(super) fn save_files(
     if family == Some(Family::Jaguar) || crate::launch::jag::cd_game_key(key) {
         return crate::launch::jag::library_save_files(folders, config, key);
     }
+    if crate::launch::tdo::game_key(key) {
+        return crate::launch::tdo::library_save_files(folders, config, key);
+    }
     match family {
         Some(
             family @ (Family::MasterSystem
@@ -234,9 +239,7 @@ pub(super) fn save_files(
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         Some(Family::Psx) => Some(crate::launch::psx::save_files(folders, config, key)),
-        Some(Family::Gamecom) => Some(crate::launch::gamecom::library_files(
-            folders, config, key, source,
-        )),
+        Some(Family::Dc) => Some(crate::launch::dc::save_files(folders, config, key)),
         Some(Family::Odyssey2) => Some(crate::launch::odyssey2::library_files(
             folders, config, key, source,
         )),
@@ -265,7 +268,9 @@ pub(super) fn save_files(
             | Family::NeoGeoPocket
             | Family::NeoGeoPocketColor,
         ) => folders.library_save_files(config, key),
-        Some(family) => Some(crate::launch::own_save_files(folders, config, family, key)),
+        Some(family) => Some(crate::launch::family::library_files(
+            folders, config, family, key, source,
+        )),
     }
 }
 

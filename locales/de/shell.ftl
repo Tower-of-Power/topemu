@@ -978,7 +978,7 @@ shell-board-source-catalogue-description = vom Modulkatalog benannt
 # Context: $source of the board chip's description, lowercase. Room: one clause.
 shell-board-source-file-name-description = vom Dateinamen benannt
 # Context: $source of the board chip's description, lowercase. Room: one clause.
-shell-board-source-detected-description = aus dem Modul-Image gelesen
+shell-board-source-detected-description = aus dem Spiel-Image gelesen
 
 ## RetroAchievements status line pill (UX-B1). RA abbreviates RetroAchievements, a service's name.
 
@@ -1107,6 +1107,14 @@ shell-compare-advance = Bildschirm { $screen }: nur diesen ein Bild weiter
 shell-compare-needs-pause = Zuerst pausieren.
 # Context: Tooltip of a disabled button, and a short notice, in the moment after time is locked while both games return to where they were. Room: one line.
 shell-compare-rejoining = Beide Spiele kehren noch an ihre Stelle zurück.
+# Context: Name and tooltip of the Same clock button while it is on. Both games have a clock of their own, as in a cartridge. Room: one line.
+shell-compare-clock-on = Gleiche Uhr: eine Änderung an einer Uhr gilt für beide Spiele
+# Context: Name and tooltip of the Same clock button while it is off. Turning it on sets both clocks. Room: one line.
+shell-compare-clock-off = Gleiche Uhr: die Uhren beider Spiele auf die Zeit dieses Computers stellen
+# Context: Tooltip of the disabled Same clock button, and a short notice when a clock could not be changed, while one screen waits. Room: one line.
+shell-compare-clock-waits = Ein Bildschirm wartet. Lass ihn zuerst weiterlaufen, damit sich beide Uhren ändern können.
+# Context: Message while two games run beside each other with the Same clock button on: one game took a change of the clock and the other did not, so the button went off; $screen is 1 or 2. Room: a paragraph.
+shell-compare-clock-apart = Die Uhr von Bildschirm { $screen } hat die Änderung nicht übernommen. Die beiden Spiele haben nicht mehr die gleiche Uhr.
 # Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
 shell-compare-both-pause = Beide Bildschirme: Pause
 # Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.
@@ -2323,6 +2331,18 @@ keypad-pad-hint = Mit dem Steuerkreuz bewegen. Die untere Taste drückt das Feld
 keypad-picture-unreadable = Dieses Bild kann nicht angezeigt werden. Wähle eine PNG-Datei.
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
 keypad-picture-name = Dieser Dateiname kann nicht gespeichert werden. Benenne die Datei um und wähle sie erneut.
+# Context: Keypad window checkbox: puts key outlines directly on the chosen card picture instead of below it. Room: ~24 characters.
+keypad-keys-on-picture = Tasten auf dem Bild
+# Context: Keypad window button: shows or hides the four inset sliders for Keys on the picture. Room: ~16 characters.
+keypad-key-area = Tastenbereich
+# Context: Keypad window slider: left inset of the key area on the card picture, in percent of width. Room: ~14 characters.
+keypad-area-left = Links
+# Context: Keypad window slider: top inset of the key area on the card picture, in percent of height. Room: ~14 characters.
+keypad-area-top = Oben
+# Context: Keypad window slider: right inset of the key area on the card picture, in percent of width. Room: ~14 characters.
+keypad-area-right = Rechts
+# Context: Keypad window slider: bottom inset of the key area on the card picture, in percent of height. Room: ~14 characters.
+keypad-area-bottom = Unten
 # Context: Title of the window with the player's own image over the picture of the game. Room: ~24 characters.
 screen-overlay-title = Bildschirmfolie
 # Context: Screen overlay window: checkbox that shows the image over the picture. Room: ~16 characters.

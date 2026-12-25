@@ -43,6 +43,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::Tdo) => "3DO",
         Some(ListedDisc::PcFx) => crate::launch::pcfx::NAME,
         Some(ListedDisc::Psx) => System::Psx.info().short,
+        Some(ListedDisc::Dc) => System::Dc.info().short,
         Some(ListedDisc::PceCd) => top_content::DiscFamily::PceCd.label(),
         Some(ListedDisc::JaguarCd) => top_content::DiscFamily::JaguarCd.label(),
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
@@ -249,6 +250,7 @@ fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
         Some(ListedDisc::PceCd) => System::PcEngineCd,
         Some(ListedDisc::PcFx) => System::Pcfx,
         Some(ListedDisc::Psx) => System::Psx,
+        Some(ListedDisc::Dc) => System::Dc,
         Some(ListedDisc::JaguarCd) => System::JaguarCd,
         None if game.pbc => System::MasterSystem,
         Some(ListedDisc::Ambiguous) => return game.candidate,
@@ -532,11 +534,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         source: &top_content::Source,
         choice: top_ui::game_list::DiscTargetChoice,
     ) -> io::Result<()> {
+        self.edit_disc_target(source, |disc, config| disc.set_choice(config, choice))
+    }
+
+    /// Change and save what is stored about each disc of a set.
+    pub(super) fn edit_disc_target(
+        &mut self,
+        source: &top_content::Source,
+        edit: impl Fn(&crate::disc_target::Member, &mut top_runtime::config::Config),
+    ) -> io::Result<()> {
         let paths = top_runtime::mdcd::disc_set_paths(&source.path)?;
         let previous = self.config.settings.game_options.clone();
         for path in paths {
-            crate::disc_target::Member::new(&path, None)
-                .set_choice(&mut self.config.settings, choice);
+            edit(
+                &crate::disc_target::Member::new(&path, None),
+                &mut self.config.settings,
+            );
         }
         if let Err(error) = self.config.save() {
             self.config.settings.game_options = previous;

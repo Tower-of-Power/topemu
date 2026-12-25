@@ -30,7 +30,7 @@ pub use declared::{
     AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, SECOND_PAD_KEYS,
     calibration_key, edit, has_light_probe, option_key, stays, vibration_key,
 };
-pub(crate) use declared::{Declared, declared_devices, sees_picture};
+pub(crate) use declared::{Declared, declared_devices, older_controls, older_pairs, sees_picture};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
@@ -186,6 +186,9 @@ pub enum Layout {
     /// Odyssey² and Videopac: two joysticks with one button. The keyboard is a
     /// device profile.
     Odyssey2,
+    /// A family that declares its ports and controls (ADR-0065). It has no
+    /// binding table and no defaults of its own.
+    Declared,
 }
 
 impl Layout {
@@ -214,6 +217,7 @@ impl Layout {
     #[must_use]
     pub const fn ports(self) -> usize {
         match self {
+            Self::Declared => 0,
             // The `TurboTap`'s other players come from its device profile.
             Self::GameGear
             | Self::NeoGeoPocket
@@ -232,8 +236,8 @@ impl Layout {
         matches!(self, Self::Atari2600) && atari::takes_mouse(device)
     }
 
-    pub(crate) const fn config_keys(self) -> (&'static str, &'static str) {
-        match self {
+    pub(crate) const fn config_keys(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
             Self::MegaDrive => ("bindings", "game_bindings"),
             Self::MasterSystem => ("sms_bindings", "game_sms_bindings"),
             Self::GameGear => ("gg_bindings", "game_gg_bindings"),
@@ -253,11 +257,15 @@ impl Layout {
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
             Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
             Self::Odyssey2 => ("odyssey2_bindings", "game_odyssey2_bindings"),
-        }
+            Self::Declared => return None,
+        })
     }
 
     #[must_use]
     pub fn defaults(self) -> Vec<Binding> {
+        if self == Self::Declared {
+            return Vec::new();
+        }
         if self == Self::MegaDrive {
             return default_bindings();
         }
@@ -1379,6 +1387,8 @@ impl Input {
         bindings: Vec<Binding>,
         layout: Layout,
     ) -> Self {
+        let mut declared = declared::State::default();
+        declared.follow(&bindings);
         Self {
             provider: Host::new(provider),
             bindings,
@@ -1399,7 +1409,7 @@ impl Input {
             jaguar: jaguar::State::default(),
             a8: a8::State::default(),
             odyssey2: odyssey2::State::default(),
-            declared: declared::State::default(),
+            declared,
             declares: Declares::Nothing,
         }
     }
@@ -1415,7 +1425,7 @@ impl Input {
     }
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
-        self.bindings = bindings;
+        self.set_bindings(bindings);
         self.declared.bind(&profiles.declared);
         self.profiles = profiles;
         self.active_pads = None;
@@ -1479,6 +1489,7 @@ impl Input {
 
     /// Takes effect at the next field's sample. Held controls stay held.
     pub(crate) fn set_bindings(&mut self, bindings: Vec<Binding>) {
+        self.declared.follow(&bindings);
         self.bindings = bindings;
         self.active_pads = None;
     }
@@ -1558,7 +1569,7 @@ impl Input {
                     .map_or(changed, |console| console.sample(sample))
             });
         }
-        if self.declares == Declares::Everything {
+        if self.declares == Declares::Everything || self.layout == Layout::Declared {
             self.provider.poll(field, &mut |change| {
                 apply_change(&mut self.pressed, change);
             });
@@ -2459,7 +2470,7 @@ mod tests {
         assert_eq!(layout.ports(), 2);
         assert_eq!(
             layout.config_keys(),
-            ("libretro_bindings", "game_libretro_bindings")
+            Some(("libretro_bindings", "game_libretro_bindings"))
         );
         let bindings = layout.defaults();
         assert_eq!(

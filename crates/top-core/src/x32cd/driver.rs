@@ -36,7 +36,9 @@ impl Machine {
         let mut cd = self.expansion.port(&config.cd);
         let link = &mut self.slot.link;
         if config.profile == Profile::Play {
-            return cd.advance_slices::<false, S32xUnit, _>(
+            let hooks = exec.exec.hooks();
+            let sh_before = self.slot.island.sh_work_before(hooks);
+            let result = cd.advance_slices::<false, S32xUnit, _>(
                 &mut self.md,
                 exec,
                 from,
@@ -63,6 +65,10 @@ impl Machine {
                     )
                 },
             );
+            if result.is_ok() && exec.device_stop.is_none() && exec.audit_error.is_none() {
+                self.slot.island.report_sh_work(hooks, sh_before);
+            }
+            return result;
         }
         self.slot.island.begin_serial(exec);
         // The fine CD resolver settles tied reads, changes and Sub/device

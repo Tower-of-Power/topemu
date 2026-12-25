@@ -159,7 +159,7 @@ fn stage_with(
         |info| manifest_key(&info.manifest_sha256),
     );
     let mut settings = crate::settings(config, &key);
-    let region = pac_region(info.as_ref(), player, &settings)
+    let (region, board_source) = pac_region(info.as_ref(), player, &settings)
         .map_err(|problem| Refusal::new(source, Some(key.clone()), problem))?;
     settings.set_cd_region(region);
     let FirmwareChoice { name, sha256, boot } = bind(settings, region).map_err(|error| {
@@ -208,7 +208,7 @@ fn stage_with(
         board: BoardStatus {
             short: NAME.into(),
             full: format!("Mega LD · LaserActive · {name}"),
-            source: BoardSource::Explicit,
+            source: board_source,
             sms_profile: None,
         },
         svp_cartridge_boot: false,
@@ -235,16 +235,23 @@ fn pac_region(
     info: Option<&MediaInfo>,
     player: Option<CdRegion>,
     settings: &top_session::MdSettings,
-) -> Result<CdRegion, Problem> {
-    let hint = info.and_then(|info| match info.region_code.as_deref() {
-        Some("J") => Some(CdRegion::Japan),
-        Some("U") => Some(CdRegion::Usa),
-        _ => None,
-    });
-    player
-        .or(hint)
-        .or_else(|| settings.cd_region())
-        .filter(|region| *region != CdRegion::Europe)
+) -> Result<(CdRegion, BoardSource), Problem> {
+    let resolved = player
+        .map(|region| (region, BoardSource::Explicit))
+        .or_else(|| {
+            info.and_then(|info| match info.region_code.as_deref() {
+                Some("J") => Some((CdRegion::Japan, BoardSource::Header)),
+                Some("U") => Some((CdRegion::Usa, BoardSource::Header)),
+                _ => None,
+            })
+        })
+        .or_else(|| {
+            settings
+                .cd_region()
+                .map(|region| (region, BoardSource::Detected))
+        });
+    resolved
+        .filter(|(region, _)| *region != CdRegion::Europe)
         .ok_or_else(|| {
             Problem::new(
                 "Mega LD runs only as a USA or Japan machine. Change the region in Game settings.",
@@ -402,5 +409,32 @@ mod tests {
         );
         // The backup RAM belongs to the PAC of a region (ADR-0070 §3.2).
         assert_eq!(files.save.file_name().unwrap(), "sega-pac-japan.bram");
+    }
+
+    #[test]
+    fn board_source_follows_how_the_pac_region_was_resolved() {
+        let info = |region_code: Option<&str>| MediaInfo {
+            system: top_content::mmi::LdSystem::MegaLd,
+            name: "test".into(),
+            catalog_id: None,
+            region_code: region_code.map(str::to_owned),
+            manifest_sha256: [0; 32],
+        };
+        let mut settings = top_session::MdSettings::default();
+        settings.set_cd_region(CdRegion::Usa);
+
+        assert_eq!(
+            pac_region(None, Some(CdRegion::Japan), &settings).unwrap(),
+            (CdRegion::Japan, BoardSource::Explicit)
+        );
+        assert_eq!(
+            pac_region(Some(&info(Some("J"))), None, &settings).unwrap(),
+            (CdRegion::Japan, BoardSource::Header)
+        );
+        assert_eq!(
+            pac_region(Some(&info(None)), None, &settings).unwrap(),
+            (CdRegion::Usa, BoardSource::Detected)
+        );
+        assert!(pac_region(None, Some(CdRegion::Europe), &settings).is_err());
     }
 }

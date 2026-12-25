@@ -1,7 +1,7 @@
-family a52 atari.5200 layout=Gamecom recording=a52 disc=a52
+family a52 atari.5200 layout=Declared recording=a52 disc=a52
 files a52 old/games/<key>/save.ram old/games/<key>/slot-1.topstate
 system atari.5200 "Atari - 5200" "Atari 5200" 5200 c07a6e catalog
-page atari.5200 shader.atari.5200 layout=MegaDrive console=- controls=- enhanced-psg=false
+page atari.5200 shader.atari.5200 layout=Declared console=- controls=- enhanced-psg=false
 options atari.5200 a5200.model=four a5200.bios=auto a5200.port1=cx52 a5200.port2=cx52 a5200.port3=cx52 a5200.port4=cx52 a5200.palette=measured a5200.artifact=off a5200.crop=active a5200.aspect=television shader=off
 bios atari.5200 a5200-stock-bios
 bios-row a5200-stock-bios "Atari 5200 stock BIOS"

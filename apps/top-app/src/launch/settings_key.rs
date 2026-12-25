@@ -9,7 +9,7 @@ use top_content::{ImportOptions, Source};
 use top_runtime::config::Config;
 
 use super::{
-    GameConsole, disc_launch_path, jag, mld, neogeo, ngcd, pcecd, pceld, pcfx, psx, read, tdo,
+    GameConsole, dc, disc_launch_path, jag, mld, neogeo, ngcd, pcecd, pceld, pcfx, psx, read, tdo,
 };
 use crate::{folders::Folders, library::ListedDisc};
 
@@ -56,6 +56,7 @@ pub(crate) fn settings_key(
         Some(ListedDisc::PcFx) if pcfx::is_huexe(&source.path) => pcfx::huexe_key(&source.path)?,
         Some(ListedDisc::PcFx) => pcfx::disc_key(&probe(&first()?)?.disc),
         Some(ListedDisc::Psx) => psx::disc_key(&probe(&first()?)?.disc),
+        Some(ListedDisc::Dc) => dc::disc_key(&probe(&first()?)?.disc),
         Some(ListedDisc::PceLd) => pceld::key_at(&source.path)?,
         Some(ListedDisc::MegaLd) => mld::game_key(&source.path)?,
         Some(ListedDisc::Ambiguous) => return Err(io::ErrorKind::InvalidInput.into()),

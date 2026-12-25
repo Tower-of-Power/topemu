@@ -312,17 +312,17 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xd54d_55ba_4d20_ced2,
-                0x6cbf_76b1_1de2_04a8
+                0x0502_16a0_ea66_566f
             ),
             (
                 0x59bd_f495_5a2e_436a,
                 0x783f_04b1_ee27_a7f0,
-                0x0d9d_9988_7b41_8635
+                0xba21_dc0b_a6c7_e486
             ),
             (
                 0x205b_3351_ba5a_037b,
                 0xbf0c_a322_812b_9a42,
-                0x0d9d_9988_7b41_8635
+                0xba21_dc0b_a6c7_e486
             ),
         ]
     );
@@ -521,12 +521,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=d3d53e5a3f887e226a927bb99dd64e43 trace=10fbc5c9c9b93da9 file=3d1d02819968f0f9",
-            "mode1 Play identity=ea969c525f8624ffb75e3adb6d0d1fe0 trace=unobserved file=f88256aa24cce151",
-            "disc Exact identity=dbd00d4703a148a3e14f46f2494cd2b6 trace=37cac6b0aa9562b7 file=2c89d7e108373bc3",
-            "disc Play identity=32dd0849a35a63fbb21799480c28f1ee trace=unobserved file=d0dea50c1f74f1ac",
-            "disc+pcb Exact identity=e62476faeda3908e9d67e3bac8ff8375 trace=37cac6b0aa9562b7 file=96672ea3c1f0da68",
-            "disc+pcb Play identity=0ff1fad3fd4831cbc0253d5c3616300f trace=unobserved file=c7ce308a71c9ccf4",
+            "mode1 Exact identity=d3d53e5a3f887e226a927bb99dd64e43 trace=10fbc5c9c9b93da9 file=bf1b7c25bf41501b",
+            "mode1 Play identity=ea969c525f8624ffb75e3adb6d0d1fe0 trace=unobserved file=eefe0f6667fac84c",
+            "disc Exact identity=dbd00d4703a148a3e14f46f2494cd2b6 trace=37cac6b0aa9562b7 file=47137b7127201f50",
+            "disc Play identity=32dd0849a35a63fbb21799480c28f1ee trace=unobserved file=15ea914c639f0c0f",
+            "disc+pcb Exact identity=e62476faeda3908e9d67e3bac8ff8375 trace=37cac6b0aa9562b7 file=5b6fdea653c06114",
+            "disc+pcb Play identity=0ff1fad3fd4831cbc0253d5c3616300f trace=unobserved file=e5ffd7699e364355",
         ],
     );
 }
@@ -653,7 +653,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             "XSH0 SH2  v7 1dc865632d15bd61",
             "XSH1 SH2  v7 1dc865632d15bd61",
             "XBUS XBUS v1 faa88e2b95463ef5",
-            "X32  SERX v20 8408ccc90c75d6a9",
+            "X32  SERX v24 e97fc1db9c2259c4",
             "CSUB M68K v4 686ee6c06b079e5d",
             "MCD  MCD  v18 e636d7fac62ae76a",
             "XCDL XCDL v3 3454a3a1452993c7",
@@ -2271,13 +2271,13 @@ fn pce_arcade_identity() {
 
 #[test]
 fn pcfx_cd_target_chunk_identity() {
-    use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
+    use top_core::pcfx::{CD_BUFFER_ID as BUFFER_ID, CD_SCHEMA as SCHEMA, PcfxDriveState};
     use top_state::file;
 
-    let digest = file::layout::<DriveState>();
+    let digest = file::layout::<PcfxDriveState>();
     assert_eq!(
         (SCHEMA.tag, SCHEMA.version, digest),
-        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe)
+        (*b"CD00", 2, 0x6c78_334a_1866_d9a4)
     );
     assert_eq!((BUFFER_ID.path, BUFFER_ID.key), (SCHEMA.tag, 1));
     file::assert_locked_layout(SCHEMA.tag, SCHEMA.version, digest);
@@ -2313,7 +2313,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     for expected in [
         (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
         (*b"KING", 2, 0x6539_f832_bd5b_8a43),
-        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"CD00", 2, 0x6c78_334a_1866_d9a4),
         (*b"6261", 1, 0x6407_72e5_3ffe_bb57),
         (*b"FXVC", 1, 0x42dc_7fb4_2604_75db),
         (*b"RBOW", 1, 0x729d_200d_5427_cb48),

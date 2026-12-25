@@ -261,6 +261,32 @@ impl AyChip {
         self.tone_bits
     }
 
+    /// Returns the effective tone period of channel `ch` (`0..=2`), applying
+    /// the variant's zero-period rule (`4096` on `Ay38914`, `1` on other
+    /// variants). Returns `None` for out-of-range channel indices.
+    #[must_use]
+    pub fn effective_tone_period(&self, ch: u8) -> Option<u16> {
+        (ch < 3).then(|| self.tone_period(ch))
+    }
+
+    /// Returns the effective 5-bit noise period (`1..=31`).
+    #[must_use]
+    pub fn effective_noise_period(&self) -> u8 {
+        self.noise_period()
+    }
+
+    /// Returns the raw 16-bit envelope period register (`R11 | (R12 << 8)`).
+    #[must_use]
+    pub fn envelope_period(&self) -> u16 {
+        u16::from(self.regs[11]) | (u16::from(self.regs[12]) << 8)
+    }
+
+    /// Returns `true` while the envelope generator is rising.
+    #[must_use]
+    pub const fn env_rising(&self) -> bool {
+        self.env_rising
+    }
+
     /// Advances the chip by `cycles` external input clock cycles and returns
     /// the resulting held digital output.
     ///

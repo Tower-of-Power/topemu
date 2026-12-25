@@ -73,6 +73,11 @@ pub trait A2600Ext: Sized {
     #[must_use]
     fn a2600_controllers(&self) -> [Controller; 2];
 
+    /// The resistance and the button of each paddle in a jack at the current
+    /// cut. `None` for a jack with another device.
+    #[must_use]
+    fn a2600_paddles(&self, jack: usize) -> Option<[(u16, bool); 2]>;
+
     /// The console switch levels as RIOT port B reads them at the current
     /// cut, before the data-direction register: bit 0 Game Reset and bit 1
     /// Select are low while pressed, bit 3 is high for colour, and bits 6

@@ -39,7 +39,8 @@
 //!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom,
 //!             PsxJapan, PsxAmerica, PsxEurope,
 //!             ChannelfFirst, ChannelfSecond,
-//!             N64PifNtsc, N64PifPal, N64PifMpal
+//!             N64PifNtsc, N64PifPal, N64PifMpal,
+//!             DcBoot
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -321,6 +322,7 @@
 pub mod a2600;
 pub mod a8;
 pub mod channelf;
+pub mod dc;
 pub mod fds;
 pub mod gamecom;
 pub mod gb;
@@ -413,6 +415,8 @@ pub enum Slot {
     N64PifPal,
     /// The boot ROM of the Nintendo 64 for Brazil.
     N64PifMpal,
+    /// The 2 MiB boot ROM of the Sega Dreamcast.
+    DcBoot,
 }
 
 impl Slot {
@@ -469,6 +473,7 @@ impl Slot {
         Self::N64PifNtsc,
         Self::N64PifPal,
         Self::N64PifMpal,
+        Self::DcBoot,
     ];
 
     #[must_use]
@@ -517,6 +522,7 @@ impl Slot {
             Self::N64PifNtsc => "n64-pif-ntsc",
             Self::N64PifPal => "n64-pif-pal",
             Self::N64PifMpal => "n64-pif-mpal",
+            Self::DcBoot => "dc-boot",
         }
     }
 
@@ -554,6 +560,7 @@ impl Slot {
             Self::IntvTwoExec => 0x2200,
             Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope => psx::LEN,
             Self::N64PifNtsc | Self::N64PifPal | Self::N64PifMpal => n64::BOOT_ROM_LEN,
+            Self::DcBoot => dc::LEN,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -573,6 +580,11 @@ impl Slot {
     /// A boot ROM of the Nintendo 64 (ADR-0059).
     const fn is_n64(self) -> bool {
         matches!(self, Self::N64PifNtsc | Self::N64PifPal | Self::N64PifMpal)
+    }
+
+    /// The boot ROM of the Sega Dreamcast (ADR-0060).
+    const fn is_dc(self) -> bool {
+        matches!(self, Self::DcBoot)
     }
 
     /// A ROM of the Odyssey² family (ADR-0048).
@@ -1079,6 +1091,7 @@ impl Dump {
             .or_else(|| psx::identify(size, &hash))
             .or_else(|| channelf::identify(size, &hash))
             .or_else(|| n64::identify(size, &hash))
+            .or_else(|| dc::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -1103,6 +1116,7 @@ impl Dump {
             || slot.is_psx()
             || slot.is_channelf()
             || slot.is_n64()
+            || slot.is_dc()
             || matches!(
                 slot,
                 Slot::A7800NtscBios
@@ -1268,6 +1282,7 @@ impl Folder {
                         && !slot.is_psx()
                         && !slot.is_channelf()
                         && !slot.is_n64()
+                        && !slot.is_dc()
                         && !matches!(
                             slot,
                             Slot::LynxBoot

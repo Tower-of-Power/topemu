@@ -53,6 +53,91 @@ impl SystemDecl {
     };
 }
 
+/// Fixed bytes at an offset near the start of a cartridge image (ADR-0064 §5.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Mark {
+    pub at: usize,
+    pub bytes: &'static [u8],
+}
+
+/// What a declared family's extension is worth against the mark of another
+/// system (ADR-0064 §5.1).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Name {
+    /// Another system's mark outranks the extension (the default).
+    #[default]
+    Yields,
+    /// The extension still selects the family when another system has a mark.
+    /// Kept only for Game.com until its follow-up pull request (ADR-0064 §11 Q4).
+    Holds,
+}
+
+/// How a declared family claims a cartridge file (ADR-0064 §5.1).
+#[derive(Clone, Copy, Debug)]
+pub struct Claims {
+    /// Extensions that name this system and no other.
+    pub extensions: &'static [&'static str],
+    /// Extensions that another declared family also uses.
+    pub shared_extensions: &'static [&'static str],
+    /// Bytes at fixed offsets near the start. One match is enough.
+    pub marks: &'static [Mark],
+    /// For evidence that is not bytes at an offset, such as a checksum.
+    pub evidence: Option<fn(head: &[u8], len: u64) -> bool>,
+    /// What an extension is worth against the mark of another system.
+    pub name: Name,
+    /// Whether a match in the cartridge database selects the family.
+    pub database: bool,
+}
+
+impl Claims {
+    /// No claims: the family uses a legacy resolver or does not start from a
+    /// cartridge file.
+    pub const BASE: Self = Self {
+        extensions: &[],
+        shared_extensions: &[],
+        marks: &[],
+        evidence: None,
+        name: Name::Yields,
+        database: false,
+    };
+
+    /// Whether the family participates in declared cartridge detection.
+    #[must_use]
+    pub const fn is_declared(&self) -> bool {
+        !self.extensions.is_empty()
+            || !self.shared_extensions.is_empty()
+            || !self.marks.is_empty()
+            || self.evidence.is_some()
+    }
+
+    /// Whether the bytes carry any mark or evidence of this family.
+    #[must_use]
+    pub fn has_mark(&self, head: &[u8], len: u64) -> bool {
+        self.marks.iter().any(|mark| {
+            mark.at
+                .checked_add(mark.bytes.len())
+                .and_then(|end| head.get(mark.at..end))
+                == Some(mark.bytes)
+        }) || self.evidence.is_some_and(|check| check(head, len))
+    }
+
+    /// Whether `extension` is listed in `extensions`.
+    #[must_use]
+    pub fn has_extension(&self, extension: &str) -> bool {
+        self.extensions
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    }
+
+    /// Whether `extension` is listed in `shared_extensions`.
+    #[must_use]
+    pub fn has_shared_extension(&self, extension: &str) -> bool {
+        self.shared_extensions
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    }
+}
+
 /// What the desktop knows about a family that has its own files.
 #[derive(Debug)]
 pub struct FamilyDecl {
@@ -68,6 +153,8 @@ pub struct FamilyDecl {
     /// offers it. A family of discs says no, as its discs are recognised, and so
     /// does one whose titles are in the build.
     pub single_file: bool,
+    /// The evidence that selects the family for a cartridge file (ADR-0064 §5).
+    pub claims: Claims,
 }
 
 impl FamilyDecl {
@@ -77,6 +164,7 @@ impl FamilyDecl {
         label: "",
         frame_cut: 1,
         single_file: true,
+        claims: Claims::BASE,
     };
 }
 
@@ -256,6 +344,12 @@ impl Family {
     #[must_use]
     pub const fn single_file(self) -> bool {
         self.decl().single_file
+    }
+
+    /// See [`FamilyDecl::claims`].
+    #[must_use]
+    pub const fn claims(self) -> &'static Claims {
+        &self.decl().claims
     }
 
     /// Either `HuCard` row: one native family, one session.

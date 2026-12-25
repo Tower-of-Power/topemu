@@ -411,3 +411,63 @@ fn a2600_supercharger_records_and_replays_tape_keys() {
     assert_eq!(state(&mut player), end);
     assert!(player.driver.session.tape().unwrap().playing);
 }
+
+/// ADR-0065 §13, step 10: a recording of the older events and one of the
+/// declared paddles, with the same moves, reach the same state.
+#[test]
+fn older_and_declared_paddle_recordings_of_the_same_moves_reach_the_same_state() {
+    use Controller::{Joystick, Paddles};
+    let rom = kernel(false);
+    for controllers in [[Paddles, Paddles], [Paddles, Joystick], [Joystick, Paddles]] {
+        let ends = [false, true].map(|declared| {
+            let config = Config {
+                controllers,
+                ..Config::default()
+            };
+            let clock = VirtualClock::default();
+            let mut rig = rig(&clock, boot(&rom, config), None);
+            record_power_on(&mut rig);
+            let samples = [
+                ([0_u16, 65_535], [false, true]),
+                ([40_000, 12_345], [true, true]),
+                ([40_001, 12_000], [true, false]),
+                ([65_535, 0], [false, false]),
+            ];
+            for (turn, (resistance, fire)) in samples.into_iter().enumerate() {
+                for (port, unit) in (0_u32..).zip(controllers) {
+                    let kind = if unit == Joystick {
+                        HostEventKind::Pad {
+                            port,
+                            buttons: 1 << (4 + turn),
+                        }
+                    } else if declared {
+                        let mut input = top_host_api::DeviceInput::default();
+                        input.axes[..2].copy_from_slice(&resistance.map(i32::from));
+                        input.actions = u32::from(fire[0]) | u32::from(fire[1]) << 8;
+                        HostEventKind::Device {
+                            path: top_host_api::DevicePath::port(port),
+                            input,
+                        }
+                    } else {
+                        HostEventKind::AtariPaddles {
+                            port,
+                            resistance,
+                            fire,
+                        }
+                    };
+                    send(&mut rig, Command::Input(HostEvent { at: None, kind }));
+                }
+                rig.run(1);
+            }
+            let end = state(&mut rig);
+            let movie = rig.stop();
+            assert_eq!(
+                replay(&movie, A2600Media::Cartridge(&rom), None),
+                (REPRODUCED, end),
+                "{controllers:?}"
+            );
+            end
+        });
+        assert_eq!(ends[0], ends[1], "{controllers:?}");
+    }
+}

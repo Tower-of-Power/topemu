@@ -207,8 +207,8 @@ fn saved(directory: &Path, edit: impl FnOnce(&mut Config)) -> (PathBuf, toml::Ta
 
 /// Unbind the last row for every game, and bind another key to it in one.
 fn edit_rows(settings: &mut Config, layout: Layout) {
-    let row = settings.bindings_mut(layout).pop().unwrap();
-    settings.game_bindings_mut(layout).insert(
+    let row = settings.bindings_mut(layout).unwrap().pop().unwrap();
+    settings.game_bindings_mut(layout).unwrap().insert(
         "demo".into(),
         vec![RowOverride {
             port: row.port,
@@ -278,6 +278,19 @@ fn a_file_with_a_row_in_every_binding_table_is_kept() {
     file.settings.remove_content_path(Path::new("games"));
     file.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn declared_layout_has_no_binding_table() {
+    assert!(!Layout::ALL.contains(&Layout::Declared));
+    assert_eq!(Layout::Declared.ports(), 0);
+    assert!(Layout::Declared.defaults().is_empty());
+
+    let mut settings = Config::default();
+    assert!(settings.bindings(Layout::Declared).is_empty());
+    assert!(settings.bindings_mut(Layout::Declared).is_none());
+    assert!(settings.game_bindings(Layout::Declared).is_empty());
+    assert!(settings.game_bindings_mut(Layout::Declared).is_none());
 }
 
 /// The name and the bytes of a `mark` line.

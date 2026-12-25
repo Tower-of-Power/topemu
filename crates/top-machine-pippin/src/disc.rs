@@ -226,14 +226,14 @@ impl Disc {
     }
 
     /// Takes a state that both checks above have passed.
-    pub(crate) fn load(&mut self, scalars: &DiscScalars, drive: State) {
+    pub(crate) fn load(&mut self, scalars: &DiscScalars, drive: &State) {
         self.mesh = scalars.mesh;
         self.at = scalars.at;
         let Tray { open, disc } = scalars.tray;
         let tray = Lid::from_parts(&self.discs, open, disc);
         debug_assert!(tray.is_some(), "the state was checked");
         self.tray = tray.unwrap_or_default();
-        let loaded = self.drive.load_state(drive);
+        let loaded = self.drive.load_state(*drive);
         debug_assert!(loaded.is_ok(), "the state was checked");
         self.plan();
     }

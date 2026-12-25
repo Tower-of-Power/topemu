@@ -1746,6 +1746,7 @@ fn offered_disc_families(
             DiscFamily::JaguarCd,
             DiscFamily::PceCd,
             DiscFamily::PlayStation,
+            DiscFamily::Dreamcast,
         ],
         _ => vec![
             DiscFamily::NeoGeoCd,
@@ -1755,6 +1756,7 @@ fn offered_disc_families(
             DiscFamily::PcFx,
             DiscFamily::JaguarCd,
             DiscFamily::PlayStation,
+            DiscFamily::Dreamcast,
         ],
     }
 }

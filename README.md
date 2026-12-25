@@ -10,7 +10,7 @@ covers these systems:
 
 | Maker | Systems |
 | --- | --- |
-| Sega | Mega Drive / Genesis, Mega CD / Sega CD, 32X, 32X CD, Master System, Game Gear, SG-1000, SC-3000, Mega LD (Pioneer LaserActive with the Sega PAC) |
+| Sega | Mega Drive / Genesis, Mega CD / Sega CD, 32X, 32X CD, Master System, Game Gear, SG-1000, SC-3000, Mega LD (Pioneer LaserActive with the Sega PAC), Dreamcast |
 | Nintendo | NES / Famicom, Famicom Disk System, Super Nintendo / Super Famicom, Game Boy, Game Boy Color, Game Boy Advance, Virtual Boy, Nintendo 64 |
 | NEC | PC Engine / TurboGrafx-16, SuperGrafx, CD-ROM² / TurboGrafx-CD, LD-ROM² (LaserActive), PC-FX |
 | SNK | Neo Geo (AES and MVS), Neo Geo CD, Neo Geo Pocket, Neo Geo Pocket Color |

@@ -417,3 +417,93 @@ fn a_box_of_words_is_not_copied_into_the_state() {
     assert!(cartridge.ram().is_none());
     assert_eq!(ram_cartridge().ram().unwrap().len(), 0x200);
 }
+
+#[test]
+fn intellivoice_speaks_and_continues_identically_across_cuts() {
+    // Minimal speech ROM: entry 0 ($1000) jumps to the SPB640 FIFO ($1800).
+    let mut speech_rom = vec![0u8; 0x800];
+    speech_rom[0] = 0xe1;
+    speech_rom[1] = 0x00;
+
+    // Minimal Executive: push a silence(1) + RTS sequence into the FIFO at
+    // $0081, load command 0 at $0080, then loop polling $0080 into R1.
+    let code: &[u16] = &[
+        0x02b8, 0x00f1, // MVII #$00F1, R0 (SILENCE 1 in low byte)
+        0x0240, 0x0081, // MVO R0, $0081
+        0x02b8, 0x0000, // MVII #$0000, R0 (RTS)
+        0x0240, 0x0081, // MVO R0, $0081
+        0x0240, 0x0080, // MVO R0, $0080 (ALD = 0 -> JMP $1800)
+        0x0281, 0x0080, // loop: MVI $0080, R1
+        0x0220, 0x0003, // B loop
+    ];
+    let mut executive = vec![0u16; 4096];
+    executive[..code.len()].copy_from_slice(code);
+    let fw = Firmware {
+        executive: executive.into_boxed_slice(),
+        grom: vec![0; 2048].into_boxed_slice(),
+        extension: None,
+    };
+    let profile = BoardProfile {
+        voice: true,
+        ..PROFILE
+    };
+    let make = || {
+        Intellivision::power_on_with_units(
+            profile,
+            fw.clone(),
+            Units {
+                cartridge: None,
+                speech_rom: Some(speech_rom.clone().into_boxed_slice()),
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+
+    let end = 6_200;
+    let mut whole = make();
+    // Right after ALD write (cycle 65) the speech chip is still waiting for its
+    // first 10 kHz sample (cycle 90), so $0080 reads busy ($8000).
+    run_to(&mut whole, 65);
+    assert_eq!(whole.machine().board().peek(0x0080), 0x8000);
+    // After the first sample fires (cycle 90), ALD is consumed and the chip
+    // has jumped into the FIFO and is active (not standby).
+    run_to(&mut whole, 120);
+    assert_eq!(whole.machine().board().peek(0x0080), 0x0000);
+    let voice = whole.machine().board().voice().unwrap();
+    assert!(voice.board().reading_fifo());
+    assert!(!voice.speech().standby());
+
+    run_to(&mut whole, end);
+    assert!(whole.machine().board().voice().unwrap().speech().standby());
+    let expected = hash(&mut whole);
+
+    // Verify cut-invariance across the first speech sample boundary (cycles
+    // 88..=92) and mid-phrase.
+    for cut in [65, 88, 89, 90, 91, 120, 1_500] {
+        let mut system = make();
+        run_to(&mut system, cut);
+        let at_cut = hash(&mut system);
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+        let file = save_file(&system);
+        run_to(&mut system, end);
+        assert_eq!(hash(&mut system), expected, "stopped at {cut}");
+
+        system.load(&mut slot).unwrap();
+        assert_eq!(hash(&mut system), at_cut);
+        run_to(&mut system, end);
+        assert_eq!(hash(&mut system), expected, "slot at {cut}");
+
+        let mut fresh = make();
+        load_file(&mut fresh, &file).unwrap();
+        assert_eq!(fresh.cut(), Time::md(cut * NTSC_TICKS_PER_CYCLE));
+        run_to(&mut fresh, end);
+        assert_eq!(hash(&mut fresh), expected, "file at {cut}");
+    }
+
+    // Power-cycle preserves the attached Intellivoice unit and its ROM.
+    let mut cycled = Intellivision::power_cycle(&whole, NonZeroU64::MIN).unwrap();
+    assert!(cycled.machine().board().voice().is_some());
+    assert_eq!(hash(&mut cycled), hash(&mut make()));
+}

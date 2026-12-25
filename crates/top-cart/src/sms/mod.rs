@@ -336,6 +336,77 @@ impl Board {
         [mapper, size]
     }
 
+    /// Decode a board from its two-byte [`Self::identity_bytes`] encoding.
+    #[must_use]
+    pub const fn from_identity_bytes(bytes: [u8; 2]) -> Option<Self> {
+        let [mapper, size] = bytes;
+        match mapper {
+            0x80..=0x89 => {
+                let wiring = match mapper - 0x80 {
+                    0 => SgWiring::Linear,
+                    1 => SgWiring::SplitRom,
+                    2 => SgWiring::Othello,
+                    3 => SgWiring::Castle,
+                    4 => SgWiring::DahjeeA,
+                    5 => SgWiring::DahjeeB,
+                    6 => SgWiring::BasicIIA,
+                    7 => SgWiring::BasicIIB,
+                    8 => SgWiring::BasicIIIA,
+                    9 => SgWiring::BasicIIIB,
+                    _ => return None,
+                };
+                let battery = match size {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                };
+                Some(Self {
+                    mapper: Mapper::Sg(wiring, battery),
+                    sram: None,
+                })
+            }
+            0x90 => {
+                let wiring = match size {
+                    1 => SegaWiring::Pages3,
+                    2 => SegaWiring::Pages5,
+                    3 => SegaWiring::Pages5Shift,
+                    4 => SegaWiring::Pages6,
+                    5 => SegaWiring::Pages8,
+                    _ => return None,
+                };
+                Some(Self {
+                    mapper: Mapper::SgPaged(wiring),
+                    sram: None,
+                })
+            }
+            _ => {
+                let sram = match size {
+                    0 => None,
+                    8 => Some(SramSize::KiB8),
+                    16 => Some(SramSize::KiB16),
+                    32 => Some(SramSize::KiB32),
+                    _ => return None,
+                };
+                let mapper = match mapper {
+                    0 if sram.is_none() => Mapper::Linear,
+                    1 => Mapper::Sega(SegaWiring::Pages3),
+                    2 => Mapper::Sega(SegaWiring::Pages5),
+                    3 => Mapper::Sega(SegaWiring::Pages5Shift),
+                    4 => Mapper::Sega(SegaWiring::Pages6),
+                    5 => Mapper::Sega(SegaWiring::Pages8),
+                    6 if matches!(sram, None | Some(SramSize::KiB8)) => Mapper::Codemasters,
+                    7 if sram.is_none() => Mapper::Korean,
+                    8 if sram.is_none() => Mapper::Msx,
+                    9 if sram.is_none() => Mapper::Nemesis,
+                    10 if sram.is_none() => Mapper::FourPak,
+                    11 if sram.is_none() => Mapper::HiCom,
+                    _ => return None,
+                };
+                Some(Self { mapper, sram })
+            }
+        }
+    }
+
     #[must_use]
     pub const fn for_payload(bytes: u64) -> Self {
         if bytes <= 0xc000 {
@@ -1540,6 +1611,64 @@ mod tests {
             );
             cartridge.strobe(0xfffc, 0);
             assert_eq!(cartridge.read(0x8000), 0xaa);
+        }
+    }
+
+    #[test]
+    fn board_identity_bytes_round_trip_and_reject_invalid() {
+        let mut boards = vec![
+            Board::LINEAR,
+            Board::codemasters(false),
+            Board::codemasters(true),
+            Board::SG_LORETTA,
+        ];
+        for wiring in [
+            SegaWiring::Pages3,
+            SegaWiring::Pages5,
+            SegaWiring::Pages5Shift,
+            SegaWiring::Pages6,
+            SegaWiring::Pages8,
+        ] {
+            for sram in [
+                None,
+                Some(SramSize::KiB8),
+                Some(SramSize::KiB16),
+                Some(SramSize::KiB32),
+            ] {
+                boards.push(Board::sega(wiring, sram));
+            }
+        }
+        for &(_, _, choice) in BoardChoice::OPTIONS {
+            if let Some(BoardRequest::Supported(board)) = choice.request() {
+                boards.push(board);
+            }
+        }
+        for wiring in [
+            SgWiring::Othello,
+            SgWiring::Castle,
+            SgWiring::DahjeeA,
+            SgWiring::DahjeeB,
+        ] {
+            boards.push(Board::sg_battery(wiring).unwrap());
+        }
+        for board in boards {
+            assert_eq!(
+                Board::from_identity_bytes(board.identity_bytes()),
+                Some(board)
+            );
+        }
+        for invalid in [
+            [0, 8],
+            [6, 16],
+            [7, 8],
+            [12, 0],
+            [0x80, 2],
+            [0x8a, 0],
+            [0x90, 0],
+            [0x90, 6],
+            [0xff, 0],
+        ] {
+            assert_eq!(Board::from_identity_bytes(invalid), None, "{invalid:?}");
         }
     }
 }
