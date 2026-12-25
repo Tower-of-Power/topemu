@@ -1595,6 +1595,24 @@ fn guest_diagnostic_is_a_quiet_note_in_the_player_view() {
     assert_eq!(script.shell.library.developer_notes(id), [card]);
 }
 
+/// A diagnostic of a released game is a note in every view, the Developer
+/// view included.
+#[test]
+fn guest_diagnostic_of_a_released_game_draws_no_toast() {
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    let id = model.game.unwrap().id;
+    let card = guest_card();
+    script.frame(model, []);
+    script.shell.note_guest_diagnostic(id, card.clone());
+    script.frame(model, []);
+    let developer = script.frame(model, []);
+    developer.no_text(&card.title);
+    assert!(developer.find(Role::Button, "Copy prompt").is_none());
+    assert_eq!(script.shell.guest_diagnostic(), Some((id, &card)));
+    assert_eq!(script.shell.library.developer_notes(id), [card]);
+}
+
 #[test]
 fn rebinding_refuses_navigation_keys() {
     let mut script = UiScript::default();
