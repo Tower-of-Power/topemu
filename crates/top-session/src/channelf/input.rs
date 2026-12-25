@@ -44,6 +44,12 @@ const fn pad(key: &'static str, label: &'static str, bit: u8) -> ControlSpec {
     control(key, label, bit, Hint::Pad(bit))
 }
 
+/// A button that chooses and starts a game. The firmware asks for one at its
+/// first prompt, and nearly every cartridge asks for a game number.
+const fn starts(key: &'static str, label: &'static str, bit: u8) -> ControlSpec {
+    control(key, label, bit, Hint::Starts(bit))
+}
+
 /// The switches of a hand controller.
 pub const HAND: DeviceControls = DeviceControls {
     key: "channelf-hand",
@@ -65,10 +71,10 @@ pub const HAND: DeviceControls = DeviceControls {
 pub const CONSOLE: DeviceControls = DeviceControls {
     key: "channelf-console",
     controls: &[
-        pad("time", "Time (1)", 1),
-        pad("mode", "Mode (2)", 9),
-        pad("hold", "Hold (3)", 2),
-        pad("start", "Start (4)", 3),
+        starts("time", "Time (1)", 1),
+        starts("mode", "Mode (2)", 9),
+        starts("hold", "Hold (3)", 2),
+        starts("start", "Start (4)", 3),
         control("reset", "Reset", 16, Hint::None),
     ],
     motors: &[],
