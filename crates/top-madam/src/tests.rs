@@ -2056,7 +2056,7 @@ fn cel_depth_code_0_clears_a_screen_like_1_bpp() {
             madam.write_word(0x0180 + idx * 4, 0);
         }
         // Leftovers that the clear has to remove.
-        write_words(&mut vram, 0, &[0x6667_6869; 320 * 120]);
+        write_words(&mut vram, 0, &alloc::vec![0x6667_6869; 320 * 120]);
         let mut ccb = build_unit_ccb(
             ccb_flags::ACW | ccb_flags::LDPLUT | ccb_flags::BGND,
             0x1000,
@@ -2064,7 +2064,7 @@ fn cel_depth_code_0_clears_a_screen_like_1_bpp() {
             0,
             0,
             linear | depth,
-            Some(0x10),
+            Some((1 << 12) | 0x10), // TLLSB = source blue bit 0
         );
         ccb[6] = 320 << 20;
         ccb[9] = 240 << 16;
@@ -2073,18 +2073,20 @@ fn cel_depth_code_0_clears_a_screen_like_1_bpp() {
         madam.write_word(0x0100, 1);
         let (end, ends) = drive_cel_to_stop(&mut madam, &mut dram, &mut vram, 10, 0, 100_000_000);
         assert_eq!(ends.len(), 1);
-        let filled = (0..240)
-            .flat_map(|y| (0..320).map(move |x| (x, y)))
-            .filter(|&(x, y)| read_fb_pixel(&vram, 0, 320, x, y) == plut[0])
-            .count();
-        (end, filled)
+        let count = |wanted: &[u16]| {
+            (0..240)
+                .flat_map(|y| (0..320).map(move |x| (x, y)))
+                .filter(|&(x, y)| wanted.contains(&read_fb_pixel(&vram, 0, 320, x, y)))
+                .count()
+        };
+        (end, count(&[plut[0]]), count(&[0x6667, 0x6869]))
     };
     let one_bpp = clear(1, 0);
-    assert_eq!(one_bpp.1, 320 * 240);
-    assert_eq!(clear(0, 0), one_bpp);
+    assert_eq!((one_bpp.1, one_bpp.2), (320 * 240, 0), "1 bpp control");
+    assert_eq!(clear(0, 0), one_bpp, "depth code 0");
     // LINEAR with depth code 0 and depth code 7 stay reserved (U-1030).
-    assert_eq!(clear(0, 1 << 4).1, 0);
-    assert_eq!(clear(7, 0).1, 0);
+    assert_eq!(clear(0, 1 << 4).2, 320 * 240);
+    assert_eq!(clear(7, 0).2, 320 * 240);
 }
 
 #[test]

@@ -31,7 +31,7 @@
 //!   sub-16 bpp `LRFORM` paired-row decoding (`U-1029`), with resumable
 //!   per-packet / per-pixel timing. `BPP` `0` decodes
 //!   as 1 bpp. Reserved `BPP` `7` and reserved
-//!   `PRE0.LINEAR == 1` at 1/2/4/6 bpp (`U-1030`) finish cleanly without
+//!   `PRE0.LINEAR == 1` below 8 bpp (`U-1030`) finish cleanly without
 //!   drawing.
 //! - **Implemented here in CEL3 (`#640`):** full `PIXC` (`PPMPC`) pixel
 //!   processor (`LDPPMP`, `POVER` `00` per-pixel / `01` reserved fallback to
@@ -2119,7 +2119,8 @@ impl Madam {
         }
     }
 
-    /// Decodes a coded (1/2/4/6/8/16 bpp via `PLUT`/`PLUTA`) or uncoded (8/16 bpp)
+    /// Decodes a coded (1/2/4/6/8/16 bpp via `PLUT`/`PLUTA`, depth code 0 as
+    /// 1 bpp) or uncoded (8/16 bpp)
     /// source sample to RGB555, `V`/`H` subposition bits, and per-channel AMV
     /// factors (`1..=8`, spec note 6).
     fn decode_sample_raw(&self, raw: u16) -> DecodedPixel {

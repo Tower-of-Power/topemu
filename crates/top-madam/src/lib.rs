@@ -445,8 +445,8 @@
 //!    Depth code 0 is not a no-op (`medium`). The manual lists it as
 //!    reserved, but the patent loads the same four palette words for
 //!    codes 0, 1 and 2 \[19], and Opera decodes it as 1 bpp. A retail
-//!    title clears its screens with one code 0 sample stretched to
-//!    320 x 240. MAME calls the code illegal and draws nothing
+//!    title (track SHA-1 `4ed5d08eada0daed27c631fb75227eaf1918444d`)
+//!    clears its screens with one code 0 sample stretched to 320 x 240. MAME calls the code illegal and draws nothing
 //!    (`3do_madam.cpp:1202,1810–1811`), so that title keeps leftovers
 //!    under that reading. Do not restore the no-op. \[2]\[4]\[7]\[8]
 //!
