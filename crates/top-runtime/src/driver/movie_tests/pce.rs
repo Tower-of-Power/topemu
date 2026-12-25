@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies of the PC Engine `HuCard` family on the common `TOPM` v2 container
 //! (ADR-0042 §4 step 12).
-use top_core::pce::{
-    PceAccessories, PceBase, PceController, PceDevice, PceMapper, PcePad3Switch, PcePad6Mode,
-    PceProfile, PceRegion, PceRevision, PceSaveStore, PceTurbo,
+use top_core::{
+    CdMedia, CdSector, CdTrack,
+    pce::{
+        PceAccessories, PceBase, PceController, PceDevice, PceMapper, PcePad3Switch, PcePad6Mode,
+        PceProfile, PceRegion, PceRevision, PceSaveStore, PceTurbo,
+        cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+    },
 };
+use top_host_api::ControlError;
 use top_session::{PcePadSwitches, PceSession, pce::PCE_TURBO_I_KEY};
 use top_time::PceTimebase as Grid;
 
 use super::*;
-use crate::launch::pce::{HUCARD, PceMedia, ReplayLaunchError, from_movie};
+use crate::launch::pce::{
+    DISC, FIRMWARE, HUCARD, PceCdMedia, PceMedia, ReplayLaunchError, from_cd_movie, from_movie,
+};
 
 const VI_HOST_BIT: u16 = 1 << 11;
 const I_HOST_BIT: u16 = 1 << 8;
@@ -41,7 +48,9 @@ fn boot_pce(profile: PceProfile, rom: &[u8], accessories: PceAccessories) -> Pce
     PceSession::boot_with_accessories(profile, rom, accessories, NonZeroU64::MIN).unwrap()
 }
 
-fn session_state(rig: &mut Rig<'_>) -> (Time, u64, Option<top_session::FrameDigests>) {
+type SessionState = (Time, u64, Option<top_session::FrameDigests>);
+
+fn session_state(rig: &mut Rig<'_>) -> SessionState {
     let session = &mut rig.driver.session;
     (
         session.cut(),
@@ -54,10 +63,7 @@ fn send(rig: &mut Rig<'_>, event: HostEvent) {
     rig.driver.command(Command::Input(event)).unwrap();
 }
 
-fn replay(
-    movie: &BenchMovie,
-    rom: &[u8],
-) -> (MovieEvent, (Time, u64, Option<top_session::FrameDigests>)) {
+fn replay(movie: &BenchMovie, rom: &[u8]) -> (MovieEvent, SessionState) {
     let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
     let clock = VirtualClock::default();
     let session = from_movie(&movie, PceMedia { rom }).unwrap();
@@ -345,5 +351,187 @@ fn mismatched_rom_and_profile_are_refused() {
     assert!(matches!(
         refusal(wrong_profile.play(&movie)),
         MovieRefusal::Mismatch(Mismatch::Epoch(_))
+    ));
+}
+
+fn synthetic_disc(marker: u8) -> CdMedia {
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: true,
+    };
+    let mut sectors = vec![
+        CdSector {
+            raw: [0; 2352],
+            subcode: [0; 96],
+        };
+        151
+    ];
+    sectors[150].raw[0] = marker;
+    CdMedia::new(Box::new([track]), 151)
+        .unwrap()
+        .with_sectors(sectors.into_boxed_slice())
+        .unwrap()
+}
+
+fn cd_firmware() -> Vec<u8> {
+    let mut firmware = vec![0; 0x4_0000];
+    let program = [
+        0xa9, 0xff, // LDA #$FF
+        0x53, 0x04, // TAM #$04 (I/O)
+        0x4c, 0x04, 0xe0, // JMP $E004
+    ];
+    firmware[..program.len()].copy_from_slice(&program);
+    firmware[0x1ffe..0x2000].copy_from_slice(&0xe000u16.to_le_bytes());
+    firmware
+}
+
+fn boot_cd(firmware: &[u8], discs: &[CdMedia], bram: Option<&[u8; 2048]>) -> PceSession {
+    PceSession::boot_cd(
+        PceProfile::default(),
+        CdBoot {
+            board: CdBoard {
+                unit: CdUnit::Duo,
+                firmware: FirmwareRole::ArcadeDuo,
+            },
+            firmware,
+            discs: discs.to_vec().into_boxed_slice(),
+            bram,
+        },
+        PceAccessories::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+fn replay_cd(movie: &BenchMovie, media: PceCdMedia<'_>) -> (MovieEvent, SessionState, (bool, u32)) {
+    let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
+    let clock = VirtualClock::default();
+    let session = from_cd_movie(&movie, media).unwrap();
+    let mut player = rig(&clock, session, None);
+    player.play(&movie).unwrap();
+    let event = player.paused_by();
+    let tray = {
+        let m = player.driver.session.core().media().unwrap();
+        (m.ejected(), m.image_index())
+    };
+    (event, session_state(&mut player), tray)
+}
+
+fn rebuild_cd_movie(movie: &BenchMovie, order: &[usize]) -> BenchMovie {
+    let mut out =
+        Recorder::new(movie.manifest.clone(), movie.start.clone(), ANCHOR_INTERVAL).unwrap();
+    for turn in 0..movie.end {
+        for &index in order {
+            let record = &movie.log.records()[index];
+            if let Record::Input { seat, event, .. } = record
+                && record.turn() == turn
+            {
+                out.input(*seat, Time::pce(0), event.clone());
+            }
+        }
+        out.end_turn();
+    }
+    let last = movie.anchors.last().unwrap().seats.clone();
+    out.finish(Some(last)).unwrap()
+}
+
+fn send_tray_movie(recorder: &mut Rig<'_>) {
+    recorder.record();
+    recorder.run(2);
+    for kind in [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(1),
+        HostEventKind::DiscEjected(false),
+    ] {
+        send(recorder, HostEvent { at: None, kind });
+    }
+    recorder.run(2);
+    for kind in [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(2),
+    ] {
+        send(recorder, HostEvent { at: None, kind });
+    }
+    recorder.run(2);
+}
+
+#[test]
+fn cd_tray_swaps_record_replay_and_reject_mutants() {
+    let firmware = cd_firmware();
+    let discs = [synthetic_disc(1), synthetic_disc(2)];
+    let mut bram = [0; 2048];
+    bram[0..4].copy_from_slice(b"HUBM");
+    bram[0x40] = 0x33;
+
+    let clock = VirtualClock::default();
+    let mut recorder = rig(&clock, boot_cd(&firmware, &discs, Some(&bram)), None);
+    {
+        let media = recorder.driver.session.core().media().unwrap();
+        assert!(!media.ejected());
+        assert_eq!(media.image_count(), 2);
+        assert_eq!(media.image_index(), 0);
+        assert_eq!(media.set_image_index(1), Err(ControlError::Refused));
+        assert_eq!(media.set_image_index(3), Err(ControlError::Invalid));
+    }
+
+    send_tray_movie(&mut recorder);
+    let end = session_state(&mut recorder);
+    let tray = {
+        let media = recorder.driver.session.core().media().unwrap();
+        (media.ejected(), media.image_index())
+    };
+    assert_eq!(tray, (true, 2));
+    let movie = recorder.stop();
+    assert_eq!((movie.end, movie.log.records().len()), (6, 5));
+
+    let media = PceCdMedia {
+        firmware: &firmware,
+        discs: &discs,
+    };
+    assert_eq!(replay_cd(&movie, media), (REPRODUCED, end, tray));
+
+    // Drop DiscIndex(2) at turn 4: tray stays on disc 1 instead of empty.
+    let dropped = rebuild_cd_movie(&movie, &[0, 1, 2, 3]);
+    let mut player = rig(&clock, from_cd_movie(&dropped, media).unwrap(), None);
+    player.play(&dropped).unwrap();
+    match player.paused_by() {
+        MovieEvent::Diverged(divergence) => assert_eq!(divergence.at.turns, 6),
+        other => panic!("expected divergence at turn 6, got {other:?}"),
+    }
+
+    // Reorder DiscIndex(1) before DiscEjected(true) at turn 2: refused while closed.
+    let reordered = rebuild_cd_movie(&movie, &[1, 0, 2, 3, 4]);
+    let mut player = rig(&clock, from_cd_movie(&reordered, media).unwrap(), None);
+    player.play(&reordered).unwrap();
+    assert_eq!(
+        player.paused_by(),
+        MovieEvent::Refused {
+            turn: 2,
+            error: top_host_api::EventError::Refused,
+        }
+    );
+
+    let mut other_firmware = firmware.clone();
+    other_firmware[0x10] = 0xea;
+    assert!(matches!(
+        from_cd_movie(
+            &movie,
+            PceCdMedia {
+                firmware: &other_firmware,
+                discs: &discs,
+            },
+        ),
+        Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(role))) if role == FIRMWARE
+    ));
+    assert!(matches!(
+        from_cd_movie(
+            &movie,
+            PceCdMedia {
+                firmware: &firmware,
+                discs: &[synthetic_disc(1), synthetic_disc(7)],
+            },
+        ),
+        Err(ReplayLaunchError::Mismatch(Mismatch::Medium(role))) if role == DISC
     ));
 }

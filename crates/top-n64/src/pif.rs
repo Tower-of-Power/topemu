@@ -250,6 +250,27 @@ impl Pif {
         self.accept();
     }
 
+    /// Finishes the boot-ROM handshake after a reset without the boot ROM
+    /// (`boot::ROM_LOCKOUT`, `boot::ACQUIRE_CHECKSUM`, `boot::RUN_CHECKSUM`):
+    /// clears the joybus frame, swaps the pre-reset bytes of `0x25..0x28`
+    /// (lower half of `0x25`) and `0x32..0x38` back into PIF RAM, clears the
+    /// command byte, and arms [`BOOT_CYCLES`] in [`Phase::Program`].
+    ///
+    /// Returns whether [`info::RESET`] was set in the info word before the
+    /// swap back. Does nothing and returns `false` unless [`Pif::phase`] is
+    /// [`Phase::Lockout`].
+    pub fn warm_boot_checked(&mut self) -> bool {
+        if self.phase() != Phase::Lockout {
+            return false;
+        }
+        let reset = self.ram[INFO_OFFSET + 1] & info::RESET != 0;
+        self.frame = Frame::default();
+        self.exchange();
+        self.ram[COMMAND_OFFSET] = 0;
+        self.accept();
+        reset
+    }
+
     /// The player presses the reset button. Only the press counts: a button
     /// that is held since before the end of the boot phase does nothing. The
     /// firmware drops an earlier request there (`doc-verified` \[19], `boot`);
