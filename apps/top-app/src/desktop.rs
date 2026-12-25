@@ -990,6 +990,7 @@ struct Desktop<I = SdlInput> {
     declared_adjust: Option<declared_controls::Adjusting>,
     /// The switches and knobs of the running machine.
     console_panel: top_ui::console_panel::ConsolePanel,
+    start_hint: declared_controls::StartHint,
     /// The families that declare their ports and saves.
     families: &'static [(
         top_content::Family,
@@ -1324,6 +1325,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             move_watch: None,
             declared_adjust: None,
             console_panel: top_ui::console_panel::ConsolePanel::default(),
+            start_hint: declared_controls::StartHint::default(),
             families: top_runtime::family::FAMILIES,
             options,
             shader: None,

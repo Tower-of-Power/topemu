@@ -3062,6 +3062,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "md_tmss"
             | "32xcd_profile"
             | top_host_api::JAG_EXECUTION_PROFILE_KEY
+            | "tdo_execution"
             | "pbc_host"
             | "pbc_slot"
             | "pbc_pad"

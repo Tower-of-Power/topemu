@@ -34,12 +34,12 @@
 //!    without the comparison zeros are written.
 
 use crate::blend;
-use crate::combine::{self, Color, adjust, clamp9};
+use crate::combine::{self, Color, adjust, clamp9, slot};
 use crate::command::{CycleType, Image, other_modes as mode, primitive_color, primitive_depth};
 use crate::coord::{LevelRules, Pair, largest_delta, project};
 use crate::cost;
 use crate::coverage::{self, Coverage};
-use crate::depth::{self, Verdict};
+use crate::depth::{self, Delta, Verdict};
 use crate::dither::{self, Dither};
 use crate::edge::{Line, Walker};
 use crate::framebuffer::{self, Dram, WriteBuffer};
@@ -101,6 +101,7 @@ impl Rasterizer {
 }
 
 /// Slopes of a primitive in the forms that the pipeline uses.
+#[derive(Clone, Copy, Debug)]
 struct Slopes {
     /// Change from one drawn pixel to the next.
     step: [i32; ATTRIBUTES],
@@ -109,8 +110,7 @@ struct Slopes {
     down: [i32; ATTRIBUTES],
     /// Change of S, T and W per line for the level of detail.
     below: [i32; 3],
-    /// Depth delta.
-    delta: u32,
+    delta: Delta,
 }
 
 /// Sign-extends the low `width` bits.
@@ -150,11 +150,11 @@ impl Slopes {
             across,
             down: core::array::from_fn(|index| correction(primitive.dy[index], index)),
             below: core::array::from_fn(|index| primitive.dy[TEXTURE + index] & !0x7fff),
-            delta: if register {
+            delta: Delta::new(if register {
                 u32::from(primitive_depth(attributes.prim_depth).dz)
             } else {
                 depth::delta(primitive.dx[DEPTH], primitive.dy[DEPTH])
-            },
+            }),
         }
     }
 
@@ -181,7 +181,36 @@ impl Slopes {
     }
 }
 
+/// What the lines of a primitive share, kept from one line to the next. It is
+/// not state: it counts only for the primitive and the attributes that it was
+/// made from.
+#[derive(Clone, Debug, Default)]
+pub struct Prepared(Option<Kept>);
+
+#[derive(Clone, Copy, Debug)]
+struct Kept {
+    primitive: Primitive,
+    attributes: Attributes,
+    setup: Setup,
+}
+
+impl Prepared {
+    fn setup(&mut self, primitive: &Primitive, attributes: &Attributes) -> &Setup {
+        let same = |kept: &Kept| kept.primitive == *primitive && kept.attributes == *attributes;
+        if !self.0.as_ref().is_some_and(same) {
+            self.0 = None;
+        }
+        let kept = self.0.get_or_insert_with(|| Kept {
+            primitive: *primitive,
+            attributes: *attributes,
+            setup: Setup::new(primitive, attributes),
+        });
+        &kept.setup
+    }
+}
+
 /// Everything that does not change inside a primitive.
+#[derive(Clone, Copy, Debug)]
 struct Setup {
     modes: u64,
     cycle: CycleType,
@@ -246,7 +275,11 @@ impl Setup {
             depth: (modes & mode::Z_SOURCE != 0)
                 .then(|| i32::from(primitive_depth(attributes.prim_depth).z & 0x7fff) << 16),
             fill_color: attributes.fill_color,
-            dither: dither::Patterns::of(attributes),
+            dither: dither::Patterns::of(
+                attributes,
+                used.iter().any(combine::Selectors::uses_noise)
+                    || modes & mode::ALPHA_COMPARE != 0 && modes & mode::DITHER_ALPHA != 0,
+            ),
         }
     }
 
@@ -441,9 +474,9 @@ impl<'a> Span<'a> {
 
 impl combine::Inputs {
     fn set_texels(&mut self, texels: &Texels) {
-        self.texel0 = texels.first;
-        self.texel1 = texels.second;
-        self.level = texels.level;
+        self.set_color(slot::TEXEL0, &texels.first);
+        self.set_color(slot::TEXEL1, &texels.second);
+        self.set(slot::LEVEL, texels.level);
     }
 }
 
@@ -493,12 +526,13 @@ impl Rasterizer {
         attributes: &Attributes,
         tmem: &Tmem,
         memory: &mut impl Dram,
+        prepared: &mut Prepared,
     ) -> Option<u32> {
         if !self.active || self.hung {
             return None;
         }
-        let setup = Setup::new(&self.walker.primitive, attributes);
-        self.line(&setup, tmem, memory)
+        let setup = prepared.setup(&self.walker.primitive, attributes);
+        self.line(setup, tmem, memory)
     }
 
     /// Draws a whole primitive. Returns its cost without that of its words.
@@ -619,7 +653,7 @@ impl Rasterizer {
             coverage,
         );
         if setup.has(mode::Z_UPDATE) {
-            let delta = depth::logarithm(setup.slopes.delta);
+            let delta = setup.slopes.delta.own;
             let word = depth::compress(pixel.z) << 2 | delta >> 2;
             memory.write_half(setup.depth_at(pixel.number), word as u16, (delta & 3) as u8);
         }
@@ -636,24 +670,28 @@ impl Rasterizer {
         if textured {
             texels = span.one_cycle(tmem, 0, self.level);
         }
+        let inside = line.inside(setup.left_major);
+        let mut following = span.values;
         for number in 0..=span.last {
             let x = line.first + direction * number;
-            let values = span.at(number);
-            let covered = line.coverage(x, setup.left_major);
-            inputs.level = texels.level;
-            inputs.texel0 = texels.first;
+            let values = following;
+            following = setup.slopes.next(&values);
+            let covered = line.covered(&inside, x, setup.left_major);
+            inputs.set(slot::LEVEL, texels.level);
+            inputs.set_color(slot::TEXEL0, &texels.first);
             if textured && (second || number < span.last) {
                 texels = span.one_cycle(tmem, number + 1, texels.level);
-                inputs.texel1 = texels.first;
+                inputs.set_color(slot::TEXEL1, &texels.first);
             }
-            inputs.shade = setup.slopes.shade(&values, covered);
-            inputs.combined = self.combined;
+            let shade = setup.slopes.shade(&values, covered);
+            inputs.set_color(slot::SHADE, &shade);
+            inputs.set_color(slot::COMBINED, &self.combined);
             let z = setup
                 .slopes
                 .depth(setup.depth.unwrap_or(values[DEPTH]), covered);
             let dither = Dither::new(setup.dither, &self.noise, x, line.y);
             self.noise.step();
-            inputs.noise = dither.noise;
+            inputs.set(slot::NOISE, dither.noise);
 
             let output = combiner.run(&inputs);
             let (pixel, count) =
@@ -669,7 +707,7 @@ impl Rasterizer {
             {
                 continue;
             }
-            let inputs = setup.blend_inputs(pixel, color, shade_alpha(&inputs.shade, &dither));
+            let inputs = setup.blend_inputs(pixel, color, shade_alpha(&shade, &dither));
             let color = blender.finish(
                 setup.modes,
                 &inputs,
@@ -686,7 +724,7 @@ impl Rasterizer {
             };
             self.write(setup, memory, &pixel, &dither);
         }
-        self.level = inputs.level;
+        self.level = inputs.get(slot::LEVEL);
     }
 
     fn two_cycle(&mut self, span: &Span, line: &Line, tmem: &Tmem, memory: &mut impl Dram) {
@@ -704,32 +742,36 @@ impl Rasterizer {
         };
         let mut inputs = setup.constants;
         let mut texels = fetch(0, self.level);
-        let mut covered = line.coverage(line.first, setup.left_major);
+        let inside = line.inside(setup.left_major);
+        let mut covered = line.covered(&inside, line.first, setup.left_major);
         let mut dither = Dither::new(setup.dither, &self.noise, line.first, line.y);
-        inputs.shade = setup.slopes.shade(&span.values, covered);
+        let mut values = span.values;
+        let mut shade = setup.slopes.shade(&values, covered);
+        inputs.set_color(slot::SHADE, &shade);
         inputs.set_texels(&texels);
-        inputs.combined = self.combined;
-        inputs.noise = dither.noise;
-        inputs.combined = setup.combine[0].run(&inputs).color();
+        inputs.set_color(slot::COMBINED, &self.combined);
+        inputs.set(slot::NOISE, dither.noise);
+        let mut combined = setup.combine[0].run(&inputs).color();
+        inputs.set_color(slot::COMBINED, &combined);
         for number in 0..=span.last {
             let x = line.first + direction * number;
             let z = setup
                 .slopes
-                .depth(setup.depth.unwrap_or(span.at(number)[DEPTH]), covered);
+                .depth(setup.depth.unwrap_or(values[DEPTH]), covered);
             // Second combiner cycle, with the texels of rule 4.
             let ahead = fetch(number + 1, texels.level);
-            inputs.texel0 = texels.second;
-            inputs.texel1 = ahead.first;
+            inputs.set_color(slot::TEXEL0, &texels.second);
+            inputs.set_color(slot::TEXEL1, &ahead.first);
             let output = setup.combine[1].run(&inputs);
             let (mut pixel, count) =
                 setup.combine[1].finish(setup.modes, &inputs, &output, covered.count, dither.alpha);
-            inputs.combined = output.color();
+            inputs.set_color(slot::COMBINED, &output.color());
 
             let index = setup.pixel(x, line.y);
             let (color, stored, verdict) = self.test(setup, memory, index, z, count);
             let mut drawn = verdict.pass && setup.covers(covered, verdict.count);
             // First blender cycle, with the memory colour of the last pixel.
-            let first = setup.blend_inputs(pixel, self.memory, shade_alpha(&inputs.shade, &dither));
+            let first = setup.blend_inputs(pixel, self.memory, shade_alpha(&shade, &dither));
             if drawn {
                 let mixed = setup.blend[0].mix(&first, verdict.past_shifts, false);
                 pixel[..3].copy_from_slice(&mixed);
@@ -738,19 +780,22 @@ impl Rasterizer {
 
             // First combiner cycle of the next pixel.
             covered = if number < span.last {
-                line.coverage(x + direction, setup.left_major)
+                line.covered(&inside, x + direction, setup.left_major)
             } else {
                 Coverage::default()
             };
-            inputs.shade = setup.slopes.shade(&span.at(number + 1), covered);
+            values = setup.slopes.next(&values);
+            shade = setup.slopes.shade(&values, covered);
+            inputs.set_color(slot::SHADE, &shade);
             inputs.set_texels(&ahead);
             texels = ahead;
             let output = setup.combine[0].run(&inputs);
-            inputs.combined = output.color();
+            combined = output.color();
+            inputs.set_color(slot::COMBINED, &combined);
             let (alpha, _) = adjust(setup.modes, output.alpha(), covered.count, dither.alpha);
             drawn = drawn && Self::alpha_passes(setup, alpha, &dither);
             if drawn {
-                let second = setup.blend_inputs(pixel, color, shade_alpha(&inputs.shade, &dither));
+                let second = setup.blend_inputs(pixel, color, shade_alpha(&shade, &dither));
                 let color = setup.blend[1].finish(
                     setup.modes,
                     &second,
@@ -771,9 +816,9 @@ impl Rasterizer {
             self.noise.step();
             self.noise.step();
             dither = Dither::new(setup.dither, &self.noise, x + direction, line.y);
-            inputs.noise = dither.noise;
+            inputs.set(slot::NOISE, dither.noise);
         }
-        self.combined = inputs.combined;
+        self.combined = combined;
         self.level = texels.level;
     }
 
