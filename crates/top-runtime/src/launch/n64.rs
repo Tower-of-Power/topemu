@@ -330,6 +330,9 @@ impl N64Game {
             chip,
             save: cartridge.save(),
             cartridge: cartridge.image,
+            clock: false,
+            clock_start: top_core::n64::CivilTime::Y2000,
+            clock_away: None,
         };
         let boot = N64Boot {
             launch,
