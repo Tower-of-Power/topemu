@@ -801,6 +801,40 @@ fn claim_eligibility_requires_official_boot_and_stock_inputs() {
 }
 
 #[test]
+fn claims_refuse_active_cheats_on_entry_and_while_held() {
+    let cheat = decode(top_cheats::System::GameBoy, Kind::Par, "825A00A0").unwrap();
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        // Active cheat refuses entry with the named IntegrityOption before cold-boot taint.
+        let mut cheated = boot(0, 0, false);
+        cheated.set_cheats(&[cheat]).unwrap();
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(CLAIM_CHEATS))
+        );
+        assert_eq!(cheated.active_integrity_claim(), None);
+
+        // Clearing the cheat leaves the timeline tainted and refuses entry.
+        cheated.set_cheats(&[]).unwrap();
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        assert_eq!(cheated.active_integrity_claim(), None);
+
+        // Enabling a cheat while the claim is held is refused without dropping the claim.
+        let mut held = boot(0, 0, false);
+        held.gate.enter(claim);
+        assert_eq!(held.set_cheats(&[cheat]), Err(EventError::Refused));
+        assert!(held.cheats().is_empty());
+        assert_eq!(held.active_integrity_claim(), Some(claim));
+    }
+}
+
+#[test]
 fn shoulder_presses_switch_the_gba_view_and_leave_the_game_boy_view_alone() {
     const L: u16 = 1 << 10;
     const R: u16 = 1 << 11;

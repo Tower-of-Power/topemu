@@ -543,6 +543,17 @@ seconds away and the notice of `resolve`) and its present date or count. A Game 
 cartridge can have a date or a counter, so the reading decides whether the date can
 be set.
 
+*Note, 2026-12-25 (with step 10):*
+
+- `family::clock_start_option` builds the row from the declaration, and
+  `family::fixed_clock` gives a launch its date. The text of the row is in the
+  catalogue once, for every key that `is_start_key` knows.
+- The page is a window over the running game, *Clock* in the Game menu. It is there
+  when the running machine has a clock, not when its system can have one.
+- A desk for linked Game Boy or Game Boy Advance consoles starts them with the
+  option of each cartridge, and all of them take one reading of the host. It has no
+  such window yet, although its session gives the readings.
+
 ## 9. Order of work
 
 "Turn" means that the step touches shared desktop, runtime or movie files and asks

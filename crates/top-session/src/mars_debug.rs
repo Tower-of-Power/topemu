@@ -8,23 +8,35 @@
 //! or not. DMA is not reported. The 32X CD runs the serial driver, which also
 //! shows the bus: there a cached read that misses fills a 16-byte line, and the
 //! watch reports each read of the fill ([`READ_WATCH_NOTE`]).
-use crate::{NativeSession, debug::trace::TraceBuffer};
+use crate::{
+    NativeSession,
+    debug::{memory_search::Search, trace::TraceBuffer},
+};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use top_core::{
     CycleKind, DebugWriteMemoryError, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
-    S32xMachine, Size, Slot, TableKind,
+    S32xMachine, Size, Slot, System, TableKind,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MdProbeExt, Probe, Register, Rule,
-    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
-    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MdProbeExt, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
+    Register, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
+    Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
 };
 
 pub const SH_MASTER: SourceId = SourceId(3);
 pub const SH_SLAVE: SourceId = SourceId(4);
 pub const SH_MASTER_SPACE: AddressSpace = AddressSpace(3);
 pub const SH_SLAVE_SPACE: AddressSpace = AddressSpace(4);
+const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
+const SDRAM_SPACE: AddressSpace = AddressSpace(9);
+const SRAM_SPACE: AddressSpace = AddressSpace(12);
+const SPACES: [(AddressSpace, &str); 3] = [
+    (SDRAM_SPACE, "SH-2 SDRAM"),
+    (WORK_RAM_SPACE, "68000 work RAM"),
+    (SRAM_SPACE, "SRAM"),
+];
 
 pub(crate) const READ_WATCH_NOTE: &str =
     "A read that misses the cache loads 16 bytes, so the watch can stop on a neighbour.";
@@ -281,6 +293,7 @@ pub(crate) struct MarsDebugger<M: top_state::Stateful> {
     trace: Option<TraceBuffer>,
     trace_epoch: u64,
     trace_seq: u64,
+    pub(crate) search: Option<Search>,
 }
 
 impl<const PEER: bool> Default for MarsDebugger<S32xMachine<false, true, PEER>> {
@@ -309,10 +322,16 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
             trace: None,
             trace_epoch: 0,
             trace_seq: 0,
+            search: None,
         }
     }
 
+    pub(crate) fn clear_search(&mut self) {
+        self.search = None;
+    }
+
     pub(crate) fn reset_timeline(&mut self) {
+        self.clear_search();
         self.exec.obs.step = None;
         self.exec.obs.writers = None;
         self.exec.invalidate_history();
@@ -648,6 +667,78 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        if self.system.export_save().is_empty() {
+            &SPACES[..2]
+        } else {
+            &SPACES
+        }
+    }
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        Some(physical_storage(&self.system, space).ok()?.len() as u64)
+    }
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        Vec::new()
+    }
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        self.address_spaces()
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|&id| self.memory_len(id).is_some_and(|len| len != 0))
+            .collect()
+    }
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_s32x_debug()?;
+        let bytes = physical_storage(&self.system, request.space)?;
+        let search = Search::start(request, self.cut(), bytes)?;
+        let summary = search.summary();
+        self.staging.debugger.search = Some(search);
+        Ok(summary)
+    }
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_s32x_debug()?;
+        let cut = self.cut();
+        let search = self
+            .staging
+            .debugger
+            .search
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?;
+        let bytes = physical_storage(&self.system, search.space())?;
+        search.refine(refinement, cut, bytes)
+    }
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_s32x_debug()?;
+        self.staging
+            .debugger
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_s32x_debug()?;
+        self.staging.debugger.clear_search();
+        Ok(())
+    }
+    fn freeze_memory_search_result(
+        &mut self,
+        _: &MemorySearchRevision,
+        _: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_s32x_debug()?;
+        Err(DebugError::Unsupported)
+    }
     fn armed(&self) -> bool {
         self.staging.debugger.armed()
     }
@@ -703,8 +794,15 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         ))
     }
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
-        if self.has_accelerator() || self.integrity_mode() {
-            return Err(DebugError::Refused);
+        self.admit_s32x_debug()?;
+        if matches!(space, SDRAM_SPACE | WORK_RAM_SPACE | SRAM_SPACE) {
+            let bytes = physical_storage(&self.system, space)?;
+            let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+            let end = start
+                .checked_add(out.len())
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes.get(start..end).ok_or(DebugError::InvalidTarget)?);
+            return Ok(());
         }
         let master = chip(SourceId(space.0))?;
         let start = u32::try_from(address).map_err(|_| DebugError::Unavailable)?;
@@ -815,7 +913,33 @@ fn check_write_time(at: Time, cut: Time) -> Result<(), DebugError> {
     }
 }
 
+fn physical_storage<const PEER: bool>(
+    system: &System<top_core::S32xProfile<false, true, PEER>>,
+    space: AddressSpace,
+) -> Result<&[u8], DebugError> {
+    match space {
+        SDRAM_SPACE => Ok(system.sdram()),
+        WORK_RAM_SPACE => Ok(system.work_ram()),
+        SRAM_SPACE => {
+            let bytes = system.export_save();
+            if bytes.is_empty() {
+                Err(DebugError::Unavailable)
+            } else {
+                Ok(bytes)
+            }
+        }
+        _ => Err(DebugError::InvalidTarget),
+    }
+}
+
 impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn admit_s32x_debug(&self) -> Result<(), DebugError> {
+        if self.has_accelerator() || self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
+        Ok(())
+    }
+
     fn store_sh(
         &mut self,
         space: AddressSpace,

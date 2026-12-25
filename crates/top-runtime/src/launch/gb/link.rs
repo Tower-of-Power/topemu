@@ -9,17 +9,33 @@
 //!
 //! | `boot` key | Content |
 //! | --- | --- |
-//! | `link.serial` | pair: `0` no cable, `1` cable, `2` and `3` a printer on the first or second console |
+//! | `link.serial` | pair: `0` no cable, `1` cable, `2` and `3` a printer on the first or second console, `4` and `5` a Mobile Adapter GB there |
 //! | `link.infrared` | pair: `1` when the infrared ports face each other |
 //! | `link.ambient_light` | pair: `1` when ambient light reaches the ports |
+//! | `link.mobile` | pair with an adapter, two bytes: its device byte, and `0` no phone, `1` a phone without service, `2` a phone with an outside service |
 //! | `link.dmg07` | adapter: the cables plugged in at power-on, bit 0 for place 0 |
 //!
 //! The keys are part of the movie format. A cable that is pulled or plugged
 //! later is a host event.
 //!
-//! A pair with a Mobile Adapter GB does not record yet, because no event holds
-//! the answers of its outside service (#4417). Nor does a link with a battery
-//! cartridge whose save did not come through [`CartClock`].
+//! A battery cartridge whose save did not come through [`CartClock`] cannot
+//! record, nor can an adapter whose first memory nobody knows or that has a
+//! telephone line.
+//!
+//! ## The Mobile Adapter GB
+//!
+//! The memory that the adapter started with is the durable image
+//! `mobile_adapter` of its console, before the save of the cartridge. What the
+//! outside service tells the adapter is host event 49, so a replay needs no
+//! service.
+//!
+//! **Such a movie can hold personal data.** The memory has the settings of the
+//! player's account, and the events have the addresses and the data that the
+//! service sent. The key `link.mobile` is the mark of it, and
+//! [`holds_service_data`] reads it, so that whoever shares a movie can warn.
+//!
+//! No integrity claim covers a linked session. One with an adapter must not get
+//! one: nothing vouches for what the service sent.
 
 use std::num::NonZeroU64;
 
@@ -32,11 +48,12 @@ use top_host_api::clock::ClockStart;
 use top_session::{
     gb::{CartClock, CartStart},
     gb_pair::{
-        GB_PAIR_FRAME_CUT, GbPair, GbPairOptions, GbPairSession, GbSeat, IrRoute, SerialTopology,
+        Adapter, Fitting, GB_PAIR_FRAME_CUT, GbPair, GbPairOptions, GbPairSession, GbSeat, IrRoute,
+        MEMORY_BYTES, Phone, SerialTopology,
     },
     gb_quad::{Dmg07Options, GB_QUAD_FRAME_CUT, GbQuad, GbQuadSeat, GbQuadSession},
 };
-use top_workbench::{BenchMovie, Console, Manifest, ReplayLaw, SeatManifest};
+use top_workbench::{BenchMovie, Console, DurableImage, Manifest, ReplayLaw, SeatManifest};
 
 use super::{GbBootFirmware, GbMedia, ReplayLaunchError, boot_value, console_row, power_on};
 use crate::{RuntimeSession, gb_quad::LinkedGbQuad, movie};
@@ -45,6 +62,21 @@ pub const SERIAL: &str = "link.serial";
 pub const INFRARED: &str = "link.infrared";
 pub const AMBIENT_LIGHT: &str = "link.ambient_light";
 pub const DMG07: &str = "link.dmg07";
+pub const MOBILE: &str = "link.mobile";
+/// The role of the memory of a Mobile Adapter GB.
+pub const MOBILE_MEMORY: &str = "mobile_adapter";
+
+/// Whether `manifest` is of a session with a Mobile Adapter GB. Its movie holds
+/// the settings of the adapter and what an outside service sent, which can be
+/// personal data.
+#[must_use]
+pub fn holds_service_data(manifest: &Manifest) -> bool {
+    let Manifest::Bound { seats, .. } = manifest else {
+        return false;
+    };
+    let mut consoles = seats.iter().flat_map(|row| &row.consoles);
+    consoles.any(|console| boot_value(console, MOBILE).is_some())
+}
 
 fn law(core: &str, epoch: u32, schema: u64, field_cut: u8) -> ReplayLaw {
     ReplayLaw {
@@ -84,7 +116,9 @@ pub(crate) fn pair_consoles(pair: &GbPairSession) -> Option<Vec<Console>> {
         SerialTopology::PeerConsole => 1,
         SerialTopology::Printer(GbSeat::A) => 2,
         SerialTopology::Printer(GbSeat::B) => 3,
-        SerialTopology::MobileAdapter(_) | SerialTopology::FourPlayerAdapter => return None,
+        SerialTopology::MobileAdapter(GbSeat::A) => 4,
+        SerialTopology::MobileAdapter(GbSeat::B) => 5,
+        SerialTopology::FourPlayerAdapter => return None,
     };
     let mut rows = Vec::new();
     for seat in GbSeat::ALL {
@@ -104,6 +138,18 @@ pub(crate) fn pair_consoles(pair: &GbPairSession) -> Option<Vec<Console>> {
         ),
         (AMBIENT_LIGHT.into(), vec![u8::from(options.ambient_light)]),
     ]);
+    if let SerialTopology::MobileAdapter(seat) = options.serial {
+        let memory = pair.mobile_start()?;
+        let image = DurableImage {
+            role: MOBILE_MEMORY.into(),
+            sha256: Sha256::digest(memory).into(),
+            bytes: memory.to_vec(),
+        };
+        rows[seat as usize].durable.insert(0, image);
+        let mobile = options.mobile;
+        let fitting = vec![mobile.adapter as u8, mobile.phone as u8];
+        rows[0].boot.push((MOBILE.into(), fitting));
+    }
     Some(rows)
 }
 
@@ -188,6 +234,38 @@ fn boot_flag(console: &Console, key: &str) -> Result<bool, ReplayLaunchError> {
     }
 }
 
+/// The adapter and its phone. Without an adapter there is no key.
+fn fitting(first: &Console) -> Result<Fitting, ReplayLaunchError> {
+    let (adapter, phone) = match boot_value(first, MOBILE) {
+        None => return Ok(Fitting::default()),
+        Some(&[adapter, phone]) => (adapter, phone),
+        Some(_) => return Err(ReplayLaunchError::Unsupported),
+    };
+    let adapter = Adapter::ALL
+        .into_iter()
+        .find(|known| *known as u8 == adapter);
+    let phone = [Phone::None, Phone::NoService, Phone::Service]
+        .into_iter()
+        .find(|known| *known as u8 == phone);
+    match (adapter, phone) {
+        (Some(adapter), Some(phone)) => Ok(Fitting { adapter, phone }),
+        _ => Err(ReplayLaunchError::Unsupported),
+    }
+}
+
+/// Take the memory of the adapter out of the row, which then is that of a
+/// console alone.
+fn take_memory(console: &mut Console) -> Result<[u8; MEMORY_BYTES], ReplayLaunchError> {
+    let images = &mut console.durable;
+    let at = images.iter().position(|image| image.role == MOBILE_MEMORY);
+    let image = images.remove(at.ok_or(ReplayLaunchError::Unsupported)?);
+    image
+        .bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| ReplayLaunchError::Unsupported)
+}
+
 fn check(row: &SeatManifest, session: &mut dyn RuntimeSession) -> Result<(), ReplayLaunchError> {
     let live =
         movie::seat_manifest(session, &row.system, &[]).ok_or(ReplayLaunchError::Unsupported)?;
@@ -213,6 +291,8 @@ pub fn from_pair_movie(
         1 => SerialTopology::PeerConsole,
         2 => SerialTopology::Printer(GbSeat::A),
         3 => SerialTopology::Printer(GbSeat::B),
+        4 => SerialTopology::MobileAdapter(GbSeat::A),
+        5 => SerialTopology::MobileAdapter(GbSeat::B),
         _ => return Err(ReplayLaunchError::Unsupported),
     };
     let infrared = if boot_flag(first, INFRARED)? {
@@ -224,12 +304,23 @@ pub fn from_pair_movie(
         serial,
         infrared,
         ambient_light: boot_flag(first, AMBIENT_LIGHT)?,
-        ..GbPairOptions::default()
+        mobile: fitting(first)?,
     };
-    let (first, first_clock) = linked_seat(first, media[0])?;
-    let (second, second_clock) = linked_seat(second, media[1])?;
-    let system = System::<GbPair>::gb_pair_from_seats([first, second], options, NonZeroU64::MIN)
-        .map_err(|_| ReplayLaunchError::Unsupported)?;
+    let mut consoles = [first.clone(), second.clone()];
+    let memory = match serial {
+        SerialTopology::MobileAdapter(seat) => Some(take_memory(&mut consoles[seat as usize])?),
+        _ => None,
+    };
+    let (first, first_clock) = linked_seat(&consoles[0], media[0])?;
+    let (second, second_clock) = linked_seat(&consoles[1], media[1])?;
+    let mut system =
+        System::<GbPair>::gb_pair_from_seats([first, second], options, NonZeroU64::MIN)
+            .map_err(|_| ReplayLaunchError::Unsupported)?;
+    if let Some(memory) = memory {
+        system
+            .gb_pair_load_mobile_memory(memory)
+            .map_err(|_| ReplayLaunchError::Unsupported)?;
+    }
     let mut pair = GbPairSession::from_gb_pair_system(system);
     pair.set_clock(GbSeat::A, first_clock);
     pair.set_clock(GbSeat::B, second_clock);

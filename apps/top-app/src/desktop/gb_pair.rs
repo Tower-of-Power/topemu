@@ -6,15 +6,19 @@ use std::{
     sync::mpsc::{self, Receiver},
 };
 
+use top_content::Family;
 use top_host_api::{
-    EffectKind, GbPrintedPage, HostEvent, HostEventKind, ResetKind, clock::ClockChoice,
+    EffectKind, GbPrintedPage, HostEvent, HostEventKind, ResetKind,
+    clock::{ClockChoice, HostInstant},
 };
 use top_i18n::t;
 use top_platform_sdl::{SdlAudio, Window};
 use top_runtime::{
     Command, Event, FrameReceiver, MonotonicClock, Runtime, RuntimeOptions,
+    config::Config,
     gb_quad::seed_battery,
     input::{Binding, Button, Control, Input, InputProvider, Port},
+    launch::gb::GB_RTC_KEY,
 };
 use top_session::gb::CartClock;
 use top_session::gb_pair::{
@@ -28,6 +32,7 @@ use top_session::gb_quad::{
 use top_ui::{ColorImage, Ui, game_list::ImageVariant, settings::DataFolder};
 
 use super::{Desktop, FileChoice};
+use crate::launch::clock;
 
 #[derive(Default)]
 pub(super) struct LinkDesk {
@@ -638,7 +643,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn start_gb_pair(&mut self) -> io::Result<()> {
         let folder = self.folders.path(DataFolder::Saves, &self.config.settings);
         // One reading for the clocks of all seats.
-        let clock = ClockChoice::Host(crate::launch::clock::host_now()?);
+        let clock = SeatClock {
+            config: &self.config.settings,
+            now: clock::host_now()?,
+        };
         self.soundtrack.yield_audio();
         let mut options = RuntimeOptions {
             audio: self.audio_config,
@@ -740,16 +748,33 @@ const fn ir_label(mode: IrRoute) -> &'static str {
     }
 }
 
+/// What the clocks of the linked consoles start from.
+#[derive(Clone, Copy)]
+struct SeatClock<'a> {
+    config: &'a Config,
+    now: HostInstant,
+}
+
+impl SeatClock<'_> {
+    /// For this cartridge, with its own setting.
+    fn choice(self, image: &[u8]) -> ClockChoice {
+        let key = crate::game_key(image);
+        let fixed = clock::fixed(self.config, &key, GB_RTC_KEY, Family::GameBoy);
+        clock::start_at(fixed, self.now)
+    }
+}
+
 fn boot_seat(
     path: &Path,
     seat: GbSeat,
     folder: &Path,
-    clock: ClockChoice,
+    clock: SeatClock<'_>,
 ) -> io::Result<(System<Gb>, CartClock)> {
     let label = seat_label(seat);
     let bytes = fs::read(path).map_err(|error| {
         io::Error::other(format!("{label} could not open the cartridge. {error}"))
     })?;
+    let clock = clock.choice(&bytes);
     let config = match bytes.get(0x143) {
         Some(0x80 | 0xc0) => GbConfig::cgb_handover(),
         _ => GbConfig::dmg_handover(),
@@ -793,7 +818,7 @@ fn load_mobile_memory(system: &mut System<GbPair>, folder: &Path) -> io::Result<
     clippy::large_stack_arrays,
     reason = "The quad constructor takes the four seats by value."
 )]
-fn boot_quad(setup: &QuadSetup, folder: &Path, clock: ClockChoice) -> io::Result<GbQuadSession> {
+fn boot_quad(setup: &QuadSetup, folder: &Path, clock: SeatClock<'_>) -> io::Result<GbQuadSession> {
     let mut seats = [None, None, None, None];
     let mut clocks = <[CartClock; 4]>::default();
     for seat in GbQuadSeat::ALL {
@@ -805,6 +830,7 @@ fn boot_quad(setup: &QuadSetup, folder: &Path, clock: ClockChoice) -> io::Result
                 seat.label()
             ))
         })?;
+        let clock = clock.choice(&bytes);
         let config = GbConfig {
             profile: setup.profiles[i],
             ..GbConfig::dmg_handover()

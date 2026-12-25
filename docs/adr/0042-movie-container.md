@@ -706,6 +706,7 @@ record := 1 turn:u64 seat:u8 event        ; host event
   | Tray opened or closed, disc selected | 1, `DiscEjected`, `DiscIndex` |
   | Tape deck key, console switches, pause button | 1, the event of that kind |
   | Real-time-clock values from the host | 1, the event of that kind |
+  | What the outside service of a Mobile Adapter GB tells it | 1, `GbMobileService` (wire tag 49) |
   | Soft reset of a single game, with or without a time inside the field | 1, `Reset` |
   | Reset or power cycle of a seat as a bench operation, at the boundary | 3 |
   | A control is routed to another seat | 2 |
@@ -721,6 +722,15 @@ record := 1 turn:u64 seat:u8 event        ; host event
   be inserted while a movie is active. An action that has no host event kind
   today (a cartridge pulled or pushed while running, a lid) is a closed door
   of L7 until it has a wire tag; it then needs no change to this file.
+
+  **Personal data.** A `GbMobileService` record holds what an outside service
+  or another player sent: addresses and the bytes of a transfer. Together with
+  the adapter's memory in `durable`, which has the settings of the player's
+  account, such a movie can hold personal data. The boot key `link.mobile`
+  marks it in the manifest (`crates/top-runtime/src/launch/gb/link.rs`,
+  `holds_service_data`), and whatever shares a movie must warn on that mark.
+  A session with an adapter gets no `Verify` claim, because nothing vouches
+  for what the service sent.
 - L6. **Taint** says that at this turn the seat's state changed by a route
   that the log does not hold. `reason` is 1 for a debugger write, 2 for a
   tool or script write and 3 for anything else; it is for the label only,

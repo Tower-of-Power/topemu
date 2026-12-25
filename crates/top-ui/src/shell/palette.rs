@@ -309,6 +309,14 @@ impl Shell {
                 ShellCommand::ToggleMemoryCards,
             );
         }
+        if model.status.clock {
+            list.player(
+                Game,
+                t!("shell-menu-clock"),
+                true,
+                ShellCommand::ToggleClock,
+            );
+        }
         if model.status.neogeo() {
             list.player(
                 Game,

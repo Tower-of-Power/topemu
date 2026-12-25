@@ -241,7 +241,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::SuperGrafx => {
                         matches!(p, Profile::PcePad | Profile::PceMultitap)
                     }
-                    System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
+                    System::Pcfx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::Jaguar | System::JaguarCd => p == Profile::JagKeypad,
                     System::Odyssey2 => p == Profile::Odyssey2Keyboard,
                     _ => false,

@@ -234,9 +234,6 @@ pub(super) fn save_files(
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         Some(Family::Psx) => Some(crate::launch::psx::save_files(folders, config, key)),
-        Some(Family::Gamecom) => Some(crate::launch::gamecom::library_files(
-            folders, config, key, source,
-        )),
         Some(Family::Odyssey2) => Some(crate::launch::odyssey2::library_files(
             folders, config, key, source,
         )),
@@ -260,10 +257,14 @@ pub(super) fn save_files(
             | Family::Jaguar
             | Family::NeoGeo
             | Family::NeoGeoCd
+            | Family::Pcfx
+            | Family::Tdo
             | Family::NeoGeoPocket
             | Family::NeoGeoPocketColor,
         ) => folders.library_save_files(config, key),
-        Some(family) => Some(crate::launch::own_save_files(folders, config, family, key)),
+        Some(family) => Some(crate::launch::family::library_files(
+            folders, config, family, key, source,
+        )),
     }
 }
 

@@ -247,7 +247,7 @@ fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
         Some(ListedDisc::Tdo) => System::Tdo,
         Some(ListedDisc::PceCd) => System::PcEngineCd,
-        Some(ListedDisc::PcFx) => System::PcFx,
+        Some(ListedDisc::PcFx) => System::Pcfx,
         Some(ListedDisc::Psx) => System::Psx,
         Some(ListedDisc::JaguarCd) => System::JaguarCd,
         None if game.pbc => System::MasterSystem,

@@ -43,7 +43,7 @@ pub(crate) mod a8;
 pub(crate) mod channelf;
 pub(crate) mod clock;
 pub(crate) mod coleco;
-pub(crate) mod gamecom;
+pub(crate) mod family;
 pub(crate) mod gb;
 pub(crate) mod gba;
 pub(crate) mod intv;
@@ -440,7 +440,6 @@ enum Launch {
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
-    Gamecom(Box<gamecom::GamecomStart>),
     Odyssey(Box<odyssey::OdysseyStart>),
     Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
@@ -456,6 +455,13 @@ enum Launch {
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
     Libretro(Box<libretro::LibretroLaunch>),
+    /// A family that `top_runtime::family` starts.
+    Family(Box<FamilyLaunch>),
+}
+
+struct FamilyLaunch {
+    start: Box<dyn top_runtime::start::FamilyStart>,
+    unfit: Option<unfit_save::UnfitSave>,
 }
 
 struct X32CdLaunch {
@@ -778,12 +784,20 @@ pub(crate) fn own_save_files(
     family: Family,
     game: &str,
 ) -> crate::folders::GameFiles {
-    let family = family.key();
+    state_files(folders, config, &format!("{}-{game}", family.key()))
+}
+
+/// The save file and the state slots under a stem.
+fn state_files(
+    folders: &crate::folders::Folders,
+    config: &Config,
+    stem: &str,
+) -> crate::folders::GameFiles {
     let saves = folders.path(top_ui::settings::DataFolder::Saves, config);
     let states = folders.path(top_ui::settings::DataFolder::States, config);
     crate::folders::GameFiles {
-        save: saves.join(format!("{family}-{game}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("{family}-{game}.slot{}.state", i + 1))),
+        save: saves.join(format!("{stem}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{stem}.slot{}.state", i + 1))),
         notice: None,
     }
 }
@@ -1145,33 +1159,19 @@ pub(crate) fn stage_disc(
         &ngcd::stream_options(folders, config),
     )
     .map_err(|error| refuse(error.to_string()))?;
+    // An explicit Mega CD for a disc of another system (ADR-0064 §6.3, rule 5).
     if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+        && let DiscIdentification::Identified(
+            family @ (DiscFamily::NeoGeoCd
+            | DiscFamily::Tdo
+            | DiscFamily::PcFx
+            | DiscFamily::PlayStation),
+        ) = probe.evidence.identification
     {
-        return Err(refuse(
-            "This disc identifies as Neo Geo CD. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::Tdo)
-    {
-        return Err(refuse(
-            "This disc identifies as 3DO. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
-    {
-        return Err(refuse(
-            "This disc identifies as PC-FX. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PlayStation)
-    {
-        return Err(refuse(
-            "This disc identifies as PlayStation. Open it again to choose its system.".into(),
-        ));
+        let name = family.label();
+        return Err(refuse(format!(
+            "This is a {name} disc, not a Mega CD disc. Open it again to start it as {name}."
+        )));
     }
     let explicit_sega = retry_mega_cd
         && match probe.evidence.identification {
@@ -1934,9 +1934,6 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Jaguar {
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
-    if resolution.family == Family::Gamecom {
-        return gamecom::stage(config, folders, source, key, bytes, resolution);
-    }
     if resolution.family == Family::Intellivision {
         return intv::stage(config, folders, source, key, bytes, resolution);
     }
@@ -1954,6 +1951,9 @@ fn stage_bytes_with_key(
     }
     if resolution.family == Family::Odyssey2 {
         return odyssey2::stage(config, folders, source, key, bytes, resolution);
+    }
+    if let Some(runtime) = top_runtime::family::starting(resolution.family) {
+        return family::stage(config, folders, source, key, bytes, resolution, runtime);
     }
     if resolution.family.is_pc_engine() {
         return pce::stage(config, folders, source, key, bytes, resolution, None);
@@ -2616,9 +2616,13 @@ impl Staged {
                 info.firmware.extend(gb.diagnostic_firmwares());
             }
             Launch::Gba(gba) => info.firmware.push(gba.diagnostic_firmware()),
-            Launch::Gamecom(start) => {
-                info.region = Some(start.model_label().into());
-                info.firmware.extend(start.diagnostic_firmware());
+            Launch::Family(launch) => {
+                let facts = launch.start.facts();
+                info.region = facts.model.map(str::to_owned);
+                let files = facts.firmware.into_iter();
+                info.firmware.extend(
+                    files.map(|(slot, path)| Firmware::File(crate::bios::slot_label(slot).0, path)),
+                );
             }
             Launch::Intv(start) => {
                 info.region = Some(start.model_label().into());
@@ -3455,15 +3459,24 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
-        if let Launch::Gamecom(start) = &self.launch {
+        if let Launch::Family(launch) = &self.launch {
             if media.is_some() {
-                return Err(self.refusal(&io::Error::other(
-                    "A Game.com cartridge cannot start with a companion disc.",
-                )));
+                let family = self.family.label();
+                let article = if family.starts_with(['A', 'E', 'I', 'O', 'U']) {
+                    "An"
+                } else {
+                    "A"
+                };
+                return Err(self.refusal(&io::Error::other(format!(
+                    "{article} {family} cartridge cannot start with a companion disc."
+                ))));
             }
-            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
-            return start
-                .spawn(clock, saves, options, bytes)
+            let saves = save_path
+                .and_then(|file| Some(file.parent()?.to_owned()))
+                .map(|path| unfit_save::folder(path, launch.unfit.as_ref()));
+            return launch
+                .start
+                .spawn(Box::new(clock), saves, options)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
@@ -4041,19 +4054,17 @@ pub(crate) mod tests {
 
     pub(crate) fn command(game: &mut GameRuntime, command: Command) -> Reply {
         let tag = game.send(command).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut events = Vec::new();
         loop {
-            game.drain(&mut events);
-            for event in events.drain(..) {
-                if let top_runtime::Event::Command { tag: t, result } = event
-                    && t == tag
-                {
-                    return result.unwrap();
-                }
+            let event = game
+                .runtime
+                .events()
+                .recv()
+                .expect("core thread closed before replying");
+            if let top_runtime::Event::Command { tag: t, result } = event
+                && t == tag
+            {
+                return result.unwrap();
             }
-            assert!(std::time::Instant::now() < deadline, "no reply");
-            std::thread::yield_now();
         }
     }
 

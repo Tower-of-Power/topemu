@@ -29,7 +29,7 @@ use top_host_api::{
     IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef,
     OptionSet, OptionValue, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
     RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
-    StateToken, Time, VideoOut, clock::ClockReading, controls::admit_path,
+    StateToken, Time, VideoOut, clock::ClockReading, controls::admit_path, gb as payload,
 };
 use top_state::{HashCache, Scratch, StateHash};
 
@@ -180,6 +180,9 @@ pub struct GbPairSession {
     digests: Option<[FrameDigests; 2]>,
     confirmed: BTreeSet<(u64, u64, u32, u16)>,
     writers: [Writer; 2],
+    /// The memory that the attached adapter started with, if this session has
+    /// seen its start.
+    mobile_start: Option<[u8; MEMORY_BYTES]>,
     /// The adapter memory that its writer already has.
     mobile_saved: Option<[u8; MEMORY_BYTES]>,
     mobile_writer: Writer,
@@ -198,6 +201,7 @@ impl GbPairSession {
     pub fn from_gb_pair_system(system: System<GbPair>) -> Self {
         let scratch = Box::new(system.state_scratch());
         let mobile_saved = system.gb_pair_mobile().map(|mobile| *mobile.memory());
+        let at_start = system.cut() == Time::gb(0);
         let mut session = Self {
             system: Box::new(system),
             scratch,
@@ -238,6 +242,7 @@ impl GbPairSession {
             digests: None,
             confirmed: BTreeSet::new(),
             writers: core::array::from_fn(|_| Writer::default()),
+            mobile_start: mobile_saved.filter(|_| at_start),
             mobile_saved,
             mobile_writer: Writer::default(),
             writers_detached: false,
@@ -288,6 +293,17 @@ impl GbPairSession {
     #[must_use]
     pub fn cart_start(&self, seat: GbSeat) -> Option<CartStart<'_>> {
         self.clocks[seat as usize].cart_start(self.system.gb_pair_cart(seat))
+    }
+
+    /// The memory that the attached adapter started with, for the manifest of a
+    /// movie. `None` if nobody knows it, and while a telephone line is plugged
+    /// in: its words are not host events, so no movie holds them.
+    #[must_use]
+    pub const fn mobile_start(&self) -> Option<&[u8; MEMORY_BYTES]> {
+        if self.handset.is_some() {
+            return None;
+        }
+        self.mobile_start.as_ref()
     }
 
     #[must_use]
@@ -601,13 +617,21 @@ impl GbPairSession {
                     .gb_pair_change_clock(seat, *act)
                     .map_err(event_error)
             }
+            HostEventKind::GbMobileService { seat, event } if at == self.cut() => {
+                match self.session_identity().options.serial {
+                    SerialTopology::MobileAdapter(own) if own as u8 == *seat => {
+                        self.push_service_event(&service_event(event))
+                    }
+                    _ => Err(EventError::Unsupported),
+                }
+            }
             _ => Err(EventError::Unsupported),
         }
     }
 
     /// Give the attached Mobile Adapter GB an event of its outside service at
-    /// the current cut. No movie can hold it yet, so a pair with an adapter
-    /// does not record (#4417).
+    /// the current cut. This is for a caller that owns the session. The driver
+    /// of a movie sends [`HostEventKind::GbMobileService`], which it records.
     ///
     /// # Errors
     /// Refuses an event that the adapter does not wait for, and any event
@@ -939,6 +963,29 @@ impl MemoryMap for GbPairSession {
     }
     fn view(&self, _: usize) -> Option<&[u8]> {
         None
+    }
+}
+
+fn service_event(event: &payload::ServiceEvent) -> ServiceEvent {
+    use payload::ServiceAnswer as Told;
+    match event {
+        payload::ServiceEvent::Ringing => ServiceEvent::Ringing,
+        payload::ServiceEvent::LineLost => ServiceEvent::LineLost,
+        payload::ServiceEvent::Answer { ticket, answer } => ServiceEvent::Answer {
+            ticket: *ticket,
+            answer: match answer {
+                Told::Connected => ServiceAnswer::Connected,
+                Told::Busy => ServiceAnswer::Busy,
+                Told::Failed => ServiceAnswer::Failed,
+                Told::LoggedIn { address, dns } => ServiceAnswer::LoggedIn {
+                    address: *address,
+                    dns: *dns,
+                },
+                Told::Address(address) => ServiceAnswer::Address(*address),
+                Told::Data(data) => ServiceAnswer::Data(data.as_slice().into()),
+                Told::Closed => ServiceAnswer::Closed,
+            },
+        },
     }
 }
 
