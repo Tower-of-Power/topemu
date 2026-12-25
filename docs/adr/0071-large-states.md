@@ -442,6 +442,21 @@ record size after packing, capture cost, seconds that fit in 512 MiB.
 **Pass:** capture at the 99th percentile is at most 5 % of a field, and at least
 five seconds fit. The row goes into the family's module header.
 
+**State on 2026-12-25.** No family has its row yet.
+
+| Family (§1.2) | State | Row |
+| --- | --- | --- |
+| Neo Geo CD | its session has a history | **owed on both hosts**, x86-64 and ARM64: #4428 |
+| Nintendo 64 | has a session, without a history | when the session gets one |
+| Dreamcast | has a session, without a history; work paused | when the session gets one |
+| FM Towns Marty, Saturn, Pippin | a machine crate, no session | when the session gets a history |
+| Zeebo | no machine crate; work paused | when the session gets a history |
+
+For Neo Geo CD there are two **synthetic** programs only, 700 fields each on
+x86-64 (#4254). A capture took 0.27 % of a field on average with the program that
+writes few pages and 0.67 % with the one that writes many. That is not play, and
+no 99th percentile was taken, so it does not fill the row.
+
 ### 5.6 What the desktop says
 
 One line on the settings page that holds the rewind switch, from the running
@@ -525,34 +540,42 @@ percentile on both hosts.
 - **Z1. The File form does not change.** `docs/specs/STATE-FILE-FORMAT.md` keeps
   container version 2. An empty arena of 160 MiB is a block chunk of about 5 KiB
   (*computed*).
-- **Z2. An envelope** for user slots on disk, written by `top-runtime`:
+- **Z2. An envelope** for user slots on disk, written by `top-runtime`
+  (`crates/top-runtime/src/slot.rs`):
 
   ```
   sealed := "TOPZ" version:u16 codec:u8 zero:u8 file_len:u64 file_xxh64:u64
             front_len:u32 front frame*
-  front  := the META and THMB chunks of the file, byte for byte
+  front  := a `TOPWRAP` envelope of `top-session` with no file
   frame  := raw_len:u32 packed_len:u32 packed          raw_len is at most 1 MiB
   ```
 
   All integers are big-endian. `version` is 1 and `codec` 1 is raw deflate
-  (RFC 1951). The frames together give the File image. `packed_len == raw_len`
-  means a stored frame.
-- **Z3. The front** lets the slot list read about 21 KB and not the whole file.
-  After unpacking, it must equal the chunks inside, or the file is refused.
-- **Z4. Codec: deflate through `flate2` with `zlib-rs`.** It is already a direct
-  dependency of `top-runtime`, is Rust only, and has the licences MIT or
+  (RFC 1951). The frames together give the slot. `packed_len == raw_len` means a
+  stored frame. A slot is a File image with its own `META` and `THMB` chunks, or
+  any other file of a session inside a `TOPWRAP` envelope
+  (`crates/top-session/src/state.rs`).
+- **Z3. The front** lets the slot list read about 21 KB and not the whole file. It
+  has one form for both kinds of slot, and the function that lists a slot reads
+  it. After unpacking, its number, content hash, label and picture must equal
+  those of the slot, or the file is refused.
+- **Z4. Codec: deflate through `flate2` with `zlib-rs`.** It is already in
+  the build (`top-content`), is Rust only, and has the licences MIT or
   Apache-2.0 (`flate2`) and Zlib (`zlib-rs`). Unpacking gives the same bytes on
   every platform, because the format defines them. Packing may give other bytes in
   another version of the library, so **nothing may compare or hash packed bytes**.
-  Level 1, on a host thread, never on the core thread.
+  Level 1, on up to four host threads, which take whole frames, and never on
+  the core thread.
 - **Z5.** Movie anchors keep hashing the File image (`xxh64` in
   `driver/movie.rs`), before it is sealed and after it is opened.
 - **Z6. Who writes and who reads.** There is no constant for each family. The
-  writer seals when the File image is longer than 1 MiB, for every family, and
+  writer seals when the slot is longer than 1 MiB, for every family, and
   writes plain `TOPS` otherwise. So the Neo Geo CD gets small slots too. One
   function in `top-runtime` opens both, by the first four bytes, and every reader
-  goes through it: the load command, the slot list of the desktop, a seat of a
-  bench file, `top-run`. Name and extension of a slot do not change. Golden files
+  goes through it: the load command, the slot list of the desktop, the load of a
+  slot into a seat of a bench, `top-run`. The desktop packs a slot as it writes
+  it. A state that a script or a tool writes stays plain, and so do the images
+  inside a bench file, a movie and a recovery point. Name and extension of a slot do not change. Golden files
   are File images and do not move. A test that compares a slot compares the opened
   image. An older build cannot open a sealed slot.
 
@@ -560,9 +583,11 @@ percentile on both hosts.
   uses the same function. The one exception is the libretro core: it does not
   depend on `top-runtime`, its states come from the frontend, and they are plain
   images in both directions.
-- **Z7. Limits.** `file_len` may not be above the `size_bound` of the machine, and
-  a frame that unpacks to another length is refused, before the machine is
-  touched.
+- **Z7. Limits.** `file_len` may not be above 256 MiB. That is one limit for every
+  machine, because neither the list nor the driver knows the `size_bound` of a
+  session. The buffer grows with the frames and not with `file_len`. A frame that
+  unpacks to another length is refused. All of this comes before the machine is
+  touched, and the session still checks the image against its own bound.
 - **Z8.** Memory of a save: the File buffer has the length of the bound, and only
   the used part is touched. It is returned shrunk.
 
@@ -590,7 +615,7 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
 | 9a | Coarser steps (the joined records of H7 come with step 4) | `top-session` | a joined history reaches the same states |
 | 9b | Anchors. They land with the pull request that opens step 14 of ADR-0068, their first user, and §6 is the contract | `top-session` | acceptance test 11 |
-| 10 | One row of §5.5 for each large family | the family thread | the row |
+| 10 | One row of §5.5 for each large family. None is written yet; §5.5 says who owes one | the family thread | the row |
 
 The order at the start is 2, 0, 1, 3: step 2 depends on nothing and the new
 families wait for it. Step 8 needs none of the others. The ring for foreign libretro cores

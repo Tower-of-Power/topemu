@@ -647,6 +647,10 @@ settings-library-scanning = Buscando…
 settings-library-rescan-scanning = Volver a buscar, buscando ahora
 # Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
 settings-library-online-database = Base de datos de juegos en línea
+# Context: Library page, check box: show the name from the game database for the console's region instead of the file name. Room: ~28 characters.
+settings-library-database-names = Usar nombres de la base de datos
+# Context: Library page, tooltip of Use database names.
+settings-library-database-names-help = Muestra el nombre que tuvo el juego en la región de la consola elegida. Desactivado: el nombre del archivo.
 # Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
 settings-library-typed = O escribe la ruta de una carpeta
 # Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.

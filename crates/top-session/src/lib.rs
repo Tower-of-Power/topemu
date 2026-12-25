@@ -323,7 +323,9 @@ pub use persistence::{
     pcfx_backup_filename,
 };
 pub use rewind::{RewindCapture, RewindCounters, RewindResult};
-pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, wrap_slot};
+pub use state::{
+    GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, slot_front, wrap_slot,
+};
 mod run_ahead;
 mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};

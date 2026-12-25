@@ -54,6 +54,7 @@ mod mdplus;
 mod memory_cards;
 mod movies;
 mod music;
+mod names;
 mod nav_sounds;
 mod patch_file;
 mod patched_rom;

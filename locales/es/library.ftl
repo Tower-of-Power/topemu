@@ -29,6 +29,19 @@ library-rom-hacks-title = Hacks de ROM
 library-details-technical = Técnico
 # Context: Game details sidebar, Details tab: heading over what the original package of a title of the build held, such as cards, dice and a screen sheet. Room: ~24 characters.
 library-details-box = En la caja
+# Context: Game details sidebar, Details tab: heading over the names a game had in other regions, and its file name. Room: ~24 characters.
+library-details-names = Otros nombres
+# Context: Game details sidebar, Details tab, Other names: the region of one name. Room: ~14 characters.
+library-name-region = { $region ->
+       [usa] EE. UU.
+       [europe] Europa
+       [france] Francia
+       [brazil] Brasil
+       [japan] Japón
+       [korea] Corea
+       [asia] Asia
+      *[world] Mundo
+    }
 # Context: Systems sidebar entry under All Games that lists the games played most recently. Also its accessible name. Room: ~20 characters.
 library-recently-played = Jugados recientemente
 # Context: Icon-only Library toolbar button that rescans folders and clears the search and filters. Also its tooltip and accessible name.

@@ -171,17 +171,8 @@ impl A7800Session {
     }
 
     /// # Errors
-    /// Rejects incompatible identity, malformed state, and loads during recording.
+    /// Rejects incompatible identity or malformed state.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
-        self.load_bytes_at(context, bytes, None)
-    }
-
-    pub(super) fn load_bytes_at(
-        &mut self,
-        context: StateContext,
-        bytes: &[u8],
-        expected: Option<top_core::Time>,
-    ) -> Result<(), StateError> {
         self.allow_load()?;
         let bytes = bytes.strip_prefix(&MAGIC).ok_or(StateError::Incompatible)?;
         let bytes = bytes
@@ -190,21 +181,6 @@ impl A7800Session {
         match context {
             StateContext::File => {
                 let tools = self.states.file(&self.system)?;
-                if let Some(expected) = expected {
-                    let mut rollback = self.system.slot();
-                    let valid = crate::run_ahead::with_private_slot(
-                        &mut self.system,
-                        &mut rollback,
-                        |system| {
-                            system.a7800_load_file(bytes, tools).map_err(file_error)?;
-                            (system.cut() == expected)
-                                .then_some(())
-                                .ok_or(StateError::Invalid)
-                        },
-                    )
-                    .ok_or(StateError::Invalid)?;
-                    valid?;
-                }
                 self.system
                     .a7800_load_file(bytes, tools)
                     .map_err(file_error)?;
@@ -237,7 +213,7 @@ impl A7800Session {
     }
 
     fn allow_load(&self) -> Result<(), StateError> {
-        if self.movie.is_some() || self.integrity_gate.forced {
+        if self.integrity_gate.forced {
             Err(StateError::Refused)
         } else {
             Ok(())
@@ -314,11 +290,7 @@ impl A7800Session {
     /// # Errors
     /// Refuses an invalid positional state.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if self.movie.is_some()
-            || self.speculative
-            || self.active_integrity_claim().is_some()
-            || !self.at_boundary()
-        {
+        if self.speculative || self.active_integrity_claim().is_some() || !self.at_boundary() {
             return Ok(None);
         }
         let cut = self.cut();
