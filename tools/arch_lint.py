@@ -119,7 +119,7 @@ source, not an AST analysis; each names the ADR rule it approximates:
     `Workers` or `WithWorkers` (ADR-0068 section 3.1). A family's row arrives with its
     first render job and the proof of its shipped copies.
   * Only launch code names `render_pool` (ADR-0068 section 7.1). Sessions and
-    machines take the executor as a parameter.
+    machines take the executor as a parameter. Tests and examples may name it.
 
 Views (ADR-0063 section 2):
   * A shipped `FrameSink` either defines `view_span` or is listed in

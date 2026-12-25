@@ -10,7 +10,9 @@
 //! 2. **No seat waits for another.** The end of a batch waits for every helper
 //!    that was called, also for one that has not started. So a helper is only
 //!    called with a permit, and there is one permit for each thread of the pool.
-//!    A batch that finds none is drawn by its caller alone.
+//!    Never more helpers are called than there are threads, so each has a
+//!    thread and none stands in line behind the jobs of another seat. A batch
+//!    that finds no permit is drawn by its caller alone.
 //! 3. **A helper whose floating-point mode is wrong takes no job** (§2.3, F2).
 //!    The session checks the thread of the caller.
 //! 4. **The join is inside [`Workers::run`]**, so no order or time of a thread

@@ -2,7 +2,7 @@
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
-    sync::{Barrier, Condvar, Mutex, atomic::AtomicUsize, mpsc},
+    sync::{Condvar, Mutex, atomic::AtomicUsize, mpsc},
     thread::{self, ThreadId},
     time::Duration,
 };
@@ -11,6 +11,34 @@ use super::*;
 
 fn pool(helpers: usize) -> Pool {
     Pool::new(helpers, || true)
+}
+
+/// Jobs that wait for each other. Unlike a `Barrier` it gives up, so a pool that
+/// calls too few threads fails the test and does not hang it.
+struct Meeting {
+    missing: Mutex<usize>,
+    complete: Condvar,
+}
+
+impl Meeting {
+    fn new(jobs: usize) -> Self {
+        Self {
+            missing: Mutex::new(jobs),
+            complete: Condvar::new(),
+        }
+    }
+
+    /// Whether all came.
+    fn wait(&self) -> bool {
+        let mut missing = self.missing.lock().unwrap();
+        *missing -= 1;
+        self.complete.notify_all();
+        let (missing, _) = self
+            .complete
+            .wait_timeout_while(missing, Duration::from_secs(20), |missing| *missing > 0)
+            .unwrap();
+        *missing == 0
+    }
 }
 
 /// Runs one batch of `count` jobs that do the same with another number.
@@ -47,12 +75,14 @@ fn every_job_runs_once() {
 #[test]
 fn two_seats_draw_at_the_same_time() {
     let pool = pool(3);
-    let start = Barrier::new(2);
+    let both_draw = Meeting::new(2);
     thread::scope(|scope| {
         for count in [5, 16] {
-            let (pool, start) = (&pool, &start);
+            let (pool, both_draw) = (&pool, &both_draw);
             scope.spawn(move || {
-                start.wait();
+                batch(pool, count, |number| {
+                    assert!(number != 0 || both_draw.wait(), "one seat at a time");
+                });
                 for _ in 0..200 {
                     assert_eq!(runs(pool, count), vec![1; count]);
                 }
@@ -126,11 +156,11 @@ fn a_batch_ends_while_another_seat_holds_every_worker() {
 fn a_panic_reaches_the_caller_after_the_other_jobs_have_ended() {
     let pool = pool(3);
     for failing in 0..4 {
-        let started = Barrier::new(4);
+        let started = Meeting::new(4);
         let ended = AtomicUsize::new(0);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             batch(&pool, 4, |number| {
-                started.wait();
+                assert!(started.wait(), "four threads draw");
                 assert_ne!(number, failing, "the job that fails");
                 thread::sleep(Duration::from_millis(5));
                 ended.fetch_add(1, Ordering::Relaxed);
@@ -143,6 +173,22 @@ fn a_panic_reaches_the_caller_after_the_other_jobs_have_ended() {
         assert_eq!(pool.free.load(Ordering::Relaxed), 3);
         assert_eq!(runs(&pool, 16), [1; 16], "the pool still works");
     }
+}
+
+#[test]
+fn the_pool_works_after_every_job_of_a_batch_has_failed() {
+    let pool = pool(3);
+    let started = Meeting::new(4);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        batch(&pool, 4, |number| {
+            assert!(!started.wait(), "job {number} fails");
+        });
+    }));
+    let panic = outcome.unwrap_err();
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(message.ends_with("fails"), "{message}");
+    assert_eq!(pool.free.load(Ordering::Relaxed), 3);
+    assert_eq!(runs(&pool, 16), [1; 16]);
 }
 
 #[test]

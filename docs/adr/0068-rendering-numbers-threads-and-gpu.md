@@ -284,7 +284,8 @@ pub struct Serial;
   rule changes in either case.
   *Still open, 2026-12-24.* Step 3 merged without a measurement. The release
   sizes of `top-run` and `top-bench` before and after it (7db6b345d against
-  46135a408) are owed with step 6. They were not a
+  46135a408) were owed with step 6 and are still not
+  measured (§7.1). They were not a
   condition of the merge, by decision of the guardian. The source says that no
   existing family changes: `Exec` has one new default method that no family
   calls, `SingleStep` forwards it, nobody names the new type `WithWorkers`, and
@@ -678,6 +679,9 @@ without a difference; the guardian states it then.
     `top-bench` at 7db6b345d and at 46135a408, compared by section and by function
     symbol. Neither program calls the pool in step 6. The report starts with the
     families whose run functions are present in each binary.
+    *Not done, 2026-12-25.* The release slot went to other work first. The pool
+    merges without the sizes; they follow in a pull request of their own, and a
+    surprise in them still reverts the step that caused it.
 
 **The pool is `rayon` with permits** (O4). A batch calls a helper only if a thread
 of the pool is free, and holds a permit for it until the helper returns. A batch
@@ -707,7 +711,9 @@ was **not quiet**: other builds kept its load near 28.
 A split pays from about 40 us of work in a batch: two jobs of 20 us only break
 even, four gain. A batch of less is better drawn in place by the family. A quiet
 machine and arm64 are not measured. `examples/render_pool.rs` of `top-runtime`
-repeats the measurement for the pool.
+measures the columns "In place" and "`rayon` with permits" again. The program for
+`thread::scope` and for the first table is not kept; the fourth test holds what
+the first table shows.
 
 **The floating-point mode of a helper** (F2, F3). A helper checks it before it
 takes jobs. If it is wrong, the helper takes none and the others draw the batch, so
