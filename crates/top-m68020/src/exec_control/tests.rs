@@ -41,14 +41,19 @@ fn all_sixteen_conditions_drive_bcc_scc_and_dbcc() {
             regs_s.set_ccr(ccr);
             regs_s.d[0] = 0xDEAD_BE55;
             let scc_op = 0x50C0 | (condition << 8);
-            execute_scc(scc_op, Effective::DataRegister(0), &mut regs_s, |_, _| {
-                panic!("unexpected write")
-            })
+            execute_scc(
+                scc_op,
+                0x3002,
+                Effective::DataRegister(0),
+                &mut regs_s,
+                |_, _| panic!("unexpected write"),
+            )
             .unwrap();
             assert_eq!(
                 regs_s.d[0],
                 if expected { 0xDEAD_BEFF } else { 0xDEAD_BE00 }
             );
+            assert_eq!(regs_s.pc, 0x3002);
             assert_eq!(regs_s.sr & 0x1F, ccr);
 
             let mut regs_d = Registers::reset();
@@ -271,6 +276,128 @@ fn rtr_and_rtd_pop_in_order() {
         ControlOutcome::Ok
     );
     assert_eq!((regs.pc, regs.a[7]), (0x6000, 52));
+}
+
+#[test]
+fn odd_target_calls_push_before_fault() {
+    let mut regs = Registers::reset();
+    let mut mem = [0u8; 64];
+    regs.a[7] = 48;
+    let odd = BranchDisplacement::Byte(1);
+    assert_eq!(
+        execute_branch(
+            Mnemonic::Bsr,
+            0x6101,
+            0x1000,
+            odd,
+            &mut regs,
+            mem_cb(&mut mem)
+        )
+        .unwrap(),
+        ControlOutcome::AddressError {
+            target: 0x1003,
+            instruction_address: 0x1000,
+        }
+    );
+    assert_eq!(regs.a[7], 44);
+    assert_eq!(&mem[44..48], &0x1002u32.to_be_bytes());
+
+    assert_eq!(
+        execute_control(
+            Mnemonic::Jsr,
+            0x4ED0,
+            ControlContext {
+                op_pc: 0x2000,
+                next_pc: 0x2002,
+                displacement: None,
+            },
+            Effective::Memory(0x2005),
+            &mut regs,
+            mem_cb(&mut mem),
+        )
+        .unwrap(),
+        ControlOutcome::AddressError {
+            target: 0x2005,
+            instruction_address: 0x2000,
+        }
+    );
+    assert_eq!(regs.a[7], 40);
+    assert_eq!(&mem[40..44], &0x2002u32.to_be_bytes());
+}
+
+#[test]
+fn odd_target_returns_pop_before_fault() {
+    let mut regs = Registers::reset();
+    let mut mem = [0u8; 64];
+    regs.a[7] = 40;
+    mem[40..44].copy_from_slice(&0x3001u32.to_be_bytes());
+    assert_eq!(
+        execute_control(
+            Mnemonic::Rts,
+            0x4E75,
+            ControlContext {
+                op_pc: 0x3000,
+                next_pc: 0x3002,
+                displacement: None,
+            },
+            Effective::Immediate(0),
+            &mut regs,
+            mem_cb(&mut mem),
+        )
+        .unwrap(),
+        ControlOutcome::AddressError {
+            target: 0x3001,
+            instruction_address: 0x3000,
+        }
+    );
+    assert_eq!(regs.a[7], 44);
+
+    regs.a[7] = 38;
+    mem[38..40].copy_from_slice(&(0xFF00u16 | C).to_be_bytes());
+    mem[40..44].copy_from_slice(&0x4003u32.to_be_bytes());
+    assert_eq!(
+        execute_control(
+            Mnemonic::Rtr,
+            0x4E77,
+            ControlContext {
+                op_pc: 0x4000,
+                next_pc: 0x4002,
+                displacement: None,
+            },
+            Effective::Immediate(0),
+            &mut regs,
+            mem_cb(&mut mem),
+        )
+        .unwrap(),
+        ControlOutcome::AddressError {
+            target: 0x4003,
+            instruction_address: 0x4000,
+        }
+    );
+    assert_eq!((regs.a[7], regs.sr & 0x1F), (44, C));
+
+    regs.a[7] = 40;
+    mem[40..44].copy_from_slice(&0x5005u32.to_be_bytes());
+    assert_eq!(
+        execute_control(
+            Mnemonic::Rtd,
+            0x4E74,
+            ControlContext {
+                op_pc: 0x5000,
+                next_pc: 0x5004,
+                displacement: Some(8),
+            },
+            Effective::Immediate(0),
+            &mut regs,
+            mem_cb(&mut mem),
+        )
+        .unwrap(),
+        ControlOutcome::AddressError {
+            target: 0x5005,
+            instruction_address: 0x5000,
+        }
+    );
+    assert_eq!(regs.a[7], 52);
 }
 
 #[test]

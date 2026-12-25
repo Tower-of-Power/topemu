@@ -31,8 +31,17 @@
 //!    `A7` with the popped value). (Official \[2], pp. 4-109 and 4-194.)
 //! 6. A taken control transfer to an odd target address returns
 //!    [`ControlOutcome::AddressError`] instead of loading an odd `PC`.
-//!    A not-taken branch never raises an address error even if its
-//!    displacement is odd. (Official \[1], section 6.1.3.)
+//!    Because the 68020 detects an odd instruction address on the target
+//!    prefetch, stack side effects (`BSR`/`JSR` return-address push,
+//!    `RTS`/`RTR`/`RTD` pops and `RTD` adjustment, `RTR` `CCR` load)
+//!    complete before the fault is reported. A not-taken branch never
+//!    raises an address error even if its displacement is odd.
+//!    (Official \[1], section 6.1.3.)
+//!
+//! # Known unknowns
+//!
+//! None for the operand semantics; odd-`A7` data-stack bus faults belong
+//! to C-17.
 //!
 //! # References
 //!
@@ -224,17 +233,10 @@ pub fn execute_branch<F: FnMut(u32, Option<u8>) -> u8>(
         registers.pc = next_pc;
         return Ok(ControlOutcome::Ok);
     }
-    if target & 1 != 0 {
-        return Ok(ControlOutcome::AddressError {
-            target,
-            instruction_address: op_pc,
-        });
-    }
     if mnemonic == Mnemonic::Bsr {
         push_long(registers, next_pc, &mut access);
     }
-    registers.pc = target;
-    Ok(ControlOutcome::Ok)
+    Ok(set_pc_checked(registers, target, op_pc))
 }
 
 /// Executes `DBcc Dn, <disp16>`.
@@ -268,7 +270,7 @@ pub fn execute_dbcc(
     }
 }
 
-/// Executes `Scc <ea>`.
+/// Executes `Scc <ea>` and advances `registers.pc` to `next_pc`.
 ///
 /// # Errors
 ///
@@ -276,6 +278,7 @@ pub fn execute_dbcc(
 /// data register or memory address.
 pub fn execute_scc<W: FnMut(u32, u8)>(
     opcode: u16,
+    next_pc: u32,
     target: Effective,
     registers: &mut Registers,
     mut write_byte: W,
@@ -290,10 +293,12 @@ pub fn execute_scc<W: FnMut(u32, u8)>(
         Effective::DataRegister(reg) => {
             let idx = usize::from(reg);
             registers.d[idx] = (registers.d[idx] & 0xFFFF_FF00) | u32::from(byte);
+            registers.pc = next_pc;
             Ok(())
         }
         Effective::Memory(addr) => {
             write_byte(addr, byte);
+            registers.pc = next_pc;
             Ok(())
         }
         Effective::AddressRegister(_) | Effective::Immediate(_) => {
@@ -345,15 +350,8 @@ where
             let Effective::Memory(addr) = target else {
                 return Err(ControlExecError::InvalidTarget);
             };
-            if addr & 1 != 0 {
-                return Ok(ControlOutcome::AddressError {
-                    target: addr,
-                    instruction_address: op_pc,
-                });
-            }
             push_long(registers, next_pc, &mut access);
-            registers.pc = addr;
-            Ok(ControlOutcome::Ok)
+            Ok(set_pc_checked(registers, addr, op_pc))
         }
         Mnemonic::Rts => {
             let addr = pop_long(registers, &mut access);
