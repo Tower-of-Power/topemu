@@ -126,17 +126,30 @@ mod tests {
             assert_eq!(rows[0].label, "Console memory");
             rows[0].saved
         };
-        let saves = folders.path(DataFolder::Saves, &config);
-        std::fs::create_dir_all(&saves).unwrap();
+        let folder = folders.path(DataFolder::Saves, &config);
+        std::fs::create_dir_all(&folder).unwrap();
         assert!(!saved(&config));
         for model in ["original", "pocket-pro"] {
             let name = format!("gamecom-extended-ram-{model}.sav");
-            std::fs::write(saves.join(name), [1; 0x2000]).unwrap();
+            std::fs::write(folder.join(name), [1; 0x2000]).unwrap();
         }
         assert!(saved(&config));
+
+        // A console that is on holds the file.
+        let memories = of(&config);
+        let (_, files) = memories.files().next().unwrap();
+        let mut store = save_media::SaveStore::open(folder.clone()).unwrap();
+        let size = save_media::FileSize::Exactly(0x2000);
+        let id = top_session::gamecom::EXTENDED_RAM;
+        store.attach(id, &files, size).unwrap();
+        let refused = memories.reset(0).unwrap_err().to_string();
+        assert!(refused.contains("Close the game"), "{refused}");
+        assert!(saved(&config));
+        drop(store);
+
         of(&config).reset(0).unwrap();
         assert!(!saved(&config));
-        let copies = std::fs::read_dir(saves.join("backups")).unwrap();
+        let copies = std::fs::read_dir(folder.join("backups")).unwrap();
         assert_eq!(copies.count(), 1);
 
         let options = &mut config.options;
