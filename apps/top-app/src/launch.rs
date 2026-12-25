@@ -3104,6 +3104,12 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
+            Launch::Vb(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::VirtualBoy,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
             Launch::Libretro(hosted) => Some(AchievementMedia::Hosted {
                 core_name: &hosted.core_name,
                 core_version: &hosted.core_version,

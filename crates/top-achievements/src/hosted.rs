@@ -509,6 +509,7 @@ fn console_for_extension(ext: &str) -> Option<AchievementConsole> {
         "lnx" | "lyx" => Some(AchievementConsole::AtariLynx),
         "ngp" | "ngc" | "ngpc" | "npc" => Some(AchievementConsole::NeoGeoPocket),
         "a26" => Some(AchievementConsole::Atari2600),
+        "vb" => Some(AchievementConsole::VirtualBoy),
         _ => None,
     }
 }
@@ -590,6 +591,9 @@ fn console_for_system_name(sys: &str, is_disc_ext: bool) -> Option<AchievementCo
         || sys == "vcs"
     {
         return Some(AchievementConsole::Atari2600);
+    }
+    if sys.contains("virtual boy") || sys.contains("virtualboy") {
+        return Some(AchievementConsole::VirtualBoy);
     }
 
     None
