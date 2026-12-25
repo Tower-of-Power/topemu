@@ -50,7 +50,10 @@ use top_host_api::{
 };
 use top_probe::v810;
 
-use super::VbSession;
+use super::{
+    VbSession,
+    colour::{Colours, Levels, Origins},
+};
 use crate::{
     Pcm,
     debug::{STEP_FIELDS, pcfx::Step},
@@ -574,6 +577,7 @@ pub(super) fn play(
     frame: &FrameTarget,
     recovery: &mut Slot<Machine>,
     video: &mut av::ViewWriter<'_, 2>,
+    (colours, origins): (&mut Colours, bool),
     pcm: &mut Pcm,
 ) -> Result<(), StopReason> {
     let target = frame.target;
@@ -606,7 +610,13 @@ pub(super) fn play(
             }
         }
         _ => {
-            let outcome = system.run_vb_with_output(&mut Play, target, recovery, &mut output);
+            let outcome = if origins {
+                let mut tap = Origins(colours);
+                system.run_vb_tapped(&mut Play, target, recovery, &mut output, &mut tap)
+            } else {
+                let mut tap = Levels(colours);
+                system.run_vb_tapped(&mut Play, target, recovery, &mut output, &mut tap)
+            };
             outcome == top_core::RunOutcome::Reached(target)
         }
     };

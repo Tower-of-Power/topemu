@@ -372,3 +372,66 @@ fn a_state_with_other_ram_leaves_the_file_alone() {
     assert!(session.take_save_notice().is_some());
     assert!(session.take_save_notice().is_none());
 }
+
+/// A console that draws two worlds of one solid character: the whole picture,
+/// and 8 by 8 dots in its corner.
+pub(super) fn drawing() -> VbSession {
+    let mut program = vec![0xbc80, 0x0006]; // MOVHI 0x0006, r0, r4: video registers
+    for (disp, value) in [
+        (0xf824, 0x20), // BRTA
+        (0xf826, 0x30), // BRTB
+        (0xf828, 0x18), // BRTC
+        (0xf860, 0xe4), // GPLT0
+        (0xf842, 2),    // the drawing pass
+        (0xf822, 0x0202),
+    ] {
+        program.extend([0xa0a0, value, 0xd4a4, disp]);
+    }
+    program.push(0x6800); // HALT
+    let mut session = VbSession::boot(place(&program), None, NonZeroU64::MIN).unwrap();
+    // Character 0, which every map cell of an empty memory names.
+    let mut put = |at, bytes: &[u8]| session.system.vb_edit_memory(at, bytes).unwrap();
+    put(0x6000, &[0x55; 16]);
+    for (world, words) in [
+        (31, [0xc000, 383, 223]),
+        (30, [0xc000, 7, 7]),
+        (29, [0x0040, 0, 0]),
+    ] {
+        let at = 0x3_d800 + world * 32;
+        for (offset, word) in [0, 14, 16].into_iter().zip(words) {
+            put(at + offset, &u16::to_le_bytes(word));
+        }
+    }
+    session
+}
+
+#[test]
+fn automatic_colours_change_the_picture_and_not_the_machine() {
+    let mut plain = drawing();
+    let mut coloured = drawing();
+    set(&mut coloured, VB_AUTO_COLOUR_KEY, "on").unwrap();
+    for _ in 0..5 {
+        run(&mut plain);
+        run(&mut coloured);
+        assert_eq!(plain.state_hash().unwrap(), coloured.state_hash().unwrap());
+        assert_eq!(plain.digests(), coloured.digests());
+    }
+    let dots = |session: &VbSession| words(&session.retained_picture().unwrap());
+    let red = dots(&plain);
+    let auto = dots(&coloured);
+    assert!(red.iter().all(|dot| dot & 0xffff == 0));
+    // The figure and the background have the same level and other colours.
+    assert_eq!(red[0], red[100]);
+    assert_ne!(auto[0], auto[100]);
+
+    // A colour for each level applies to the held picture. Automatic colours
+    // need a frame that was drawn with them.
+    set(&mut plain, VB_AUTO_COLOUR_KEY, "on").unwrap();
+    assert_eq!(dots(&plain), red);
+    set(&mut plain, VB_AUTO_COLOUR_KEY, "off").unwrap();
+    set(&mut plain, VB_TINT_KEY, "blue-pink-yellow").unwrap();
+    assert_ne!(dots(&plain)[0] & 0xffff, 0);
+    let classes = |session: &VbSession| session.integrity().enhancements;
+    assert!(classes(&plain).is_empty());
+    assert_eq!(classes(&coloured), [EnhancementClass::InformedPresentation]);
+}
