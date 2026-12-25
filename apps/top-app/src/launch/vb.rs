@@ -67,11 +67,16 @@ impl VbStart {
         }
     }
 
+    /// Whether the player has packs on, as they are by default.
+    fn uses_packs(&self) -> bool {
+        let off = |(key, value): &(String, String)| key == VB_PACKS_KEY && value == "off";
+        !self.options.iter().any(off)
+    }
+
     /// The row of the active-entry list for the pack, if it starts in use.
     fn content(&self) -> Vec<Entry> {
-        let off = |(key, value): &(String, String)| key == VB_PACKS_KEY && value == "off";
         let pack = self.colours.pack.as_ref();
-        pack.filter(|_| !self.options.iter().any(off))
+        pack.filter(|_| self.uses_packs())
             .map(|pack| Entry {
                 id: "pack:0".into(),
                 kind: EntryKind::Pack,
@@ -84,9 +89,10 @@ impl VbStart {
             .collect()
     }
 
-    /// Why a colour pack was left out, for the player.
+    /// Why a colour pack was left out, for a player who has packs on.
     pub(crate) fn pack_notice(&self) -> Option<String> {
-        let (path, fault) = self.colours.refused.as_ref()?;
+        let refused = self.colours.refused.as_ref();
+        let (path, fault) = refused.filter(|_| self.uses_packs())?;
         let file = file_name(path);
         Some(match fault {
             Fault::Pack(PackFault::Unknown) => t!("notice-vb-pack-unknown", file = file),
@@ -116,10 +122,9 @@ impl VbStart {
         Runtime::spawn_with(clock, None, options, move |_| {
             let mut console = rt::open(rom.into(), saves, chosen)?;
             if let Some(pack) = &colours.pack {
-                console
-                    .session
-                    .use_colour_pack(Some(&pack.bytes))
-                    .map_err(io::Error::other)?;
+                // The search has read it for this game. If it were refused all
+                // the same, the game would run without it.
+                let _ = console.session.use_colour_pack(Some(&pack.bytes));
             }
             Ok(console)
         })
@@ -271,6 +276,8 @@ mod tests {
         assert!(stage(&config).content.is_empty());
 
         fs::write(&pack, b"VBGOCP01").unwrap();
+        assert!(notice(&stage(&config)).is_none(), "packs are off");
+        config.options.insert(VB_PACKS_KEY.into(), "on".into());
         let staged = stage(&config);
         assert!(staged.content.is_empty());
         assert!(notice(&staged).unwrap().contains("cart.vbcp"));
