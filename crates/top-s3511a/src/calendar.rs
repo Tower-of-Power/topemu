@@ -73,6 +73,55 @@ impl Calendar {
         (self.hour as u64) * 60 + (self.minute as u64)
     }
 
+    pub(super) const fn second_decimal(self) -> Option<u8> {
+        decimal(self.second)
+    }
+
+    pub(super) const fn from_fields(
+        year: u8,
+        month: u8,
+        day: u8,
+        weekday: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+    ) -> Option<Self> {
+        if second >= 60 {
+            return None;
+        }
+        let calendar = Self {
+            year,
+            month,
+            day,
+            weekday,
+            hour,
+            minute,
+            second: bcd(second),
+            test: false,
+        };
+        if calendar.valid() {
+            Some(calendar)
+        } else {
+            None
+        }
+    }
+
+    pub(super) const fn fields(self) -> (u8, u8, u8, u8, u8, u8, u8) {
+        let second = match decimal(self.second) {
+            Some(value) if value < 60 => value,
+            _ => 0,
+        };
+        (
+            self.year,
+            self.month,
+            self.day,
+            self.weekday,
+            self.hour,
+            self.minute,
+            second,
+        )
+    }
+
     fn day_index(self) -> u64 {
         let year = u64::from(self.year);
         let prior_months: u64 = (1..self.month)
