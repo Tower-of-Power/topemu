@@ -64,7 +64,7 @@ impl PortSet for Socket {
 
 /// The test pattern with a probe in its port. Its state depends on every
 /// sample and on the field in which it came.
-struct Lamp {
+pub(crate) struct Lamp {
     pattern: Pattern,
     socket: Socket,
     seen: Vec<(u64, u32, i32)>,
@@ -72,7 +72,7 @@ struct Lamp {
 }
 
 impl Lamp {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // Brighter to the right, with a white lamp in the middle.
         let level = |x: u32, y: u32| {
             if (36..44).contains(&x) && (36..44).contains(&y) {

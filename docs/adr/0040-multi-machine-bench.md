@@ -311,7 +311,8 @@ This replaces the gated providers of the compare view for a locked bench.
 *Note of 2026-12-24.* [ADR-0065](0065-controls-pointers-and-vibration.md) §7
 amends this section: a route carries the host player and not a finished event,
 and each seat maps that player's controls through its own declaration. `PadMap`
-still acts on the pad ids. The code follows in step 8 of that ADR.
+still acts on the pad ids. Step 8 of that ADR did it on 2026-12-25, without a
+change to `Route` or to its bytes.
 
 *Second note of 2026-12-24.* [ADR-0067](0067-keypads-and-keyboards.md) §8
 amends this section for keys: the host keyboard belongs to the first host player
