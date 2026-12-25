@@ -326,7 +326,7 @@ fn a2600_dropped_or_reordered_record_diverges() {
     for order in [&[0, 1][..], &[1, 0, 2][..]] {
         let (event, _) = replay(&mutant(&movie, order), A2600Media::Cartridge(&rom), None);
         assert!(
-            matches!(event, MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end),
+            matches!(&event, MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end),
             "{order:?}: {event:?}"
         );
     }
