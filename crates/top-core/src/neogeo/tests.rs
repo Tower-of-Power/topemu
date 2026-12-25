@@ -4243,7 +4243,8 @@ fn pal_and_ntsc_synthetic_program_reads_raster_counter_and_counts_lines() {
         assert_eq!(sys.neogeo_video().height(), expected_height);
 
         // Run three fields so polling always catches V=$0100 and completes a full wrap.
-        run(&mut sys, 3 * sys.neogeo_field_ticks());
+        let field = sys.neogeo_field_ticks();
+        run(&mut sys, 3 * field);
         assert_eq!(work_word(&sys, 0x08), 1, "{tv:?} loop finished");
         assert_eq!(work_word(&sys, 0x00), expected_min, "{tv:?} min V");
         assert_eq!(work_word(&sys, 0x02), 0x01ff, "{tv:?} max V");
