@@ -387,27 +387,36 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// The travel belongs to the player's controller, so it is stored for
-    /// every game.
+    /// every game. One that the running game has of its own, from an older
+    /// settings file, would hide it and goes.
     pub(in crate::desktop) fn store_stick(
         &mut self,
         (slot, side): (u8, Side),
         action: CalibrationAction,
     ) {
-        let key = calibration_key(slot, side);
-        let options = &mut self.config.settings.options;
-        match action {
+        let travel = match action {
             CalibrationAction::Cancel => return,
-            CalibrationAction::UseDefaults => {
-                options.remove(&key);
+            CalibrationAction::UseDefaults => None,
+            CalibrationAction::Save(travel) => Some(StickCalibration {
+                centre: travel.centre,
+                min: travel.min,
+                max: travel.max,
+            }),
+        };
+        let key = calibration_key(slot, side);
+        let settings = &mut self.config.settings;
+        if let Some(game) = &self.game
+            && let Some(own) = settings.game_options.get_mut(&game.key)
+        {
+            own.remove(&key);
+            if own.is_empty() {
+                settings.game_options.remove(&game.key);
             }
-            CalibrationAction::Save(travel) => {
-                let record = StickCalibration {
-                    centre: travel.centre,
-                    min: travel.min,
-                    max: travel.max,
-                };
-                options.insert(key, record.to_setting());
-            }
+        }
+        if let Some(travel) = travel {
+            settings.options.insert(key, travel.to_setting());
+        } else {
+            settings.options.remove(&key);
         }
         self.bindings_changed();
     }

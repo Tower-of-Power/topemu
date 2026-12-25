@@ -664,6 +664,40 @@ fn the_adjustments_of_a_declared_control_are_stored() {
     assert!(app.adjust_pass().is_none());
 }
 
+/// An older settings file can hold a stick's travel for one game.
+#[test]
+fn a_calibration_replaces_the_one_of_the_running_game() {
+    use top_host_api::controls::Side;
+    use top_ui::calibration::{CalibrationAction, Travel};
+    const KEY: &str = "stick.0.left.calibration";
+    let scratch = Scratch::new("declared-travel");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = counter(b'T');
+    app.open(&write(&scratch.0, "game.bin", &rom)).unwrap();
+    let running = game(&mut app).key.clone();
+    let games = &mut app.config.settings.game_options;
+    for (game, more) in [(running.as_str(), "other"), ("another", "more")] {
+        let own = games.entry(game.to_owned()).or_default();
+        own.insert(KEY.into(), "1,1,-9000,-9000,9000,9000".into());
+        own.insert(more.into(), "kept".into());
+    }
+    let left = (0, Side::Left);
+    app.store_stick(left, CalibrationAction::Cancel);
+    assert!(app.config.settings.game_options[&running].contains_key(KEY));
+    let travel = Travel {
+        centre: [0, 0],
+        min: [-20_000, -20_000],
+        max: [20_000, 20_000],
+    };
+    app.store_stick(left, CalibrationAction::Save(travel));
+    let settings = &app.config.settings;
+    assert_eq!(settings.options[KEY], "0,0,-20000,-20000,20000,20000");
+    assert!(!settings.game_options[&running].contains_key(KEY));
+    assert_eq!(settings.game_options[&running]["other"], "kept");
+    assert!(settings.game_options["another"].contains_key(KEY));
+    app.close().unwrap();
+}
+
 #[test]
 fn the_console_panel_has_what_stays() {
     use top_host_api::{DevicePath, controls::DeviceInput};

@@ -7,7 +7,9 @@
 //!
 //! 1. A row is written where the old settings say something else than the scope
 //!    above: the defaults for all games, and the settings for all games for one
-//!    game. What a scope already has in the new form stays.
+//!    game. A game that plugs in its own Trak-Balls also gets rows where the
+//!    mouse goes to another jack than the rows for all games say. What a scope
+//!    already has in the new form stays.
 //! 2. The old settings go when they are read. A value or a table row that this
 //!    build cannot read stays as it is and counts as absent, so a second run
 //!    changes nothing.
@@ -113,13 +115,13 @@ impl Old {
     }
 
     /// What presses each control and the two keypad keys, and the travel of the
-    /// sticks. `balls` decides who has the mouse.
-    fn rows(&self, balls: &[bool]) -> Options {
+    /// sticks.
+    fn rows(&self) -> Options {
         let mut rows = Options::new();
         for jack in 0..A5200_JACKS {
             let at = usize::from(jack);
             let path = DevicePath::port(jack.into());
-            let mouse = !balls[..at].contains(&true);
+            let mouse = !self.balls[..at].contains(&true);
             for unit in [&A5200_STICK, &A5200_MASTERPLAY, &A5200_TRAKBALL] {
                 for control in unit.controls {
                     let sources = row(unit, control, jack, &self.pad, self.setups[at], mouse);
@@ -141,14 +143,26 @@ impl Old {
         rows
     }
 
-    /// Write what differs from the scope above.
-    fn write(&self, above: &Self, options: &mut Options) {
-        let before = above.rows(&self.balls);
-        for (key, value) in self.rows(&self.balls) {
-            if before.get(&key) != Some(&value) {
-                options.entry(key).or_insert(value);
-            }
-        }
+    /// The rows that differ from what plays without them: the rows `above`, and
+    /// the defaults where that has none. The defaults follow the units of this
+    /// scope, but a row does not.
+    fn changes(&self, above: &Options) -> Options {
+        let plain = Self {
+            balls: self.balls,
+            ..Self::default()
+        };
+        let mut before = plain.rows();
+        before.extend(above.clone());
+        let mut rows = self.rows();
+        rows.retain(|key, row| before.get(key) != Some(row));
+        rows
+    }
+}
+
+/// Add rows to a scope. One that it already has stays.
+fn add(options: &mut Options, rows: &Options) {
+    for (key, row) in rows {
+        options.entry(key.clone()).or_insert_with(|| row.clone());
     }
 }
 
@@ -161,8 +175,7 @@ fn text(sources: &[HostSource]) -> String {
 }
 
 pub(super) fn migrate(config: &mut Config) {
-    let defaults = Old::default();
-    let mut global = defaults.clone();
+    let mut global = Old::default();
     let mut found = global.read(&mut config.options);
     if let Some(toml::Value::Array(rows)) = config.extra.get_mut(BINDINGS) {
         if let Some(pad) = take_rows(rows) {
@@ -173,9 +186,12 @@ pub(super) fn migrate(config: &mut Config) {
             config.extra.remove(BINDINGS);
         }
     }
-    if found {
-        global.write(&defaults, &mut config.options);
-    }
+    let above = if found {
+        global.changes(&Options::new())
+    } else {
+        Options::new()
+    };
+    add(&mut config.options, &above);
 
     let mut tables: BTreeMap<String, Vec<RowOverride>> = BTreeMap::new();
     if let Some(toml::Value::Table(games)) = config.extra.get_mut(GAME_BINDINGS) {
@@ -209,8 +225,8 @@ pub(super) fn migrate(config: &mut Config) {
             game.pad = effective(&global.pad, &rows);
             found = true;
         }
-        if found {
-            game.write(&global, &mut options);
+        if found || !above.is_empty() {
+            add(&mut options, &game.changes(&above));
         }
         if !options.is_empty() {
             config.game_options.insert(key, options);

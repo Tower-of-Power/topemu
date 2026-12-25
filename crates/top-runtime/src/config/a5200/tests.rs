@@ -197,6 +197,40 @@ plain = [{ port = "Two", button = "A", controls = [] }]
     assert!(!config.game_options.contains_key("plain"));
 }
 
+/// The rows for all games say who has the mouse. A game with other units gives
+/// it to its own first Trak-Ball.
+#[test]
+fn the_mouse_goes_to_the_first_ball_of_each_scope() {
+    let has_mouse = |options: &Options, jack: u8| {
+        let row = sources(options, &format!("input.a5200-trakball.{jack}.ball-x"));
+        row.iter().any(|source| {
+            matches!(source, HostSource::Axis(line) if matches!(line.source, AxisSource::Mouse(_)))
+        })
+    };
+    let config = config(
+        r#"
+[options]
+"a5200.port1" = "trakball"
+"a5200.port2" = "trakball"
+"a5200.port2.deadzone" = "30"
+[game_options.stick]
+"a5200.port1" = "cx52"
+[game_options.same]
+"a5200.port3" = "trakball"
+"#,
+    );
+    assert!(!has_mouse(&config.options, 1));
+    let stick = &config.game_options["stick"];
+    assert!(has_mouse(stick, 1));
+    assert!(
+        stick
+            .keys()
+            .all(|key| { key == "a5200.port1" || key.starts_with("input.a5200-trakball.1.") })
+    );
+    // The first jack has the mouse here too, so nothing is written.
+    assert_eq!(keys(&config.game_options["same"]), ["a5200.port3"]);
+}
+
 #[test]
 fn a_new_row_and_what_nobody_knows_stay() {
     let config = config(

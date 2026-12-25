@@ -790,6 +790,7 @@ fn a_row_of_an_older_file_is_written_the_same() {
         r#"{"source":{"Stick":{"slot":0,"stick":"Left","axis":"X"}},"invert":true,"dead_zone":25,"sensitivity":60,"turn":true}"#,
         r#"{"source":{"Trigger":{"slot":2,"side":"Right"}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
         r#"{"source":{"Mouse":"Y"},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false,"counts":true}"#,
+        r#"{"source":{"Stick":{"slot":0,"stick":"Left","axis":"X"}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false,"digital":true}"#,
         r#"{"source":{"Controls":{"low":{"Key":80},"high":null}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
         r#"{"source":"PointerLight","invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
     ] {

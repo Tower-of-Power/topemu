@@ -7,7 +7,7 @@ use top_core::{
 };
 use top_host_api::{
     DeviceInput, DevicePath, KeySet, TrackballInput,
-    a5200::{ControllerInput, Key},
+    a5200::{ControllerInput, Key, digital_axis},
 };
 use top_session::{A5200Seed, A5200Session};
 
@@ -289,7 +289,10 @@ fn moves() -> Vec<Move> {
 /// the ball beside it.
 fn older(unit: Device, at: Move) -> Vec<HostEventKind> {
     let ball = unit == Device::Trackball;
-    let [x, y] = at.axes.map(|axis| u8::try_from(128 + axis).unwrap());
+    let [x, y] = at.axes.map(|axis| match unit {
+        Device::Masterplay => digital_axis(axis < 0, axis > 0),
+        _ => u8::try_from(128 + axis).unwrap(),
+    });
     let mut events = vec![HostEventKind::Atari5200(ControllerInput {
         port: 0,
         axes: if ball { [128; 2] } else { [x, y] },
@@ -316,12 +319,22 @@ fn declared(unit: Device, at: Move) -> Vec<HostEventKind> {
         actions: u32::from(at.lower) | u32::from(at.upper) << 8,
         ..DeviceInput::default()
     };
+    if unit == Device::Masterplay {
+        // Its directions are contacts: up, down, left and right.
+        let [x, y] = at.axes;
+        for (bit, pushed) in (4..).zip([y < 0, y > 0, x < 0, x > 0]) {
+            input.actions |= u32::from(pushed) << bit;
+        }
+        return events_of(path, input, at.key);
+    }
     for (axis, moved) in input.axes.iter_mut().zip(at.axes) {
         *axis = i32::from(moved) + rest;
     }
-    let down = at
-        .key
-        .map_or(KeySet::EMPTY, |key| KeySet::EMPTY.with(key as u8));
+    events_of(path, input, at.key)
+}
+
+fn events_of(path: DevicePath, input: DeviceInput, key: Option<Key>) -> Vec<HostEventKind> {
+    let down = key.map_or(KeySet::EMPTY, |key| KeySet::EMPTY.with(key as u8));
     vec![
         HostEventKind::Device { path, input },
         HostEventKind::Keys { path, down },
@@ -338,7 +351,12 @@ fn older_and_declared_recordings_of_the_same_moves_reach_the_same_state() {
         cartridge: &image,
         firmware: Some(&bios),
     };
-    for unit in [Device::Cx52, Device::Wico, Device::Trackball] {
+    for unit in [
+        Device::Cx52,
+        Device::Wico,
+        Device::Masterplay,
+        Device::Trackball,
+    ] {
         let ends = [older, declared].map(|events| {
             let mut config = Config::default();
             config.jacks[0] = unit;
