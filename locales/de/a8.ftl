@@ -260,7 +260,7 @@ option-a8-keyboard-detached = Getrennt
 
 # Context: Atari XEGS Video tab: the borders around the picture. Room: ~24 characters.
 option-a8-crop = Ränder
-    .help = Die Ränder um das Bild ausblenden oder alles zeigen.
+    .help = Ausgeblendet zeigt den üblichen TV-Bildausschnitt. Sichtbar zeigt auch die sichtbaren Randbereiche.
 
 # Context: Border choice. Room: ~16 characters.
 option-a8-crop-active = Ausgeblendet

@@ -3,7 +3,7 @@
 
 use std::{io, path::Path};
 
-use top_content::{FamilyResolution, Source, firmware::Slot};
+use top_content::{Family, FamilyResolution, Source, firmware::Slot};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
@@ -16,7 +16,7 @@ use top_ui::settings::DataFolder;
 
 use super::{BoardStatus, Launch, Refusal, Staged};
 use crate::{
-    folders::{Folders, GameFiles},
+    folders::Folders,
     load_error::{self, Problem},
 };
 
@@ -118,7 +118,7 @@ pub(super) fn stage(
         .game(config, &key, Some(&source.title()))
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
 
-    let files = save_files(folders, config, &key);
+    let files = super::own_save_files(folders, config, Family::Odyssey2, &key);
     let board = BoardStatus {
         short: cartridge_status(&bytes).0,
         full: format!(
@@ -153,18 +153,6 @@ pub(super) fn stage(
         save_enabled: false,
         bytes,
     })
-}
-
-/// Savestate paths of one game. No cartridge saves, so the save path is never
-/// written.
-pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
-    let saves = folders.path(DataFolder::Saves, config);
-    let states = folders.path(DataFolder::States, config);
-    GameFiles {
-        save: saves.join(format!("odyssey2-{key}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("odyssey2-{key}.slot{}.state", i + 1))),
-        notice: None,
-    }
 }
 
 /// The cartridge line of the settings page and the library, and whether it

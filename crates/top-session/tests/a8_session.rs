@@ -280,7 +280,8 @@ fn live_picture_options_shape_the_picture_and_leave_the_machine_alone() {
     let info = shaped.av_info();
     assert_eq!(info.aspect.numerator, u64::from(info.width));
     assert_eq!(info.aspect.denominator.get(), u64::from(info.height));
-    assert!(info.width >= plain.av_info().width);
+    assert_eq!((info.width, info.height), (376, 240));
+    assert_eq!((plain.av_info().width, plain.av_info().height), (336, 240));
     // The options are presentation only: both machines hold the same state.
     frame(&mut plain);
     frame(&mut shaped);

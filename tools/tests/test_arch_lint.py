@@ -2149,6 +2149,17 @@ class RenderJobsTests(FixtureCase):
         self.add_crate("top-runtime", files={"pool.rs": "fn f() { let workers = 3; stop(workers); }\n"})
         self.assertEqual(self.findings(), [])
 
+    def test_only_launch_code_names_the_pool(self) -> None:
+        call = "fn f() { boot(render_pool()); }\n"
+        self.add_crate("top-runtime", files={"launch/dc.rs": call, "render_pool.rs": "pub fn render_pool() {}\n",
+                                             "lib.rs": "mod render_pool;\n", "session.rs": "// not render_pool\n"})
+        self.assertEqual(self.errors_of(arch_lint.check_render_pool), [])
+        self.add_crate("top-machine-dc", files={"run.rs": "use top_runtime::render_pool as hands;\n"})
+        self.add_crate("top-runtime", files={"family/dc.rs": call})
+        errors = self.errors_of(arch_lint.check_render_pool)
+        self.assertEqual([error.split(": ")[0] for error in errors],
+                         ["crates/top-machine-dc/src/run.rs:1", "crates/top-runtime/src/family/dc.rs:1"])
+
 
 if __name__ == "__main__":
     unittest.main()

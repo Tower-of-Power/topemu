@@ -920,8 +920,19 @@ impl Machine {
                     speed,
                     data: 0,
                 });
+            } else {
+                self.end_dormant_irq_lock();
             }
         }
+    }
+
+    /// End the post-DMA interrupt lock of a CPU that proposed no cycle.
+    ///
+    /// The lock lasts one CPU cycle, and a completed cycle clears it. A CPU
+    /// asleep in `WAI` completes none, so an HDMA that ends there would mask
+    /// the NMI that has to wake it (`top_snes::board`, §3.1).
+    pub(super) fn end_dormant_irq_lock(&mut self) {
+        self.state.irq_lock = false;
     }
 
     // Complete the SA-1 cycle against the already selected host bus class

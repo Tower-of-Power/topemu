@@ -248,6 +248,7 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::ExportCdBram
         | Command::ExportPceSave(_)
         | Command::ExportPcfxCard
+        | Command::ExportSave(_)
         | Command::SetRule(_)
         | Command::ReplaceRule(..)
         | Command::ClearRule(_)

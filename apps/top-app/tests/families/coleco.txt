@@ -5,3 +5,5 @@ page coleco.colecovision shader.coleco.colecovision layout=MegaDrive console=- c
 options coleco.colecovision shader=off
 bios coleco.colecovision coleco-bios
 bios-row coleco-bios "ColecoVision BIOS"
+play coleco cheats=None advance=field
+sample coleco a.col 8192 00 aa55

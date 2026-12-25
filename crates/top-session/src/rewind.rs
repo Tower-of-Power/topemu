@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, sync::Arc, vec, vec::Vec};
 
-use top_core::neogeo::prelude::*;
 use top_core::{
     Composition, Md, System,
     sms::{GgPairExt, GgPairStateExt},
@@ -499,24 +498,6 @@ impl<P: RewindPicture> Ring<P> {
         })
     }
 
-    /// Give the newest cut a picture that was drawn after its capture. Older
-    /// groups make room for it. Without room beside its own group, the cut
-    /// stays without a picture.
-    pub(crate) fn show_latest(&mut self, picture: Arc<P>) {
-        let len = picture.retained_bytes();
-        while !self.fits(len) && self.entries.iter().skip(1).any(|entry| entry.distance == 0) {
-            self.evict_for_memory();
-        }
-        if self.fits(len)
-            && let Some(entry) = self.entries.back_mut()
-            && entry.picture.is_none()
-        {
-            entry.picture = Some(picture);
-            self.bytes += len;
-            self.counters.picture_bytes += len;
-        }
-    }
-
     pub(crate) fn ends_at(&self, cut: Time) -> bool {
         self.entries.back().is_some_and(|entry| entry.cut == cut)
     }
@@ -810,21 +791,25 @@ impl crate::NgcdSession {
 }
 
 impl crate::NeoGeoSession {
-    /// Start a fresh rewind ring for the Neo Geo cartridge session.
+    /// Start a fresh rewind history for the Neo Geo cartridge session.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
+        self.clear_rewind();
         self.configure_rewind(byte_limit, DEFAULT_FIELDS)
     }
 
-    /// Configure the rewind ring capacity. Refuses while an integrity claim is active.
+    /// Set the limits, and keep the history that fits them. Refuses while an
+    /// integrity claim is active.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.integrity_claim.is_some()
-            || field_limit == 0
-            || self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
+        if self.integrity_claim.is_some() || field_limit == 0 || self.positional_len() >= byte_limit
         {
             self.disable_rewind();
             return false;
         }
-        self.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
+        if let Some(history) = &mut self.states.rewind {
+            history.set_limits(byte_limit, field_limit);
+        } else {
+            self.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
+        }
         true
     }
 
@@ -833,8 +818,8 @@ impl crate::NeoGeoSession {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.states.rewind {
+            history.forget();
         }
     }
 
@@ -842,55 +827,36 @@ impl crate::NeoGeoSession {
     /// the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.states
-            .rewind
-            .as_ref()
-            .map_or((0, 0, false), Ring::usage)
+        let history = self.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
-    /// Capture the current aligned field cut once into the rewind ring.
+    /// Capture the current aligned field cut once into the rewind history.
     ///
     /// # Errors
     /// Refuses a provisional or invalid checkpoint.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
         let field = self.grid().field();
-        if cut.edge % field != 0 {
-            return Ok(None);
-        }
-        let len = self.positional_len();
-        let Some(ring) = &mut self.states.rewind else {
+        let Some(history) = &mut self.states.rewind else {
             return Ok(None);
         };
-        if ring.entries.back().is_some_and(|last| last.cut == cut) {
+        if cut.edge % field != 0 || history.ends_at(cut) {
             return Ok(None);
         }
-        ring.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (cut.edge / field, len),
-            None,
-        )
+        history.capture(&mut self.system, None)
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.states
-            .rewind
-            .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+        let history = self.states.rewind.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     /// Retained field cuts strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let Some(ring) = &self.states.rewind else {
-            return 0;
-        };
-        let live_is_last = ring
-            .entries
-            .back()
-            .is_some_and(|last| last.cut == self.cut());
-        (ring.entries.len() - ring.hidden - usize::from(live_is_last)).min(ring.field_limit)
+        let history = self.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Step back `fields` retained field cuts. Refused while an integrity claim
@@ -899,24 +865,15 @@ impl crate::NeoGeoSession {
     /// session-private working copies (ADR-0021 "Durable storage" rule 4).
     ///
     /// # Errors
-    /// Refuses an active claim, an unavailable cut, or an invalid image.
+    /// Refuses an active claim, an unavailable cut, or a damaged history.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         if self.integrity_claim.is_some() {
             return Err(StateError::Refused);
         }
-        if fields == 0 || fields > self.rewind_available() {
-            return Err(StateError::Invalid);
-        }
-        let cut = self.cut();
-        let ring = self.states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let live_is_last = ring.entries.back().is_some_and(|last| last.cut == cut);
-        let target = ring.entries.len() - usize::from(live_is_last) - fields;
-        let image = ring.restore(target)?;
-        self.system
-            .load_neogeo_positional(&image, &mut self.states.scratch)
-            .map_err(positional_error)?;
-        ring.drop_newer(target);
-        ring.fork();
+        let live = self.cut();
+        let history = self.states.rewind.as_mut().ok_or(StateError::Invalid)?;
+        let target = history.before(live, fields).ok_or(StateError::Invalid)?;
+        history.back_to(&mut self.system, target)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
         let matches = self.durable_matches_writer();

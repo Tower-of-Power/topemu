@@ -189,6 +189,19 @@ pub trait PsxExt {
         contents: Option<&[u8; CARD_LEN]>,
     ) -> Result<(), StateError>;
 
+    /// Puts the memory card with this tag into slot 0 or 1. The machine keeps
+    /// the tag, and a state file is taken only with the same cards in the slots
+    /// (crate note 17).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn psx_insert_card(
+        &mut self,
+        slot: usize,
+        unit: [u8; 32],
+        contents: &[u8; CARD_LEN],
+    ) -> Result<(), StateError>;
+
     /// The contents of the card in slot 0 or 1 at this cut, if there is one.
     fn psx_card(&self, slot: usize) -> Option<&[u8]>;
 
@@ -304,7 +317,8 @@ pub trait PsxExt {
     ///
     /// # Errors
     /// Refuses an incompatible or invalid state and leaves the machine
-    /// alone.
+    /// alone. [`OTHER_CARD`](crate::OTHER_CARD) says that other cards are in the
+    /// slots; [`Scalars::cards`] of the scratch then has those of the file.
     fn psx_load_file(
         &mut self,
         input: &[u8],
@@ -335,6 +349,18 @@ impl PsxExt for System<Psx> {
     ) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.set_card(slot, contents);
+            Ok(())
+        })
+    }
+
+    fn psx_insert_card(
+        &mut self,
+        slot: usize,
+        unit: [u8; 32],
+        contents: &[u8; CARD_LEN],
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.insert_card(slot, unit, contents);
             Ok(())
         })
     }
