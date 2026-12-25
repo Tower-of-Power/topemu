@@ -298,7 +298,10 @@ pub fn neogeo_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             "Clock",
             "MVS uPD4990A battery calendar seed at cold boot. Ignored on AES (no calendar chip).",
             "general",
-            vec![val("host", "Host clock"), val("fixed", "Fixed calendar")],
+            vec![
+                val("host", "Host clock"),
+                val("fixed", "Fixed (2026-01-01)"),
+            ],
             "host",
             true,
             EnhancementClass::Configuration,
