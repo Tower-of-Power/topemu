@@ -249,7 +249,8 @@ mod tests {
         // "SAVE", a wide space, "1" and two kana.
         let title = b"SC\x11\x01\x82\x72\x82\x60\x82\x75\x82\x64\x81\x40\x82\x50\x83\x41\x83\x43";
         card[0x2000..0x2000 + title.len()].copy_from_slice(title);
-        let file = |title: &str| UnitFile {
+        let file = |block, name: &[u8], title: &str| UnitFile {
+            id: file_id(FileKey { block, name }),
             title: title.into(),
             blocks: 1,
         };
@@ -257,10 +258,26 @@ mod tests {
             list(&card),
             Some(UnitFiles {
                 formatted: true,
-                files: vec![file("SAVE 1\u{30a2}\u{30a4}"), file("B\\x81")],
+                files: vec![
+                    file(1, b"A", "SAVE 1\u{30a2}\u{30a4}"),
+                    file(2, b"B\x81", "B\\x81")
+                ],
                 used: 14,
                 free: 1,
             })
         );
+
+        // A list gives the ids for a change. One that no longer fits is refused.
+        let id = file_id(FileKey {
+            block: 2,
+            name: b"B\x81",
+        });
+        let mut remove = |id| PlayStation.remove_unit_file(0, &mut card, id);
+        let mut other = id;
+        other[0] = 1;
+        assert_eq!(remove(&other), Err(UnitFileError::Missing));
+        assert_eq!(remove(&id), Ok(()));
+        assert_eq!(remove(&id), Err(UnitFileError::Missing));
+        assert_eq!(list(&card).unwrap().files.len(), 1);
     }
 }
