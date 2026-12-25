@@ -11,21 +11,38 @@ use top_core::av::{
 };
 use top_host_api::{EnhancementClass, FrameRef, OptionDef, OptionValue, PixelFormat, Ratio};
 
-use super::{HEIGHT, WIDTH, ratio};
+use super::{
+    HEIGHT, WIDTH,
+    colour::{Colours, Scheme},
+    colour_pack::ColourPack,
+    ratio,
+};
 use crate::video::stereo::{
     Anaglyph, EyeOrder,
-    light::{LightTint, LightView, Shades, VB_LIGHT, compose},
+    light::{LightTint, LightView, Shades, VB_LIGHT, compose, join},
 };
 
 /// Which eyes are shown, and how.
 pub const VB_3D_KEY: &str = "vb.3d";
 /// Whether the eyes change places.
 pub const VB_SWAP_EYES_KEY: &str = "vb.swap_eyes";
-/// The colour of the light. An anaglyph ignores it.
+/// The colours of the picture. An anaglyph ignores red and white.
 pub const VB_TINT_KEY: &str = "vb.tint";
+/// Whether the colours go by what drew each dot. They show what the console
+/// does not, so this is informed presentation.
+pub const VB_AUTO_COLOUR_KEY: &str = "vb.auto_colour";
+/// Whether a colour pack is used if the session was given one. Informed
+/// presentation too, while there is one.
+pub const VB_PACKS_KEY: &str = "vb.packs";
 
 /// Every option of this console. All of them apply at once.
-pub const OPTION_KEYS: [&str; 3] = [VB_3D_KEY, VB_SWAP_EYES_KEY, VB_TINT_KEY];
+pub const OPTION_KEYS: [&str; 5] = [
+    VB_3D_KEY,
+    VB_SWAP_EYES_KEY,
+    VB_TINT_KEY,
+    VB_AUTO_COLOUR_KEY,
+    VB_PACKS_KEY,
+];
 
 /// The light profile that a picture was made with.
 pub const LIGHT_PROFILE: &str = VB_LIGHT.id;
@@ -57,10 +74,60 @@ const ORDERS: [Choice<EyeOrder>; 2] = [
     ("off", "Off", EyeOrder::Normal),
     ("on", "On", EyeOrder::Swapped),
 ];
-const TINTS: [Choice<LightTint>; 2] = [
-    ("red", "Red", LightTint::Red),
-    ("white", "White", LightTint::White),
+
+/// The colours of the picture.
+#[derive(Clone, Copy)]
+enum Tint {
+    /// One colour.
+    Light(LightTint),
+    Scheme(Scheme),
+}
+
+const TINTS: [Choice<Tint>; 8] = [
+    ("red", "Red", Tint::Light(LightTint::Red)),
+    ("white", "White", Tint::Light(LightTint::White)),
+    (
+        "blue-pink-yellow",
+        "Blue, pink and yellow",
+        Tint::Scheme(Scheme::Levels([0x0a_1030, 0x2f_5fd0, 0xf0_609a, 0xff_e27a])),
+    ),
+    (
+        "green-orange-cream",
+        "Green, orange and cream",
+        Tint::Scheme(Scheme::Levels([0x06_180f, 0x2c_7a4b, 0xef_8a3c, 0xff_f1cf])),
+    ),
+    (
+        "purple-teal-gold",
+        "Purple, teal and gold",
+        Tint::Scheme(Scheme::Levels([0x12_0a1e, 0x7a_3fb0, 0x2a_b3a6, 0xff_d166])),
+    ),
+    (
+        "shades-blue",
+        "Shades of blue",
+        Tint::Scheme(Scheme::Gradient([
+            0x02_040c, 0x0d_2a5c, 0x24_67ad, 0x7f_bce6, 0xf2_faff,
+        ])),
+    ),
+    (
+        "shades-green",
+        "Shades of green",
+        Tint::Scheme(Scheme::Gradient([
+            0x03_0a04, 0x12_401f, 0x2f_8048, 0x94_c769, 0xf6_fbe0,
+        ])),
+    ),
+    (
+        "shades-amber",
+        "Shades of amber",
+        Tint::Scheme(Scheme::Gradient([
+            0x0a_0400, 0x4a_1c06, 0xa6_500f, 0xed_a53a, 0xff_f3cf,
+        ])),
+    ),
 ];
+const SWITCH: [Choice<bool>; 2] = [("off", "Off", false), ("on", "On", true)];
+/// The same, on by default.
+const SWITCH_ON: [Choice<bool>; 2] = [SWITCH[1], SWITCH[0]];
+/// What automatic colours fall back on for the rows of [`Colours::paint`].
+const PLAIN: Scheme = Scheme::Levels([0; 4]);
 
 fn option<T>(key: &str, label: &str, description: &str, values: &[Choice<T>]) -> OptionDef {
     OptionDef {
@@ -100,9 +167,27 @@ pub fn vb_option_schema() -> Vec<OptionDef> {
         option(
             VB_TINT_KEY,
             "Picture color",
-            "The color of the picture. Pictures for colored glasses do not use it.",
+            "The colors of the picture. Pictures for colored glasses do not use red and white.",
             &TINTS,
         ),
+        OptionDef {
+            enhancement: Some(EnhancementClass::InformedPresentation),
+            ..option(
+                VB_AUTO_COLOUR_KEY,
+                "Automatic colors",
+                "Color the picture by its parts: backgrounds by distance, characters by the palette the game gives them. The console shows one color only.",
+                &SWITCH,
+            )
+        },
+        OptionDef {
+            enhancement: Some(EnhancementClass::InformedPresentation),
+            ..option(
+                VB_PACKS_KEY,
+                "Color pack",
+                "Use your VBoyColor pack for this game, if you have one. Parts it does not color get automatic colors.",
+                &SWITCH_ON,
+            )
+        },
     ]
 }
 
@@ -153,7 +238,11 @@ pub(super) struct Picture {
     frame: Option<(FieldInfo, [Used; 2])>,
     view: Choice<LightView>,
     order: Choice<EyeOrder>,
-    tint: Choice<LightTint>,
+    tint: Choice<Tint>,
+    automatic: Choice<bool>,
+    packs: Choice<bool>,
+    colours: Colours,
+    painted: [Vec<u32>; 2],
     shades: Shades,
     words: Vec<u32>,
     pixels: Vec<u8>,
@@ -169,6 +258,10 @@ impl Picture {
             view: VIEWS[0],
             order: ORDERS[0],
             tint: TINTS[0],
+            automatic: SWITCH[0],
+            packs: SWITCH_ON[0],
+            colours: Colours::new(),
+            painted: [Vec::new(), Vec::new()],
             shades: VB_LIGHT.shades(),
             words: Vec::new(),
             pixels: Vec::new(),
@@ -176,11 +269,32 @@ impl Picture {
         }
     }
 
-    /// A writer for the next frame. The last one is gone.
-    pub(super) fn begin(&mut self) -> ViewWriter<'_, 2> {
+    /// A writer for the next frame, and what takes its colours. The last one
+    /// is gone.
+    pub(super) fn begin(&mut self) -> (ViewWriter<'_, 2>, &mut Colours) {
         self.clear();
+        self.colours.begin();
         let [left, right] = &mut self.eyes;
-        ViewWriter::new([left.writer(), right.writer()])
+        let writer = ViewWriter::new([left.writer(), right.writer()]);
+        (writer, &mut self.colours)
+    }
+
+    /// Whether a run has to say what drew each dot.
+    pub(super) const fn wants_origins(&self) -> bool {
+        self.automatic.2 || self.packs.2 && self.colours.has_pack()
+    }
+
+    /// Use a pack, or none.
+    pub(super) fn use_pack(&mut self, pack: Option<ColourPack>) {
+        self.colours.use_pack(pack);
+        if self.shown {
+            self.show();
+        }
+    }
+
+    /// The console was switched on again.
+    pub(super) fn power_on(&mut self) {
+        self.colours.power_on();
     }
 
     /// Forget the frame.
@@ -190,8 +304,9 @@ impl Picture {
     }
 
     /// Keep what the writer took, as [`measure`] gives it.
-    pub(super) const fn keep(&mut self, frame: &Taken) {
+    pub(super) fn keep(&mut self, frame: &Taken) {
         self.frame = Some((frame.info, frame.used));
+        self.colours.survey();
     }
 
     /// What is known of the kept frame.
@@ -203,6 +318,47 @@ impl Picture {
     pub(super) fn show(&mut self) {
         let Some((info, used)) = self.frame else {
             return;
+        };
+        if !self.show_coloured() {
+            self.show_light(info, used);
+        }
+        self.pixels.clear();
+        self.pixels
+            .extend(self.words.iter().flat_map(|word| word.to_ne_bytes()));
+        self.shown = true;
+    }
+
+    /// Compose the frame in more than one colour. False if that is not asked
+    /// for, or the run did not bring what it takes.
+    fn show_coloured(&mut self) -> bool {
+        let traced = self.wants_origins() && self.colours.traced();
+        // What a pack leaves keeps a chosen palette, unless automatic colours
+        // are on. In one colour it would not match the pack.
+        let (scheme, automatic) = match &self.tint.2 {
+            _ if traced && self.automatic.2 => (&PLAIN, true),
+            Tint::Scheme(scheme) if self.colours.ready() => (scheme, false),
+            _ if traced => (&PLAIN, true),
+            _ => return false,
+        };
+        let [left, right] = &mut self.painted;
+        let (colours, shades) = (&self.colours, &self.shades);
+        colours.paint(None, scheme, automatic, shades, left);
+        colours.paint(Some(left.as_slice()), scheme, automatic, shades, right);
+        join(
+            [left, right],
+            DOTS,
+            self.view.2,
+            self.order.2,
+            &mut self.words,
+        );
+        true
+    }
+
+    /// Compose the frame as light of one colour.
+    fn show_light(&mut self, info: FieldInfo, used: [Used; 2]) {
+        let tint = match self.tint.2 {
+            Tint::Light(tint) => tint,
+            Tint::Scheme(_) => LightTint::White,
         };
         let [left, right] = [(&self.eyes[0], used[0]), (&self.eyes[1], used[1])].map(
             |(
@@ -227,13 +383,9 @@ impl Picture {
             &self.shades,
             self.view.2,
             self.order.2,
-            self.tint.2,
+            tint,
             &mut self.words,
         );
-        self.pixels.clear();
-        self.pixels
-            .extend(self.words.iter().flat_map(|word| word.to_ne_bytes()));
-        self.shown = true;
     }
 
     /// Width of the composed picture, which is as wide as one eye or two.
@@ -266,6 +418,8 @@ impl Picture {
             VB_3D_KEY => Some(self.view.0),
             VB_SWAP_EYES_KEY => Some(self.order.0),
             VB_TINT_KEY => Some(self.tint.0),
+            VB_AUTO_COLOUR_KEY => Some(self.automatic.0),
+            VB_PACKS_KEY => Some(self.packs.0),
             _ => None,
         }
     }
@@ -277,6 +431,8 @@ impl Picture {
             VB_3D_KEY => choose(&mut self.view, &VIEWS, value),
             VB_SWAP_EYES_KEY => choose(&mut self.order, &ORDERS, value),
             VB_TINT_KEY => choose(&mut self.tint, &TINTS, value),
+            VB_AUTO_COLOUR_KEY => choose(&mut self.automatic, &SWITCH, value),
+            VB_PACKS_KEY => choose(&mut self.packs, &SWITCH_ON, value),
             _ => false,
         };
         if known && self.shown {

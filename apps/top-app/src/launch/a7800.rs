@@ -62,6 +62,10 @@ impl A7800Start {
         .flatten()
     }
 
+    pub(super) fn has_symbols(&self) -> bool {
+        !self.symbols.is_empty()
+    }
+
     pub(super) const fn region_label(&self) -> &'static str {
         region_label(self.region)
     }

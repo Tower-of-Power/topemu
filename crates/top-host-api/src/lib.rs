@@ -752,6 +752,12 @@ pub trait PortSet {
         &[]
     }
 
+    /// The device that the socket at `path` holds now, by its id in
+    /// [`Self::socket_devices`]. `None` means that there is no such socket.
+    fn socket_device(&self, _path: DevicePath) -> Option<u32> {
+        None
+    }
+
     /// The keys of the device now at `path`. `None` means that there is no
     /// device, or one that has no keys or takes them from the older events.
     fn keys(&self, _path: DevicePath) -> Option<&'static DeviceKeys> {

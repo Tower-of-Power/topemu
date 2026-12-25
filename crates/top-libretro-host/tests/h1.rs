@@ -10,10 +10,10 @@ use std::{
 };
 
 use top_host_api::{
-    AudioSink, ControlError, CoreSession, Effect, EffectKind, EffectSink, ExecutionPhase,
-    FrameOutputs, GunInput, HostEvent, HostEventKind, Level, Message, MessageLevel, MessageTarget,
-    MessageType, PcmBatch, PortSet, RumbleMotor, RunControl, RunOutcome, StateContext, StateError,
-    StateSink, StateSource, StateToken, VideoOut,
+    AudioSink, ControlError, CoreSession, DevicePath, Effect, EffectKind, EffectSink,
+    ExecutionPhase, FrameOutputs, GunInput, HostEvent, HostEventKind, Level, Message, MessageLevel,
+    MessageTarget, MessageType, PcmBatch, PortSet, RumbleMotor, RunControl, RunOutcome,
+    StateContext, StateError, StateSink, StateSource, StateToken, VideoOut,
 };
 use top_libretro_host::{
     BundledProvider, Content, CoreCatalog, CoreInfoFile, CoreProvider, DlProvider, HostConfig,
@@ -293,12 +293,12 @@ fn must_initialize_retries_state_size_after_the_first_frame() {
 fn expected_levels(strong: u16, weak: u16, led_on: bool) -> [Level; 3] {
     [
         Level::Rumble {
-            port: 0,
+            at: DevicePath::port(0),
             motor: RumbleMotor::Strong,
             strength: strong,
         },
         Level::Rumble {
-            port: 0,
+            at: DevicePath::port(0),
             motor: RumbleMotor::Weak,
             strength: weak,
         },

@@ -387,6 +387,13 @@ cartridges.
 The catalogue has no CIC type. It follows from the checksum of the boot code
 in each image (section 2.14), so the loader finds it and needs no list.
 
+`crates/top-n64/src/save_table.rs` holds the compiled-in save-memory and
+lockout-chip table extracted from the PCB-verified, single-ROM retail subset of
+the MAME `hash/n64.xml` software list \[26] (CC0-1.0, keyed by SHA-1 of the
+console-order image, with no titles). Cartridges not in that subset fall back
+to the homebrew header or to no save memory (`SaveProvenance::Unknown` reported
+by `top-runtime`).
+
 ## 3. What TopEmu already has
 
 | Need | Existing crate | Use |
@@ -532,3 +539,4 @@ exists; this list reserves the questions.
 23. gopher64, README, <https://github.com/gopher64/gopher64>. Read 2026-12-23. Similarity-scan pin: `922368c71c05f7df145b3168c6f6c071b99d8cd5`.
 24. mupen64plus, *mupen64plus-core*, `data/mupen64plus.ini`, <https://github.com/mupen64plus/mupen64plus-core>, commit `eb403312affbf1e17ad3338367e9a998b2dc90a0`. Read 2026-12-24 for facts; no data was copied except for the hashes in section 2.16.
 25. SingleStepTests, *r3000*, <https://github.com/SingleStepTests/r3000>. README and list of repositories read 2026-12-24.
+26. MAME, `hash/n64.xml` (CC0-1.0), <https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/hash/n64.xml>, commit `043dda967f580d5d926124c2f866b9e5ce46f663`. Read 2026-12-25 for PCB-verified chip facts and SHA-1 digests; no titles were taken.
