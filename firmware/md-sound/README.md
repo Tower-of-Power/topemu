@@ -23,9 +23,17 @@ export with no assembler, firmware files or network access.
 
 A macOS source build works the same way: run the first command below once,
 then `cargo build --locked --release -p top-app`. To build without the
-cross-assemblers, set `TOP_MD_SOUND_RUNTIME` to fragments assembled
-elsewhere, and set `TOP_OPEN_TMSS_BUILD` to the open TMSS image described
-in [its README](../md-tmss/README.md).
+cross-assemblers, set `TOP_MD_SOUND_RUNTIME` to a directory containing all
+prebuilt fragments verified by `crates/top-music/build.rs` (there is no
+separate variable for SMS or Neo Geo CD): the Mega Drive files from
+[runtime.sha256](runtime.sha256) (`player-dac.bin`, `player-plain.bin`,
+`shell.bin`, `mode1-shell.bin`, `mode1-sub.bin`, `pwm-host.bin`,
+`pwm-player.bin`), `sms-player.bin` from
+[sms-sound/runtime.sha256](../sms-sound/runtime.sha256), and
+`ngcd-player.bin` and `ngcd-loader.bin` from
+[ngcd-sound/runtime.sha256](../ngcd-sound/runtime.sha256). Also set
+`TOP_OPEN_TMSS_BUILD` to the open TMSS image described in
+[its README](../md-tmss/README.md).
 
 ```sh
 tools/build-x32-binutils.sh --z80
