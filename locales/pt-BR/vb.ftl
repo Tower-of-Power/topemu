@@ -62,6 +62,19 @@ option-vb-tint-shades-amber = Tons de âmbar
 # Context: Virtual Boy setting, on or off: the emulator colors the parts of the picture; the console itself shows one color. Room: ~28 characters.
 option-vb-auto-colour = Cores automáticas
     .help = Colore a imagem por partes: os fundos pela distância e os personagens pela paleta que o jogo dá a eles. O console em si só mostra uma cor.
+# Context: Virtual Boy setting, on or off: use the player's color pack file, made for the VBoyColor project, for the running game. Room: ~28 characters.
+option-vb-packs = Pacote de cores
+    .help = Colore o jogo com o seu pacote do VBoyColor (.vbcp). Coloque o arquivo na pasta de pacotes ou ao lado do jogo, com o mesmo nome. As partes sem cor no pacote recebem cores automáticas.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is not a pack of a known version; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unknown = Pacote de cores { $file } não usado: esta versão não consegue ler esse arquivo.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is too large; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-too-large = Pacote de cores { $file } não usado: o arquivo é grande demais.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is damaged; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-damaged = Pacote de cores { $file } não usado: o arquivo está danificado.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because it was made for another game; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-other-game = Pacote de cores { $file } não usado: ele é de outro jogo.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file cannot be read, and $reason says why; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unreadable = Pacote de cores { $file } não usado: { $reason }
 
 ## The debugger.
 

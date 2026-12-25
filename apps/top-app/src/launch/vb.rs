@@ -1,19 +1,33 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Starting a Virtual Boy cartridge (ADR-0046). The console has no firmware.
-//! Its options say how the two pictures are shown, and apply at once.
+//! Its options say how the two pictures are shown, and apply at once. The
+//! player's colour pack is looked for at the start.
 
 use std::{
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use top_content::{
     Family, FamilyResolution, Source,
     vb::{DEFAULT_RAM_BYTES, LaunchError, PakError},
 };
-use top_host_api::OptionDef;
-use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, launch::vb as rt};
-use top_session::vb::{OPTION_KEYS, vb_option_schema};
+use top_host_api::{
+    EnhancementClass, OptionDef,
+    wire::{Entry, EntryKind},
+};
+use top_i18n::t;
+use top_runtime::{
+    Clock, Runtime, RuntimeOptions,
+    config::Config,
+    launch::{
+        vb as rt,
+        vb_pack::{self, Fault, Search},
+    },
+};
+use top_session::vb::{OPTION_KEYS, PackFault, VB_PACKS_KEY, vb_option_schema};
+use top_ui::settings::DataFolder;
 
 use super::{Launch, Refusal, Staged};
 use crate::{
@@ -30,10 +44,12 @@ pub(crate) fn options() -> Vec<OptionDef> {
     rows
 }
 
-/// The player's options, the game's own value before the value for all games.
+/// The player's options, the game's own value before the value for all games,
+/// and the player's colour pack.
 #[derive(Clone)]
 pub(crate) struct VbStart {
     options: Vec<(String, String)>,
+    colours: Arc<Search>,
 }
 
 impl VbStart {
@@ -47,7 +63,44 @@ impl VbStart {
         });
         Self {
             options: options.collect(),
+            colours: Arc::default(),
         }
+    }
+
+    /// The row of the active-entry list for the pack, if it starts in use.
+    fn content(&self) -> Vec<Entry> {
+        let off = |(key, value): &(String, String)| key == VB_PACKS_KEY && value == "off";
+        let pack = self.colours.pack.as_ref();
+        pack.filter(|_| !self.options.iter().any(off))
+            .map(|pack| Entry {
+                id: "pack:0".into(),
+                kind: EntryKind::Pack,
+                class: EnhancementClass::InformedPresentation,
+                value: file_name(&pack.path),
+                default: false,
+                digests: vec![pack.digest()],
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// Why a colour pack was left out, for the player.
+    pub(crate) fn pack_notice(&self) -> Option<String> {
+        let (path, fault) = self.colours.refused.as_ref()?;
+        let file = file_name(path);
+        Some(match fault {
+            Fault::Pack(PackFault::Unknown) => t!("notice-vb-pack-unknown", file = file),
+            Fault::Pack(PackFault::TooLarge) => t!("notice-vb-pack-too-large", file = file),
+            Fault::Pack(PackFault::Damaged) => t!("notice-vb-pack-damaged", file = file),
+            Fault::Pack(PackFault::OtherGame) => t!("notice-vb-pack-other-game", file = file),
+            Fault::Unreadable(error) => {
+                t!(
+                    "notice-vb-pack-unreadable",
+                    file = file,
+                    reason = error.to_string()
+                )
+            }
+        })
     }
 
     pub(crate) fn spawn(
@@ -58,10 +111,22 @@ impl VbStart {
         rom: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let chosen = self.options.clone();
+        let colours = self.colours.clone();
         Runtime::spawn_with(clock, save, options, move |saved| {
-            rt::boot(rom.into(), saved, chosen)
+            let mut session = rt::boot(rom.into(), saved, chosen)?;
+            if let Some(pack) = &colours.pack {
+                session
+                    .use_colour_pack(Some(&pack.bytes))
+                    .map_err(io::Error::other)?;
+            }
+            Ok(session)
         })
     }
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
 }
 
 /// Why a cartridge did not start. `save` is its save file.
@@ -89,7 +154,7 @@ pub(super) fn stage(
         .game(config, &key, Some(&source.title()))
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let files = super::own_save_files(folders, config, Family::VirtualBoy, &key);
-    let start = VbStart::new(config, &key);
+    let mut start = VbStart::new(config, &key);
     // A trial boot, so that a refusal leaves the running game alone.
     let saved = super::read_save(&files.save)
         .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?;
@@ -99,6 +164,8 @@ pub(super) fn stage(
         start.options.clone(),
     )
     .map_err(|error| refuse(refused(&error, &files.save, &source.path)))?;
+    let packs = folders.path(DataFolder::Packs, config);
+    start.colours = Arc::new(vb_pack::find(&bytes, Some(&source.path), &packs));
 
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
@@ -106,7 +173,7 @@ pub(super) fn stage(
         mdplus: None,
         mdplus_off: None,
         patch_title: None,
-        content: Vec::new(),
+        content: start.content(),
         locator: source.into(),
         key,
         files,
@@ -170,6 +237,41 @@ mod tests {
         assert!(refusal.problem.detail.contains("found 12"));
         assert!(refusal.problem.detail.contains("8192"));
         assert_eq!(fs::read(save).unwrap(), [1; 12]);
+    }
+
+    #[test]
+    fn a_colour_pack_beside_the_game_is_used_and_a_wrong_one_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        let stage = |config: &Config| {
+            stage_file(config, dir.path(), vec![0; 0x400])
+                .unwrap_or_else(|refusal| panic!("{}", refusal.problem.summary))
+        };
+        let notice = |staged: &Staged| match &staged.launch {
+            Launch::Vb(start) => start.pack_notice(),
+            _ => None,
+        };
+        let staged = stage(&config);
+        assert!(staged.content.is_empty() && notice(&staged).is_none());
+
+        // Version 1 without characters, which names no game.
+        let pack = dir.path().join("cart.vbcp");
+        fs::write(&pack, b"VBGOCP01\0\0\0\0").unwrap();
+        let staged = stage(&config);
+        assert!(notice(&staged).is_none());
+        let [entry] = &staged.content[..] else {
+            panic!("one pack");
+        };
+        assert_eq!((entry.kind, &*entry.value), (EntryKind::Pack, "cart.vbcp"));
+        assert_eq!(entry.class, EnhancementClass::InformedPresentation);
+        assert_eq!(entry.digests.len(), 1);
+        config.options.insert(VB_PACKS_KEY.into(), "off".into());
+        assert!(stage(&config).content.is_empty());
+
+        fs::write(&pack, b"VBGOCP01").unwrap();
+        let staged = stage(&config);
+        assert!(staged.content.is_empty());
+        assert!(notice(&staged).unwrap().contains("cart.vbcp"));
     }
 
     #[test]

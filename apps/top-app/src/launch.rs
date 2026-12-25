@@ -3212,6 +3212,14 @@ impl Staged {
         }
     }
 
+    /// Why a colour pack for a Virtual Boy game was left out.
+    pub(crate) fn vb_pack_notice(&self) -> Option<String> {
+        match &self.launch {
+            Launch::Vb(start) => start.pack_notice(),
+            _ => None,
+        }
+    }
+
     /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
     pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {

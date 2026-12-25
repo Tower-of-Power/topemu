@@ -43,8 +43,8 @@ mod video_view;
 pub use colour_pack::{ColourPack, MAX_PACK_BYTES, PackFault, crc32};
 pub use input::{PAD, VB_PAD};
 pub use present::{
-    LIGHT_PROFILE, OPTION_KEYS, VB_3D_KEY, VB_AUTO_COLOUR_KEY, VB_SWAP_EYES_KEY, VB_TINT_KEY,
-    vb_option_schema,
+    LIGHT_PROFILE, OPTION_KEYS, VB_3D_KEY, VB_AUTO_COLOUR_KEY, VB_PACKS_KEY, VB_SWAP_EYES_KEY,
+    VB_TINT_KEY, vb_option_schema,
 };
 use present::{Picture, measure};
 use saves::Battery;
