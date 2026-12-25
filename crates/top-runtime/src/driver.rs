@@ -4054,7 +4054,7 @@ mod cheat_tests;
 #[cfg(test)]
 mod history_bench;
 #[cfg(test)]
-mod movie_tests;
+pub(crate) mod movie_tests;
 #[cfg(test)]
 mod pacing_tests;
 #[cfg(test)]

@@ -332,7 +332,7 @@ Notes of 2026-12-24, from step 7:
   key: the first player's pad has the same button. The player can bind one.
 - A key or button bound to `light` is the binding "Aim at a lamp".
 - An overlay is not measured: it is not in the guest's pixels.
-- On a bench a probe sees no picture until step 8.
+- On a bench a probe measures the last picture of its own seat (step 8).
 
 **4.3 Relative pointers** (a mouse, a trackball) are `Relative` slots. The
 desktop captures the host mouse while a relative control is bound to it, as
@@ -445,6 +445,16 @@ finished event. Each seat maps that player's host controls through its own
 declaration, so one knob can drive two different machines. `PadMap` still acts
 on pad ids, now action bits 0 to 15. Motion adds up per seat until its turn, and
 a held seat accepts nothing, as today.
+
+Note of 2026-12-25, on step 8. `Route` and its bytes in files and movies did not
+change: a route already names a host player and a port of a seat, and a seat of
+any family gets that same form. The runtime maps the buttons, sticks and
+triggers of the player through the bindings or the declaration of the seat.
+`PadMap` moves buttons only, never a stick. The travel recorded for a stick
+stays with its controller, in whatever slot a route puts it.
+Sticks and their travel exist for the first four controllers only, as before.
+`InputRouter::events_for` makes finished pad events for a headless host whose
+seats all take pads; the desktop does not use it.
 
 ### 8. Output to the host
 
@@ -756,14 +766,12 @@ came with step 3.
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
   families; and 8, the bench. Step 1 needs none.
 
-Note of 2026-12-25, on what is next. Steps 1 to 7 are done, in the
-order 1 to 4, 7, 6 and 5. The other steps have not started, and nothing here
+Note of 2026-12-25, on what is next. Steps 1 to 8 are done, in the
+order 1 to 4, 7, 6, 5 and 8. The other steps have not started, and nothing here
 depends on their order except where the list above says so.
 
-- **Step 8 is next.** It lets a light probe see a picture on a bench. Until then
-  it is dark there.
-- **Step 9** also brings a unit in a socket into `Status::ports`, which holds
-  the ports and the console only.
+- **Step 9 is next.** It also brings a unit in a socket into `Status::ports`,
+  which holds the ports and the console only.
 
 ## Consequences
 

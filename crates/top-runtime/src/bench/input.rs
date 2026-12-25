@@ -6,7 +6,7 @@
 //! slot *n* is host player *n*. The router says which slot of which seat that
 //! player holds, and the seat's bindings say what the slot does there. The
 //! keyboard and the pointers belong to the first player and reach every seat
-//! that player drives.
+//! that player drives. A light probe measures the picture of its own machine.
 //!
 //! A seat takes its controls only when its turn begins, which may be later
 //! than the poll that saw them. Until then motion adds up, a press stays
@@ -16,6 +16,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use top_gfx::OwnedFrame;
 use top_host_api::{GunInput, HostEvent, Level, Time, TrackballInput};
 use top_workbench::{InputRouter, SeatIndex};
 
@@ -41,6 +42,8 @@ pub(super) struct View {
     pub(super) a7800: Option<A7800Observed>,
     pub(super) a8: Option<A8Observed>,
     pub(super) declared: Vec<Declared>,
+    /// The last complete picture, for a machine with a light probe.
+    pub(super) picture: Option<OwnedFrame>,
 }
 
 /// What waits for one seat.
@@ -260,8 +263,9 @@ impl Controls {
             input.observe_a7800(view.a7800);
             input.observe_a8(view.a8);
             input.observe_declared(&view.declared);
-            // A light probe sees no picture here yet (ADR-0065 step 8).
-            input.observe_light(|| None);
+            input.observe_light(|| view.picture.as_ref().map(OwnedFrame::as_frame));
+            let routes = self.router.sources(index);
+            input.route_controllers(routes.map(|(player, port, _)| (player, port)));
             // The bench asks the machine itself. Nothing is refused here.
             let _ = input.latch(view.field, view.cut, view.devices, |event| {
                 events.push((index, event));
@@ -425,11 +429,318 @@ fn translate(
 
 #[cfg(test)]
 mod tests {
-    use top_host_api::{DevicePath, RumbleMotor};
-    use top_workbench::Route;
+    use top_gfx::{LIGHT_SURFACE, Rect, gun_aim};
+    use top_host_api::{
+        ControlError, DeviceInput, DevicePath, HostEventKind, PortDevice, PortSet, RumbleMotor,
+        controls::{Axis, ControlKind, ControlSpec, DeviceControls, Hint, Rest, Side},
+    };
+    use top_workbench::{PadMap, Route};
 
     use super::*;
-    use crate::input::{Binding, Button, Port};
+    use crate::{
+        bench::seat::FieldSeat,
+        driver::{Opened, movie_tests::light::Lamp},
+        input::{
+            Binding, Button, Port, ProfileBindings, ScriptedInput, calibration_key,
+            declared_devices, default_bindings,
+        },
+    };
+
+    const fn to(seat: u8, port: u8) -> Route {
+        Route::Seat {
+            seat: SeatIndex(seat),
+            port,
+        }
+    }
+
+    fn mirrored() -> InputRouter {
+        InputRouter::new(vec![Route::Mirror {
+            seats: vec![(SeatIndex(0), 0), (SeatIndex(1), 0)],
+        }])
+    }
+
+    /// A machine at the start of `field` with these devices.
+    fn view(field: u64, declared: Vec<Declared>) -> View {
+        View {
+            field,
+            cut: Time::md(field),
+            devices: [None; 2],
+            keys: 0,
+            console: None,
+            a7800: None,
+            a8: None,
+            declared,
+            picture: None,
+        }
+    }
+
+    /// A pad family with another layout: the face buttons change places and
+    /// the direction pad drives the second port too.
+    fn other_layout() -> Vec<Binding> {
+        let mut rows = default_bindings();
+        for row in &mut rows {
+            row.button = match row.button {
+                Button::A => Button::B,
+                Button::B => Button::A,
+                button => button,
+            };
+        }
+        rows.push(Binding::new(
+            Control::Gamepad(0, Button::Up),
+            Port::Two,
+            Button::Down,
+        ));
+        rows
+    }
+
+    fn script() -> ScriptedInput {
+        let mut script = ScriptedInput::default();
+        for (poll, button, pressed) in [
+            (1, Button::A, true),
+            (2, Button::Up, true),
+            (3, Button::A, false),
+            (3, Button::B, true),
+            (5, Button::Up, false),
+            (6, Button::B, false),
+        ] {
+            let control = Control::Gamepad(0, button);
+            script.push(poll, ControlChange { control, pressed });
+        }
+        script
+    }
+
+    /// The events of eight fields of a machine that plays without a bench.
+    fn alone(rows: Vec<Binding>) -> Vec<HostEvent> {
+        let mut input = Input::new(script(), rows);
+        let mut events = Vec::new();
+        for field in 1..=8 {
+            let mut keep = |event| {
+                events.push(event);
+                Ok(())
+            };
+            input
+                .latch(field, Time::md(field), [None; 2], &mut keep)
+                .unwrap();
+        }
+        events
+    }
+
+    #[test]
+    fn two_pad_families_on_one_player_hear_what_each_hears_alone() {
+        let layouts = [default_bindings(), other_layout()];
+        let mut controls = Controls::new(Some(Box::new(script())));
+        controls.router = mirrored();
+        for rows in &layouts {
+            controls.add(Some(Input::new(SharedFeed::default(), rows.clone())));
+        }
+        let mut heard = [Vec::new(), Vec::new()];
+        for field in 1..=8 {
+            for seat in 0..2 {
+                controls.observe(seat, view(field, Vec::new()));
+            }
+            for (seat, event) in controls.sample(&[SeatIndex(0), SeatIndex(1)]) {
+                heard[usize::from(seat.0)].push(event);
+            }
+        }
+        let expected = layouts.map(alone);
+        assert_eq!(heard, expected);
+        assert_ne!(expected[0], expected[1]);
+        let pressed = |event: &HostEvent| matches!(event.kind, HostEventKind::Pad { buttons, .. } if buttons != 0);
+        assert!(expected.iter().flatten().any(pressed));
+    }
+
+    const fn dial(low: i32, high: i32) -> ControlSpec {
+        ControlSpec {
+            key: "dial",
+            label: "Dial",
+            kind: ControlKind::Absolute {
+                slot: 0,
+                low,
+                high,
+                rest: Rest::Springs((low + high) / 2),
+            },
+            hint: Hint::Stick {
+                index: 0,
+                axis: Axis::X,
+            },
+        }
+    }
+
+    const FIRE: ControlSpec = ControlSpec {
+        key: "fire",
+        label: "Fire",
+        kind: ControlKind::Action {
+            bit: 3,
+            latching: false,
+        },
+        hint: Hint::Pad(0),
+    };
+
+    static PADDLE: DeviceControls = DeviceControls {
+        key: "paddle",
+        controls: &[dial(0, 200), FIRE],
+        motors: &[],
+    };
+
+    static WHEEL: DeviceControls = DeviceControls {
+        key: "wheel",
+        controls: &[dial(-1_000, 1_000)],
+        motors: &[],
+    };
+
+    /// A machine with one device in its first port.
+    struct Jack(&'static DeviceControls);
+
+    impl PortSet for Jack {
+        fn devices(&self, _: u32) -> &[PortDevice] {
+            &[]
+        }
+        fn device(&self, port: u32) -> Option<u32> {
+            (port == 0).then_some(1)
+        }
+        fn set_device(&mut self, _: u32, _: u32) -> Result<(), ControlError> {
+            Err(ControlError::Unsupported)
+        }
+        fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+            (path == DevicePath::port(0)).then_some(self.0)
+        }
+        fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
+            (path == DevicePath::port(0)).then(DeviceInput::default)
+        }
+    }
+
+    /// Two controllers whose left sticks stand still.
+    struct Held([i16; 2]);
+
+    impl InputProvider for Held {
+        fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
+            if field == 1 {
+                change(ControlChange {
+                    control: Control::Gamepad(0, Button::B),
+                    pressed: true,
+                });
+            }
+        }
+        fn sticks(&mut self) -> Sticks {
+            let mut sticks = Sticks::default();
+            for (pad, x) in sticks.iter_mut().zip(self.0) {
+                pad[0] = x;
+            }
+            sticks
+        }
+    }
+
+    /// The first sample of both machines: a paddle and a wheel.
+    fn sampled(
+        router: InputRouter,
+        sticks: [i16; 2],
+        settings: &[(String, &str)],
+    ) -> [DeviceInput; 2] {
+        let mut profiles = ProfileBindings::default();
+        for (key, value) in settings {
+            assert!(profiles.declared.read(key, value));
+        }
+        let mut controls = Controls::new(Some(Box::new(Held(sticks))));
+        controls.router = router;
+        for (seat, device) in [&PADDLE, &WHEEL].into_iter().enumerate() {
+            let mut input = Input::new(SharedFeed::default(), Vec::new());
+            input.set_profiles(profiles.clone());
+            controls.add(Some(input));
+            controls.observe(seat, view(1, declared_devices(&Jack(device))));
+        }
+        let mut seen = [DeviceInput::default(); 2];
+        for (seat, event) in controls.sample(&[SeatIndex(0), SeatIndex(1)]) {
+            if let HostEventKind::Device { input, .. } = event.kind {
+                seen[usize::from(seat.0)] = input;
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn one_knob_drives_two_machines_through_their_own_declarations() {
+        let [paddle, wheel] = sampled(mirrored(), [i16::MAX, 0], &[]);
+        assert_eq!((paddle.axes[0], paddle.actions), (200, 1 << 3));
+        assert_eq!((wheel.axes[0], wheel.actions), (1_000, 0));
+
+        // A rebound route moves the button and leaves the knob.
+        let mut map = PadMap::IDENTITY;
+        map.0[Button::B as usize] = 0;
+        let mapped = InputRouter::new(vec![Route::Mapped {
+            seat: SeatIndex(0),
+            port: 0,
+            map,
+        }]);
+        let [paddle, wheel] = sampled(mapped, [i16::MAX, 0], &[]);
+        assert_eq!((paddle.axes[0], paddle.actions), (200, 0));
+        assert_eq!(wheel.axes[0], 0);
+    }
+
+    /// The second controller has a short travel and holds the first slot of
+    /// the second machine.
+    #[test]
+    fn a_stick_keeps_the_travel_of_its_controller_in_another_slot() {
+        let short = "0,0,-16000,-16000,16000,16000";
+        let settings = [(calibration_key(1, Side::Left), short)];
+        let router = InputRouter::new(vec![to(0, 0), to(1, 0)]);
+        let [paddle, wheel] = sampled(router, [16_000; 2], &settings);
+        assert_eq!(wheel.axes[0], 1_000);
+        assert!(paddle.axes[0] < 160, "{}", paddle.axes[0]);
+    }
+
+    /// A pointer that rests on the lamp in the middle of the picture.
+    struct AtLamp;
+
+    impl InputProvider for AtLamp {
+        fn poll(&mut self, _: u64, _: &mut dyn FnMut(ControlChange)) {}
+        fn gun(&mut self) -> Option<GunInput> {
+            let window = Rect {
+                x: 0,
+                y: 0,
+                width: 80,
+                height: 80,
+            };
+            Some(gun_aim([40.5, 40.5], window, LIGHT_SURFACE))
+        }
+    }
+
+    #[test]
+    fn a_light_probe_measures_the_picture_of_its_own_machine() {
+        let opened = Opened {
+            session: Box::new(Lamp::new()),
+            saves: Vec::new(),
+            pce_save_dir: None,
+            refused: Vec::new(),
+            content: Vec::new(),
+        };
+        let mut seat = FieldSeat::open(opened, "lamp".into(), [1; 32], [2; 32])
+            .unwrap()
+            .0;
+        let mut controls = Controls::new(Some(Box::new(AtLamp)));
+        controls.router = mirrored();
+        let mut dark = seat.view();
+        assert!(dark.picture.take().is_some());
+        for view in [seat.view(), dark] {
+            controls.add(Some(Input::new(SharedFeed::default(), Vec::new())));
+            controls.observe(controls.seats.len() - 1, view);
+        }
+        let light: Vec<_> = controls
+            .sample(&[SeatIndex(0), SeatIndex(1)])
+            .into_iter()
+            .filter_map(|(seat, event)| match event.kind {
+                HostEventKind::Device { input, .. } => Some((seat.0, input.axes[0])),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(light, [(0, 65_535), (1, 0)]);
+    }
+
+    #[test]
+    fn a_machine_without_a_probe_asks_for_no_picture() {
+        assert!(!crate::input::sees_picture(&declared_devices(&Jack(
+            &PADDLE
+        ))));
+    }
 
     /// The second host player holds the first port of the second seat.
     #[test]
@@ -443,11 +754,7 @@ mod tests {
             )];
             controls.add(Some(Input::new(SharedFeed::default(), rows)));
         }
-        let to = |seat| Route::Seat {
-            seat: SeatIndex(seat),
-            port: 0,
-        };
-        controls.router = InputRouter::new(vec![to(0), to(1)]);
+        controls.router = InputRouter::new(vec![to(0, 0), to(1, 0)]);
         let levels = [Level::Rumble {
             at: DevicePath::port(0),
             motor: RumbleMotor::Weak,
