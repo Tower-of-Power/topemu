@@ -121,7 +121,11 @@ fn a_clean_movie_is_verified_and_the_claim_ends_with_it() {
     player.run(1);
     assert_eq!((player.mode(), player.claimed()), (None, false));
     player.pad(&[Button::Up]);
-    assert_eq!(refusal(player.verify(&movie)), MovieRefusal::NotAtPowerOn);
+    let gate = player.driver.session.verify_gate().unwrap();
+    assert_eq!(
+        gate.enter_verify().unwrap_err(),
+        DebugError::IntegrityRequiresColdBoot
+    );
 
     // The same movie without the claim says nothing about one.
     let mut player = rig(&clock, reader(), None);
@@ -373,6 +377,13 @@ fn a_machine_that_does_not_qualify_gives_the_reason_of_its_gate() {
         A7800Session::dma_fixture(config, NonZeroU64::MIN).unwrap()
     });
     assert!(matches!(refused(a7800), DebugError::IntegrityOption(_)));
+}
+
+/// A start without the official boot ROM alters the machine, and the list of
+/// the machine says so before its gate is asked.
+#[test]
+fn a_start_without_the_boot_rom_is_not_standard() {
+    let altered = MovieRefusal::Verify(VerifyRefusal::Altered);
     let lynx = asked(|| {
         // A program of one instruction that branches to itself.
         let image = [0x80, 8, 2, 0, 0, 12, b'B', b'S', b'9', b'3', 0x80, 0xfe];
@@ -380,7 +391,7 @@ fn a_machine_that_does_not_qualify_gives_the_reason_of_its_gate() {
         let (config, saves) = (LynxConfig::default(), LynxInitialSaves::default());
         LynxSession::boot(&cart, config, None, saves, None, NonZeroU64::MIN).unwrap()
     });
-    refused(lynx);
+    assert_eq!(lynx, altered);
     let gb = asked(|| gb::boot_dmg(&gb::rom(0, 0, 0, &[0x18, 0xfe])));
-    assert!(matches!(refused(gb), DebugError::IntegrityOption(_)));
+    assert_eq!(gb, altered);
 }

@@ -139,15 +139,15 @@ fn lynx_power_on_movie_roundtrips_and_checks_mutants() {
         (REPRODUCED, end)
     );
 
-    // The gate refuses a direct load, which has no stock boot ROM.
+    // A direct load has no stock boot ROM, so it is not a standard movie.
     let mut direct = rig(&clock, standalone(&image, LynxConfig::default()), None);
     let command = MovieCommand::Verify {
         movie: Box::new(movie.clone()),
     };
-    assert!(matches!(
+    assert_eq!(
         refusal(direct.movie(command)),
-        MovieRefusal::Verify(crate::movie::VerifyRefusal::Session(_))
-    ));
+        MovieRefusal::Verify(crate::movie::VerifyRefusal::Altered)
+    );
 
     // Baseline order reproduces; dropping or swapping the two turn-2 records diverges.
     assert_eq!(
