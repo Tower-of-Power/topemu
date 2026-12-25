@@ -231,18 +231,23 @@ of the chip's registers.
 - S12. **A stored witness of the clock.** *Added 2026-12-25, for the Dreamcast.* Some
   firmware keeps its own copy of the date and judges the clock by it: if the two
   disagree, it takes the battery for dead and asks for the date. The machine brings
-  that copy up to date at every start.
-  - The value is the date the clock itself starts at, not `now`. A kept clock may be
-    set to another date than the player's wall.
-  - It is a pure function of the battery bytes and the start, and runs once at
-    power-on. It changes the copy and what covers it, such as a checksum. Every
-    other byte stays. A soft reset and a loaded state do not run it.
-  - It is no guest write. It makes no medium dirty and enters no identity. The next
-    real write of the medium saves it.
-  - All three sources follow the same rule. The copy need not be put back after a
-    `Fixed` session, because each start writes it again. That is an exception to S9.
+  that copy up to date at power-on.
+  - It runs once, at power-on, from the start record. A soft reset and a loaded state
+    never run it.
+  - Its only input is the date the clock itself starts at. That may differ from `now`,
+    because a kept clock may be set to another date than the player's wall. No host
+    time enters, so a movie replays it.
+  - It changes the witness field and the check value that covers it, and nothing else
+    in the stored unit. The family names both in its declaration of the unit. The
+    kernel offers the hook and knows no formats.
+  - The unit is changed in memory for the session. Whether the change reaches the file
+    follows the ordinary write rule of ADR-0070 for that unit. There is no special
+    path, for any of the three sources. If a `Fixed` session does write the unit, the
+    copy need not be put back, because each start brings it up to date again.
   - A clock that the guest left stopped or invalid is left as it is, and so is its
     copy. The firmware then asks for the date, as the console does.
+  - A family uses this only with a cited reason that its firmware judges the clock by
+    that copy. The Dreamcast is the first user.
 
 ## 4. Decision: going on
 
