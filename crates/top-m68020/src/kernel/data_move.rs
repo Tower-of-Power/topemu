@@ -105,7 +105,7 @@ pub const fn swap(value: u32, ccr: u16) -> (u32, u16) {
 pub const fn ext_w(dst: u32, ccr: u16) -> (u32, u16) {
     let [_, _, _, low] = dst.to_be_bytes();
     let fill = if low & 0x80 != 0 { 0xFF } else { 0 };
-    let extended = u32::from(u16::from_be_bytes([fill, low]));
+    let extended = u32::from_be_bytes([0, 0, fill, low]);
     (
         write_sized(dst, extended, Size::Word),
         nz_flags(extended, Size::Word, ccr),
@@ -322,10 +322,10 @@ pub const fn movep_bytes(value: u32, size: Size) -> ([u8; 4], usize) {
 #[must_use]
 pub const fn movep_assemble(dst: u32, bytes: [u8; 4], size: Size) -> u32 {
     match size {
-        Size::Byte => write_sized(dst, u32::from(bytes[0]), Size::Byte),
+        Size::Byte => write_sized(dst, u32::from_be_bytes([0, 0, 0, bytes[0]]), Size::Byte),
         Size::Word => write_sized(
             dst,
-            u32::from(u16::from_be_bytes([bytes[0], bytes[1]])),
+            u32::from_be_bytes([0, 0, bytes[0], bytes[1]]),
             Size::Word,
         ),
         Size::Long => u32::from_be_bytes(bytes),
