@@ -5,9 +5,7 @@
 //!
 //! Any machine with a CD drive on a SCSI bus. What differs between drives is
 //! a [`Profile`] that the owner passes in; nothing here names a machine or a
-//! maker. The drive of the PC-FX is still a model of its own in
-//! `top-huc6272`; moving it here is
-//! <https://github.com/Tower-of-Power/topemu/issues/3901>.
+//! maker.
 //!
 //! # Overview
 //!
@@ -112,7 +110,7 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-pub use audio::SECTOR_BYTES;
+pub use audio::{SAMPLE_CLOCKS, SECTOR_BYTES};
 pub use profile::{Format, Page, Profile, Reply, Timing, Unit, Window, standard};
 
 /// Clocks per second: 384 for each sample of a CD.
@@ -121,8 +119,10 @@ pub const CLOCK_HZ: u32 = 16_934_400;
 pub const SECTOR_CLOCKS: u32 = CLOCK_HZ / 75;
 /// Bytes of the sector buffer.
 pub const BUFFER_BYTES: usize = 65_536;
-/// Bytes of the memory of the drive: the buffer and the sector that plays.
-pub const MEMORY_BYTES: usize = BUFFER_BYTES + SECTOR_BYTES;
+/// Bytes of packed P–W subcode for one sector.
+pub const SUBCODE_BYTES: usize = 96;
+/// Bytes of the memory of the drive: the buffer, the sector that plays, and its subcode.
+pub const MEMORY_BYTES: usize = BUFFER_BYTES + SECTOR_BYTES + SUBCODE_BYTES;
 /// Most mode pages of a profile.
 pub const PAGES: usize = 6;
 /// Longest parameters of a mode page.
@@ -130,6 +130,14 @@ pub const PAGE_BYTES: usize = 24;
 
 /// A command block.
 pub type Cdb = [u8; CDB_BYTES];
+
+/// Which drive operation fetched a normalized sector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SectorRead {
+    Data(u32),
+    Header(u32),
+    Audio(u32),
+}
 
 const IDLE: u8 = 0;
 /// A command or its parameter list is complete and waits for its turn.
@@ -153,6 +161,8 @@ pub enum Audio {
     Completed,
     /// Ended before its end, which nobody has asked about.
     Failed,
+    /// Stepping across sectors in forward or reverse scan.
+    Scanning,
 }
 
 /// Everything of the drive that a saved state holds, except its memory.
@@ -211,6 +221,20 @@ pub struct State {
     /// The sector that plays or will, and the first one that will not.
     audio_sector: u32,
     audio_end: u32,
+    /// Last CRC-valid ADR=1 Q subchannel record.
+    q_adr1: [u8; 12],
+    /// First sector of the active play range, for looping.
+    audio_start: u32,
+    audio_loop: bool,
+    audio_mute: bool,
+    /// Current staged audio sector carried data rather than PCM.
+    audio_data: bool,
+    /// Signed sector step per sector while scanning; zero outside scan.
+    audio_scan_step: i16,
+    audio_scan_end: u32,
+    tray_open: bool,
+    /// Profile-defined persistent mode bytes.
+    vendor: [u8; 4],
 }
 
 pod_struct!(State {
@@ -248,11 +272,20 @@ pod_struct!(State {
     32 => format: u8,
     33 => pages: [[u8; PAGE_BYTES]; PAGES],
     34 => identified: bool,
-    35 => audio: u8 => 0..5,
+    35 => audio: u8 => 0..6,
     36 => audio_loaded: bool,
     37 => audio_timer: u32,
     38 => audio_sector: u32,
     39 => audio_end: u32,
+    40 => q_adr1: [u8; 12],
+    41 => audio_start: u32,
+    42 => audio_loop: bool,
+    43 => audio_mute: bool,
+    44 => audio_data: bool,
+    45 => audio_scan_step: i16,
+    46 => audio_scan_end: u32,
+    47 => tray_open: bool,
+    48 => vendor: [u8; 4],
 });
 
 impl State {
@@ -271,6 +304,11 @@ impl State {
                 _ => false,
             }
     }
+    /// Whether the physical tray is open.
+    #[must_use]
+    pub const fn tray_open(&self) -> bool {
+        self.tray_open
+    }
 }
 
 /// The drive as a debugger sees it.
@@ -278,22 +316,28 @@ impl State {
 pub struct View {
     pub phase: ScsiPhase,
     pub cdb: Cdb,
+    pub cdb_len: u8,
     pub status: u8,
     pub sense: Sense,
     pub next_block: u32,
     pub blocks_left: u32,
+    pub timer: u32,
     pub buffered: u32,
     pub head: u32,
     pub locked: bool,
+    pub tray_open: bool,
     pub audio: Audio,
     /// The sector that plays, or zero.
     pub audio_sector: u32,
+    /// Current sample position within the staged audio sector (`0..=588`).
+    pub sample_index: u16,
 }
 
 /// A CD-ROM drive.
 pub struct CdDrive {
     profile: &'static Profile,
-    /// The drive's bit on the data lines during selection.
+    /// The drive's bit on the data lines during selection, or `0` for a sole
+    /// target that responds to `SEL` without a driven ID bit.
     select: u8,
     state: State,
     buffer: MemBlock,
@@ -318,13 +362,37 @@ impl CdDrive {
         }
     }
 
+    /// A sole target on its SCSI bus: enters COMMAND on `SEL` even when the
+    /// initiator does not drive a target ID bit on the data lines.
+    ///
+    /// # Panics
+    /// Panics if the profile does not fit.
+    #[must_use]
+    pub fn new_sole(profile: &'static Profile, memory: MemId) -> Self {
+        assert!(profile.fits(), "drive profile");
+        Self {
+            profile,
+            select: 0,
+            state: State::after_reset(profile),
+            buffer: MemBlock::new(memory, MemClass::Volatile, MEMORY_BYTES),
+        }
+    }
+
     /// Returns to the state after power-on. The lock and a request to eject
-    /// go away; the disc stays where it is.
+    /// go away; the disc, tray state and cached Q subchannel stay as they are.
     pub fn reset(&mut self) {
+        let attention = if self.profile.reset == [0; 3] {
+            self.state.attention
+        } else {
+            self.profile.reset
+        };
         self.state = State {
             rst: self.state.rst,
             host_ack: self.state.host_ack,
             host_atn: self.state.host_atn,
+            tray_open: self.state.tray_open,
+            q_adr1: self.state.q_adr1,
+            attention,
             ..State::after_reset(self.profile)
         };
     }
@@ -340,8 +408,44 @@ impl CdDrive {
         }
         let state = &mut self.state;
         state.end_audio(Audio::Stopped);
+        state.q_adr1 = [0; 12];
         state.spinning = false;
         state.head = 0;
+    }
+
+    /// Records whether the physical tray is open.
+    pub const fn set_tray_open(&mut self, open: bool) {
+        self.state.tray_open = open;
+    }
+
+    /// Whether the physical tray is open.
+    #[must_use]
+    pub const fn tray_open(&self) -> bool {
+        self.state.tray_open
+    }
+
+    /// Last CRC-valid ADR=1 Q subchannel record.
+    #[must_use]
+    pub const fn q_subcode(&self) -> [u8; 12] {
+        self.state.q_adr1
+    }
+
+    /// Staged 96-byte P–W subcode of the active audio sector.
+    #[must_use]
+    pub fn audio_subcode(&self) -> &[u8] {
+        &self.buffer.bytes()[BUFFER_BYTES + SECTOR_BYTES..MEMORY_BYTES]
+    }
+
+    /// Current parameters of mode page `code`, if the profile defines it.
+    #[must_use]
+    pub fn mode_page(&self, code: u8) -> Option<&[u8]> {
+        let (page, current) = self
+            .profile
+            .pages
+            .iter()
+            .zip(&self.state.pages)
+            .find(|(page, _)| page.code == code)?;
+        Some(&current[..page.default.len()])
     }
 
     /// Whether the guest asked to eject the disc since the last call. The
@@ -394,15 +498,19 @@ impl CdDrive {
         View {
             phase: state.phase(),
             cdb: state.cdb,
+            cdb_len: state.cdb_pos,
             status: state.status,
             sense: state.sense,
             next_block: state.block,
             blocks_left: state.blocks,
+            timer: state.timer,
             buffered: state.fifo_len,
             head: state.head,
             locked: state.locked,
+            tray_open: state.tray_open,
             audio: state.audio(),
             audio_sector: state.audio_sector,
+            sample_index: state.audio_sample_index(),
         }
     }
 }

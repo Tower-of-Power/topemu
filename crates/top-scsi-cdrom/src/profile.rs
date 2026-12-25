@@ -27,10 +27,18 @@ pub struct Profile {
     pub timing: Timing,
     /// Sense data without a disc.
     pub no_medium: Sense,
+    /// Sense data while the physical tray is open; falls back to `no_medium`.
+    pub tray_open: Option<Sense>,
     /// Unit attention after a change of the disc.
     pub changed: Sense,
-    /// Unit attention after a reset.
+    /// Unit attention after a reset; `[0; 3]` suppresses reset attention.
     pub reset: Sense,
+    /// Enforce non-zero LUN rejection from IDENTIFY or CDB byte 1.
+    pub check_lun: bool,
+    /// Stop audio playback with an error when playback reaches a data sector.
+    pub stop_audio_on_data: bool,
+    /// Keep pending sense across commands until REQUEST SENSE or a new error.
+    pub keep_sense: bool,
 }
 
 /// A mode page. Parameters stand without the code and length bytes.
@@ -108,6 +116,8 @@ impl Profile {
 pub enum Reply {
     /// Good status without data.
     Done,
+    /// Explicit SCSI status byte without data (for example CONDITION MET).
+    Status(u8),
     /// Data for the host. The drive does not cut it to the allocation length.
     Data(Vec<u8>),
     /// The drive expects this many bytes from the host, at least one.
@@ -118,6 +128,7 @@ pub enum Reply {
 
 /// What a vendor command can see and do.
 pub struct Unit<'a> {
+    pub(crate) profile: &'a Profile,
     pub(crate) state: &'a mut State,
     pub(crate) disc: Option<&'a CdMedia>,
 }
@@ -127,6 +138,29 @@ impl Unit<'_> {
     #[must_use]
     pub const fn disc(&self) -> Option<&CdMedia> {
         self.disc
+    }
+
+    /// Requires a closed tray with a non-empty disc.
+    ///
+    /// # Errors
+    /// Returns the profile's tray-open or no-medium sense data.
+    pub fn ready(&self) -> Result<&CdMedia, Sense> {
+        if self.state.tray_open {
+            return Err(self.profile.tray_open.unwrap_or(self.profile.no_medium));
+        }
+        self.disc
+            .filter(|disc| last_track(disc) != 0)
+            .ok_or(self.profile.no_medium)
+    }
+
+    /// Consumes pending sense data, falling back to unit attention.
+    pub fn take_sense(&mut self) -> Sense {
+        let mut sense = core::mem::take(&mut self.state.sense);
+        if sense == [0; 3] {
+            sense = core::mem::take(&mut self.state.attention);
+        }
+        self.state.has_information = false;
+        sense
     }
 
     /// Number of the last track; 0 without a disc.
@@ -145,6 +179,203 @@ impl Unit<'_> {
     #[must_use]
     pub fn lead_out(&self) -> Option<u32> {
         self.disc.map(lead_out)
+    }
+
+    /// Active audio transport state.
+    #[must_use]
+    pub const fn audio(&self) -> Audio {
+        self.state.audio()
+    }
+
+    /// Last CRC-valid ADR=1 Q subchannel record.
+    #[must_use]
+    pub const fn q_subcode(&self) -> [u8; 12] {
+        self.state.q_adr1
+    }
+
+    /// Selected block length in bytes.
+    #[must_use]
+    pub const fn block_length(&self) -> u16 {
+        self.profile.formats[self.state.format as usize].length
+    }
+
+    /// Index of the selected block format in [`Profile::formats`].
+    #[must_use]
+    pub const fn format_index(&self) -> u8 {
+        self.state.format
+    }
+
+    /// Selects a block format by index into [`Profile::formats`].
+    pub const fn set_format(&mut self, index: u8) -> bool {
+        if (index as usize) < self.profile.formats.len() {
+            self.state.format = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Current parameters of mode page `code`.
+    #[must_use]
+    pub fn mode_page(&self, code: u8) -> Option<&[u8]> {
+        let (page, current) = self
+            .profile
+            .pages
+            .iter()
+            .zip(&self.state.pages)
+            .find(|(page, _)| page.code == code)?;
+        Some(&current[..page.default.len()])
+    }
+
+    /// Mutable parameters of mode page `code`.
+    pub fn mode_page_mut(&mut self, code: u8) -> Option<&mut [u8]> {
+        let (page, current) = self
+            .profile
+            .pages
+            .iter()
+            .zip(&mut self.state.pages)
+            .find(|(page, _)| page.code == code)?;
+        Some(&mut current[..page.default.len()])
+    }
+
+    /// Restores the default block format, mode pages and vendor mode bytes.
+    pub fn reset_modes(&mut self) {
+        self.state.format = 0;
+        self.state.pages = [[0; PAGE_BYTES]; PAGES];
+        for (page, model) in self.state.pages.iter_mut().zip(self.profile.pages) {
+            for (byte, default) in page.iter_mut().zip(model.default) {
+                *byte = *default;
+            }
+        }
+        self.state.vendor = [0; 4];
+    }
+
+    /// Profile-defined persistent mode bytes.
+    #[must_use]
+    pub const fn vendor_bytes(&self) -> &[u8; 4] {
+        &self.state.vendor
+    }
+
+    /// Mutable profile-defined persistent mode bytes.
+    pub const fn vendor_bytes_mut(&mut self) -> &mut [u8; 4] {
+        &mut self.state.vendor
+    }
+
+    /// Stops any active audio playback.
+    pub const fn stop_audio(&mut self) {
+        self.state.end_audio(Audio::Stopped);
+    }
+
+    /// Starts or seeks audio playback over `start..end`. Does nothing when
+    /// `start == end`.
+    ///
+    /// # Errors
+    /// Returns [`command::ADDRESS_RANGE`] if `start > end`.
+    pub fn start_audio(&mut self, start: u32, end: u32, paused: bool) -> Result<(), Sense> {
+        if start > end {
+            return Err(command::ADDRESS_RANGE);
+        }
+        if start == end {
+            return Ok(());
+        }
+        let timing = &self.profile.timing;
+        let seek = timing.seek(self.state.head, start);
+        let spin = if self.state.spinning { 0 } else { timing.start };
+        let state = &mut self.state;
+        state.end_audio(Audio::Stopped);
+        state.spinning = true;
+        state.head = start;
+        state.audio = if paused {
+            Audio::Paused
+        } else {
+            Audio::Playing
+        } as u8;
+        state.audio_timer = seek.saturating_add(spin);
+        state.audio_start = start;
+        state.audio_sector = start;
+        state.audio_end = end;
+        Ok(())
+    }
+
+    /// Updates the playback endpoint and loop/mute flags of active audio.
+    ///
+    /// # Errors
+    /// Fails with sequence error `[5, 0x2C, 0]` when audio is stopped.
+    pub const fn set_audio_end(
+        &mut self,
+        end: u32,
+        loop_play: bool,
+        muted: bool,
+    ) -> Result<(), Sense> {
+        if !matches!(
+            self.state.audio(),
+            Audio::Playing | Audio::Paused | Audio::Scanning
+        ) {
+            return Err([5, 0x2C, 0]);
+        }
+        self.state.audio_scan_step = 0;
+        self.state.audio_scan_end = 0;
+        self.state.audio_loop = loop_play;
+        self.state.audio_mute = muted;
+        if end <= self.state.audio_sector {
+            if self.state.audio_loaded {
+                // Finish the staged sector, then stop or loop at its end.
+                self.state.audio_end = self.state.audio_sector.saturating_add(1);
+                self.state.audio = Audio::Playing as u8;
+            } else if loop_play && self.state.audio_start < end {
+                self.state.audio_sector = self.state.audio_start;
+                self.state.audio_end = end;
+                self.state.audio = Audio::Playing as u8;
+            } else {
+                self.state.end_audio(Audio::Completed);
+            }
+        } else {
+            self.state.audio_end = end;
+            self.state.audio = Audio::Playing as u8;
+        }
+        Ok(())
+    }
+
+    /// Switches active audio into forward or reverse sector scan.
+    pub const fn scan_audio(&mut self, end: u32, step: i16) {
+        if step != 0
+            && matches!(
+                self.state.audio(),
+                Audio::Playing | Audio::Paused | Audio::Scanning
+            )
+        {
+            self.state.audio_scan_end = end;
+            self.state.audio_scan_step = step;
+            self.state.audio = Audio::Scanning as u8;
+        }
+    }
+
+    /// Pauses or resumes active audio.
+    ///
+    /// # Errors
+    /// Fails with sequence error `[5, 0x2C, 0]` when audio is stopped.
+    pub const fn pause_audio(&mut self, resume: bool) -> Result<(), Sense> {
+        if !matches!(
+            self.state.audio(),
+            Audio::Playing | Audio::Paused | Audio::Scanning
+        ) {
+            return Err([5, 0x2C, 0]);
+        }
+        if resume {
+            self.state.audio = if self.state.audio_scan_step != 0 {
+                Audio::Scanning
+            } else {
+                Audio::Playing
+            } as u8;
+        } else {
+            self.state.audio_scan_step = 0;
+            self.state.audio_scan_end = 0;
+            if self.state.audio_sector >= self.state.audio_end {
+                self.state.audio_end = self.state.audio_sector.saturating_add(1);
+            }
+            self.state.audio = Audio::Paused as u8;
+        }
+        Ok(())
     }
 
     /// Asks the owner to eject the disc.
@@ -207,7 +438,11 @@ pub const fn standard(inquiry: &'static [u8], speed: u32) -> Profile {
             start: CLOCK_HZ,
         },
         no_medium: [2, 0x3A, 0],
+        tray_open: None,
         changed: [6, 0x28, 0],
         reset: [6, 0x29, 0],
+        check_lun: true,
+        stop_audio_on_data: true,
+        keep_sense: false,
     }
 }

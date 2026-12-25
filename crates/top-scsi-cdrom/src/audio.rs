@@ -14,7 +14,8 @@ use top_scsi::{
 };
 
 use crate::{
-    Audio, BUFFER_BYTES, CdDrive, Cdb, EXECUTE, IDLE, PLAY, Reply, SECTOR_CLOCKS, State,
+    Audio, BUFFER_BYTES, CdDrive, Cdb, EXECUTE, IDLE, PLAY, Reply, SECTOR_CLOCKS, SUBCODE_BYTES,
+    SectorRead, State,
     command::{ADDRESS_RANGE, COMMAND_FIELD},
     profile::{last_track, lead_out, track},
     read::WRONG_MODE,
@@ -23,7 +24,8 @@ use crate::{
 /// Bytes of a sector, four for each stereo sample.
 pub const SECTOR_BYTES: usize = 2352;
 const SAMPLES: u32 = 588;
-const SAMPLE_CLOCKS: u32 = SECTOR_CLOCKS / SAMPLES;
+/// Drive clocks per 44.1 kHz stereo audio sample.
+pub const SAMPLE_CLOCKS: u32 = SECTOR_CLOCKS / SAMPLES;
 const _: () = assert!(SECTOR_BYTES == 4 * 588 && SAMPLE_CLOCKS * SAMPLES == SECTOR_CLOCKS);
 
 const SEQUENCE: Sense = [5, 0x2C, 0];
@@ -67,8 +69,13 @@ impl State {
             2 => Audio::Paused,
             3 => Audio::Completed,
             4 => Audio::Failed,
+            5 => Audio::Scanning,
             _ => Audio::Stopped,
         }
+    }
+
+    pub(crate) const fn audio_active(&self) -> bool {
+        matches!(self.audio(), Audio::Playing | Audio::Scanning)
     }
 
     pub(crate) const fn end_audio(&mut self, outcome: Audio) {
@@ -77,6 +84,52 @@ impl State {
         self.audio_timer = 0;
         self.audio_sector = 0;
         self.audio_end = 0;
+        self.audio_start = 0;
+        self.audio_loop = false;
+        self.audio_mute = false;
+        self.audio_data = false;
+        self.audio_scan_step = 0;
+        self.audio_scan_end = 0;
+    }
+
+    pub(crate) const fn audio_sample_index(&self) -> u16 {
+        if !matches!(
+            self.audio(),
+            Audio::Playing | Audio::Paused | Audio::Scanning
+        ) {
+            return 0;
+        }
+        if !self.audio_loaded {
+            return SAMPLES as u16;
+        }
+        let remaining = self.audio_timer.div_ceil(SAMPLE_CLOCKS);
+        let clamped = if remaining == 0 {
+            0
+        } else if remaining > SAMPLES {
+            SAMPLES
+        } else {
+            remaining
+        };
+        (SAMPLES - clamped) as u16
+    }
+
+    pub(crate) fn cache_q(&mut self, pw: &[u8; SUBCODE_BYTES]) {
+        let mut q = [0u8; 12];
+        for (byte, symbols) in q.iter_mut().zip(pw.chunks_exact(8)) {
+            for symbol in symbols {
+                *byte = (*byte << 1) | ((symbol >> 6) & 1);
+            }
+        }
+        let mut crc = 0u16;
+        for &byte in &q[..10] {
+            crc ^= u16::from(byte) << 8;
+            for _ in 0..8 {
+                crc = (crc << 1) ^ if crc & 0x8000 == 0 { 0 } else { 0x1021 };
+            }
+        }
+        if q[10..] == (!crc).to_be_bytes() && q[0] & 0x0F == 1 {
+            self.q_adr1 = q;
+        }
     }
 
     pub(crate) const fn audio_is_valid(&self) -> bool {
@@ -84,6 +137,7 @@ impl State {
             Audio::Playing | Audio::Paused => {
                 self.audio_sector < self.audio_end
                     && (!self.audio_loaded || self.audio_timer <= SECTOR_CLOCKS)
+                    && self.audio_scan_step == 0
                     // A job that moves the head has ended the audio.
                     && match self.job {
                         IDLE | EXECUTE => true,
@@ -91,11 +145,22 @@ impl State {
                         _ => false,
                     }
             }
+            Audio::Scanning => {
+                self.audio_scan_step != 0
+                    && (!self.audio_loaded || self.audio_timer <= SECTOR_CLOCKS)
+                    && matches!(self.job, IDLE | EXECUTE)
+            }
             _ => {
                 self.audio_sector == 0
                     && self.audio_end == 0
+                    && self.audio_start == 0
                     && self.audio_timer == 0
                     && !self.audio_loaded
+                    && !self.audio_loop
+                    && !self.audio_mute
+                    && !self.audio_data
+                    && self.audio_scan_step == 0
+                    && self.audio_scan_end == 0
                     && self.job != PLAY
             }
         }
@@ -110,18 +175,34 @@ impl CdDrive {
         Some(&current[..page.default.len()])
     }
 
+    /// Raw stereo pair at `sample_index` within the staged audio sector,
+    /// before mode-page routing or volume scaling.
+    #[must_use]
+    pub fn raw_audio_sample(&self, sample_index: u16) -> [i16; 2] {
+        let state = &self.state;
+        if !state.audio_active()
+            || !state.audio_loaded
+            || state.audio_data
+            || state.audio_mute
+            || u32::from(sample_index) >= SAMPLES
+        {
+            return [0; 2];
+        }
+        let at = BUFFER_BYTES + 4 * usize::from(sample_index);
+        let bytes = &self.buffer.bytes()[at..at + 4];
+        [[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(i16::from_le_bytes)
+    }
+
     /// The samples at the first two audio outputs, left and right. They hold
     /// for 384 clocks. An owner reads them at its own times.
     #[must_use]
     pub fn output(&self) -> [i16; 2] {
         let state = &self.state;
-        if state.audio() != Audio::Playing || !state.audio_loaded {
+        if !state.audio_active() || !state.audio_loaded || state.audio_data || state.audio_mute {
             return [0; 2];
         }
         let sample = SAMPLES - state.audio_timer.div_ceil(SAMPLE_CLOCKS).clamp(1, SAMPLES);
-        let at = BUFFER_BYTES + 4 * sample as usize;
-        let bytes = &self.buffer.bytes()[at..at + 4];
-        let channels = [[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(i16::from_le_bytes);
+        let channels = self.raw_audio_sample(sample as u16);
         let page = self.audio_page().filter(|page| page.len() > PORTS[1] + 1);
         let Some(page) = page else {
             return channels;
@@ -138,10 +219,55 @@ impl CdDrive {
         })
     }
 
+    /// Advances audio playback by one 44.1 kHz stereo sample, loading the next
+    /// sector when due. Any unconsumed seek or spin-up delay before the first
+    /// sector is skipped; callers whose profile configures non-zero seek times
+    /// should pace seeks before stepping samples. Returns
+    /// `(sample_index, raw_pcm, subcode_symbol)` while audio is active, or
+    /// `None` once playback stops or completes.
+    ///
+    /// # Errors
+    /// Propagates any failure from the host's disc provider without consuming
+    /// the sample.
+    pub fn step_audio_sample(
+        &mut self,
+        disc: Option<&CdMedia>,
+        observe: &mut impl FnMut(SectorRead),
+    ) -> Result<Option<(u16, [i16; 2], Option<u8>)>, MediaFault> {
+        if !self.state.audio_active() {
+            return Ok(None);
+        }
+        if !self.state.audio_loaded || self.state.audio_timer == 0 {
+            self.next_audio(disc, observe)?;
+            self.offer();
+            if !self.state.audio_active() {
+                return Ok(None);
+            }
+        }
+        let sample = SAMPLES
+            - self
+                .state
+                .audio_timer
+                .div_ceil(SAMPLE_CLOCKS)
+                .clamp(1, SAMPLES);
+        let index = sample as u16;
+        let pcm = self.raw_audio_sample(index);
+        let subcode = match index % 6 {
+            0 => Some(match index / 6 {
+                0 => 0,
+                1 => 0x80,
+                symbol => self.audio_subcode()[usize::from(symbol) - 2] & 0x7F,
+            }),
+            _ => None,
+        };
+        self.state.audio_timer = self.state.audio_timer.saturating_sub(SAMPLE_CLOCKS);
+        Ok(Some((index, pcm, subcode)))
+    }
+
     /// The sector under the head, on the disc.
     fn position(&self, disc: &CdMedia) -> u32 {
         match self.state.audio() {
-            Audio::Playing | Audio::Paused => self.state.audio_sector,
+            Audio::Playing | Audio::Paused | Audio::Scanning => self.state.audio_sector,
             _ => self.state.head.min(lead_out(disc).saturating_sub(1)),
         }
     }
@@ -168,6 +294,7 @@ impl CdDrive {
         let state = &mut self.state;
         state.audio = Audio::Playing as u8;
         state.audio_timer = access;
+        state.audio_start = start;
         state.audio_sector = start;
         state.audio_end = end;
         if flags & IMMEDIATE != 0 {
@@ -242,14 +369,26 @@ impl CdDrive {
 
     /// PAUSE/RESUME.
     pub(crate) const fn pause(&mut self, resume: bool) -> Result<Reply, Sense> {
-        if !matches!(self.state.audio(), Audio::Playing | Audio::Paused) {
+        if !matches!(
+            self.state.audio(),
+            Audio::Playing | Audio::Paused | Audio::Scanning
+        ) {
             return Err(SEQUENCE);
         }
-        self.state.audio = if resume {
-            Audio::Playing
+        if resume {
+            self.state.audio = if self.state.audio_scan_step != 0 {
+                Audio::Scanning
+            } else {
+                Audio::Playing
+            } as u8;
         } else {
-            Audio::Paused
-        } as u8;
+            self.state.audio_scan_step = 0;
+            self.state.audio_scan_end = 0;
+            if self.state.audio_sector >= self.state.audio_end {
+                self.state.audio_end = self.state.audio_sector.saturating_add(1);
+            }
+            self.state.audio = Audio::Paused as u8;
+        }
         Ok(Reply::Done)
     }
 
@@ -298,7 +437,7 @@ impl CdDrive {
             }
         }
         let status = match self.state.audio() {
-            Audio::Playing => 0x11,
+            Audio::Playing | Audio::Scanning => 0x11,
             Audio::Paused => 0x12,
             Audio::Completed => 0x13,
             Audio::Failed => 0x14,
@@ -313,29 +452,69 @@ impl CdDrive {
 
     /// The time of the present sector, or of the seek before the first one, is
     /// over.
-    pub(crate) fn next_audio(&mut self, disc: Option<&CdMedia>) -> Result<(), MediaFault> {
+    pub(crate) fn next_audio(
+        &mut self,
+        disc: Option<&CdMedia>,
+        observe: &mut impl FnMut(SectorRead),
+    ) -> Result<(), MediaFault> {
         let state = &self.state;
-        let sector = state.audio_sector + u32::from(state.audio_loaded);
-        if sector >= state.audio_end {
-            self.audio_over(Audio::Completed, sector);
-            return Ok(());
-        }
+        let sector = if state.audio() == Audio::Scanning {
+            let next = if !state.audio_loaded {
+                state.audio_sector
+            } else if state.audio_scan_step < 0 {
+                let delta = u32::from(state.audio_scan_step.unsigned_abs());
+                state
+                    .audio_sector
+                    .saturating_sub(delta)
+                    .max(state.audio_scan_end.min(state.audio_sector))
+            } else {
+                let delta = u32::from(state.audio_scan_step.unsigned_abs());
+                state
+                    .audio_sector
+                    .saturating_add(delta)
+                    .min(state.audio_scan_end.max(state.audio_sector))
+            };
+            if next == state.audio_scan_end {
+                self.audio_over(Audio::Completed, next);
+                return Ok(());
+            }
+            next
+        } else {
+            let next = state.audio_sector + u32::from(state.audio_loaded);
+            if next >= state.audio_end {
+                if state.audio_loop && state.audio_start < state.audio_end {
+                    state.audio_start
+                } else {
+                    self.audio_over(Audio::Completed, next);
+                    return Ok(());
+                }
+            } else {
+                next
+            }
+        };
         let Some(disc) = disc.filter(|disc| sector < lead_out(disc)) else {
             self.audio_over(Audio::Failed, sector);
             return Ok(());
         };
         let mut frame = Frame::default();
         disc.read_normalized(sector + LEAD_IN_FRAMES, &mut frame)?;
-        if frame.kind != SectorKind::Audio {
+        observe(SectorRead::Audio(sector));
+        self.state.cache_q(&frame.subcode);
+        let is_data = frame.kind != SectorKind::Audio;
+        if is_data && self.profile.stop_audio_on_data {
             self.audio_over(Audio::Failed, sector);
             return Ok(());
         }
-        let written = self.buffer.write(BUFFER_BYTES, &frame.raw);
-        debug_assert!(written, "the memory has room for a sector");
+        let written = self.buffer.write(BUFFER_BYTES, &frame.raw)
+            && self
+                .buffer
+                .write(BUFFER_BYTES + SECTOR_BYTES, &frame.subcode);
+        debug_assert!(written, "the memory has room for a sector and subcode");
         let state = &mut self.state;
         state.head = sector + 1;
         state.audio_sector = sector;
         state.audio_loaded = true;
+        state.audio_data = is_data;
         state.audio_timer = SECTOR_CLOCKS;
         Ok(())
     }

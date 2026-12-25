@@ -305,7 +305,7 @@ macro_rules! instances {
         $visit!(generator, ClockGenerator, [2, 1, 0, 0], *b"PNCK", 1_u16);
         $visit!(io, IoScalars, [3, 0, 0, 0], *b"PNIO", 1_u16);
         $visit!(scsi, DiscScalars, [4, 2, 0, 0], *b"PNMS", 2_u16);
-        $visit!(drive, State, [4, 2, 1, 3], *b"PNCD", 2_u16);
+        $visit!(drive, State, [4, 2, 1, 3], *b"PNCD", 3_u16);
         $visit!(via, Via, [5, 0, 0, 0], *b"PNVI", 1_u16);
         $visit!(cuda, CudaScalars, [5, 1, 0, 0], *b"PNCU", 1_u16);
         $visit!(port_1, Port, [6, 1, 0, 0], *b"PNPT", 1_u16);

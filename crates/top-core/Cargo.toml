@@ -73,6 +73,7 @@ top-jerry = { path = "../top-jerry" }
 top-jrisc = { path = "../top-jrisc" }
 top-tom = { path = "../top-tom" }
 top-scsi = { path = "../top-scsi" }
+top-scsi-cdrom = { path = "../top-scsi-cdrom" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-z80 = { path = "../top-z80" }

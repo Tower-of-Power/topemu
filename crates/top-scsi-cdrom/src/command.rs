@@ -66,6 +66,7 @@ impl CdDrive {
                 self.state.list = list;
                 self.state.advance(ScsiPhase::DataOut);
             }
+            Reply::Status(status) => self.finish(status),
             Reply::Done | Reply::Data(_) | Reply::Receive(_) => self.finish(GOOD),
             Reply::Error(sense) => self.fail(sense),
         }
@@ -92,14 +93,18 @@ impl CdDrive {
         let list = self.state.list_done.then(|| self.take_list());
         if list.is_none() {
             if !self.state.identified {
-                self.state.lun = cdb[1] >> 5;
+                self.state.lun = if self.profile.check_lun {
+                    cdb[1] >> 5
+                } else {
+                    0
+                };
             }
-            if op != REQUEST_SENSE {
+            if op != REQUEST_SENSE && !self.profile.keep_sense {
                 self.state.sense = NO_SENSE;
                 self.state.has_information = false;
             }
             if !matches!(op, INQUIRY | REQUEST_SENSE) {
-                if self.state.lun != 0 {
+                if self.profile.check_lun && self.state.lun != 0 {
                     return self.fail(LOGICAL_UNIT);
                 }
                 if self.state.attention != NO_SENSE {
@@ -109,6 +114,7 @@ impl CdDrive {
             }
         }
         let mut unit = Unit {
+            profile: self.profile,
             state: &mut self.state,
             disc,
         };
@@ -133,7 +139,12 @@ impl CdDrive {
         if cdb[usize::from(cdb_len(cdb[0])) - 1] & 1 != 0 {
             return Err(COMMAND_FIELD);
         }
-        let ready = disc.ok_or(self.profile.no_medium);
+        let ready = if self.state.tray_open {
+            Err(self.profile.tray_open.unwrap_or(self.profile.no_medium))
+        } else {
+            disc.filter(|disc| last_track(disc) != 0)
+                .ok_or(self.profile.no_medium)
+        };
         let long = usize::from(allocation(cdb));
         let short = usize::from(cdb[4]);
         Ok(Some(match cdb[0] {
@@ -194,8 +205,9 @@ impl CdDrive {
     }
 
     fn request_sense(&mut self) -> Vec<u8> {
+        let check_lun = self.profile.check_lun;
         let state = &mut self.state;
-        if state.lun != 0 {
+        if check_lun && state.lun != 0 {
             return fixed(LOGICAL_UNIT).to_vec();
         }
         let mut sense = core::mem::take(&mut state.sense);
@@ -214,6 +226,7 @@ impl CdDrive {
         if action & 1 == 0 {
             if action & 2 != 0 {
                 Unit {
+                    profile: self.profile,
                     state: &mut self.state,
                     disc: None,
                 }

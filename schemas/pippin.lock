@@ -27,3 +27,5 @@
 504e4244 2 59ac12cf9ca266c3
 # The SCSI controller with the tray of the drive.
 504e4d53 2 50363461d7028b40
+# The shared SCSI CD-ROM drive with subcode Q, scan, loop, tray and vendor state (#3901).
+504e4344 3 f7c2232b0e5913ac
