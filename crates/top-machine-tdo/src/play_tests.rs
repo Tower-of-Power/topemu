@@ -21,8 +21,8 @@ use top_state::xxh64;
 use top_time::Time;
 
 use super::{
-    Tdo, TdoConfig, TdoController, TdoExecutionProfile, TdoFaultProbe, TdoFirmware, TdoMachine,
-    TdoProfile, TdoVideoArena,
+    Tdo, TdoCelSpeed, TdoConfig, TdoController, TdoExecutionProfile, TdoFaultProbe, TdoFirmware,
+    TdoMachine, TdoProfile, TdoVideoArena,
     audio_tests::{AudioDmaTrace, load_dspp_program},
     debug::{Access, Cpu, Debugger, Error, Phase, Rule, Space, Step, Tap},
     machine::play,
@@ -43,11 +43,18 @@ std::thread_local! {
     static EVERY_ACCESS_FLUSHES: Cell<bool> = const { Cell::new(false) };
     static WAITED_ACCESSES: Cell<u32> = const { Cell::new(0) };
     static DOTS_WAIT_AT_CUTS: Cell<bool> = const { Cell::new(false) };
+    static CEL_STEPS_ONE_BY_ONE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Lets a test make a state from before the rule that settles a cut.
 pub(super) fn leaves_dots_waiting() -> bool {
     DOTS_WAIT_AT_CUTS.get()
+}
+
+/// Lets a test take the CEL engine through the board after every beat, as a
+/// debug tap does.
+pub(super) fn steps_cel_beats() -> bool {
+    CEL_STEPS_ONE_BY_ONE.get()
 }
 
 /// Lets a test produce the line's dots before every register access.
@@ -108,7 +115,11 @@ fn write_dram(sys: &mut System<Tdo>, address: u32, words: &[u32]) {
 }
 
 fn boot(move_raster: bool, execution: TdoExecutionProfile) -> System<Tdo> {
-    let config = TdoConfig::stock(TdoProfile::Fz1Usa).with_execution(execution);
+    boot_with(move_raster, |config| config.with_execution(execution))
+}
+
+fn boot_with(move_raster: bool, set: impl Fn(TdoConfig) -> TdoConfig) -> System<Tdo> {
+    let config = set(TdoConfig::stock(TdoProfile::Fz1Usa));
     let firmware = TdoFirmware::synthetic(build_rom(ROM_ENTER_DRAM), None).unwrap();
     let mut sys = System::<Tdo>::tdo_power_on(config, firmware, INSTANCE).unwrap();
     install_rich_vdl_fixture(&mut sys, false);
@@ -425,6 +436,45 @@ fn cel_waits_for_arm60_as_long_as_under_exact() {
 /// Stops inside displayed lines, at uneven places of a line and of a turn.
 fn stops_inside_lines(line: u64) -> Vec<u64> {
     (0..40).map(|i| 24 * line + i * (line / 13 + 101)).collect()
+}
+
+#[test]
+fn a_run_of_cel_beats_takes_the_same_steps_as_single_ones() {
+    for (move_raster, cel_speed) in [
+        (false, TdoCelSpeed::Exact),
+        (true, TdoCelSpeed::Exact),
+        (false, TdoCelSpeed::Fast),
+    ] {
+        let run = |single| {
+            CEL_STEPS_ONE_BY_ONE.set(single);
+            CEL_STEPS.with_borrow_mut(Vec::clear);
+            let mut sys = boot_with(move_raster, |config| {
+                config
+                    .with_execution(TdoExecutionProfile::Play)
+                    .with_cel_speed(cel_speed)
+            });
+            let line = u64::from(sys.tdo_timebase().line());
+            let field = sys.next_tdo_field_cut().edge;
+            let mut stops = stops_inside_lines(line);
+            stops.extend([field, field + 30 * line + 1000]);
+            let mut output = Output::default();
+            let states: Vec<_> = stops
+                .into_iter()
+                .map(|stop| {
+                    output.run(&mut sys, stop);
+                    digest(&sys)
+                })
+                .collect();
+            CEL_STEPS_ONE_BY_ONE.set(false);
+            (states, output, CEL_STEPS.take())
+        };
+        let (states, alone, steps) = run(false);
+        let (single_states, single, single_steps) = run(true);
+        assert!(steps.len() > 1000, "{} pixel steps", steps.len());
+        assert_eq!(states, single_states);
+        assert!(steps.iter().eq(&single_steps));
+        assert!(alone.dots.0.iter().eq(&single.dots.0));
+    }
 }
 
 #[test]
