@@ -83,6 +83,11 @@ fn boot(rom: &[u8], config: Config) -> A2600Session {
     .unwrap()
 }
 
+/// A console whose picture shows the stick.
+pub(super) fn reader() -> A2600Session {
+    boot(&kernel(false), Config::default())
+}
+
 /// A one-channel 8-bit 8 kHz recording of eight samples.
 fn short_tape() -> TapeMedia {
     let data = [255u8, 255, 0, 0, 255, 0, 255, 0];

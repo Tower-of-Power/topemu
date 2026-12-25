@@ -1528,6 +1528,22 @@ fn the_run_ahead_setter_and_the_live_option_agree_under_a_claim() {
 }
 
 #[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    let mut session = boot(kernel(false));
+    let hold = session.enter_verify().unwrap();
+    assert_eq!(
+        option(&mut session, A2600_PORT_KEYS[1], "none"),
+        Err(EventError::Refused)
+    );
+    assert_eq!(option(&mut session, A2600_PALETTE_KEY, "pal"), Ok(()));
+    let input = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    crate::verify::proof::only_the_movie_reaches(&mut session, hold, &input, true);
+}
+
+#[test]
 fn gate_p_conformance_a2600() {
     for claim in [
         IntegrityClaim::Hardcore,

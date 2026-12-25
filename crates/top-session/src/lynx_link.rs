@@ -24,11 +24,12 @@ use top_state::{HashCache, Scratch, StateHash, xxh64};
 
 use crate::{
     IntegrityClaim, IntegrityGate, LynxInitialSaves, LynxLaunchError, LynxManifestData,
-    LynxPresentation, LynxSaveStore, SaveWrite, WriteAck,
+    LynxPresentation, LynxSaveStore, SaveWrite, VerifyGate, VerifyHold, WriteAck,
     lynx::{LYNX_FRAME_CUT, parse_rotation},
     persistence::SaveRam,
     state::positional_error,
     system::stopped,
+    verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
 };
 
 mod netplay;
@@ -313,6 +314,23 @@ impl Seat {
                 }
             }
             self.staged = Some(snapshot.generation);
+        }
+        self.confirm_flushed(system, seat);
+    }
+
+    fn confirm_restored(&mut self, system: &mut System<LynxLink>, seat: LynxSeat) {
+        if let Some(snapshot) = system.lynx_link_durable_snapshot(seat) {
+            for (save, image) in self.saves.iter_mut().zip([snapshot.eeprom, snapshot.nvram]) {
+                if let Some(image) = image {
+                    save.confirm(&image);
+                }
+            }
+            self.staged = Some(snapshot.generation);
+        } else {
+            for save in &mut self.saves {
+                save.reset_to_persisted();
+            }
+            self.staged = None;
         }
         self.confirm_flushed(system, seat);
     }
@@ -707,13 +725,24 @@ impl LynxLinkSession {
     /// # Errors
     /// Refuses missing seats, playback overrides and invalid or full input queues.
     pub fn submit_pad(&mut self, seat: LynxSeat, at: Time, buttons: u16) -> Result<(), EventError> {
+        check_live(self.active_integrity_claim())?;
+        self.accept_pad(seat, at, buttons)
+    }
+
+    /// [`Self::submit_pad`] for the player or for a movie.
+    fn accept_pad(&mut self, seat: LynxSeat, at: Time, buttons: u16) -> Result<(), EventError> {
         let presentation = self.presentation(seat).ok_or(EventError::Unsupported)?;
         let (flipped, left_hand, _) = self
             .system
             .lynx_link_display_flags(seat)
             .ok_or(EventError::Unsupported)?;
         let (buttons, pause) = map_pad(presentation, buttons, flipped, left_hand);
-        self.submit_contacts(seat, at, buttons, pause)
+        submit_input(
+            &mut self.system,
+            seat,
+            at,
+            LynxInput::Pad { buttons, pause },
+        )
     }
 
     /// Submit physical pad contacts before Suzy's LEFTHAND wiring.
@@ -727,9 +756,7 @@ impl LynxLinkSession {
         buttons: u8,
         pause: bool,
     ) -> Result<(), EventError> {
-        if self.active_integrity_claim() == Some(IntegrityClaim::Verify) {
-            return Err(EventError::Refused);
-        }
+        check_live(self.active_integrity_claim())?;
         submit_input(
             &mut self.system,
             seat,
@@ -915,19 +942,33 @@ impl LynxLinkSession {
         Some(crate::save_notice::detached(self.cut()))
     }
 
-    /// Restore a prior checkpoint while retaining any confirmed write offers.
+    /// Restore a prior checkpoint from this launch while keeping saves attached
+    /// and aligning host save images with the restored cut.
     ///
     /// # Errors
     /// Refuses claims and incompatible or corrupt checkpoints.
     pub fn rewind(&mut self, bytes: &[u8]) -> Result<(), StateError> {
-        self.load_state(bytes)
+        self.check_edit().map_err(|_| StateError::Refused)?;
+        self.restore_with(bytes, false)?;
+        if !self.detached && self.active_integrity_claim() != Some(IntegrityClaim::Verify) {
+            for (seat, host) in LynxSeat::ALL.into_iter().zip(&mut self.seats) {
+                host.confirm_restored(&mut self.system, seat);
+            }
+        }
+        Ok(())
     }
 
     fn restore(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.restore_with(bytes, true)
+    }
+
+    fn restore_with(&mut self, bytes: &[u8], detach: bool) -> Result<(), StateError> {
         self.system
             .lynx_link_decode(bytes, &mut self.scratch)
             .map_err(positional_error)?;
-        self.detached = true;
+        if detach {
+            self.detached = true;
+        }
         for host in &mut self.seats {
             host.response.clear();
         }
@@ -1208,6 +1249,75 @@ fn submit_input(
         })
 }
 
+impl LynxLinkSession {
+    /// An event from the player or from a movie, once its source is admitted.
+    fn accept_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        let cut = self.cut();
+        let at = ev.at.unwrap_or(cut);
+        match ev.kind {
+            HostEventKind::Pad { port, buttons } => {
+                let seat = usize::try_from(port)
+                    .ok()
+                    .filter(|&index| index < self.seats.len())
+                    .map(|index| LynxSeat::ALL[index])
+                    .ok_or(EventError::Unsupported)?;
+                self.accept_pad(seat, at, buttons)
+            }
+            HostEventKind::Option { key, value } if at == cut => {
+                if key == LYNX_LINK_AUDIO_FOCUS_KEY {
+                    if value == "next" {
+                        self.cycle_audio_focus();
+                        return Ok(());
+                    }
+                    if value == "prev" {
+                        let count = self.seats.len();
+                        self.focus = LynxSeat::ALL[(self.focus.index() + count - 1) % count];
+                        return Ok(());
+                    }
+                    let seat = parse_lynx_seat_key(&value).ok_or(EventError::Unsupported)?;
+                    return self.set_audio_focus(seat);
+                }
+                if let Some(suffix) = key.strip_prefix("lynx.link.rotation.") {
+                    let seat = parse_lynx_seat_key(suffix).ok_or(EventError::Unsupported)?;
+                    let rotation = parse_rotation(&value).ok_or(EventError::Unsupported)?;
+                    let mut presentation =
+                        self.presentation(seat).ok_or(EventError::Unsupported)?;
+                    presentation.rotation = rotation;
+                    return self.set_presentation(seat, presentation);
+                }
+                Err(EventError::Unsupported)
+            }
+            _ => Err(EventError::Unsupported),
+        }
+    }
+}
+
+impl VerifyGate for LynxLinkSession {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
+        self.enter_integrity_claim(IntegrityClaim::Verify)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.active_integrity_claim())?;
+        match event.kind {
+            HostEventKind::PortDevice { port, device } => {
+                PortSet::set_device(self, port, device).map_err(port_error)
+            }
+            _ => self.accept_event(event),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
+    }
+}
+
 impl CoreSession for LynxLinkSession {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -1251,43 +1361,8 @@ impl CoreSession for LynxLinkSession {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
-        let cut = self.cut();
-        let at = ev.at.unwrap_or(cut);
-        match ev.kind {
-            HostEventKind::Pad { port, buttons } => {
-                let seat = usize::try_from(port)
-                    .ok()
-                    .filter(|&index| index < self.seats.len())
-                    .map(|index| LynxSeat::ALL[index])
-                    .ok_or(EventError::Unsupported)?;
-                self.submit_pad(seat, at, buttons)
-            }
-            HostEventKind::Option { key, value } if at == cut => {
-                if key == LYNX_LINK_AUDIO_FOCUS_KEY {
-                    if value == "next" {
-                        self.cycle_audio_focus();
-                        return Ok(());
-                    }
-                    if value == "prev" {
-                        let count = self.seats.len();
-                        self.focus = LynxSeat::ALL[(self.focus.index() + count - 1) % count];
-                        return Ok(());
-                    }
-                    let seat = parse_lynx_seat_key(&value).ok_or(EventError::Unsupported)?;
-                    return self.set_audio_focus(seat);
-                }
-                if let Some(suffix) = key.strip_prefix("lynx.link.rotation.") {
-                    let seat = parse_lynx_seat_key(suffix).ok_or(EventError::Unsupported)?;
-                    let rotation = parse_rotation(&value).ok_or(EventError::Unsupported)?;
-                    let mut presentation =
-                        self.presentation(seat).ok_or(EventError::Unsupported)?;
-                    presentation.rotation = rotation;
-                    return self.set_presentation(seat, presentation);
-                }
-                Err(EventError::Unsupported)
-            }
-            _ => Err(EventError::Unsupported),
-        }
+        check_live_event(self.active_integrity_claim(), &ev.kind, &[])?;
+        self.accept_event(ev)
     }
 
     fn run_frame<'frame>(
@@ -1536,6 +1611,41 @@ mod tests {
     }
 
     #[test]
+    fn verify_takes_its_input_from_the_movie_only() {
+        let image = fixture();
+        let cart = fixture_cart(&image);
+        let seats = [LynxSeat::A, LynxSeat::B].map(|_| LynxLinkSeatBoot {
+            cart: &cart,
+            image_sha256: Sha256::digest(&image).into(),
+            config: LynxConfig::default(),
+            boot: None,
+            initial: LynxInitialSaves::default(),
+        });
+        let mut session = LynxLinkSession::boot(seats, LynxSeat::A, None, NonZeroU64::MIN).unwrap();
+        // The synthetic cartridge is not a verified one.
+        assert!(session.enter_verify().is_err());
+        session.gate.enter(IntegrityClaim::Verify);
+        for seat in [LynxSeat::A, LynxSeat::B] {
+            let cut = session.cut();
+            assert_eq!(session.submit_pad(seat, cut, 1), Err(EventError::Refused));
+            assert_eq!(
+                session.submit_contacts(seat, cut, 1, false),
+                Err(EventError::Refused)
+            );
+        }
+        let input = HostEventKind::Pad {
+            port: 1,
+            buttons: 1,
+        };
+        crate::verify::proof::only_the_movie_reaches(
+            &mut session,
+            VerifyHold::mint(),
+            &input,
+            false,
+        );
+    }
+
+    #[test]
     #[allow(clippy::too_many_lines)]
     fn lynx_link_eight_seat_split_restore_and_isolated_saves() {
         let image = fixture();
@@ -1610,7 +1720,7 @@ mod tests {
         assert!(resumed.save_write(LynxSeat::H, NVRAM).is_none());
 
         // A speculative write never reaches the host; a retained batch remains
-        // retryable even after the guest rewinds to the original blank image.
+        // retryable even after an external state load detaches the session.
         let mut spec = launch(8, LynxSeat::F);
         spec.submit_contacts(LynxSeat::A, spec.cut(), 1, false)
             .unwrap();
@@ -1620,7 +1730,9 @@ mod tests {
         assert!(spec.save_write(LynxSeat::A, EEPROM).is_none());
         assert!(spec.save_write(LynxSeat::A, NVRAM).is_none());
         spec.run_frame(&mut sink).unwrap();
-        spec.rewind(&cold).unwrap();
+        spec.load_state(&cold).unwrap();
+        assert!(spec.take_save_notice().is_some());
+        assert!(spec.take_save_notice().is_none());
         for store in [EEPROM, NVRAM] {
             let batch = spec.save_write(LynxSeat::A, store).unwrap().clone();
             assert!(spec.acknowledge_save(LynxSeat::A, store, batch.id(), WriteAck::Incomplete));
@@ -1635,6 +1747,79 @@ mod tests {
             [0x3c, 0xa5]
         );
         assert_eq!(spec.persisted_save(LynxSeat::A, NVRAM).unwrap()[0], 0x5a);
+
+        // Rewind stays attached, writes the restored images, and keeps saving.
+        let mut rew = launch(2, LynxSeat::A);
+        let cold_pair = rew.save_state().unwrap();
+        let initial_e2p = rew.persisted_save(LynxSeat::A, EEPROM).unwrap().to_vec();
+        let initial_nvram = rew.persisted_save(LynxSeat::A, NVRAM).unwrap().to_vec();
+        let mut e2p_image = initial_e2p.clone();
+        let mut nvram_image = initial_nvram.clone();
+        let flush = |session: &mut LynxLinkSession, store, target: &mut Vec<u8>| {
+            if let Some(write) = session.save_write(LynxSeat::A, store).cloned() {
+                let mut image = session.persisted_save(LynxSeat::A, store).unwrap().to_vec();
+                for page in write.pages() {
+                    image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+                }
+                *target = image;
+                assert!(session.acknowledge_save(
+                    LynxSeat::A,
+                    store,
+                    write.id(),
+                    WriteAck::Complete
+                ));
+            }
+        };
+        rew.submit_contacts(LynxSeat::A, rew.cut(), 1, false)
+            .unwrap();
+        rew.run_frame(&mut sink).unwrap();
+        flush(&mut rew, EEPROM, &mut e2p_image);
+        flush(&mut rew, NVRAM, &mut nvram_image);
+        assert_eq!(e2p_image[..2], [0x3c, 0xa5]);
+        assert_eq!(nvram_image[0], 0x5a);
+        let saved_pair = rew.save_state().unwrap();
+
+        rew.rewind(&cold_pair).unwrap();
+        assert!(rew.take_save_notice().is_none());
+        flush(&mut rew, EEPROM, &mut e2p_image);
+        flush(&mut rew, NVRAM, &mut nvram_image);
+        assert_eq!(e2p_image, initial_e2p);
+        assert_eq!(nvram_image, initial_nvram);
+
+        rew.submit_contacts(LynxSeat::A, rew.cut(), 1, false)
+            .unwrap();
+        rew.run_frame(&mut sink).unwrap();
+        flush(&mut rew, EEPROM, &mut e2p_image);
+        flush(&mut rew, NVRAM, &mut nvram_image);
+        assert_eq!(e2p_image[..2], [0x3c, 0xa5]);
+        assert_eq!(nvram_image[0], 0x5a);
+
+        rew.load_state(&saved_pair).unwrap();
+        assert!(rew.take_save_notice().is_some());
+        assert!(rew.take_save_notice().is_none());
+        rew.run_frame(&mut sink).unwrap();
+        assert!(rew.save_write(LynxSeat::A, EEPROM).is_none());
+        assert!(rew.save_write(LynxSeat::A, NVRAM).is_none());
+
+        // Rewind while offers are in flight: after they ack, the next offers restore disk.
+        let mut inflight = launch(2, LynxSeat::A);
+        let cold_inflight = inflight.save_state().unwrap();
+        inflight
+            .submit_contacts(LynxSeat::A, inflight.cut(), 1, false)
+            .unwrap();
+        inflight.run_frame(&mut sink).unwrap();
+        let e2p_id = inflight.save_write(LynxSeat::A, EEPROM).unwrap().id();
+        let nvram_id = inflight.save_write(LynxSeat::A, NVRAM).unwrap().id();
+        inflight.rewind(&cold_inflight).unwrap();
+        assert!(inflight.take_save_notice().is_none());
+        assert!(inflight.acknowledge_save(LynxSeat::A, EEPROM, e2p_id, WriteAck::Complete));
+        assert!(inflight.acknowledge_save(LynxSeat::A, NVRAM, nvram_id, WriteAck::Complete));
+        flush(&mut inflight, EEPROM, &mut e2p_image);
+        flush(&mut inflight, NVRAM, &mut nvram_image);
+        assert_eq!(e2p_image, initial_e2p);
+        assert_eq!(nvram_image, initial_nvram);
+        assert!(inflight.save_write(LynxSeat::A, EEPROM).is_none());
+        assert!(inflight.save_write(LynxSeat::A, NVRAM).is_none());
 
         let raw = vec![0x11; 65_536];
         let other_cart = resolve(&raw, ResolveOptions::default()).unwrap();

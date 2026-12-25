@@ -23,11 +23,13 @@ mod a5200;
 mod a7800;
 mod attach;
 mod gb;
+mod gb_link;
 pub(crate) mod light;
 mod lynx;
 mod mixed;
 mod odyssey;
 mod pce;
+mod verify;
 
 struct Rig<'a> {
     driver: Driver<'a>,

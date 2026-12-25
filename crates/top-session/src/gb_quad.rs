@@ -26,11 +26,11 @@ use top_host_api::{
     StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
     clock::ClockReading, controls::admit_path,
 };
-use top_state::Scratch;
+use top_state::{HashCache, Scratch, StateHash};
 
 use crate::{
     WriteAck,
-    gb::CartClock,
+    gb::{CartClock, CartStart},
     gb_pair::{GbPairSaveWrite, gb_seat_save_filename},
     md::event_error,
     system::stopped,
@@ -45,6 +45,9 @@ pub const GB_QUAD_CABLE_KEYS: [&str; 4] = [
     "gb.link.dmg07.cable.c",
     "gb.link.dmg07.cable.d",
 ];
+/// How a quad cuts its fields, for the law of a movie: at the common delivery
+/// cuts of all consoles.
+pub const GB_QUAD_FRAME_CUT: u8 = 1;
 const WIDTH: usize = 160;
 const HEIGHT: usize = 144;
 const GAP: usize = 8;
@@ -121,6 +124,7 @@ impl GbQuadOutput for FocusedOutput<'_> {
 pub struct GbQuadSession {
     system: Box<System<GbQuad>>,
     scratch: Box<Scratch<GbQuadMachine>>,
+    hash: Option<HashCache>,
     identity: GbQuadIdentity,
     captured_audio: Samples,
     capture_phase: Option<ExecutionPhase>,
@@ -136,7 +140,6 @@ pub struct GbQuadSession {
     clocks: [CartClock; 4],
     saves_detached: bool,
     unconfirmed_timeline: bool,
-    movie: Option<GbQuadMovie>,
     rewind: Option<crate::history::History<GbQuadMachine>>,
 }
 
@@ -148,6 +151,7 @@ impl GbQuadSession {
         let mut session = Self {
             system: Box::new(system),
             scratch,
+            hash: None,
             identity,
             captured_audio: Samples::default(),
             capture_phase: None,
@@ -186,7 +190,6 @@ impl GbQuadSession {
             clocks: Default::default(),
             saves_detached: false,
             unconfirmed_timeline: false,
-            movie: None,
             rewind: None,
         };
         session.refresh_presentation();
@@ -211,6 +214,24 @@ impl GbQuadSession {
     #[must_use]
     pub const fn system(&self) -> &System<GbQuad> {
         &self.system
+    }
+
+    /// Hash the hub and every console at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut.
+    pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
+        let hash = self.hash.get_or_insert_with(|| self.system.hash_tools().1);
+        self.system
+            .state_hash(&mut self.scratch, hash)
+            .map_err(state_error)
+    }
+
+    /// What the cartridge of a seat started with, for the manifest of a movie.
+    /// `None` for an empty seat, or if [`Self::set_clock`] did not bring it.
+    #[must_use]
+    pub fn cart_start(&self, seat: GbQuadSeat) -> Option<CartStart<'_>> {
+        self.clocks[seat as usize].cart_start(self.system.gb_quad_cart(seat)?)
     }
 
     pub const fn set_audio_focus(&mut self, focus: GbQuadSeat) {
@@ -512,7 +533,6 @@ impl GbQuadSession {
         }
         if ctx == StateContext::File {
             self.saves_detached = true;
-            self.movie = None;
         }
         Ok(())
     }
@@ -525,26 +545,6 @@ impl GbQuadSession {
         self.field = None;
         self.unconfirmed_timeline = false;
         self.refresh_presentation();
-    }
-
-    /// Begin recording admissions at the current cut.
-    ///
-    /// # Errors
-    /// Rejects a second recording or an unencodable checkpoint.
-    pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.movie.is_some() {
-            return Err(StateError::Invalid);
-        }
-        self.movie = Some(GbQuadMovie {
-            checkpoint: self.save_bytes()?,
-            identity: self.identity,
-            entries: Vec::new(),
-        });
-        Ok(())
-    }
-
-    pub fn finish_movie(&mut self) -> Option<GbQuadMovie> {
-        self.movie.take()
     }
 }
 
@@ -650,18 +650,7 @@ impl CoreSession for GbQuadSession {
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         let accepted_at = self.cut();
-        let at = ev.at.unwrap_or(accepted_at);
-        self.dispatch(at, &ev.kind)?;
-        if let Some(movie) = &mut self.movie
-            && !matches!(&ev.kind, HostEventKind::Option { key, .. } if key == GB_AUDIO_FOCUS_KEY)
-        {
-            movie.entries.push(GbMovieEntry {
-                accepted_at,
-                at,
-                kind: ev.kind,
-            });
-        }
-        Ok(())
+        self.dispatch(ev.at.unwrap_or(accepted_at), &ev.kind)
     }
 
     fn run_frame<'frame>(
@@ -751,88 +740,5 @@ impl MemoryMap for GbQuadSession {
     }
     fn view(&self, _: usize) -> Option<&[u8]> {
         None
-    }
-}
-
-/// One recorded input for [`GbQuadMovie`], with its admission cut and effect
-/// timestamp. Kept local to the quad session until it moves onto the common
-/// movie container (follow-up #4417).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GbMovieEntry {
-    pub accepted_at: Time,
-    pub at: Time,
-    pub kind: HostEventKind,
-}
-
-/// Starting checkpoint and ordered admissions on the Game Boy timebase.
-#[derive(Clone, Debug)]
-pub struct GbQuadMovie {
-    checkpoint: Vec<u8>,
-    identity: GbQuadIdentity,
-    entries: Vec<GbMovieEntry>,
-}
-
-impl GbQuadMovie {
-    #[must_use]
-    pub fn entries(&self) -> &[GbMovieEntry] {
-        &self.entries
-    }
-
-    /// Restore the starting cut without adopting the movie's battery contents.
-    ///
-    /// # Errors
-    /// Rejects a movie for a different configuration or a bad checkpoint.
-    pub fn restore_start(&self, session: &mut GbQuadSession) -> Result<(), StateError> {
-        if self.identity != session.identity {
-            return Err(StateError::Incompatible);
-        }
-        session.load_bytes(StateContext::File, &self.checkpoint)
-    }
-
-    /// Replay from the current cut through the logged admissions.
-    ///
-    /// # Errors
-    /// Rejects an incompatible session, invalid target or refused input.
-    pub fn replay_to(
-        &self,
-        session: &mut GbQuadSession,
-        cursor: &mut usize,
-        target: Time,
-    ) -> Result<(), StateError> {
-        if self.identity != session.identity || session.movie.is_some() {
-            return Err(StateError::Incompatible);
-        }
-        if target.domain != session.cut().domain
-            || target.edge < session.cut().edge
-            || *cursor > self.entries.len()
-        {
-            return Err(StateError::Invalid);
-        }
-        loop {
-            let cut = session.cut();
-            if let Some(entry) = self.entries.get(*cursor) {
-                if entry.accepted_at.edge < cut.edge {
-                    return Err(StateError::Invalid);
-                }
-                if entry.accepted_at == cut {
-                    session
-                        .dispatch(entry.at, &entry.kind)
-                        .map_err(|_| StateError::Invalid)?;
-                    *cursor += 1;
-                    continue;
-                }
-            }
-            if cut == target {
-                return Ok(());
-            }
-            let at = self
-                .entries
-                .get(*cursor)
-                .map_or(target.edge, |entry| entry.accepted_at.edge.min(target.edge));
-            session.advance_to(Time::gb(at), ExecutionPhase::Replay)?;
-            if session.cut() == cut {
-                return Err(StateError::Invalid);
-            }
-        }
     }
 }

@@ -47,11 +47,12 @@ use top_host_api::{
 use top_state::{HashCache, Scratch, StateHash};
 
 use crate::{
-    FrameDigests, IntegrityClaim, MediumIdentity, Pcm, SaveWrite, WriteAck,
+    FrameDigests, IntegrityClaim, MediumIdentity, Pcm, SaveWrite, VerifyGate, VerifyHold, WriteAck,
     persistence::SaveRam,
     state::{file_error, positional_error},
     submit_a2600_input,
     system::stopped,
+    verify::{check_fed, check_live_event, check_live_port, check_vacant, port_error},
 };
 
 mod chips;
@@ -1084,7 +1085,7 @@ impl A2600Session {
             }
             key if A2600_PORT_KEYS.contains(&key) => {
                 let (port, device) = port_choice(key, value).ok_or(EventError::Unsupported)?;
-                return PortSet::set_device(self, port, device).map_err(|error| match error {
+                return self.plug(port, device).map_err(|error| match error {
                     ControlError::Refused => EventError::Full,
                     _ => EventError::Unsupported,
                 });
@@ -1446,6 +1447,90 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
     (categories, defs)
 }
 
+impl A2600Session {
+    /// An event from the player or from a movie, once its source is admitted.
+    fn accept_event(&mut self, ev: &HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Option { key, value } = &ev.kind {
+            return self.live_option(key, value);
+        }
+        let at = ev.at.unwrap_or_else(|| self.cut());
+        let stamped = HostEvent {
+            at: Some(at),
+            kind: self.older_event(ev.at, &ev.kind)?,
+        };
+        submit_a2600_input(&mut self.system, &stamped)?;
+        self.note_paddles(&stamped.kind);
+        if let HostEventKind::AtariAttach { port, device } = stamped.kind
+            && stamped.at == Some(self.system.cut())
+            && let Some(controller) = Controller::from_code(device)
+            && let Ok(port) = usize::try_from(port)
+        {
+            let mut controllers = self.controllers();
+            if controller == Controller::CompuMate {
+                controllers = [controller; 2];
+            } else if let Some(jack) = controllers.get_mut(port) {
+                *jack = controller;
+            }
+            self.pending_attach = Some((self.system.cut().edge, controllers));
+        }
+        if matches!(stamped.kind, HostEventKind::Reset(ResetKind::PowerOn)) {
+            self.debug.rebooted(self.system.cut());
+        }
+        // Every accepted input leaves the cold-boot timeline.
+        self.cold_boot_invalidated = true;
+        Ok(())
+    }
+
+    /// Plug a device in at the current cut, for the player or for a movie.
+    fn plug(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if self.devices(port).is_empty() {
+            return Err(ControlError::Unsupported);
+        }
+        if !self.devices(port).iter().any(|d| d.id == device) {
+            return Err(ControlError::Unsupported);
+        }
+        if self.device(port) == Some(device) {
+            return Ok(());
+        }
+        let code = u8::try_from(device).map_err(|_| ControlError::Invalid)?;
+        self.accept_event(&HostEvent {
+            at: None,
+            kind: HostEventKind::AtariAttach { port, device: code },
+        })
+        .map_err(|error| match error {
+            EventError::Unsupported => ControlError::Invalid,
+            _ => ControlError::Refused,
+        })?;
+        Ok(())
+    }
+}
+
+impl VerifyGate for A2600Session {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
+        self.enter_integrity_claim(IntegrityClaim::Verify)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.active_integrity_claim())?;
+        match event.kind {
+            HostEventKind::PortDevice { port, device } => {
+                self.plug(port, device).map_err(port_error)
+            }
+            _ => self.accept_event(&event),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
+    }
+}
+
 impl CoreSession for A2600Session {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -1501,35 +1586,8 @@ impl CoreSession for A2600Session {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
-        if let HostEventKind::Option { key, value } = &ev.kind {
-            return self.live_option(key, value);
-        }
-        let at = ev.at.unwrap_or_else(|| self.cut());
-        let stamped = HostEvent {
-            at: Some(at),
-            kind: self.older_event(ev.at, &ev.kind)?,
-        };
-        submit_a2600_input(&mut self.system, &stamped)?;
-        self.note_paddles(&stamped.kind);
-        if let HostEventKind::AtariAttach { port, device } = stamped.kind
-            && stamped.at == Some(self.system.cut())
-            && let Some(controller) = Controller::from_code(device)
-            && let Ok(port) = usize::try_from(port)
-        {
-            let mut controllers = self.controllers();
-            if controller == Controller::CompuMate {
-                controllers = [controller; 2];
-            } else if let Some(jack) = controllers.get_mut(port) {
-                *jack = controller;
-            }
-            self.pending_attach = Some((self.system.cut().edge, controllers));
-        }
-        if matches!(stamped.kind, HostEventKind::Reset(ResetKind::PowerOn)) {
-            self.debug.rebooted(self.system.cut());
-        }
-        // Every accepted input leaves the cold-boot timeline.
-        self.cold_boot_invalidated = true;
-        Ok(())
+        check_live_event(self.active_integrity_claim(), &ev.kind, &A2600_PORT_KEYS)?;
+        self.accept_event(&ev)
     }
 
     fn run_frame<'frame>(
@@ -1783,25 +1841,8 @@ impl PortSet for A2600Session {
     /// Plug a device in at the current cut. The attach is a timestamped,
     /// recorded input: the machine is never rebuilt.
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if self.devices(port).is_empty() {
-            return Err(ControlError::Unsupported);
-        }
-        if !self.devices(port).iter().any(|d| d.id == device) {
-            return Err(ControlError::Unsupported);
-        }
-        if self.device(port) == Some(device) {
-            return Ok(());
-        }
-        let code = u8::try_from(device).map_err(|_| ControlError::Invalid)?;
-        self.push_event(HostEvent {
-            at: None,
-            kind: HostEventKind::AtariAttach { port, device: code },
-        })
-        .map_err(|error| match error {
-            EventError::Unsupported => ControlError::Invalid,
-            _ => ControlError::Refused,
-        })?;
-        Ok(())
+        check_live_port(self.claim)?;
+        self.plug(port, device)
     }
 }
 
