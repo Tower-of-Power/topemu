@@ -85,7 +85,8 @@ fn the_same_clock_reaches_both_games_and_waits_for_both() {
         .unwrap();
     wait_for("the refusal", || {
         pump(&mut app);
-        app.notice.is_some()
+        let notice = app.notice.as_ref().map(|(text, _)| text.as_str());
+        notice == Some(top_i18n::t!("shell-compare-clock-waits").as_str())
     });
     assert!(date(&app) < before + DAY, "nothing moved");
     app.close().unwrap();
