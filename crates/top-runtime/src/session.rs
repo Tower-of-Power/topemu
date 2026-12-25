@@ -3736,7 +3736,7 @@ impl RuntimeSession for top_session::PceSession {
         top_session::PceSession::state_hash(self)
     }
     fn replay_law(&mut self) -> Option<ReplayLaw> {
-        crate::launch::pce::replay_law(self)
+        Some(crate::launch::pce::replay_law(self))
     }
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
         crate::launch::pce::console(self).map(|console| vec![console])
