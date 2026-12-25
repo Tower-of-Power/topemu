@@ -2,14 +2,16 @@
 //! The `PlayStation` outside a session: two controller connectors, the buttons
 //! on the console and the memory cards (ADR-0053, ADR-0070).
 
-use top_core::psx::card_files;
+use top_core::psx::card_files::{self, EditError, FileKey};
 use top_host_api::{
     DevicePath, SaveDecl,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::psx::{CONSOLE_CONTROLS, DIGITAL_PAD, MEMORY_CARD, PAD_CONTROLS, card_id};
 
-use super::{DeviceDecl, FamilyRuntime, PortDecl, UnitFile, UnitFiles, UnitSlot};
+use super::{
+    DeviceDecl, FamilyRuntime, PortDecl, UnitFile, UnitFileError, UnitFileId, UnitFiles, UnitSlot,
+};
 
 pub(super) struct PlayStation;
 
@@ -84,9 +86,38 @@ fn title(file: &card_files::CardFile<'_>) -> String {
     let title = narrow.collect::<String>();
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
-        file.name.escape_ascii().to_string()
+        file.key.name.escape_ascii().to_string()
     } else {
         title
+    }
+}
+
+/// Its first block, then its name with zeros behind it.
+fn file_id(key: FileKey<'_>) -> UnitFileId {
+    let mut id = [0; 32];
+    id[0] = key.block;
+    id[1..=key.name.len()].copy_from_slice(key.name);
+    id
+}
+
+fn file_key(id: &UnitFileId) -> FileKey<'_> {
+    let name = id[1..].split(|&byte| byte == 0).next();
+    FileKey {
+        block: id[0],
+        name: name.unwrap_or_default(),
+    }
+}
+
+fn refused(error: EditError) -> UnitFileError {
+    match error {
+        EditError::Missing => UnitFileError::Missing,
+        EditError::Damaged => UnitFileError::Damaged,
+        EditError::Exists => UnitFileError::Exists,
+        EditError::Unformatted => UnitFileError::Unformatted,
+        EditError::Full { needed, free } => UnitFileError::Full {
+            needed: needed.into(),
+            free: free.into(),
+        },
     }
 }
 
@@ -116,6 +147,7 @@ impl FamilyRuntime for PlayStation {
             formatted: true,
             files: card_files::files(card)
                 .map(|file| UnitFile {
+                    id: file_id(file.key),
                     title: title(&file),
                     blocks: file.blocks.into(),
                 })
@@ -123,6 +155,35 @@ impl FamilyRuntime for PlayStation {
             used: (card_files::FILE_BLOCKS - free).into(),
             free: free.into(),
         })
+    }
+
+    fn remove_unit_file(
+        &self,
+        decl: u8,
+        image: &mut [u8],
+        file: &UnitFileId,
+    ) -> Result<(), UnitFileError> {
+        match image.try_into() {
+            Ok(card) if usize::from(decl) == CARD => {
+                card_files::remove(card, file_key(file)).map_err(refused)
+            }
+            _ => Err(UnitFileError::Unsupported),
+        }
+    }
+
+    fn copy_unit_file(
+        &self,
+        decl: u8,
+        from: &[u8],
+        file: &UnitFileId,
+        to: &mut [u8],
+    ) -> Result<(), UnitFileError> {
+        match (from.try_into(), to.try_into()) {
+            (Ok(from), Ok(to)) if usize::from(decl) == CARD => {
+                card_files::copy(from, file_key(file), to).map_err(refused)
+            }
+            _ => Err(UnitFileError::Unsupported),
+        }
     }
 }
 

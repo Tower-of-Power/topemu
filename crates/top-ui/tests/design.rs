@@ -4879,12 +4879,13 @@ fn neogeo_system_menu_gallery() {
 fn memory_cards_gallery() {
     use top_ui::{
         game_list::{SidebarData, SidebarFacts, ViewMode},
-        memory_cards::{CardsWindow, Contents, File, Pick, Slot},
+        memory_cards::{Action, CardsWindow, Contents, File, FileAction, Pick, Slot},
     };
 
     let file = |title: &str, blocks| File {
+        id: [blocks; 32],
         title: title.into(),
-        blocks,
+        blocks: blocks.into(),
     };
     let card = |label: &str, chosen, contents| Slot {
         label: label.into(),
@@ -4951,6 +4952,38 @@ fn memory_cards_gallery() {
     saves.node(Role::Label, "Memory cards");
     saves.node(Role::Label, "Memory card slot 2");
     saves.dump("memory-cards-saves-tab");
+
+    // A file is chosen, copied, moved and deleted. The last two ask.
+    let line = "ALPINE RALLY SEASON 1 · 1";
+    gallery.frame(model, [saves.click(Role::Button, line)], |_, _| {});
+    let chosen = gallery.settled(model);
+    chosen.dump("memory-cards-file");
+    let sent = |change| {
+        [ShellCommand::MemoryCard(
+            Some(id),
+            Action::File(0, [1; 32], change),
+        )]
+    };
+    let copy = [chosen.click(Role::Button, "Copy")];
+    let copied = gallery.frame(model, copy, |_, _| {});
+    assert_eq!(copied.output.commands, sent(FileAction::Copy(Pick::Shared)));
+    for (ask, confirm, change) in [
+        ("Move…", "Move", FileAction::Move(Pick::Shared)),
+        ("Delete…", "Delete", FileAction::Delete),
+    ] {
+        let shown = gallery.settled(model);
+        let asked = gallery.frame(model, [shown.click(Role::Button, ask)], |_, _| {});
+        assert!(asked.output.commands.is_empty());
+        let question = gallery.settled(model);
+        question.dump(&format!("memory-cards-{}", confirm.to_lowercase()));
+        gallery.frame(model, [question.click(Role::Button, "Cancel")], |_, _| {});
+        let shown = gallery.settled(model);
+        gallery.frame(model, [shown.click(Role::Button, ask)], |_, _| {});
+        let question = gallery.settled(model);
+        let done = [question.click(Role::Button, confirm)];
+        let done = gallery.frame(model, done, |_, _| {});
+        assert_eq!(done.output.commands, sent(change));
+    }
 
     // The memory of the console itself, which is erased after a question.
     let memory = |saved| top_ui::console_memory::Memory {

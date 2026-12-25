@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The files on a PlayStation memory card, for a host that lists them. The
-//! console does not use this module: its programs read the card themselves.
+//! The files on a PlayStation memory card, for a host that lists, copies and
+//! deletes them. The console does not use this module: its programs read the card
+//! themselves.
 //!
 //! # Overview
 //!
@@ -12,6 +13,7 @@
 //! |---|---|
 //! | 0 | `MC` on a formatted card |
 //! | 1..=15 | the use of block 1..=15 |
+//! | 16..=35 | 4 bytes each: the sector that a spare one stands in for, or all ones |
 //!
 //! | Byte of a directory frame | Holds |
 //! |---|---|
@@ -30,6 +32,12 @@
 //! 2. The size of a file is the length of its chain of blocks. A chain that
 //!    comes back to a block, or goes to one that is free, ends there
 //!    (`inferred`).
+//! 3. Damage can give two files the same block. Deleting one of them would free
+//!    a block of the other, so neither is deleted or copied (`inferred`).
+//! 4. A sector with a stand-in has its contents in frames 36 to 55. No file is
+//!    copied from or to such a card, instead of copying the broken sector.
+//! 5. Deleting a file changes the states `0x51`, `0x52` and `0x53` to `0xa1`,
+//!    `0xa2` and `0xa3`, and nothing else.
 //!
 //! # References
 //!
@@ -43,14 +51,18 @@ use crate::card::{CARD_LEN, FRAME_LEN};
 pub const FILE_BLOCKS: u8 = 15;
 const BLOCK_LEN: usize = CARD_LEN / 16;
 const NEXT: usize = 0x08;
+/// The next block of the last one.
+const LAST: u16 = 0xffff;
+/// The frames that name the sectors with a stand-in.
+const STAND_INS: core::ops::Range<usize> = 16..36;
 const NAME: core::ops::Range<usize> = 0x0a..0x1f;
 const TITLE: core::ops::Range<usize> = 0x04..0x44;
 
 /// One file of a card.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CardFile<'a> {
-    /// Its name in the directory, without the end mark.
-    pub name: &'a [u8],
+    /// Its first block, and its name in the directory without the end mark.
+    pub key: FileKey<'a>,
     /// Shift JIS, without the end mark. Empty if the file has no title frame.
     pub title: &'a [u8],
     pub blocks: u8,
@@ -94,33 +106,196 @@ pub fn files(card: &[u8; CARD_LEN]) -> impl Iterator<Item = CardFile<'_>> {
             &[]
         };
         Some(CardFile {
-            name: until_zero(&frame[NAME]),
+            key: FileKey {
+                block: first,
+                name: until_zero(&frame[NAME]),
+            },
             title,
-            blocks: chain(card, frame),
+            blocks: u8::try_from(chain(card, first, frame).len).unwrap_or(FILE_BLOCKS),
         })
     })
 }
 
-/// The number of blocks from the one with this directory frame on.
-fn chain<'a>(card: &'a [u8; CARD_LEN], mut frame: &'a [u8]) -> u8 {
-    let mut blocks = 1;
-    let mut seen = 0_u16;
-    while blocks < FILE_BLOCKS {
-        let next = u16::from_le_bytes([frame[NEXT], frame[NEXT + 1]]);
-        let Some(block) = u8::try_from(next)
-            .ok()
-            .filter(|&next| next < FILE_BLOCKS && (seen >> next) & 1 == 0)
-        else {
-            break;
-        };
-        seen |= 1 << block;
-        let Some((0x52 | 0x53, following)) = state(card, block + 1) else {
-            break;
-        };
-        frame = following;
-        blocks += 1;
+/// The blocks of a file, in order.
+struct Chain {
+    blocks: [u8; FILE_BLOCKS as usize],
+    len: usize,
+    /// It ends with the mark for the last block, not at damage.
+    whole: bool,
+}
+
+impl Chain {
+    fn blocks(&self) -> &[u8] {
+        &self.blocks[..self.len]
     }
-    blocks
+}
+
+/// The blocks of the file whose first one is `first`, with that directory frame.
+fn chain<'a>(card: &'a [u8; CARD_LEN], first: u8, mut frame: &'a [u8]) -> Chain {
+    let mut chain = Chain {
+        blocks: [first; FILE_BLOCKS as usize],
+        len: 1,
+        whole: false,
+    };
+    loop {
+        let next = u16::from_le_bytes([frame[NEXT], frame[NEXT + 1]]);
+        if next == LAST {
+            chain.whole = true;
+            return chain;
+        }
+        let following = u8::try_from(next)
+            .ok()
+            .filter(|&next| next < FILE_BLOCKS && !chain.blocks().contains(&(next + 1)))
+            .and_then(|next| Some((next + 1, state(card, next + 1)?)));
+        let Some((block, (0x52 | 0x53, following))) = following else {
+            return chain;
+        };
+        chain.blocks[chain.len] = block;
+        chain.len += 1;
+        frame = following;
+    }
+}
+
+/// Which file of a card is meant: its first block and its name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileKey<'a> {
+    pub block: u8,
+    pub name: &'a [u8],
+}
+
+/// Why a file is not removed or copied. The cards are as before.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditError {
+    /// The card does not have the file.
+    Missing,
+    /// The file is not whole, or a sector of the card has a stand-in.
+    Damaged,
+    /// The target has a file with this name.
+    Exists,
+    /// The target is a new card.
+    Unformatted,
+    /// The target does not have the blocks.
+    Full { needed: u8, free: u8 },
+}
+
+/// The directory frame of a file and its blocks, if no other file has one of them
+/// (quirk 3).
+fn find<'a>(card: &'a [u8; CARD_LEN], key: FileKey<'_>) -> Result<(&'a [u8], Chain), EditError> {
+    let first = (1..=FILE_BLOCKS).contains(&key.block);
+    let found = first.then(|| state(card, key.block)).flatten();
+    let Some((0x51, frame)) = found.filter(|(_, frame)| until_zero(&frame[NAME]) == key.name)
+    else {
+        return Err(EditError::Missing);
+    };
+    let own = chain(card, key.block, frame);
+    let shared = (1..=FILE_BLOCKS)
+        .filter(|&other| other != key.block)
+        .any(|other| {
+            let Some((0x51, frame)) = state(card, other) else {
+                return false;
+            };
+            let blocks = chain(card, other, frame);
+            blocks
+                .blocks()
+                .iter()
+                .any(|block| own.blocks().contains(block))
+        });
+    if shared {
+        return Err(EditError::Damaged);
+    }
+    Ok((frame, own))
+}
+
+/// The card has a stand-in for a broken sector (quirk 4).
+fn has_stand_ins(card: &[u8; CARD_LEN]) -> bool {
+    let frames = &card[STAND_INS.start * FRAME_LEN..STAND_INS.end * FRAME_LEN];
+    frames.as_chunks::<FRAME_LEN>().0.iter().any(|frame| {
+        let sector = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+        usize::try_from(sector)
+            .is_ok_and(|sector| (BLOCK_LEN / FRAME_LEN..CARD_LEN / FRAME_LEN).contains(&sector))
+    })
+}
+
+fn seal(card: &mut [u8; CARD_LEN], block: u8) {
+    let frame = &mut card[usize::from(block) * FRAME_LEN..][..FRAME_LEN];
+    let (rest, sum) = frame.split_at_mut(FRAME_LEN - 1);
+    sum[0] = rest.iter().fold(0, |sum, byte| sum ^ byte);
+}
+
+/// Frees the blocks of a file. As on the console, its name and contents stay
+/// until another file takes the blocks.
+///
+/// # Errors
+/// Refuses a file that is not there, and one that shares a block with another.
+pub fn remove(card: &mut [u8; CARD_LEN], key: FileKey<'_>) -> Result<(), EditError> {
+    let (_, chain) = find(card, key)?;
+    for &block in chain.blocks() {
+        // 0x51, 0x52 and 0x53 become 0xa1, 0xa2 and 0xa3.
+        let state = &mut card[usize::from(block) * FRAME_LEN];
+        *state = 0xa0 | (*state & 0x0f);
+        seal(card, block);
+    }
+    Ok(())
+}
+
+/// Puts a copy of a file into free blocks of another card.
+///
+/// # Errors
+/// Refuses a file that is not there or not whole, a card with stand-ins for
+/// broken sectors, and a target that is new, full, or has a file of this name.
+pub fn copy(
+    from: &[u8; CARD_LEN],
+    key: FileKey<'_>,
+    to: &mut [u8; CARD_LEN],
+) -> Result<(), EditError> {
+    let (frame, chain) = find(from, key)?;
+    if !is_formatted(to) {
+        return Err(EditError::Unformatted);
+    }
+    if !chain.whole || has_stand_ins(from) || has_stand_ins(to) {
+        return Err(EditError::Damaged);
+    }
+    if files(to).any(|file| file.key.name == key.name) {
+        return Err(EditError::Exists);
+    }
+    let is_free = |&block: &u8| matches!(state(to, block), Some((0xa0..=0xa3, _)));
+    let mut targets = [0; FILE_BLOCKS as usize];
+    let mut free = 0;
+    for block in (1..=FILE_BLOCKS).filter(is_free) {
+        targets[free] = block;
+        free += 1;
+    }
+    let count = chain.len;
+    if free < count {
+        let blocks = |count| u8::try_from(count).unwrap_or(FILE_BLOCKS);
+        return Err(EditError::Full {
+            needed: blocks(count),
+            free: blocks(free),
+        });
+    }
+    for (place, (&source, &target)) in chain.blocks().iter().zip(&targets).enumerate() {
+        let entry = &mut to[usize::from(target) * FRAME_LEN..][..FRAME_LEN];
+        entry.fill(0);
+        if place == 0 {
+            entry.copy_from_slice(frame);
+        }
+        let last = place + 1 == count;
+        entry[0] = match place {
+            0 => 0x51,
+            _ if last => 0x53,
+            _ => 0x52,
+        };
+        let next = if last {
+            LAST
+        } else {
+            u16::from(targets[place + 1] - 1)
+        };
+        entry[NEXT..NEXT + 2].copy_from_slice(&next.to_le_bytes());
+        seal(to, target);
+        let [source, target] = [source, target].map(|block| usize::from(block) * BLOCK_LEN);
+        to[target..target + BLOCK_LEN].copy_from_slice(&from[source..source + BLOCK_LEN]);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -135,15 +310,12 @@ mod tests {
         vec![byte; CARD_LEN].into_boxed_slice().try_into().unwrap()
     }
 
-    fn seal(card: &mut [u8; CARD_LEN], frame: usize) {
-        let frame = &mut card[frame * FRAME_LEN..][..FRAME_LEN];
-        frame[FRAME_LEN - 1] = frame[..FRAME_LEN - 1]
-            .iter()
-            .fold(0, |sum, byte| sum ^ byte);
+    fn key(block: u8, name: &[u8]) -> FileKey<'_> {
+        FileKey { block, name }
     }
 
-    fn entry(card: &mut [u8; CARD_LEN], block: usize, state: u8, next: u16, name: &[u8]) {
-        let frame = &mut card[block * FRAME_LEN..][..FRAME_LEN];
+    fn entry(card: &mut [u8; CARD_LEN], block: u8, state: u8, next: u16, name: &[u8]) {
+        let frame = &mut card[usize::from(block) * FRAME_LEN..][..FRAME_LEN];
         frame.fill(0);
         frame[0] = state;
         frame[NEXT..NEXT + 2].copy_from_slice(&next.to_le_bytes());
@@ -191,12 +363,12 @@ mod tests {
             found,
             [
                 CardFile {
-                    name: b"ONE",
+                    key: key(2, b"ONE"),
                     title: b"First",
                     blocks: 3
                 },
                 CardFile {
-                    name: b"ABCDEFGHIJKLMNOPQRSTU",
+                    key: key(7, b"ABCDEFGHIJKLMNOPQRSTU"),
                     title: b"",
                     blocks: 1
                 },
@@ -216,7 +388,9 @@ mod tests {
         card[4 * FRAME_LEN + 0x20] ^= 1;
         card[5 * FRAME_LEN + 0x20] ^= 1;
         entry(&mut card, 6, 0x51, 15, b"PAST THE END");
-        let found: Vec<_> = files(&card).map(|file| (file.name, file.blocks)).collect();
+        let found: Vec<_> = files(&card)
+            .map(|file| (file.key.name, file.blocks))
+            .collect();
         assert_eq!(
             found,
             [
@@ -234,5 +408,108 @@ mod tests {
         // No contents make it fail.
         assert!(files(&filled(0xff)).next().is_none());
         assert_eq!(free_blocks(&filled(0xff)), 0);
+    }
+
+    /// A file of three blocks that are not in order, each with contents of its own.
+    fn with_three_blocks() -> Box<[u8; CARD_LEN]> {
+        let mut card = formatted();
+        entry(&mut card, 2, 0x51, 4, b"ONE");
+        entry(&mut card, 5, 0x52, 2, b"");
+        entry(&mut card, 3, 0x53, 0xffff, b"");
+        for (block, byte) in [(2, 1), (5, 2), (3, 3)] {
+            card[block * BLOCK_LEN..][..BLOCK_LEN].fill(byte);
+        }
+        title(&mut card, 2, b"First");
+        card
+    }
+
+    #[test]
+    fn a_file_goes_into_the_free_blocks_of_another_card() {
+        let from = with_three_blocks();
+        let mut to = formatted();
+        entry(&mut to, 1, 0x51, 0xffff, b"HERE");
+        entry(&mut to, 3, 0x51, 0xffff, b"THERE");
+        copy(&from, key(2, b"ONE"), &mut to).unwrap();
+        let found: Vec<_> = files(&to).map(|file| (file.key, file.blocks)).collect();
+        assert_eq!(
+            found,
+            [
+                (key(1, b"HERE"), 1),
+                (key(2, b"ONE"), 3),
+                (key(3, b"THERE"), 1)
+            ]
+        );
+        assert_eq!(files(&to).nth(1).unwrap().title, b"First");
+        for (source, target) in [(2, 2), (5, 4), (3, 5)] {
+            let [source, target] = [source, target].map(|block| block * BLOCK_LEN);
+            assert_eq!(
+                from[source..source + BLOCK_LEN],
+                to[target..target + BLOCK_LEN]
+            );
+        }
+        assert_eq!(free_blocks(&to), 10);
+
+        // And again: the name is there.
+        let before = to.clone();
+        let again = copy(&from, key(2, b"ONE"), &mut to);
+        assert_eq!(again, Err(EditError::Exists));
+        assert_eq!(to, before);
+    }
+
+    #[test]
+    fn a_deleted_file_frees_its_blocks_and_no_others() {
+        let mut card = with_three_blocks();
+        entry(&mut card, 4, 0x51, 0xffff, b"TWO");
+        let before = card.clone();
+        assert_eq!(remove(&mut card, key(2, b"TWO")), Err(EditError::Missing));
+        assert_eq!(remove(&mut card, key(5, b"")), Err(EditError::Missing));
+        assert_eq!(remove(&mut card, key(16, b"")), Err(EditError::Missing));
+        assert_eq!(card, before);
+        remove(&mut card, key(2, b"ONE")).unwrap();
+        let names: Vec<_> = files(&card).map(|file| file.key.name).collect();
+        assert_eq!(names, [b"TWO"]);
+        assert_eq!(free_blocks(&card), 14);
+        assert_eq!(
+            [2, 5, 3].map(|block| card[block * FRAME_LEN]),
+            [0xa1, 0xa2, 0xa3]
+        );
+        assert_eq!(card[BLOCK_LEN..], before[BLOCK_LEN..], "the contents stay");
+    }
+
+    /// Quirks 3 and 4, and what a target can refuse.
+    #[test]
+    fn a_copy_that_cannot_be_whole_changes_nothing() {
+        let from = with_three_blocks();
+        let refused = |from: &[u8; CARD_LEN], to: &[u8; CARD_LEN]| {
+            let mut after = filled(0);
+            after.copy_from_slice(to);
+            let error = copy(from, key(2, b"ONE"), &mut after).unwrap_err();
+            assert_eq!(*after, *to);
+            error
+        };
+        assert_eq!(refused(&from, &filled(0)), EditError::Unformatted);
+        let mut full = formatted();
+        for block in 1..=13 {
+            entry(&mut full, block, 0x51, 0xffff, &[b'A' + block]);
+        }
+        let short = EditError::Full { needed: 3, free: 2 };
+        assert_eq!(refused(&from, &full), short);
+
+        let mut spare = formatted();
+        for frame in STAND_INS {
+            spare[frame * FRAME_LEN..][..4].fill(0xff);
+        }
+        copy(&from, key(2, b"ONE"), &mut spare.clone()).unwrap();
+        spare[20 * FRAME_LEN..][..4].copy_from_slice(&0x140_u32.to_le_bytes());
+        assert_eq!(refused(&from, &spare), EditError::Damaged);
+
+        let mut cut = from.clone();
+        entry(&mut cut, 5, 0x52, 9, b"");
+        assert_eq!(refused(&cut, &formatted()), EditError::Damaged);
+        let mut crossed = from.clone();
+        entry(&mut crossed, 7, 0x51, 4, b"OTHER");
+        assert_eq!(refused(&crossed, &formatted()), EditError::Damaged);
+        let removed = remove(&mut crossed, key(7, b"OTHER"));
+        assert_eq!(removed, Err(EditError::Damaged));
     }
 }
