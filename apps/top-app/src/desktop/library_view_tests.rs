@@ -810,42 +810,10 @@ fn a_missing_library_file_offers_locate_and_remove() {
 /// A library row as the scan leaves it, for a file that is not there.
 fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Listed> {
     use crate::library::ListedDisc as Disc;
-    use top_content::Family;
     use top_ui::game_list::System;
 
     let (family, disc) = match system {
         System::All => return None,
-        System::S32x => (Some(Family::S32x), None),
-        System::GameGear => (Some(Family::GameGear), None),
-        System::MasterSystem => (Some(Family::MasterSystem), None),
-        System::MegaDrive => (Some(Family::MegaDrive), None),
-        System::Sc3000 => (Some(Family::Sc3000), None),
-        System::Sg1000 => (Some(Family::Sg1000), None),
-        System::NeoGeo => (Some(Family::NeoGeo), None),
-        System::Atari2600 => (Some(Family::Atari2600), None),
-        System::Atari5200 => (Some(Family::Atari5200), None),
-        System::Atari7800 => (Some(Family::Atari7800), None),
-        System::Atari8Bit => (Some(Family::Atari8Bit), None),
-        System::Jaguar => (Some(Family::Jaguar), None),
-        System::Lynx => (Some(Family::Lynx), None),
-        System::Coleco => (Some(Family::Coleco), None),
-        System::Gamecom => (Some(Family::Gamecom), None),
-        System::Odyssey => (Some(Family::Odyssey), None),
-        System::Odyssey2 => (Some(Family::Odyssey2), None),
-        System::Intellivision => (Some(Family::Intellivision), None),
-        System::VirtualBoy => (Some(Family::VirtualBoy), None),
-        System::Channelf => (Some(Family::Channelf), None),
-        System::N64 => (Some(Family::N64), None),
-        System::NeoGeoPocket => (Some(Family::NeoGeoPocket), None),
-        System::NeoGeoPocketColor => (Some(Family::NeoGeoPocketColor), None),
-        System::GameBoy => (Some(Family::GameBoy), None),
-        System::GameBoyColor => (Some(Family::GameBoyColor), None),
-        System::GameBoyAdvance => (Some(Family::GameBoyAdvance), None),
-        System::Nes => (Some(Family::Nes), None),
-        System::Fds => (Some(Family::Fds), None),
-        System::Snes => (Some(Family::Snes), None),
-        System::PcEngine => (Some(Family::PcEngine), None),
-        System::SuperGrafx => (Some(Family::SuperGrafx), None),
         System::MegaCd => (None, Some(Disc::MegaCd)),
         System::X32Cd => (None, Some(Disc::X32Cd)),
         System::MegaLd => (None, Some(Disc::MegaLd)),
@@ -856,6 +824,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::PcFx => (None, Some(Disc::PcFx)),
         System::Psx => (None, Some(Disc::Psx)),
         System::JaguarCd => (None, Some(Disc::JaguarCd)),
+        _ => (Some(system.family().expect("a family")), None),
     };
     Some(crate::library::Listed {
         source: top_content::Source::file(Path::new(&format!("/absent/{}", system.info().key))),

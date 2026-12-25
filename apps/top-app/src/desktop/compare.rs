@@ -375,40 +375,8 @@ fn system_name(running: &Running) -> &'static str {
     }
     match running.family {
         Family::MegaDrive if running.is_pbc() => "Power Base Converter",
-        Family::MegaDrive => "Mega Drive",
-        Family::S32x => "32X",
-        Family::MasterSystem => "Master System",
-        Family::GameGear => "Game Gear",
-        Family::Sg1000 => "SG-1000",
-        Family::Sc3000 => "SC-3000",
-        Family::NeoGeo => "Neo Geo",
-        Family::NeoGeoCd => "Neo Geo CD",
-        Family::Atari2600 => "Atari 2600",
-        Family::NeoGeoPocket => "Neo Geo Pocket",
-        Family::NeoGeoPocketColor => "Neo Geo Pocket Color",
-        Family::GameBoy => "Game Boy",
-        Family::GameBoyColor => "Game Boy Color",
-        Family::Snes => Family::Snes.label(),
-        Family::Nes => Family::Nes.label(),
-        Family::Fds => Family::Fds.label(),
-        Family::Lynx => Family::Lynx.label(),
-        Family::Gamecom => Family::Gamecom.label(),
-        Family::Odyssey => Family::Odyssey.label(),
-        Family::Odyssey2 => Family::Odyssey2.label(),
-        Family::Intellivision => Family::Intellivision.label(),
-        Family::Psx => Family::Psx.label(),
-        Family::VirtualBoy => Family::VirtualBoy.label(),
-        Family::Channelf => Family::Channelf.label(),
-        Family::N64 => Family::N64.label(),
-        Family::PcEngine => Family::PcEngine.label(),
-        Family::SuperGrafx => Family::SuperGrafx.label(),
-        Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
-        Family::Atari5200 => Family::Atari5200.label(),
-        Family::Coleco => Family::Coleco.label(),
-        Family::Atari8Bit => Family::Atari8Bit.label(),
-        Family::Atari7800 => Family::Atari7800.label(),
         Family::Jaguar if crate::launch::jag::cd_game_key(&running.key) => "Jaguar CD",
-        Family::Jaguar => Family::Jaguar.label(),
+        family => family.label(),
     }
 }
 
@@ -839,6 +807,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 _ => return,
             },
             Event::SaveFailed(error) => Err(format!("Screen 2: {error}")),
+            Event::SaveDetached(notice) => {
+                self.save_detached(Screen::Two, notice.detached);
+                return;
+            }
             _ => return,
         };
         match message {

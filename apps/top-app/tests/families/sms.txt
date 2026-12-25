@@ -8,3 +8,4 @@ bios sega.sms top-sms1.bin top-sms2.bin top-sms-jp.bin
 bios-row top-sms-jp.bin "Japanese Master System NTSC"
 bios-row top-sms1.bin "Master System I export NTSC"
 bios-row top-sms2.bin "Master System II export NTSC"
+play sms cheats=Some(MasterSystem) advance=debugger

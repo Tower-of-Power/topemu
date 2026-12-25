@@ -416,11 +416,11 @@ fn settings_pages_are_built_only_for_an_open_window() {
 }
 
 /// A healthy file of each family, or why none stands here.
-fn healthy_cartridge(family: top_content::Family) -> Option<(&'static str, Vec<u8>)> {
+fn healthy_cartridge(family: top_content::Family) -> Option<(String, Vec<u8>)> {
     use crate::launch::identity_tests as cart;
     use top_content::Family;
 
-    Some(match family {
+    let (name, bytes) = match family {
         Family::MegaDrive => ("a.md", synthetic_cartridge()),
         Family::S32x => {
             let mut rom = synthetic_cartridge();
@@ -429,37 +429,18 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(&'static str, Vec<u
         }
         Family::MasterSystem => ("a.sms", cart::sega_8bit(4)),
         Family::GameGear => ("a.gg", cart::sega_8bit(6)),
-        Family::Sg1000 => ("a.sg", vec![0; 0x8000]),
-        Family::Sc3000 => ("a.sc", vec![0; 0x4000]),
-        Family::Atari2600 => ("a.a26", vec![0xea; 0x1000]),
-        Family::Atari5200 => ("a.a52", vec![0xea; 0x8000]),
         Family::Atari7800 => ("a.a78", cart::atari_7800()),
         Family::Lynx => ("a.o", cart::lynx()),
-        Family::Jaguar => ("a.j64", vec![0; 0x10_0000]),
         Family::GameBoy => ("a.gb", cart::game_boy(0)),
         Family::GameBoyColor => ("a.gbc", cart::game_boy(0xc0)),
-        Family::GameBoyAdvance => ("a.gba", vec![0; 0x400]),
         Family::Nes => ("a.nes", cart::nes()),
         Family::Snes => ("a.sfc", cart::snes()),
-        Family::PcEngine => ("a.pce", vec![0xea; 0x8000]),
-        Family::SuperGrafx => ("a.sgx", vec![0xea; 0x8000]),
         Family::NeoGeoPocket => ("a.ngp", cart::neo_geo_pocket()),
         Family::NeoGeoPocketColor => {
             let mut rom = cart::neo_geo_pocket();
             rom[0x23] = 0x10;
             ("a.ngc", rom)
         }
-        Family::Coleco => {
-            let mut rom = vec![0; 0x2000];
-            rom[..2].copy_from_slice(&[0xaa, 0x55]);
-            ("a.col", rom)
-        }
-        Family::Gamecom => ("a.tgc", vec![0xea; 0x8000]),
-        Family::Odyssey2 => ("a.o2", vec![0xea; 0x800]),
-        Family::Intellivision => ("a.int", vec![0; 0x2000]),
-        Family::VirtualBoy => ("a.vb", vec![0; 0x400]),
-        Family::Channelf => ("a.chf", vec![0; 0x800]),
-        Family::N64 => ("a.z64", vec![0; 0x1000]),
         // Sets and discs have pages of their own, an XEGS cartridge is chosen
         // on a page of its own, and the NES tests open a disk's page. An
         // Odyssey card has no file.
@@ -471,34 +452,41 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(&'static str, Vec<u
         | Family::Odyssey => {
             return None;
         }
-    })
+        _ => return Some(sample(family)),
+    };
+    Some((name.to_owned(), bytes))
+}
+
+/// The cartridge that the family's snapshot file describes.
+fn sample(family: top_content::Family) -> (String, Vec<u8>) {
+    let key = family.key();
+    let lines = super::family_tables_tests::recorded("sample");
+    let line = lines
+        .iter()
+        .find_map(|line| line.strip_prefix(&format!("sample {key} ")))
+        .unwrap_or_else(|| panic!("tests/families/{key}.txt has no `sample` line"));
+    let fields: Vec<_> = line.split(' ').collect();
+    let (&[name, len, fill], head) = fields.split_first_chunk().expect("name, bytes, fill");
+    let hex = |byte: &str| u8::from_str_radix(byte, 16).expect("a hex byte");
+    let mut bytes = vec![hex(fill); len.parse().expect("a number of bytes")];
+    let head = head.concat();
+    for (at, slot) in (0..head.len()).step_by(2).zip(&mut bytes) {
+        *slot = hex(&head[at..at + 2]);
+    }
+    (name.to_owned(), bytes)
 }
 
 #[test]
 fn a_healthy_cartridge_of_any_family_shows_no_problem_in_its_settings() {
-    use top_runtime::content::{CARTRIDGE_SYSTEMS, family_choice};
-
     let scratch = Scratch::new("healthy-cartridge-pages");
     let mut app = desktop(&scratch.0.join("config"));
     let mut wrong = Vec::new();
-    let mut opened = Vec::new();
-    let named = CARTRIDGE_SYSTEMS
-        .iter()
-        .map(|(key, _)| family_choice(Some(key)));
-    let named = named.filter_map(|choice| match choice {
-        top_content::FamilyChoice::Explicit(family) => Some(family),
-        top_content::FamilyChoice::Auto => None,
-    });
-    for family in named.chain([top_content::Family::S32x]) {
+    for &family in top_content::Family::ALL {
         let Some((name, bytes)) = healthy_cartridge(family) else {
             continue;
         };
-        if opened.contains(&family) {
-            continue; // A console profile of a family already opened.
-        }
-        opened.push(family);
         let key = game_key(&bytes);
-        let path = write(&scratch.0, name, &bytes);
+        let path = write(&scratch.0, &name, &bytes);
         app.known
             .insert(key.clone(), top_content::Source::file(&path));
         open_sms_game_settings(&mut app, &key);
@@ -510,6 +498,5 @@ fn a_healthy_cartridge_of_any_family_shows_no_problem_in_its_settings() {
             wrong.push(format!("{name}: {found:?}: {}", page.in_use));
         }
     }
-    assert_eq!(opened.len(), 27, "{opened:?}");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

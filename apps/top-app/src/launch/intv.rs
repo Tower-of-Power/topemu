@@ -14,7 +14,7 @@ use std::{
 };
 
 use top_content::{
-    FamilyResolution, Source,
+    Family, FamilyResolution, Source,
     intv::{BoardProfile, Content, ContentError, MapSource, Model, Use, cartridge},
 };
 use top_host_api::{OptionCategory, OptionDef};
@@ -29,7 +29,7 @@ use top_ui::settings::DataFolder;
 use super::{BoardStatus, Launch, Refusal, Staged};
 use crate::{
     diagnostic_log::Firmware,
-    folders::{Folders, GameFiles},
+    folders::Folders,
     load_error::{self, Problem},
 };
 
@@ -189,7 +189,7 @@ pub(super) fn stage(
         .game(config, &key, Some(&source.title()))
         .map_err(from_start)?;
 
-    let files = save_files(folders, config, &key);
+    let files = super::own_save_files(folders, config, Family::Intellivision, &key);
     let label = start.model_label();
     let full = std::iter::once(label)
         .chain(remarks(&content))
@@ -220,17 +220,6 @@ pub(super) fn stage(
         save_enabled: false,
         bytes,
     })
-}
-
-/// Savestate paths of one game. The save path is never written.
-pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
-    let saves = folders.path(DataFolder::Saves, config);
-    let states = folders.path(DataFolder::States, config);
-    GameFiles {
-        save: saves.join(format!("intv-{key}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("intv-{key}.slot{}.state", i + 1))),
-        notice: None,
-    }
 }
 
 /// A headless session with the same settings and firmware choice.

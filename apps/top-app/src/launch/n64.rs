@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use top_content::{FamilyResolution, Source, firmware::Slot};
+use top_content::{Family, FamilyResolution, Source, firmware::Slot};
 use top_host_api::{OptionCategory, OptionDef};
 use top_i18n::t;
 use top_runtime::{
@@ -231,19 +231,14 @@ pub(super) fn stage(
 /// memory is not in the key, so this is the file that exists, or else the name
 /// that the most common kind would have.
 pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
-    let saves = folders.path(DataFolder::Saves, config);
-    let states = folders.path(DataFolder::States, config);
+    let mut files = super::own_save_files(folders, config, Family::N64, key);
     let names = cartridge_save_names(key);
-    let save = names
+    let found = names
         .iter()
-        .map(|name| saves.join(name))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| saves.join(format!("n64-{key}.eep")));
-    GameFiles {
-        save,
-        slots: std::array::from_fn(|i| states.join(format!("n64-{key}.slot{}.state", i + 1))),
-        notice: None,
-    }
+        .map(|name| files.save.with_file_name(name))
+        .find(|path| path.is_file());
+    files.save = found.unwrap_or_else(|| files.save.with_extension("eep"));
+    files
 }
 
 /// A headless game with the same options and boot ROM, and no save files.
@@ -259,7 +254,7 @@ pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<N64
 
 #[cfg(test)]
 mod tests {
-    use top_content::{Family, FamilyProvenance, firmware::n64::sha1};
+    use top_content::{FamilyProvenance, firmware::n64::sha1};
     use top_session::n64::{N64_PORT_KEYS, N64_SAVE_KEY, N64_STANDARD_KEY};
     use top_ui::game_list::System;
 

@@ -1125,13 +1125,6 @@ option-a5200-artifact-off = オフ
 option-a5200-artifact-normal = オン
 # Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
 option-a5200-artifact-reversed = オン（色を入れ替え）
-# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
-option-a5200-crop = 枠
-    .help = 画面の周りの枠を隠すか、全体を表示します。
-# Context: Border choice. Room: ~16 characters.
-option-a5200-crop-active = 隠す
-# Context: Border choice. Room: ~16 characters.
-option-a5200-crop-full = 表示
 # Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
 option-a5200-aspect = 画面の比率
     .help = 画面の形です。

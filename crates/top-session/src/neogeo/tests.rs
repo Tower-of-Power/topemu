@@ -3,7 +3,8 @@
 //!
 //! - Continuity loopback and savestate round trips (`Positional`, `File`, named
 //!   slots, private `Slot`) on a synthetic cartridge for both MVS and AES.
-//! - Rewind ring capture/restore, claim refusal and durable lineage check.
+//! - Rewind capture and restore, equal states from the old ring, claim refusal
+//!   and durable lineage check.
 //! - Speculative run-ahead leaving retained state and digests identical.
 //! - Identical movie replay with sealed MVS RTC seed verification.
 //! - Single session gate (plan D10) across probes, mutation, cheats,
@@ -280,13 +281,11 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
 
     assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
     let hash_after_1 = session.state_hash().unwrap();
-    let capture = session.capture_rewind().unwrap().unwrap();
-    let full = capture.bytes().len();
-    assert_eq!(full, session.positional_len());
-    // One cut, of the whole state. What it takes includes some bookkeeping.
+    assert!(session.capture_rewind().unwrap().is_some());
+    // One cut: the mirror, without the pages that still have their origin.
     let (cuts, bytes, limited) = session.rewind_storage();
     assert_eq!((cuts, limited), (1, false));
-    assert!((full..full + 1024).contains(&bytes), "{bytes} for {full}");
+    assert!((1..session.positional_len()).contains(&bytes), "{bytes}");
 
     assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
     let _ = session.capture_rewind().unwrap();
@@ -313,6 +312,66 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
         .unwrap();
     assert!(!claimed.configure_rewind(budget, 8));
     assert_eq!(claimed.rewind(1), Err(StateError::Refused));
+}
+
+/// Compared here, so that a failure does not print two whole states.
+fn holds(session: &mut NeoGeoSession, state: &[u8]) -> bool {
+    let mut image = vec![0; session.positional_len()];
+    let scratch = &mut session.states.scratch;
+    session
+        .system
+        .save_neogeo_positional(&mut image, scratch)
+        .unwrap();
+    image == state
+}
+
+/// ADR-0071 step 5: the ring that the history replaces reaches the same states.
+#[test]
+fn history_and_old_ring_agree() {
+    for board in [Board::Mvs, Board::Aes] {
+        let mut session = match board {
+            Board::Mvs => boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
+            Board::Aes => boot_aes(),
+        };
+        let len = session.positional_len();
+        assert!(session.configure_rewind(64 * len, 20));
+        let mut ring: crate::rewind::Ring = crate::rewind::Ring::new(64 * len, 20);
+        for round in 0..8_usize {
+            for step in 0..5_usize {
+                assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+                let capture = session.capture_rewind().unwrap().unwrap();
+                // Some results never come.
+                if step % 3 != 0
+                    && let Some(result) = capture.compress()
+                {
+                    assert!(session.accept_rewind(result));
+                }
+                assert!(session.capture_rewind().unwrap().is_none());
+                let scratch = &mut session.states.scratch;
+                ring.capture(&mut session.system, scratch, (0, len), None)
+                    .unwrap()
+                    .unwrap();
+            }
+            // Half of the times from a cut that neither of them holds.
+            if round % 2 == 1 {
+                assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+            }
+            let live = session.cut();
+            let available = session.rewind_available();
+            assert_eq!(available, ring.available(live));
+            assert_eq!(session.rewind(available + 1), Err(StateError::Invalid));
+            assert_eq!(session.rewind(0), Err(StateError::Invalid));
+            let fields = 1 + (round * 5) % available;
+            let mut expected = Vec::new();
+            ring.restore_cut(live, fields, |image| {
+                expected.extend_from_slice(image);
+                Ok(())
+            })
+            .unwrap();
+            session.rewind(fields).unwrap();
+            assert!(holds(&mut session, &expected));
+        }
+    }
 }
 
 #[test]

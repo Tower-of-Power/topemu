@@ -7,10 +7,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
 };
 
-use top_content::{
-    PcfxBoard,
-    firmware::{channelf, intv, n64},
-};
+use top_content::PcfxBoard;
 use top_host_api::{OptionDef, OptionSet, OptionValue};
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
@@ -947,9 +944,8 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .iter()
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
-        // HuCards and the Virtual Boy need no firmware.
-        System::VirtualBoy
-        | System::Sc3000
+        // HuCards need no firmware.
+        System::Sc3000
         | System::Sg1000
         | System::All
         | System::Nes
@@ -989,14 +985,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         ]
         .into_iter()
         .any(|slot| key == slot.key()),
-        System::Coleco => key == Slot::ColecoBios.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
-        System::Gamecom => key == Slot::GamecomInternal.key() || key == Slot::GamecomSystem.key(),
-        System::Odyssey2 => key.starts_with("odyssey2-"),
-        System::Channelf => slot(key).is_some_and(|slot| channelf::SLOTS.contains(&slot)),
-        System::Intellivision => slot(key).is_some_and(|slot| intv::image(slot).is_some()),
-        System::Psx => slot(key).is_some_and(Slot::is_psx),
-        System::N64 => slot(key).is_some_and(|slot| n64::sha1(slot).is_some()),
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
@@ -1010,6 +999,11 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeoPocketColor => {
             ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)
         }
+        // A slot's key starts with the key of its family.
+        _ => system.family().is_some_and(|family| {
+            key.strip_prefix(family.key())
+                .is_some_and(|rest| rest.starts_with('-'))
+        }),
     }
 }
 
