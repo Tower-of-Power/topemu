@@ -1640,6 +1640,7 @@ impl<'a> Stage<'a> {
             fast_forward: self.fast_forward,
             identity: self.identity,
             rewind,
+            rewind_span: self.history.span(),
             rewinding: self.rewinding,
             speed: self.speed,
             deadline: self.deadline,

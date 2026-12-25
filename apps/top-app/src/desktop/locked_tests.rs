@@ -259,3 +259,78 @@ fn a_launch_while_locked_waits_for_both_games_to_go_on() {
     app.leave_compare().unwrap();
     app.close().unwrap();
 }
+
+/// What the status bar of each screen says, in one pass of the window.
+fn status_bars(app: &mut Desktop) -> [Vec<String>; 2] {
+    use top_ui::accesskit::Role;
+    const WIDTH: u32 = 1800;
+    let input = top_ui::UiInput {
+        time: app.clock.now().as_secs_f64(),
+        size: [WIDTH, 800],
+        scale: 1.,
+        focused: true,
+    };
+    let (frame, _, _) = app.layout(input, false, Vec::new());
+    let tree = frame.accessibility.expect("a tree");
+    let mut bars = [Vec::new(), Vec::new()];
+    for (_, node) in &tree.nodes {
+        let (Some(bounds), Some(text)) = (node.bounds(), node.value().or(node.label())) else {
+            continue;
+        };
+        if node.role() == Role::Label && bounds.y0 > 700. {
+            bars[usize::from(bounds.x0 > f64::from(WIDTH / 2))].push(text.to_owned());
+        }
+    }
+    bars
+}
+
+/// Each machine answers for its own bar, on its own and on a shared timeline.
+#[test]
+fn the_status_bar_of_each_screen_reads_its_own_game() {
+    use top_ui::shell::CompareCommand as C;
+    use top_ui::shell::Screen;
+    let scratch = Scratch::new("status-bars");
+    let mut app = compared(&scratch);
+    app.audience = top_ui::shell::Audience::Developer;
+    let says = |bar: &[String], text: &str| bar.iter().any(|chip| chip.starts_with(text));
+
+    let pause = top_runtime::Command::UserPause;
+    app.compare.as_mut().unwrap().running_mut().send_pause(pause, true).unwrap();
+    wait_for("screen 2 to pause", || {
+        pump_compare(&mut app);
+        app.compare_model().unwrap().sides[1].paused
+    });
+    status_bars(&mut app);
+    let [one, two] = status_bars(&mut app);
+    assert!(!says(&one, "Paused") && says(&one, "Speed"), "{one:?}");
+    assert!(says(&two, "Paused") && !says(&two, "Speed"), "{two:?}");
+    for bar in [&one, &two] {
+        for chip in ["Video", "Audio", "Slot 1", "Board"] {
+            assert!(says(bar, chip), "{chip}: {bar:?}");
+        }
+    }
+
+    locked_command(&mut app, C::LockTime(true));
+    locked_command(&mut app, C::Wait(Screen::Two, true));
+    wait_for("screen 2 to wait and screen 1 to run", || {
+        pump_compare(&mut app);
+        let model = app.compare_model().unwrap();
+        let locked = model.locked.unwrap();
+        if !locked.rejoining && !model.sides[1].waiting {
+            locked_command(&mut app, C::Wait(Screen::Two, true));
+        }
+        if !locked.rejoining && locked.paused {
+            locked_command(&mut app, C::TogglePauseBoth);
+        }
+        model.sides[1].waiting && !locked.paused && locked.can_rewind
+    });
+    status_bars(&mut app);
+    let [one, two] = status_bars(&mut app);
+    assert!(!says(&one, "Waiting"), "{one:?}");
+    assert!(says(&two, "Waiting") && !says(&two, "Speed"), "{two:?}");
+    // The history of a shared timeline is one: both can go back as far.
+    assert!(says(&one, "Rewind ") && says(&two, "Rewind "), "{one:?} {two:?}");
+
+    app.close_screen_two().unwrap();
+    app.close().unwrap();
+}

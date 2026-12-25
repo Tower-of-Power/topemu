@@ -720,6 +720,10 @@ shell-chip-ready = Bereit
 shell-chip-paused = Pausiert
 # Context: Description of the Paused chip. Room: one sentence.
 shell-chip-paused-description = Das Spiel ist pausiert.
+# Context: Description of the status line chip Waiting (shell-compare-waiting) under one of two machines that run side by side. Room: one sentence.
+shell-chip-waiting-description = Dieser Bildschirm wartet, während der andere läuft.
+# Context: Last status line chip of a narrow bar; $count is how many more chips had no room. Its tooltip lists them. Room: ~4 characters.
+shell-chip-more = +{ $count }
 # Context: Status line chip: the emulation speed; $percent is a whole percentage with its sign ("98 %"). Room: ~12 characters.
 shell-chip-speed = Tempo { $percent }
 # Context: Description of the speed chip at full speed; $percent as in the chip. Room: one sentence.
@@ -734,6 +738,8 @@ shell-chip-speed-measuring-description = Tempo wird gemessen.
 shell-chip-audio-muted = Ton stumm
 # Context: Description of Audio muted when sound playback is off. Room: one sentence.
 shell-chip-audio-off-description = Die Tonwiedergabe ist aus.
+# Context: Description of Audio muted under one of two machines that run side by side, while only the other one is heard. Room: one sentence.
+shell-chip-audio-other-screen-description = Stumm: Der Ton kommt vom anderen Bildschirm.
 # Context: Description of Audio muted while rewinding. Room: one sentence.
 shell-chip-audio-rewind-description = Beim Zurückspulen ist der Ton stumm.
 # Context: Description of Audio muted while paused or starting. Room: one sentence.
@@ -885,6 +891,8 @@ shell-slots-field = Halbbild { $field }
 
 ## Compare view (UX-B1). Screen 1 is the running game, screen 2 the second game beside it.
 
+# Context: What a screen reader says for the status bar under one of the two pictures; $screen is 1 or 2. Read by screen readers only.
+shell-compare-status = Status von Bildschirm { $screen }
 # Context: What a screen reader says for the compare view's middle column. Read by screen readers only.
 shell-compare-region = Vergleichsbefehle
 # Context: Name and tooltip of the screen button of the screen that has the controllers and audio; $screen is 1 or 2. Room: one line.
