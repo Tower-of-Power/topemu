@@ -23,10 +23,10 @@ Most of the shared crates asked for when #3450 was filed (at `b4124c4ff`) have a
 | IMA / DVI ADPCM (Zeebo) | **Done** | `crates/top-ima-adpcm` (`layer = "library"`, `#![no_std]`, `#![forbid(unsafe_code)]`) | None wired yet |
 | CD-ROM XA ADPCM (CD-i, PSX) | **Done** | `crates/top-xa-adpcm` (`layer = "library"`, `#![no_std]`, `#![forbid(unsafe_code)]`) | `top-cdic`, `top-machine-cdi` (`resample`), `top-psx-cdc` |
 | SP0256 speech processor (Intellivision, Odyssey²) | **Exists** | `crates/top-sp0256` (chip crate) | Shared per #3450 decision |
-| General MIDI class synthesiser (Zeebo) | **Partial** | `crates/top-smf` (SMF format 0/1 parser and clock, `layer = "library"`); no synthesiser or free wavetable exists yet | None wired yet |
-| QCELP speech (Zeebo) | **Not present** | Named only in `crates/top-zeebo/src/hardware.rs:78` and `crates/top-brew/src/limits.rs:28` | — |
+| General MIDI class synthesiser (Zeebo) | **Out of #3450** | `crates/top-smf` (SMF format 0/1 parser and clock, `layer = "library"`); synthesiser and free wavetable are owed by the Zeebo plan | None wired yet |
+| QCELP speech (Zeebo) | **Out of #3450** | Named only in `crates/top-zeebo/src/hardware.rs:78` and `crates/top-brew/src/limits.rs:28`; owed by the Zeebo plan | — |
 
-Note: `crates/top-xa-adpcm/src/lib.rs:8-9` still reads "No machine yet." even though `top-cdic`, `top-machine-cdi`, and `top-psx-cdc` already depend on it.
+Note: `crates/top-xa-adpcm/src/lib.rs:8-9` still reads "No machine uses it yet." even though `top-cdic`, `top-machine-cdi`, and `top-psx-cdc` already depend on it.
 
 ## 2. Tree census of compressed audio decoders
 
@@ -158,17 +158,25 @@ Two options for where the shared YM2610 ADPCM-A and ADPCM-B nibble helpers live:
 - Pros: zero new crates, zero new workspace members, minimal diff.
 - Cons: couples the tracker/encoder crate directly to the YM2610 chip crate rather than a pure codec library.
 
-### Step 2 migration plan (after guardian approval)
+### Guardian ruling (2026-12-25)
+
+**Option B is accepted.** `top-music` is registered in `tools/arch_lint.d/top-music.toml` (not as a `library` or `chip` crate) and already depends on `top-gb-apu` (`chip`), `top-ngp` (`family`), and `top-sound-rig` (which depends on `top-opnb`). Adding `top-opnb` to `[crates.top-music].deps` requires no lint exception.
+
+- `top-opnb` exposes public, state-free ADPCM-A and ADPCM-B nibble decode functions and their tables, adding nothing to the per-sample hot path (Neo Geo speed is tracked in #964).
+- `top-music` calls them; no savestate layout changes and bit-identical output proven by parity tests before removing the duplicates.
+- General MIDI class synthesiser and QCELP are **not** part of #3450; they remain owed by the Zeebo plan.
+- Fix the stale "No machine uses it yet." line in `crates/top-xa-adpcm/src/lib.rs:8-9`.
+
+### Step 2 migration plan
 
 One pull request per pair, no savestate layout changes:
 
-1. **PR for Pair 1 (YM2610 ADPCM-A):** introduce the chosen home, add a parity test feeding a synthetic stream covering all 16 nibble values, all 49 step indices, positive/negative predictor wraps, and out-of-range step clamps to both the old and new paths asserting bit-identical `(predictor, step)` output before removing the duplicate logic in `top-opnb/src/adpcm.rs` and `top-music/src/adpcm_a.rs`. Existing `top-opnb` and `top-music` tests pass unedited.
-2. **PR for Pair 2 (YM2610 ADPCM-B):** same pattern for `top-opnb/src/adpcm_b.rs` and `top-music/src/adpcm_b.rs`, covering all 16 nibble values, step min/max rails, and accumulator saturation. Existing `top-opnb` and `top-music` tests pass unedited.
-3. **Optional small follow-up:** update the stale doc line at `crates/top-xa-adpcm/src/lib.rs:8-9` ("No machine yet.").
+1. **PR for Pair 1 (YM2610 ADPCM-A):** expose the state-free ADPCM-A step helper and tables from `top-opnb`, add a parity test feeding a synthetic stream covering all 16 nibble values, all 49 step indices, positive/negative predictor wraps, and out-of-range step clamps to both the old and new paths asserting bit-identical `(predictor, step)` output before removing the duplicate logic in `top-music/src/adpcm_a.rs`. Existing `top-opnb` and `top-music` tests pass unedited. Add `"top-opnb"` to `tools/arch_lint.d/top-music.toml` and `crates/top-music/Cargo.toml`. (`Refs #3450`.)
+2. **PR for Pair 2 (YM2610 ADPCM-B):** same pattern for `top-opnb/src/adpcm_b.rs` and `top-music/src/adpcm_b.rs`, covering all 16 nibble values, step min/max rails, and accumulator saturation. Also update the stale doc line at `crates/top-xa-adpcm/src/lib.rs:8-9` ("No machine uses it yet."). Existing `top-opnb` and `top-music` tests pass unedited. (`Closes #3450`.)
 
-Out of scope for this census/dedup work (remain tracked separately under #3450):
+Out of scope for #3450:
 
 - Wiring `top-mpeg1-audio` into CD-i DVC, CD32 FMV, and Zeebo.
 - Wiring `top-ima-adpcm` and `top-smf` into Zeebo.
-- Implementing the General MIDI class synthesiser and free wavetable (Zeebo).
-- Implementing QCELP (Zeebo).
+- General MIDI class synthesiser and free wavetable (owed by the Zeebo plan).
+- QCELP speech decoder (owed by the Zeebo plan).
