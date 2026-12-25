@@ -188,8 +188,7 @@
 //!
 //!    An active, timed operation owns its selected chip: ignore competing
 //!    array writes and unlock/program/erase requests on that chip. A reset
-//!    write during active erase was observed to be ignored. An $F0 can
-//!    recover the tested chip from a stalled impossible program. The
+//!    write during active erase was observed to be ignored. The
 //!    related Toshiba family also has explicit suspend/resume commands
 //!    ($B0/$30); retail SNK support for them and reset during successful
 //!    program are unsettled. Keep those commands inactive unless supported
@@ -213,9 +212,22 @@
 //!    elapsed times are about 33 us for a byte program, 57.5 ms for an
 //!    8 KiB erase (53.0 to 62.5 ms over four samples) and 441 ms for a
 //!    64 KiB erase. An attempted zero-to-one program left the bit clear
-//!    and showed no DQ5 failure for roughly 18 seconds of polling
-//!    (hardware report, limited to that setup). Do not synthesize DQ5
-//!    just because a write wanted to raise a bit. Hardware deadlines
+//!    and showed no DQ5 failure for roughly 18 seconds of polling for
+//!    the requested byte (hardware report, limited to that setup). Do not
+//!    synthesize DQ5 just because a write wanted to raise a bit.
+//!
+//!    Such a program ends in the ordinary time, and the array then reads
+//!    old AND data. The World Color BIOS depends on it. When the logo
+//!    ends it programs $AA and then $55 into each of 128 bytes of the top
+//!    block. With maker ID $98 it polls after the second program for $00
+//!    or DQ5, at $FF3045–$FF304D, with no time limit. It bounds the
+//!    same wait for the other maker IDs. Consoles start 16 Mbit cartridges,
+//!    so one of the two must occur, and the report above excludes DQ5. The
+//!    report fits this rule: a poll for the requested byte never sees it,
+//!    whether the chip is busy or done. Its advice to send $F0 to a chip
+//!    stuck on such a program is not modelled (inferred from firmware, U-1354).
+//!
+//!    Hardware deadlines
 //!    should be represented in emulated system time and savestates should
 //!    preserve remaining time and poll phase. The measured times are
 //!    candidates for deterministic values on the measured operations,

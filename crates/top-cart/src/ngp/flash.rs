@@ -12,8 +12,8 @@
 //! - A timed operation keeps its deadline in absolute system ticks. A poll at
 //!   the deadline tick still sees status, because samples use the state
 //!   strictly before the tick (ADR-0019 tie table, "Timed flash completion").
-//! - A timed program that wants a zero-to-one transition clears what it can at
-//!   once and stalls with status polling until a reset write (spec §5, U-1354).
+//! - A program that wants a zero-to-one transition takes the ordinary program
+//!   time and leaves the cell AND data, like any other (spec §5, U-1354).
 
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, Pod, StateError, Stateful};
@@ -22,7 +22,8 @@ use top_state::{MemBlock, Pod, StateError, Stateful};
 const ALIAS: u32 = 0x7fff;
 const UNLOCK_1: u32 = 0x5555;
 const UNLOCK_2: u32 = 0x2aaa;
-/// Deadline marker of a stalled impossible program.
+/// Deadline of a program that never ends. No write starts one. A File saved
+/// before behaviour epoch 10 can hold it, and [`Flash::load_scalars`] ends it.
 const STALLED: u64 = u64::MAX;
 /// Largest window one select can address.
 pub const WINDOW: u32 = 0x20_0000;
@@ -437,13 +438,7 @@ impl ChipState {
         at: u64,
     ) -> Option<Effect> {
         if self.op != 0 {
-            // The busy chip owns itself. A reset recovers a stalled program.
-            if self.op == OP_PROGRAM && self.deadline == STALLED && value == 0xf0 {
-                *self = Self {
-                    locks: self.locks,
-                    ..Self::POWER_ON
-                };
-            }
+            // The busy chip owns itself.
             return None;
         }
         let alias = offset & ALIAS;
@@ -511,24 +506,18 @@ impl ChipState {
             return None;
         }
         let old = *array.get(offset as usize)?;
-        let result = old & value;
-        let effect = Effect::Program {
-            offset,
-            value: result,
-        };
         let Some(duration) = timing.program_for(chip) else {
-            return Some(effect);
+            return Some(Effect::Program {
+                offset,
+                value: old & value,
+            });
         };
         self.op = OP_PROGRAM;
         self.target = offset;
         self.data = value;
         self.poll = 0;
-        if value & !old == 0 {
-            self.deadline = at.saturating_add(duration).min(STALLED - 1);
-            return None;
-        }
-        self.deadline = STALLED;
-        Some(effect)
+        self.deadline = at.saturating_add(duration).min(STALLED - 1);
+        None
     }
 
     fn confirm(
@@ -694,10 +683,8 @@ pub struct ChipView {
     /// An erase finished and the next read returns `$FF`.
     pub acknowledge: bool,
     pub busy: Busy,
-    /// The tick the timed operation completes at. `None` when idle or stalled.
+    /// The tick the timed operation completes at. `None` when idle.
     pub deadline: Option<u64>,
-    /// A program that needs an erase first never completes (spec §5).
-    pub stalled: bool,
     /// Protected blocks, one bit per block.
     pub locks: u64,
 }
@@ -766,7 +753,7 @@ impl Flash {
     pub fn deadline(&self) -> Option<u64> {
         self.chips
             .iter()
-            .filter(|c| c.op != 0 && c.deadline != STALLED)
+            .filter(|c| c.op != 0)
             .map(|c| c.deadline)
             .min()
     }
@@ -795,14 +782,12 @@ impl Flash {
             },
             _ => Busy::Idle,
         };
-        let stalled = c.op != 0 && c.deadline == STALLED;
         Some(ChipView {
             phase,
             autoselect: c.flags & AUTOSELECT != 0,
             acknowledge: c.flags & ACK != 0,
             busy,
-            deadline: (c.op != 0 && !stalled).then_some(c.deadline),
-            stalled,
+            deadline: (c.op != 0).then_some(c.deadline),
             locks: c.locks,
         })
     }
@@ -1019,6 +1004,15 @@ impl Stateful for Flash {
     }
     fn load_scalars(&mut self, src: &Self) {
         *self = *src;
+        for chip in &mut self.chips {
+            if chip.op == OP_PROGRAM && chip.deadline == STALLED {
+                // The cell already holds the result.
+                *chip = ChipState {
+                    locks: chip.locks,
+                    ..ChipState::POWER_ON
+                };
+            }
+        }
     }
     fn validate(_: &Self, (): &()) -> Result<(), StateError> {
         Ok(())
@@ -1567,26 +1561,38 @@ mod tests {
     }
 
     #[test]
-    fn impossible_program_stalls_without_dq5_until_reset() {
+    fn a_program_that_needs_an_erase_ends_with_the_cell_and_data() {
+        // The Color BIOS programs `$AA` and then `$55` over it. On a Toshiba
+        // chip it waits for `$00` or DQ5 with no time limit (U-1355).
         let mut rig = Rig::new([Some(Chip::toshiba(Density::Mbit16)), None], SCRIPT);
-        rig.program(0x40, 0x0f, 1);
+        rig.program(0x40, 0xaa, 1);
         rig.settle(1_000);
-        // Wants to raise the cleared nibble: no deadline, no DQ5 (bit 5).
-        rig.program(0x40, 0xf0, 2_000);
-        assert!(rig.flash.busy(0));
-        assert_eq!(rig.flash.deadline(), None);
-        assert_eq!(rig.peek(0, 0x40) & 0x20, 0);
+        assert_eq!(rig.read(0, 0x40), 0xaa);
+        rig.program(0x40, 0x55, 2_000);
+        assert_eq!(rig.flash.deadline(), Some(2_100));
         for i in 0..64u8 {
-            assert_eq!(rig.read(0, 0x40) & 0x20, 0, "{i}");
+            // Status, with DQ7 the complement of the data and DQ5 clear.
+            assert_eq!(rig.read(0, 0x40) & 0xa0, 0x80, "{i}");
         }
-        rig.settle(u64::MAX - 1);
+        rig.settle(2_099);
         assert!(rig.flash.busy(0));
-        // The cell is the AND of old and data.
-        rig.put(0, 0x5555, 0xaa, 3_000);
-        assert!(rig.flash.busy(0));
-        rig.put(0, 0, 0xf0, 3_000);
+        rig.settle(2_100);
         assert!(!rig.flash.busy(0));
         assert_eq!(rig.read(0, 0x40), 0x00);
+    }
+
+    #[test]
+    fn a_program_an_older_file_left_without_an_end_is_over_after_a_load() {
+        let mut rig = Rig::new([Some(Chip::toshiba(Density::Mbit16)), None], SCRIPT);
+        rig.protect(0, 1);
+        rig.program(0x1_0040, 0x55, 1);
+        let mut old = rig.flash;
+        old.chips[0].deadline = STALLED;
+        old.check(&rig.profile, Some(1_000_000)).unwrap();
+        rig.flash.load_scalars(&old);
+        assert!(!rig.flash.busy(0));
+        assert_eq!(rig.flash.locks(0), 1);
+        assert_eq!(rig.read(0, 0x1_0040), 0xff);
     }
 
     #[test]
