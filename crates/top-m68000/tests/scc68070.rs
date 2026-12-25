@@ -246,6 +246,10 @@ fn trace_stacks_four_words_after_the_instruction() {
         step(&mut cpu, &mut bus, &Inputs::default());
     }
     assert_eq!(frame(&bus, STACK - 8), [SR | 0x8000, 0, 0x1002, 9 << 2]);
+    assert_eq!(
+        cpu.now(),
+        printed("NOP", "-", "-").0 + printed("exception", "-", "trace").0
+    );
 }
 
 #[test]
@@ -874,4 +878,33 @@ fn rts_and_a_plain_jump_run_one_clock_long() {
     assert_eq!(time(&[0x4e75]), 16);
     assert_eq!(printed("JMP", "-", "(An)").0, 7);
     assert_eq!(time(&[0x4ed0]), 8);
+}
+
+#[test]
+fn remaining_exception_times_match_the_printed_table() {
+    // Privilege violation (RTE in user mode).
+    let mut user = registers(0x4e73, 0x4e71);
+    user.sr = SR & !0x2000;
+    let (cpu, _) = both(user, &[], &Inputs::default());
+    assert_eq!(cpu.now(), printed("exception", "-", "privilege").0);
+
+    // Address error on an odd MOVE.W (A0),D3: the 4-clock aborted read plus the exception.
+    let mut odd = registers(0x3610, 0x4e71);
+    odd.a[0] = 0xff00_3001;
+    let (cpu, _) = both(odd, &[], &Inputs::default());
+    assert_eq!(cpu.now(), 4 + printed("exception", "-", "address-error").0);
+
+    // Zero divide with memory operands: 64 + EA.
+    let (base, _, _) = printed("exception", "-", "divide-by-zero");
+    for (program, mode, words) in [
+        (&[0x80d0][..], "(An)", &[(0x3000, 0)][..]),
+        (&[0x81e8, 0x0010][..], "d(An)", &[(0x3010, 0)][..]),
+    ] {
+        let regs = registers(program[0], program.get(1).copied().unwrap_or(0x4e71));
+        let mut memory: Vec<_> = (0x1000..).step_by(2).zip(program.iter().copied()).collect();
+        memory.extend_from_slice(words);
+        let (cpu, _) = both(regs, &memory, &Inputs::default());
+        let (ea, _, _) = printed("<ea>", "BW", mode);
+        assert_eq!(cpu.now(), base + ea, "divide-by-zero {mode}");
+    }
 }
