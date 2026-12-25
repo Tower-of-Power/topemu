@@ -29,8 +29,11 @@
 //! wait for the earlier write of a register that it only writes; the control
 //! registers have no latency.
 
+use alloc::{boxed::Box, vec};
+
 use top_state::{pod_enum, pod_struct};
 
+use crate::MEMORY_BYTES;
 use crate::decode::{LoadStore as Form, Op, VectorOp as V, decode, vd, vs, vt};
 
 /// Clocks until a vector register is ready.
@@ -175,10 +178,10 @@ fn move_use(op: Op, word: u32) -> Use {
 }
 
 /// The registers and the kind of one instruction.
-fn analyse(word: u32) -> Use {
+fn analyse(op: Op, word: u32) -> Use {
     let (s, t, d) = (1 << (word >> 21 & 31), 1 << vt(word), 1 << vs(word));
     let base = Use::default();
-    let mut out = match decode(word) {
+    let mut out = match op {
         Op::Rsvd | Op::Break | Op::J => base,
         Op::Sll | Op::Srl | Op::Sra => Use {
             reads: t,
@@ -256,7 +259,7 @@ fn analyse(word: u32) -> Use {
         },
         Op::Vector(op) => vector_use(op, word),
     };
-    out.branches = is_branch(decode(word));
+    out.branches = is_branch(op);
     // Register 0 is always ready.
     out.reads &= !1;
     out.writes &= !1;
@@ -287,22 +290,114 @@ const fn conflicts(first: &Use, second: &Use) -> bool {
         || first.control_writes & (second.control_reads | second.control_writes) != 0
 }
 
-/// Latest value among the registers of a mask.
-fn latest(ready: &[u64; 32], mask: u32) -> u64 {
-    ready
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| mask >> index & 1 != 0)
-        .map(|(_, clock)| *clock)
-        .max()
-        .unwrap_or(0)
+/// The registers of a mask.
+fn members(mut mask: u32) -> impl Iterator<Item = usize> {
+    core::iter::from_fn(move || {
+        let index = mask.trailing_zeros();
+        mask &= mask.wrapping_sub(1);
+        (index < 32).then_some(index as usize)
+    })
 }
 
+/// Latest value among the registers of a mask. Only the store of a transposed
+/// group reads more than two.
+fn latest(ready: &[u64; 32], mask: u32) -> u64 {
+    if mask == 0 {
+        return 0;
+    }
+    let first = mask.trailing_zeros();
+    let last = mask.ilog2();
+    if mask == 1 << first | 1 << last {
+        return ready[first as usize].max(ready[last as usize]);
+    }
+    members(mask).map(|index| ready[index]).max().unwrap_or(0)
+}
+
+/// Sets the registers of a mask. Only the load of a transposed group writes
+/// more than one.
 fn set_ready(ready: &mut [u64; 32], mask: u32, clock: u64) {
-    for (index, slot) in ready.iter_mut().enumerate() {
-        if mask >> index & 1 != 0 {
-            *slot = clock;
+    if mask == 0 {
+        return;
+    }
+    if mask.is_power_of_two() {
+        ready[mask.trailing_zeros() as usize] = clock;
+        return;
+    }
+    for index in members(mask) {
+        ready[index] = clock;
+    }
+}
+
+/// An instruction word with what follows from it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Decoded {
+    word: u32,
+    pub op: Op,
+    uses: Use,
+}
+
+impl Decoded {
+    fn new(word: u32) -> Self {
+        let op = decode(word);
+        Self {
+            word,
+            op,
+            uses: analyse(op, word),
         }
+    }
+}
+
+/// The instructions of the program, decoded. It is not state: an entry counts
+/// only while its word is the one in the instruction memory, so nothing has to
+/// drop it when that memory or the machine changes.
+#[derive(Clone, Debug)]
+pub struct Program {
+    entries: Box<[Decoded]>,
+    /// Where the instruction that ran last is, if its entry still has it.
+    last: usize,
+    /// The instruction that ran last when its entry does not have it.
+    lost: Decoded,
+}
+
+impl Default for Program {
+    fn default() -> Self {
+        let empty = Decoded::new(0);
+        Self {
+            entries: vec![empty; MEMORY_BYTES / 4].into(),
+            last: 0,
+            lost: empty,
+        }
+    }
+}
+
+impl Program {
+    const fn entry(pc: u32) -> usize {
+        pc as usize / 4 % (MEMORY_BYTES / 4)
+    }
+
+    /// The operation of `word`, which is at `pc`.
+    pub(crate) fn at(&mut self, pc: u32, word: u32) -> Op {
+        let entry = &mut self.entries[Self::entry(pc)];
+        if entry.word != word {
+            *entry = Decoded::new(word);
+        }
+        entry.op
+    }
+
+    /// The instruction `last`, which ran last, and the one at `pc`.
+    fn pair(&mut self, last: u32, pc: u32) -> (&Decoded, &Decoded) {
+        let now = Self::entry(pc);
+        let before = core::mem::replace(&mut self.last, now);
+        let kept = self.entries[before].word == last;
+        if !kept && self.lost.word != last {
+            self.lost = Decoded::new(last);
+        }
+        let first = if kept {
+            &self.entries[before]
+        } else {
+            &self.lost
+        };
+        (first, &self.entries[now])
     }
 }
 
@@ -366,14 +461,15 @@ pod_struct!(Timing {
 });
 
 impl Timing {
-    /// Counts the instruction `word` at `pc`. `jumps` tells whether it is a
-    /// branch that is taken. Returns the clocks since the last instruction: 0
-    /// for the second of a pair that does not wait.
-    pub fn count(&mut self, pc: u32, word: u32, jumps: bool) -> u32 {
-        let (first, now) = (analyse(self.last), analyse(word));
+    /// Counts the instruction at `pc`, which [`Program::at`] has seen. `jumps`
+    /// tells whether it is a branch that is taken. Returns the clocks since
+    /// the last instruction: 0 for the second of a pair that does not wait.
+    pub(crate) fn count(&mut self, program: &mut Program, pc: u32, jumps: bool) -> u32 {
+        let (first, now) = program.pair(self.last, pc);
+        let (first, word, now) = (&first.uses, now.word, &now.uses);
         let slot = matches!(self.next, Place::Slot | Place::TakenSlot);
         let target = self.next == Place::Target;
-        let pairs = self.open && !slot && first.vector != now.vector && !conflicts(&first, &now);
+        let pairs = self.open && !slot && first.vector != now.vector && !conflicts(first, now);
         let mut clock = self.clock + u64::from(!pairs) + u64::from(target);
         clock = clock
             .max(latest(&self.scalar_ready, now.reads))
@@ -402,9 +498,9 @@ impl Timing {
         self.loads = history | u8::from(now.memory.reads() || pairs && first.memory.reads());
         self.clock = clock;
         if pairs && distance > 0 {
-            self.write(&first);
+            self.write(first);
         }
-        self.write(&now);
+        self.write(now);
 
         self.open = !(pairs || slot || target && pc & 7 != 0);
         self.next = match (now.branches, jumps) {

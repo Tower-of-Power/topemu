@@ -497,6 +497,10 @@ pub trait GbPairExt: Sized {
     #[must_use]
     fn gb_pair_identity(&self) -> GbPairIdentity;
 
+    /// The boot ROM of one console. `None` when it started without one.
+    #[must_use]
+    fn gb_pair_boot_image(&self, seat: GbSeat) -> Option<&[u8]>;
+
     #[must_use]
     fn gb_pair_topology(&self) -> SerialTopology;
 
@@ -615,6 +619,11 @@ pub trait GbQuadExt: Sized {
 
     #[must_use]
     fn gb_quad_identity(&self) -> GbQuadIdentity;
+
+    /// The boot ROM of one console. `None` for an empty seat or a console that
+    /// started without one.
+    #[must_use]
+    fn gb_quad_boot_image(&self, seat: GbQuadSeat) -> Option<&[u8]>;
 
     #[must_use]
     fn gb_quad_hub(&self) -> &Dmg07Hub;

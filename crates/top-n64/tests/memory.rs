@@ -28,6 +28,13 @@ fn bytes<const N: usize>(ram: &mut Rdram, address: u32) -> [u8; N] {
     bytes
 }
 
+/// Memory with the same bytes and no errors.
+fn booted_copy(ram: &Rdram) -> Rdram {
+    let (mut copy, _) = booted(false);
+    Ram::write(&mut copy, 0, ram.bytes());
+    copy
+}
+
 #[test]
 fn the_interface_keeps_its_fields() {
     let mut ri = Ri::default();
@@ -96,6 +103,38 @@ fn the_boot_sequence_places_the_modules() {
     Ram::write(&mut ram, 0x001f_fffe, &[1, 2, 3, 4]);
     assert_eq!(ram.bytes()[0x001f_fffe..0x0020_0002], [1, 2, 3, 4]);
     assert_eq!(bytes(&mut ram, 0x001f_fffe), [1, 2, 3, 4]);
+    assert_eq!(ram.read_interface(ERROR), 0);
+}
+
+/// The fast way reads what single reads do, and leaves every address that is
+/// not plain to them.
+#[test]
+fn halfwords_in_a_row_read_like_single_ones() {
+    let (mut ram, _) = booted(false);
+    for address in (0x001f_ff00_u32..0x0020_0100).step_by(2) {
+        let value = (address >> 1).to_be_bytes();
+        let value = u16::from_be_bytes([value[2], value[3]]);
+        ram.write_half(address, value, value.to_be_bytes()[1] >> 2 & 3);
+    }
+    let mut halves = [(0, 0); 37];
+    for address in [0x001f_ff02, 0x001f_fff0, 0x001f_fff1, 0x0020_0008] {
+        assert!(ram.read_halves(address, &mut halves), "{address:x}");
+        for (at, half) in (address..).step_by(2).zip(halves) {
+            assert_eq!(ram.read_half(at), half, "{at:x}");
+        }
+    }
+    ram.write_interface(ERROR, 0);
+    let mut halves = [(0, 0); 4];
+    // Behind the last module, over its end, and an address out of range.
+    for address in [0x0040_0000, 0x003f_fffa, 0x0080_0000, 0x00ff_fff8] {
+        assert!(!ram.read_halves(address, &mut halves), "{address:x}");
+    }
+    // The second module goes to 4 MiB, so nothing follows the first.
+    ram.write_register(MODULE + (2 << 10) + 4, 2 << 27, 0);
+    assert!(ram.read_halves(0x001f_fff8, &mut halves));
+    assert!(!ram.read_halves(0x001f_fffa, &mut halves));
+    assert!(ram.read_halves(0x0040_0000, &mut halves));
+    assert_eq!(halves[0], ram.read_half(0x0040_0000));
     assert_eq!(ram.read_interface(ERROR), 0);
 }
 
@@ -205,6 +244,31 @@ fn long_writes_set_the_ninth_bits_of_short_ones() {
         }
         assert!(long.bytes() == short.bytes(), "{start:x}");
         assert!(long.ninth() == short.ninth(), "{start:x}");
+    }
+}
+
+/// Eight bytes at once are what single bytes are, across the end of a module
+/// and past the end of memory, where the read reports an error.
+#[test]
+fn eight_bytes_equal_single_ones() {
+    let (mut ram, _) = booted(false);
+    let module = 0x0020_0000;
+    let end = 2 * module;
+    for at in [module - 8, end - 8] {
+        Ram::write(&mut ram, at, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+    for start in [module - 4, end - 8, end - 4, end] {
+        let single: Vec<u8> = (start..start + 8)
+            .map(|at| bytes::<1>(&mut booted_copy(&ram), at)[0])
+            .collect();
+        assert_eq!(ram.read_interface(ERROR), 0);
+        assert_eq!(
+            TextureSource::read(&mut ram, start)[..],
+            single,
+            "{start:x}"
+        );
+        assert_eq!(ram.read_interface(ERROR) != 0, start + 8 > end, "{start:x}");
+        ram.write_interface(ERROR, 0);
     }
 }
 

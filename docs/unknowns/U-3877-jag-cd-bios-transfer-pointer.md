@@ -24,6 +24,8 @@ Atari documents nothing between the jump table and `$3E00`. Virtual Jaguar's BIO
 code loads the long at `$3074`, follows it into GPU RAM and uses the first long there as the write position
 (single-source, `src/cd/jagcd_hle.c:1683,1716,1829`). It stores the block that the title passed to the init call.
 
+The installed code of revision 4.05 answers the second half: all three init calls store the address of the title's block at `$3074`. The [module](../../crates/top-core/src/jag/cd_bios.rs) lists the fields of that block. Which of them discs read directly is still open.
+
 ## How it could be settled
 
 On stock boots of discs identified by hash, log reads of `$3072–$3077` and of the GPU RAM block passed to

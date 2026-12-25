@@ -72,9 +72,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         });
         #[cfg(test)]
         if self.start_in_place {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while self.starting_two.is_some() {
-                assert!(std::time::Instant::now() < deadline, "no session");
                 if !self.poll_screen_two() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }

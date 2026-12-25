@@ -2,7 +2,6 @@
 //! Native input and asynchronous battery I/O for the DMG-07 desk.
 
 use std::{
-    collections::BTreeSet,
     fs, io,
     num::NonZeroU64,
     path::Path,
@@ -17,19 +16,21 @@ use top_core::{
     },
 };
 use top_host_api::{
-    CoreSession, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, RunControl,
-    RunOutcome, Time, clock::ClockChoice,
+    CoreSession, ExecutionPhase, FrameOutputs, FrameRef, RunControl, RunOutcome, StateError, Time,
+    clock::ClockChoice,
 };
 use top_session::{
     EffectJournal, WriteAck,
     gb::CartClock,
     gb_quad::{GbQuadSession, gb_quad_save_filename},
 };
+use top_workbench::{Console, ReplayLaw};
 
 use crate::{
     Clock, FieldCadence, FrameReceiver, Runtime, RuntimeOptions, RuntimeSession,
-    input::{Button, Control, InputProvider},
+    input::{Button, Control, Input, InputProvider, Layout, SeatBinding},
     io_worker::SaveWorker,
+    launch::gb::link,
     session::RuntimeRewind,
 };
 
@@ -91,43 +92,20 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-struct QuadInput<I> {
-    provider: I,
-    pressed: BTreeSet<Control>,
-}
-
-impl<I: InputProvider> QuadInput<I> {
-    fn latch(&mut self, session: &mut GbQuadSession) {
-        let cut = session.cut();
-        self.provider
-            .poll(cut.edge / QUAD_DELIVERY_TICKS, &mut |change| {
-                if change.pressed {
-                    self.pressed.insert(change.control);
-                } else {
-                    self.pressed.remove(&change.control);
-                }
-            });
-        for seat in GbQuadSeat::ALL {
-            let keys = KEYS[seat as usize];
-            let slot = seat as u8;
-            let buttons = BUTTONS
-                .into_iter()
-                .zip(keys)
-                .fold(0, |mask, (button, key)| {
-                    let pressed = self.pressed.contains(&Control::Gamepad(slot, button))
-                        || self.pressed.contains(&Control::Key(key));
-                    mask | (u16::from(pressed) << (button as u8))
-                });
-            // Four independent pad levels, stamped at the current cut.
-            let _ = session.push_event(HostEvent {
-                at: Some(cut),
-                kind: HostEventKind::Pad {
-                    port: u32::from(slot),
-                    buttons,
-                },
-            });
-        }
-    }
+/// The four pads and the keys of the desk. The driver latches them, so that a
+/// movie records them and its playback shuts them out.
+pub(crate) fn desk_input(provider: impl InputProvider + 'static) -> Input {
+    let bindings = (0..).zip(KEYS).flat_map(|(seat, keys)| {
+        BUTTONS
+            .into_iter()
+            .zip(keys)
+            .flat_map(move |(button, key)| {
+                [Control::Gamepad(seat, button), Control::Key(key)]
+                    .map(|control| SeatBinding::new(control, seat, button))
+            })
+    });
+    Input::for_layout(provider, Vec::new(), Layout::GameBoy)
+        .with_seat_bindings(4, bindings.collect())
 }
 
 struct Battery {
@@ -222,15 +200,28 @@ impl Drop for Battery {
     }
 }
 
-struct LinkedGbQuad<I> {
+pub(crate) struct LinkedGbQuad {
     session: GbQuadSession,
-    input: QuadInput<I>,
     batteries: [Option<Battery>; 4],
     failures: Sender<io::Error>,
     field_start: Option<Time>,
 }
 
-impl<I: InputProvider> LinkedGbQuad<I> {
+impl LinkedGbQuad {
+    /// A quad that writes no save files.
+    pub(crate) fn without_saves(session: GbQuadSession) -> Self {
+        Self {
+            session,
+            batteries: [None, None, None, None],
+            failures: mpsc::channel().0,
+            field_start: None,
+        }
+    }
+
+    pub(crate) fn into_session(self) -> GbQuadSession {
+        self.session
+    }
+
     fn poll_batteries(&mut self) {
         set_host_time(&mut self.session);
         for seat in GbQuadSeat::ALL {
@@ -251,7 +242,19 @@ impl<I: InputProvider> LinkedGbQuad<I> {
     }
 }
 
-impl<I: InputProvider> RuntimeSession for LinkedGbQuad<I> {
+impl RuntimeSession for LinkedGbQuad {
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(link::quad_law(&self.session))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        link::quad_consoles(&self.session)
+    }
+
     fn clock_readings(&self) -> Vec<top_host_api::clock::ClockReading> {
         self.session.clock_readings()
     }
@@ -293,7 +296,6 @@ impl<I: InputProvider> RuntimeSession for LinkedGbQuad<I> {
     ) -> RunOutcome {
         if ctl.phase == ExecutionPhase::Retained {
             self.field_start = Some(self.session.cut());
-            self.input.latch(&mut self.session);
         }
         journal.run_frame(index, &mut self.session, ctl, out)
     }
@@ -348,7 +350,7 @@ impl Runtime {
                 .map(|name| folder.join(name))
         });
         let (failures, notices) = mpsc::channel();
-        options.input = None;
+        options.input = Some(desk_input(input));
         let (runtime, frames) = Self::spawn_with(clock, None, options, move |_| {
             let mut batteries = [None, None, None, None];
             for (slot, path) in batteries.iter_mut().zip(paths) {
@@ -362,10 +364,6 @@ impl Runtime {
             }
             Ok(LinkedGbQuad {
                 session,
-                input: QuadInput {
-                    provider: input,
-                    pressed: BTreeSet::new(),
-                },
                 batteries,
                 failures,
                 field_start: None,
