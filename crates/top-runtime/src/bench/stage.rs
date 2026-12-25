@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The bench thread: commands, pacing, sound and publication around the turns.
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     io,
     num::NonZeroU64,
@@ -1571,6 +1572,11 @@ impl<'a> Stage<'a> {
 
     fn seat_load(&mut self, seat: SeatIndex, bytes: Vec<u8>) -> Result<(), CommandError> {
         let refused = |error| CommandError::Load(GuardError::Load(error));
+        let unpacked = match crate::slot::open(&bytes).map_err(refused)? {
+            Cow::Owned(slot) => Some(slot),
+            Cow::Borrowed(_) => None,
+        };
+        let bytes = unpacked.unwrap_or(bytes);
         // The log of the bench owns the session's file, so it is copied out of
         // its envelope once per load. The driver has no such log and borrows it.
         let file = top_session::slot_file(&bytes).map_err(refused)?;

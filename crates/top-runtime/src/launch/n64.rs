@@ -31,7 +31,9 @@ use top_content::{
     n64::{DeclaredSave, Television, declared_save, in_console_order, television},
 };
 pub use top_core::n64::{Boot, LaunchError, Refusal, Standard};
-use top_core::n64::{CONTROLLER_PAK_BYTES, Cic, FlashModel, Launch, SaveKind, save_table};
+use top_core::n64::{
+    CONTROLLER_PAK_BYTES, Cic, FlashModel, Launch, MAX_CONTROLLER_PAK_BYTES, SaveKind, save_table,
+};
 use top_host_api::{CoreSession, HostEvent, HostEventKind, SaveId, StateError, Time};
 use top_session::{
     n64::{Fitting, N64Boot, N64Session, PORTS, SAVES, card_medium, cartridge_medium},
@@ -305,7 +307,12 @@ impl N64Game {
             let Some(store) = &mut store else {
                 break;
             };
-            let found = store.attach(id, &files, FileSize::Exactly(size))?;
+            let limit = if id == card_medium(id.at.port) {
+                FileSize::UpTo(MAX_CONTROLLER_PAK_BYTES as u64)
+            } else {
+                FileSize::Exactly(size)
+            };
+            let found = store.attach(id, &files, limit)?;
             if id == card_medium(id.at.port) {
                 cards[id.at.port as usize] = found.memory;
             } else {
@@ -593,6 +600,18 @@ pub(crate) mod tests {
         fs::write(&save, [5; 2048]).unwrap();
         let error = start().err().unwrap().to_string();
         assert!(error.contains("2048") && error.contains("512"), "{error}");
+
+        // A two-bank (64 KiB) Controller Pak loads and retains both banks.
+        fs::write(&save, [5; 512]).unwrap();
+        let mut two_banks = vec![1; CONTROLLER_PAK_BYTES];
+        two_banks.extend(vec![2; CONTROLLER_PAK_BYTES]);
+        fs::write(&card, &two_banks).unwrap();
+        let game = start().unwrap();
+        assert_eq!(game.session.controller_pak(0), Some(&two_banks[..]));
+
+        // A non-multiple of the bank size is refused.
+        fs::write(&card, vec![1; CONTROLLER_PAK_BYTES + 1]).unwrap();
+        assert!(start().is_err());
     }
 
     #[test]

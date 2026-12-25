@@ -1048,20 +1048,99 @@
 //! visibility differ is U-2468 and needs a hardware witness; no difference is
 //! proposed without one.
 //!
-//! ### 9.7 LSPC2 PAL (documented only)
+//! ### 9.7 LSPC2 PAL
 //!
-//! Nothing here is implemented and no cartridge profile ships PAL. The LSPC2-A2
-//! has a PAL/NTSC pin latched at reset (wiki \[36]). PAL has 312 lines, so the
-//! field is 384 × 312 dots, with the 16 border lines above and below active, which
-//! gives a 320 × 256 aperture (wiki \[24], \[41]). At the AES crystal that is
-//! 24,167,829 ÷ 4 ÷ 384 ÷ 312 = 50.4303 Hz (the wiki prints 50.429; the difference
-//! is rounding). The AES video clock cleaner divides the main clock against the
-//! colour burst, which is analogue and has no digital effect (wiki Video PLL).
-//! Bit 0 of the $3C000E write stops the timer during the first and last 16 lines in
-//! PAL (wiki \[13]), and the polarity of the PAL flag in the LSPCMODE read
-//! conflicts between the SNK manual and the other sources (§5.1). MAME and Geolith
-//! model NTSC only, so there is no oracle. U-2469. A PAL board row is a later item
-//! (issue #975).
+//! The LSPC2-A2 has a `PAL/NTSC` (`VMODE`) pin latched at reset (wiki \[36],
+//! `NeoGeoFPGA-sim@c08fb1fb` \[48], `NeoGeo_MiSTer@ffaab14c` \[49]). Selecting
+//! PAL (`VMODE = 1`) leaves the horizontal line geometry at 384 dots (1,536
+//! master clocks per line, 4 master clocks per dot) and widens the vertical
+//! counter and active aperture:
+//!
+//! ```text
+//! Field / signal        NTSC (VMODE = 0)                PAL (VMODE = 1)
+//! RASTERC reload value  $0F8 (248)                      $0C8 (200)
+//! RASTERC range         $0F8–$1FF (264 lines)           $0C8–$1FF (312 lines)
+//! Total dots / mclk     101,376 / 405,504               119,808 / 479,232
+//! Active aperture       320 × 224 ($110–$1EF)           320 × 256 ($100–$1FF)
+//! Top / bottom borders  16 + 16 lines, blanked          16 + 16 lines, active
+//! VBlank (BNK = 1)      $1F0–$1FF and $0F8–$10F (40)    $0C8–$0FF (56 lines)
+//! VSYNC                 $0F8–$0FF (8 lines)             ~$0D8–$0DF (8 lines; flip-flop phase open)
+//! LSPCMODE ($3C0006) b3 0                               1
+//! Auto-animation clock  $0FF → $100 (RASTERC\[8] rise)  $0FF → $100 (RASTERC\[8] rise)
+//! MODE b6 timer reload  $1F0 (BNKB falling edge)        $0C8 (BNKB falling edge)
+//! VBlank IRQ source     BNK rising edge ($1EF → $1F0)   BNK rising edge ($1FF → $0C8)
+//! REG_TIMERSTOP b0      no effect                       pauses dot timer while V ∈ [$0D0, $0FF] (48 lines)
+//! ```
+//!
+//! **Line count and vertical counter (`consensus` die-traced + wiki).** The two
+//! 4-bit raster counter stages load `{3'b011, ~VMODE, ~VMODE, 3'b100}` (with
+//! `RASTERC[0]` driven by the line toggle) whenever the counter wraps past
+//! `$1FF` (\[48] `Video/videosync.v:63-67`, \[49] `rtl/video/videosync.v:123-139`).
+//! That gives `$0F8..=$1FF` (264 lines) when `VMODE = 0` and `$0C8..=$1FF`
+//! (312 lines) when `VMODE = 1`. The 48 extra PAL lines appear at the start of
+//! vertical blanking before `$100`.
+//!
+//! **Visible window and vertical blank (`consensus` die-traced + wiki).** In
+//! PAL, `BNKB` equals `RASTERC[8]` and `BNK` is its complement (\[48]
+//! `Video/videosync.v:85-88`, \[49] `rtl/video/videosync.v:177-180`). Vertical
+//! blanking therefore covers all 56 lines `$0C8..=$0FF`, and all 256 lines
+//! `$100..=$1FF` are active: the 16 top-border lines (`$100..=$10F`), the 224
+//! standard lines (`$110..=$1EF`), and the 16 bottom-border lines
+//! (`$1F0..=$1FF`), matching the wiki's 320 × 256 active frame (\[24], \[41]).
+//! Using the same `logical_y = V − $100` coordinate mapping as NTSC exposes all
+//! 32 fix tilemap rows (0–31) and keeps sprite `SCB3` Y coordinates aligned
+//! with NTSC (`$110` remains `logical_y = 16`). `VSYNC` is gated from
+//! `RASTERC[8]`, `RASTERC[5]` and `RASTERC[4:3]` and delayed through two
+//! flip-flops, placing an 8-line sync pulse around `$0D8..=$0DF`; the exact
+//! single-line edge phase depends on reset `FLIP` polarity and remains open in
+//! U-2469.
+//!
+//! **Status register flag polarity (`consensus` die-traced + wiki + Geolith).**
+//! `REG_LSPCMODE` (`$3C0006`) reads `{RASTERC[8:0], 3'b0, VMODE, AA_COUNT[2:0]}`
+//! (\[48] `Video/lspc_regs.v:83`), placing `0` for NTSC and `1` for PAL in bit 3.
+//! SNK's manual reverses this polarity (§5.1).
+//!
+//! **Vertical interrupt, auto-animation, and timer reload points (`single-source`
+//! die-traced, corroborated by NTSC contract).** Because `BNKB = RASTERC[8]`
+//! in PAL, `BNK` rises (triggering the `VBlank` IRQ latch) and `BNKB` falls
+//! (triggering the `MODE` bit 6 `RELOAD_MODE1` one-shot) at the `$1FF → $0C8`
+//! boundary (\[48] `Video/timer.v:71-76`, \[49] `rtl/video/lspc_timer.v:121-143`,
+//! \[48] `Video/lspc2_a2.v`). Placing the PAL field cut at physical line 0
+//! (`V = $0C8`) aligns the field boundary with that edge: `VBlank` IRQ at label
+//! 58 of `$0C8`, `MODE` bit 6 reload at label 1,146 of `$0C8`, auto-animation
+//! clock at label 58 of line 56 (`V = $100`, the rising
+//! edge of `RASTERC[8]`, \[48] `Video/autoanim.v`), and priming sprite
+//! preparation on lines 54 and 55 (`V = $0FE, $0FF`). Raising `MODE` bit 6
+//! while readable `V < $100` (inside PAL VBlank) reloads immediately.
+//!
+//! **PAL timer-stop switch (`$3C000E` bit 0; `consensus` of two die-traced
+//! models, diverges from wiki prose).** Both \[48] (`Video/timer.v:88-92`,
+//! `Video/lspc_regs.v:139`) and \[49] (`rtl/video/lspc_timer.v:154-157`,
+//! `rtl/video/lspc_regs.v`) gate the 32-bit dot timer off when `VMODE = 1`,
+//! the latched `$3C000E` bit 0 is `1`, `RASTERC[8] = 0`, and `RASTERC[5:4] ≠ 00`.
+//! That pauses the counter across `$0D0..=$0FF`: **48 lines (18,432 dots)**,
+//! leaving exactly `312 − 48 = 264` active timer lines (**101,376 dots**) per
+//! PAL field — the same active dot count as an NTSC field. The wiki prose
+//! (\[13]) describes "the first and last 16 lines (32 total)", which disagrees
+//! with the die-traced gate equation and is recorded in U-2469. Note that
+//! \[48] wires the flip-flop's inverted output `nQ` into the un-inverted gate
+//! input while \[49] corrects the naming to `Q` with `~TIMER_STOP`; both yield
+//! the same observable rule (writing bit 0 = `1` enables the pause; reset
+//! clears it to `0`).
+//!
+//! **Field rate and audio rate relation (AES crystal).** On the documented
+//! 24,167,829 Hz AES crystal (\[39], U-2406, U-2478), `DomainId::NgAes` ticks
+//! at `386,685,264,000` Hz (16,000 ticks per master clock). One PAL field is
+//! `312 × 384 × 4 = 479,232` master clocks = `7,667,712,000` ticks, giving the
+//! exact reduced rational field rate
+//! `24,167,829 / 479,232 = 8,055,943 / 159,744` fields/s (≈ 50.430332 Hz; the
+//! wiki rounds to 50.429). The 48 kHz audio output pair period is unchanged at
+//! `386,685,264,000 / 48,000 = 8,055,943` ticks (≈ 951.808 stereo pairs per PAL
+//! field). The AES video clock cleaner divides the main clock against the colour
+//! burst, which is analogue and has no digital effect (wiki Video PLL \[26]).
+//! MAME and Geolith model NTSC only, so there is no emulator oracle. U-2469.
+//! Enabling `BoardVariant::AesPal` at variant resolution and exposing it in the
+//! desktop remain the follow-up for #975.
 //!
 //! ### 9.8 RGB DAC levels per board
 //!
@@ -1157,7 +1236,7 @@
 //! - U-2466 — Banked fix: initial bank, latch timing, which VRAM state a mid-frame write acts on, and rows covered by a switch (§9.4)
 //! - U-2467 — Serializer placement per board and cartridge, and any observable difference between PRO-CT0, NEO-ZMC2 and NEO-CMC (§9.5)
 //! - U-2468 — Behavioural differences of the first-generation LSPC-A0 chipset (§9.6)
-//! - U-2469 — LSPC2 PAL mode: flag polarity, timer stop, geometry and rates (§9.7, documented only)
+//! - U-2469 — LSPC2 PAL mode: `REG_TIMERSTOP` 48-line die-traced window vs wiki 32-line prose, exact PAL `VSYNC` edge phase, and real-hardware confirmation of PAL `VBlank` IRQ / `MODE` bit 6 reload phase (§9.7)
 //! - U-2476 — Board RGB DAC chain, the AES output divider and palette byte-write lanes on cartridges (§9.8)
 //! - U-2478 — AES crystal value and clock phase relations, shared with the OPNB header (§9.1)
 //! - U-2479 — Power-on and timing of the board and cartridge fix-source switch (§9.4)
@@ -1294,6 +1373,15 @@
 //! 47. NEO-CDM4-1 board,
 //!     [NEO-CDM4-1 board](https://wiki.neogeodev.org/index.php?title=NEO-CDM4-1_board&oldid=5319)
 //!
+//! 48. `NeoGeoFPGA-sim` (die-traced LSPC2-A2 simulation),
+//!     [`c08fb1fb`](https://github.com/neogeodev/NeoGeoFPGA-sim/tree/c08fb1fbae8ccbca88277893721c0d68f5043411)
+//!     (`Video/videosync.v`, `Video/lspc_regs.v`, `Video/timer.v`, `Video/autoanim.v`,
+//!     `Video/lspc2_a2.v`, `System/irq.v`)
+//!
+//! 49. `NeoGeo_MiSTer` (synchronous rewrite of `NeoGeoFPGA-sim`),
+//!     [`ffaab14c`](https://github.com/MiSTer-devel/NeoGeo_MiSTer/tree/ffaab14c)
+//!     (`rtl/video/videosync.v`, `rtl/video/lspc_regs.v`, `rtl/video/lspc_timer.v`)
+//!
 //! [U-0731]: archived source
 //! [U-0730]: archived source
 //! [U-0733]: archived source
@@ -1325,7 +1413,8 @@ pub use palette::{Lanes, PaletteRam};
 use raster::Raster;
 pub use raster::{
     Beam, DOTS, Events, FIELD_CUT_LINE, FIRST_VISIBLE_DOT, FIRST_VISIBLE_LINE, LINE_SAMPLE, LINES,
-    V_ADVANCE,
+    NTSC_V_START, PAL_FIELD_CUT_LINE, PAL_FIRST_VISIBLE_LINE, PAL_LINES, PAL_TIMER_STOP_END_LINE,
+    PAL_TIMER_STOP_START_LINE, PAL_V_START, PAL_VSYNC_END_LINE, PAL_VSYNC_START_LINE, V_ADVANCE,
 };
 
 /// Latches a debugger may read without strobing a port.
@@ -1355,12 +1444,13 @@ pub struct Controls {
     pub mode_read: u16,
     pub beam: Beam,
 }
-use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
+use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, file, pod_struct};
 #[cfg(test)]
 use top_time::NgcdTimebase as Grid;
 
 pub const WIDTH: usize = 320;
 pub const HEIGHT: usize = 224;
+pub const PAL_HEIGHT: usize = 256;
 pub const SPRITE_BYTES: usize = 0x40_0000;
 pub const FIX_BYTES: usize = 0x2_0000;
 pub const ZOOM_BYTES: usize = 0x1_0000;
@@ -1445,23 +1535,38 @@ pub enum Signal {
 
 /// Borrowed row-major digital aperture. A pixel with no output history is blank.
 #[derive(Clone, Copy)]
-pub struct Surface<'a>(&'a [u8]);
+pub struct Surface<'a> {
+    bytes: &'a [u8],
+    height: usize,
+}
 
 impl Surface<'_> {
+    /// Active aperture width in pixels (320 on both NTSC and PAL).
+    #[must_use]
+    pub const fn width(self) -> usize {
+        WIDTH
+    }
+
+    /// Active aperture height in pixels (224 NTSC, 256 PAL).
+    #[must_use]
+    pub const fn height(self) -> usize {
+        self.height
+    }
+
     #[must_use]
     pub fn pixel(self, x: usize, y: usize) -> Option<Pixel> {
-        (x < WIDTH && y < HEIGHT)
-            .then(|| decode_pixel(&self.0[(y * WIDTH + x) * PIXEL_BYTES..]))
+        (x < WIDTH && y < self.height)
+            .then(|| decode_pixel(&self.bytes[(y * WIDTH + x) * PIXEL_BYTES..]))
             .flatten()
     }
 
     pub fn pixels(&self) -> impl ExactSizeIterator<Item = Option<Pixel>> + '_ {
-        self.0.chunks_exact(PIXEL_BYTES).map(decode_pixel)
+        self.bytes.chunks_exact(PIXEL_BYTES).map(decode_pixel)
     }
 
     #[must_use]
     pub fn digest(self) -> u64 {
-        top_state::xxh64(0, self.0)
+        top_state::xxh64(0, self.bytes)
     }
 }
 
@@ -1489,14 +1594,84 @@ pub struct Scalars {
     sprite_disabled: bool,
     fix_disabled: bool,
     selected: bool,
+    timer_stop: bool,
 }
 
 pod_struct!(Scalars {
     1 => raster: Raster, 2 => address: u16, 3 => modulo: u16, 4 => last_address: Option<u64>,
     5 => last_write: Option<u64>, 6 => bank: bool, 7 => shadow: bool,
     8 => video_enabled: bool, 9 => sprite_disabled: bool, 10 => fix_disabled: bool,
+    11 => selected: bool, 12 => timer_stop: bool,
+});
+
+/// `LSPC` v1, before `REG_TIMERSTOP` (`$3C000E` bit 0) was stored.
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // Matches the v1 wire layout.
+pub struct ScalarsV1 {
+    raster: Raster,
+    address: u16,
+    modulo: u16,
+    last_address: Option<u64>,
+    last_write: Option<u64>,
+    bank: bool,
+    shadow: bool,
+    video_enabled: bool,
+    sprite_disabled: bool,
+    fix_disabled: bool,
+    selected: bool,
+}
+
+pod_struct!(ScalarsV1 {
+    1 => raster: Raster, 2 => address: u16, 3 => modulo: u16, 4 => last_address: Option<u64>,
+    5 => last_write: Option<u64>, 6 => bank: bool, 7 => shadow: bool,
+    8 => video_enabled: bool, 9 => sprite_disabled: bool, 10 => fix_disabled: bool,
     11 => selected: bool,
 });
+
+const V1_FILE_SCHEMA: file::Schema<ScalarsV1> = file::Schema {
+    tag: Lspc::CHUNK,
+    version: 1,
+    previous: None,
+};
+
+fn upgrade_scalars_v1(prior: file::Prior<'_>, out: &mut Scalars) -> Result<(), file::Error> {
+    let mut old = ScalarsV1 {
+        raster: out.raster,
+        address: out.address,
+        modulo: out.modulo,
+        last_address: out.last_address,
+        last_write: out.last_write,
+        bank: out.bank,
+        shadow: out.shadow,
+        video_enabled: out.video_enabled,
+        sprite_disabled: out.sprite_disabled,
+        fix_disabled: out.fix_disabled,
+        selected: out.selected,
+    };
+    prior.decode(&V1_FILE_SCHEMA, &mut old)?;
+    *out = Scalars {
+        raster: old.raster,
+        address: old.address,
+        modulo: old.modulo,
+        last_address: old.last_address,
+        last_write: old.last_write,
+        bank: old.bank,
+        shadow: old.shadow,
+        video_enabled: old.video_enabled,
+        sprite_disabled: old.sprite_disabled,
+        fix_disabled: old.fix_disabled,
+        selected: old.selected,
+        timer_stop: false,
+    };
+    Ok(())
+}
+
+/// File chunk schema for `LSPC` v2 with automatic migration from v1 (`timer_stop = false`).
+pub const FILE_SCHEMA: file::Schema<Scalars> = file::Schema {
+    tag: Lspc::CHUNK,
+    version: Lspc::VERSION,
+    previous: Some(upgrade_scalars_v1),
+};
 
 impl Scalars {
     const fn timer_deadline_on_grid(&self, grid: BoardGrid) -> bool {
@@ -1552,7 +1727,7 @@ impl Lspc {
             vram: block(1, VRAM_BYTES),
             palette: PaletteRam::new(PATH),
             prepared: block(3, 2 * WIDTH * 2),
-            picture: block(4, WIDTH * HEIGHT * PIXEL_BYTES),
+            picture: block(4, WIDTH * grid.active_height() * PIXEL_BYTES),
         }
     }
 
@@ -1579,7 +1754,10 @@ impl Lspc {
 
     #[must_use]
     pub fn surface(&self) -> Surface<'_> {
-        Surface(self.picture.bytes())
+        Surface {
+            bytes: self.picture.bytes(),
+            height: self.grid.active_height(),
+        }
     }
 
     /// The latches and the beam at `at`, without moving the address, the modulo
@@ -1609,12 +1787,12 @@ impl Lspc {
     pub fn signal(&self, at: u64) -> (Beam, Signal) {
         let beam = Beam::on(self.grid, at);
         let x = beam.h.checked_sub(FIRST_VISIBLE_DOT);
-        let y = beam.line.checked_sub(FIRST_VISIBLE_LINE);
+        let y = beam.line.checked_sub(self.grid.first_visible_line());
         let signal = if beam.vblank || beam.vsync || beam.hsync {
             Signal::Blank
         } else if let (Some(x), Some(y)) = (x, y)
             && x < WIDTH
-            && y < HEIGHT
+            && y < self.grid.active_height()
         {
             Signal::Active(self.surface().pixel(x, y))
         } else {
@@ -1639,6 +1817,12 @@ impl Lspc {
     #[must_use]
     pub const fn bank(&self) -> bool {
         self.state.bank
+    }
+
+    /// Latched `REG_TIMERSTOP` (`$3C000E` bit 0). Stored on both standards; acts only in PAL.
+    #[must_use]
+    pub const fn timer_stop(&self) -> bool {
+        self.state.timer_stop
     }
 
     pub fn enable_video(&mut self, enabled: bool) {
@@ -1746,10 +1930,26 @@ impl Lspc {
                 self.state.last_write = Some(at);
             }
             4 => self.state.modulo = value,
-            6 => self.state.raster.mode_write(self.grid, at, value),
+            6 => {
+                self.state
+                    .raster
+                    .mode_write_with_stop(self.grid, at, value, self.state.timer_stop);
+            }
             8 => self.state.raster.timer_high(value),
-            10 => self.state.raster.timer_low(self.grid, at, value),
+            10 => {
+                self.state
+                    .raster
+                    .timer_low_with_stop(self.grid, at, value, self.state.timer_stop);
+            }
             12 => return value,
+            14 => {
+                let next = value & 1 != 0;
+                let prev = self.state.timer_stop;
+                self.state.timer_stop = next;
+                self.state
+                    .raster
+                    .timer_stop_changed(self.grid, at, prev, next);
+            }
             _ => {}
         }
         0
@@ -1780,8 +1980,10 @@ impl Lspc {
         render_scope: impl FnOnce() -> R,
     ) -> Events {
         let grid = self.grid;
+        let timer_stop = self.state.timer_stop;
         let raster = &mut self.state.raster;
-        let events = grid.specialized(|grid| raster.service(grid, at, timing_scope));
+        let events =
+            grid.specialized(|grid| raster.service_with_stop(grid, at, timer_stop, timing_scope));
         let render_line = if self.state.video_enabled {
             grid.specialized(|grid| {
                 (at % grid.line() == grid.line_sample()).then(|| raster::line(grid, at))
@@ -1791,7 +1993,7 @@ impl Lspc {
         };
         if let Some(line) = render_line {
             let _scope = render_scope();
-            self.render_slot(line, fetch);
+            grid.specialized(|grid| self.render_slot(grid, line, fetch));
         }
         events
     }
@@ -1818,6 +2020,7 @@ fn reset_scalars(grid: BoardGrid, at: u64) -> Scalars {
         sprite_disabled: false,
         fix_disabled: false,
         selected: false,
+        timer_stop: false,
     }
 }
 
@@ -1829,7 +2032,7 @@ impl Stateful for Lspc {
     type Scalars = Scalars;
     type Config = BoardGrid;
     const CHUNK: [u8; 4] = *b"LSPC";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &BoardGrid {
         &self.grid
