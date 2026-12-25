@@ -137,7 +137,7 @@ Interrupts: Holly presents three encoded levels to the SH-4's IRL pins. A normal
 
 Both are required. The boot ROM (2 MiB) holds the start-up animation, the system menu, the disc check and the system calls that programs reach through vectors in low RAM (GD-ROM, flash, font, miscellaneous). No free replacement of it exists that boots retail discs; the emulators that run without it replace the system calls with host code, which the owner's rule excludes. The flash ROM (128 KiB) holds the console region, language and broadcast standard in its factory partition and the user's settings; a blank image is not accepted by the boot ROM, so the family builds a valid image for the chosen region (its layout is documented in R9 and R11) instead of asking for a dump. Decision D11 of the plan.
 
-Known boot ROM revisions (`consensus`, R10): 1.004 (first Japanese consoles), 1.01c, 1.01d (the common one, all regions), 1.01e, 1.022 (last consoles, without MIL-CD boot). Region is not in the boot ROM but in the flash. The SHA-1 of a revision is pinned in `crates/top-dc/src/firmware.rs` once an image of it was identified in the project's firmware pool. That is 1.01d so far; the others are U-5281.
+Known boot ROM revisions (`consensus`, R10): 1.004 (first Japanese consoles), 1.01c, 1.01d (the common one, all regions), 1.01e, 1.022 (last consoles, without MIL-CD boot). Region is not in the boot ROM but in the flash. The SHA-1 of a revision is pinned in `crates/top-dc/src/firmware.rs` once an image of it was identified in the project's firmware pool. That is 1.01d so far; the others stay open in U-5281.
 
 ## Maple bus and its devices
 

@@ -12,13 +12,18 @@
 //!
 //! 1. A revision is in the list when an image of it was read. The image of
 //!    revision 1.01d has `Ver.1.01d` in the text at offset `7B0`, with a
-//!    copyright of 1998 and 1999. (measured on the file)
-//! 2. All regions use the same image. The region is in the flash ROM. (crate
-//!    quirk 5)
+//!    copyright of 1998 and 1999. (\[1], confidence high)
+//! 2. All regions use the same image. The region is in the flash ROM. (\[2]
+//!    for both, confidence medium)
 //!
 //! ## Known unknowns
 //!
 //! U-5281: the images of the other revisions.
+//!
+//! ## References
+//!
+//! 1. The image with the SHA-1 in [`BOOT_ROMS`], read on 2026-12-25.
+//! 2. `docs/research/dc/README.md`, "Boot ROM and flash ROM", and its source R10.
 
 /// A known revision of the boot ROM.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,7 +34,7 @@ pub struct BootRom {
     pub sha1: &'static str,
 }
 
-/// The revisions that a console starts with.
+/// The boot ROM revisions that have been identified.
 pub const BOOT_ROMS: [BootRom; 1] = [BootRom {
     revision: "1.01d",
     sha1: "8951d1bb219ab2ff8583033d2119c899cc81f18c",
