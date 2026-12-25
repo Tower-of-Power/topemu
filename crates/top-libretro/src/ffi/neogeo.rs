@@ -28,7 +28,8 @@
 //! - `neogeo_bios`: `auto` | `stock` | `universe` | `debug` (advertised with
 //!   `EnhancementClass::MachineAltering` at the libretro option layer so
 //!   Universe/debug choices stay outside Hardcore, matching `top_ngcd_bios`).
-//! - `neogeo_rtc`: `host` | `fixed` (MVS uPD4990A seed policy; ignored on AES).
+//! - `neogeo_rtc`: `host` | `fixed` (where the MVS calendar starts; ignored on
+//!   AES). This library knows no time zone, so a new cabinet starts at UTC.
 //! - Boot-class MVS DIPs (next load): `neogeo_dip_setting` (SW1),
 //!   `neogeo_dip_chutes` (SW2), `neogeo_dip_controller` (SW3),
 //!   `neogeo_dip_comm_id` (SW4–5), `neogeo_dip_link` (SW6).
@@ -121,10 +122,11 @@ use top_core::neogeo::prelude::*;
 use top_core::{
     System,
     neogeo::{
-        Board, BoardVariant, CabinetBoot, CardBoot, Firmware, RtcPolicy, Upd4990a, VIDEO_HEIGHT,
-        VIDEO_WIDTH, mvs::BACKUP_RAM_BASE,
+        Board, BoardVariant, CabinetBoot, CardBoot, Firmware, VIDEO_HEIGHT, VIDEO_WIDTH,
+        mvs::BACKUP_RAM_BASE,
     },
 };
+use top_host_api::clock::{ClockChoice, HostInstant};
 use top_host_api::{
     CoreSession, EffectKind, EnhancementClass, FrameRef, HostEvent, HostEventKind, OptionDef,
     OptionValue,
@@ -137,10 +139,10 @@ use top_session::{
     NEOGEO_CROP_304_KEY, NEOGEO_DIP_CABINET, NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY,
     NEOGEO_DIP_CONTROLLER_KEY, NEOGEO_DIP_FREE_PLAY, NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE,
     NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_ENABLE, NEOGEO_DIP_LINK_ID, NEOGEO_DIP_LINK_KEY,
-    NEOGEO_DIP_MAHJONG, NEOGEO_DIP_SETTING_KEY, NEOGEO_DIP_SETTING_MODE, NEOGEO_REGION_KEY,
-    NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoCalendar, NeoGeoFirmwareClass, NeoGeoOpenRequest,
-    NeoGeoRtcChoice, NeoGeoRtcOrigin, NeoGeoRtcSeed, NeoGeoSession, ResolvedNeoGeoSettings,
-    neogeo_open_saves, neogeo_option_schema,
+    NEOGEO_DIP_MAHJONG, NEOGEO_DIP_SETTING_KEY, NEOGEO_DIP_SETTING_MODE, NEOGEO_FIXED_CLOCK,
+    NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoFirmwareClass,
+    NeoGeoOpenRequest, NeoGeoRtcSeed, NeoGeoSession, ResolvedNeoGeoSettings, neogeo_open_saves,
+    neogeo_option_schema,
 };
 
 use super::{Core, Environment, Session, abi, message, ngcd, options};
@@ -164,8 +166,6 @@ const CROP_MARGIN_PX: usize = (VIDEO_WIDTH - CROP_WIDTH) / 2;
 const DEFAULT_CABINET_ID: CabinetId = CabinetId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
 /// Default memory card user object ID (matches DESK PR #1252).
 const DEFAULT_CARD_ID: CardId = CardId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-/// Fixed calendar used when `neogeo_rtc = "fixed"` (2026-01-01 00:00:00 UTC).
-const FIXED_CALENDAR_UNIX: u64 = 1_767_225_600;
 
 /// Transactional persistence store rooted at `<save_dir>/neogeo/`.
 pub(super) type PersistStore = Store<FsFiles>;
@@ -764,10 +764,11 @@ fn parse_run_ahead(value: Option<&str>) -> Option<NonZeroU8> {
         .filter(|d| d.get() <= 2)
 }
 
+/// The host's time in seconds since the Unix epoch, or 0 if it is not known.
 fn host_unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(FIXED_CALENDAR_UNIX, |d| d.as_secs())
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Apply live core option changes during `retro_run` and return the current
@@ -816,6 +817,8 @@ pub(super) fn pump_saves(
     session: &mut NeoGeoSession,
     store: &mut PersistStore,
 ) {
+    // For the stamp of the next field.
+    session.set_save_anchor(host_unix_now());
     let result = {
         let Some(saves) = session.saves_mut() else {
             return;
@@ -890,15 +893,23 @@ impl Core {
         let (firmware, bios_entry, bios_sha256) =
             load_firmware(self.environment, board, region_pref, bios_pref)?;
         let dips = dip_byte(self.environment);
-        let fixed_clock =
-            options::variable(self.environment, NEOGEO_RTC_KEY).as_deref() == Some("fixed");
+        let now = host_unix_now();
+        let clock =
+            if options::variable(self.environment, NEOGEO_RTC_KEY).as_deref() == Some("fixed") {
+                NEOGEO_FIXED_CLOCK
+            } else {
+                // A library has no local zone to add.
+                ClockChoice::Host(HostInstant {
+                    utc: now,
+                    offset_seconds: 0,
+                })
+            };
         let run_ahead =
             parse_run_ahead(options::variable(self.environment, NEOGEO_RUN_AHEAD_KEY).as_deref());
         let crop_304 = crop_304_enabled(self.environment);
         let settings = ResolvedNeoGeoSettings {
             board,
             firmware_class: firmware_class(bios_entry),
-            rtc_origin: NeoGeoRtcOrigin::Default,
             recipe_supported,
             enhanced_options: false,
         };
@@ -913,57 +924,36 @@ impl Core {
             let loaded = store
                 .load(cabinet_id, card_id, &[])
                 .map_err(|e| format!("Failed to load Neo Geo save store: {e:?}"))?;
-            let now = host_unix_now();
-            let rtc = if fixed_clock {
-                NeoGeoRtcChoice::Fixed(NeoGeoCalendar::from_unix(FIXED_CALENDAR_UNIX))
-            } else {
-                NeoGeoRtcChoice::Host {
-                    now,
-                    calendar: NeoGeoCalendar::from_unix(now),
-                }
-            };
             let request = NeoGeoOpenRequest {
                 board,
                 bios_sha256,
                 cabinet_id,
                 card_id,
                 loaded: &loaded,
-                rtc,
+                clock,
                 bios_policy: BiosChangePolicy::Keep,
                 fit: variant.fit(),
                 dips,
             };
             let start = neogeo_open_saves(&request)
                 .map_err(|e| format!("Failed to open Neo Geo saves: {e:?}"))?;
-            let session = NeoGeoSession::boot_variant_with_saves(
+            let mut session = NeoGeoSession::boot_variant_with_saves(
                 variant, firmware, core_cart, start, settings,
             )
             .map_err(|e| e.to_string())?;
+            session.set_save_anchor(now);
             (session, Some(store))
         } else {
             let (cabinet, rtc_seed) = if board == Board::Mvs {
-                let (policy, start_secs) = if fixed_clock {
-                    (RtcPolicy::Fixed, FIXED_CALENDAR_UNIX)
-                } else {
-                    (RtcPolicy::Virgin, host_unix_now())
-                };
-                let start_calendar = NeoGeoCalendar::from_unix(start_secs);
-                let rtc = Upd4990a::start(start_calendar, 0);
+                let seed = NeoGeoRtcSeed::new(clock);
                 (
                     CabinetBoot {
                         fit: variant.fit(),
                         dips,
-                        rtc_policy: policy,
-                        rtc,
+                        rtc: seed.rtc,
                         backup: None,
                     },
-                    Some(NeoGeoRtcSeed {
-                        policy,
-                        start_calendar,
-                        phase_ticks: 0,
-                        applied_off_seconds: 0,
-                        rtc,
-                    }),
+                    Some(seed),
                 )
             } else {
                 (CabinetBoot::default(), None)
@@ -1218,8 +1208,7 @@ mod tests {
                 CabinetBoot {
                     fit: variant.fit(),
                     dips: 0xff,
-                    rtc_policy: RtcPolicy::Fixed,
-                    rtc: Upd4990a::start(NeoGeoCalendar::from_unix(FIXED_CALENDAR_UNIX), 0),
+                    rtc: NeoGeoRtcSeed::new(NEOGEO_FIXED_CLOCK).rtc,
                     backup: None,
                 }
             } else {
@@ -1234,11 +1223,7 @@ mod tests {
                 NonZeroU64::MIN,
             )
             .expect("boot synthetic Neo Geo");
-            let settings = ResolvedNeoGeoSettings::new(
-                board,
-                NeoGeoFirmwareClass::Stock,
-                NeoGeoRtcOrigin::Default,
-            );
+            let settings = ResolvedNeoGeoSettings::new(board, NeoGeoFirmwareClass::Stock);
             let session =
                 NeoGeoSession::from_neogeo_system_with_saves(system, None, None, None, settings);
             let mut core = Core {

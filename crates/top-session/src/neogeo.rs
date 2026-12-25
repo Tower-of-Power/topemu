@@ -37,6 +37,7 @@ use top_core::{
     },
     profile::{Callbacks, Hooks, SampleState, Stage},
 };
+use top_host_api::clock::ClockSource;
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
     DeviceFault, Diagnostic, Effect, EffectKind, EnhancementClass, EventError, ExecutionPhase,
@@ -169,48 +170,21 @@ impl NeoGeoFirmwareClass {
     }
 }
 
-/// Provenance of the MVS uPD4990A RTC seed (ADR-0021 "Integrity and claims").
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum NeoGeoRtcOrigin {
-    /// Host clock or prescribed fixed default: admitted for all claims.
-    #[default]
-    Default,
-    /// User-entered start calendar: refused for Hardcore/Ranked, admitted and
-    /// recorded for Verify.
-    UserEntered,
-}
-
-impl NeoGeoRtcOrigin {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::UserEntered => "user",
-        }
-    }
-}
-
 /// Immutable cold-boot settings resolved for a live Neo Geo cartridge session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedNeoGeoSettings {
     pub board: Board,
     pub firmware_class: NeoGeoFirmwareClass,
-    pub rtc_origin: NeoGeoRtcOrigin,
     pub recipe_supported: bool,
     pub enhanced_options: bool,
 }
 
 impl ResolvedNeoGeoSettings {
     #[must_use]
-    pub const fn new(
-        board: Board,
-        firmware_class: NeoGeoFirmwareClass,
-        rtc_origin: NeoGeoRtcOrigin,
-    ) -> Self {
+    pub const fn new(board: Board, firmware_class: NeoGeoFirmwareClass) -> Self {
         Self {
             board,
             firmware_class,
-            rtc_origin,
             recipe_supported: true,
             enhanced_options: false,
         }
@@ -218,7 +192,7 @@ impl ResolvedNeoGeoSettings {
 
     /// Check ADR-0005 / ADR-0021 admission for `Hardcore`, `Ranked`, or `Verify`.
     #[must_use]
-    pub const fn claim_refusal_reason(&self, claim: IntegrityClaim) -> Option<&'static str> {
+    pub const fn claim_refusal_reason(&self) -> Option<&'static str> {
         if self.enhanced_options {
             return Some(ENHANCED_CLAIM_REFUSAL);
         }
@@ -230,12 +204,6 @@ impl ResolvedNeoGeoSettings {
             NeoGeoFirmwareClass::Universe => return Some(UNIVERSE_CLAIM_REFUSAL),
             NeoGeoFirmwareClass::DiagnosticOverride => return Some(DIAGNOSTIC_CLAIM_REFUSAL),
             NeoGeoFirmwareClass::Unqualified => return Some(UNQUALIFIED_CLAIM_REFUSAL),
-        }
-        if matches!(self.board, Board::Mvs)
-            && matches!(self.rtc_origin, NeoGeoRtcOrigin::UserEntered)
-            && !matches!(claim, IntegrityClaim::Verify)
-        {
-            return Some(USER_RTC_CLAIM_REFUSAL);
         }
         None
     }
@@ -461,7 +429,6 @@ pub struct NeoGeoReplayIdentity {
     pub card_seal: CardSeal,
     pub rtc_seed: Option<RtcSeed>,
     pub firmware_class: NeoGeoFirmwareClass,
-    pub rtc_origin: NeoGeoRtcOrigin,
 }
 
 /// One accepted timestamped host input inside a [`NeoGeoMovie`].
@@ -486,9 +453,6 @@ pub struct NeoGeoMovie {
     pub rtc_seed: Option<RtcSeed>,
     pub cabinet_seal: Option<CabinetSeal>,
     pub card_seal: CardSeal,
-    /// Provenance metadata recorded for integrity reporting; the sealed
-    /// `rtc_seed` and `cabinet_seal` enforce replay equivalence.
-    pub rtc_origin: NeoGeoRtcOrigin,
     pub entries: Vec<NeoGeoMovieEntry>,
 }
 
@@ -807,11 +771,7 @@ impl NeoGeoSession {
     #[must_use]
     pub fn from_neogeo_system(system: System<NeoGeo>) -> Self {
         let board = system.neogeo_board();
-        let settings = ResolvedNeoGeoSettings::new(
-            board,
-            NeoGeoFirmwareClass::Stock,
-            NeoGeoRtcOrigin::Default,
-        );
+        let settings = ResolvedNeoGeoSettings::new(board, NeoGeoFirmwareClass::Stock);
         Self::build(system, None, None, None, settings)
     }
 
@@ -852,7 +812,6 @@ impl NeoGeoSession {
             card_seal: system.neogeo_card_seal(),
             rtc_seed,
             firmware_class: settings.firmware_class,
-            rtc_origin: settings.rtc_origin,
         };
         Self {
             states: Box::new(state::States::new(&system)),
@@ -964,8 +923,8 @@ impl NeoGeoSession {
         self.saves.as_mut()
     }
 
-    /// Update the host timestamp anchor passed to [`NeoGeoSaves::confirm`] on
-    /// subsequent retained field completions (never sampled inside `top-core`).
+    /// The host's time in seconds since the Unix epoch, for the stamp of the next
+    /// saves. A host that never calls this saves no clock.
     pub fn set_save_anchor(&mut self, anchor: u64) {
         self.save_anchor = anchor;
     }
@@ -1171,8 +1130,15 @@ impl NeoGeoSession {
     /// Refuses Universe/diagnostic/unqualified firmware, enhanced options, active
     /// cheats, user-entered RTC seeds (for Hardcore/Ranked), or a non-cold-boot timeline.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
-        if let Some(reason) = self.settings.claim_refusal_reason(claim) {
+        if let Some(reason) = self.settings.claim_refusal_reason() {
             return Err(DebugError::IntegrityOption(reason));
+        }
+        let entered = self
+            .identity
+            .rtc_seed
+            .is_some_and(|seed| seed.source == ClockSource::Entered);
+        if entered && claim != IntegrityClaim::Verify {
+            return Err(DebugError::IntegrityOption(USER_RTC_CLAIM_REFUSAL));
         }
         if self.patched_rom || self.cheats_active || !self.cheats.is_empty() {
             return Err(DebugError::IntegrityOption(CHEAT_CLAIM_REFUSAL));
@@ -1307,7 +1273,6 @@ impl NeoGeoSession {
             rtc_seed: self.identity.rtc_seed,
             cabinet_seal: self.identity.cabinet_seal,
             card_seal: self.identity.card_seal,
-            rtc_origin: self.identity.rtc_origin,
             entries: Vec::new(),
         });
         Ok(())
@@ -1501,6 +1466,9 @@ impl NeoGeoSession {
         self.confirmable = None;
         self.speculative = false;
         self.digests = None;
+        if let Some(saves) = &mut self.saves {
+            saves.follow_clock(&self.system, self.save_anchor);
+        }
         self.pcm.first = u64::MAX;
         self.picture.info = None;
         // Clear session-side diff/delta caches after restore; live guest state
@@ -1787,18 +1755,15 @@ impl CoreSession for NeoGeoSession {
                 "neogeo_firmware_class".into(),
                 self.settings.firmware_class.as_str().into(),
             ),
-            (
-                "neogeo_rtc_origin".into(),
-                self.settings.rtc_origin.as_str().into(),
-            ),
             (NEOGEO_CONTROLLER_KEY.into(), self.controller().key().into()),
         ];
         if let Some(seed) = self.identity.rtc_seed {
-            options.push(("neogeo_rtc_policy".into(), format!("{:?}", seed.policy)));
-            options.push((
-                "neogeo_rtc_off_seconds".into(),
-                format!("{}", seed.applied_off_seconds),
-            ));
+            let source = match seed.source {
+                ClockSource::Host => "host",
+                ClockSource::Fixed => "fixed",
+                ClockSource::Entered => "entered",
+            };
+            options.push((NEOGEO_RTC_KEY.into(), source.into()));
         }
         if self.patched_rom {
             options.push(("neogeo_patched_rom".into(), "true".into()));

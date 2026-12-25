@@ -221,14 +221,14 @@ pub use neogeo::{
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
     NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
     NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY,
-    NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoRtcOrigin,
-    NeoGeoSession, ResolvedNeoGeoSettings, neogeo_achievement_guest, neogeo_achievement_offset,
+    NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoSession,
+    ResolvedNeoGeoSettings, neogeo_achievement_guest, neogeo_achievement_offset,
     neogeo_option_schema,
 };
 pub use neogeo_saves::{
-    NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError, OpenRequest as NeoGeoOpenRequest,
-    RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, cart_ram_boot as neogeo_cart_ram_boot,
-    open as neogeo_open_saves,
+    FIXED_CLOCK as NEOGEO_FIXED_CLOCK, NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError,
+    OpenRequest as NeoGeoOpenRequest, RtcSeed as NeoGeoRtcSeed,
+    cart_ram_boot as neogeo_cart_ram_boot, open as neogeo_open_saves,
 };
 pub use nes_video::{
     NES_ACTIVE_HEIGHT, NES_ACTIVE_WIDTH, NES_DEFAULT_CROP_NTSC, NES_FULL_APERTURE, NES_PAR_NTSC,
@@ -269,7 +269,7 @@ pub use top_core::neogeo::{
         DIP_LINK_ID as NEOGEO_DIP_LINK_ID, DIP_LIVE_MASK as NEOGEO_DIP_LIVE_MASK,
         DIP_MAHJONG as NEOGEO_DIP_MAHJONG, DIP_SETTING_MODE as NEOGEO_DIP_SETTING_MODE,
     },
-    rtc::{Calendar as NeoGeoCalendar, RtcPolicy as NeoGeoRtcPolicy, Upd4990a as NeoGeoUpd4990a},
+    rtc::{Calendar as NeoGeoCalendar, Upd4990a as NeoGeoUpd4990a},
 };
 pub use top_core::ngcd::{
     CdSpeed, HARDCORE_PROTECTION_NOTICE, NgcdOptions, ProtectionMode, SPEED_QUALIFICATION_LABEL,
