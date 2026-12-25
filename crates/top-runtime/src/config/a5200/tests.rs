@@ -85,10 +85,18 @@ fn a_half_written_older_set_gives_a_valid_new_one() {
     assert_eq!(keys(&config.options), wanted);
     for key in &wanted {
         let row = sources(&config.options, key);
-        let HostSource::Axis(stick) = row.last().unwrap() else {
-            panic!("{row:?}");
-        };
-        assert_eq!(stick.dead_zone, 30, "{key}");
+        // The ball has a line of the mouse too, which has no dead zone to move.
+        let zones: Vec<_> = row
+            .iter()
+            .filter_map(|source| match source {
+                HostSource::Axis(line) if matches!(line.source, AxisSource::Stick { .. }) => {
+                    Some(line.dead_zone)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!zones.is_empty(), "{key}: {row:?}");
+        assert!(zones.iter().all(|zone| *zone == 30), "{key}: {row:?}");
     }
 }
 
