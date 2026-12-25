@@ -44,12 +44,12 @@ env:
   # tests read, so the build carries all of them. A cargo call with other
   # features or packages would compile the shared crates again.
   TEST_BUILD: >-
-    --locked --workspace --features
+    --config tools/ci/test-build.toml --locked --workspace --features
     top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage
   SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 # The tests stay unoptimized: opt-level 1 took the build from 9 to 27 minutes,
-# more than the shards win back.
+# more than the shards win back. The one exception is in tools/ci/test-build.toml.
 jobs:
   prepare:
     name: prepare
@@ -59,6 +59,7 @@ jobs:
     outputs:
       code: ${{ steps.changes.outputs.code }}
       week: ${{ steps.changes.outputs.week }}
+      selection: ${{ steps.selection.outputs.selection }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,6 +78,17 @@ jobs:
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
           # A build cache grows with each dependency update. A new week starts a new one.
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # A pull request runs the tests of the crates it can break. Every other run has all tests.
+      - name: Select the tests
+        id: selection
+        if: steps.changes.outputs.code == 'true' && !github.event.pull_request.draft
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            tools/ci/affected.py "$(tools/ci/base-commit.sh)"
+          else
+            echo "selection=all()" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Cache the assemblers and linkers
         id: x32-sdk
@@ -221,6 +233,8 @@ jobs:
     if: needs.prepare.outputs.code == 'true' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -248,6 +262,16 @@ jobs:
           retention-days: 1
           compression-level: 0
           path: ${{ runner.temp }}/tests.tar.zst
+      - name: Count the selected tests
+        id: shards
+        env:
+          SELECTION: ${{ needs.prepare.outputs.selection }}
+        run: |
+          cargo nextest list $TEST_BUILD --message-format json \
+            -E "($SELECTION) and $(tools/ci/tests.py filter blocking)" > "$RUNNER_TEMP/list.json"
+          shards=$(tools/ci/tests.py shards "$RUNNER_TEMP/list.json" 2> "$RUNNER_TEMP/counts.md")
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/counts.md"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
       # These have their own `main`, which cargo-nextest cannot list.
       - name: SDL surface conformance and compiled drivers
         run: cargo test $TEST_BUILD --test conformance --test dummy -- --release-drivers
@@ -273,13 +297,14 @@ jobs:
           key: tests-v3-${{ needs.prepare.outputs.week }}-${{ github.sha }}
 
   tests-1:
-    name: tests 1/6
+    name: tests 1
     needs: [prepare, build-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:1/6
+      SELECTION: ${{ needs.prepare.outputs.selection }}
+      PARTITION: slice:1/${{ needs.build-tests.outputs.shards }}
     steps: &test-steps
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -299,9 +324,10 @@ jobs:
           status=0
           cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --extract-overwrite \
             --profile ci --no-tests pass --partition "$PARTITION" \
-            -E "$(tools/ci/tests.py filter "$SELECT")" || status=$?
+            -E "($SELECTION) and ($(tools/ci/tests.py filter "$SELECT"))" || status=$?
           junit=$(find "$RUNNER_TEMP" . -name junit.xml -print -quit 2>/dev/null)
           if [[ -n $junit ]]; then
+            cp "$junit" "$RUNNER_TEMP/junit-$GITHUB_JOB.xml"
             tools/ci/tests.py report "$junit" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           if [[ $status != 0 && $SELECT == quarantine ]]; then
@@ -309,55 +335,72 @@ jobs:
             exit 0
           fi
           exit "$status"
+      # Names every test that ran, with its result, time and output.
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        with:
+          name: results-${{ github.job }}
+          retention-days: 14
+          path: ${{ runner.temp }}/junit-${{ github.job }}.xml
 
   tests-2:
-    name: tests 2/6
+    name: tests 2
     needs: [prepare, build-tests]
+    if: needs.build-tests.outputs.shards >= 2
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:2/6
+      SELECTION: ${{ needs.prepare.outputs.selection }}
+      PARTITION: slice:2/${{ needs.build-tests.outputs.shards }}
     steps: *test-steps
 
   tests-3:
-    name: tests 3/6
+    name: tests 3
     needs: [prepare, build-tests]
+    if: needs.build-tests.outputs.shards >= 3
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:3/6
+      SELECTION: ${{ needs.prepare.outputs.selection }}
+      PARTITION: slice:3/${{ needs.build-tests.outputs.shards }}
     steps: *test-steps
 
   tests-4:
-    name: tests 4/6
+    name: tests 4
     needs: [prepare, build-tests]
+    if: needs.build-tests.outputs.shards >= 4
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:4/6
+      SELECTION: ${{ needs.prepare.outputs.selection }}
+      PARTITION: slice:4/${{ needs.build-tests.outputs.shards }}
     steps: *test-steps
 
   tests-5:
-    name: tests 5/6
+    name: tests 5
     needs: [prepare, build-tests]
+    if: needs.build-tests.outputs.shards >= 5
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:5/6
+      SELECTION: ${{ needs.prepare.outputs.selection }}
+      PARTITION: slice:5/${{ needs.build-tests.outputs.shards }}
     steps: *test-steps
 
   tests-6:
-    name: tests 6/6
+    name: tests 6
     needs: [prepare, build-tests]
+    if: needs.build-tests.outputs.shards >= 6
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SELECT: blocking
-      PARTITION: slice:6/6
+      SELECTION: ${{ needs.prepare.outputs.selection }}
+      PARTITION: slice:6/${{ needs.build-tests.outputs.shards }}
     steps: *test-steps
 
   quarantine:
@@ -367,6 +410,7 @@ jobs:
     timeout-minutes: 30
     env:
       SELECT: quarantine
+      SELECTION: ${{ needs.prepare.outputs.selection }}
       PARTITION: slice:1/1
     steps: *test-steps
 
@@ -376,6 +420,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      SELECTION: ${{ needs.prepare.outputs.selection }}
       SDL_VIDEO_DRIVER: dummy
       SDL_AUDIO_DRIVER: dummy
     steps:
@@ -408,13 +453,14 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
           MESA_GL_VERSION_OVERRIDE: "3.3"
         run: |
-          tests='(package(=top-core) and kind(lib) and test(boot_comm))
+          tests='((package(=top-core) and kind(lib) and test(boot_comm))
             or (package(=top-app) and binary(=mf1) and (test(=mf1) or test(shader_vid2)))
             or (package(=compat-sweep) and binary(=cli) and test(=mf1))
             or (package(=top-gfx-gl) and test(shader_corpus))
-            or (package(=top-probe) and binary(=symbols) and test(=compressed_dwarf_preserves_symtab))'
-          run=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --extract-overwrite --profile ci --run-ignored only)
-          "${run[@]}" -E "($tests) and $(tools/ci/tests.py filter blocking)"
+            or (package(=top-probe) and binary(=symbols) and test(=compressed_dwarf_preserves_symtab)))'
+          tests="$tests and ($SELECTION)"
+          run=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --extract-overwrite --profile ci --run-ignored only --status-level pass)
+          "${run[@]}" --no-tests pass -E "($tests) and $(tools/ci/tests.py filter blocking)"
           "${run[@]}" --no-tests pass -E "($tests) and ($(tools/ci/tests.py filter quarantine))" ||
             echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
 
@@ -435,9 +481,13 @@ jobs:
           if [[ $DRAFT == true ]]; then
             echo "Draft: the tests did not run. Mark the pull request as ready to run them." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+          # A shard above the number that the selected tests need is skipped too.
           jq -e --arg code "$CODE" --arg draft "$DRAFT" '
+            (."build-tests".outputs.shards // "" | tonumber? // 6) as $shards |
             .prepare.result == "success" and .fast.result == "success" and
-            all(.[]; .result == "success" or (.result == "skipped" and ($code == "false" or $draft == "true")))
+            all(to_entries[]; .value.result == "success" or (.value.result == "skipped" and
+              ($code == "false" or $draft == "true" or
+                (.key | startswith("tests-") and (ltrimstr("tests-") | tonumber) > $shards))))
           ' <<<"$RESULTS"
 
   # Releases only: the owner's rule is one platform, Linux x86-64, for a pull request.

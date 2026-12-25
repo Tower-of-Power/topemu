@@ -6,6 +6,7 @@ mod database;
 mod filters;
 mod grid;
 mod media;
+mod names;
 mod presentation;
 mod shelf;
 mod sidebar;
@@ -22,6 +23,7 @@ pub use media::{
     BackdropChoice, ImageVariant, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaRequest,
     MediaSlot,
 };
+pub use names::{NameRegion, RegionName};
 pub use sidebar::{
     AddedPack, RefusedPack, SidebarData, SidebarFacts, SidebarSlot, SidebarVariant, VariantLink,
 };
@@ -127,6 +129,12 @@ pub struct CartridgeDetails {
     /// What the original package of a title of the build held, one line for
     /// each game, in the player's language.
     pub box_contents: Option<String>,
+    /// The regions whose name counts for this game, the first one first. The
+    /// game's family reads them from its settings.
+    pub name_regions: &'static [NameRegion],
+    /// The regional names of a title of the build. Those of a file are in its
+    /// database record.
+    pub names: Vec<RegionName>,
     pub disc: Option<DiscBadge>,
     /// The stored "Disc system" choice of a Sega disc game. `None` hides it.
     pub disc_target: Option<DiscTargetChoice>,
@@ -227,6 +235,8 @@ pub enum GameListCommand {
     GameSettings(GameId),
     /// Change or copy a card of [`SidebarFacts::memory_cards`].
     MemoryCard(GameId, crate::memory_cards::Action),
+    /// Factory reset of an entry of [`SidebarFacts::console_memories`].
+    ResetMemory(GameId, usize),
     Reveal(GameId),
     LinkGameGears(GameId),
     Launch(GameId),
@@ -334,7 +344,12 @@ impl Sort {
 
 struct Entry {
     header_name: Option<String>,
+    /// The title the host gave: of the file, its header or the catalogue.
     source_title: String,
+    /// The region whose name the row shows.
+    name_region: Option<NameRegion>,
+    /// Every other text the title search finds, in lower case.
+    other_titles: Vec<String>,
     game: Game,
     title: String,
     system: Option<String>,
@@ -353,6 +368,8 @@ impl From<Game> for Entry {
         Self {
             title: game.title.to_lowercase(),
             source_title: game.title.clone(),
+            name_region: None,
+            other_titles: Vec::new(),
             header_name: game.details.header_name.as_ref().map(|s| s.to_lowercase()),
             system: game.system.as_ref().map(|s| s.to_lowercase()),
             region: game.region.as_ref().map(|s| s.to_lowercase()),
@@ -375,21 +392,58 @@ impl Entry {
         }
     }
 
-    fn update_database_title(&mut self, database: &Database) {
-        if matches!(
+    /// The regional names of the game: its own, or those of its record.
+    fn names<'a>(&'a self, database: &'a Database) -> &'a [RegionName] {
+        if self.game.details.names.is_empty() {
+            self.database(database)
+                .map_or(&[], |record| record.names.as_slice())
+        } else {
+            &self.game.details.names
+        }
+    }
+
+    /// Work out the title the row shows (ADR-0066 §2.14): the name for the
+    /// first of the game's regions that has one, else the title without
+    /// regional names.
+    fn update_title(&mut self, database: &Database, use_names: bool) {
+        let names = self.names(database);
+        let shown = names::first(names, self.game.details.name_regions).filter(|_| use_names);
+        let record_title = matches!(
             self.game.catalogue_system,
             System::Tdo | System::Jaguar | System::JaguarCd
-        ) {
-            let title = self
-                .database(database)
-                .and_then(|record| record.title.as_deref())
-                .unwrap_or(&self.source_title);
-            if self.game.title != title {
-                let title = title.to_owned();
-                self.title = title.to_lowercase();
-                self.game.title = title;
-            }
+        );
+        let title = if let Some(shown) = shown {
+            &shown.name
+        } else {
+            self.database(database)
+                .filter(|_| record_title)
+                .and_then(|record| record.title.as_ref())
+                .unwrap_or(&self.source_title)
+        };
+        let name_region = shown.map(|name| name.region);
+        let other_titles = if names.is_empty() {
+            Vec::new()
+        } else {
+            names
+                .iter()
+                .map(|name| &name.name)
+                .chain([&self.source_title])
+                .map(|name| name.to_lowercase())
+                .collect()
+        };
+        let title = (self.game.title != *title).then(|| title.clone());
+        self.name_region = name_region;
+        self.other_titles = other_titles;
+        if let Some(title) = title {
+            self.title = title.to_lowercase();
+            self.game.title = title;
         }
+    }
+
+    /// Whether the title, or another name of the game, contains `text`, which
+    /// is in lower case.
+    fn title_contains(&self, text: &str) -> bool {
+        self.title.contains(text) || self.other_titles.iter().any(|title| title.contains(text))
     }
 
     fn compatibility(&self, database: &Database) -> Option<Compat> {
@@ -406,7 +460,7 @@ impl Entry {
 
     fn matches(&self, query: &str) -> bool {
         query.split_whitespace().all(|word| {
-            self.title.contains(word)
+            self.title_contains(word)
                 || self.header_name.as_ref().is_some_and(|s| s.contains(word))
                 || self.system.as_ref().is_some_and(|s| s.contains(word))
                 || self.region.as_ref().is_some_and(|s| s.contains(word))
@@ -538,6 +592,8 @@ pub struct GameList {
     grid_wheel: grid::WheelZoom,
     pub view: LibraryView,
     database: Database,
+    /// The option "Use database names" is off: a row shows its own title.
+    own_titles: bool,
     regions: BTreeSet<String>,
     visible_games: Vec<GameId>,
     focus: ListFocus<GameId>,
@@ -726,6 +782,23 @@ impl GameList {
     ) {
         self.database.insert(system, records);
         self.changed = true;
+    }
+
+    /// The option "Use database names": show the name a game has in the region
+    /// its family gives. A game without regional names is not changed.
+    pub fn set_database_names(&mut self, enabled: bool) {
+        self.changed |= self.own_titles == enabled;
+        self.own_titles = !enabled;
+    }
+
+    /// The regions whose name counts for one listed game, the first one first.
+    pub fn set_name_regions(&mut self, id: GameId, regions: &'static [NameRegion]) {
+        if let Some(entry) = self.entries.get_mut(&id)
+            && entry.game.details.name_regions != regions
+        {
+            entry.game.details.name_regions = regions;
+            self.changed = true;
+        }
     }
 
     /// Apply a background hash result to a cartridge that is still listed.
@@ -1356,6 +1429,9 @@ impl GameList {
             game: &entry.game,
             state: entry.compatibility(&self.database),
             database: entry.database(&self.database),
+            names: entry.names(&self.database),
+            name_region: entry.name_region,
+            source_title: &entry.source_title,
             hashes: entry.hashes,
             facts: self
                 .details_facts
@@ -2365,7 +2441,7 @@ impl GameList {
         let filters_changed = std::mem::take(&mut self.changed);
         if filters_changed {
             for entry in self.entries.values_mut() {
-                entry.update_database_title(&self.database);
+                entry.update_title(&self.database, !self.own_titles);
             }
         }
         let recently_played = self.filter.recently_played;
@@ -3280,6 +3356,83 @@ mod tests {
         list.set_database_system("tdo", HashMap::new());
         list.refresh();
         assert_eq!(list.entries[&id].game.title, "Game 1");
+    }
+
+    /// ADR-0066 step 11: one digest with three names.
+    #[test]
+    fn the_name_shown_follows_the_regions_of_the_game() {
+        use NameRegion::{Brazil, Europe, France, Usa};
+        const FRANCE: &[NameRegion] = &[France, Europe, Usa];
+        const USA: &[NameRegion] = &[Usa, Europe];
+        const BRAZIL: &[NameRegion] = &[Brazil, Usa, Europe];
+        const NONE: &[NameRegion] = &[France];
+
+        let mut game = played(1, System::Odyssey2, None);
+        game.sha1 = Some([7; 20]);
+        let mut plain = played(2, System::Odyssey2, None);
+        plain.sha1 = Some([8; 20]);
+        let (id, other) = (game.id, plain.id);
+        let name = |region, name: &str| RegionName {
+            region,
+            name: name.into(),
+        };
+        let record = DatabaseGame {
+            title: Some("Record title".into()),
+            names: vec![
+                name(Brazil, "Nome Um"),
+                name(Europe, "Name Two"),
+                name(Usa, "Name Three"),
+            ],
+            ..DatabaseGame::default()
+        };
+        let without = DatabaseGame {
+            title: Some("Record title".into()),
+            ..DatabaseGame::default()
+        };
+        let mut list = GameList::default();
+        list.set_games([game, plain]);
+        list.set_database_system("odyssey2", [([7; 20], record), ([8; 20], without)].into());
+        list.refresh();
+        let title = |list: &GameList| list.tv_game(id).unwrap().title.clone();
+        assert_eq!(title(&list), "Game 1", "a family that gives no region");
+
+        for (regions, shown) in [
+            (USA, "Name Three"),
+            (BRAZIL, "Nome Um"),
+            (FRANCE, "Name Two"),
+            (NONE, "Game 1"),
+        ] {
+            list.set_name_regions(id, regions);
+            list.set_name_regions(other, regions);
+            list.refresh();
+            assert_eq!(title(&list), shown);
+            assert_eq!(list.tv_game(other).unwrap().title, "Game 2");
+            for query in ["nome um", "name two", "THREE", "game 1"] {
+                let query = query.to_lowercase();
+                assert!(list.entries[&id].matches(&query), "{query}");
+                assert!(!list.entries[&other].matches(&query), "{query}");
+            }
+        }
+
+        list.set_name_regions(id, USA);
+        list.set_database_names(false);
+        list.refresh();
+        assert_eq!(title(&list), "Game 1");
+        assert_eq!(list.entries[&id].name_region, None);
+        assert!(list.entries[&id].matches("nome um"));
+        list.set_database_names(true);
+        list.refresh();
+        assert_eq!(title(&list), "Name Three");
+        assert_eq!(list.entries[&id].name_region, Some(Usa));
+
+        // A title of the build brings its names with it.
+        let mut card = played(3, System::Odyssey, None);
+        card.details.built_in = true;
+        card.details.name_regions = BRAZIL;
+        card.details.names = vec![name(Usa, "Card"), name(Brazil, "Cartão")];
+        list.set_games([card]);
+        list.refresh();
+        assert_eq!(list.tv_game(GameId(3)).unwrap().title, "Cartão");
     }
 
     fn grid_list(games: impl IntoIterator<Item = Game>) -> GameList {

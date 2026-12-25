@@ -353,6 +353,8 @@ shell-menu-import-memory-base = メモリーベース128を読み込む…
 shell-menu-export-memory-base = メモリーベース128を書き出す…
 # Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
 shell-menu-scan-ereader-card = カードeのカードを読み込む…
+# Context: Game menu and command palette item: shows which memory card is in each slot of the console. Room: ~24 characters.
+shell-menu-memory-cards = メモリーカード…
 # Context: Heading of the memory cards of a game, in the Saves tab and as a window title. Room: ~24 characters.
 memory-cards-title = メモリーカード
 # Context: Memory cards of a game (Saves tab and the window over the game): choice, the card that all games of the console share in this slot. Room: ~28 characters.
@@ -377,6 +379,40 @@ memory-cards-unformatted = 新しいカードです。まだ何も保存され�
 memory-cards-blocks = ブロック: 使用 { $used }、空き { $free }
 # Context: Memory cards of a game (Saves tab and the window over the game): one save on the card; $title is the name that its game gave it, $blocks its size in blocks. Room: one line, cut at the end.
 memory-cards-file = { $title } · { $blocks }
+# Context: Memory cards of a game (Saves tab): button, deletes the chosen save from the card after a question. Room: ~14 characters.
+memory-cards-delete = 削除…
+# Context: Memory cards of a game (Saves tab): button, copies the chosen save to the card named above it. Room: ~14 characters.
+memory-cards-copy = コピー
+# Context: Memory cards of a game (Saves tab): button, moves the chosen save to the card named above it after a question. Room: ~14 characters.
+memory-cards-move = 移動…
+# Context: Memory cards of a game (Saves tab): label of the list of cards that the chosen save can be copied or moved to. Room: ~28 characters.
+memory-cards-other-card = コピー・移動先
+# Context: Memory cards of a game (Saves tab): asked before a save is deleted; $title is the name of the save. Room: a paragraph.
+memory-cards-delete-question = このカードから「{ $title }」を削除しますか？先にカード全体のコピーがバックアップに保存されます。
+# Context: Memory cards of a game (Saves tab): button that deletes the save, below memory-cards-delete-question. Room: ~14 characters.
+memory-cards-delete-confirm = 削除
+# Context: Memory cards of a game (Saves tab): asked before a save is moved; $title is the name of the save, $card the title of the other card. Room: a paragraph.
+memory-cards-move-question = 「{ $title }」を「{ $card }」に移動しますか？このカードからはなくなります。先に両方のカードのコピーがバックアップに保存されます。
+# Context: Memory cards of a game (Saves tab): button that moves the save, below memory-cards-move-question. Room: ~14 characters.
+memory-cards-move-confirm = 移動
+# Context: Memory cards of a game (Saves tab): message after a save was deleted. Room: one line.
+memory-cards-file-deleted = セーブを削除しました
+# Context: Memory cards of a game (Saves tab): message after a save was copied. Room: one line.
+memory-cards-file-copied = セーブをコピーしました
+# Context: Memory cards of a game (Saves tab): message after a save was moved. Room: one line.
+memory-cards-file-moved = セーブを移動しました
+# Context: Memory cards of a game (Saves tab): message, the card is in the console of a game that runs, so it does not change. Room: a paragraph.
+memory-cards-busy = 実行中のゲームがこのカードを使っています。ゲームを閉じてからもう一度試してください。
+# Context: Memory cards of a game (Saves tab): message, the card changed since its saves were listed. Room: a paragraph.
+memory-cards-file-gone = このセーブはもうカードにありません。一覧をもう一度確認してください。
+# Context: Memory cards of a game (Saves tab): message, the other card has a save with the same name. Room: a paragraph.
+memory-cards-file-there = もう一方のカードには同じセーブがあります。先にそちらを削除してください。
+# Context: Memory cards of a game (Saves tab): message, a card is new, and a game or the console formats it at the first save. Room: a paragraph.
+memory-cards-file-new-card = もう一方のカードは新品です。先にゲームからセーブしてフォーマットしてください。
+# Context: Memory cards of a game (Saves tab): message, the save does not fit; $needed and $free are counts of blocks, the unit of the console. Room: a paragraph.
+memory-cards-file-full = もう一方のカードの空きが足りません。このセーブには { $needed } ブロック必要ですが、空きは { $free } ブロックです。
+# Context: Memory cards of a game (Saves tab): message, the card or the save on it is damaged, so nothing was changed. Room: a paragraph.
+memory-cards-file-damaged = カードまたはこのセーブが壊れているため、何も変更しませんでした。
 # Context: Memory cards of a game (Saves tab and the window over the game): the card's own file does not have the size of a card. Room: a paragraph.
 memory-cards-damaged = このカードは使えません。ファイルのサイズが正しくありません。
 # Context: Memory cards of a game (Saves tab and the window over the game): the stored choice for the slot cannot be read. Room: a paragraph.
@@ -395,6 +431,36 @@ memory-cards-exported = メモリーカードを書き出しました
 memory-cards-export-live = セーブ用以外のフォルダーを選んでください。そこには TopEmu が使用中のカードがあります。
 # Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
 memory-cards-export-empty = このスロットには書き出すカードがないか、まだ何も保存されていません。
+# Context: Message: a state was saved with other memory cards in the console; $number is the state's slot. Room: a paragraph.
+memory-cards-state = スロット { $number } は、本体に別のメモリーカードが入った状態で保存されました。
+# Context: Message: a state was saved while a memory card slot was empty; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-empty = スロット { $number } は「{ $slot }」にカードがない状態で保存されました。カードを抜いてから、もう一度読み込んでください。
+# Context: Message: a state was saved with another memory card; $number is the state's slot, $card the title of the card, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-other = スロット { $number } は「{ $slot }」に「{ $card }」が入った状態で保存されました。そのカードを入れてから、もう一度読み込んでください。
+# Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-missing = スロット { $number } は、「{ $slot }」に今はないカードが入った状態で保存されました。
+# Context: Button below memory-cards-state-other: puts that memory card in and loads the state. Room: ~24 characters.
+memory-cards-state-put-in = 挿入してロード
+# Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
+memory-cards-state-take-out = 取り出してロード
+# Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
+shell-menu-keep-saves = このセーブを残す
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.
+console-memory-new = 新品の状態です。まだ何も保存されていません。
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: what it is. Room: two lines.
+console-memory-shared = 本体が保持するメモリーです。すべてのゲームで共有されます。
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, asks before it erases. Room: ~20 characters.
+console-memory-reset = 初期化…
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: the question before the reset, above console-memory-confirm and console-memory-cancel. Room: a paragraph.
+console-memory-question = この本体がすべてのゲームのために保持している内容を消去しますか？コピーはバックアップに残ります。カートリッジ、カード、ステートのセーブは消えません。
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, erases it. Room: ~14 characters.
+console-memory-confirm = 消去
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, leaves it as it is. Room: ~14 characters.
+console-memory-cancel = キャンセル
+# Context: Message after the memory of a console was erased. Room: one line.
+console-memory-done = 本体のメモリーを初期化しました
+# Context: Message: the memory of a console cannot be erased while a game runs on it. Room: a paragraph.
+console-memory-in-use = 実行中のゲームがこのメモリーを使っています。ゲームを閉じてから、もう一度試してください。
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.

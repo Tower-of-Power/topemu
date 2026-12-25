@@ -18,7 +18,7 @@ use top_host_api::{RuleHit, RuleId, RuleStatus, StateContext, StateError};
 
 use super::A5200Session;
 use crate::{
-    Capture, FrameDigests,
+    Capture, FrameDigests, RewindCapture, RewindResult,
     history::History,
     state::{file_error, positional_error},
 };
@@ -154,17 +154,36 @@ impl A5200Session {
         }
     }
 
+    /// Keep the present cut, as after a load. A cut that cannot be saved leaves
+    /// the history as it is.
     pub(super) fn remember_rewind(&mut self) {
+        let _ = self.capture_rewind();
+    }
+
+    /// Keep the present cut. The host calls this after each field that it wants
+    /// in the history. A stop inside a field stores nothing.
+    ///
+    /// # Errors
+    /// Refuses an invalid checkpoint.
+    pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
         if self.staging.partial.is_some() {
-            return;
+            return Ok(None);
         }
-        if let Some(history) = &mut self.staging.rewind
-            && !history.ends_at(cut)
-        {
-            // A cut that cannot be saved leaves the history as it is.
-            let _ = history.capture(&mut self.system, None);
+        let Some(history) = &mut self.staging.rewind else {
+            return Ok(None);
+        };
+        if history.ends_at(cut) {
+            // The worker still wants its bytes.
+            return Ok(history.latest_capture());
         }
+        history.capture(&mut self.system, None)
+    }
+
+    /// Accept a compressed capture only while its branch and entry are live.
+    pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
+        let history = self.staging.rewind.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     /// Fields a rewind can step back from the present cut.
@@ -262,13 +281,7 @@ impl A5200Session {
     }
 
     pub(super) fn check_external_load(&self) -> Result<(), StateError> {
-        self.integrity_gate
-            .check()
-            .map_err(|_| StateError::Refused)?;
-        if self.staging.playback.is_some() || self.staging.recording.is_some() {
-            return Err(StateError::Refused);
-        }
-        Ok(())
+        self.integrity_gate.check().map_err(|_| StateError::Refused)
     }
 
     fn discard_output(&mut self, clear_freezes: bool) {

@@ -3,7 +3,7 @@
 //! ADR-0059 §3, and their validation.
 
 use sha2::{Digest, Sha256};
-use top_joybus::Controller;
+use top_joybus::{Clock, Controller};
 use top_n64::ai::Ai;
 use top_n64::board::{Board, Stop};
 use top_n64::cartridge::{Chips, SaveKind};
@@ -33,7 +33,7 @@ use crate::schedule::{NEVER, Schedule, Unit};
 use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG, TIE_REVISION};
 
 const BOARD_CHUNK: [u8; 4] = *b"N6BD";
-const BOARD_VERSION: u16 = 1;
+const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Nintendo 64; VR4300, RCP, RDRAM, PIF, cartridge slot, four controller ports; no expansion port device";
 
@@ -83,7 +83,7 @@ pub struct Parameters {
     fingerprint: [u8; 16],
 }
 
-const MODEL_BYTES: usize = 14;
+const MODEL_BYTES: usize = 15;
 
 /// The console as it stands in the saved form. New entries go to the end.
 fn model(
@@ -92,6 +92,7 @@ fn model(
     boot_rom: &[u8],
     lockout: Cic,
     save: SaveKind,
+    clock: bool,
 ) -> [u8; MODEL_BYTES] {
     let (kind, chip) = match save {
         SaveKind::None => (0, 0),
@@ -111,6 +112,7 @@ fn model(
     model[7..9].copy_from_slice(&TIE_REVISION.to_be_bytes());
     model[9..13].copy_from_slice(&COST_REVISION.to_be_bytes());
     model[13] = lockout as u8;
+    model[14] = u8::from(clock);
     model
 }
 
@@ -128,8 +130,9 @@ impl Parameters {
         boot_rom: &[u8],
         (lockout, cartridge): (Cic, &[u8]),
         save: SaveKind,
+        clock: bool,
     ) -> Self {
-        let model = model(standard, expansion_pak, boot_rom, lockout, save);
+        let model = model(standard, expansion_pak, boot_rom, lockout, save, clock);
         let media = [medium(cartridge), medium(boot_rom)];
         let tables = Machine::resource_table().fingerprint();
         let power = PowerOn::default();
@@ -274,6 +277,16 @@ struct AudioScalars {
     converter: Converter,
 }
 
+#[derive(Clone, Copy, Pod)]
+struct ClockScalars {
+    #[id(1)]
+    chip: Clock,
+    #[id(2)]
+    cycles: u32,
+    #[id(3)]
+    time: u64,
+}
+
 /// Every scalar of the machine, one instance per unit.
 #[derive(Clone, Copy, Pod)]
 pub struct Scalars {
@@ -311,6 +324,8 @@ pub struct Scalars {
     controller_four: Option<Controller>,
     #[id(17)]
     pak_four: PakState,
+    #[id(18)]
+    clock: ClockScalars,
 }
 
 macro_rules! instances {
@@ -336,6 +351,7 @@ macro_rules! instances {
         $visit!(audio, AudioScalars, [5, 0, 0, 0], *b"N6AI", 1_u16);
         $visit!(pif, Pif, [6, 0, 0, 0], *b"N6PI", 1_u16);
         $visit!(save, Chips, [7, 1, 0, 0], *b"N6SV", 1_u16);
+        $visit!(clock, ClockScalars, [7, 2, 0, 0], *b"N6CK", 1_u16);
         $visit!(
             controller_one,
             Option<Controller>,
@@ -343,7 +359,7 @@ macro_rules! instances {
             *b"N6CT",
             1_u16
         );
-        $visit!(pak_one, PakState, [8, 1, 1, 0], *b"N6PK", 1_u16);
+        $visit!(pak_one, PakState, [8, 1, 1, 0], *b"N6PK", 2_u16);
         $visit!(
             controller_two,
             Option<Controller>,
@@ -351,7 +367,7 @@ macro_rules! instances {
             *b"N6CT",
             1_u16
         );
-        $visit!(pak_two, PakState, [8, 2, 1, 0], *b"N6PK", 1_u16);
+        $visit!(pak_two, PakState, [8, 2, 1, 0], *b"N6PK", 2_u16);
         $visit!(
             controller_three,
             Option<Controller>,
@@ -359,7 +375,7 @@ macro_rules! instances {
             *b"N6CT",
             1_u16
         );
-        $visit!(pak_three, PakState, [8, 3, 1, 0], *b"N6PK", 1_u16);
+        $visit!(pak_three, PakState, [8, 3, 1, 0], *b"N6PK", 2_u16);
         $visit!(
             controller_four,
             Option<Controller>,
@@ -367,7 +383,7 @@ macro_rules! instances {
             *b"N6CT",
             1_u16
         );
-        $visit!(pak_four, PakState, [8, 4, 1, 0], *b"N6PK", 1_u16);
+        $visit!(pak_four, PakState, [8, 4, 1, 0], *b"N6PK", 2_u16);
     };
 }
 
@@ -440,6 +456,11 @@ impl Machine {
             pak_three,
             controller_four,
             pak_four,
+            clock: ClockScalars {
+                chip: self.plugs.clock,
+                cycles: self.plugs.clock_cycles,
+                time: self.plugs.clock_time,
+            },
         }
     }
 }
@@ -487,6 +508,9 @@ impl Stateful for Machine {
         board.ai = s.audio.interface;
         board.pif = s.pif;
         self.plugs.chips = s.save;
+        self.plugs.clock = s.clock.chip;
+        self.plugs.clock_cycles = s.clock.cycles;
+        self.plugs.clock_time = s.clock.time;
         self.plugs.controllers = [
             s.controller_one,
             s.controller_two,
@@ -494,6 +518,21 @@ impl Stateful for Machine {
             s.controller_four,
         ];
         self.plugs.paks = [s.pak_one, s.pak_two, s.pak_three, s.pak_four];
+    }
+
+    fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
+        let incoming = [s.pak_one, s.pak_two, s.pak_three, s.pak_four];
+        let conflict = self
+            .plugs
+            .transfer_mounted
+            .iter()
+            .zip(incoming)
+            .any(|(&mounted, pak)| mounted && pak.has_pak());
+        if conflict {
+            Err(StateError::InvalidScalar)
+        } else {
+            Ok(())
+        }
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
@@ -508,6 +547,8 @@ impl Stateful for Machine {
             && s.pipeline.rasterizer.is_valid()
             && s.display.commands.is_valid()
             && s.display.time <= drawn
+            && s.clock.time <= cut
+            && u64::from(s.clock.cycles) < top_n64::clock::RCP_HZ
             && s.video.beam.is_valid(cut)
             && s.audio.converter.is_valid(params.time())
             && [s.pak_one, s.pak_two, s.pak_three, s.pak_four]

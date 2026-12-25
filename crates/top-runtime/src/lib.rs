@@ -38,6 +38,8 @@ pub mod meganet;
 pub mod megasd;
 pub mod mld;
 pub mod movie;
+pub mod neogeo_desktop;
+pub mod neogeo_store;
 pub mod nes;
 pub mod ngp_desktop;
 pub mod ngp_store;
@@ -56,7 +58,9 @@ pub mod save_media;
 pub mod save_names;
 pub mod save_units;
 mod session;
+mod store_worker;
 pub use session::Inspected;
+pub mod slot;
 pub mod snes;
 pub mod tdo;
 pub mod thread_priority;
@@ -76,6 +80,8 @@ pub use io_worker::{
     save_prepared_ngcd_card_if_blank,
 };
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
+pub use neogeo_desktop::NeoGeoDesktop;
+pub use neogeo_store::NeoGeoStore;
 pub use ngp_desktop::{
     CartridgeFacts as NgpCartridgeFacts, CartridgeProblem as NgpCartridgeProblem, ConsoleOff,
     NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
@@ -173,11 +179,6 @@ pub enum Command {
     },
     /// Press or flip an Atari 2600 console switch from the next field cut.
     Console(input::ConsoleAction),
-    /// The keys the Atari 5200 on-screen keypad holds on one jack.
-    A5200Keypad {
-        port: u8,
-        keys: u16,
-    },
     /// The keys the Jaguar on-screen keypad holds on one port, one bit per
     /// key in [`input::JAG_KEYPAD_LEGENDS`] order.
     JagKeypad {
@@ -200,8 +201,6 @@ pub enum Command {
         control: &'static str,
         value: i32,
     },
-    /// How the host drives the Atari 5200 jacks, from the next field.
-    A5200Sticks([input::A5200Stick; input::A5200_JACKS]),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
     NeoGeoCabinet(NeoGeoCabinetAction),
     Save {
@@ -226,6 +225,14 @@ pub enum Command {
     /// Copy the last confirmed contents of a declared save medium, in the plain
     /// form that other programs read (ADR-0070 B5).
     ExportSave(top_host_api::SaveId),
+    /// Read every clock of the machine, for the player. The answer is
+    /// [`Reply::Clocks`]. A change is a
+    /// [`HostEventKind::Clock`](top_host_api::HostEventKind::Clock).
+    ReadClocks,
+    /// *Keep these saves* (ADR-0070 T5): a medium that no longer goes to its
+    /// file takes it again, with the present contents. What the file has goes
+    /// to the backups first. An attached medium stays as it is.
+    KeepSave(top_host_api::SaveId),
     /// Present card strips to the GBA e-Reader, one per scan, in order.
     SwipeGbaCards(Vec<top_session::gba::cards::Swipe>),
     Rewind {
@@ -272,6 +279,8 @@ pub enum Reply {
     /// Which cheat patch kinds the session can apply.
     Cheats(top_cheats::Support),
     State(Vec<u8>),
+    /// Empty for a machine without a clock.
+    Clocks(Vec<top_host_api::clock::ClockReading>),
     Rule(RuleId),
     /// The cut the pause was admitted at. Status may have moved on by the
     /// time the reply is read.
@@ -1110,18 +1119,15 @@ impl Runtime {
 
     /// Start a native Neo Geo AES/MVS cartridge session.
     ///
-    /// Persistence uses the multi-key sealed stores of
-    /// `top_session::neogeo_persist` (`NPCB`, `NPMD`, `NPBR`, `NPGM`), managed
-    /// through [`NeoGeoSession::save_write`] and
-    /// [`NeoGeoSession::acknowledge_save`], so the single-file legacy worker is
-    /// disabled here.
+    /// The session writes its cabinet, its card and its calendar itself
+    /// ([`neogeo_desktop`]), so the workers for single files have nothing to do.
     ///
     /// # Errors
     /// Reports audio validation errors or any error returned by `create`.
     pub fn spawn_neogeo(
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
-        create: impl FnOnce() -> io::Result<top_session::NeoGeoSession> + Send + 'static,
+        create: impl FnOnce() -> io::Result<NeoGeoDesktop> + Send + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
         Self::spawn_with_auxiliary(clock, None, None, options, move |_, _| create())
     }

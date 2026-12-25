@@ -304,7 +304,6 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::NeoGeo => Layout::NeoGeo,
         top_content::Family::Atari2600 => Layout::Atari2600,
         top_content::Family::Atari7800 => Layout::Atari7800,
-        top_content::Family::Atari5200 => Layout::Atari5200,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
@@ -439,11 +438,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Some(top_session::pce::PCE_MOUSE | top_session::pce::PCE_MULTITAP_MOUSE)
                 );
             }
-            if let Some(running) = &game.a5200 {
-                return crate::launch::a5200::uses_mouse(
-                    running.profiles,
-                    &crate::launch::a5200::sticks(&self.config.settings, &game.key),
-                );
+            if game.a5200.is_some() {
+                return self.declared_mouse();
             }
             if game.family == top_content::Family::NeoGeo {
                 return [status.port_one_device, status.port_two_device]
@@ -1201,6 +1197,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut page = ControlsPage {
             catalog: self.device_catalog(),
             players: Vec::new(),
+            vibration: Vec::new(),
             conflict: self
                 .controls_conflict
                 .as_ref()

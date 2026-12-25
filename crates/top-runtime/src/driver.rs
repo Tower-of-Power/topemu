@@ -526,6 +526,7 @@ fn setup<S: RuntimeSession + 'static>(
     let mut driver = Driver {
         clock,
         performance: None,
+        sample_guard: crate::performance::SampleGuard::default(),
         diagnostics: None,
         account: FieldAccount::default(),
         counted: crate::RewindActivity::default(),
@@ -536,6 +537,7 @@ fn setup<S: RuntimeSession + 'static>(
         saves,
         media,
         pce_save_dir: None,
+        loaded_thumb: None,
         cheats: None,
         rewind,
         rewind_guard: CaptureGuard::default(),
@@ -634,6 +636,8 @@ enum Cheats {
 struct Driver<'a> {
     recording: Option<crate::performance::recording::Sink>,
     performance: Option<crate::performance::Live>,
+    /// Outlives the panel, so that opening it again does not slow the game again.
+    sample_guard: crate::performance::SampleGuard,
     diagnostics: Option<Box<Capture>>,
     account: FieldAccount,
     /// The rewind counts when the present field started.
@@ -645,6 +649,9 @@ struct Driver<'a> {
     /// The declared save media. A family has these or `saves`.
     media: Option<SaveMedia>,
     pce_save_dir: Option<PathBuf>,
+    /// Thumbnail of the last loaded slot, kept as a `wrap_slot` fallback until
+    /// a field runs, the timeline rewinds or resets, or another state loads.
+    loaded_thumb: Option<Vec<u8>>,
     cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
     rewind_guard: CaptureGuard,
@@ -1174,6 +1181,22 @@ impl Driver<'_> {
         result
     }
 
+    /// Gives a detached medium its file again. The next poll writes it, and a
+    /// file that another session still has detaches it once more.
+    fn keep_save(&mut self, id: top_host_api::SaveId) -> Result<(), CommandError> {
+        let unsupported = || CommandError::State(StateError::Unsupported);
+        let set = self.session.saves().ok_or_else(unsupported)?;
+        let image = set.image(id).ok_or_else(unsupported)?.to_vec();
+        if set.detached(id).is_none() {
+            return Ok(());
+        }
+        if self.media.is_some() && set.keep(id, &image) {
+            Ok(())
+        } else {
+            Err(unsupported())
+        }
+    }
+
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
         self.session
             .presenter_session()
@@ -1350,6 +1373,8 @@ impl Driver<'_> {
                     .map(|image| Reply::State(image.to_vec()))
                     .ok_or(CommandError::State(StateError::Unsupported));
             }
+            Command::ReadClocks => return Ok(Reply::Clocks(self.session.clock_readings())),
+            Command::KeepSave(id) => self.keep_save(id)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::CapturePcfxAudioCd(enable) => self
@@ -1393,9 +1418,6 @@ impl Driver<'_> {
                 kind: HostEventKind::PortDevice { port, device },
             })?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
-            Command::A5200Keypad { port, keys } => {
-                self.update_input(|input| input.set_a5200_keys(port, keys));
-            }
             Command::JagKeypad { port, keys } => {
                 self.update_input(|input| input.set_jag_keys(port, keys));
             }
@@ -1411,9 +1433,6 @@ impl Driver<'_> {
                 value,
             } => {
                 self.update_input(|input| input.set_control(path, control, value));
-            }
-            Command::A5200Sticks(sticks) => {
-                self.update_input(|input| input.set_a5200_sticks(sticks));
             }
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
@@ -1441,6 +1460,7 @@ impl Driver<'_> {
                     return Err(CommandError::State(StateError::Refused));
                 }
                 self.session.undo_user_load().map_err(CommandError::State)?;
+                self.loaded_thumb = None;
                 self.after_load();
             }
             Command::Rewind { fields } => {
@@ -1766,6 +1786,7 @@ impl Driver<'_> {
             input.observe_devices([ports.device(0), ports.device(1)]);
         }
         if reset {
+            self.loaded_thumb = None;
             if let Some(input) = &self.io.input {
                 input.clear_gun_pulses();
             }
@@ -2019,6 +2040,7 @@ impl Driver<'_> {
         if let Some(live) = &mut self.performance {
             *live = crate::performance::Live::default();
         }
+        self.sample_guard.interrupt();
         self.speed.reset(now, cut.edge);
         self.status.cut = cut;
         self.status.deadline = None;
@@ -2125,6 +2147,7 @@ impl Driver<'_> {
         if !self.begin_turn() {
             return;
         }
+        self.loaded_thumb = None;
         self.io.video.timing = None;
         let started =
             (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
@@ -2328,7 +2351,7 @@ impl Driver<'_> {
             .replace(now)
             .map(|prev| now.duration_since(prev));
         let idle = std::mem::take(&mut live.idle);
-        let sample = live.index % SAMPLE_PERIOD == 0;
+        let sample = live.index % SAMPLE_PERIOD == 0 && self.sample_guard.allows();
         live.index = live.index.wrapping_add(1);
         let previous = live.closed.take();
         let instructions = self.recording.is_none();
@@ -2350,6 +2373,7 @@ impl Driver<'_> {
         };
         let plain_instructions = meter.instructions.map(|n| n[root as usize]);
         let emulation = now.elapsed();
+        self.sample_guard.note(sample, emulation, self.field_period);
         self.io.video.timing = Some(crate::performance::FieldTiming { emulation, idle });
         if sample && let Some(sink) = &self.recording {
             sink.push(crate::performance::recording::Row::Sample(
@@ -2460,7 +2484,9 @@ impl Driver<'_> {
         let capture = native.capture_rewind();
         self.movie.note_cut(self.session.cut().edge);
         match capture {
-            Ok(Some(capture)) => worker.offer(capture),
+            Ok(Some(capture)) if self.movie.idle() => worker.offer(capture),
+            // A movie counts its cuts.
+            Ok(Some(capture)) => worker.offer(capture.keep_every_cut()),
             Ok(None) => {}
             Err(error) => self.emit(Event::RewindCaptureFailed(error)),
         }
@@ -2488,17 +2514,9 @@ impl Driver<'_> {
             .rewind_activity
             .captured_since(&activity)
             .is_some();
-        let own = self
-            .session
-            .rewind_session()
-            .is_some_and(|native| native.captures_itself());
-        let full = cuts == 0 || (new || own) && cuts <= before;
+        let full = cuts == 0 || new && cuts <= before;
         if self.status.rewind_memory_limited && full && cuts < self.rewind_cuts(1) {
             return self.stop_rewind(RewindState::StoppedForMemory);
-        }
-        if own {
-            // Its capture is a part of the field and was not measured.
-            return;
         }
         match self.rewind_guard.captured(spent, self.field_period) {
             Verdict::Keep => {}
@@ -2671,6 +2689,7 @@ impl Driver<'_> {
             .rewind_session()
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
+        self.loaded_thumb = None;
         self.movie.rewound(self.session.cut().edge);
         self.follow_movie_cheats();
         let packet = restored_picture(&mut *self.session, &mut self.io.video);
@@ -2696,11 +2715,15 @@ impl Driver<'_> {
         if self.status.rewind_fields == 0 {
             return;
         }
+        let before = self.status.rewind_fields;
         if let Err(error) = self.restore_rewind(1) {
             self.set_rewinding(false);
             self.emit(Event::RewindCaptureFailed(error));
         } else {
-            let period = self.field_period * self.rewind_guard.every();
+            // An old cut can be several fields before the next one.
+            let cuts = before.saturating_sub(self.status.rewind_fields).max(1);
+            let cuts = u32::try_from(cuts).unwrap_or(u32::MAX);
+            let period = self.field_period * self.rewind_guard.every() * cuts;
             let due = self.status.deadline.unwrap_or(now).saturating_add(period);
             self.status.deadline = Some(if due > now {
                 due
@@ -3095,9 +3118,14 @@ impl SaveRam {
             Some(AuxiliarySave::LynxLink(seat, store)) => session
                 .lynx_link_save_write(seat, store)
                 .map(|(id, bytes)| (id, bytes, false)),
-            None => session
-                .save_ram_write_at(self.seat)
-                .map(|(id, bytes)| (id, bytes, false)),
+            None => {
+                if force {
+                    session.save_clock_at(self.seat);
+                }
+                session
+                    .save_ram_write_at(self.seat)
+                    .map(|(id, bytes)| (id, bytes, false))
+            }
         };
         if let Some((id, bytes, backup)) = image {
             if backup {
@@ -4136,6 +4164,8 @@ mod tests {
 mod achievement_tests;
 #[cfg(test)]
 mod cheat_tests;
+#[cfg(test)]
+mod clock_tests;
 #[cfg(test)]
 mod history_bench;
 #[cfg(test)]

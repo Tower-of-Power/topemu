@@ -203,7 +203,7 @@ const IPL: Receiver = Receiver {
     edge_rule: EdgeRule::Into(7),
 };
 const HOST_CAPACITY: usize = 32;
-const BEHAVIOUR_EPOCH: u32 = 12;
+const BEHAVIOUR_EPOCH: u32 = 13;
 const VRAM_HYPOTHESIS: top_bus::HackId = top_bus::HackId::NgcdImmediateVram;
 pub const DEFAULT_HYPOTHESES: crate::VideoHacks = crate::VideoHacks::STRICT
     .with(VRAM_HYPOTHESIS, true)

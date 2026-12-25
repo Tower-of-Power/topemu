@@ -5,7 +5,7 @@
 //! hold them, and nothing here picks one.
 use std::collections::{BTreeMap, BTreeSet};
 
-mod a5200;
+pub(crate) mod a5200;
 mod a7800;
 pub mod a8;
 mod atari;
@@ -18,25 +18,22 @@ mod rumble;
 pub use a8::{
     A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, Observed as A8Observed,
 };
-pub use a5200::{
-    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, Sticks, Triggers, a5200_stick_source,
-};
 pub use a7800::{
     A7800_AMIGA_MOUSE, A7800_ATARIVOX, A7800_DRIVING, A7800_JOYSTICK, A7800_KEYPAD,
     A7800_LIGHT_GUN, A7800_PADDLES, A7800_PROLINE, A7800_SNES2ATARI, A7800_ST_MOUSE,
     A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
-pub use calibration::StickCalibration;
+pub use calibration::{STICK_DEAD_ZONE, StickCalibration, Sticks, Triggers};
 pub use declared::{
-    AxisBinding, AxisSource, DeclaredBindings, HostSource, SECOND_PAD_KEYS, calibration_key, edit,
-    has_light_probe, option_key, stays,
+    AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, SECOND_PAD_KEYS,
+    calibration_key, edit, has_light_probe, option_key, stays, vibration_key,
 };
 pub(crate) use declared::{Declared, declared_devices, sees_picture};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
-pub use rumble::HostRumble;
+pub use rumble::{HostRumble, scaled as scaled_rumble};
 
 use serde::{Deserialize, Serialize};
 use top_host_api::{EventError, HostEvent, HostEventKind, Time};
@@ -180,8 +177,6 @@ pub enum Layout {
     /// PC-FX pad: D-pad, I-VI, Select, Run and the two MODE switches; or the
     /// PC-FX mouse.
     PcFx,
-    /// Atari 5200: stick directions, two fire buttons, Start and Pause.
-    Atari5200,
     /// Atari Jaguar pad: D-pad, C, B, A, Option and Pause. The keypad is a
     /// device profile.
     Jaguar,
@@ -210,7 +205,6 @@ impl Layout {
         Self::PcEngine,
         Self::Atari7800,
         Self::PcFx,
-        Self::Atari5200,
         Self::Jaguar,
         Self::Gamecom,
         Self::Odyssey2,
@@ -249,7 +243,6 @@ impl Layout {
             Self::Nes => ("nes_bindings", "game_nes_bindings"),
             Self::PcEngine => ("pce_bindings", "game_pce_bindings"),
             Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
-            Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
             Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
             Self::Odyssey2 => ("odyssey2_bindings", "game_odyssey2_bindings"),
@@ -283,9 +276,6 @@ impl Layout {
         }
         if self == Self::Atari7800 {
             return default_a78_bindings();
-        }
-        if self == Self::Atari5200 {
-            return default_a52_bindings();
         }
         if self == Self::Jaguar {
             return default_jag_bindings();
@@ -715,35 +705,6 @@ pub(crate) fn default_a26_bindings() -> Vec<Binding> {
     }
     bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
     bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
-    bindings
-}
-
-/// Atari 5200 rows: the stick directions, the lower fire button on `B`, the
-/// upper one on `A`, and the keypad's Start and Pause on `Start` and `Select`.
-pub(crate) fn default_a52_bindings() -> Vec<Binding> {
-    let buttons = [
-        Button::Up,
-        Button::Down,
-        Button::Left,
-        Button::Right,
-        Button::B,
-        Button::A,
-    ];
-    let mut bindings = Vec::new();
-    for (slot, port, keys) in [
-        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
-        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
-    ] {
-        for (button, key) in buttons.into_iter().zip(keys) {
-            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
-            bindings.push(Binding::new(Control::Key(key), port, button));
-        }
-        for button in [Button::Start, Button::Select] {
-            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
-        }
-    }
-    bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
-    bindings.push(Binding::new(Control::Key(0x13), Port::One, Button::Select));
     bindings
 }
 
@@ -1297,11 +1258,13 @@ pub struct Input {
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
     a7800: a7800::State,
-    a5200: a5200::State,
     jaguar: jaguar::State,
     a8: a8::State,
     odyssey2: odyssey2::State,
     declared: declared::State,
+    /// The family declares its devices: a session that has none plugged in
+    /// gets no older layout.
+    declares: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1312,6 +1275,14 @@ enum InputBoard {
 }
 
 impl Input {
+    /// The game's family declares its ports ([`crate::family::FAMILIES`]).
+    /// While every port is empty, nothing is sent.
+    #[must_use]
+    pub const fn declares(mut self, declares: bool) -> Self {
+        self.declares = declares;
+        self
+    }
+
     /// The publication behind the last latch.
     pub(crate) fn stamp(&self) -> Option<InputStamp> {
         self.provider.stamp()
@@ -1345,11 +1316,11 @@ impl Input {
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
             a7800: a7800::State::default(),
-            a5200: a5200::State::default(),
             jaguar: jaguar::State::default(),
             a8: a8::State::default(),
             odyssey2: odyssey2::State::default(),
             declared: declared::State::default(),
+            declares: false,
         }
     }
 
@@ -1449,7 +1420,6 @@ impl Input {
         self.adapter_keys.clear();
         self.atari.loaded();
         self.a7800.loaded();
-        self.a5200.loaded();
         self.jaguar.release();
         self.a8.loaded();
         self.odyssey2.release();
@@ -1501,6 +1471,12 @@ impl Input {
                     .map_or(changed, |console| console.sample(sample))
             });
         }
+        if self.declares {
+            self.provider.poll(field, &mut |change| {
+                apply_change(&mut self.pressed, change);
+            });
+            return Ok(());
+        }
         if let Some((seats, seat_bindings)) = &self.seat_bindings {
             let count = usize::from(*seats).min(8);
             let seat_masks = |pressed: &BTreeSet<Control>| {
@@ -1551,9 +1527,6 @@ impl Input {
         }
         if self.layout == Layout::Atari7800 {
             return self.latch_a7800(field, cut, devices, push);
-        }
-        if self.layout == Layout::Atari5200 {
-            return self.latch_a5200(field, cut, push);
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);

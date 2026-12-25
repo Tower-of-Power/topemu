@@ -8,48 +8,91 @@
 //!    family declares. Nothing here asks which family it is.
 //! 2. A change for the running game goes to the console at once, and the setting
 //!    of the game follows when the console took it. The game does not pause.
-//! 3. The rows show the files. A running console writes its cards to them.
+//! 3. The rows over a running game show the cards as they are in the console.
+//!    Those of the library show the files.
 
 use std::{
     fs,
     io::{self, Read as _},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, Sender, channel},
+    time::Duration,
 };
 
 use top_content::Family;
 use top_host_api::{
-    HostEvent, HostEventKind, SaveDecl,
+    DevicePath, HostEvent, HostEventKind, SaveDecl,
     saves::{FirstImage, SaveSize},
 };
 use top_i18n::t;
 use top_runtime::{
-    Command, atomic_replace,
+    Clock as _, Command, atomic_replace,
     config::Config,
-    family::{FamilyRuntime, UnitSlot, runtime},
+    family::{FamilyRuntime, UnitFileError, UnitSlot, runtime},
+    save_media::StoredMedium,
     save_names::{default_unit, new_unit, unit_tag},
     save_units::{self, Choice, Unit, UnitLabels, choice_key},
 };
 use top_ui::{
     game_list::GameId,
-    memory_cards::{Action, Contents, File, Pick, Slot},
+    living_room::Presentation,
+    memory_cards::{Action, CardsWindow, Contents, File, FileAction, FileId, Pick, Slot},
     settings::{DataFolder, option_text::keyed},
+    shell::{ShellCommand, SlotNumber},
 };
 
-use super::{Desktop, Pending, input};
+use super::{Desktop, Dialog, Pending, input};
 use crate::folders::Folders;
+
+/// How often the window asks the console for its cards.
+const REFRESH: Duration = Duration::from_secs(1);
 
 /// The answer of a file dialog: the game, the slot, whether it is an export, and
 /// the file.
 type Answer = (Place, usize, bool, io::Result<Option<PathBuf>>);
 
 pub(super) struct Cards {
+    pub window: CardsWindow,
+    pub rows: Vec<Slot>,
+    /// When to ask the console again. `None` reads everything again.
+    due: Option<Duration>,
+    /// A row got other contents since the last poll: the window needs a new frame.
+    changed: bool,
+    /// Load this state once the console has taken the card.
+    pub(super) state: Option<CardForState>,
     answers: (Sender<Answer>, Receiver<Answer>),
 }
 
 impl Default for Cards {
     fn default() -> Self {
-        Self { answers: channel() }
+        Self {
+            window: CardsWindow::default(),
+            rows: Vec::new(),
+            due: None,
+            changed: false,
+            state: None,
+            answers: channel(),
+        }
+    }
+}
+
+/// The change of cards that lets a state load (ADR-0070 T3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CardForState {
+    state: SlotNumber,
+    game: GameId,
+    index: usize,
+    choice: Choice,
+}
+
+impl CardForState {
+    /// The dialog button, in the interface language.
+    pub(super) fn label(self) -> String {
+        if self.choice == Choice::Empty {
+            t!("memory-cards-state-take-out")
+        } else {
+            t!("memory-cards-state-put-in")
+        }
     }
 }
 
@@ -176,6 +219,28 @@ impl Place {
         t!("memory-cards-numbered", number = format!("{number:08X}"))
     }
 
+    /// The card with this tag, if it is there: how to choose it, and its title.
+    fn find(&self, slot: &UnitSlot, tag: [u8; 32]) -> Option<(Choice, String)> {
+        let shared = self.id(Choice::Default, slot);
+        if shared.is_some_and(|id| self.tag(slot, id) == tag) {
+            return Some((Choice::Default, t!("memory-cards-shared")));
+        }
+        let labels = UnitLabels::open(self.labels.clone()).ok();
+        let cards = self.cards(labels.as_ref(), slot, Choice::Default).ok()?;
+        let mut cards = cards.into_iter();
+        let (id, title) = cards.find(|&(id, _)| self.tag(slot, id) == tag)?;
+        Some((Choice::Unit(id), title))
+    }
+
+    /// The other slot that has the card of this choice.
+    fn in_use(&self, config: &Config, index: usize, choice: Choice) -> Option<usize> {
+        let id = self.id(choice, &self.slots()[index])?;
+        self.slots().iter().enumerate().position(|(other, taken)| {
+            let used = self.choice(config, taken).unwrap_or_default();
+            other != index && self.id(used, taken) == Some(id)
+        })
+    }
+
     fn contents(&self, slot: &UnitSlot, image: Option<&[u8]>) -> Contents {
         let Some(image) = image else {
             return Contents::New;
@@ -188,6 +253,7 @@ impl Place {
                     .files
                     .into_iter()
                     .map(|file| File {
+                        id: file.id,
                         title: file.title,
                         blocks: file.blocks,
                     })
@@ -252,6 +318,62 @@ impl Place {
         labels.set(tag, &label)
     }
 
+    /// Deletes, copies or moves a file of the card in a slot. Both cards are
+    /// locked until it is done. A move writes the other card first, so an error
+    /// leaves the file on one of them, or on both.
+    pub(super) fn change_file(
+        &self,
+        config: &Config,
+        index: usize,
+        file: &FileId,
+        action: FileAction,
+    ) -> io::Result<()> {
+        let slot = &self.slots()[index];
+        let decl = slot.at.decl;
+        let mut card = self.open(slot, self.choice(config, slot)?)?;
+        if let FileAction::Copy(other) | FileAction::Move(other) = action {
+            let other = match other {
+                Pick::Shared => Choice::Default,
+                Pick::Card(id) => Choice::Unit(id),
+                Pick::Empty | Pick::New => return Err(io::ErrorKind::InvalidInput.into()),
+            };
+            let mut other = self.open(slot, other)?;
+            self.runtime
+                .copy_unit_file(decl, &card.bytes, file, &mut other.bytes)
+                .map_err(refused)?;
+            if matches!(action, FileAction::Move(_)) {
+                // Before the other card is written: a refusal changes neither.
+                self.runtime
+                    .remove_unit_file(decl, &mut card.bytes, file)
+                    .map_err(refused)?;
+            }
+            other.write()?;
+            if matches!(action, FileAction::Copy(_)) {
+                return Ok(());
+            }
+        } else {
+            self.runtime
+                .remove_unit_file(decl, &mut card.bytes, file)
+                .map_err(refused)?;
+        }
+        card.write()
+    }
+
+    /// Locks and reads a card that no machine has.
+    fn open(&self, slot: &UnitSlot, choice: Choice) -> io::Result<StoredMedium> {
+        let id = self.id(choice, slot).ok_or(io::ErrorKind::NotFound)?;
+        let unit = self.unit(slot, id, false)?;
+        match save_units::open_stored(&self.saves, &unit) {
+            Ok(Some(card)) => Ok(card),
+            Ok(None) => Err(refused(UnitFileError::Unformatted)),
+            Err(error) => Err(match error.kind() {
+                io::ErrorKind::ResourceBusy => io::Error::other(t!("memory-cards-busy")),
+                io::ErrorKind::InvalidData => io::Error::other(t!("memory-cards-damaged")),
+                _ => error,
+            }),
+        }
+    }
+
     /// Makes a card of the plain contents in a file.
     fn import(&self, slot: &UnitSlot, path: &Path) -> io::Result<[u8; 16]> {
         let refuse = |text| Err(io::Error::new(io::ErrorKind::InvalidData, text));
@@ -282,6 +404,19 @@ impl Place {
     }
 }
 
+/// Why a file of a card does not change, for the player.
+fn refused(error: UnitFileError) -> io::Error {
+    io::Error::other(match error {
+        UnitFileError::Missing => t!("memory-cards-file-gone"),
+        UnitFileError::Exists => t!("memory-cards-file-there"),
+        UnitFileError::Unformatted => t!("memory-cards-file-new-card"),
+        UnitFileError::Full { needed, free } => {
+            t!("memory-cards-file-full", needed = needed, free = free)
+        }
+        UnitFileError::Damaged | UnitFileError::Unsupported => t!("memory-cards-file-damaged"),
+    })
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// A library game, or the running one.
     fn card_place(&self, id: Option<GameId>) -> Option<Place> {
@@ -297,6 +432,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Place::new(game.family?, &local.save_key, title, &self.folders, config)
     }
 
+    /// The rows and the offer of [`Self::state_needs_card`] belong to the game that
+    /// closes. The next poll builds new rows.
+    pub(super) fn drop_card_rows(&mut self) {
+        self.memory_cards.due = None;
+        self.memory_cards.state = None;
+        self.dialog
+            .take_if(|dialog| dialog.card_for_state.is_some());
+    }
+
+    pub(super) fn toggle_memory_cards(&mut self) {
+        let open = !self.memory_cards.window.is_open();
+        self.memory_cards.window.set_open(open);
+        self.memory_cards.due = None;
+        if open {
+            self.poll_memory_cards();
+        }
+    }
+
     pub(super) fn memory_card(
         &mut self,
         id: Option<GameId>,
@@ -310,6 +463,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Action::Choose(index, pick) => return self.choose_card(&place, index, pick),
             Action::Import(index) => (index, false),
             Action::Export(index) => (index, true),
+            Action::File(index, file, change) => {
+                return self.change_card_file(&place, index, &file, change);
+            }
         };
         let Some(slot) = place.slots().get(index) else {
             return Ok(());
@@ -331,6 +487,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             top_platform_sdl::choose_firmware(window, finished)
         }
+    }
+
+    pub(super) fn change_card_file(
+        &mut self,
+        place: &Place,
+        index: usize,
+        file: &FileId,
+        action: FileAction,
+    ) -> io::Result<()> {
+        let done = place.change_file(&self.config.settings, index, file, action);
+        // Also after an error: a move can end between the two cards.
+        self.memory_cards.due = None;
+        self.invalidate_library_details();
+        done?;
+        let message = match action {
+            FileAction::Delete => t!("memory-cards-file-deleted"),
+            FileAction::Copy(_) => t!("memory-cards-file-copied"),
+            FileAction::Move(_) => t!("memory-cards-file-moved"),
+        };
+        self.notify(message, 4.);
+        Ok(())
     }
 
     pub(super) fn choose_card(
@@ -356,12 +533,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let config = &self.config.settings;
         let slot = &place.slots()[index];
         let id = place.id(choice, slot);
-        for (other, taken) in place.slots().iter().enumerate() {
-            let used = place.choice(config, taken).unwrap_or_default();
-            if other != index && id.is_some() && place.id(used, taken) == id {
-                let slot = place.slot_name(other);
-                return Err(io::Error::other(t!("memory-cards-in-use", slot = slot)));
-            }
+        if let Some(other) = place.in_use(config, index, choice) {
+            let slot = place.slot_name(other);
+            return Err(io::Error::other(t!("memory-cards-in-use", slot = slot)));
         }
         let mut unit = None;
         if let Some(id) = id {
@@ -394,25 +568,117 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn save_card_choice(&mut self, place: &Place, index: usize, choice: Choice) -> io::Result<()> {
         let name = choice_key(place.decls(), &place.slots()[index]);
         self.save_mdplus_option(&place.key, &name, choice.text().as_deref())?;
+        self.memory_cards.due = None;
         self.invalidate_library_details();
         Ok(())
     }
 
     /// The running console took the card, or did not.
     pub(super) fn card_answer(&mut self, index: usize, choice: Choice, taken: bool) {
+        self.memory_cards.due = None;
+        let running = self.game.as_ref().map(|game| game.id);
+        // The answer to another change leaves the state waiting for its own.
+        let wanted = self.memory_cards.state.take_if(|wanted| {
+            running == Some(wanted.game) && (wanted.index, wanted.choice) == (index, choice)
+        });
         let Some(place) = self.card_place(None) else {
             return;
         };
         if !taken {
             self.report(t!("memory-cards-refused", slot = place.slot_name(index)));
-        } else if let Err(error) = self.save_card_choice(&place, index, choice) {
+            return;
+        }
+        if let Err(error) = self.save_card_choice(&place, index, choice) {
+            self.report(error);
+        }
+        if let Some(wanted) = wanted
+            && let Err(error) = self.game_command(ShellCommand::LoadSlot(wanted.state))
+        {
             self.report(error);
         }
     }
 
-    /// Takes the answers of the file dialogs.
+    /// A state does not load with the cards in the console. The desktop offers to
+    /// change them and to load it then.
+    pub(super) fn state_needs_card(
+        &mut self,
+        state: SlotNumber,
+        at: DevicePath,
+        unit: Option<[u8; 32]>,
+    ) {
+        let message = self.other_card(state.get(), at, unit);
+        let offer = self.card_for_state(state, at, unit);
+        // The living room shows no dialog of this kind.
+        let shown = self.presentation == Presentation::Desktop && self.dialog.is_none();
+        let Some(offer) = offer.filter(|_| shown) else {
+            self.report(message);
+            return;
+        };
+        self.dialog = Some(Dialog {
+            card_for_state: Some(offer),
+            ..Dialog::plain(&t!("memory-cards-title"), vec![message])
+        });
+    }
+
+    fn card_for_state(
+        &self,
+        state: SlotNumber,
+        at: DevicePath,
+        unit: Option<[u8; 32]>,
+    ) -> Option<CardForState> {
+        let game = self.game.as_ref()?.id;
+        let place = self.card_place(None)?;
+        let index = place.slots().iter().position(|slot| slot.at.at == at)?;
+        let choice = unit.map_or(Some(Choice::Empty), |tag| {
+            Some(place.find(&place.slots()[index], tag)?.0)
+        })?;
+        let config = &self.config.settings;
+        place
+            .in_use(config, index, choice)
+            .is_none()
+            .then_some(CardForState {
+                state,
+                game,
+                index,
+                choice,
+            })
+    }
+
+    /// The player takes the offer of [`Self::state_needs_card`].
+    pub(super) fn change_card_for_state(&mut self, wanted: CardForState) -> io::Result<()> {
+        let running = self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.id == wanted.game);
+        let Some(place) = self.card_place(None).filter(|_| running) else {
+            return Ok(());
+        };
+        self.put_card(&place, wanted.index, wanted.choice)?;
+        self.memory_cards.state = Some(wanted);
+        Ok(())
+    }
+
+    /// The contents of a card in the running console. `None` for an empty slot.
+    pub(super) fn card_image(&mut self, index: usize, image: Option<&[u8]>) {
+        let Some(place) = self.card_place(None) else {
+            return;
+        };
+        if let (Some(row), Some(slot)) = (
+            self.memory_cards.rows.get_mut(index),
+            place.slots().get(index),
+        ) {
+            let contents = match image {
+                Some(image) => place.contents(slot, Some(image)),
+                None => Contents::Empty,
+            };
+            self.memory_cards.changed |= row.contents != contents;
+            row.contents = contents;
+        }
+    }
+
+    /// Takes the answers of the file dialogs and keeps the window up to date.
     pub(super) fn poll_memory_cards(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = std::mem::take(&mut self.memory_cards.changed);
         while let Ok((place, index, export, answer)) = self.memory_cards.answers.1.try_recv() {
             let done = match answer {
                 Ok(None) => Ok(()),
@@ -424,6 +690,34 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.report(error);
             }
             changed = true;
+        }
+        if !self.memory_cards.window.is_open() {
+            return changed;
+        }
+        let Some(place) = self.card_place(None) else {
+            self.memory_cards.window.set_open(false);
+            return true;
+        };
+        let now = self.clock.now();
+        if self.memory_cards.due.is_some_and(|due| now < due) {
+            return changed;
+        }
+        if self.memory_cards.due.is_none() {
+            self.memory_cards.rows = place.rows(&self.config.settings);
+            changed = true;
+        }
+        self.memory_cards.due = Some(now.saturating_add(REFRESH));
+        let Some(game) = &mut self.game else {
+            return changed;
+        };
+        let waiting = |pending: &Pending| matches!(pending, Pending::MemoryCardImage(_));
+        if game.pending.values().any(waiting) {
+            return changed;
+        }
+        for (index, slot) in place.slots().iter().enumerate() {
+            if let Ok(tag) = game.core.send(Command::ExportSave(slot.at)) {
+                game.pending.insert(tag, Pending::MemoryCardImage(index));
+            }
         }
         changed
     }
@@ -477,5 +771,39 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Ok(()) => self.notify(t!("memory-cards-exported"), 2.),
             Err(error) => self.report(error),
         }
+    }
+
+    /// Why a state does not load while other cards are in the console.
+    pub(super) fn other_card(&self, state: u8, at: DevicePath, unit: Option<[u8; 32]>) -> String {
+        let place = self.card_place(None);
+        let found = place.as_ref().and_then(|place| {
+            let index = place.slots().iter().position(|slot| slot.at.at == at)?;
+            Some((place, index))
+        });
+        let Some((place, index)) = found else {
+            return t!("memory-cards-state", number = state);
+        };
+        let slot = place.slot_name(index);
+        let Some(unit) = unit else {
+            return t!("memory-cards-state-empty", number = state, slot = slot);
+        };
+        let card = place.find(&place.slots()[index], unit);
+        card.map_or_else(
+            || {
+                t!(
+                    "memory-cards-state-missing",
+                    number = state,
+                    slot = slot.clone()
+                )
+            },
+            |(_, card)| {
+                t!(
+                    "memory-cards-state-other",
+                    number = state,
+                    slot = slot.clone(),
+                    card = card
+                )
+            },
+        )
     }
 }

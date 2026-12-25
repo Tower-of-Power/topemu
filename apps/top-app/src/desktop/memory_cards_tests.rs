@@ -2,10 +2,10 @@
 //! Memory cards in the library and in the running game (ADR-0070 step 8).
 
 use top_content::Family;
-use top_ui::memory_cards::{Contents, File, Pick};
+use top_ui::memory_cards::{Contents, File, FileAction, FileId, Pick};
 
 use super::*;
-use crate::desktop::memory_cards::Place;
+use crate::desktop::memory_cards::{CardForState, Place};
 
 const CARD_LEN: usize = 0x2_0000;
 
@@ -31,9 +31,17 @@ fn place(app: &Desktop) -> Place {
     Place::new(Family::Psx, &key, title, &app.folders, &app.config.settings).unwrap()
 }
 
+/// The file of [`card`]: its first block and its name.
+fn file_id() -> FileId {
+    let mut id = [0; 32];
+    id[..5].copy_from_slice(b"\x01TEST");
+    id
+}
+
 fn listed() -> Contents {
     Contents::Files {
         files: vec![File {
+            id: file_id(),
             title: "TEST".into(),
             blocks: 1,
         }],
@@ -116,6 +124,73 @@ fn the_cards_of_a_library_game_are_chosen_imported_and_copied() {
     assert!(error.to_string().contains("no card to export"), "{error}");
 }
 
+/// A save goes from card to card, and leaves one after a copy of the card.
+#[test]
+fn a_save_is_copied_moved_and_deleted() {
+    let scratch = Scratch::new("memory-cards-files");
+    let mut app = desktop(&scratch.0.join("config"));
+    let place = place(&app);
+    let file = write(&scratch.0, "One.mcr", &card());
+    app.import_card(&place, 0, &file).unwrap();
+    let mut empty = card();
+    empty[128] = 0xa1;
+    empty[255] = empty[128..255].iter().fold(0, |sum, byte| sum ^ byte);
+    let file = write(&scratch.0, "Two.mcr", &empty);
+    app.import_card(&place, 1, &file).unwrap();
+    let contents = |app: &Desktop| {
+        let rows = place.rows(&app.config.settings);
+        [rows[0].contents.clone(), rows[1].contents.clone()]
+    };
+    let nothing = Contents::Files {
+        files: Vec::new(),
+        used: 0,
+        free: 15,
+    };
+    assert_eq!(contents(&app), [listed(), nothing.clone()]);
+    let rows = place.rows(&app.config.settings);
+    let [one, two] = [rows[0].chosen, rows[1].chosen];
+    let change = |app: &mut Desktop, index, action| {
+        app.change_card_file(&place, index, &file_id(), action)
+            .map_err(|error| error.to_string())
+    };
+
+    change(&mut app, 0, FileAction::Copy(two)).unwrap();
+    assert_eq!(contents(&app), [listed(), listed()]);
+    let there = change(&mut app, 0, FileAction::Move(two)).unwrap_err();
+    assert!(there.contains("already has this save"), "{there}");
+    assert_eq!(contents(&app), [listed(), listed()]);
+    change(&mut app, 0, FileAction::Delete).unwrap();
+    assert_eq!(contents(&app), [nothing.clone(), listed()]);
+    let gone = change(&mut app, 0, FileAction::Delete).unwrap_err();
+    assert!(gone.contains("no longer on the card"), "{gone}");
+    let new = change(&mut app, 1, FileAction::Copy(Pick::Shared)).unwrap_err();
+    assert!(new.contains("is new"), "{new}");
+    change(&mut app, 1, FileAction::Move(one)).unwrap();
+    assert_eq!(contents(&app), [listed(), nothing]);
+    // One backup for each card that was written over.
+    let saves = app.folders.path(DataFolder::Saves, &app.config.settings);
+    assert_eq!(fs::read_dir(saves.join("backups")).unwrap().count(), 4);
+
+    // The console has the cards while the game runs.
+    let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
+    app.switch(staged, None, None).unwrap();
+    let busy = change(&mut app, 0, FileAction::Delete).unwrap_err();
+    assert!(busy.contains("Close the game"), "{busy}");
+    app.close().unwrap();
+    assert_eq!(contents(&app)[0], listed());
+}
+
+/// Nothing of an offer outlives its game.
+fn close_with_offer(app: &mut Desktop, offer: CardForState) {
+    app.memory_cards.state = Some(offer);
+    app.dialog = Some(Dialog {
+        card_for_state: Some(offer),
+        ..Dialog::plain("", Vec::new())
+    });
+    app.close().unwrap();
+    assert!(app.memory_cards.state.is_none() && app.dialog.is_none());
+}
+
 #[test]
 fn a_card_changes_in_the_running_game_without_a_pause() {
     let scratch = Scratch::new("memory-cards-live");
@@ -128,6 +203,19 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
         let options = app.config.settings.game_options.get(&key);
         options.and_then(|options| options.get(name).cloned())
     };
+    let first = game(&mut app).core.runtime.status().cut;
+    wait_for("a field", || {
+        game(&mut app).core.runtime.status().cut != first
+    });
+    let slot = SlotNumber::new(1).unwrap();
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the state", || {
+        events(&mut app);
+        game(&mut app).slots[slot.index()].is_some()
+    });
+
+    app.toggle_memory_cards();
+    assert_eq!(app.memory_cards.rows.len(), 2);
     let file = write(&scratch.0, "Racing.mcr", &card());
     app.import_card(&place, 0, &file).unwrap();
     assert_eq!(
@@ -138,7 +226,10 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
     app.choose_card(&place, 1, Pick::Empty).unwrap();
     wait_for("the cards", || {
         events(&mut app);
-        chosen(&app, "unit.card@3").as_deref() == Some("none")
+        let rows = &app.memory_cards.rows;
+        rows[0].contents == listed()
+            && rows[1].contents == Contents::Empty
+            && chosen(&app, "unit.card@3").as_deref() == Some("none")
     });
     assert!(chosen(&app, "unit.card@2").is_some_and(|id| id.len() == 32));
     assert!(!game(&mut app).core.runtime.status().paused);
@@ -161,5 +252,50 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
     let message = app.notice.as_ref().unwrap().0.clone();
     assert!(message.contains("no card to export"), "{message}");
     assert!(!none.exists());
+
+    // The state needs the cards that were in the console.
+    let refusal = |app: &mut Desktop| {
+        wait_for("the refusal", || {
+            events(app);
+            app.dialog.is_some()
+        });
+        let dialog = app.dialog.take().unwrap();
+        (dialog.lines.concat(), dialog.card_for_state.unwrap())
+    };
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    let (message, offer) = refusal(&mut app);
+    assert!(message.contains("“Shared card”"), "{message}");
+    assert!(message.contains("Memory card slot 1"), "{message}");
+    app.toggle_memory_cards();
+    close_with_offer(&mut app, offer);
+
+    // The next start has the same cards.
+    let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
+    app.switch(staged, None, None).unwrap();
+    app.toggle_memory_cards();
+    wait_for("the same cards", || {
+        events(&mut app);
+        let rows = &app.memory_cards.rows;
+        rows[0].contents == listed() && rows[1].contents == Contents::Empty
+    });
+
+    // The offer puts the cards of the state back, one slot after the other.
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    for name in ["Memory card slot 1", "Memory card slot 2"] {
+        let (message, offer) = refusal(&mut app);
+        assert!(message.contains(name), "{message}");
+        app.notice = None;
+        app.change_card_for_state(offer).unwrap();
+    }
+    wait_for("the state", || {
+        events(&mut app);
+        app.notice.is_some()
+    });
+    let message = app.notice.as_ref().unwrap().0.clone();
+    assert!(message.contains("Loaded"), "{message}");
+    assert!(app.dialog.is_none());
+    for name in ["unit.card@2", "unit.card@3"] {
+        assert_eq!(chosen(&app, name), None, "the shared card again");
+    }
     app.close().unwrap();
 }

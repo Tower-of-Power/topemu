@@ -110,6 +110,11 @@ pub(crate) enum ProblemKind {
     OtherSystem(&'static str),
     /// A Jaguar extension over contents that are not for the Jaguar.
     NotJaguar,
+    /// The save file at `save` does not fit, and the start can go on without
+    /// it.
+    UnfitSave {
+        save: PathBuf,
+    },
     /// The battery save at `save` does not fit the cartridge.
     BatterySize {
         save: PathBuf,
@@ -338,6 +343,9 @@ impl ProblemKind {
             Self::Needs32x => t!(locale => "error-needs-32x"),
             Self::OtherSystem(system) => t!(locale => "error-other-system", system = *system),
             Self::NotJaguar => t!(locale => "error-not-jaguar"),
+            Self::UnfitSave { save } => {
+                t!(locale => "error-unfit-save", path = path_text(save))
+            }
             Self::BatterySize { save } => {
                 t!(locale => "error-battery-size", path = path_text(save))
             }
@@ -1390,6 +1398,7 @@ impl Problem {
             ProblemKind::Needs32x => "needs_32x".into(),
             ProblemKind::OtherSystem(_) => "other_system".into(),
             ProblemKind::NotJaguar => "not_jaguar".into(),
+            ProblemKind::UnfitSave { .. } => "unfit_save".into(),
             ProblemKind::BatterySize { .. } => "battery_size".into(),
             ProblemKind::AmbiguousFamily { .. } => "ambiguous_family".into(),
             ProblemKind::Unidentified => "unidentified".into(),
@@ -1523,6 +1532,17 @@ pub(crate) fn battery_size(path: &Path, actual: usize, expected: usize) -> Probl
         },
         "",
         format!("Expected {expected} bytes of battery SRAM, found {actual}."),
+    )
+}
+
+/// The player can start without `path` (ADR-0070 B4).
+pub(crate) fn unfit_save(path: &Path, actual: usize, expected: usize) -> Problem {
+    Problem::typed(
+        ProblemKind::UnfitSave {
+            save: path.to_owned(),
+        },
+        "",
+        format!("Expected {expected} bytes in the save file, found {actual}."),
     )
 }
 

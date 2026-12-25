@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
-use top_core::a5200::{FIRST_FIELD_CUT, Model};
+use top_core::a5200::{Device, FIRST_FIELD_CUT, Model};
 use top_core::cartridge::a5200::{Scheme, resolve};
 use top_host_api::{FieldInfo, TrackballInput, a5200::ControllerInput};
 
@@ -84,6 +84,7 @@ fn rewind_and_runahead_keep_the_retained_timeline() {
         let (hash, digests, pcm, info) = field(&mut straight);
         for session in [&mut rewind, &mut ahead] {
             let (other, other_digests, other_pcm, other_info) = field(session);
+            session.capture_rewind().unwrap();
             assert_eq!(
                 (other, other_digests, other_pcm.0, other_info),
                 (hash, digests, pcm.0.clone(), info)
@@ -146,11 +147,9 @@ fn split_restored_and_stopped_fields_preserve_output_and_journal() {
 }
 
 #[test]
-fn foreign_file_and_movie_leave_the_existing_timeline_intact() {
+fn foreign_file_leaves_the_existing_timeline_intact() {
     let mut original = fixture();
-    original.begin_movie().unwrap();
     field(&mut original);
-    let movie = original.finish_movie().unwrap().unwrap();
     let file = original.save_bytes(StateContext::File).unwrap().to_vec();
     let pos = original
         .save_bytes(StateContext::SameBinary)
@@ -163,12 +162,6 @@ fn foreign_file_and_movie_leave_the_existing_timeline_intact() {
         },
         A5200Seed::Default,
     );
-    let before = wrong.state_hash().unwrap();
-    assert_eq!(
-        wrong.start_movie(movie, false),
-        Err(StateError::Incompatible)
-    );
-    assert_eq!(wrong.state_hash().unwrap(), before);
     wrong.inspect(true, None).unwrap();
     let (before, digests, _, info) = field(&mut wrong);
     let journal = wrong.observer_journal().to_vec();
@@ -179,63 +172,6 @@ fn foreign_file_and_movie_leave_the_existing_timeline_intact() {
         assert_eq!(wrong.native_field().unwrap().info, info);
         assert_eq!(wrong.observer_journal(), journal);
     }
-}
-
-#[test]
-fn trackball_movie_records_buttons_and_zero_motion_with_equal_tick_order() {
-    let mut config = Config::default();
-    config.jacks[0] = Device::Trackball;
-    let seed = A5200Seed::Host(17);
-    let mut session = fixture_with(config, seed);
-    session.begin_movie().unwrap();
-    session.advance_to(Time::md(47)).unwrap();
-    for (at, kind) in [
-        (
-            120,
-            HostEventKind::Atari5200(ControllerInput {
-                port: 0,
-                axes: [128; 2],
-                keys: 1,
-                lower_fire: false,
-                upper_fire: false,
-            }),
-        ),
-        (
-            120,
-            HostEventKind::Trackball {
-                port: 0,
-                input: TrackballInput {
-                    delta: [18, -9],
-                    buttons: 3,
-                },
-            },
-        ),
-        (
-            10_060,
-            HostEventKind::Trackball {
-                port: 0,
-                input: TrackballInput::default(),
-            },
-        ),
-    ] {
-        session
-            .push_event(HostEvent {
-                at: Some(Time::md(at)),
-                kind,
-            })
-            .unwrap();
-    }
-    let (hash, digests, pcm, info) = field(&mut session);
-    let bytes = session.finish_movie().unwrap().unwrap().encode();
-    let movie = A5200Movie::decode(&bytes).unwrap();
-    assert_eq!(movie.identity().seed, seed);
-    let mut replay = fixture_with(config, seed);
-    replay.start_movie(movie, false).unwrap();
-    let actual = field(&mut replay);
-    assert_eq!(
-        (actual.0, actual.1, actual.2.0, actual.3),
-        (hash, digests, pcm.0, info)
-    );
 }
 
 #[test]
@@ -256,18 +192,11 @@ fn stock_launch_refuses_a_missing_or_unrecognized_monitor() {
 }
 
 #[test]
-fn claim_dispatch_requires_eligible_cold_identity_and_sealed_verify_source() {
+fn claim_dispatch_requires_eligible_cold_identity() {
     let mut session = fixture();
     assert_eq!(
         session.enter_integrity_claim(IntegrityClaim::Hardcore, None),
         Err(DebugError::Refused)
-    );
-    session.begin_movie().unwrap();
-    field(&mut session);
-    let movie = session.finish_movie().unwrap().unwrap();
-    assert_eq!(
-        fixture().start_movie(movie.clone(), true),
-        Err(StateError::Refused)
     );
 
     // Synthetic identity facts exercise the policy without shipping a BIOS
@@ -334,23 +263,6 @@ fn claim_dispatch_requires_eligible_cold_identity_and_sealed_verify_source() {
         session.enter_integrity_claim(IntegrityClaim::Hardcore, None),
         Err(DebugError::Refused)
     );
-
-    let mut verify = fixture();
-    verify.staging.firmware = FirmwareRole::Stock;
-    let mut recorder = fixture();
-    recorder.staging.firmware = FirmwareRole::Stock;
-    recorder.begin_movie().unwrap();
-    field(&mut recorder);
-    let movie = recorder.finish_movie().unwrap().unwrap();
-    verify.start_movie(movie, true).unwrap();
-    assert_eq!(
-        verify.active_integrity_claim(),
-        Some(IntegrityClaim::Verify)
-    );
-    assert_eq!(verify.reset(ResetKind::Soft), Err(EventError::Refused));
-    assert_eq!(verify.inspect(true, None), Ok(()));
-    assert_eq!(verify.inspect(true, Some(0xb000)), Err(DebugError::Refused));
-    field(&mut verify);
 }
 
 #[test]
@@ -583,21 +495,6 @@ fn open_monitor_pins_boot_identity_and_refuses_every_claim() {
         );
         assert_eq!(open.active_integrity_claim(), None);
     }
-    open.begin_movie().unwrap();
-    let movie = open.finish_movie().unwrap().unwrap();
-    let mut replay = boot(FirmwareRole::Open, None);
-    assert_eq!(
-        replay.start_movie(movie.clone(), true),
-        Err(StateError::Refused)
-    );
-    assert_eq!(replay.active_integrity_claim(), None);
-    assert_eq!(
-        testboot.start_movie(movie.clone(), false),
-        Err(StateError::Incompatible)
-    );
-    replay
-        .start_movie(A5200Movie::decode(&movie.encode()).unwrap(), false)
-        .unwrap();
 }
 
 mod chips;

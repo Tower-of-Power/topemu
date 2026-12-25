@@ -381,8 +381,14 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Show or hide the memory cards of the running game.
+    ToggleMemoryCards,
     /// Change or copy a memory card of a library game, or of the running one.
     MemoryCard(Option<GameId>, crate::memory_cards::Action),
+    /// Factory reset of a memory of a library game's console.
+    ResetMemory(GameId, usize),
+    /// Write the saves of the running game to their files again.
+    KeepSaves,
     /// Choose a card file for the running e-Reader.
     ScanEreaderCard,
     ExportPcfxCard,
@@ -564,6 +570,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::RemovePack(id, index) => ShellCommand::RemovePack(id, index),
         GameListCommand::GameSettings(id) => ShellCommand::OpenLibraryGameSettings(id),
         GameListCommand::MemoryCard(id, action) => ShellCommand::MemoryCard(Some(id), action),
+        GameListCommand::ResetMemory(id, index) => ShellCommand::ResetMemory(id, index),
         GameListCommand::Reveal(id) => ShellCommand::RevealLibraryGame(id),
         GameListCommand::Launch(id) => ShellCommand::Launch(id),
         GameListCommand::RemoveFromRecents(id) => ShellCommand::RemoveFromRecents(id),
@@ -2528,6 +2535,24 @@ impl Shell {
                         if present {
                             pce_save_items(ui, save, out);
                         }
+                    }
+                    if model.status.memory_cards {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-memory-cards"),
+                            true,
+                            ShellCommand::ToggleMemoryCards,
+                            out,
+                        );
+                    }
+                    if model.status.saves_detached {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-keep-saves"),
+                            true,
+                            ShellCommand::KeepSaves,
+                            out,
+                        );
                     }
                     if model.status.ereader {
                         menu_item(

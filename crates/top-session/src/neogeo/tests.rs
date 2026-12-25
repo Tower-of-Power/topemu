@@ -968,3 +968,111 @@ fn special_controller_ports_and_push_events_route_to_core_mux() {
     .unwrap();
     assert_eq!(dial.dial_prev, [None, Some(52)]);
 }
+
+#[test]
+fn a_clock_event_is_admitted_recorded_and_replayed() {
+    let event = |at, path, act| HostEvent {
+        at,
+        kind: HostEventKind::Clock { path, act },
+    };
+    let here = DevicePath::CONSOLE;
+    let day = ClockAct::Advance(86_400);
+    let mut recorder = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    recorder.begin_movie().unwrap();
+    run_one_field(&mut recorder);
+    recorder
+        .push_event(event(None, here, ClockAct::Set(OTHER_CAL)))
+        .unwrap();
+    recorder.push_event(event(None, here, day)).unwrap();
+    let rtc = recorder.system.neogeo_rtc().unwrap();
+    let calendar = rtc.calendar();
+    assert_eq!(
+        (calendar.month, calendar.day, calendar.hour, calendar.minute),
+        (1, 5, 6, 30)
+    );
+    assert_eq!(rtc.date_writes(), 1);
+    let cut = recorder.cut();
+    let at = |edge| Some(Time { edge, ..cut });
+    for (at, path, error) in [
+        (at(cut.edge - 1), here, EventError::Past),
+        (at(cut.edge + 1), here, EventError::Refused),
+        (None, DevicePath::port(0), EventError::Unsupported),
+    ] {
+        assert_eq!(recorder.push_event(event(at, path, day)), Err(error));
+    }
+    run_one_field(&mut recorder);
+    let movie = recorder.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+
+    let mut replay = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut replay, &mut cursor).unwrap();
+        run_one_field(&mut replay);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(replay.state_hash().unwrap(), recorder.state_hash().unwrap());
+
+    let mut changed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    changed.push_event(event(None, here, day)).unwrap();
+    assert!(changed.cold_boot_invalidated);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut claimed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+        claimed.integrity_claim = Some(claim);
+        assert_eq!(
+            claimed.push_event(event(None, here, day)),
+            Err(EventError::Refused)
+        );
+    }
+}
+
+#[test]
+fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
+    let pal_sys = System::neogeo_boot_with_tv(
+        Board::Aes,
+        TvStandard::Pal,
+        synthetic_firmware_exec(Board::Aes),
+        Some(synthetic_cartridge()),
+        &CabinetBoot::default(),
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut pal = NeoGeoSession::from_neogeo_system(pal_sys);
+    assert_eq!(pal.tv_standard(), TvStandard::Pal);
+    assert_eq!(pal.field_ticks(), 7_667_712_000);
+    assert_eq!(pal.field_rate(), (8_055_943, 159_744));
+
+    let av = pal.av_info();
+    assert_eq!((av.width, av.height), (320, 256));
+    assert_eq!(av.fps, ratio(8_055_943, 159_744));
+    assert_eq!(av.sample_rate, ratio(48_000, 1));
+    assert_eq!(pal.grid().output_pair(), 8_055_943);
+
+    assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+    assert_eq!(pal.cut().edge, 7_667_712_000);
+    let frame = pal.retained_picture().unwrap();
+    assert_eq!((frame.width, frame.height), (320, 256));
+    assert_eq!(frame.pixels.len(), 320 * 256 * 4);
+    assert_eq!(frame.field.unwrap().standard, VideoStandard::Pal);
+
+    // NTSC AES session stays unchanged at 320x224 and 8_055_943 / 135_168 Hz.
+    let ntsc_sys = System::neogeo_boot(
+        Board::Aes,
+        synthetic_firmware_exec(Board::Aes),
+        Some(synthetic_cartridge()),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let ntsc = NeoGeoSession::from_neogeo_system(ntsc_sys);
+    let ntsc_av = ntsc.av_info();
+    assert_eq!((ntsc_av.width, ntsc_av.height), (320, 224));
+    assert_eq!(ntsc_av.fps, ratio(8_055_943, 135_168));
+    assert_eq!(ntsc_av.sample_rate, ratio(48_000, 1));
+    assert_eq!(ntsc.grid().output_pair(), pal.grid().output_pair());
+}

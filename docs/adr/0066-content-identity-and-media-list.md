@@ -578,9 +578,11 @@ three names (KERNEL-GAP 3 of `docs/research/odyssey2/plan.md`). The library
 shows the name for the region of the model that the entry is set to.
 
 - N1. **The names live in the published game database**, in the record it has for
-  a digest: an optional list `names`, each item one region and one name. They
+  a digest: an optional list `names`, each item one region, one name and the
+  source it was read from, which the library does not show. They
   are presentation data (L5) and are never in an identity, a key, a state or a
-  movie. Regions are a closed list of words, and Brazil is a region of its own.
+  movie. Regions are a closed list of words. Brazil and France are regions
+  of their own.
 - N2. **The family says which region counts**, with one function from its
   settings to an ordered list of regions. The model or region of an entry is a
   setting (I3), so changing it changes the name and nothing else: key, saves and
@@ -855,7 +857,12 @@ The guardian answered on 2026-12-24.
   known yet. "Start without it" empties the slot, as "Nothing" on the page does,
   so the game does not ask again. The mark for a game with saves in the library
   looks at the plain stem only.
-- Steps 8, 9 and 10b are not built.
+- Step 8 is built, in `crates/top-content/src/intv.rs` and
+  `apps/top-app/src/library.rs`. A description counts as evidence when its
+  `[mapping]` has at least one range and fits the image, and only if the image does
+  not say itself which system it is for. The row stamps the place of the `.cfg`
+  also while there is none, so a `.cfg` added later is seen.
+- Steps 9 and 10b are not built.
 - What the open steps wait for (2026-12-24). Step 9 is the options that hold a
   path (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as
   attachments, and waits for the assembly of ADR-0041 step 8; its proof is that
@@ -866,8 +873,12 @@ The guardian answered on 2026-12-24.
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the
   stem of the cartridge).
-- That a released build ignores the field `names` (§2.14). The code reads the
-  records without refusing unknown fields, but refuses a file whose
-  `schema_version` is not 1 (`apps/top-app/src/games_index.rs`, `index`), so the
-  version has to stay 1. Step 11 proves it with a test.
+- Step 11 is built: the field in the `games` repository, the names and the
+  search in `crates/top-ui/src/game_list/names.rs` and `game_list.rs`, the
+  option and the family function in `apps/top-app/src/desktop/names.rs`. The
+  Odyssey² is the only family with a function, and no title of the build has
+  regional names yet. The published database has no record with `names`, so this
+  is proved with synthetic records only. The field is additive: a reader without
+  it reads the same record, and a file whose `schema_version` is not 1 is
+  refused, so the version stays 1.
 - That the Zeebo family needs only one package per title (§3.4).

@@ -11,9 +11,27 @@
 //!
 //! The list also names two factory test cartridges with wiring of their own.
 //! They are not here: what that wiring does is not known to this project.
+//!
+//! One cartridge also carries a 16 KiB serial speech ROM for The Voice
+//! (issue #4195, U-4196). That table records digests and lengths only, from
+//! MAME's `hash/videopac.xml` (CC0-1.0) at commit
+//! `43299ee947b34307404b8c726a19cefd1357d1ad`, SHA-256
+//! `a5803c3e323b8f47122c468f28bdf672cf088025104ec1345ba8bc88a38e9108`.
 
 use sha1::{Digest as _, Sha1};
-use top_core::odyssey2::Board;
+use top_core::odyssey2::{Board, CARTRIDGE_SPEECH_LEN};
+
+/// ADR-0066 role of a cartridge's own serial speech ROM for The Voice.
+pub const SPEECH_ROLE: &str = "speech";
+
+/// A serial speech ROM that a cartridge carries for The Voice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpeechRom {
+    /// Lowercase hexadecimal SHA-1 of the speech ROM dump.
+    pub sha1: &'static str,
+    /// Expected length in bytes.
+    pub len: usize,
+}
 
 /// What a dump needs that its length does not show.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +92,31 @@ fn find(sha1: &str) -> Option<Cartridge> {
         .map(|(_, cartridge)| cartridge)
 }
 
+/// Cartridges that carry their own serial speech ROM, keyed by the SHA-1 of
+/// their program ROM (digests and lengths only, from `hash/videopac.xml` at
+/// commit `43299ee947b34307404b8c726a19cefd1357d1ad`).
+const SPEECH_ROMS: [(&str, SpeechRom); 1] = [(
+    "dfed128d213d4192313f85fe2b8716579c2fc995",
+    SpeechRom {
+        sha1: "37f33d79ffd1739d7c2f226b010a1eac28d74ca0",
+        len: CARTRIDGE_SPEECH_LEN,
+    },
+)];
+
+/// Look up whether a program ROM carries its own serial speech ROM.
+#[must_use]
+pub fn speech_rom(dump: &[u8]) -> Option<SpeechRom> {
+    let digest: [u8; 20] = Sha1::digest(dump).into();
+    find_speech(&crate::neogeo::qualify::hex_lower(&digest))
+}
+
+fn find_speech(sha1: &str) -> Option<SpeechRom> {
+    SPEECH_ROMS
+        .into_iter()
+        .find(|&(known, _)| known == sha1)
+        .map(|(_, speech)| speech)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +140,20 @@ mod tests {
     fn a_dump_is_known_by_all_its_bytes() {
         assert_eq!(identify(&[0; 0x1000]), None);
         assert_eq!(find("e9a8996c4fb87120d8620ab8876b90ddb48335d"), None);
+    }
+
+    #[test]
+    fn the_speech_rom_table_holds_sorted_digests_and_sizes() {
+        let is_sha1 =
+            |s: &str| s.len() == 40 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+        assert!(SPEECH_ROMS.is_sorted_by(|(a, _), (b, _)| a < b));
+        for (program, speech) in SPEECH_ROMS {
+            assert!(is_sha1(program));
+            assert!(is_sha1(speech.sha1));
+            assert!(speech.len > 0 && speech.len <= top_core::odyssey2::CARTRIDGE_SPEECH_MAX_LEN);
+            assert_eq!(find_speech(program), Some(speech));
+        }
+        assert_eq!(speech_rom(&[0; 0x1000]), None);
+        assert_eq!(find_speech("dfed128d213d4192313f85fe2b8716579c2fc99"), None);
     }
 }

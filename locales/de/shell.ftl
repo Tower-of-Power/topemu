@@ -354,6 +354,8 @@ shell-menu-import-memory-base = Memory Base 128 importieren…
 shell-menu-export-memory-base = Memory Base 128 exportieren…
 # Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
 shell-menu-scan-ereader-card = e-Reader-Karte einlesen…
+# Context: Game menu and command palette item: shows which memory card is in each slot of the console. Room: ~24 characters.
+shell-menu-memory-cards = Speicherkarten…
 # Context: Heading of the memory cards of a game, in the Saves tab and as a window title. Room: ~24 characters.
 memory-cards-title = Speicherkarten
 # Context: Memory cards of a game (Saves tab and the window over the game): choice, the card that all games of the console share in this slot. Room: ~28 characters.
@@ -378,6 +380,40 @@ memory-cards-unformatted = Neue Karte. Noch ist nichts darauf gespeichert.
 memory-cards-blocks = Blöcke: { $used } belegt, { $free } frei
 # Context: Memory cards of a game (Saves tab and the window over the game): one save on the card; $title is the name that its game gave it, $blocks its size in blocks. Room: one line, cut at the end.
 memory-cards-file = { $title } · { $blocks }
+# Context: Memory cards of a game (Saves tab): button, deletes the chosen save from the card after a question. Room: ~14 characters.
+memory-cards-delete = Löschen…
+# Context: Memory cards of a game (Saves tab): button, copies the chosen save to the card named above it. Room: ~14 characters.
+memory-cards-copy = Kopieren
+# Context: Memory cards of a game (Saves tab): button, moves the chosen save to the card named above it after a question. Room: ~14 characters.
+memory-cards-move = Verschieben…
+# Context: Memory cards of a game (Saves tab): label of the list of cards that the chosen save can be copied or moved to. Room: ~28 characters.
+memory-cards-other-card = Kopieren oder verschieben nach
+# Context: Memory cards of a game (Saves tab): asked before a save is deleted; $title is the name of the save. Room: a paragraph.
+memory-cards-delete-question = „{ $title }“ von dieser Karte löschen? Vorher kommt eine Kopie der ganzen Karte zu den Sicherungen.
+# Context: Memory cards of a game (Saves tab): button that deletes the save, below memory-cards-delete-question. Room: ~14 characters.
+memory-cards-delete-confirm = Löschen
+# Context: Memory cards of a game (Saves tab): asked before a save is moved; $title is the name of the save, $card the title of the other card. Room: a paragraph.
+memory-cards-move-question = „{ $title }“ auf „{ $card }“ verschieben? Danach ist der Spielstand nicht mehr auf dieser Karte. Vorher kommen Kopien beider Karten zu den Sicherungen.
+# Context: Memory cards of a game (Saves tab): button that moves the save, below memory-cards-move-question. Room: ~14 characters.
+memory-cards-move-confirm = Verschieben
+# Context: Memory cards of a game (Saves tab): message after a save was deleted. Room: one line.
+memory-cards-file-deleted = Spielstand gelöscht
+# Context: Memory cards of a game (Saves tab): message after a save was copied. Room: one line.
+memory-cards-file-copied = Spielstand kopiert
+# Context: Memory cards of a game (Saves tab): message after a save was moved. Room: one line.
+memory-cards-file-moved = Spielstand verschoben
+# Context: Memory cards of a game (Saves tab): message, the card is in the console of a game that runs, so it does not change. Room: a paragraph.
+memory-cards-busy = Ein laufendes Spiel benutzt diese Karte. Schließe das Spiel und versuche es noch einmal.
+# Context: Memory cards of a game (Saves tab): message, the card changed since its saves were listed. Room: a paragraph.
+memory-cards-file-gone = Dieser Spielstand ist nicht mehr auf der Karte. Sieh dir die Liste noch einmal an.
+# Context: Memory cards of a game (Saves tab): message, the other card has a save with the same name. Room: a paragraph.
+memory-cards-file-there = Die andere Karte hat diesen Spielstand schon. Lösche ihn dort zuerst.
+# Context: Memory cards of a game (Saves tab): message, a card is new, and a game or the console formats it at the first save. Room: a paragraph.
+memory-cards-file-new-card = Die andere Karte ist neu. Speichere zuerst aus einem Spiel darauf, damit sie formatiert wird.
+# Context: Memory cards of a game (Saves tab): message, the save does not fit; $needed and $free are counts of blocks, the unit of the console. Room: a paragraph.
+memory-cards-file-full = Die andere Karte ist zu voll. Der Spielstand braucht { $needed } Blöcke, und { $free } sind frei.
+# Context: Memory cards of a game (Saves tab): message, the card or the save on it is damaged, so nothing was changed. Room: a paragraph.
+memory-cards-file-damaged = Die Karte oder dieser Spielstand ist beschädigt. Es wurde nichts geändert.
 # Context: Memory cards of a game (Saves tab and the window over the game): the card's own file does not have the size of a card. Room: a paragraph.
 memory-cards-damaged = Diese Karte kann nicht benutzt werden. Ihre Datei hat die falsche Größe.
 # Context: Memory cards of a game (Saves tab and the window over the game): the stored choice for the slot cannot be read. Room: a paragraph.
@@ -396,6 +432,36 @@ memory-cards-exported = Speicherkarte exportiert
 memory-cards-export-live = Wähle einen anderen Ordner als den für Spielstände. Dort liegen die Karten, die TopEmu benutzt.
 # Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
 memory-cards-export-empty = In diesem Steckplatz gibt es keine Karte zum Exportieren, oder es ist noch nichts darauf gespeichert.
+# Context: Message: a state was saved with other memory cards in the console; $number is the state's slot. Room: a paragraph.
+memory-cards-state = Slot { $number } wurde mit anderen Speicherkarten in der Konsole gespeichert.
+# Context: Message: a state was saved while a memory card slot was empty; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-empty = Slot { $number } wurde ohne Karte gespeichert in: { $slot }. Nimm die Karte heraus und lade erneut.
+# Context: Message: a state was saved with another memory card; $number is the state's slot, $card the title of the card, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-other = Slot { $number } wurde mit der Karte „{ $card }“ gespeichert in: { $slot }. Setze diese Karte ein und lade erneut.
+# Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-missing = Slot { $number } wurde mit einer Karte gespeichert, die nicht mehr da ist, in: { $slot }.
+# Context: Button below memory-cards-state-other: puts that memory card in and loads the state. Room: ~24 characters.
+memory-cards-state-put-in = Einlegen und laden
+# Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
+memory-cards-state-take-out = Entnehmen und laden
+# Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
+shell-menu-keep-saves = Diese Speicherdaten behalten
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.
+console-memory-new = Wie neu. Darin ist noch nichts gespeichert.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: what it is. Room: two lines.
+console-memory-shared = Diesen Speicher behält die Konsole. Alle ihre Spiele teilen ihn.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, asks before it erases. Room: ~20 characters.
+console-memory-reset = Zurücksetzen…
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: the question before the reset, above console-memory-confirm and console-memory-cancel. Room: a paragraph.
+console-memory-question = Löschen, was diese Konsole für alle ihre Spiele behält? Eine Kopie kommt in die Sicherungen. Daten in Modulen, auf Karten und in Zuständen bleiben.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, erases it. Room: ~14 characters.
+console-memory-confirm = Löschen
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, leaves it as it is. Room: ~14 characters.
+console-memory-cancel = Abbrechen
+# Context: Message after the memory of a console was erased. Room: one line.
+console-memory-done = Der Speicher der Konsole ist wie neu
+# Context: Message: the memory of a console cannot be erased while a game runs on it. Room: a paragraph.
+console-memory-in-use = Ein laufendes Spiel benutzt diesen Speicher. Schließe das Spiel und versuche es dann erneut.
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP exportieren…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.

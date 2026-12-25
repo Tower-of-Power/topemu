@@ -60,6 +60,8 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use crate::{
     DeviceInput, DevicePath, DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind,
     KeySet, ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
+    clock::{CivilTime, ClockAct},
+    gb::{BarcodeDigits, SonarSamples},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -246,6 +248,46 @@ impl Wire for KeySet {
 
     fn get(from: &mut &[u8]) -> Result<Self, WireError> {
         Wire::get(from).map(Self)
+    }
+}
+
+/// Seconds since 1970-01-01 00:00:00 on the wall of the machine.
+impl Wire for CivilTime {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.seconds().put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Self::new(u64::get(from)?).ok_or(WireError::Malformed)
+    }
+}
+
+/// The digits in ASCII, without a count.
+impl Wire for BarcodeDigits {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend(self.ascii());
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Self::new(&take::<{ BarcodeDigits::LEN }>(from)?).ok_or(WireError::Malformed)
+    }
+}
+
+/// A `u64` count and the samples.
+impl Wire for SonarSamples {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.as_slice().len() as u64).put(out);
+        out.extend(self.as_slice());
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        let count = usize::try_from(u64::get(from)?)
+            .ok()
+            .filter(|&count| count <= Self::MAX)
+            .ok_or(WireError::Malformed)?;
+        let (samples, rest) = from.split_at_checked(count).ok_or(WireError::Truncated)?;
+        *from = rest;
+        Self::new(samples).ok_or(WireError::Malformed)
     }
 }
 
@@ -464,7 +506,10 @@ tagged!(HostEventKind {
     42 Device { path, input };
     43 Attach { path, device };
     44 Keys { path, down };
+    45 Clock { path, act };
     46 Insert { path, device, medium, image, protected, away };
+    47 GbBarcodeSwipe { seat, digits };
+    48 GbSonarProfile { seat, samples };
 });
 
 tagged!(TapeKey {
@@ -472,6 +517,11 @@ tagged!(TapeKey {
     2 Stop;
     3 Rewind;
     4 Cue(load);
+});
+
+tagged!(ClockAct {
+    1 Set(date);
+    2 Advance(seconds);
 });
 
 tagged!(ResetKind {

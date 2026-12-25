@@ -39,6 +39,8 @@ pub enum LaunchError {
     Firmware(FirmwareError),
     /// The model has no slot for the cartridge.
     NoSlot(u8),
+    /// The contents for the extended RAM have this wrong length.
+    ExtendedRam(usize),
 }
 
 /// Receiver of picture and sound, in ticks since power-on. The calls of
@@ -95,6 +97,15 @@ impl Machine {
             now: 0,
             level: 0,
         })
+    }
+
+    /// Gives the extended RAM what its cell has kept. Before the first step.
+    pub(crate) fn fill_extended_ram(&mut self, kept: &[u8]) -> Result<(), LaunchError> {
+        let ram = &mut self.board.memory.extended;
+        if kept.len() != ram.len() || !ram.write(0, kept) {
+            return Err(LaunchError::ExtendedRam(kept.len()));
+        }
+        Ok(())
     }
 
     /// The model.

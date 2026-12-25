@@ -49,8 +49,8 @@ use top_host_api::{
 };
 
 use super::{
-    A5200_DEAD_ZONE, Button, Control, HOST_BUTTONS, Input, Layout, Port, StickCalibration, Sticks,
-    Triggers, apply_change,
+    Button, Control, HOST_BUTTONS, Input, Layout, Port, STICK_DEAD_ZONE, StickCalibration, Sticks,
+    Triggers, apply_change, calibration::PADS,
 };
 use crate::HostPointer;
 
@@ -127,6 +127,7 @@ pub enum AxisSource {
     PointerPress,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent settings of one source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AxisBinding {
     pub source: AxisSource,
@@ -141,15 +142,19 @@ pub struct AxisBinding {
     /// A stick turns the control instead of placing it.
     #[serde(default)]
     pub turn: bool,
-    /// For an absolute control that stays: it moves in guest counts. At a
-    /// sensitivity of 100 a mouse count is one of them, and a held direction
-    /// gives [`DIRECTION_COUNTS`] in each field.
+    /// For an absolute control: it moves in guest counts. At a sensitivity of
+    /// 100 a mouse count is one of them, and on a control that stays a held
+    /// direction gives [`DIRECTION_COUNTS`] in each field. A control with a
+    /// spring then keeps the place where the mouse left it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub counts: bool,
+    /// A stick only has the ends: past half its travel it is at one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub digital: bool,
 }
 
 const fn dead_zone() -> u8 {
-    A5200_DEAD_ZONE
+    STICK_DEAD_ZONE
 }
 
 const fn sensitivity() -> u16 {
@@ -165,6 +170,7 @@ impl Default for AxisBinding {
             sensitivity: sensitivity(),
             turn: false,
             counts: false,
+            digital: false,
         }
     }
 }
@@ -226,6 +232,17 @@ fn row_key(path: DevicePath, device: &str, control: &str) -> String {
     format!("{device}.{place}.{control}")
 }
 
+/// The last part of the settings name of the strength of a device's motors.
+const VIBRATION: &str = "vibration";
+/// The strength that the machine asks for, in percent.
+pub const FULL_VIBRATION: u8 = 100;
+
+/// The settings name of the strength of the motors of one device.
+#[must_use]
+pub fn vibration_key(path: DevicePath, device: &str) -> String {
+    option_key(path, device, VIBRATION)
+}
+
 /// The settings name of the recorded travel of one stick. It belongs to the
 /// controller, not to a device of the machine.
 #[must_use]
@@ -240,9 +257,6 @@ pub fn calibration_key(slot: u8, stick: Side) -> String {
 /// The recorded travel of the sticks, by controller, left then right.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Calibrations([[Option<StickCalibration>; 2]; PADS]);
-
-/// The controllers that have sticks here.
-const PADS: usize = 4;
 
 impl Calibrations {
     fn of(&self, slot: u8, stick: Side) -> StickCalibration {
@@ -266,10 +280,15 @@ impl Calibrations {
     }
 }
 
-/// The stored bindings of the declared controls, and the travel of the sticks
-/// that drive them. A control without a row here has its default bindings.
+/// The stored bindings of the declared controls, the travel of the sticks that
+/// drive them, and the strength of the motors in percent. A control without a
+/// row here has its default bindings, and a device its full strength.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeclaredBindings(BTreeMap<String, Vec<HostSource>>, Calibrations);
+pub struct DeclaredBindings(
+    BTreeMap<String, Vec<HostSource>>,
+    Calibrations,
+    BTreeMap<String, u8>,
+);
 
 impl DeclaredBindings {
     /// Take one setting. Its value is one source, a list of them, or `null`
@@ -290,9 +309,16 @@ impl DeclaredBindings {
         else {
             return false;
         };
-        // An action of the older settings is a number, and no control has the
-        // name of the strength of the motors.
-        if control == "vibration" || !control.bytes().any(|byte| byte.is_ascii_lowercase()) {
+        // No control has the name of the strength of the motors.
+        if control == VIBRATION {
+            let strength = value.parse().ok().filter(|&value| value <= FULL_VIBRATION);
+            return strength.is_some_and(|strength| {
+                self.2.insert(name.to_owned(), strength);
+                true
+            });
+        }
+        // An action of the older settings is a number.
+        if !control.bytes().any(|byte| byte.is_ascii_lowercase()) {
             return false;
         }
         let Ok(row) = serde_json::from_str(value) else {
@@ -312,6 +338,15 @@ impl DeclaredBindings {
         self.0
             .get(&row_key(path, device, control))
             .map(Vec::as_slice)
+    }
+
+    /// The strength of the motors of a device, in percent.
+    #[must_use]
+    pub fn vibration(&self, path: DevicePath, device: &str) -> u8 {
+        self.2
+            .get(&row_key(path, device, VIBRATION))
+            .copied()
+            .unwrap_or(FULL_VIBRATION)
     }
 }
 
@@ -752,7 +787,11 @@ impl Host<'_> {
                     Axis::X => x,
                     Axis::Y => y,
                 };
-                Reading::Lean((f64::from(value) * scale).clamp(-1.0, 1.0))
+                let mut value = f64::from(value);
+                if binding.digital {
+                    value = (value / PRESS).trunc().clamp(-1.0, 1.0);
+                }
+                Reading::Lean((value * scale).clamp(-1.0, 1.0))
             }
             AxisSource::Trigger { slot, side } => {
                 let [left, right] = self
@@ -903,7 +942,7 @@ impl Device {
         for line in self.lines.iter_mut().flatten() {
             line.last = None;
         }
-        for control in self.controls.controls {
+        for (control, lines) in self.controls.controls.iter().zip(&self.lines) {
             match control.kind {
                 ControlKind::Action {
                     bit,
@@ -924,6 +963,8 @@ impl Device {
                         self.held[slot] = fraction(state.axes[slot], low, high);
                     }
                 }
+                // The hand on the mouse did not move with the machine.
+                ControlKind::Absolute { .. } if lines.iter().any(left_by_mouse) => {}
                 ControlKind::Absolute { slot, .. } | ControlKind::Relative { slot, .. } => {
                     self.held[usize::from(slot)] = 0.0;
                 }
@@ -972,10 +1013,11 @@ impl Device {
                 } => {
                     let slot = usize::from(slot);
                     let held = &mut self.held[slot];
+                    let range = (f64::from(high) - f64::from(low)).abs();
                     let value = match rest {
-                        Rest::Springs(_) => spring(lines, host, held),
+                        Rest::Springs(_) => spring(lines, host, held, range),
                         Rest::Stays => {
-                            stay(lines, host, held, (f64::from(high) - f64::from(low)).abs());
+                            stay(lines, host, held, range);
                             *held
                         }
                     };
@@ -1032,11 +1074,21 @@ fn action(lines: &mut [Line], host: &Host<'_>) -> (bool, bool) {
     (level, pressed)
 }
 
-/// A control with a spring: the source that pushes it furthest wins.
+/// Whether the mouse moves a control with a spring in guest counts, and leaves
+/// it where it is.
+fn left_by_mouse(line: &Line) -> bool {
+    matches!(line.source, HostSource::Axis(AxisBinding {
+        source: AxisSource::Mouse(_), counts, ..
+    }) if counts)
+}
+
+/// A control with a spring: the source that pushes it furthest wins, and of
+/// equal ones the first.
 #[allow(clippy::float_cmp)] // No motion is exactly zero.
-fn spring(lines: &[Line], host: &Host<'_>, moved: &mut f64) -> f64 {
+fn spring(lines: &[Line], host: &Host<'_>, moved: &mut f64, range: f64) -> f64 {
     let mut furthest = 0.0_f64;
     let mut motion = 0.0;
+    let remains = lines.iter().any(left_by_mouse);
     for line in lines {
         match host.read(line.source) {
             Reading::Lean(value) | Reading::Pull(value) | Reading::Held { end: value, .. } => {
@@ -1044,10 +1096,15 @@ fn spring(lines: &[Line], host: &Host<'_>, moved: &mut f64) -> f64 {
                     furthest = value;
                 }
             }
+            Reading::Motion(counts) if left_by_mouse(line) => {
+                motion += counts * MOUSE_SWEEP / range;
+            }
             Reading::Motion(counts) => motion += counts,
         }
     }
-    *moved = if motion == 0.0 {
+    *moved = if motion == 0.0 && remains {
+        *moved
+    } else if motion == 0.0 {
         // Under a thousandth no guest range shows it.
         Some(*moved * MOUSE_RETURN)
             .filter(|left| left.abs() > 0.001)
@@ -1171,6 +1228,17 @@ impl State {
                     .find(|device| device.path == path && !device.lines.is_empty())
             })
             .and_then(Device::controller)
+    }
+
+    /// The strength that the player chose for the motors of the unit at `at`,
+    /// in percent.
+    pub(super) fn vibration(&self, at: DevicePath) -> u8 {
+        self.devices
+            .iter()
+            .find(|device| device.path == at)
+            .map_or(FULL_VIBRATION, |device| {
+                self.bindings.vibration(at, device.controls.key)
+            })
     }
 
     /// The machine moved without the player: read its positions again.

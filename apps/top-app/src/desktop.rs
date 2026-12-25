@@ -9,6 +9,7 @@ mod cheats;
 mod compare;
 #[cfg(all(test, unix))]
 mod config_edits;
+mod console_memory;
 mod continue_flow;
 mod controls;
 mod data_folders;
@@ -54,6 +55,7 @@ mod mdplus;
 mod memory_cards;
 mod movies;
 mod music;
+mod names;
 mod nav_sounds;
 mod patch_file;
 mod patched_rom;
@@ -153,6 +155,18 @@ struct Dialog {
     /// The game needs media the player attached to it: the dialog offers to
     /// choose the file and to start without it (ADR-0066 rule B7).
     attached: Option<attached::Action>,
+    /// The save file does not fit: the dialog offers to start without it
+    /// (ADR-0070 B4).
+    without_save: Option<WithoutSave>,
+    /// A state needs another memory card: the dialog offers to change it and to
+    /// load the state (ADR-0070 T3).
+    card_for_state: Option<memory_cards::CardForState>,
+}
+
+/// A start that waits for the player to leave its save file out.
+struct WithoutSave {
+    staged: Box<crate::launch::Staged>,
+    opened_whole: Option<PathBuf>,
 }
 
 /// Why a game did not start, as the launch-failure dialog words it in the
@@ -202,6 +216,10 @@ enum DialogOutcome {
     ChooseAttached(attached::Action),
     /// Empty the slots, then start.
     StartWithoutAttached(attached::Action),
+    /// Leave the save file as it is and start.
+    StartWithoutSave(WithoutSave),
+    /// Change a memory card, then load the state.
+    CardForState(memory_cards::CardForState),
 }
 
 #[derive(Clone, Copy)]
@@ -234,6 +252,8 @@ impl Dialog {
             find_disc: None,
             missing_file: None,
             attached: None,
+            without_save: None,
+            card_for_state: None,
         }
     }
 
@@ -252,6 +272,8 @@ impl Dialog {
             find_disc: None,
             missing_file: None,
             attached: None,
+            without_save: None,
+            card_for_state: None,
         }
     }
 
@@ -871,6 +893,9 @@ enum Pending {
     ImportPceSave,
     /// What the running console was given for the slot with this place.
     MemoryCard(usize, top_runtime::save_units::Choice),
+    MemoryCardImage(usize),
+    /// *Keep these saves* for this medium.
+    KeepSave(top_host_api::SaveId),
     /// The card that was in the slot before. The answer to the new one counts.
     MemoryCardOut,
     ExportMemoryCard(PathBuf),
@@ -2039,6 +2064,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::ToggleMemoryCards => self.toggle_memory_cards(),
+            ShellCommand::ResetMemory(id, index) => self.reset_console_memory(id, index)?,
+            ShellCommand::KeepSaves => self.keep_saves()?,
             ShellCommand::MemoryCard(id, action) => self.memory_card(id, action, window)?,
             ShellCommand::ScanEreaderCard => self.choose_ereader_card(window)?,
             ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,

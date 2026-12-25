@@ -1413,7 +1413,8 @@ impl NesSession {
             .map_or((0, 0, false), crate::history::History::usage)
     }
 
-    /// Capture one rewind checkpoint for async worker compression.
+    /// Keep the present cut with its picture, for async worker compression. The
+    /// host calls this after each field that it wants in the history.
     ///
     /// # Errors
     /// Propagates positional state encoding errors.
@@ -1428,10 +1429,17 @@ impl NesSession {
             return Ok(None);
         };
         if history.ends_at(cut) {
-            // The field captured itself. The worker still wants its bytes.
+            // The worker still wants its bytes.
             return Ok(history.latest_capture());
         }
-        history.capture(&mut self.system, None)
+        if history.capture(&mut self.system, None)?.is_none() {
+            return Ok(None);
+        }
+        // The cut stays without a picture that has no room.
+        if let Some(picture) = self.desktop.store_picture(cut) {
+            history.show_latest(Arc::new(picture));
+        }
+        Ok(history.latest_capture())
     }
 
     pub fn accept_rewind(&mut self, result: crate::RewindResult) -> bool {
@@ -2082,12 +2090,6 @@ impl CoreSession for NesSession {
         }
 
         self.present_frame(ctl.phase, ctl.video, opening, end, aligned);
-        // The field entered the history before its picture was drawn.
-        if let Some(history) = self.rewind.as_mut().filter(|history| history.ends_at(end))
-            && let Some(picture) = self.desktop.store_picture(end)
-        {
-            history.show_latest(Arc::new(picture));
-        }
         if ctl.video {
             out.video = self
                 .desktop

@@ -111,6 +111,7 @@
 //! - U-4379: bits of the sound test port.
 //! - U-4381: divider and interrupt details of the cartridge clock ([`rtc`]).
 //! - U-4382: details of the cartridge flash ([`flash`]).
+//! - U-4384: WSdev observations diverging from the S-3511A datasheet ([`rtc`]).
 //!
 //! # References
 //!

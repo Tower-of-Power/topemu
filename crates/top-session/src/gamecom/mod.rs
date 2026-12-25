@@ -25,17 +25,18 @@
 //!    and stops again on every further run until a reset.
 //! 6. **Firmware.** [`GamecomFirmware`] accepts the two images by length and
 //!    SHA-1 and names the ones that are missing. There is no replacement.
+//! 7. **Console memory.** The extended RAM is a declared save medium of the
+//!    console (`saves.rs`, U-4451).
 //!
 //! # Not here yet
 //!
-//! A debugger, cheats, run-ahead and an integrity claim. The extended RAM
-//! lives in the state file only (U-4451).
+//! A debugger, cheats, run-ahead and an integrity claim.
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use sha1::{Digest, Sha1};
-pub use top_core::gamecom::{Cartridge, CartridgeError, Firmware, Model};
+pub use top_core::gamecom::{Cartridge, CartridgeError, EXTENDED_RAM_LEN, Firmware, Model};
 use top_core::{
     Slot, System,
     gamecom::{
@@ -53,11 +54,14 @@ use top_host_api::{
     controls::admit_device,
 };
 
-use crate::{PauseHandle, md::NoMemory, system::stopped};
+use crate::{PauseHandle, md::NoMemory, save_set::SaveSet, system::stopped};
+
+pub use saves::EXTENDED_RAM;
 
 pub mod devices;
 mod movie;
 mod present;
+mod saves;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -134,6 +138,27 @@ impl GamecomFirmware {
     }
 }
 
+impl GamecomFirmware {
+    /// The firmware with the cartridge of each slot, for a start.
+    ///
+    /// # Errors
+    /// Refuses a cartridge image that no slot takes.
+    pub fn media(self, cartridges: [Option<Box<[u8]>>; 2]) -> Result<Media, GamecomBootError> {
+        let insert = |image: Option<Box<[u8]>>| {
+            image
+                .map(Cartridge::new)
+                .transpose()
+                .map_err(GamecomBootError::Cartridge)
+        };
+        let [first, second] = cartridges;
+        Ok(Media {
+            internal_rom: self.internal,
+            system_rom: self.system,
+            cartridges: [insert(first)?, insert(second)?],
+        })
+    }
+}
+
 /// A launch refused before a session exists.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GamecomBootError {
@@ -196,6 +221,7 @@ pub struct GamecomSession {
     options: Vec<OptionDef>,
     ports: [PortDevice; 1],
     pause: PauseHandle,
+    saves: SaveSet,
     history: Option<state::Timeline>,
     recording: Option<GamecomMovie>,
     playback: Option<movie::Playback>,
@@ -215,19 +241,7 @@ impl GamecomSession {
         palette: GamecomPalette,
         instance: NonZeroU64,
     ) -> Result<Self, GamecomBootError> {
-        let insert = |image: Option<Box<[u8]>>| {
-            image
-                .map(Cartridge::new)
-                .transpose()
-                .map_err(GamecomBootError::Cartridge)
-        };
-        let [first, second] = cartridges;
-        let media = Media {
-            internal_rom: firmware.internal,
-            system_rom: firmware.system,
-            cartridges: [insert(first)?, insert(second)?],
-        };
-        Self::boot_media(model, media, palette, instance)
+        Self::boot_media(model, firmware.media(cartridges)?, palette, instance)
     }
 
     /// Switches a console on with images that the caller answers for, such
@@ -241,9 +255,24 @@ impl GamecomSession {
         palette: GamecomPalette,
         instance: NonZeroU64,
     ) -> Result<Self, GamecomBootError> {
-        let system =
-            Gamecom::power_on(model, media, instance).map_err(GamecomBootError::Machine)?;
+        Self::boot_kept(model, media, None, palette, instance)
+    }
+
+    /// Switches on a console that has kept these contents of its extended RAM.
+    ///
+    /// # Errors
+    /// Those of [`Self::boot_media`], and contents of a wrong length.
+    pub fn boot_kept(
+        model: Model,
+        media: Media,
+        extended_ram: Option<&[u8]>,
+        palette: GamecomPalette,
+        instance: NonZeroU64,
+    ) -> Result<Self, GamecomBootError> {
+        let system = Gamecom::power_on_kept(model, media, extended_ram, instance)
+            .map_err(GamecomBootError::Machine)?;
         Ok(Self {
+            saves: saves::set(system.machine()),
             recovery: system.slot(),
             system,
             video: present::Picture::new(palette),
@@ -476,6 +505,9 @@ impl CoreSession for GamecomSession {
                 rate: PCM_RATE,
                 frames: pcm,
             });
+        }
+        if ctl.phase != ExecutionPhase::Speculative {
+            self.confirm_extended_ram();
         }
         if let Err(stop) = result {
             return RunOutcome::Stopped(stop);

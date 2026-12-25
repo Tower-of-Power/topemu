@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use top_content::{Locator, MemberId, Source};
+use top_host_api::{SaveDecl, saves::SaveOwner};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -216,12 +217,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// "Start without it": the save file that does not fit stays as it is.
+    pub(super) fn start_without_save(&mut self, start: super::WithoutSave) {
+        let mut staged = *start.staged;
+        self.begin_launch();
+        self.opened_whole = start.opened_whole;
+        self.load_trace = crate::load_trace::Trace::start();
+        staged.trace = self.load_trace.clone();
+        staged.leave_unfit_save();
+        if let Err(error) = self.switch(staged, None, None) {
+            self.report(error);
+        }
+    }
+
     /// Hold the running game and start building `staged` in its place. The
     /// launch is pending on return: `poll_start` finishes it.
     #[allow(clippy::too_many_lines)] // Keep the hold and the runtime startup transactional.
     pub(super) fn switch(
         &mut self,
-        staged: launch::Staged,
+        mut staged: launch::Staged,
         attachment: Option<super::disc::Attachment>,
         notice: Option<String>,
     ) -> io::Result<()> {
@@ -231,6 +245,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let opened_whole = self.opened_whole.take();
         if let Err(error) = self.save_is_free(&staged.files.save) {
             self.refused(staged.refusal(&error));
+            return Ok(());
+        }
+        if let Some(problem) = staged.unfit_save() {
+            let key = Some(staged.key.clone());
+            self.refused(launch::Refusal::of(staged.locator.clone(), key, problem));
+            if let Some(dialog) = &mut self.dialog {
+                dialog.without_save = Some(super::WithoutSave {
+                    staged: Box::new(staged),
+                    opened_whole,
+                });
+            }
             return Ok(());
         }
         if self.bench().is_some() {
@@ -293,15 +318,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // time (ADR-0070 O4).
             self.close()?;
         }
-        if staged.psx_titles().is_some()
-            && self.game.as_ref().is_some_and(|game| {
-                game.cd
-                    .as_ref()
-                    .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::Psx)
-            })
+        let shares_saves = self.families.iter().any(|(family, runtime)| {
+            let shared = |decl: &SaveDecl| !matches!(decl.owner, SaveOwner::Content { .. });
+            *family == staged.family && runtime.saves().iter().any(shared)
+        });
+        if shares_saves
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.family == staged.family)
         {
-            // Every PlayStation game has the same memory cards in its slots, and
-            // a card belongs to one console at a time (ADR-0070 O4).
+            // Every game of the family has the same console memory, or the same
+            // cards in the slots, and each belongs to one console at a time
+            // (ADR-0070 O4).
             self.close()?;
         }
         let n64 = top_content::Family::N64;
@@ -684,7 +713,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
-                .map(|(profiles, _)| super::a5200::A5200Running {
+                .map(|profiles| super::a5200::A5200Running {
                     profiles,
                     labels: staged.a5200_labels(),
                 }),
@@ -849,10 +878,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &self.config.settings,
             &staged.key,
         ));
-        if let Some((profiles, sticks)) = staged.a5200_jacks() {
-            input = input.with_a5200(profiles, sticks);
-        }
         if !staged.is_libretro() {
+            let family = staged.hardware_family();
+            input = input.declares(self.families.iter().any(|(listed, _)| *listed == family));
             input.set_discrete_board(matches!(
                 staged.family,
                 top_content::Family::Sc3000 | top_content::Family::Sg1000
@@ -1206,6 +1234,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.a8_type_prompt = None;
         self.a8 = super::a8::A8Desk::default();
         self.console_panel.close();
+        self.drop_card_rows();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;

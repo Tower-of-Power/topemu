@@ -601,19 +601,23 @@ impl Divider {
             };
         }
 
+        // The numerator has 64 bits. The divisor has 32 and is shifted left by
+        // 16, so it fits 48 bits and its magnitude is at least 2^16. Division
+        // in 64 bits therefore cannot overflow (`i64::MIN / -1` cannot occur),
+        // and the quotient's magnitude is at most 2^48, which fits `i64`.
         let (q, min, max) = if self.signed {
-            let denom = i128::from(i32_from_bits(divisor)) << 16;
-            (
-                i128::from(signed_num) / denom,
-                BIGNUM_NEG_I128,
-                BIGNUM_POS_I128,
-            )
+            let denom = i64::from(i32_from_bits(divisor)) << 16;
+            let q = signed_num / denom;
+            debug_assert_eq!(i128::from(signed_num) / i128::from(denom), i128::from(q));
+            (q, -0x7FFF_FFFF, 0x7FFF_FFFF)
         } else {
-            let denom = i128::from(divisor) << 16;
-            (i128::from(self.numerator) / denom, 0, i128::from(u32::MAX))
+            let q = self.numerator / (u64::from(divisor) << 16);
+            debug_assert!(q <= 1 << 48);
+            (i64::from_ne_bytes(q.to_ne_bytes()), 0, i64::from(u32::MAX))
         };
         result.overflow |= !(min..=max).contains(&q);
-        low_u32_i128(if self.bignum { q.clamp(min, max) } else { q })
+        let q = if self.bignum { q.clamp(min, max) } else { q };
+        high_low_u32_i64(q).1
     }
 }
 

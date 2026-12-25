@@ -527,9 +527,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (Some(Pending::MemoryCard(slot, choice)), result) => {
                         self.card_answer(slot, choice, result.is_ok());
                     }
+                    (Some(Pending::KeepSave(id)), result) => {
+                        self.saves_kept(Screen::One, id, result.is_ok());
+                    }
+                    (Some(Pending::MemoryCardImage(slot)), Ok(Reply::State(bytes))) => {
+                        self.card_image(slot, Some(&bytes));
+                    }
+                    (Some(Pending::MemoryCardImage(slot)), _) => self.card_image(slot, None),
                     (Some(Pending::ExportMemoryCard(path)), Ok(Reply::State(bytes))) => {
                         self.write_card(&path, &bytes);
                     }
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::OtherUnit { at, unit },
+                        ))),
+                    ) => self.state_needs_card(slot, at, unit),
                     (Some(Pending::ExportMemoryCard(_)), Err(_)) => {
                         self.report(t!("memory-cards-export-empty"));
                     }
@@ -598,7 +611,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         let ra_rx = game.pending_ra_save.remove(&slot);
                         let integrity = game.core.runtime.status().integrity;
                         match fs::create_dir_all(path.parent().expect("slot has a folder"))
-                            .and_then(|()| atomic_replace(&path, &bytes))
+                            .and_then(|()| top_runtime::slot::write(&path, &bytes))
                             .and_then(|()| slots::Slot::read(&path))
                         {
                             Ok(image) => {
@@ -805,7 +818,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             Event::SaveFailed(error) => self.report(error),
-            Event::SaveDetached(notice) => self.save_detached(Screen::One, notice.detached),
+            Event::SaveDetached(notice) => self.save_detached(Screen::One, notice),
             Event::MegaNetDialFailed(detail) => {
                 use std::io::Write as _;
                 let message = format!("Mega Net could not connect to {detail}");

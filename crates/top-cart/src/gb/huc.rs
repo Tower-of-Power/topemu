@@ -180,7 +180,7 @@
 use top_state::Pod;
 use top_time::GbTimebase;
 
-use super::MapperKind;
+use super::{ClockWrite, MapperKind};
 
 const MINUTE: u64 = 60 * GbTimebase::TICKS_PER_SECOND;
 const DAY: u64 = 1440;
@@ -292,69 +292,79 @@ impl Registers {
         }
     }
 
-    pub fn write_port(&mut self, value: u8) -> bool {
+    pub fn write_port(&mut self, value: u8) -> ClockWrite {
         match self.mode {
             0xb => self.mailbox = value & 0x7f,
             0xd if value & 1 == 0 => return self.execute(),
             0xe => self.ir_out = value & 1 != 0,
             _ => {}
         }
-        false
+        ClockWrite::Nothing
     }
 
-    fn execute(&mut self) -> bool {
+    /// Whether a cell counts by itself, or only holds a copy of such cells on
+    /// its way in or out.
+    #[must_use]
+    pub const fn counts(index: usize) -> bool {
+        matches!(index, 0..=6 | 0x10..=0x16)
+    }
+
+    fn execute(&mut self) -> ClockWrite {
         let arg = self.mailbox & 15;
         let index = usize::from(self.index);
         let mut result = arg;
-        let mut changed = false;
+        let mut wrote = ClockWrite::Nothing;
         match self.mailbox >> 4 {
             1 => {
                 result = self.mcu[index];
                 self.index = self.index.wrapping_add(1);
             }
             3 => {
-                changed = self.mcu[index] != arg;
+                wrote = match index {
+                    0x10..=0x16 => ClockWrite::Date,
+                    0..=6 => ClockWrite::Nothing,
+                    _ if self.mcu[index] == arg => ClockWrite::Nothing,
+                    _ => ClockWrite::Data,
+                };
                 self.mcu[index] = arg;
                 self.index = self.index.wrapping_add(1);
             }
             4 => self.index = (self.index & 0xf0) | arg,
             5 => self.index = (self.index & 15) | (arg << 4),
-            6 => (result, changed) = self.extended(arg),
+            6 => (result, wrote) = self.extended(arg),
             _ => {} // U-2060: unknown commands.
         }
         self.response = (self.mailbox & 0x70) | result;
         if self.mailbox != 0x6e {
             self.tone_armed = false;
         }
-        changed
+        wrote
     }
 
-    fn extended(&mut self, arg: u8) -> (u8, bool) {
+    fn extended(&mut self, arg: u8) -> (u8, ClockWrite) {
         match arg {
             0 => {
-                let changed = self.mcu[..7] != self.mcu[0x10..0x17];
                 self.mcu.copy_within(0x10..0x17, 0);
-                (arg, changed)
+                (arg, ClockWrite::Nothing)
             }
             1 => {
                 let old = self.time(0x10);
                 let new = self.time(0);
-                let previous = self.mcu;
                 let alarm = (self.time(0x58) + CYCLE + new - old) % CYCLE;
                 self.mcu.copy_within(..7, 0x10);
                 self.set_time(0x58, alarm);
                 self.phase = 0;
-                (arg, self.mcu != previous)
+                (arg, ClockWrite::Date)
             }
-            2 => (1, false),
+            2 => (1, ClockWrite::Nothing),
             0xe => {
                 if self.tone_armed && self.mcu[0x27] == 1 {
                     self.tone = Some(self.mcu[0x26] & 3);
                 }
                 self.tone_armed = !self.tone_armed;
-                (arg, false)
+                (arg, ClockWrite::Nothing)
             }
-            _ => (arg, false),
+            _ => (arg, ClockWrite::Nothing),
         }
     }
 

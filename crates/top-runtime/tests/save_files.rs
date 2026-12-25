@@ -249,11 +249,8 @@ fn the_clock_footers_of_the_game_boy_read_back() {
         mbc3.extend_from_slice(&register.to_le_bytes());
     }
     mbc3.extend_from_slice(&SAVED.to_le_bytes());
-    let read = decode_mbc3_rtc(&mbc3, Some(SAVED + 60));
-    assert_eq!(
-        (read.anchor, read.elapsed_seconds, read.warning),
-        (Some(SAVED + 60), 60, None)
-    );
+    let read = decode_mbc3_rtc(&mbc3);
+    assert_eq!((read.stamp, read.warning), (Some(SAVED), None));
     assert_eq!(
         encode_mbc3_rtc([1, 2, 3, 4, 1], [5, 6, 7, 8, 0], SAVED),
         mbc3[..]
@@ -263,15 +260,15 @@ fn the_clock_footers_of_the_game_boy_read_back() {
     let mut huc3 = vec![0x21; 128];
     huc3.extend_from_slice(&SAVED.to_le_bytes());
     let registers: [u8; 256] = std::array::from_fn(|i| if i % 2 == 0 { 1 } else { 2 });
-    let read = decode_huc3_rtc(&huc3, Some(SAVED + 60));
-    assert_eq!((read.registers, read.elapsed_seconds), (registers, 60));
+    let read = decode_huc3_rtc(&huc3);
+    assert_eq!((read.registers, read.stamp), (registers, Some(SAVED)));
     assert_eq!(encode_huc3_rtc(&registers, SAVED), huc3[..]);
 
     let mut tama5 = vec![0x98; 32];
     tama5.extend_from_slice(&SAVED.to_le_bytes());
     let registers: [u8; 64] = std::array::from_fn(|i| if i % 2 == 0 { 8 } else { 9 });
-    let read = decode_tama5_rtc(&tama5, Some(SAVED + 60), [0; 64]);
-    assert_eq!((read.registers, read.elapsed_seconds), (registers, 60));
+    let read = decode_tama5_rtc(&tama5, [0; 64]);
+    assert_eq!((read.registers, read.stamp), (registers, Some(SAVED)));
     assert_eq!(encode_tama5_rtc(&registers, SAVED), tama5[..]);
 }
 
@@ -308,7 +305,8 @@ fn the_clock_file_of_the_game_boy_advance_reads_back() {
 #[test]
 fn the_clock_files_of_the_super_nintendo_read_back() {
     use top_core::snes::RtcPersistRecord;
-    use top_runtime::snes::{RtcBootPolicy, RtcChipKind, persisted_rtc_boot};
+    use top_host_api::clock::{ClockChoice, HostInstant};
+    use top_runtime::snes::{RtcBootPolicy, RtcChipKind, start_rtc};
 
     for (chip, tag) in [(RtcChipKind::EpsonRtc4513, 0), (RtcChipKind::SharpSrtc, 1)] {
         let mut nibbles = [0; 16];
@@ -318,7 +316,11 @@ fn the_clock_files_of_the_super_nintendo_read_back() {
         file.extend_from_slice(&nibbles);
         file.extend_from_slice(&0x1234_u16.to_be_bytes());
         file.extend_from_slice(&1_700_000_000_u64.to_be_bytes());
-        let boot = persisted_rtc_boot(chip, Some(&file), 1_700_000_060).unwrap();
+        let now = ClockChoice::Host(HostInstant {
+            utc: 1_700_000_060,
+            offset_seconds: 0,
+        });
+        let start = start_rtc(chip, Some(&file), now).unwrap();
         let expected = RtcBootPolicy::ExplicitSeed {
             record: RtcPersistRecord {
                 version: 1,
@@ -328,7 +330,7 @@ fn the_clock_files_of_the_super_nintendo_read_back() {
             },
             offline_elapsed_secs: 60,
         };
-        assert_eq!(boot, expected);
+        assert_eq!(start.boot, expected);
     }
 }
 

@@ -56,7 +56,7 @@ impl Program {
     }
 
     /// Waits until the bits of a word are clear.
-    fn wait(&mut self, address: u32, mask: u32) {
+    pub(crate) fn wait(&mut self, address: u32, mask: u32) {
         assert!(mask <= 0xffff);
         self.read(address);
         // ANDI t0, t0, mask; BNE t0, r0, to the load; NOP
@@ -94,6 +94,9 @@ impl Program {
             cartridge: self.cartridge().into(),
             chip: Some(Cic::Nus6102),
             save: SaveKind::Eeprom4k,
+            clock: false,
+            clock_start: top_time::civil::CivilTime::Y2000,
+            clock_away: None,
         }
     }
 

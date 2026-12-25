@@ -3,7 +3,11 @@
 //! ROM images; a launch without them is refused and names what is missing.
 //! The model is read when the game starts, the colours apply at once.
 
-use std::{io, num::NonZeroU64, path::Path, sync::Arc};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use top_content::{Family, FamilyResolution, MediumId, Profile, Source};
 use top_host_api::{OptionCategory, OptionDef};
@@ -12,16 +16,19 @@ use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     attachment::{Attachment, Change, Placed, image_medium, read_image, slot_stem},
     config::Config,
-    launch::gamecom as rt,
+    launch::gamecom::{self as rt, model},
+    save_media::SaveFolder,
 };
-use top_session::gamecom::{Cartridge, CartridgeError, Model};
+use top_session::gamecom::{Cartridge, CartridgeError, EXTENDED_RAM_LEN, Model};
 use top_session::{
-    GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomFirmware, GamecomPalette, GamecomSession,
-    gamecom_option_schema,
+    GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomFirmware, GamecomPalette, gamecom_option_schema,
 };
 use top_ui::settings::DataFolder;
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    unfit_save::{self, UnfitSave},
+};
 use crate::{
     attached::{self, Slot},
     diagnostic_log::Firmware,
@@ -49,13 +56,6 @@ fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
         .and_then(|game| game.get(name))
         .or_else(|| config.options.get(name))
         .map(String::as_str)
-}
-
-fn model(config: &Config, key: &str) -> Model {
-    match option(config, key, GAMECOM_MODEL_KEY) {
-        Some("pocket_pro") => Model::PocketPro,
-        _ => Model::Original,
-    }
 }
 
 const fn model_label(model: Model) -> &'static str {
@@ -95,9 +95,10 @@ pub(crate) struct GamecomStart {
     palette: GamecomPalette,
     firmware: GamecomFirmware,
     /// The files of the internal ROM and the system ROM.
-    paths: [std::path::PathBuf; 2],
+    paths: [PathBuf; 2],
     /// The cartridge the player put in the second slot.
     second: Option<Arc<[u8]>>,
+    pub(super) unfit: Option<UnfitSave>,
 }
 
 impl GamecomStart {
@@ -119,6 +120,7 @@ impl GamecomStart {
             firmware,
             paths,
             second,
+            unfit: None,
         })
     }
 
@@ -134,25 +136,25 @@ impl GamecomStart {
         ]
     }
 
-    fn boot(&self, bytes: &[u8]) -> io::Result<GamecomSession> {
-        GamecomSession::boot(
-            self.model,
-            self.firmware.clone(),
-            [Some(bytes.into()), self.second.as_deref().map(Into::into)],
-            self.palette,
-            NonZeroU64::MIN,
-        )
-        .map_err(|error| io::Error::other(error.to_string()))
+    /// Switches the console on. `saves` is the folder of save files. Without one
+    /// its memory is new and nothing is saved.
+    fn boot(&self, bytes: &[u8], saves: Option<SaveFolder>) -> io::Result<rt::Console> {
+        let second = self.second.as_deref().map(Into::into);
+        let media = self.firmware.clone().media([Some(bytes.into()), second]);
+        let media = media.map_err(|error| io::Error::other(error.to_string()))?;
+        rt::open(self.model, media, self.palette, saves)
     }
 
     pub(super) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
+        saves: Option<PathBuf>,
         options: RuntimeOptions,
         bytes: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let start = self.clone();
-        Runtime::spawn_with(clock, None, options, move |_| start.boot(&bytes))
+        let saves = saves.map(|path| unfit_save::folder(path, self.unfit.as_ref()));
+        Runtime::spawn_with(clock, None, options, move |_| start.boot(&bytes, saves))
     }
 }
 
@@ -190,13 +192,16 @@ pub(super) fn stage(
     check_cartridge(&bytes).map_err(&refuse)?;
     let second = second_cartridge(config, &key).map_err(&refuse)?;
     let bios_dir = folders.path(DataFolder::Bios, config);
-    let start = GamecomStart::new(config, &key, &bios_dir, second).map_err(&refuse)?;
+    let mut start = GamecomStart::new(config, &key, &bios_dir, second).map_err(&refuse)?;
     // A trial boot, so that a refusal leaves the running game alone.
     start
-        .boot(&bytes)
+        .boot(&bytes, None)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     folders
         .game(config, &key, Some(&source.title()))
+        .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+
+    start.unfit = unfit_memory(&folders.path(DataFolder::Saves, config), start.model)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
 
     let files = state_files(
@@ -226,10 +231,18 @@ pub(super) fn stage(
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Gamecom(Box::new(start)),
-        // The console's own memory lives in the saved state (U-4451).
-        save_enabled: false,
+        // The console's own memory: one file for each model (U-4451).
+        save_enabled: true,
         bytes,
     })
+}
+
+/// The memory file of the console, if it does not fit.
+fn unfit_memory(saves: &Path, model: Model) -> io::Result<Option<UnfitSave>> {
+    let Some(name) = rt::memory_files(model)?.memory else {
+        return Ok(None);
+    };
+    UnfitSave::find(&saves.join(name), EXTENDED_RAM_LEN)
 }
 
 /// The stem of a game's states (ADR-0066 §3.3). `first` is its own cartridge.
@@ -281,14 +294,14 @@ fn state_files(folders: &Folders, config: &Config, stem: &str) -> GameFiles {
 ///
 /// # Errors
 /// Returns cartridge, firmware or boot errors.
-pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<GamecomSession> {
+pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<rt::Console> {
     let refused = |problem: Problem| io::Error::other(problem.summary);
     check_cartridge(rom).map_err(refused)?;
     let second = second_cartridge(config, key).map_err(refused)?;
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
     GamecomStart::new(config, key, bios_dir, second)
         .map_err(refused)?
-        .boot(rom)
+        .boot(rom, None)
 }
 
 /// The words for a cartridge image the slot cannot hold.
@@ -353,6 +366,19 @@ mod tests {
             .expect("not a cartridge size");
         assert!(!refusal.problem.firmware);
         assert!(refusal.problem.summary.contains("32769"));
+    }
+
+    #[test]
+    fn only_the_memory_of_the_chosen_console_has_to_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        let unfit = |model| unfit_memory(dir.path(), model).unwrap().is_some();
+        assert!(!unfit(Model::Original), "no file yet");
+        let file = dir.path().join("gamecom-extended-ram-original.sav");
+        std::fs::write(&file, [0; 12]).unwrap();
+        assert!(unfit(Model::Original));
+        assert!(!unfit(Model::PocketPro));
+        std::fs::write(&file, [0; EXTENDED_RAM_LEN]).unwrap();
+        assert!(!unfit(Model::Original));
     }
 
     /// Synthetic cartridges: the slots read no program here.

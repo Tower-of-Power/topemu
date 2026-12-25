@@ -936,23 +936,23 @@ fn ngcd_state_identity_per_profile() {
         [
             (
                 0x7d7c_a9b4_c366_a797_de72_4555_9b84_9cd8,
-                12,
-                0xda91_7104_c40f_ff86
+                13,
+                0xa254_f3a5_02ef_e3ce
             ),
             (
                 0x7a00_9fa5_86bc_e9df_ce22_972f_d060_4c42,
-                12,
-                0xda91_7104_c40f_ff86
+                13,
+                0xa254_f3a5_02ef_e3ce
             ),
             (
                 0x6ffd_7d2f_8daa_70d6_6ccd_9528_1d08_8f9a,
-                12,
-                0xda91_7104_c40f_ff86
+                13,
+                0xa254_f3a5_02ef_e3ce
             ),
             (
                 0xbb19_9fd6_bfa7_5e4a_3389_b86b_6417_4551,
-                12,
-                0xda91_7104_c40f_ff86
+                13,
+                0xa254_f3a5_02ef_e3ce
             ),
         ]
     );
@@ -1148,7 +1148,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 9);
+            assert_eq!(system.behaviour_epoch(), 10);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),
@@ -1183,7 +1183,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (9, 9));
+    assert_eq!((mvs.1, aes.1), (10, 10));
     let boot_files = [Board::Mvs, Board::Aes].map(neogeo_boot_file);
     let runs: Vec<_> = run_identity
         .iter()
@@ -1192,12 +1192,12 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     assert_eq!(
         (runs[0], runs[1], mvs.2, aes.2, boot_files[0], boot_files[1]),
         (
-            (0xea83_4658_d3a9_00e7, 0x8e8a_07e6_cef5_b1bb),
-            (0xb640_0895_e01f_735d, 0x8258_25e6_42e7_536e),
-            0xcca3_b07e_0378_bae6,
-            0xb5e4_d879_1ad1_30a5,
-            0xc935_b1b5_298d_1654,
-            0xf079_4aab_4fe3_19fc
+            (0xea83_4658_d3a9_00e7, 0x6358_ba48_8a71_577a),
+            (0xb640_0895_e01f_735d, 0x259c_0fee_906e_04dd),
+            0x2974_32aa_9d4e_6074,
+            0x5291_3010_9576_0e1f,
+            0xd824_4885_f24e_61cb,
+            0x81d7_40dc_a282_bb3e
         ),
         "GATE #1161 Neo Geo identity"
     );
@@ -1234,9 +1234,11 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
         System::neogeo_boot_cabinet(Board::Mvs, firmware, Some(cartridge), boot, INSTANCE).unwrap()
     };
     let board = Board::Mvs;
+    // Ten fields still cross the ~8-field watchdog period with margin on both
+    // sides while keeping the unoptimized CI run well under two minutes.
     let end = Time {
         domain: board.domain(),
-        edge: 40 * 1_536_000_000 / 10,
+        edge: 10 * board.grid().field(),
     };
     let runs = KINDS.map(|kind| {
         let mut system = build(&boot());
@@ -1936,11 +1938,22 @@ fn gba_multiboot_identity() {
 }
 
 #[test]
+fn gba_rtc_identity() {
+    use top_core::gba::gba_rtc_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_rtc_layout();
+    assert_eq!((tag, version), (*b"GBAK", 1));
+    assert_eq!(layout, 0x3239_3e07_05a6_4400);
+    file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 6));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 8));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1954,9 +1967,9 @@ fn gba_standalone_board_identity() {
             (*b"GBAV", 2),
             (*b"GBAS", 1),
             (*b"AGBP", 1),
-            (*b"GBAC", 1),
+            (*b"GBAC", 2),
             (*b"GBAF", 1),
-            (*b"GBAI", 1),
+            (*b"GBAI", 2),
             (*b"GBAR", 2)
         ]
     );

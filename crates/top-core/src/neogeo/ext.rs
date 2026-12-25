@@ -7,8 +7,8 @@ use super::{
     CartLink, CartRamBoot, CartRamProfile, CartRamSeal, Cartridge, ControllerKind, Firmware,
     FixBank, Input, LspcControls, MemoryCard, NeoGeoBanksProtectionView, NeoGeoCpu,
     NeoGeoDebugMemory, NeoGeoFixSource, NeoGeoMachine, NeoGeoMemoryChange, NeoGeoMemoryWrite,
-    NeoGeoSystemSnapshot, NeoGeoTimebase, Peripherals, Signal, Surface, Upd4990a, VlinerIo, board,
-    slots,
+    NeoGeoSystemSnapshot, NeoGeoTimebase, Peripherals, Signal, Surface, TvStandard, Upd4990a,
+    VlinerIo, board, slots,
 };
 use crate::{
     DebugRegisterChange, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError, Exec,
@@ -22,7 +22,7 @@ use top_state::{
     Scratch, Slot, StateError,
     file::{self, Directory, Error, LoadReport},
 };
-use top_time::Time;
+use top_time::{Time, civil::ClockAct};
 
 /// Power-on, inspection, host input and runs of a Neo Geo cartridge console.
 pub trait NeoGeoExt: Sized {
@@ -131,8 +131,35 @@ pub trait NeoGeoExt: Sized {
         instance: NonZeroU64,
     ) -> Result<Self, BootError>;
 
+    /// Forwards to [`NeoGeo::boot_with_tv`](super::NeoGeo::boot_with_tv).
+    ///
+    /// # Errors
+    /// As [`NeoGeo::boot_with_tv`](super::NeoGeo::boot_with_tv).
+    #[allow(clippy::too_many_arguments)]
+    fn neogeo_boot_with_tv(
+        board: Board,
+        tv: TvStandard,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError>;
+
     #[must_use]
     fn neogeo_board(&self) -> Board;
+
+    /// Broadcast timing standard of the LSPC (`top-lspc` §9.7).
+    #[must_use]
+    fn neogeo_tv_standard(&self) -> TvStandard;
+
+    /// Ticks per field for this board's timing standard.
+    #[must_use]
+    fn neogeo_field_ticks(&self) -> u64;
+
+    /// Exact reduced rational field rate `(numerator, denominator)` in fields/s.
+    #[must_use]
+    fn neogeo_field_rate(&self) -> (u32, u32);
 
     /// Explicit board variant when booted through [`Self::neogeo_boot_variant`].
     #[must_use]
@@ -172,6 +199,12 @@ pub trait NeoGeoExt: Sized {
     /// accurate to [`Upd4990a::synced`]; advance a copy to read a later time.
     #[must_use]
     fn neogeo_rtc(&self) -> Option<Upd4990a>;
+
+    /// Change the calendar chip at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run and a board without the chip.
+    fn neogeo_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError>;
 
     /// Currently active cartridge slot index (`0..slot_count`).
     #[must_use]

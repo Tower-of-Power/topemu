@@ -8,6 +8,7 @@ use core::num::NonZeroU64;
 
 use top_bus::av::{
     FieldWriter, FrameSink, PcmBatch, PixelCode, SourceId, SourceLine, SourceSpan, Span,
+    VideoStandard as RasterStandard,
 };
 use top_coleco::{memory::FIRMWARE_LEN, timing};
 use top_core::{Play, RunOutcome, System};
@@ -284,4 +285,42 @@ fn a_field_entered_part_way_is_marked_incomplete() {
         (50, 50 * line)
     );
     assert_eq!(field.spans[0].start, 300);
+}
+
+#[test]
+fn field_standard_and_duration_follow_the_profile() {
+    for (video, expected_standard, expected_ticks) in [
+        (VideoStandard::Ntsc, RasterStandard::Ntsc, 2_688_120_u64),
+        (VideoStandard::Pal, RasterStandard::Pal, 3_211_380_u64),
+    ] {
+        let mut system = power_on(video, &PICTURE);
+        let target = system.coleco_field_target().unwrap();
+        assert_eq!(target.target, Time::md(expected_ticks));
+        let mut capture = Capture::new();
+        let mut writer = capture.writer();
+        run(&mut system, target.target.edge, &mut writer);
+        let field = system.coleco_finish_field(target, writer).unwrap();
+        assert_eq!(field.info.standard, expected_standard);
+        assert_eq!(field.info.end - field.info.start, expected_ticks);
+        assert!(field.info.complete && field.info.aligned);
+    }
+}
+
+#[test]
+fn a_pal_field_entered_past_line_262_keeps_its_raster_origin() {
+    let mut system = power_on(VideoStandard::Pal, &PICTURE);
+    let line = u64::from(timing::LINE_TICKS);
+    run(&mut system, 290 * line + 300, &mut ());
+    let target = system.coleco_field_target().unwrap();
+    assert_eq!(target.target, Time::md(313 * line));
+    let mut capture = Capture::new();
+    let mut writer = capture.writer();
+    run(&mut system, target.target.edge, &mut writer);
+    let field = system.coleco_finish_field(target, writer).unwrap();
+    assert_eq!(field.info.standard, RasterStandard::Pal);
+    assert!(!field.info.complete && !field.info.aligned);
+    assert!(field.lines.is_empty());
+    let cut = field.info.start_cut.unwrap();
+    assert_eq!((cut.raster, cut.offset, cut.line_ticks), (290, 300, line));
+    assert_eq!(field.info.end, 313 * line);
 }

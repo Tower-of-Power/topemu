@@ -53,6 +53,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         folders.offline = !self
             .database_online
             .load(std::sync::atomic::Ordering::Acquire);
+        folders.own_titles = !super::names::enabled(&self.config.settings);
         folders.pictures = top_ui::settings::LibraryPictures {
             download: super::library_media::download_enabled(&self.config.settings),
             limit: super::library_media::budget(&self.config.settings),
@@ -206,6 +207,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let now = self.clock.now().as_secs_f64();
         let covered =
             (self.notice.as_ref()).is_some_and(|(_, until)| until.is_finite() && *until > now);
+        let saves_detached = !self.active_kept_apart().1.is_empty();
         let running = self.running_ids();
         self.detached_saves.update(now, covered, running);
         let notice = if let Some((message, until)) = self.detached_saves.shown() {
@@ -238,6 +240,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &hacks,
             board.as_ref(),
         );
+        status_model.saves_detached = saves_detached;
         self.presenter.neogeo_crop_304 = self
             .game
             .as_ref()
@@ -519,6 +522,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.vdp_viewers.show(ui);
             if let Some(model) = &neogeo_model {
                 neogeo_action = self.neogeo_manager.show(ui.ctx(), model);
+            }
+            let cards = &mut self.memory_cards;
+            if let Some(action) = cards.window.show(ui.ctx(), &cards.rows) {
+                output.commands.push(ShellCommand::MemoryCard(None, action));
             }
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
@@ -1009,6 +1016,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Some(DialogOutcome::StartWithoutAttached(action)) => {
                 self.start_without_attached(&action);
             }
+            Some(DialogOutcome::StartWithoutSave(start)) => self.start_without_save(start),
+            Some(DialogOutcome::CardForState(wanted)) => {
+                if let Err(error) = self.change_card_for_state(wanted) {
+                    self.report(error);
+                }
+            }
             None => {}
         }
         if let Some(action) = neogeo_action {
@@ -1292,6 +1305,9 @@ fn status_bar<'a>(
                 std::array::from_fn(|i| files[i].is_some())
             });
         model.ereader = game.is_some_and(|game| game.ereader);
+        model.memory_cards = game.is_some_and(|game| {
+            game.hosted.is_none() && super::memory_cards::has_slots(game.family)
+        });
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));
@@ -1632,8 +1648,8 @@ fn show_dialog(
         .filter(|_| shown.cartridge_action.is_some())
         .or(remove)
         .or_else(|| {
-            let attached = shown.attached.as_ref();
-            attached.map(|_| top_i18n::t!("error-action-start-without"))
+            let without = shown.attached.is_some() || shown.without_save.is_some();
+            without.then(|| top_i18n::t!("error-action-start-without"))
         });
     let action = shown
         .cartridge_action
@@ -1645,6 +1661,11 @@ fn show_dialog(
         .or_else(|| {
             let attached = shown.attached.as_ref().filter(|attached| attached.choose);
             attached.map(|_| top_i18n::t!("error-action-choose-attached"))
+        })
+        .or_else(|| {
+            shown
+                .card_for_state
+                .map(super::memory_cards::CardForState::label)
         });
     let answer = notice::ask(
         ui,
@@ -1669,7 +1690,8 @@ fn show_dialog(
                         .missing_file
                         .map(|missing| DialogOutcome::RemoveFromLibrary(missing.source))
                 })
-                .or_else(|| dialog.attached.map(DialogOutcome::StartWithoutAttached));
+                .or_else(|| dialog.attached.map(DialogOutcome::StartWithoutAttached))
+                .or_else(|| dialog.without_save.map(DialogOutcome::StartWithoutSave));
         }
         Answer::Done => *dialog = None,
         Answer::Action(opener) => {
@@ -1690,7 +1712,8 @@ fn show_dialog(
                             .missing_file
                             .map(|missing| DialogOutcome::LocateFile(missing.source))
                     })
-                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached));
+                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached))
+                    .or_else(|| dialog.card_for_state.map(DialogOutcome::CardForState));
             }
         }
     }

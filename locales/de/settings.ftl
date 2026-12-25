@@ -647,6 +647,10 @@ settings-library-scanning = Suche läuft…
 settings-library-rescan-scanning = Neu suchen, Suche läuft
 # Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
 settings-library-online-database = Online-Spieldatenbank
+# Context: Library page, check box: show the name from the game database for the console's region instead of the file name. Room: ~28 characters.
+settings-library-database-names = Namen aus der Datenbank
+# Context: Library page, tooltip of Use database names.
+settings-library-database-names-help = Zeigt den Namen, den das Spiel in der Region der gewählten Konsole hatte. Aus: der Name der Datei.
 # Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
 settings-library-typed = Oder Pfad eines Ordners eingeben
 # Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.
@@ -756,6 +760,14 @@ controls-row-bound = { $control } liegt jetzt auf { $row }.
 controls-adjust = Anpassen
 # Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
 controls-adjust-for = { $row } anpassen
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for the device in the port. Room: ~20 characters.
+controls-vibration = Vibration
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for a unit plugged into the device. $unit is the unit's name. Room: ~32 characters.
+controls-vibration-unit = Vibration, { $unit }
+# Context: Controls tab, button beside the vibration slider: the player's controller vibrates for a moment. Room: ~12 characters.
+controls-vibration-test = Testen
+# Context: Controls tab, accessible name of "Test". $row is the name of the slider and its port. Read by screen readers only.
+controls-vibration-test-for = { $row } testen
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = Auf Standard zurücksetzen
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.

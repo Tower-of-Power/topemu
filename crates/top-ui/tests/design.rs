@@ -3241,7 +3241,8 @@ fn atari_2600_secam_console_ignores_the_tv_type_hotkey() {
 #[allow(clippy::too_many_lines)] // One fixture per screen.
 fn the_pocket_bios_settings_controls_and_refusal_screens() {
     use top_ui::settings::{
-        BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow, PortBindings,
+        BindingEdit, BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow,
+        PortBindings, Vibration, VibrationEdit,
     };
 
     let (categories, rows) = top_session::ngp_option_schema();
@@ -3286,6 +3287,13 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         options: vec![],
         players: vec![],
         conflict: None,
+        vibration: vec![Vibration {
+            port: 0,
+            unit: Some("Motor pack".into()),
+            strength: 60,
+            overrides: None,
+            testable: true,
+        }],
         ports: vec![PortBindings {
             title: "Pocket pad".into(),
             device: None,
@@ -3374,6 +3382,14 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
                     "{name} is a row of the Pocket pad"
                 );
             }
+            let name = "Vibration, Motor pack on pocket pad";
+            let (_, slider) = state.node(Role::Slider, name);
+            assert_eq!(slider.numeric_value(), Some(60.));
+            let click = state.click(Role::Button, &format!("Test {name}"));
+            draw(&mut gallery, vec![click]);
+            draw(&mut gallery, vec![]);
+            let test = BindingEdit::Vibration(0, VibrationEdit::Test);
+            assert_eq!(window.take_edits(), [SettingsEdit::Binding(test)]);
         }
         if open == 0 {
             assert!(
@@ -4857,17 +4873,20 @@ fn neogeo_system_menu_gallery() {
     assert_eq!(manager.len(), 1, "one Memory card & cabinet item");
 }
 
-/// Every state of a memory card row, alone and in the Saves tab.
+/// Every state of a memory card row, in the window over a game and in the Saves
+/// tab.
 #[test]
+#[allow(clippy::too_many_lines)] // One fixture for every state of the rows.
 fn memory_cards_gallery() {
     use top_ui::{
         game_list::{SidebarData, SidebarFacts, ViewMode},
-        memory_cards::{Contents, File, Pick, Slot, rows},
+        memory_cards::{Action, CardsWindow, Contents, File, FileAction, Pick, Slot},
     };
 
     let file = |title: &str, blocks| File {
+        id: [blocks; 32],
         title: title.into(),
-        blocks,
+        blocks: blocks.into(),
     };
     let card = |label: &str, chosen, contents| Slot {
         label: label.into(),
@@ -4897,13 +4916,15 @@ fn memory_cards_gallery() {
     others[1].contents =
         Contents::Refused("This card cannot be used. Its file has the wrong size.".into());
 
+    let mut window = CardsWindow::default();
+    window.set_open(true);
     for (name, slots) in [("memory-cards", &slots), ("memory-cards-refused", &others)] {
         let mut gallery = gallery();
         gallery.page([], |ui| {
-            rows(ui, slots);
+            window.show(ui.ctx(), slots);
         });
         let state = gallery.see().page([], |ui| {
-            rows(ui, slots);
+            window.show(ui.ctx(), slots);
         });
         state.node(Role::Label, "Memory card slot 1");
         state.node(Role::Button, "Import…");
@@ -4932,6 +4953,67 @@ fn memory_cards_gallery() {
     saves.node(Role::Label, "Memory cards");
     saves.node(Role::Label, "Memory card slot 2");
     saves.dump("memory-cards-saves-tab");
+
+    // A file is chosen, copied, moved and deleted. The last two ask.
+    let line = "ALPINE RALLY SEASON 1 · 1";
+    gallery.frame(model, [saves.click(Role::Button, line)], |_, _| {});
+    let chosen = gallery.settled(model);
+    chosen.dump("memory-cards-file");
+    let sent = |change| {
+        [ShellCommand::MemoryCard(
+            Some(id),
+            Action::File(0, [1; 32], change),
+        )]
+    };
+    let copy = [chosen.click(Role::Button, "Copy")];
+    let copied = gallery.frame(model, copy, |_, _| {});
+    assert_eq!(copied.output.commands, sent(FileAction::Copy(Pick::Shared)));
+    for (ask, confirm, change) in [
+        ("Move…", "Move", FileAction::Move(Pick::Shared)),
+        ("Delete…", "Delete", FileAction::Delete),
+    ] {
+        let shown = gallery.settled(model);
+        let asked = gallery.frame(model, [shown.click(Role::Button, ask)], |_, _| {});
+        assert!(asked.output.commands.is_empty());
+        let question = gallery.settled(model);
+        question.dump(&format!("memory-cards-{}", confirm.to_lowercase()));
+        gallery.frame(model, [question.click(Role::Button, "Cancel")], |_, _| {});
+        let shown = gallery.settled(model);
+        gallery.frame(model, [shown.click(Role::Button, ask)], |_, _| {});
+        let question = gallery.settled(model);
+        let done = [question.click(Role::Button, confirm)];
+        let done = gallery.frame(model, done, |_, _| {});
+        assert_eq!(done.output.commands, sent(change));
+    }
+
+    // The memory of the console itself, which is erased after a question.
+    let memory = |saved| top_ui::console_memory::Memory {
+        label: "Console memory".into(),
+        saved,
+    };
+    gallery.shell.library.set_sidebar_facts(
+        (id, SidebarData::Saves),
+        std::sync::Arc::new(SidebarFacts {
+            console_memories: vec![memory(true), memory(false)],
+            ..SidebarFacts::default()
+        }),
+    );
+    let saves = gallery.settled(model);
+    saves.dump("console-memory");
+    gallery.frame(
+        model,
+        [saves.click(Role::Button, "Factory reset…")],
+        |_, _| {},
+    );
+    let asked = gallery.settled(model);
+    asked.dump("console-memory-question");
+    gallery.frame(model, [asked.click(Role::Button, "Cancel")], |_, _| {});
+    let saves = gallery.settled(model);
+    let again = [saves.click(Role::Button, "Factory reset…")];
+    gallery.frame(model, again, |_, _| {});
+    let asked = gallery.settled(model);
+    let erased = gallery.frame(model, [asked.click(Role::Button, "Erase")], |_, _| {});
+    assert_eq!(erased.output.commands, [ShellCommand::ResetMemory(id, 0)]);
 }
 
 #[test]
@@ -5494,6 +5576,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         options: vec![],
         players: vec![],
         conflict: None,
+        vibration: vec![],
         ports: vec![PortBindings {
             title: "Game Boy pad".into(),
             device: None,
@@ -6640,6 +6723,7 @@ fn jaguar_bios_settings_and_controls_screens() {
             .collect(),
         players: vec![],
         conflict: None,
+        vibration: vec![],
         ports: vec![PortBindings {
             title: "Port 1".into(),
             device: None,
