@@ -13,10 +13,10 @@
 //! | `durable` `bram` | optional cold-start Tennokoe 2 backup RAM image |
 //! | `durable` `tennokoe_bank` | optional cold-start Tennokoe Bank RAM image |
 //! | `durable` `memory_base` | optional cold-start Memory Base 128 image |
-//! | `boot` `base` | 1 byte: `0` PC Engine, `1` TurboGrafx-16, `2` SuperGrafx |
+//! | `boot` `base` | 1 byte: `0` PC Engine, `1` TurboGrafx-16, `2` `SuperGrafx` |
 //! | `boot` `region` | 1 byte: `0` United States, `1` Japan |
-//! | `boot` `revision` | 1 byte: `0` HuC6280, `1` HuC6280A |
-//! | `boot` `mapper` | 1 byte: `0` Linear, `1` LinearFlat512, `2` Sf2, `3` Populous, `4` TennokoeBank |
+//! | `boot` `revision` | 1 byte: `0` `HuC6280`, `1` `HuC6280A` |
+//! | `boot` `mapper` | 1 byte: `0` `Linear`, `1` `LinearFlat512`, `2` `Sf2`, `3` `Populous`, `4` `TennokoeBank` |
 //! | `boot` `controller` | `[0]` digital, `[1, dev]` single socket, `[2, d0..d4]` `TurboTap` |
 //! | `boot` `accessories` | 1 byte bitfield: bit 0 Tennokoe 2, bit 1 Memory Base 128 |
 //! | `boot` `boot_seed` | big-endian `u64` |
