@@ -8,10 +8,33 @@ use super::PcmBus;
 use top_state::pod_struct;
 
 const ADDRESS_MASK: u32 = 0xff_ffff;
-const STEP_MIN: i32 = 127;
-const STEP_MAX: i32 = 24_576;
-/// Step scale by magnitude, in 64ths.
-const STEP_SCALE: [i32; 8] = [57, 57, 57, 57, 77, 102, 128, 153];
+/// Minimum YM2610 ADPCM-B step size (OPNB spec §8.3).
+pub const STEP_MIN: i32 = 127;
+/// Maximum YM2610 ADPCM-B step size (OPNB spec §8.3).
+pub const STEP_MAX: i32 = 24_576;
+/// Step scale by magnitude, in 64ths (OPNB spec §8.3).
+pub const STEP_SCALE: [i32; 8] = [57, 57, 57, 57, 77, 102, 128, 153];
+
+#[inline(always)]
+fn step_in_range(accum: i16, step: i32, nibble: u8) -> (i16, i32) {
+    let magnitude = usize::from(nibble & 7);
+    let change = (2 * i32::from(nibble & 7) + 1) * step / 8;
+    let accum = i32::from(accum) + if nibble & 8 == 0 { change } else { -change };
+    (
+        i16::try_from(accum.clamp(-32_768, 32_767)).unwrap_or(0),
+        (step * STEP_SCALE[magnitude] / 64).clamp(STEP_MIN, STEP_MAX),
+    )
+}
+
+/// Decode one ADPCM-B nibble, returning the next `(accum, step)`.
+///
+/// `step` is clamped to `STEP_MIN..=STEP_MAX` before decoding, only the low
+/// four bits of `nibble` are used, `accum` saturates to `i16`, and the returned
+/// `step` is clamped to `STEP_MIN..=STEP_MAX`.
+#[must_use]
+pub fn decode_nibble(accum: i16, step: i32, nibble: u8) -> (i16, i32) {
+    step_in_range(accum, step.clamp(STEP_MIN, STEP_MAX), nibble)
+}
 
 /// The ADPCM-B engine of a cartridge board (§8.3). Neo Geo CD has none (§5).
 #[allow(clippy::struct_excessive_bools)] // Repeat, playing, nibble half, flag and mask are independent latches.
@@ -198,12 +221,8 @@ impl AdpcmB {
             self.low_next = true;
             self.byte >> 4
         };
-        let magnitude = usize::from(nibble & 7);
-        let change = (2 * i32::from(nibble & 7) + 1) * self.step / 8;
-        let accum = i32::from(self.accum) + if nibble & 8 == 0 { change } else { -change };
         self.prev = self.accum;
-        self.accum = i16::try_from(accum.clamp(-32_768, 32_767)).unwrap_or(0);
-        self.step = (self.step * STEP_SCALE[magnitude] / 64).clamp(STEP_MIN, STEP_MAX);
+        (self.accum, self.step) = step_in_range(self.accum, self.step, nibble);
         true
     }
 
@@ -240,6 +259,71 @@ impl AdpcmB {
             step: self.step,
             end_flag: self.flag,
             masked: self.masked,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn legacy_decode_nibble(accum: i16, step: i32, nibble: u8) -> (i16, i32) {
+        let step = step.clamp(STEP_MIN, STEP_MAX);
+        let magnitude = usize::from(nibble & 7);
+        let change = (2 * i32::from(nibble & 7) + 1) * step / 8;
+        let raw = i32::from(accum) + if nibble & 8 == 0 { change } else { -change };
+        let next_accum = i16::try_from(raw.clamp(-32_768, 32_767)).unwrap_or(0);
+        let next_step = (step * STEP_SCALE[magnitude] / 64).clamp(STEP_MIN, STEP_MAX);
+        (next_accum, next_step)
+    }
+
+    #[test]
+    fn decode_nibble_matches_engine_and_legacy_formula() {
+        for accum in [i16::MIN, -32_767, -1000, -1, 0, 1, 1000, 32_766, i16::MAX] {
+            for step in [STEP_MIN, 128, 500, 5_000, 24_575, STEP_MAX] {
+                for nibble in 0_u8..16 {
+                    let expected = legacy_decode_nibble(accum, step, nibble);
+                    assert_eq!(decode_nibble(accum, step, nibble), expected);
+                    let mut engine = AdpcmB {
+                        active: true,
+                        play_end: 1,
+                        accum,
+                        step,
+                        ..AdpcmB::RESET
+                    };
+                    assert!(engine.nibble::<[u8]>(&[nibble << 4]));
+                    assert_eq!((engine.accum, engine.step), expected);
+                }
+            }
+        }
+        for (accum, step, nibble) in [
+            (0_i16, i32::MIN, 0x07),
+            (0, -5, 0xff),
+            (1234, STEP_MIN - 1, 0x08),
+            (-1234, STEP_MAX + 1, 0x0f),
+            (i16::MAX, i32::MAX, 0x07),
+        ] {
+            assert_eq!(
+                decode_nibble(accum, step, nibble),
+                legacy_decode_nibble(accum, step, nibble)
+            );
+        }
+
+        let stream: [u8; 8] = [0x77, 0x77, 0xf7, 0x08, 0x5a, 0xc3, 0x00, 0x7f];
+        let mut engine = AdpcmB {
+            active: true,
+            play_end: 1,
+            ..AdpcmB::RESET
+        };
+        let (mut accum, mut step) = (0_i16, STEP_MIN);
+        for byte in stream {
+            for nibble in [byte >> 4, byte & 15] {
+                let expected = legacy_decode_nibble(accum, step, nibble);
+                (accum, step) = decode_nibble(accum, step, nibble);
+                assert_eq!((accum, step), expected);
+                assert!(engine.nibble::<[u8]>(&stream));
+                assert_eq!((engine.accum, engine.step), expected);
+            }
         }
     }
 }
