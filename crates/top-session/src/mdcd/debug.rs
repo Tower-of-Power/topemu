@@ -708,6 +708,7 @@ pub(crate) fn play(
     system: &mut System<MdCd>,
     target: Time,
     staging: &mut MdCdStaging,
+    recovery: &mut Slot<CdMachine>,
     video: &mut impl top_core::av::FrameSink,
     audio: &mut impl top_core::av::AudioSink,
 ) -> Result<(), StopReason> {
@@ -722,7 +723,7 @@ pub(crate) fn play(
     let outcome = system.run_stoppable(
         &mut debug.exec,
         target,
-        &mut staging.recovery,
+        recovery,
         equality,
         &mut staging.output,
         video,
