@@ -7,12 +7,16 @@ use core::mem::size_of;
 use top_host_api::{FrameRef, PixelFormat, Ratio, StateError, Time};
 
 use crate::{
+    history::{pack, unpack},
     picture_codec,
     rewind::{
-        self, KEY_INTERVAL, Payload, RawPicture, RewindCapture, RewindCounters, RewindPicture,
-        RewindResult, SmallPicture,
+        Payload, RawPicture, RewindCapture, RewindCounters, RewindPicture, RewindResult,
+        SmallPicture,
     },
 };
+
+/// Each cut of this number is a full image.
+const KEY_INTERVAL: usize = 60;
 
 /// An owned software frame associated with a hosted rewind cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,7 +76,7 @@ impl PackedPicture {
         let bytes = if picture.format == PixelFormat::Xrgb8888 {
             picture_codec::pack(&picture.pixels)
         } else {
-            rewind::pack(&picture.pixels)
+            pack(&picture.pixels)
         }?;
         let packed = Self {
             shape: HostedRewindPicture {
@@ -87,12 +91,12 @@ impl PackedPicture {
 
     fn unpack(&self) -> Result<HostedRewindPicture, StateError> {
         let pixels = if self.shape.format == PixelFormat::Xrgb8888 {
-            picture_codec::unpack(&self.bytes, self.len)
+            picture_codec::unpack(&self.bytes, self.len)?.into_boxed_slice()
         } else {
-            rewind::unpack(&self.bytes, self.len)
-        }?;
+            unpack(&self.bytes, self.len)?
+        };
         Ok(HostedRewindPicture {
-            pixels: pixels.into_boxed_slice(),
+            pixels,
             ..self.shape
         })
     }

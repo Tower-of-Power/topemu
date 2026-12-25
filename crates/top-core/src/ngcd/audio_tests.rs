@@ -286,7 +286,7 @@ fn state_resumes_from_a_partial_output_interval_and_pcm_byte() {
     let mut image = vec![0; sys.ngcd_positional_size()];
     let mut file = vec![0; 9 * 1024 * 1024];
     let mut scratch = sys.state_scratch();
-    sys.positional_checkpoint(&mut image, &mut scratch).unwrap();
+    sys.save_ngcd_positional(&mut image, &mut scratch).unwrap();
     let len = sys.save_ngcd_file(&mut file, &mut scratch).unwrap();
     let pending = hash(&mut sys);
 

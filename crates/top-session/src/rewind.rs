@@ -1,24 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, sync::Arc, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
 
 use top_core::{
     Composition, Md, System,
     sms::{GgPairExt, GgPairMachine},
 };
 use top_host_api::{StateError, Time};
-use top_state::{Cursor, Put, Scratch, ack};
 
 use crate::{
     NativeSession,
     cd_rewind::FieldPicture,
-    history::{History, Leap, LeapJob},
+    history::{History, Leap, LeapJob, pack, unpack},
     hosted_rewind::{HostedRewindPicture, PackedPicture, StoredPicture},
     sealed::{PackedField, SealedField, SealedPicture},
-    state::positional_error,
 };
 
 const DEFAULT_FIELDS: usize = 600;
-pub(crate) const KEY_INTERVAL: usize = 60;
 
 struct Tag {
     branch: Arc<()>,
@@ -215,26 +212,10 @@ impl Payload {
     pub(crate) fn unpack(&self) -> Result<Cow<'_, [u8]>, StateError> {
         match self {
             Self::Raw(bytes) => Ok(Cow::Borrowed(bytes)),
-            Self::Packed(bytes, len) => unpack(bytes, *len).map(Cow::Owned),
+            Self::Packed(bytes, len) => {
+                unpack(bytes, *len).map(|bytes| Cow::Owned(bytes.into_vec()))
+            }
         }
-    }
-}
-
-struct Entry<P> {
-    cut: Time,
-    index: u64,
-    distance: usize,
-    payload: Payload,
-    picture: Option<Arc<P>>,
-}
-
-impl<P: RewindPicture> Entry<P> {
-    fn len(&self) -> usize {
-        core::mem::size_of::<Self>() + self.payload.len() + self.picture_len()
-    }
-
-    fn picture_len(&self) -> usize {
-        self.picture.as_ref().map_or(0, |p| p.retained_bytes())
     }
 }
 
@@ -257,283 +238,6 @@ pub(crate) trait RewindPicture {
 
 /// The history of two linked Game Gears, with one picture of both screens.
 pub(crate) type PairHistory = History<GgPairMachine, StoredPicture<top_host_api::FieldInfo>>;
-
-pub(crate) struct Ring<P = SealedPicture> {
-    entries: VecDeque<Entry<P>>,
-    cursor: Cursor,
-    branch: Arc<()>,
-    key_next: bool,
-    bytes: usize,
-    byte_limit: usize,
-    field_limit: usize,
-    hidden: usize,
-    memory_limited: bool,
-    counters: RewindCounters,
-}
-
-impl<P: RewindPicture> Ring<P> {
-    pub(crate) fn new(byte_limit: usize, field_limit: usize) -> Self {
-        Self {
-            entries: VecDeque::new(),
-            cursor: Cursor::default(),
-            branch: Arc::new(()),
-            key_next: true,
-            bytes: 0,
-            byte_limit,
-            field_limit,
-            hidden: 0,
-            memory_limited: false,
-            counters: RewindCounters::default(),
-        }
-    }
-
-    pub(crate) fn resize_limits(&mut self, bytes: usize, fields: usize) {
-        self.byte_limit = bytes;
-        self.field_limit = fields;
-        while self.bytes > self.byte_limit {
-            self.evict_for_memory();
-            if self.entries.is_empty() {
-                self.fork();
-            }
-        }
-        self.trim_length();
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-        self.bytes = 0;
-        self.counters.picture_bytes = 0;
-        self.hidden = 0;
-        self.memory_limited = false;
-        self.fork();
-    }
-
-    pub(crate) fn usage(&self) -> (usize, usize, bool) {
-        (
-            self.entries.len(),
-            self.payload_bytes(),
-            self.memory_limited,
-        )
-    }
-
-    pub(crate) const fn payload_bytes(&self) -> usize {
-        self.bytes
-    }
-
-    fn fork(&mut self) {
-        self.branch = Arc::new(());
-        self.cursor = Cursor::default();
-        self.key_next = true;
-    }
-
-    fn evict_group(&mut self) {
-        while let Some(entry) = self.entries.pop_front() {
-            let len = entry.len();
-            self.bytes -= len;
-            self.counters.picture_bytes -= entry.picture_len();
-            self.counters.evicted(len);
-            self.hidden = self.hidden.saturating_sub(1);
-            if self.entries.front().is_none_or(|next| next.distance == 0) {
-                break;
-            }
-        }
-    }
-
-    /// Drop the cuts newer than `target`, which becomes the newest.
-    fn drop_newer(&mut self, target: usize) {
-        for entry in self.entries.drain(target + 1..) {
-            self.bytes -= entry.len();
-            self.counters.picture_bytes -= entry.picture_len();
-        }
-    }
-
-    fn fits(&self, len: usize) -> bool {
-        len <= self.byte_limit - self.bytes
-    }
-
-    fn trim_length(&mut self) {
-        // Keep the keyframe prefix if the oldest available cut is a delta.
-        // The extra cuts are internal and stay within the byte budget.
-        self.hidden = self
-            .hidden
-            .max(self.entries.len().saturating_sub(self.field_limit + 1));
-        while self
-            .entries
-            .get(self.hidden)
-            .is_some_and(|entry| entry.distance < self.hidden)
-        {
-            self.evict_group();
-        }
-        if self.entries.len() - self.hidden > self.field_limit {
-            self.memory_limited = false;
-        }
-    }
-
-    fn evict_for_memory(&mut self) {
-        self.evict_group();
-        self.memory_limited |= self.entries.len() - self.hidden < self.field_limit;
-    }
-
-    pub(crate) fn capture<C: Composition>(
-        &mut self,
-        system: &mut System<C>,
-        scratch: &mut Scratch<C::Machine>,
-        (index, len): (u64, usize),
-        picture: Option<Arc<P>>,
-    ) -> Result<Option<RewindCapture>, StateError> {
-        let picture_bytes = picture.as_ref().map_or(0, |p| p.retained_bytes());
-        let overhead = core::mem::size_of::<Entry<P>>() + picture_bytes;
-        if len + overhead > self.byte_limit {
-            self.clear();
-            self.memory_limited = true;
-            return Ok(None);
-        }
-        let mut distance = self.entries.back().map_or(0, |last| last.distance + 1);
-        let mut delta = DeltaBytes::new(len);
-        let mut mark = None;
-        if !self.key_next && distance < KEY_INTERVAL {
-            let pending = system
-                .positional_delta(&self.cursor, &mut delta, scratch)
-                .map_err(positional_error)?;
-            if !delta.full {
-                while !self.fits(delta.bytes.len() + overhead)
-                    && self.entries.iter().skip(1).any(|entry| entry.distance == 0)
-                {
-                    self.evict_for_memory();
-                }
-                if self.fits(delta.bytes.len() + overhead) {
-                    mark = Some(pending);
-                }
-            }
-        }
-        let (bytes, mark) = if let Some(mark) = mark {
-            (delta.bytes.into_boxed_slice(), mark)
-        } else {
-            distance = 0;
-            let mut bytes = vec![0; len].into_boxed_slice();
-            let mark = system
-                .positional_checkpoint(&mut bytes, scratch)
-                .map_err(positional_error)?;
-            while !self.fits(len + overhead) {
-                self.evict_for_memory();
-            }
-            (bytes, mark)
-        };
-        let raw = Arc::new(bytes);
-        let unpacked = picture.as_ref().and_then(|picture| picture.unpacked());
-        self.bytes += raw.len() + overhead;
-        self.counters.picture_bytes += picture_bytes;
-        self.counters.captured(distance == 0, raw.len());
-        self.entries.push_back(Entry {
-            cut: system.cut(),
-            index,
-            distance,
-            payload: Payload::Raw(Arc::clone(&raw)),
-            picture,
-        });
-        self.trim_length();
-        ack(&mut self.cursor, mark);
-        self.key_next = false;
-        Ok(Some(RewindCapture {
-            tag: Tag {
-                branch: Arc::clone(&self.branch),
-                cut: system.cut(),
-            },
-            raw,
-            picture: unpacked,
-            counters: self.counters,
-            pack,
-            leap: None,
-        }))
-    }
-
-    /// Replace a raw payload and a raw picture with the worker's packed ones.
-    /// Returns whether either was replaced.
-    pub(crate) fn accept(&mut self, result: RewindResult) -> bool {
-        let Some((cut, payload, picture)) = result.into_parts_for(&self.branch) else {
-            return false;
-        };
-        let Some(entry) = self.entries.iter_mut().rev().find(|e| e.cut == cut) else {
-            return false;
-        };
-        let before = entry.len();
-        let picture_before = entry.picture_len();
-        let mut replaced = false;
-        if let Some(packed) = payload
-            && let Payload::Raw(raw) = &entry.payload
-        {
-            entry.payload = Payload::Packed(Arc::new(packed), raw.len());
-            replaced = true;
-        }
-        if let Some(packed) = picture
-            && let Some(small) = entry
-                .picture
-                .as_ref()
-                .and_then(|picture| picture.with_packed(packed))
-        {
-            entry.picture = Some(Arc::new(small));
-            replaced = true;
-        }
-        // Both parts are only ever replaced by smaller ones.
-        self.bytes -= before - entry.len();
-        self.counters.picture_bytes -= picture_before - entry.picture_len();
-        replaced
-    }
-
-    pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {
-        let entry = self.entries.back()?;
-        let Payload::Raw(raw) = &entry.payload else {
-            return None;
-        };
-        Some(RewindCapture {
-            tag: Tag {
-                branch: Arc::clone(&self.branch),
-                cut: entry.cut,
-            },
-            raw: Arc::clone(raw),
-            picture: entry.picture.as_ref().and_then(|p| p.unpacked()),
-            counters: self.counters,
-            pack,
-            leap: None,
-        })
-    }
-
-    pub(crate) fn ends_at(&self, cut: Time) -> bool {
-        self.entries.back().is_some_and(|entry| entry.cut == cut)
-    }
-
-    pub(crate) fn available(&self, cut: Time) -> usize {
-        (self.entries.len() - self.hidden - usize::from(self.ends_at(cut))).min(self.field_limit)
-    }
-
-    /// Validate the reconstruction and its consumer before truncating history.
-    pub(crate) fn restore_cut(
-        &mut self,
-        cut: Time,
-        fields: usize,
-        load: impl FnOnce(&[u8]) -> Result<(), StateError>,
-    ) -> Result<(u64, Option<Arc<P>>), StateError> {
-        if fields == 0 || fields > self.available(cut) {
-            return Err(StateError::Invalid);
-        }
-        let target = self.entries.len() - usize::from(self.ends_at(cut)) - fields;
-        load(&self.restore(target)?)?;
-        let entry = &self.entries[target];
-        let restored = (entry.index, entry.picture.clone());
-        self.drop_newer(target);
-        self.fork();
-        Ok(restored)
-    }
-
-    fn restore(&self, target: usize) -> Result<Vec<u8>, StateError> {
-        let key = target - self.entries[target].distance;
-        let mut image = self.entries[key].payload.unpack()?.into_owned();
-        for entry in self.entries.range(key + 1..=target) {
-            apply_delta(&mut image, &entry.payload.unpack()?)?;
-        }
-        Ok(image)
-    }
-}
 
 impl NativeSession<Md> {
     /// Start a fresh history of at most this many bytes and 600 fields. Returns
@@ -827,107 +531,6 @@ impl crate::NeoGeoSession {
             });
         }
         Ok(())
-    }
-}
-
-// A patch no smaller than a keyframe gets discarded without growing past
-// the keyframe's size. Its Delta mark is never acknowledged.
-struct DeltaBytes {
-    bytes: Vec<u8>,
-    limit: usize,
-    full: bool,
-}
-
-impl DeltaBytes {
-    const fn new(limit: usize) -> Self {
-        Self {
-            bytes: Vec::new(),
-            limit,
-            full: false,
-        }
-    }
-}
-
-impl Put for DeltaBytes {
-    fn put(&mut self, bytes: &[u8]) {
-        self.full |= bytes.len() >= self.limit - self.bytes.len();
-        if !self.full {
-            self.bytes.extend_from_slice(bytes);
-        }
-    }
-}
-
-fn apply_delta(image: &mut [u8], mut bytes: &[u8]) -> Result<(), StateError> {
-    while !bytes.is_empty() {
-        let (header, rest) = bytes.split_first_chunk::<8>().ok_or(StateError::Invalid)?;
-        let (offset, len) = header.split_at(4);
-        let offset = u32::from_be_bytes(offset.try_into().unwrap()) as usize;
-        let len = u32::from_be_bytes(len.try_into().unwrap()) as usize;
-        let (patch, rest) = rest.split_at_checked(len).ok_or(StateError::Invalid)?;
-        let (_, tail) = image
-            .split_at_mut_checked(offset)
-            .ok_or(StateError::Invalid)?;
-        let dest = tail.get_mut(..len).ok_or(StateError::Invalid)?;
-        dest.copy_from_slice(patch);
-        bytes = rest;
-    }
-    Ok(())
-}
-
-// Packets carry 1–128 bytes. The high bit selects a repeat of the next byte;
-// otherwise the packet copies that many literals.
-pub(crate) fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
-    let repeat = |at: usize| {
-        raw[at..]
-            .iter()
-            .take(128)
-            .take_while(|&&b| b == raw[at])
-            .count()
-    };
-    let mut packed = Vec::new();
-    let mut at = 0;
-    while at < raw.len() {
-        let run = repeat(at);
-        if run >= 4 {
-            packed.extend([u8::try_from(run - 1).unwrap() | 0x80, raw[at]]);
-            at += run;
-        } else {
-            let start = at;
-            at += 1;
-            while at < raw.len() && at - start < 128 && repeat(at) < 4 {
-                at += 1;
-            }
-            packed.push(u8::try_from(at - start - 1).unwrap());
-            packed.extend_from_slice(&raw[start..at]);
-        }
-        if packed.len() >= raw.len() {
-            return None;
-        }
-    }
-    Some(packed.into_boxed_slice())
-}
-
-pub(crate) fn unpack(mut bytes: &[u8], len: usize) -> Result<Vec<u8>, StateError> {
-    let mut raw = Vec::with_capacity(len);
-    while let Some((&header, rest)) = bytes.split_first() {
-        let count = usize::from(header & 0x7f) + 1;
-        if count > len - raw.len() {
-            return Err(StateError::Invalid);
-        }
-        if header & 0x80 != 0 {
-            let (&byte, rest) = rest.split_first().ok_or(StateError::Invalid)?;
-            raw.resize(raw.len() + count, byte);
-            bytes = rest;
-        } else {
-            let (literal, rest) = rest.split_at_checked(count).ok_or(StateError::Invalid)?;
-            raw.extend_from_slice(literal);
-            bytes = rest;
-        }
-    }
-    if raw.len() == len {
-        Ok(raw)
-    } else {
-        Err(StateError::Invalid)
     }
 }
 

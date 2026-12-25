@@ -519,12 +519,12 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
 }
 
 /// LZ4 without a header. It stays in this process and is not a file format.
-fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
+pub(crate) fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
     let packed = lz4_flex::block::compress(raw);
     (packed.len() < raw.len()).then(|| packed.into_boxed_slice())
 }
 
-fn unpack(bytes: &[u8], len: usize) -> Result<Box<[u8]>, StateError> {
+pub(crate) fn unpack(bytes: &[u8], len: usize) -> Result<Box<[u8]>, StateError> {
     let mut raw: Vec<u8> = alloc::vec![0; len];
     match lz4_flex::block::decompress_into(bytes, &mut raw) {
         Ok(used) if used == len => Ok(raw.into_boxed_slice()),
