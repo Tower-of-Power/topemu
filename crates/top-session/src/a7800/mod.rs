@@ -608,7 +608,10 @@ impl A7800Session {
             self.patches = patches;
             self.predicted = None;
             if !self.patches.ram_is_empty() {
-                self.integrity_gate.record_outside_write();
+                // Cheat changes are recorded as HostEventKind::Cheats (ADR-0042
+                // step 11), so they invalidate cold boot without marking the
+                // movie tainted as an unrecorded debugger write.
+                self.integrity_gate.invalidate_cold_boot();
                 if let Some(debugger) = &mut self.debugger {
                     debugger.forget_ram();
                 }
