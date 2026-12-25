@@ -220,7 +220,6 @@ fn flash(chip: FlashChip) -> NgpFlashChip {
             Busy::Erase { block } => NgpFlashBusy::Erase { block },
         },
         deadline: state.deadline,
-        stalled: state.stalled,
         blocks: chip
             .blocks
             .into_iter()
@@ -352,7 +351,7 @@ mod tests {
         assert_eq!((chip.dirty_blocks(), chip.protected_blocks()), (0, 0));
         assert_eq!(chip.phase, NgpFlashPhase::Array);
         assert_eq!(chip.busy, NgpFlashBusy::Idle);
-        assert!(chip.writable && !chip.stalled && chip.deadline.is_none());
+        assert!(chip.writable && chip.deadline.is_none());
     }
 
     #[test]

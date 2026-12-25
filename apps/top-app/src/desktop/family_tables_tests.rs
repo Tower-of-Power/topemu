@@ -19,17 +19,22 @@
 //! family <key> <system key> layout=<..> recording=<..> disc=<..>
 //! files <key> <save file> <first state slot>
 //! files-pbc <key> <the same through a Power Base Converter>
+//! play <key> cheats=<code system or None> advance=<field or debugger>
+//! ```
+//!
+//! One kind is not compared but used. `settings_ui_tests` opens the settings of
+//! a cartridge made from it, unless it builds the family's cartridge itself:
+//!
+//! ```text
+//! sample <key> <file name> <bytes> <hex byte that fills it> [<hex of its first bytes>]
 //! ```
 use std::{collections::BTreeSet, fmt::Write as _, fs, path::Path, path::PathBuf};
 
-use top_content::{Family, FamilyChoice};
-use top_runtime::{
-    config::Config,
-    content::{CARTRIDGE_SYSTEMS, family_choice},
-};
+use top_content::Family;
+use top_runtime::config::Config;
 use top_ui::game_list::{System, system_color};
 
-use super::{controls, library_details, performance};
+use super::{cheats, controls, game_runtime, library_details, performance};
 use crate::{folders::Folders, shading};
 
 fn tests(path: &str) -> PathBuf {
@@ -48,6 +53,8 @@ const KINDS: &[&str] = &[
     "family",
     "files",
     "files-pbc",
+    "play",
+    "sample",
 ];
 const ORDERED: &[&str] = &["system", "bios-row"];
 
@@ -58,7 +65,8 @@ fn kind_of<'a>(line: &'a str, kinds: &[&str]) -> &'a str {
     kind
 }
 
-fn compare(kind: &str, actual: impl IntoIterator<Item = String>) {
+/// The recorded lines of one kind.
+pub(super) fn recorded(kind: &str) -> Vec<String> {
     let mut recorded = Vec::new();
     for entry in fs::read_dir(tests("families")).unwrap() {
         let text = fs::read_to_string(entry.unwrap().path()).unwrap();
@@ -68,6 +76,11 @@ fn compare(kind: &str, actual: impl IntoIterator<Item = String>) {
                 .map(str::to_owned),
         );
     }
+    recorded
+}
+
+fn compare(kind: &str, actual: impl IntoIterator<Item = String>) {
+    let recorded = recorded(kind);
     let known: BTreeSet<_> = recorded.iter().cloned().collect();
     assert_eq!(known.len(), recorded.len(), "a {kind} line stands twice");
     let found: BTreeSet<_> = actual.into_iter().collect();
@@ -105,24 +118,8 @@ fn systems() -> impl Iterator<Item = System> {
     System::ROWS.iter().copied()
 }
 
-/// Every family: those the player can choose for a file, and the five that
-/// the picker does not offer by name.
-fn families() -> Vec<Family> {
-    let mut families = vec![
-        Family::S32x,
-        Family::NeoGeoCd,
-        Family::Atari8Bit,
-        Family::Odyssey,
-        Family::Psx,
-    ];
-    for (key, _) in CARTRIDGE_SYSTEMS {
-        if let FamilyChoice::Explicit(family) = family_choice(Some(key))
-            && !families.contains(&family)
-        {
-            families.push(family);
-        }
-    }
-    families
+fn families() -> impl Iterator<Item = Family> {
+    Family::ALL.iter().copied()
 }
 
 #[test]
@@ -259,17 +256,16 @@ fn file_names_and_recording_names_are_the_recorded_ones() {
         let key = family.key();
         format!("{key} {} {}", name(&files.save), name(&files.slots[0]))
     };
-    let plain = families().into_iter().map(|family| files(family, false));
+    let plain = families().map(|family| files(family, false));
     compare("files", plain.map(|line| format!("files {line}")));
     // Through a Power Base Converter, for the families that name it.
     let pbc = families()
-        .into_iter()
         .filter(|&family| files(family, true) != files(family, false))
         .map(|family| files(family, true));
     compare("files-pbc", pbc.map(|line| format!("files-pbc {line}")));
     compare(
         "family",
-        families().into_iter().map(|family| {
+        families().map(|family| {
             format!(
                 "family {} {} layout={:?} recording={} disc={}",
                 family.key(),
@@ -277,6 +273,25 @@ fn file_names_and_recording_names_are_the_recorded_ones() {
                 controls::input_layout_or_default(Some(family)),
                 performance::recording_id(family, false),
                 performance::recording_id(family, true)
+            )
+        }),
+    );
+}
+
+#[test]
+fn cheats_and_field_advance_are_the_recorded_ones() {
+    compare(
+        "play",
+        families().map(|family| {
+            format!(
+                "play {} cheats={:?} advance={}",
+                family.key(),
+                cheats::cheat_system(family),
+                if game_runtime::advances_by_field(family) {
+                    "field"
+                } else {
+                    "debugger"
+                }
             )
         }),
     );

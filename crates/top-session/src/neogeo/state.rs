@@ -19,14 +19,14 @@ use top_state::{HashCache, Scratch, StateHash, file::Directory};
 
 use super::{NeoGeoSession, field_info};
 use crate::{
+    history::History,
     neogeo_persist::Lineage,
-    rewind::Ring,
     state::{encode_slot, file_error, positional_error, thumbnail},
 };
 
 pub(crate) struct States {
     pub(crate) scratch: Scratch<NeoGeoMachine>,
-    pub(crate) rewind: Option<Ring>,
+    pub(crate) rewind: Option<History<NeoGeoMachine>>,
     hash: Option<HashCache>,
     file: Option<(usize, Directory)>,
     bytes: Vec<u8>,

@@ -1340,10 +1340,8 @@ pub struct NgpFlashChip {
     /// An erase finished and the next read returns `$FF`.
     pub acknowledge: bool,
     pub busy: NgpFlashBusy,
-    /// The tick the busy operation completes, `None` when idle or stalled.
+    /// The tick the busy operation completes, `None` when idle.
     pub deadline: Option<u64>,
-    /// A program that needs an erase first never completes.
-    pub stalled: bool,
     pub blocks: Vec<NgpFlashBlock>,
 }
 

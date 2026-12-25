@@ -267,25 +267,14 @@ pub(crate) fn library_files(
         .and_then(|source| read_image(FIRST, source).ok());
     match first {
         Some(first) => state_files(folders, config, &stem(config, key, first.medium)),
-        None => save_files(folders, config, key),
+        None => super::own_save_files(folders, config, Family::Gamecom, key),
     }
 }
 
-/// Savestate paths of a game with nothing in the second slot.
-pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
-    state_files(folders, config, &format!("gamecom-{key}"))
-}
-
-/// Savestate paths under a stem. No cartridge of this console keeps a save, so
-/// the save path is never written.
+/// The files under a stem, which starts with the family's key.
 fn state_files(folders: &Folders, config: &Config, stem: &str) -> GameFiles {
-    let saves = folders.path(DataFolder::Saves, config);
-    let states = folders.path(DataFolder::States, config);
-    GameFiles {
-        save: saves.join(format!("{stem}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("{stem}.slot{}.state", i + 1))),
-        notice: None,
-    }
+    let game = stem.strip_prefix("gamecom-").unwrap_or(stem);
+    super::own_save_files(folders, config, Family::Gamecom, game)
 }
 
 /// A headless session with the same settings and firmware choice.

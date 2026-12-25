@@ -16,6 +16,7 @@ use top_host_api::{
 };
 
 use super::{A5200Session, present};
+use crate::atari_picture::{VISIBLE_CLOCKS, VISIBLE_LINES};
 
 const _: () = assert!(Layer::COUNT == GTIA_LAYERS);
 
@@ -23,9 +24,6 @@ const WIDTH: usize = 228;
 /// Lines of an NTSC field.
 pub(super) const HEIGHT: usize = 262;
 const UNSEEN: u32 = u32::MAX;
-/// The picture window: the displayable colour clocks and lines.
-const WINDOW_X: core::ops::Range<usize> = 34..222;
-const WINDOW_Y: core::ops::Range<usize> = 8..248;
 
 /// The open field's clocks and the last completed field.
 pub(crate) struct Render {
@@ -99,7 +97,7 @@ impl Render {
         let (columns, lines) = if self.options.raw {
             (0..WIDTH, 0..self.height)
         } else {
-            (WINDOW_X, WINDOW_Y)
+            (VISIBLE_CLOCKS, VISIBLE_LINES)
         };
         let mut pixels = Vec::with_capacity(columns.len() * lines.len());
         for line in lines.clone() {

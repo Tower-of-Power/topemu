@@ -273,6 +273,37 @@ fn timed_program_is_pending_across_a_restore_and_completes_once() {
     assert_eq!(hash(&mut resumed), hash(&mut straight));
 }
 
+/// The write test the Color BIOS makes on the top block of a 16 Mbit cartridge
+/// when its logo ends (#4286, U-1355), in project-authored code: `$AA`, then
+/// `$55` over it, each polled with no time limit.
+#[test]
+fn a_firmware_style_write_test_of_the_top_block_ends() {
+    const CELL: u32 = 0x3f_db80;
+    const MARK: u32 = 0x4000;
+    let wait = |value| {
+        let [a, b, c, _] = CELL.to_le_bytes();
+        // loop: CP (cell),value; JR NZ,loop
+        [0xc2, a, b, c, 0x3f, value, 0x6e, 0xf8]
+    };
+    let mut code = Vec::new();
+    for (value, result) in [(0xaa, 0xaa), (0x55, 0x00)] {
+        code.extend(command(0x20_0000, 0xa0));
+        code.extend(store(CELL, value));
+        code.extend(wait(result));
+    }
+    code.extend(store(MARK, 0x5a));
+    code.extend([0x68, 0xfe]);
+    let mut s = guest(
+        Model::Ngpc,
+        vec![0xff; 0x20_0000],
+        Timing::MEASURED_16M,
+        &code,
+    );
+    run(&mut s, 60_000);
+    assert_eq!(s.ngp_peek(MARK), 0x5a, "the write test ended");
+    assert_eq!(s.ngp_peek(CELL), 0x00);
+}
+
 #[test]
 fn a_forged_pending_operation_is_refused() {
     let code = routine(0x20_0000, 0x20_2000, 0x5a);

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The session with small programs of our own.
 
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
 use top_core::{
     CdMedia, CdTrack,
     dc::{ConsoleProfile, ConsoleRegion, ControllerCondition, DiscSet},
+    work::{Job, Serial, Shuffled},
 };
 use top_host_api::{DeviceInput, DevicePath};
 use top_state::file::{FillProfile, PowerOn};
@@ -74,7 +77,7 @@ const OFFSETS: [u32; 9] = [
 
 /// Stores longwords, then sleeps.
 fn program(stores: &[(u32, u32)]) -> Box<[u8]> {
-    const POOL: usize = 0x200;
+    const POOL: usize = 0x300;
     let mut rom = vec![0; 0x20_0000];
     let mut code = Vec::new();
     for (n, &(address, value)) in stores.iter().enumerate() {
@@ -82,7 +85,7 @@ fn program(stores: &[(u32, u32)]) -> Box<[u8]> {
             let place = POOL + 8 * n + 4 * register;
             rom[place..place + 4].copy_from_slice(&word.to_le_bytes());
             let base = ((2 * code.len()) & !3) + 4;
-            let distance = u16::try_from((place - base) / 4).unwrap();
+            let distance = u16::from(u8::try_from((place - base) / 4).unwrap());
             code.push(0xD000 | u16::try_from(register).unwrap() << 8 | distance);
         }
         code.push(0x2102); // mov.l r0,@r1
@@ -123,7 +126,7 @@ fn setup(profile: ConsoleProfile, boot: Box<[u8]>) -> Setup {
 }
 
 fn with(profile: ConsoleProfile, mode: Mode) -> DcSession {
-    DcSession::boot(setup(profile, stripes(mode)), NonZeroU64::MIN).unwrap()
+    DcSession::boot(setup(profile, stripes(mode)), NonZeroU64::MIN, &Serial).unwrap()
 }
 
 fn vga() -> DcSession {
@@ -323,7 +326,7 @@ fn the_switch_keeps_what_the_battery_and_the_flash_hold() {
     let mut boot = setup(ConsoleProfile::default(), stripes(VGA));
     let flash: Vec<u8> = (0..0x2_0000_u32).map(|n| n.to_le_bytes()[0]).collect();
     boot.flash = Some(flash.clone().into());
-    let mut session = DcSession::boot(boot, NonZeroU64::MIN).unwrap();
+    let mut session = DcSession::boot(boot, NonZeroU64::MIN, &Serial).unwrap();
     session.set_device(2, CONTROLLER).unwrap();
     let first = after(&mut session, 2);
     // A bit more than a second.
@@ -394,7 +397,9 @@ fn input_acts_at_the_cut_only() {
 #[test]
 fn a_boot_rom_of_another_size_is_refused() {
     let boot = setup(ConsoleProfile::default(), vec![0; 16].into());
-    let error = DcSession::boot(boot, NonZeroU64::MIN).err().unwrap();
+    let error = DcSession::boot(boot, NonZeroU64::MIN, &Serial)
+        .err()
+        .unwrap();
     assert!(matches!(error, BootError::Machine(PowerOnError::Build(_))));
 }
 
@@ -410,7 +415,7 @@ fn a_disc_changes_under_the_open_lid() {
     };
     let mut boot = setup(ConsoleProfile::default(), stripes(VGA));
     boot.discs = DiscSet::new(Box::new([disc(190), disc(200)])).unwrap();
-    let mut session = DcSession::boot(boot, NonZeroU64::MIN).unwrap();
+    let mut session = DcSession::boot(boot, NonZeroU64::MIN, &Serial).unwrap();
     let media = session.media().unwrap();
     assert_eq!((media.image_count(), media.image_index()), (2, 0));
     assert_eq!(media.set_image_index(0), Ok(()));
@@ -423,4 +428,104 @@ fn a_disc_changes_under_the_open_lid() {
     event(&mut session, HostEventKind::DiscEjected(false)).unwrap();
     event(&mut session, HostEventKind::Reset(ResetKind::PowerOn)).unwrap();
     assert_eq!((session.ejected(), session.image_index()), (false, 1));
+}
+
+/// Eight tiles in a row, 256 pixels wide, which hold only the background: a
+/// plane that gets redder to the right.
+fn drawing() -> Box<[u8]> {
+    const PARAMETERS: u32 = 0x10_0000;
+    const REGIONS: u32 = 0x10_0100;
+    const EMPTY: u32 = 1 << 31;
+    const LAST: u32 = 1 << 31;
+    let mut stores: Vec<_> = OFFSETS
+        .map(|offset| REGS + offset)
+        .into_iter()
+        .zip(VGA)
+        .collect();
+    let [left, right, height] = [0.0_f32, 256.0, 32.0].map(f32::to_bits);
+    let depth = 0.5_f32.to_bits();
+    let plane = [
+        [4 << 29 | 1 << 23, 1 << 29 | 2 << 22, 0].as_slice(),
+        &[left, 0, depth, 0x0010_0000],
+        &[right, 0, depth, 0x00FF_0000],
+        &[right, height, depth, 0x00FF_0000],
+    ];
+    let words_at = |base: u32| (0xA500_0000 + base..).step_by(4);
+    stores.extend(words_at(PARAMETERS).zip(plane.concat()));
+    let tiles = (0..8).flat_map(|x| {
+        let last = if x == 7 { LAST } else { 0 };
+        [last | x << 2, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]
+    });
+    stores.extend(words_at(REGIONS).zip(tiles));
+    stores.extend(
+        [
+            (0x008, 0),                  // SOFTRESET
+            (0x020, PARAMETERS),         // PARAM_BASE
+            (0x02C, REGIONS),            // REGION_BASE
+            (0x048, 1),                  // FB_W_CTRL
+            (0x04C, 160),                // FB_W_LINESTRIDE
+            (0x060, 0),                  // FB_W_SOF1
+            (0x068, 0x07FF_0000),        // FB_X_CLIP
+            (0x06C, 0x03FF_0000),        // FB_Y_CLIP
+            (0x07C, 1 << 21),            // FPU_PARAM_CFG
+            (0x088, 0.25_f32.to_bits()), // ISP_BACKGND_D
+            (0x08C, 1 << 24),            // ISP_BACKGND_T
+            (0x014, 1),                  // STARTRENDER
+        ]
+        .map(|(offset, value)| (REGS + offset, value)),
+    );
+    program(&stores)
+}
+
+/// Counts the batches and the most jobs in one.
+struct Counted {
+    inner: Shuffled,
+    batches: AtomicUsize,
+    most: AtomicUsize,
+}
+
+impl Workers for Counted {
+    fn width(&self) -> usize {
+        self.inner.width()
+    }
+
+    fn run(&self, jobs: &mut [&mut Job<'_>]) {
+        self.batches.fetch_add(1, Relaxed);
+        self.most.fetch_max(jobs.len(), Relaxed);
+        self.inner.run(jobs);
+    }
+}
+
+#[test]
+fn the_executor_of_the_caller_draws_and_changes_nothing() {
+    let play = |workers| {
+        let profile = ConsoleProfile {
+            cable: Cable::Vga,
+            ..ConsoleProfile::default()
+        };
+        let boot = setup(profile, drawing());
+        let mut session = DcSession::boot(boot, NonZeroU64::MIN, workers).unwrap();
+        let shown = after(&mut session, 4);
+        let digests = session.digests().unwrap();
+        let state = session.save_bytes(StateContext::File).unwrap();
+        (shown, digests, state)
+    };
+    let expected = play(&Serial);
+    let row = [0, 1, 2, 3, 4, 5, 6, 7].map(|tile| expected.0.at(32 * tile + 16, 16));
+    assert!(row.is_sorted_by(|left, right| left < right), "{row:x?}");
+    assert_eq!(
+        [(256, 16), (0, 32)].map(|(x, y)| expected.0.at(x, y)),
+        [0; 2]
+    );
+    // A job draws four tiles (`JOB_TILES` of the machine).
+    for (width, batches, most) in [(1, 2, 1), (2, 1, 2), (16, 1, 2)] {
+        let workers: &'static Counted = Box::leak(Box::new(Counted {
+            inner: Shuffled { seed: 5, width },
+            batches: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+        }));
+        assert!(play(workers) == expected, "width {width}");
+        let counts = [&workers.batches, &workers.most].map(|count| count.load(Relaxed));
+        assert_eq!(counts, [batches, most], "width {width}");
+    }
 }

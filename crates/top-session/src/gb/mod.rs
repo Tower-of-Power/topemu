@@ -65,7 +65,7 @@ pub struct GbSession {
     unconfirmed: bool,
     run_ahead: Option<NonZeroU8>,
     prediction: Option<Box<Prediction>>,
-    rewind: Option<state::History>,
+    rewind: Option<crate::history::History<top_core::gb::Machine>>,
     barcode_rewind: Vec<(Time, top_core::gb::BarcodeBoyState)>,
     movie: Option<GbMovie>,
     rtc: RtcInputs,
