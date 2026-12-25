@@ -149,7 +149,7 @@ fn a_save_is_copied_moved_and_deleted() {
     assert_eq!(contents(&app), [listed(), nothing.clone()]);
     let rows = place.rows(&app.config.settings);
     let [one, two] = [rows[0].chosen, rows[1].chosen];
-    let mut change = |app: &mut Desktop, index, action| {
+    let change = |app: &mut Desktop, index, action| {
         app.change_card_file(&place, index, &file_id(), action)
             .map_err(|error| error.to_string())
     };
