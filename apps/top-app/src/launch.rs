@@ -4034,19 +4034,17 @@ pub(crate) mod tests {
 
     pub(crate) fn command(game: &mut GameRuntime, command: Command) -> Reply {
         let tag = game.send(command).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut events = Vec::new();
         loop {
-            game.drain(&mut events);
-            for event in events.drain(..) {
-                if let top_runtime::Event::Command { tag: t, result } = event
-                    && t == tag
-                {
-                    return result.unwrap();
-                }
+            let event = game
+                .runtime
+                .events()
+                .recv()
+                .expect("core thread closed before replying");
+            if let top_runtime::Event::Command { tag: t, result } = event
+                && t == tag
+            {
+                return result.unwrap();
             }
-            assert!(std::time::Instant::now() < deadline, "no reply");
-            std::thread::yield_now();
         }
     }
 

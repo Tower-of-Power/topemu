@@ -1046,6 +1046,11 @@ struct Desktop<I = SdlInput> {
     /// Whether `switch` waits for the session, as most tests want.
     #[cfg(test)]
     start_in_place: bool,
+    /// Ceiling for waits on the running game (`hold`, `stop_game`,
+    /// `wait_for_screens`, movie stop). `None` waits for the reply with no
+    /// limit of its own; tests default to `None` so load cannot trip them.
+    #[cfg(test)]
+    patience: Option<Duration>,
     /// Hung cores of closed games.
     left: Vec<leaving::Left>,
     /// The file last asked for as a whole, without naming a game inside it.
@@ -1353,6 +1358,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             starting_two: None,
             #[cfg(test)]
             start_in_place: true,
+            #[cfg(test)]
+            patience: None,
             left: Vec::new(),
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),

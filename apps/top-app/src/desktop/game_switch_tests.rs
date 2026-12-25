@@ -772,6 +772,7 @@ fn a_start_on_screen_two_leaves_screen_one_playing() {
 fn a_hung_game_can_be_closed_and_keeps_its_save_to_itself() {
     let scratch = Scratch::new("desktop-close-hangs");
     let mut app = desktop(&scratch.0.join("config"));
+    app.patience = Some(super::leaving::PATIENCE);
     let first = write(&scratch.0, "first.bin", &counter(b'A'));
     let second = write(&scratch.0, "second.bin", &counter(b'B'));
     app.open(&first).unwrap();
