@@ -18,7 +18,7 @@ use top_session::{
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
 use crate::{
-    launch::{a2600, a5200, a7800, md, odyssey},
+    launch::{a2600, a5200, a7800, gb, md, odyssey},
     neogeo_desktop::NeoGeoDesktop,
 };
 
@@ -2486,6 +2486,22 @@ impl RuntimeSession for top_session::GbSession {
 
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(id, ack);
+    }
+
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.behaviour_epoch())
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::GbSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(gb::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![gb::console(self)?])
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
