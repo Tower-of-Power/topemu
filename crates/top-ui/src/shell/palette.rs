@@ -34,8 +34,8 @@
 //!
 //! The catalogue lists the menus' fixed commands. It leaves out, on
 //! purpose, what only makes sense in its own submenu or on its key: the
-//! Disc tray and disc choices, Start console without a game, the Game Gear
-//! link and audio focus, the companion disc and Mega CD pairing, the 32X
+//! Disc tray and disc choices, Start console without a game, Game Gear
+//! audio focus, the companion disc and Mega CD pairing, the 32X
 //! and Game Gear screen views, the mouse and keyboard capture menus, State
 //! slots…, the backup RAM import and export, the Atari 2600 console
 //! switches, and the keys without a menu item (volume, previous and next
@@ -232,6 +232,14 @@ impl Shell {
             true,
             ShellCommand::OpenTape,
         );
+        for (label, enabled, command) in self.console_link_items(model) {
+            let label = if matches!(command, ShellCommand::LinkGameGears(_)) {
+                label
+            } else {
+                t!("shell-palette-link-console", console = label)
+            };
+            list.player(Game, label, enabled, command);
+        }
         hotkey(
             &mut list,
             Game,
@@ -955,6 +963,31 @@ mod tests {
             label: label.into(),
             enabled: true,
             audience: Audience::Player,
+        }
+    }
+
+    #[test]
+    fn handheld_link_menu_and_palette_share_commands_and_availability() {
+        let shell = super::Shell::default();
+        let mut model = super::ShellModel::default();
+        let commands = [
+            ShellCommand::LinkGameBoys,
+            ShellCommand::LinkAtariLynxes,
+            ShellCommand::LinkGameBoyAdvances,
+        ];
+        for idle in [false, true] {
+            model.status.can_link_handhelds = idle;
+            let items = shell.console_link_items(&model);
+            let palette = shell.palette_entries(&model, false);
+            for (index, command) in commands.into_iter().enumerate() {
+                assert_eq!((items[index].1, items[index].2), (idle, command));
+                let entry = palette
+                    .iter()
+                    .find(|entry| entry.action == PaletteAction::Command(command))
+                    .unwrap();
+                assert_eq!(entry.section, PaletteSection::Game);
+                assert_eq!(entry.enabled, idle);
+            }
         }
     }
 

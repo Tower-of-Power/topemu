@@ -1,0 +1,11 @@
+family n64 nintendo.n64 layout=Gamecom recording=n64 disc=n64
+files n64 data/Saves/n64-<key>.eep data/States/n64-<key>.slot1.state
+system nintendo.n64 "Nintendo - Nintendo 64" "Nintendo 64" N64 68bc74 catalog
+page nintendo.n64 shader.nintendo.n64 layout=Gamecom console=- controls=- enhanced-psg=false
+options nintendo.n64 n64.port1=controller-pak n64.port2=nothing n64.port3=nothing n64.port4=nothing n64.standard=auto n64.expansion_pak=on n64.save=auto shader=off
+bios nintendo.n64 n64-pif-ntsc n64-pif-pal n64-pif-mpal
+bios-row n64-pif-mpal "Nintendo 64 boot ROM, PAL-M"
+bios-row n64-pif-ntsc "Nintendo 64 boot ROM, NTSC"
+bios-row n64-pif-pal "Nintendo 64 boot ROM, PAL"
+play n64 cheats=None advance=field
+sample n64 a.z64 4096 00

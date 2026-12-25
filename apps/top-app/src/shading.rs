@@ -269,6 +269,7 @@ pub(crate) struct DesktopOptions {
     vb: VideoOptions,
     /// The page of a system without options of its own.
     plain: VideoOptions,
+    n64: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -367,6 +368,7 @@ impl Default for DesktopOptions {
             categories: vec![video_category.clone()],
             shader_context: None,
         };
+        let n64 = n64_options(&shader, video_category.clone());
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -442,6 +444,7 @@ impl Default for DesktopOptions {
             psx,
             vb,
             plain,
+            n64,
             ngp,
             neogeo,
             snes,
@@ -613,6 +616,18 @@ fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
 /// `PlayStation` settings: the console region and the shader.
 fn psx_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::psx::options();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Nintendo 64 settings: the console, the cartridge and the four ports.
+fn n64_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::n64::options();
     categories.push(video_category);
     rows.push(shader.clone());
     VideoOptions {
@@ -974,13 +989,14 @@ impl DesktopOptions {
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
+            System::N64 => (&self.n64, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
-            System::Atari8Bit => (&self.a8, Layout::Atari8Bit, None, None, false),
+            System::Atari8Bit => (&self.a8, Layout::Gamecom, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
             // The layout is borrowed, as in `input_layout`.
             _ => (&self.plain, Layout::Gamecom, None, None, false),

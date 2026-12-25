@@ -301,3 +301,45 @@ settings-bios-detail-a8-xegs-game = Das 8-KB-Spiel-ROM, nötig, um das eingebaut
 
 # Context: BIOS settings, detail text of an Atari XEGS firmware row. Room: one or two lines.
 settings-bios-detail-a8-xegs-combined = Ein 32-KB-ROM mit Betriebssystem, BASIC und eingebautem Spiel.
+
+# Context: Guest faults button to start tracking. Room: ~24 characters.
+debug-a8-fault-start = Prüfungen starten
+
+# Context: Guest faults button to stop tracking. Room: ~24 characters.
+debug-a8-fault-stop = Prüfungen stoppen
+
+# Context: Guest faults button to clear findings. Room: ~24 characters.
+debug-a8-fault-clear = Meldungen löschen
+
+# Context: Guest faults hint displayed while tracking is off. Room: two lines.
+debug-a8-fault-hint = Starte die Prüfungen. Führe das Spiel dann normal oder schrittweise aus.
+
+# Context: Guest faults status displayed while tracking is on. Room: two lines.
+debug-a8-fault-coverage = Jede Regel behält eine Meldung und zählt Wiederholungen. Beim Stoppen werden die Meldungen verworfen.
+
+# Context: Instruction address in hexadecimal. SALLY is the CPU name. Room: ~32 characters.
+debug-a8-fault-pc = SALLY-Befehl { $pc }
+
+# Context: Number of times the rule fired. Room: ~32 characters.
+debug-a8-fault-count = Vorkommen: { $count }
+
+# Context: Question at the end of the copied prompt. Room: a paragraph.
+debug-a8-fault-prompt = Hilf mir, die Ursache für diese Meldung beim Atari XEGS zu finden, und schlage bei Bedarf eine Änderung vor.
+
+# Context: Title for a write ignored by firmware ROM. Room: ~48 characters.
+debug-a8-fault-rom = Schreiben ins Firmware-ROM ignoriert
+
+# Context: Description of an ignored ROM write. $value and $address are hexadecimal.
+debug-a8-fault-rom-text = SALLY hat { $value } nach { $address } geschrieben, während das Firmware-ROM den RAM dort verdeckte. Der Schreibzugriff änderte den RAM nicht.
+
+# Context: Title for a write to cartridge control while the slot is empty. Room: ~48 characters.
+debug-a8-fault-empty-cart = Schreibzugriff auf leeren Modulschacht
+
+# Context: Description of a write to an empty cartridge slot. $value and $address are hexadecimal.
+debug-a8-fault-empty-cart-text = SALLY hat { $value } an die Modulsteueradresse { $address } geschrieben. Es war kein Modul eingesetzt.
+
+# Context: Title for a CPU halted on JAM. Room: ~48 characters.
+debug-a8-fault-jam = Die CPU blieb an einem JAM-Opcode stehen
+
+# Context: Description of SALLY halting. $value and $address are hexadecimal.
+debug-a8-fault-jam-text = SALLY hat den Opcode { $value } bei { $address } gelesen und hält bis zum Reset an.

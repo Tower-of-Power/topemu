@@ -10,7 +10,7 @@
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
-use top_core::{InputEvent, MdCd, PortId, System};
+use top_core::{CdMachine, InputEvent, MdCd, PortId, Slot, System};
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, EventError, Field, FrameOutputs, HostEvent,
     HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionSet, PcmBatch,
@@ -20,10 +20,11 @@ use top_host_api::{
 
 use crate::{
     Capture, FrameDigests, MdSettings, NativeSession, SessionSystem, Surface,
+    history::History,
     md::{NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
     project,
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
-    system::stopped,
+    system::{play_cd, stopped},
 };
 
 pub(crate) mod debug;
@@ -402,6 +403,166 @@ impl MediaControl for NativeSession<MdCd> {
     }
 }
 
+impl NativeSession<MdCd> {
+    /// Run one field. `mirror` belongs to the history of a session around this
+    /// one. A confirmed run without it uses this session's own history.
+    #[allow(clippy::too_many_lines)] // One field transaction through capture, evidence and delivery.
+    pub(crate) fn run_field<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        mirror: Option<&mut Slot<CdMachine>>,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        self.apply_cheats_at_cut();
+        out.video = VideoOut::None;
+        self.capture.view = None;
+        self.digests = None;
+        self.field_info = None;
+        self.staging.rewound = None;
+        let cut = self.cut();
+        let partial = self.staging.partial.take();
+        if let Some(ld) = &mut self.staging.ld {
+            ld.begin(ctl.phase == top_host_api::ExecutionPhase::Speculative);
+            if partial.is_none() {
+                self.staging.output.start_ld_field();
+            }
+        }
+        let Some(interval) = partial
+            .map(|(interval, _)| interval)
+            .or_else(|| self.system.predict_field())
+        else {
+            return RunOutcome::Stopped(stopped(cut, cut));
+        };
+        let target = Time::md(interval.end);
+        // The debugger's run feeds no enhancement, so it shows the native picture.
+        let resolution = self.internal_resolution().filter(|_| {
+            !self
+                .staging
+                .debug
+                .as_ref()
+                .is_some_and(|debug| debug.active())
+        });
+        if self.staging.hd.as_ref().map(|hd| hd.scale()) != resolution {
+            let word_ram = self.system.cd_expansion_base() + 0x20_0000;
+            self.staging.hd = resolution.map(|scale| Box::new(crate::hd::Hd::new(scale, word_ram)));
+        }
+        let (mut video, pcm, projected) = self.capture.start(
+            self.system.audio_position(),
+            partial.map(|(_, prefix)| prefix),
+            None,
+        );
+        let prior_hacks = self.staging.fired_video_hacks;
+        let confirmed = ctl.phase == top_host_api::ExecutionPhase::Retained;
+        let mut history = self.staging.states.rewind.take();
+        let mirror = mirror.or_else(|| {
+            let history = history.as_mut().filter(|_| confirmed);
+            history.map(History::recovery)
+        });
+        let staging = &mut self.staging;
+        let mut stop = play_cd(&mut self.system, target, staging, mirror, &mut video, pcm).err();
+        self.staging.states.rewind = history;
+        if !confirmed {
+            self.staging.fired_video_hacks = prior_hacks;
+        }
+        if let Some(reason) = stop.as_mut() {
+            reason.field_target = target;
+            if reason.cut != target {
+                self.staging.partial = Some((interval, video.prefix()));
+                let field = video.finish(self.system.field_info(self.next_index, interval));
+                let mut info = project(&field, projected);
+                info.end = reason.cut;
+                info.complete = false;
+                self.capture.view = Some((info, field.spans.len(), field.codes.len()));
+                return RunOutcome::Stopped(stop.unwrap());
+            }
+        }
+        if let Some(reason) = &mut stop {
+            reason.field_finalized = true;
+        }
+        pcm.complete &= self.system.audio_position() == pcm.first + pcm.frames.len() as u64;
+        let mut metadata = self.system.field_info(self.next_index, interval);
+        let missing_prefix = core::mem::take(&mut self.staging.missing_prefix);
+        metadata.complete &= !missing_prefix;
+        let field = video.finish(metadata);
+        self.next_index = self.next_index.wrapping_add(1);
+        let mut info = project(&field, projected);
+        info.complete &= pcm.complete;
+        if let Some(ld) = &mut self.staging.ld {
+            ld.finish(
+                &field,
+                self.staging.output.ld_video(&field),
+                pcm.digest().filter(|_| !missing_prefix),
+                ctl,
+                crate::mld::Settings {
+                    dac: self.profile,
+                    active: self.crop_active,
+                    h40: self.system.video_columns() == 40,
+                },
+            );
+        } else {
+            self.digests = field
+                .digest()
+                .zip(pcm.digest())
+                .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        }
+        if let Some(hd) = &mut self.staging.hd {
+            hd.resolve(ctl.video);
+        }
+        let view = (info, field.spans.len(), field.codes.len());
+        if ctl.phase == top_host_api::ExecutionPhase::Retained {
+            self.staging.saves.confirm(self.system.export_save());
+            self.staging.confirm_cd_bram(&self.system);
+        }
+        if let Some(ld) = &self.staging.ld {
+            if let Some(frame) = ld.frame() {
+                out.video = VideoOut::Software(frame);
+            }
+        } else if ctl.video {
+            let (last, first) = self.system.video_field_rows(info.parity);
+            self.surface.set_md_raster_order(last, first);
+            self.surface.resolve(
+                &Field {
+                    info,
+                    lines: projected,
+                    spans: field.spans,
+                    codes: field.codes,
+                    select: &[],
+                },
+                self.profile,
+            );
+            self.surface
+                .show_area(self.system.video_active_area(), self.crop_active);
+            let info = self.field_info.insert(info);
+            // Bob and weave expect native rows.
+            let hd = self
+                .staging
+                .hd
+                .as_mut()
+                .filter(|_| info.parity == top_host_api::Parity::Progressive);
+            out.video = VideoOut::Software(if let Some(hd) = hd {
+                hd.paint(
+                    &self.surface,
+                    self.profile,
+                    &self.system.video_active_area().0,
+                    u16::from(self.system.video_columns()) * 8,
+                );
+                hd.frame(&self.surface, info)
+            } else {
+                self.surface.frame(info)
+            });
+        }
+        if ctl.audio && pcm.complete && !pcm.frames.is_empty() {
+            out.audio.push(PcmBatch {
+                first: pcm.first,
+                rate: PCM_RATE,
+                frames: &pcm.frames,
+            });
+        }
+        self.capture.view = Some(view);
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
+    }
+}
+
 impl CoreSession for NativeSession<MdCd> {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -554,152 +715,12 @@ impl CoreSession for NativeSession<MdCd> {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // One field transaction through capture, evidence and delivery.
     fn run_frame<'frame>(
         &'frame mut self,
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
-        self.apply_cheats_at_cut();
-        out.video = VideoOut::None;
-        self.capture.view = None;
-        self.digests = None;
-        self.field_info = None;
-        self.staging.rewound = None;
-        let cut = self.cut();
-        let partial = self.staging.partial.take();
-        if let Some(ld) = &mut self.staging.ld {
-            ld.begin(ctl.phase == top_host_api::ExecutionPhase::Speculative);
-            if partial.is_none() {
-                self.staging.output.start_ld_field();
-            }
-        }
-        let Some(interval) = partial
-            .map(|(interval, _)| interval)
-            .or_else(|| self.system.predict_field())
-        else {
-            return RunOutcome::Stopped(stopped(cut, cut));
-        };
-        let target = Time::md(interval.end);
-        // The debugger's run feeds no enhancement, so it shows the native picture.
-        let resolution = self.internal_resolution().filter(|_| {
-            !self
-                .staging
-                .debug
-                .as_ref()
-                .is_some_and(|debug| debug.active())
-        });
-        if self.staging.hd.as_ref().map(|hd| hd.scale()) != resolution {
-            let word_ram = self.system.cd_expansion_base() + 0x20_0000;
-            self.staging.hd = resolution.map(|scale| Box::new(crate::hd::Hd::new(scale, word_ram)));
-        }
-        let (mut video, pcm, projected) = self.capture.start(
-            self.system.audio_position(),
-            partial.map(|(_, prefix)| prefix),
-            None,
-        );
-        let prior_hacks = self.staging.fired_video_hacks;
-        let mut stop =
-            SessionSystem::play(&mut self.system, target, &mut self.staging, &mut video, pcm).err();
-        if ctl.phase != top_host_api::ExecutionPhase::Retained {
-            self.staging.fired_video_hacks = prior_hacks;
-        }
-        if let Some(reason) = stop.as_mut() {
-            reason.field_target = target;
-            if reason.cut != target {
-                self.staging.partial = Some((interval, video.prefix()));
-                let field = video.finish(self.system.field_info(self.next_index, interval));
-                let mut info = project(&field, projected);
-                info.end = reason.cut;
-                info.complete = false;
-                self.capture.view = Some((info, field.spans.len(), field.codes.len()));
-                return RunOutcome::Stopped(stop.unwrap());
-            }
-        }
-        if let Some(reason) = &mut stop {
-            reason.field_finalized = true;
-        }
-        pcm.complete &= self.system.audio_position() == pcm.first + pcm.frames.len() as u64;
-        let mut metadata = self.system.field_info(self.next_index, interval);
-        let missing_prefix = core::mem::take(&mut self.staging.missing_prefix);
-        metadata.complete &= !missing_prefix;
-        let field = video.finish(metadata);
-        self.next_index = self.next_index.wrapping_add(1);
-        let mut info = project(&field, projected);
-        info.complete &= pcm.complete;
-        if let Some(ld) = &mut self.staging.ld {
-            ld.finish(
-                &field,
-                self.staging.output.ld_video(&field),
-                pcm.digest().filter(|_| !missing_prefix),
-                ctl,
-                crate::mld::Settings {
-                    dac: self.profile,
-                    active: self.crop_active,
-                    h40: self.system.video_columns() == 40,
-                },
-            );
-        } else {
-            self.digests = field
-                .digest()
-                .zip(pcm.digest())
-                .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
-        }
-        if let Some(hd) = &mut self.staging.hd {
-            hd.resolve(ctl.video);
-        }
-        let view = (info, field.spans.len(), field.codes.len());
-        if ctl.phase == top_host_api::ExecutionPhase::Retained {
-            self.staging.saves.confirm(self.system.export_save());
-            self.staging.confirm_cd_bram(&self.system);
-        }
-        if let Some(ld) = &self.staging.ld {
-            if let Some(frame) = ld.frame() {
-                out.video = VideoOut::Software(frame);
-            }
-        } else if ctl.video {
-            let (last, first) = self.system.video_field_rows(info.parity);
-            self.surface.set_md_raster_order(last, first);
-            self.surface.resolve(
-                &Field {
-                    info,
-                    lines: projected,
-                    spans: field.spans,
-                    codes: field.codes,
-                    select: &[],
-                },
-                self.profile,
-            );
-            self.surface
-                .show_area(self.system.video_active_area(), self.crop_active);
-            let info = self.field_info.insert(info);
-            // Bob and weave expect native rows.
-            let hd = self
-                .staging
-                .hd
-                .as_mut()
-                .filter(|_| info.parity == top_host_api::Parity::Progressive);
-            out.video = VideoOut::Software(if let Some(hd) = hd {
-                hd.paint(
-                    &self.surface,
-                    self.profile,
-                    &self.system.video_active_area().0,
-                    u16::from(self.system.video_columns()) * 8,
-                );
-                hd.frame(&self.surface, info)
-            } else {
-                self.surface.frame(info)
-            });
-        }
-        if ctl.audio && pcm.complete && !pcm.frames.is_empty() {
-            out.audio.push(PcmBatch {
-                first: pcm.first,
-                rate: PCM_RATE,
-                frames: &pcm.frames,
-            });
-        }
-        self.capture.view = Some(view);
-        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
+        self.run_field(ctl, None, out)
     }
 
     fn save_state(
