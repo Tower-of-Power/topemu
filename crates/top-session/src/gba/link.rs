@@ -104,6 +104,7 @@ pub struct GbaLinkSession {
     recovery: GbaLinkSlot,
     capture: Capture,
     confirmed: Option<GbaLinkSliceOutput>,
+    retained_cut: Option<GbaCut>,
     history: Option<History<GbaLinkMachine, VideoState>>,
     recording: Option<GbaLinkMovie>,
     replay: Option<Playback>,
@@ -191,6 +192,7 @@ impl GbaLinkSession {
             seats,
             capture,
             confirmed: None,
+            retained_cut: None,
             history: None,
             recording: None,
             replay: None,
@@ -236,10 +238,7 @@ impl GbaLinkSession {
     /// Whole-composition confirmation gates every seat's durable output.
     #[must_use]
     pub fn confirmed_save(&self, seat: SeatId) -> Option<GbaLinkSave<'_>> {
-        if self.saves_detached
-            || self.replay.is_some()
-            || self.confirmed.as_ref()?.end != self.cut()
-        {
+        if self.saves_detached || self.replay.is_some() || self.retained_cut != Some(self.cut()) {
             return None;
         }
         self.save_at_cut(seat)
@@ -370,6 +369,7 @@ impl GbaLinkSession {
             return Ok(None);
         };
         self.confirmed = Some(output);
+        self.retained_cut = Some(self.cut());
         Ok(self.confirmed.as_ref())
     }
 

@@ -129,7 +129,8 @@ fn rewind_restores_the_pending_picture_and_both_seats() {
         system.rewind(1).unwrap();
         assert_eq!(system.cut(), exclusive);
         assert!(system.video(SeatId(1)).is_none());
-        assert!(system.confirmed_save(SeatId(1)).is_none());
+        assert!(system.take_save_notice().is_none());
+        assert_eq!(system.confirmed_save(SeatId(1)).unwrap().bytes[0], 9);
         assert_eq!(
             system.system.gba_link_peek(SeatId(1), KEYS, Size::Word),
             Some(0x03ff)
@@ -308,5 +309,107 @@ fn a_movie_of_the_first_version_still_decodes() {
             GbaLinkMovie::decode(&bytes),
             Err(GbaLinkSessionError::IncompatibleMovie)
         );
+    });
+}
+
+#[test]
+fn rewind_replaces_the_battery_image_and_keeps_saving_without_a_notice() {
+    use super::super::saves::{GbaSaveKey, GbaSaves};
+    use crate::WriteAck;
+
+    on_large_stack(|| {
+        let program = [
+            0xe59f_0014, // LDR r0, =KEYINPUT
+            0xe59f_1014, // LDR r1, =SRAM
+            0xe1d0_20b0, // poll: LDRH r2, [r0]
+            0xe202_2003, // AND r2, r2, #3
+            0xe352_0003, // CMP r2, #3
+            0x15c1_2000, // STRBNE r2, [r1]
+            0xeaff_fffa, // B poll
+            KEYS,
+            0x0e00_0000,
+        ];
+        let rom: alloc::boxed::Box<[u8]> =
+            program.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let make_seat = |tag: u8| {
+            let (boot, bytes) =
+                resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+            let pak = GbaGamePak::resolve(
+                rom.clone(),
+                Overrides {
+                    save: Some(SaveHardware::Sram32K),
+                    ..Overrides::default()
+                },
+                None,
+            )
+            .unwrap();
+            GbaLinkSeatBoot {
+                console: GbaConsole::Agb001,
+                firmware: GbaFirmware { boot, bytes },
+                pak: Some(pak),
+                cold: GbaCartInputs {
+                    save: Some(vec![tag; 32768].into_boxed_slice()),
+                    rtc: RtcSeed::default(),
+                },
+            }
+        };
+        let mut system = GbaLinkSession::launch(
+            NonZeroU64::MIN,
+            GbaLinkTopology::Crossed,
+            vec![make_seat(0x37), make_seat(0x48)],
+        )
+        .unwrap();
+        assert!(system.configure_rewind(8 * 1024 * 1024, 4));
+        system.run_slice().unwrap().unwrap();
+        assert!(system.capture_rewind().unwrap().is_some());
+        let initial = system.confirmed_save(SeatId(0)).unwrap().bytes.to_vec();
+        let mut battery = initial.clone();
+        let mut saves = GbaSaves::open(
+            GbaSaveKey {
+                media_sha256: [0; 32],
+                hardware: SaveHardware::Sram32K,
+                seat: SeatId(0),
+            },
+            Some(&initial),
+        )
+        .unwrap();
+        let mut publish = |session: &GbaLinkSession, battery: &mut Vec<u8>| {
+            saves
+                .confirm(session.confirmed_save(SeatId(0)).unwrap().bytes)
+                .unwrap();
+            let (write, base) = saves.offer_with_base().unwrap();
+            let mut image = base.to_vec();
+            for page in write.pages() {
+                image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+            }
+            *battery = image;
+            let id = write.id();
+            assert!(saves.acknowledge(id, WriteAck::Complete));
+        };
+        let state = system.save_bytes(StateContext::File).unwrap();
+
+        system.push_input(SeatId(0), system.cut(), keys(1)).unwrap();
+        system.run_slice().unwrap().unwrap();
+        assert!(system.capture_rewind().unwrap().is_some());
+        publish(&system, &mut battery);
+        assert_eq!(battery[0], 2);
+
+        system.rewind(1).unwrap();
+        assert!(system.take_save_notice().is_none());
+        publish(&system, &mut battery);
+        assert_eq!(battery, initial);
+
+        system.push_input(SeatId(0), system.cut(), keys(2)).unwrap();
+        system.run_slice().unwrap().unwrap();
+        publish(&system, &mut battery);
+        assert_eq!(battery[0], 1);
+
+        system.load_bytes(StateContext::File, &state).unwrap();
+        assert!(system.take_save_notice().is_some());
+        assert!(system.take_save_notice().is_none());
+        system.push_input(SeatId(0), system.cut(), keys(1)).unwrap();
+        system.run_slice().unwrap().unwrap();
+        assert!(system.confirmed_save(SeatId(0)).is_none());
+        assert_eq!(battery[0], 1);
     });
 }

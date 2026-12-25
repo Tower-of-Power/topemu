@@ -107,6 +107,10 @@ impl SaveRam {
         self.create_on_confirmation = false;
     }
 
+    pub(crate) fn reset_to_persisted(&mut self) {
+        self.confirmed.copy_from_slice(&self.persisted);
+    }
+
     pub(crate) fn offer(&mut self) -> Option<&SaveWrite> {
         if self.pending.is_none() {
             let pages: Vec<_> = self
@@ -935,6 +939,15 @@ impl LynxSaves {
             && self.stores[1].confirmed.as_slice() == system.lynx_nvram_bytes().as_ref()
     }
 
+    /// After a rewind inside one launch, align the host's images with the
+    /// restored cartridge state and keep saves attached.
+    pub(crate) fn confirm_restored(&mut self, system: &mut top_core::System<top_core::lynx::Lynx>) {
+        self.stores[0].confirm(system.lynx_eeprom_bytes().unwrap_or_default());
+        self.stores[1].confirm(&system.lynx_nvram_bytes());
+        self.staged_generation = system.lynx_dirty_generation();
+        self.confirm_flushed(system);
+    }
+
     fn confirm_flushed(&mut self, system: &mut top_core::System<top_core::lynx::Lynx>) {
         if let Some(generation) = self.staged_generation
             && self
@@ -961,7 +974,7 @@ impl crate::LynxSession {
     }
 
     /// Acknowledge one file independently. Failed offers remain retryable even
-    /// after a rewind or external state load detaches the live cartridge.
+    /// after an external state load detaches the live cartridge.
     pub fn acknowledge_save(&mut self, store: LynxSaveStore, id: u64, ack: WriteAck) -> bool {
         let accepted = self.saves.stores[store.index()].acknowledge(id, ack);
         if accepted && !self.detached && !self.speculative {

@@ -54,7 +54,7 @@ use top_host_api::{
     clock::{CivilTime, ClockChoice, ClockReading, ClockStart},
 };
 use top_session::{
-    WriteAck,
+    VerifyGate, VerifyHold, WriteAck,
     gb::{GbBootFirmware, GbSession},
 };
 
@@ -1671,6 +1671,28 @@ impl CoreSession for GbDesktop {
     }
 }
 
+/// The options have their own keys here, as in [`CoreSession::push_event`].
+impl VerifyGate for GbDesktop {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        self.session.enter_verify()
+    }
+
+    fn feed_verified(&mut self, hold: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        if self.holds_verify() && matches!(event.kind, HostEventKind::Option { .. }) {
+            return self.push_event(event);
+        }
+        self.session.feed_verified(hold, event)
+    }
+
+    fn leave_verify(&mut self, hold: VerifyHold) {
+        self.session.leave_verify(hold);
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.session.holds_verify()
+    }
+}
+
 impl RuntimeRewind for GbDesktop {
     fn integrity_mode(&self) -> bool {
         self.session.integrity_mode()
@@ -1724,6 +1746,10 @@ impl RuntimeSession for GbDesktop {
 
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
         Some(vec![console(&self.session)?])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn core(&mut self) -> &mut dyn CoreSession {

@@ -912,9 +912,18 @@ driver later becomes a bench of one (ADR-0040 §2.11) does not change the file.
   session is refused (ADR-0005 §10.3). A movie recorded under a claim
   carries no authority.
 - **`Verify`.** §2.11, V6. Headless, not pace-bound, trace-only observers
-  allowed (ADR-0005 §10.2). On a bench of more than one seat every claim is
-  refused today (ADR-0040 §2.9), so such a movie plays and checks itself and
-  cannot be verified until that is designed.
+  allowed (ADR-0005 §10.2). `top_runtime::movie` has one command for it. It
+  checks the conditions of V6 before the first field, each with its own
+  refusal, and enters the claim on the session last. A movie that turns
+  cheats on is refused with them. The claim gives the player a value, the
+  only right to feed the session; the session refuses live input, a port
+  change, a reset and a state load from everyone else, and the player refuses
+  a seek and a take-over. The claim ends when the playback stops or goes
+  live, at the first difference, and at an end that is not *reproduced*. A
+  session that refuses the claim, or that has no gate for it, gives that
+  refusal, and the movie does not play unclaimed instead. On a bench of more
+  than one seat every claim is refused today (ADR-0040 §2.9), so such a movie
+  plays and checks itself and cannot be verified until that is designed.
 - **Netplay, later.** The handshake compares manifests. Confirmed input is a
   stream of these records in the same event bytes, so a session can be kept
   as a movie by appending frames as they are confirmed. Desync reports use

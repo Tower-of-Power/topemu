@@ -43,7 +43,7 @@ use top_core::{
     cartridge::lynx::{EepromChip, EepromOrg, Format, ResolveError},
     lynx::{LynxBoot, LynxConfig},
 };
-use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue, refused_class};
+use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 pub use top_session::LynxPresentation;
 use top_session::{
     LYNX_FRAME_CUT, LynxInitialSaves, LynxLaunchError, LynxLinkLaunchError, LynxLinkSeatBoot,
@@ -51,8 +51,7 @@ use top_session::{
     lynx_link_save_filename, lynx_seat_label,
 };
 use top_workbench::{
-    BenchEvent, BenchMovie, Console, DigestScheme, DurableImage, Manifest, Medium, MovieStart,
-    Position, Record, ReplayLaw, SeatManifest,
+    BenchMovie, Console, DigestScheme, DurableImage, Manifest, Medium, ReplayLaw, SeatManifest,
 };
 
 use crate::movie::{self, BadManifest, Mismatch};
@@ -756,58 +755,6 @@ fn resolve_recipe<'a>(
         )));
     }
     Ok(resolved)
-}
-
-/// Pre-check a movie for `--claim verify`: the runner's check, until
-/// `top_runtime::movie` enters `IntegrityClaim::Verify` (ADR-0042 V6, #4397).
-///
-/// # Errors
-/// Refuses a movie that is not a standard power-on `exact` recording with a
-/// starting anchor, stock boot ROM, and no BLL direct load (`HACK-0029`).
-pub fn check_verify_movie(movie: &BenchMovie) -> Result<(), &'static str> {
-    if !matches!(movie.start, MovieStart::PowerOn { .. }) {
-        return Err("the runner's check requires a power-on movie");
-    }
-    if movie.anchors.first().is_none_or(|anchor| {
-        anchor.at
-            != Position {
-                turns: 0,
-                records: 0,
-            }
-    }) {
-        return Err("the runner's check requires a starting anchor at power-on");
-    }
-    if movie.log.records().iter().any(|record| {
-        matches!(
-            record,
-            Record::Taint { .. }
-                | Record::Bench {
-                    event: BenchEvent::Import { .. },
-                    ..
-                }
-        )
-    }) {
-        return Err("the runner's check refuses tainted movies or imported states");
-    }
-    let Manifest::Bound { seats, .. } = &movie.manifest else {
-        return Err("the runner's check requires a bound movie manifest");
-    };
-    let [row] = &seats[..] else {
-        return Err("the runner's check requires a single Atari Lynx seat");
-    };
-    if row.law.profile != "exact" {
-        return Err("the runner's check requires the exact execution profile");
-    }
-    if refused_class(top_host_api::IntegrityClaim::Verify, &row.entries).is_some() {
-        return Err("the runner's check requires a standard movie");
-    }
-    let [console] = &row.consoles[..] else {
-        return Err("the runner's check requires a single Atari Lynx console");
-    };
-    if boot_byte(console, STOCK_BOOT) != Some(1) || boot_value(console, BLL_LOAD).is_some() {
-        return Err("the runner's check requires a stock boot ROM and refuses BLL direct load");
-    }
-    Ok(())
 }
 
 /// Power on the standalone Atari Lynx console that `movie` was made on, once
