@@ -86,8 +86,13 @@ pub(crate) struct Shades(Box<[u8]>);
 impl Shades {
     /// A blank sample and one from another source are dark.
     fn level(&self, code: PixelCode, field: &Field<'_>) -> u8 {
-        let amount = code.light_amount(field.source).unwrap_or(0) as usize;
-        self.0.get(amount).or(self.0.last()).copied().unwrap_or(0)
+        self.of(code.light_amount(field.source).unwrap_or(0))
+    }
+
+    /// The display level of an amount of light.
+    pub(crate) fn of(&self, amount: u32) -> u8 {
+        let level = self.0.get(amount as usize).or(self.0.last());
+        level.copied().unwrap_or(0)
     }
 }
 
@@ -177,6 +182,37 @@ pub(crate) fn compose(
             draw(right, 0, &|left, level| {
                 mode.combine(left, grey(level), Colour::Original)
             });
+        }
+    }
+}
+
+/// Put two coloured eyes of `width` dots a row together as XRGB8888 rows. An
+/// anaglyph takes the brightness of the left eye for its lens, because its hue
+/// would leave one of the eyes in the dark.
+pub(crate) fn join(
+    eyes: [&[u32]; 2],
+    width: usize,
+    view: LightView,
+    order: EyeOrder,
+    pixels: &mut Vec<u32>,
+) {
+    let [left, right] = match order {
+        EyeOrder::Normal => eyes,
+        EyeOrder::Swapped => [eyes[1], eyes[0]],
+    };
+    pixels.clear();
+    match view {
+        LightView::Left => pixels.extend_from_slice(left),
+        LightView::Right => pixels.extend_from_slice(right),
+        LightView::SideBySide => {
+            for (left, right) in left.chunks_exact(width).zip(right.chunks_exact(width)) {
+                pixels.extend_from_slice(left);
+                pixels.extend_from_slice(right);
+            }
+        }
+        LightView::Anaglyph(mode) => {
+            let eyes = left.iter().zip(right);
+            pixels.extend(eyes.map(|(&left, &right)| mode.combine(left, right, Colour::Half)));
         }
     }
 }
@@ -279,6 +315,28 @@ mod tests {
                 left[0], left[1], right[0], right[1], left[2], left[3], right[2], right[3]
             ]
         );
+    }
+
+    #[test]
+    fn coloured_eyes_are_joined_in_every_view() {
+        use EyeOrder::{Normal, Swapped};
+
+        let eyes = [&[0xff_0000, 1][..], &[0x00_ff00, 2][..]];
+        let joined = |view, order| {
+            let mut pixels = vec![9; 5];
+            join(eyes, 1, view, order, &mut pixels);
+            pixels
+        };
+        assert_eq!(joined(LightView::Left, Normal), eyes[0]);
+        assert_eq!(joined(LightView::Left, Swapped), eyes[1]);
+        assert_eq!(joined(LightView::Right, Normal), eyes[1]);
+        assert_eq!(
+            joined(LightView::SideBySide, Normal),
+            [0xff_0000, 0x00_ff00, 1, 2]
+        );
+        // 76 is the brightness of full red.
+        let glasses = LightView::Anaglyph(Anaglyph::RedCyan);
+        assert_eq!(joined(glasses, Normal)[0], 76 << 16 | 0xff00);
     }
 
     #[test]

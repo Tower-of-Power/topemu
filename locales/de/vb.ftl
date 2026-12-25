@@ -40,13 +40,28 @@ option-vb-3d-anaglyph-green-magenta = Grün/Magenta-Brille
 # Context: Virtual Boy setting, on or off: exchange the pictures of the two eyes. Room: ~28 characters.
 option-vb-swap-eyes = Augen tauschen
     .help = Zeigt das Bild des linken Auges dem rechten Auge und umgekehrt.
-# Context: Virtual Boy setting: the color the single-color picture is shown in. Room: ~28 characters.
+# Context: Virtual Boy setting: the colors the picture is shown in. Room: ~28 characters.
 option-vb-tint = Bildfarbe
-    .help = Die Farbe des Bildes. Bilder für Farbbrillen verwenden sie nicht.
+    .help = Die Farben des Bildes. Bilder für Farbbrillen verwenden Rot und Weiß nicht.
 # Context: Virtual Boy picture color: red, as on the console. Room: ~28 characters.
 option-vb-tint-red = Rot
 # Context: Virtual Boy picture color: white and grays. Room: ~28 characters.
 option-vb-tint-white = Weiß
+# Context: Virtual Boy picture color: three colors on dark blue, one for each brightness level. Room: ~28 characters.
+option-vb-tint-blue-pink-yellow = Blau, Rosa und Gelb
+# Context: Virtual Boy picture color: three colors on dark green, one for each brightness level. Room: ~28 characters.
+option-vb-tint-green-orange-cream = Grün, Orange und Creme
+# Context: Virtual Boy picture color: three colors on dark purple, one for each brightness level. Room: ~28 characters.
+option-vb-tint-purple-teal-gold = Lila, Türkis und Gold
+# Context: Virtual Boy picture color: from dark to light blue, by brightness. Room: ~28 characters.
+option-vb-tint-shades-blue = Blautöne
+# Context: Virtual Boy picture color: from dark to light green, by brightness. Room: ~28 characters.
+option-vb-tint-shades-green = Grüntöne
+# Context: Virtual Boy picture color: from dark to light amber, by brightness. Room: ~28 characters.
+option-vb-tint-shades-amber = Bernsteintöne
+# Context: Virtual Boy setting, on or off: the emulator colors the parts of the picture; the console itself shows one color. Room: ~28 characters.
+option-vb-auto-colour = Automatische Farben
+    .help = Färbt das Bild nach seinen Teilen: Hintergründe nach Entfernung, Figuren nach der Palette, die ihnen das Spiel gibt. Die Konsole selbst zeigt nur eine Farbe.
 
 ## The debugger.
 
