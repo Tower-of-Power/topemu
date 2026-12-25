@@ -143,8 +143,9 @@ pub struct PortDecl {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceDecl {
-    /// The id that [`PortSet::set_device`] takes. It is 0 on the console and
-    /// in a socket, where nothing is chosen by id.
+    /// The id that [`PortSet::set_device`] takes, or the one that
+    /// [`PortSet::socket_device`] answers for a unit in a socket. It is 0 on
+    /// the console and in a socket that answers none.
     pub id: u32,
     /// English name.
     pub label: &'static str,
