@@ -217,7 +217,11 @@ impl TdoMachine {
             until: stop,
             steps: if D::ENABLED { 1 } else { u32::MAX },
         };
-        let _ = self.arm.run(&mut port, &inputs, limit);
+        let _ = if D::ENABLED {
+            self.arm.run(&mut port, &inputs, limit)
+        } else {
+            self.arm.run_play(&mut port, &inputs, limit)
+        };
         (port.deferred, port.stepped)
     }
 
