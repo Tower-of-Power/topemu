@@ -440,7 +440,7 @@ clock-set = Ajustar
 # Context: Clock window over a game: below the field when it does not hold a date; $example is a date in the form that the field takes. Room: one line.
 clock-set-form = Escribe una fecha como { $example }
 # Context: Clock window over a game: label of the number and the unit of time to advance the clock by. Room: ~32 characters.
-clock-advance-label = Adelantar
+clock-advance-label = Adelantar en
 # Context: Clock window over a game: button, moves the clock ahead by that time. Room: ~14 characters.
 clock-advance = Adelantar
 # Context: Clock window over a game: choice of the unit beside the number to advance by. $unit is minutes, hours or days. Room: ~12 characters.

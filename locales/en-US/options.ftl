@@ -1222,8 +1222,8 @@ option-clock-start = Clock start time
     .help = Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.
 # Context: Clock start choice: the computer's time. Room: ~28 characters.
 option-clock-start-host = Host time
-# Context: Clock start choice: a fixed date. Room: ~28 characters.
-option-clock-start-fixed = Fixed date
+# Context: Clock start choice: a fixed date; $date is that date, such as 2000-01-01. Room: ~28 characters.
+option-clock-start-fixed = Fixed ({ $date })
 # Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
 option-gba-log-ports = Homebrew debug log
     .help = Adds the mGBA and no$gba log ports, which the console does not have; messages show in the debugger console. The game must restart to use it.

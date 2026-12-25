@@ -5,7 +5,9 @@ use std::{io, num::NonZeroU64, path::Path};
 use top_content::snes::{SnesLoadOptions, resolve_snes_bytes};
 use top_core::snes::cart::Mapper;
 use top_host_api::clock::{ClockOrigin, ClockReading, ClockSource, ClockValue, HostInstant};
-use top_session::{NgpBoot, NgpSession};
+use top_session::{
+    NEOGEO_RTC_KEY, NGP_RTC_KEY, NgpBoot, NgpSession, neogeo_option_schema, ngp_option_schema,
+};
 
 use super::*;
 use crate::{
@@ -202,8 +204,19 @@ fn the_option_for_the_clock_acts_at_the_next_start_and_names_the_fixed_date() {
         (gb::GB_RTC_KEY, gb::gb_option_schema().1),
         (gba::GBA_RTC_KEY, gba::gba_option_schema().1),
         (snes::SNES_RTC_KEY, snes::option_schema().1),
+        (NEOGEO_RTC_KEY, neogeo_option_schema().1),
+        (NGP_RTC_KEY, ngp_option_schema().1),
     ] {
         assert!(top_host_api::clock::is_start_key(key));
-        assert_eq!(rows.iter().filter(|row| row.key == key).count(), 1);
+        let family = match key {
+            NEOGEO_RTC_KEY => Family::NeoGeo,
+            NGP_RTC_KEY => Family::NeoGeoPocket,
+            _ => Family::Snes,
+        };
+        let built = clock_start_option(key, family);
+        let row: Vec<_> = rows.iter().filter(|row| row.key == key).collect();
+        assert_eq!(row.len(), 1);
+        // The label carries the date to the page.
+        assert_eq!(row[0].values[1].label, built.values[1].label, "{key}");
     }
 }

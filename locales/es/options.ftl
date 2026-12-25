@@ -1182,8 +1182,8 @@ option-clock-start = Hora inicial del reloj
     .help = La hora del equipo adelanta el reloj guardado según el tiempo transcurrido. Fija empieza siempre en la misma fecha y no guarda nada.
 # Context: Clock start choice: the computer's time. Room: ~28 characters.
 option-clock-start-host = Hora del equipo
-# Context: Clock start choice: a fixed date. Room: ~28 characters.
-option-clock-start-fixed = Fecha fija
+# Context: Clock start choice: a fixed date; $date is that date, such as 2000-01-01. Room: ~28 characters.
+option-clock-start-fixed = Fija ({ $date })
 # Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
 option-gba-log-ports = Registro de depuración
     .help = Añade los puertos de registro de mGBA y no$gba, que la consola no tiene; los mensajes aparecen en la consola del depurador. El juego debe reiniciarse para usarlo.

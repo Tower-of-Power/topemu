@@ -208,6 +208,13 @@ pub fn value_label(
     option: &OptionDef,
     value: &OptionValue,
 ) -> String {
+    // The date differs from system to system, and the schema's label has it.
+    if top_host_api::clock::is_start_key(&option.key)
+        && let Some((_, date)) = value.label.split_once('(')
+    {
+        let date = date.trim_end_matches(')');
+        return top_i18n::t!("option-clock-start-fixed", date = date);
+    }
     let context = context(options, &option.key, Some(&value.key));
     if let Some(text) = lookup(&value_id(text_key(option), &value.key, context)) {
         return text;
@@ -321,6 +328,31 @@ mod tests {
             "option-md-region-auto-for-japan"
         );
         assert_eq!(category_id("hacks"), "option-category-hacks");
+    }
+
+    #[test]
+    fn the_fixed_start_of_a_clock_names_the_date_of_its_system() {
+        let rows = [
+            (top_session::ngp_option_schema().1, "Fixed (2000-01-01)"),
+            (top_session::neogeo_option_schema().1, "Fixed (2026-01-01)"),
+        ];
+        for (rows, fixed) in rows {
+            let row = rows
+                .iter()
+                .find(|row| top_host_api::clock::is_start_key(&row.key))
+                .unwrap();
+            with_locale(LocaleSnapshot::source(), || {
+                assert_eq!(option_label(None, row), "Clock start time");
+                let labels: Vec<_> = row
+                    .values
+                    .iter()
+                    .map(|value| {
+                        value_label(None, row, value).replace(['\u{2068}', '\u{2069}'], "")
+                    })
+                    .collect();
+                assert_eq!(labels, ["Host time", fixed]);
+            });
+        }
     }
 
     /// Automatic names the region it gave the game, one message per region.

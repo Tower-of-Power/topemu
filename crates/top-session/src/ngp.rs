@@ -1674,7 +1674,7 @@ pub fn ngp_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         NGP_RTC_KEY,
         "Clock",
         "Host time seeds a new console from today's date and then keeps its own clock. Fixed time applies the same calendar at every boot.",
-        &[("host", "Host time"), ("fixed", "Fixed time")],
+        &[("host", "Host time"), ("fixed", "Fixed (2000-01-01)")],
         "host",
     );
     rtc.takes_effect_on_load = true;

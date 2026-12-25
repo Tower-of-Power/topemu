@@ -1182,8 +1182,8 @@ option-clock-start = 時計の開始時刻
     .help = 本体の時刻は、経過時間の分だけ保存された時計を進めます。固定は毎回同じ日付から始まり、何も保存しません。
 # Context: Clock start choice: the computer's time. Room: ~28 characters.
 option-clock-start-host = 本体の時刻
-# Context: Clock start choice: a fixed date. Room: ~28 characters.
-option-clock-start-fixed = 固定の日付
+# Context: Clock start choice: a fixed date; $date is that date, such as 2000-01-01. Room: ~28 characters.
+option-clock-start-fixed = 固定（{ $date }）
 # Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
 option-gba-log-ports = 自作ソフトのデバッグログ
     .help = 本体にはない mGBA と no$gba のログポートを追加します。メッセージはデバッガーのコンソールに表示されます。反映にはゲームの再起動が必要です。
