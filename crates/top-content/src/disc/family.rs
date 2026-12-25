@@ -84,8 +84,12 @@
 //!
 //! **Firmware survey (measured, 2026-12-25).** Retail firmware must not look
 //! for a 32X, or every disc would restart. None of 24 firmware images (20 for
-//! the Mega CD, 4 for the LaserActive) contains the absolute address of the
-//! identification or of the control register.
+//! the Mega CD, 4 for the `LaserActive`) contains the absolute address of the
+//! identification or of the control register. The test
+//! `no_retail_firmware_looks_for_a_32x` (`apps/top-app/tests/mdcd.rs`) boots
+//! the Mega CD images given to it with no disc, an audio CD and a data disc.
+//! Its data disc is authored and has no Sega security block, so it does not
+//! show what the firmware does after it accepts a disc.
 //!
 //! **Survey (measured, high confidence for the listed images).** ID blocks
 //! read on 2026-12-23 from 60 images, 20 of them 32X CD. Source: the Redump

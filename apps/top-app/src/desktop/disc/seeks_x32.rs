@@ -9,7 +9,8 @@
 //!
 //! The restart is an ordinary start of the disc, the same as after a change
 //! of "Disc system" by hand: the running game is held and its backup RAM is
-//! written first, and a failed write keeps it running.
+//! written first, and a failed write keeps it running. While a movie records
+//! or plays, the player only gets a message and nothing is stored.
 //!
 //! Known limits. The session reports what its program does while it runs. A
 //! state or a rewind that lands after the identification was read shows
