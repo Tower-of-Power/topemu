@@ -161,28 +161,9 @@ fn lynx_pacing_50_60_75hz_and_midrun_rate_change() {
 }
 
 #[test]
-fn lynx_cut_replay_identity_rejects_mismatch() {
-    let mut writer = session(TIMER_PROGRAM);
-    writer.begin_movie().unwrap();
-    let mut movie = writer.finish_movie().unwrap();
+fn lynx_file_state_rejects_wrong_frame_cut() {
     let mut reader = session(TIMER_PROGRAM);
     let before = reader.state_hash().unwrap();
-    let mut encoded = movie.encode().unwrap();
-    encoded[9] = 2;
-    assert!(matches!(
-        LynxMovie::decode(&encoded),
-        Err(StateError::Incompatible)
-    ));
-    movie.frame_cut = 2;
-    assert_eq!(
-        movie.restore_start(&mut reader),
-        Err(StateError::Incompatible)
-    );
-    assert_eq!(
-        movie.replay_due(&mut reader, &mut 0),
-        Err(EventError::Refused)
-    );
-    assert_eq!(reader.state_hash().unwrap(), before);
     let mut state = reader.save_bytes(StateContext::File).unwrap();
     state[5] = 2;
     assert_eq!(
@@ -190,35 +171,6 @@ fn lynx_cut_replay_identity_rejects_mismatch() {
         Err(StateError::Incompatible)
     );
     assert_eq!(reader.state_hash().unwrap(), before);
-}
-
-#[test]
-fn lynx_movie_production_codec_roundtrip() {
-    let mut original = session(TIMER_PROGRAM);
-    original.begin_movie().unwrap();
-    let mut hashes = Vec::new();
-    for input in [1, 0x100, 8, 0x80] {
-        pad(&mut original, input);
-        field(&mut original, &mut Output::default());
-        hashes.push((original.state_hash().unwrap(), original.digests()));
-    }
-    let bytes = original.finish_movie().unwrap().encode().unwrap();
-    assert!(bytes.starts_with(b"TOPLYNXM"));
-    let movie = LynxMovie::decode(&bytes).unwrap();
-    let mut playback = session(TIMER_PROGRAM);
-    playback.set_presentation(LynxPresentation {
-        rotation: Rotation::Ccw90,
-        ..LynxPresentation::default()
-    });
-    movie.restore_start(&mut playback).unwrap();
-    let mut cursor = 0;
-    for (state, digests) in hashes {
-        movie.replay_due(&mut playback, &mut cursor).unwrap();
-        field(&mut playback, &mut Output::default());
-        assert_eq!(playback.state_hash().unwrap(), state);
-        assert_eq!(playback.digests(), digests);
-    }
-    assert_eq!(cursor, movie.entries().len());
 }
 
 #[test]
@@ -657,33 +609,6 @@ fn lynx_cut_debugger_stop_mid_scb_keeps_the_same_pcm_and_state() {
     assert_eq!(debug.cut(), target);
     assert_eq!(debug.digests(), straight.digests());
     assert_eq!(debug.state_hash().unwrap(), straight.state_hash().unwrap());
-}
-
-#[test]
-fn lynx_verify_consumes_a_sealed_log_from_its_own_cold_cut() {
-    let mut recording = session(TIMER_PROGRAM);
-    recording.begin_movie().unwrap();
-    pad(&mut recording, 1 << 8);
-    field(&mut recording, &mut Output::default());
-    let movie = recording.finish_movie().unwrap();
-    let mut verify = session(TIMER_PROGRAM);
-    verify.gate.enter(IntegrityClaim::Verify);
-    assert_eq!(movie.restore_start(&mut verify), Err(StateError::Refused));
-    let sealed = LynxMovie::decode(&movie.encode().unwrap()).unwrap();
-    sealed.restore_start(&mut verify).unwrap();
-    assert_eq!(
-        verify.load_bytes(
-            StateContext::File,
-            &recording.save_bytes(StateContext::File).unwrap()
-        ),
-        Err(StateError::Refused)
-    );
-    field(&mut verify, &mut Output::default());
-    assert_eq!(
-        verify.state_hash().unwrap(),
-        recording.state_hash().unwrap()
-    );
-    assert_eq!(verify.digests(), recording.digests());
 }
 
 #[test]

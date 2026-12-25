@@ -14,7 +14,10 @@ use top_core::{
         },
     },
 };
-use top_host_api::{EventError, FrameRef, StateError, clock::ClockAct};
+use top_host_api::{
+    EventError, FrameRef, StateError,
+    clock::{ClockAct, ClockValue},
+};
 use top_state::{HashCache, Scratch};
 
 use super::{
@@ -254,6 +257,13 @@ impl GbaLinkSession {
         }
         self.detach_told = true;
         Some(crate::save_notice::detached(self.cut().into()))
+    }
+
+    /// The clock of a seat's cartridge, for the player. `None` without one.
+    #[must_use]
+    pub fn clock_value(&self, seat: SeatId) -> Option<ClockValue> {
+        let clock = self.system.gba_link_rtc(seat);
+        clock.as_ref().map(super::saves::clock_value)
     }
 
     fn save_at_cut(&self, seat: SeatId) -> Option<GbaLinkSave<'_>> {

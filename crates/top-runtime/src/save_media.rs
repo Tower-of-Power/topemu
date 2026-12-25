@@ -273,20 +273,44 @@ impl Medium {
     }
 }
 
+/// The folder of save files, for one start.
+#[derive(Clone, Debug)]
+pub struct SaveFolder {
+    pub path: PathBuf,
+    /// The player starts without a file that does not fit (ADR-0070 B4). It
+    /// stays as it is, and its medium starts as new and detached.
+    pub leave_unfit: bool,
+}
+
+impl From<PathBuf> for SaveFolder {
+    fn from(path: PathBuf) -> Self {
+        Self {
+            path,
+            leave_unfit: false,
+        }
+    }
+}
+
 /// The files of the media of one start. The driver takes it from the session
 /// with `RuntimeSession::take_save_store`.
 pub struct SaveStore {
     dir: PathBuf,
+    leave_unfit: bool,
     media: BTreeMap<SaveKey, Medium>,
 }
 
 impl SaveStore {
     /// # Errors
     /// Reports a folder that cannot be made.
-    pub fn open(dir: PathBuf) -> io::Result<Self> {
+    pub fn open(folder: impl Into<SaveFolder>) -> io::Result<Self> {
+        let SaveFolder {
+            path: dir,
+            leave_unfit,
+        } = folder.into();
         fs::create_dir_all(&dir).map_err(|error| at_path(&dir, error))?;
         Ok(Self {
             dir,
+            leave_unfit,
             media: BTreeMap::new(),
         })
     }
@@ -294,9 +318,9 @@ impl SaveStore {
     /// Locks and reads the files of one medium.
     ///
     /// # Errors
-    /// Names a file that cannot be read or has another length (ADR-0070 B4), a
-    /// medium that is attached already, and one without a file. After an error
-    /// the start can go on with [`Self::attach_without`].
+    /// Names a file that cannot be read, a medium that is attached already, and
+    /// one without a file. A file of another length is an `InvalidData` error,
+    /// if the start does not leave it out ([`SaveFolder::leave_unfit`]).
     pub fn attach(
         &mut self,
         key: impl Into<SaveKey>,
@@ -304,28 +328,18 @@ impl SaveStore {
         size: FileSize,
     ) -> io::Result<Attached> {
         let key = self.free(key.into())?;
-        let (medium, found) = Medium::open(&self.dir, files, size)?;
+        let (medium, found) = match Medium::open(&self.dir, files, size) {
+            Err(error) if self.leave_unfit && error.kind() == io::ErrorKind::InvalidData => {
+                let without = Attached {
+                    detached: Some(DetachReason::Unfit),
+                    ..Attached::default()
+                };
+                (Medium::new(&self.dir, files)?, without)
+            }
+            opened => opened?,
+        };
         self.media.insert(key, medium);
         Ok(found)
-    }
-
-    /// Starts without a file that does not fit. It stays as it is, until the
-    /// player keeps the saves of this session.
-    ///
-    /// # Errors
-    /// Reports a medium that is attached already, and one without a file.
-    pub fn attach_without(
-        &mut self,
-        key: impl Into<SaveKey>,
-        files: &SaveFiles,
-    ) -> io::Result<Attached> {
-        let key = self.free(key.into())?;
-        let medium = Medium::new(&self.dir, files)?;
-        self.media.insert(key, medium);
-        Ok(Attached {
-            detached: Some(DetachReason::Unfit),
-            ..Attached::default()
-        })
     }
 
     fn free(&self, key: SaveKey) -> io::Result<SaveKey> {
@@ -490,6 +504,57 @@ pub fn reset(dir: &Path, files: &SaveFiles) -> io::Result<bool> {
     }
     sync_dir(dir)?;
     Ok(true)
+}
+
+/// The file of a medium that no machine has, for a change by the player. It is
+/// locked while this is there, so no machine takes it.
+pub struct StoredMedium {
+    medium: Medium,
+    pub bytes: Vec<u8>,
+}
+
+impl StoredMedium {
+    /// `None` for a medium without a file.
+    ///
+    /// # Errors
+    /// `ResourceBusy` for a medium that a machine has, `InvalidData` for a file
+    /// that does not have `size` bytes, and any that cannot be read.
+    pub fn open(dir: &Path, files: &SaveFiles, size: u64) -> io::Result<Option<Self>> {
+        let Some(path) = files.memory.as_ref().map(|name| dir.join(name)) else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        // Without a file there is nothing to lock, and no lock file is made.
+        if !path.try_exists().map_err(|error| at_path(&path, error))? {
+            return Ok(None);
+        }
+        let (medium, found) = Medium::open(dir, files, FileSize::Exactly(size))?;
+        if matches!(medium.lock, Lock::Taken) {
+            let error = io::Error::new(io::ErrorKind::ResourceBusy, "a running game has this save");
+            return Err(at_path(&path, error));
+        }
+        Ok(found.memory.map(|bytes| Self { medium, bytes }))
+    }
+
+    /// Replaces the file with [`Self::bytes`]. A copy of the old one goes to the
+    /// backups first.
+    ///
+    /// # Errors
+    /// The file is as before: it cannot be copied or written, or another program
+    /// has changed it.
+    pub fn write(&mut self) -> io::Result<()> {
+        let kept = self
+            .medium
+            .memory
+            .as_mut()
+            .ok_or(io::ErrorKind::Unsupported)?;
+        let (found, ours) = kept.look()?;
+        if !ours {
+            let error = io::Error::other("another program changed this save");
+            return Err(at_path(&kept.path, error));
+        }
+        kept.replace(found, &self.bytes, true, &mut atomic_replace)
+            .map_err(|error| at_path(&kept.path, error))
+    }
 }
 
 /// The driver's side of the writes: when each medium goes to the disk.

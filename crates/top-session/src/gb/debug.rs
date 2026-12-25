@@ -602,7 +602,6 @@ impl GbSession {
             && self.debug.reassert_freezes(&mut self.system)
         {
             self.rewind = None;
-            self.movie = None;
             self.gate.record_outside_write();
         }
     }
@@ -728,7 +727,6 @@ impl GbSession {
 
     fn record_mutation(&mut self) {
         self.rewind = None;
-        self.movie = None;
         self.display.invalidate();
         self.gate.record_outside_write();
     }

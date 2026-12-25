@@ -1016,6 +1016,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Some(DialogOutcome::StartWithoutAttached(action)) => {
                 self.start_without_attached(&action);
             }
+            Some(DialogOutcome::StartWithoutSave(start)) => self.start_without_save(start),
+            Some(DialogOutcome::CardForState(wanted)) => {
+                if let Err(error) = self.change_card_for_state(wanted) {
+                    self.report(error);
+                }
+            }
             None => {}
         }
         if let Some(action) = neogeo_action {
@@ -1642,8 +1648,8 @@ fn show_dialog(
         .filter(|_| shown.cartridge_action.is_some())
         .or(remove)
         .or_else(|| {
-            let attached = shown.attached.as_ref();
-            attached.map(|_| top_i18n::t!("error-action-start-without"))
+            let without = shown.attached.is_some() || shown.without_save.is_some();
+            without.then(|| top_i18n::t!("error-action-start-without"))
         });
     let action = shown
         .cartridge_action
@@ -1655,6 +1661,11 @@ fn show_dialog(
         .or_else(|| {
             let attached = shown.attached.as_ref().filter(|attached| attached.choose);
             attached.map(|_| top_i18n::t!("error-action-choose-attached"))
+        })
+        .or_else(|| {
+            shown
+                .card_for_state
+                .map(super::memory_cards::CardForState::label)
         });
     let answer = notice::ask(
         ui,
@@ -1679,7 +1690,8 @@ fn show_dialog(
                         .missing_file
                         .map(|missing| DialogOutcome::RemoveFromLibrary(missing.source))
                 })
-                .or_else(|| dialog.attached.map(DialogOutcome::StartWithoutAttached));
+                .or_else(|| dialog.attached.map(DialogOutcome::StartWithoutAttached))
+                .or_else(|| dialog.without_save.map(DialogOutcome::StartWithoutSave));
         }
         Answer::Done => *dialog = None,
         Answer::Action(opener) => {
@@ -1700,7 +1712,8 @@ fn show_dialog(
                             .missing_file
                             .map(|missing| DialogOutcome::LocateFile(missing.source))
                     })
-                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached));
+                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached))
+                    .or_else(|| dialog.card_for_state.map(DialogOutcome::CardForState));
             }
         }
     }

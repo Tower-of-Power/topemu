@@ -38,6 +38,7 @@ use top_core::profile::{Hooks, Stage};
 use top_core::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
 
 pub(super) mod play;
+mod raster_access;
 mod system;
 
 pub(super) use system::{KEY, drive, finish_pcm, validate_target};
@@ -2039,8 +2040,18 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
         let end = grant.saturating_add(duration);
         let effect = end.saturating_sub(self.bus.bus_period).max(grant);
 
+        // Nothing can come between a local cycle of this turn and its effect.
+        let whole = MODE == TURN
+            && !Self::OBSERVED
+            && !(D::FAULTS || D::RAM_WRITES)
+            && effect < self.horizon
+            && matches!(
+                req.kind,
+                CycleKind::Read | CycleKind::Write | CycleKind::Fetch
+            )
+            && TdoBus::is_turn_local(req.kind, req.addr);
         self.bus.board.last_cycle_internal = false;
-        self.bus.board.in_flight_active = true;
+        self.bus.board.in_flight_active = !whole;
         self.bus.board.in_flight_seq = req.seq;
         self.bus.board.in_flight_kind = req.kind as u8;
         self.bus.board.in_flight_size = req.size as u8;
@@ -2054,6 +2065,25 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
         self.run
             .count(|c| c.masters[usize::from(ARM_MASTER_ID)].cycles += 1);
 
+        if whole {
+            let (data, status, _) = self.bus.apply_cpu_transfer(CpuTransfer {
+                kind: req.kind,
+                size: req.size,
+                addr: req.addr,
+                data: req.data,
+                privileged: meta.privileged,
+                effect_tick: effect,
+                cycle_end: end,
+            });
+            return Access::Done(Cycle {
+                grant,
+                sample: SampleAt::At(effect),
+                effect,
+                end,
+                data,
+                status,
+            });
+        }
         Access::Granted(Timing {
             grant,
             sample: SampleAt::At(effect),

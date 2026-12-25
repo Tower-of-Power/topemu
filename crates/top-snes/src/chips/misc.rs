@@ -2078,6 +2078,38 @@ impl RtcPersistRecord {
         self
     }
 
+    /// The date in the cells. The year has two digits in the RTC-4513 and four
+    /// in the S-RTC. `None` with `CAL/HW` = 0, when the cells of the RTC-4513
+    /// hold no date. Nothing checks that such a date exists.
+    #[must_use]
+    pub fn civil(&self) -> Option<Civil> {
+        let n = &self.nibbles;
+        let sharp = self.chip == RtcChipKind::SharpSrtc;
+        if !sharp && n[13] & 2 == 0 {
+            return None;
+        }
+        let hour = bcd(n, 4, 3);
+        let (month, year) = if sharp {
+            let century = u16::from(n[11]) + 10;
+            (n[8], century * 100 + u16::from(bcd(n, 9, 15)))
+        } else {
+            (bcd(n, 8, 1), bcd(n, 10, 15).into())
+        };
+        Some(Civil {
+            year,
+            month,
+            day: bcd(n, 6, 3),
+            weekday: n[12] & 7,
+            hour: match n[5] & 4 {
+                _ if sharp || n[15] & 4 != 0 => hour,
+                0 => hour % 12,
+                _ => hour % 12 + 12,
+            },
+            minute: bcd(n, 2, 7),
+            second: bcd(n, 0, 7),
+        })
+    }
+
     /// The cells that do not tick: `CAL/HW`, the interrupt register, `24/12` and
     /// `STOP`. The S-RTC has none. `HOLD` is left out, because a game sets it
     /// for each read. It is saved with the rest.

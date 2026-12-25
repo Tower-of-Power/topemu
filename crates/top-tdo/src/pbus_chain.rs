@@ -237,6 +237,13 @@ impl TdoPbusState {
         self.latched.iter().any(|slot| slot.gun.armed.is_some())
     }
 
+    /// Pending edge that latches the devices, the only one that can arm a gun.
+    /// It is known [`LOAD_CLOCKS`] ahead.
+    #[must_use]
+    pub fn pending_load(&self) -> Option<u64> {
+        self.next_edge.filter(|_| self.phase == Phase::Load)
+    }
+
     #[must_use]
     pub fn next_beam_edge(
         &self,

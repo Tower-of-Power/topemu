@@ -146,13 +146,14 @@ pub use top_core::tdo::{
 pub mod jag;
 pub mod lynx;
 pub use lynx::{
-    LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
+    LYNX_FRAME_CUT, LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxManifestData,
+    LynxPresentation, LynxSession,
 };
 mod lynx_link;
 pub use lynx_link::{
     LYNX_LINK_AUDIO_FOCUS_KEY, LYNX_LINK_GRID_GAP, LynxLinkDigests, LynxLinkGridLayout,
-    LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSeatRect, LynxLinkSession,
-    LynxNetplayError, LynxNetplayInput, LynxNetplayOutcome, LynxNetplaySession, LynxPeerIdentity,
+    LynxLinkLaunchError, LynxLinkSeatBoot, LynxLinkSeatRect, LynxLinkSession, LynxNetplayError,
+    LynxNetplayInput, LynxNetplayOutcome, LynxNetplaySession, LynxPeerIdentity,
     lynx_link_grid_columns, lynx_link_grid_layout, lynx_link_save_filename, lynx_seat_key,
     lynx_seat_label, parse_lynx_seat_key,
 };

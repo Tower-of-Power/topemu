@@ -520,6 +520,21 @@ impl Stateful for Machine {
         self.plugs.paks = [s.pak_one, s.pak_two, s.pak_three, s.pak_four];
     }
 
+    fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
+        let incoming = [s.pak_one, s.pak_two, s.pak_three, s.pak_four];
+        let conflict = self
+            .plugs
+            .transfer_mounted
+            .iter()
+            .zip(incoming)
+            .any(|(&mounted, pak)| mounted && pak.has_pak());
+        if conflict {
+            Err(StateError::InvalidScalar)
+        } else {
+            Ok(())
+        }
+    }
+
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         let cut = s.audio.converter.time();
         let schedule = &s.board.schedule;

@@ -21,14 +21,18 @@ use std::{collections::BTreeSet, ptr};
 use top_content::Family;
 use top_host_api::{
     DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl, SaveId,
+    clock::{ClockChoice, ClockDecl, ClockKind},
     controls::ControlSpec,
     saves::{SaveForm, SaveOwner},
 };
 
+use top_session::NEOGEO_FIXED_CLOCK;
+
 use crate::{
     config::Config,
     input::{Declares, HostSource},
-    save_names,
+    launch::{gb, gba},
+    ngp_desktop, save_names, snes,
 };
 
 mod a5200;
@@ -63,6 +67,14 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
 pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.
     fn ports(&self) -> &'static [PortDecl];
+
+    /// Every clock that its machines can have (ADR-0069 §8). A clock that some
+    /// cartridges have as a counter and others with a date is one row with a
+    /// date. [`ClockReading`](top_host_api::clock::ClockReading) says what the
+    /// running machine has.
+    fn clocks(&self) -> &'static [ClockDecl] {
+        &[]
+    }
 
     /// Defaults that a family preserves from its earlier desktop controls.
     fn control_defaults(
@@ -100,6 +112,33 @@ pub trait FamilyRuntime: Sync {
         None
     }
 
+    /// Deletes a file of [`Self::unit_files`] in the image of a unit.
+    ///
+    /// # Errors
+    /// The image does not change after one.
+    fn remove_unit_file(
+        &self,
+        _decl: u8,
+        _image: &mut [u8],
+        _file: &UnitFileId,
+    ) -> Result<(), UnitFileError> {
+        Err(UnitFileError::Unsupported)
+    }
+
+    /// Copies a file into the image of another unit of the same row.
+    ///
+    /// # Errors
+    /// The image does not change after one.
+    fn copy_unit_file(
+        &self,
+        _decl: u8,
+        _from: &[u8],
+        _file: &UnitFileId,
+        _to: &mut [u8],
+    ) -> Result<(), UnitFileError> {
+        Err(UnitFileError::Unsupported)
+    }
+
     /// Some of its devices have no declaration yet, and their ports keep the
     /// controls from before (ADR-0065 §5).
     fn keeps_older_controls(&self) -> bool {
@@ -126,6 +165,60 @@ pub fn runtime(family: Family) -> Option<&'static dyn FamilyRuntime> {
     Some(*runtime)
 }
 
+/// The clocks of a family. Every caller comes through here, whether the family
+/// has its row in [`FAMILIES`] or not.
+#[must_use]
+pub fn clocks(family: Family) -> &'static [ClockDecl] {
+    if let Some(runtime) = runtime(family) {
+        return runtime.clocks();
+    }
+    CLOCKS_WITHOUT_A_ROW
+        .iter()
+        .find(|(listed, _)| *listed == family)
+        .map_or(&[], |(_, clocks)| clocks)
+}
+
+/// The clocks of the families that have no row in [`FAMILIES`] yet. A family
+/// leaves this table when it gets its row, and then its file answers
+/// [`FamilyRuntime::clocks`]. Nothing but clocks may be added here.
+static CLOCKS_WITHOUT_A_ROW: &[(Family, &[ClockDecl])] = &[
+    (Family::GameBoy, &[cartridge_clock(gb::FIXED_CLOCK)]),
+    (Family::GameBoyColor, &[cartridge_clock(gb::FIXED_CLOCK)]),
+    (
+        Family::GameBoyAdvance,
+        &[cartridge_clock(gba::GBA_FIXED_CLOCK)],
+    ),
+    (Family::NeoGeo, &[console_clock(NEOGEO_FIXED_CLOCK)]),
+    (
+        Family::NeoGeoPocket,
+        &[console_clock(ngp_desktop::FIXED_CLOCK)],
+    ),
+    (
+        Family::NeoGeoPocketColor,
+        &[console_clock(ngp_desktop::FIXED_CLOCK)],
+    ),
+    (Family::Snes, &[cartridge_clock(snes::FIXED_CLOCK)]),
+];
+
+const fn cartridge_clock(fixed: ClockChoice) -> ClockDecl {
+    clock("cartridge", fixed)
+}
+
+const fn console_clock(fixed: ClockChoice) -> ClockDecl {
+    clock("console", fixed)
+}
+
+const fn clock(role: &'static str, fixed: ClockChoice) -> ClockDecl {
+    let ClockChoice::Fixed(fixed) = fixed else {
+        panic!("the start of a fixed clock");
+    };
+    ClockDecl {
+        path: DevicePath::CONSOLE,
+        role,
+        kind: ClockKind::Date { fixed },
+    }
+}
+
 /// One place that takes a unit (ADR-0070 §2.4).
 #[derive(Clone, Copy, Debug)]
 pub struct UnitSlot {
@@ -149,8 +242,30 @@ pub struct UnitFiles {
     pub free: u32,
 }
 
+/// Which file of a unit is meant. Only its family reads it. A change of the unit
+/// can make it name no file, but never another one.
+pub type UnitFileId = [u8; 32];
+
+/// Why a file of a unit is not deleted or copied. The units are as before.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnitFileError {
+    /// The kind of unit has no list of files.
+    Unsupported,
+    /// The unit does not have the file.
+    Missing,
+    /// The file or the unit is damaged.
+    Damaged,
+    /// The target has a file of this name.
+    Exists,
+    /// The target is new.
+    Unformatted,
+    /// The target does not have the room, in blocks.
+    Full { needed: u32, free: u32 },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnitFile {
+    pub id: UnitFileId,
     pub title: String,
     pub blocks: u32,
 }
@@ -345,6 +460,9 @@ fn same<T: PartialEq>(one: Option<&T>, other: Option<&T>) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+pub(crate) mod clock_tests;
 
 #[cfg(test)]
 mod tests {

@@ -155,6 +155,18 @@ struct Dialog {
     /// The game needs media the player attached to it: the dialog offers to
     /// choose the file and to start without it (ADR-0066 rule B7).
     attached: Option<attached::Action>,
+    /// The save file does not fit: the dialog offers to start without it
+    /// (ADR-0070 B4).
+    without_save: Option<WithoutSave>,
+    /// A state needs another memory card: the dialog offers to change it and to
+    /// load the state (ADR-0070 T3).
+    card_for_state: Option<memory_cards::CardForState>,
+}
+
+/// A start that waits for the player to leave its save file out.
+struct WithoutSave {
+    staged: Box<crate::launch::Staged>,
+    opened_whole: Option<PathBuf>,
 }
 
 /// Why a game did not start, as the launch-failure dialog words it in the
@@ -204,6 +216,10 @@ enum DialogOutcome {
     ChooseAttached(attached::Action),
     /// Empty the slots, then start.
     StartWithoutAttached(attached::Action),
+    /// Leave the save file as it is and start.
+    StartWithoutSave(WithoutSave),
+    /// Change a memory card, then load the state.
+    CardForState(memory_cards::CardForState),
 }
 
 #[derive(Clone, Copy)]
@@ -236,6 +252,8 @@ impl Dialog {
             find_disc: None,
             missing_file: None,
             attached: None,
+            without_save: None,
+            card_for_state: None,
         }
     }
 
@@ -254,6 +272,8 @@ impl Dialog {
             find_disc: None,
             missing_file: None,
             attached: None,
+            without_save: None,
+            card_for_state: None,
         }
     }
 

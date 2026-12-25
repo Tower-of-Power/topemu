@@ -390,6 +390,31 @@ fn a_date_goes_into_the_cells_of_each_clock() {
 }
 
 #[test]
+fn the_cells_give_their_date_back() {
+    let cells = |record: RtcPersistRecord| record.civil().unwrap();
+    for hour in 0..24 {
+        let date = civil(2024, 12, 31, hour, 59, 58);
+        let sharp = RtcPersistRecord::set_to(RtcChipKind::SharpSrtc, date);
+        assert_eq!(cells(sharp), date.civil());
+        let two_digits = Civil {
+            year: 24,
+            ..date.civil()
+        };
+        let mut epson = RtcPersistRecord::set_to(RtcChipKind::EpsonRtc4513, date);
+        assert_eq!(cells(epson), two_digits);
+        // 12-hour mode, `LOST` and the other bits that are no digit.
+        epson.nibbles[15] = 0;
+        epson = epson.with_date(date);
+        for (index, bits) in [(1, 8), (3, 8), (5, 8), (7, 12), (9, 14), (12, 8)] {
+            epson.nibbles[index] |= bits;
+        }
+        assert_eq!(cells(epson), two_digits, "{hour}");
+        epson.nibbles[13] = 0;
+        assert_eq!(epson.civil(), None);
+    }
+}
+
+#[test]
 fn only_date_writes_count_and_only_changes_are_dirty() {
     let board = Board::default();
     let mut epson = Rtc4513::new(RtcBootPolicy::FixedEpoch);

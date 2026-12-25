@@ -24,13 +24,13 @@ use top_host_api::{
     LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue,
     PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
     StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
-    controls::admit_path,
+    clock::ClockReading, controls::admit_path,
 };
 use top_state::Scratch;
 
 use crate::{
     WriteAck,
-    gb::{CartClock, GbMovieEntry},
+    gb::CartClock,
     gb_pair::{GbPairSaveWrite, gb_seat_save_filename},
     md::event_error,
     system::stopped,
@@ -224,6 +224,16 @@ impl GbQuadSession {
             clock.follow(cart, self.system.cut());
         }
         self.clocks[seat as usize] = clock;
+    }
+
+    /// The clock of each cartridge that has one, for the player.
+    #[must_use]
+    pub fn clock_readings(&self) -> Vec<ClockReading> {
+        let read = |seat: GbQuadSeat| {
+            let path = DevicePath::port(seat as u32);
+            self.clocks[seat as usize].reading(self.system.gb_quad_cart(seat)?, path)
+        };
+        GbQuadSeat::ALL.into_iter().filter_map(read).collect()
     }
 
     /// Tell the host's time now, in UTC seconds. It is for the stamps of the
@@ -742,6 +752,16 @@ impl MemoryMap for GbQuadSession {
     fn view(&self, _: usize) -> Option<&[u8]> {
         None
     }
+}
+
+/// One recorded input for [`GbQuadMovie`], with its admission cut and effect
+/// timestamp. Kept local to the quad session until it moves onto the common
+/// movie container (follow-up #4417).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbMovieEntry {
+    pub accepted_at: Time,
+    pub at: Time,
+    pub kind: HostEventKind,
 }
 
 /// Starting checkpoint and ordered admissions on the Game Boy timebase.

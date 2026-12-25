@@ -18,7 +18,7 @@ use top_core::{
     gb::BootSource,
     snes::{RtcPersistRecord, cart::Mapper},
 };
-use top_host_api::clock::{ClockChoice, resolve};
+use top_host_api::clock::{CivilTime, ClockChoice, ClockOrigin, resolve};
 use top_session::{
     SnesBoot, SnesBootError, SnesPeripheral, SnesSession, SnesSgbBoot, SnesXbandBoot,
 };
@@ -159,6 +159,9 @@ pub fn build_snes_session_with_rtc(
     )?;
     if let Some(utc) = rtc.keep {
         session.keep_rtc(utc);
+    }
+    if let Some(origin) = rtc.origin {
+        session.set_clock_origin(origin);
     }
     Ok(session)
 }
@@ -336,6 +339,9 @@ const RTC_MAGIC: &[u8; 8] = b"TOPSNRTC";
 /// The role of the cartridge's clock in the start record (ADR-0070 M1).
 const CLOCK_ROLE: &str = "cartridge";
 
+/// Where the option "fixed" starts the clock.
+pub const FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
+
 /// How the clock of a cartridge starts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SnesRtcStart {
@@ -343,6 +349,8 @@ pub struct SnesRtcStart {
     /// The host's time at the start, for [`SnesSession::keep_rtc`]. `None` if
     /// the session saves nothing of the clock (ADR-0069 S9).
     pub keep: Option<u64>,
+    /// For the player. `None` without a clock.
+    pub origin: Option<ClockOrigin>,
 }
 
 impl SnesRtcStart {
@@ -350,6 +358,7 @@ impl SnesRtcStart {
     pub const SHIPPED: Self = Self {
         boot: RtcBootPolicy::FactoryCold,
         keep: None,
+        origin: None,
     };
 }
 
@@ -374,8 +383,7 @@ pub fn start_rtc(
         .iter()
         .map(|&(_, stamp)| (CLOCK_ROLE, Some(stamp)))
         .collect();
-    // The player is told of a notice with step 10 of ADR-0069.
-    let (start, _) = resolve(clock, &rows).map_err(|_| invalid("Two SNES clocks"))?;
+    let (start, notices) = resolve(clock, &rows).map_err(|_| invalid("Two SNES clocks"))?;
     let kept = kept.map(|(record, _)| record);
     let boot = if let ClockChoice::Host(_) = clock {
         kept.map_or(RtcBootPolicy::FactoryCold, |record| {
@@ -398,7 +406,11 @@ pub fn start_rtc(
         ClockChoice::Entered(_) => Some(rtc_host_epoch()),
         ClockChoice::Fixed(_) => None,
     };
-    Ok(SnesRtcStart { boot, keep })
+    Ok(SnesRtcStart {
+        boot,
+        keep,
+        origin: Some(ClockOrigin::of(&start, &notices, CLOCK_ROLE)),
+    })
 }
 
 /// The clock of a file and the time of its writing.
@@ -441,7 +453,7 @@ mod tests {
     use crate::RuntimeSession;
     use top_host_api::{
         AchievementConsole,
-        clock::{CivilTime, HostInstant},
+        clock::{ClockNotice, HostInstant},
     };
 
     #[test]
@@ -479,6 +491,13 @@ mod tests {
         for chip in [RtcChipKind::EpsonRtc4513, RtcChipKind::SharpSrtc] {
             let new = start_rtc(chip, None, host(5)).unwrap();
             assert_eq!((new.boot, new.keep), (RtcBootPolicy::FactoryCold, Some(5)));
+            let later = rtc_image(RtcPersistRecord::set_to(chip, date), 9);
+            let origin = start_rtc(chip, Some(&later), host(5)).unwrap().origin;
+            let origin = origin.unwrap();
+            assert_eq!(
+                (origin.away, origin.notice),
+                (Some(0), Some(ClockNotice::HostWentBack))
+            );
 
             let mut record = RtcPersistRecord::set_to(chip, CivilTime::MAX);
             if chip == RtcChipKind::EpsonRtc4513 {
