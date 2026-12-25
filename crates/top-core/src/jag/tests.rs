@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
@@ -966,6 +966,406 @@ fn a_gamedrive_answers_its_link_and_shows_every_bank() {
         let mut tools = fresh.jag_file_tools().unwrap();
         fresh.jag_load_file(&file, &mut tools).unwrap();
         assert_eq!(position(&fresh), position(&dense));
+    }
+}
+
+/// Authored Skunkboard program that prints text, reads a queued host input
+/// line, reads a preloaded file, writes a new file, and survives mid-run
+/// Slot/File savestate restores in both Exact and Play profiles.
+#[test]
+fn skunkboard_host_files_and_input_work_across_profiles_and_saves() {
+    use super::{ExecutionProfile, HostFileImage};
+
+    #[derive(Default)]
+    struct Text(Vec<u8>);
+    impl top_bus::av::FrameSink for Text {
+        fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
+        fn debug_log(&mut self, _: u64, _: Option<u8>, text: &[u8]) {
+            self.0.extend_from_slice(text);
+        }
+    }
+    struct Silent;
+    impl top_bus::av::AudioSink for Silent {
+        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
+    }
+
+    let mut code = Vec::new();
+    let store = |code: &mut Vec<u8>, writes: &[(u32, u16)]| {
+        for (addr, value) in writes {
+            code.extend_from_slice(&[0x33, 0xfc]);
+            code.extend_from_slice(&value.to_be_bytes());
+            code.extend_from_slice(&addr.to_be_bytes());
+        }
+    };
+    let copy = |code: &mut Vec<u8>, from: u32, to: u32| {
+        code.extend_from_slice(&[0x33, 0xf9]);
+        code.extend_from_slice(&from.to_be_bytes());
+        code.extend_from_slice(&to.to_be_bytes());
+    };
+    let wait = |code: &mut Vec<u8>, addr: u16, value: u16| {
+        store(code, &[(0x00c0_0000, addr)]);
+        code.extend_from_slice(&[0x0c, 0x79]); // CMPI.W #value,$800000
+        code.extend_from_slice(&value.to_be_bytes());
+        code.extend_from_slice(&0x0080_0000_u32.to_be_bytes());
+        code.extend_from_slice(&[0x66, 0xee]); // BNE to the address write
+    };
+
+    // Configure memory map and release Skunkboard controller into HPI mode.
+    store(
+        &mut code,
+        &[
+            (0x00f0_0000, 0x001b),
+            (0x00f0_0002, 0x100c),
+            (0x00c0_0000, 0x7bad),
+            (0x00c0_0000, 0x4004),
+        ],
+    );
+    // 1. Print "SKUNK\0".
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0x534b),
+            (0x0080_0000, 0x554e),
+            (0x0080_0000, 0x4b00),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 6),
+        ],
+    );
+    // 2. ReadLine -> expect "GO\0" (length 3) in buffer 1 ($2800).
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0xffff),
+            (0x0080_0000, 2),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 4),
+        ],
+    );
+    wait(&mut code, 0x37ea, 3);
+    store(&mut code, &[(0x00c0_0000, 0x2800)]);
+    copy(&mut code, 0x0080_0000, 0x0000_1000);
+    store(&mut code, &[(0x00c0_0000, 0x37ea), (0x0080_0000, 0)]);
+    // 3. Open "seed.txt" and read 4 bytes ("JAG!") into $1002..$1006.
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0xffff),
+            (0x0080_0000, 4),
+            (0x0080_0000, 0x7365), // "se"
+            (0x0080_0000, 0x6564), // "ed"
+            (0x0080_0000, 0x2e74), // ".t"
+            (0x0080_0000, 0x7874), // "xt"
+            (0x0080_0000, 0x0000),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 13),
+        ],
+    );
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0xffff),
+            (0x0080_0000, 6),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 4),
+        ],
+    );
+    wait(&mut code, 0x37ea, 4);
+    store(&mut code, &[(0x00c0_0000, 0x2800)]);
+    copy(&mut code, 0x0080_0000, 0x0000_1002);
+    store(&mut code, &[(0x00c0_0000, 0x2802)]);
+    copy(&mut code, 0x0080_0000, 0x0000_1004);
+    store(&mut code, &[(0x00c0_0000, 0x37ea), (0x0080_0000, 0)]);
+    // 4. Create "out.txt", write "OK", close, mark $1006 = $600D, spin.
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0xffff),
+            (0x0080_0000, 3),
+            (0x0080_0000, 0x6f75), // "ou"
+            (0x0080_0000, 0x742e), // "t."
+            (0x0080_0000, 0x7478), // "tx"
+            (0x0080_0000, 0x7400), // "t\0"
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 12),
+        ],
+    );
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0xffff),
+            (0x0080_0000, 5),
+            (0x0080_0000, 0x4f4b), // "OK"
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 6),
+        ],
+    );
+    wait(&mut code, 0x27ea, 0xffff);
+    store(
+        &mut code,
+        &[
+            (0x00c0_0000, 0x1800),
+            (0x0080_0000, 0xffff),
+            (0x0080_0000, 7),
+            (0x00c0_0000, 0x27ea),
+            (0x0080_0000, 4),
+        ],
+    );
+    wait(&mut code, 0x27ea, 0xffff);
+    store(&mut code, &[(0x0000_1006, 0x600d)]);
+    code.extend_from_slice(&[0x60, 0xfe]);
+
+    let mut firmware = firmware(Profile::default());
+    let mut rom = firmware.console.bytes.to_vec();
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    firmware.console = Image::new(&rom);
+
+    let initial = HostFileImage::from_entries(&[("seed.txt", b"JAG!".as_slice())]).unwrap();
+    let start = |with_files: bool, execution| {
+        let board = super::Cartridge::skunkboard(&[0; 0x2000]).unwrap();
+        let board = if with_files {
+            board
+                .with_host_files(initial.clone())
+                .with_host_input(&[b"GO".as_slice()])
+                .unwrap()
+        } else {
+            board.with_host_console()
+        };
+        power_on_with_profile(firmware.clone(), Some(board), execution)
+    };
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let plain = start(false, execution);
+        let mut dense = start(true, execution);
+        assert!(plain.jag_host_files().is_none());
+        assert!(dense.jag_uses_dev_host());
+        assert_ne!(plain.jag_state_identity().0, dense.jag_state_identity().0);
+
+        let end = dense.jag_timebase().ticks_per_second() / 40; // 25 ms (~25 polls)
+        let mid = dense.jag_turn_cut(Time::jag(end / 3)).unwrap().edge;
+        let end = dense.jag_turn_cut(Time::jag(end)).unwrap().edge;
+        let mut text = Text::default();
+        let mut slot = dense.slot();
+        while dense.cut().edge < end {
+            let next = (dense.cut().edge + end / 20).min(end);
+            let next = dense.jag_turn_cut(Time::jag(next)).unwrap();
+            dense.jag_run_until_av(&mut Play, next, &mut slot, &mut text, &mut Silent);
+        }
+        assert_eq!(text.0, b"SKUNK");
+        assert_eq!(&dense.jag_dram()[0x1000..0x1008], b"GOJAG!\x60\x0d");
+        assert!(dense.jag_host_files_generation().unwrap() >= 2);
+        assert_eq!(
+            dense.jag_host_files().unwrap(),
+            vec![
+                (String::from("out.txt"), b"OK".to_vec()),
+                (String::from("seed.txt"), b"JAG!".to_vec()),
+            ]
+        );
+
+        // Mid-run Slot save/restore reaches identical final state and files.
+        let mut sliced = start(true, execution);
+        let mut sliced_slot = sliced.slot();
+        run(&mut sliced, &mut Play, mid);
+        sliced.save(&mut sliced_slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        sliced.load(&mut sliced_slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
+        assert_eq!(sliced.jag_host_files(), dense.jag_host_files());
+
+        // File save/restore reproduces the virtual store and refuses mismatched configs.
+        let file = file_image(&dense);
+        let mut fresh = start(true, execution);
+        let mut tools = fresh.jag_file_tools().unwrap();
+        fresh.jag_load_file(&file, &mut tools).unwrap();
+        assert_eq!(position(&fresh), position(&dense));
+        assert_eq!(fresh.jag_host_files(), dense.jag_host_files());
+        let mut plain_mut = plain;
+        assert!(plain_mut.jag_load_file(&file, &mut tools).is_err());
+    }
+}
+
+/// Authored GameDrive program that prints text via GDBIOS 26, reads a
+/// preloaded file, creates and writes a new file, reads back its contents,
+/// and survives Slot/File savestate restores in both Exact and Play profiles.
+#[test]
+fn gamedrive_host_files_and_text_work_across_profiles_and_saves() {
+    use super::{ExecutionProfile, HostFileImage};
+
+    #[derive(Default)]
+    struct Text(Vec<u8>);
+    impl top_bus::av::FrameSink for Text {
+        fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
+        fn debug_log(&mut self, _: u64, _: Option<u8>, text: &[u8]) {
+            self.0.extend_from_slice(text);
+        }
+    }
+    struct Silent;
+    impl top_bus::av::AudioSink for Silent {
+        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
+    }
+
+    let store = |code: &mut Vec<u8>, addr: u32, value: u16| {
+        code.extend_from_slice(&[0x33, 0xfc]);
+        code.extend_from_slice(&value.to_be_bytes());
+        code.extend_from_slice(&addr.to_be_bytes());
+    };
+    let move_d0 = |code: &mut Vec<u8>, value: u32| {
+        code.extend_from_slice(&[0x20, 0x3c]); // MOVE.L #value,D0
+        code.extend_from_slice(&value.to_be_bytes());
+    };
+    let move_d1 = |code: &mut Vec<u8>, value: u32| {
+        code.extend_from_slice(&[0x22, 0x3c]); // MOVE.L #value,D1
+        code.extend_from_slice(&value.to_be_bytes());
+    };
+    let move_a0 = |code: &mut Vec<u8>, value: u32| {
+        code.extend_from_slice(&[0x20, 0x7c]); // MOVEA.L #value,A0
+        code.extend_from_slice(&value.to_be_bytes());
+    };
+    let jsr_gdbios = |code: &mut Vec<u8>, function: u32| {
+        code.extend_from_slice(&[0x4e, 0xb9]); // JSR
+        code.extend_from_slice(&(0x00e0_1000 + 4 * function).to_be_bytes());
+    };
+
+    // Place strings in ROM at $E00800+:
+    // $E00800: "GD-OK\0"
+    // $E00810: "sub/in.txt\0"
+    // $E00820: "sub/out.bin\0"
+    // $E00830: "DATA"
+    let mut code = Vec::new();
+    store(&mut code, 0x00f0_0000, 0x001b);
+    store(&mut code, 0x00f0_0002, 0x100c);
+    // 1. Print "GD-OK" via GDBIOS 26.
+    move_a0(&mut code, 0x00e0_0800);
+    jsr_gdbios(&mut code, 26);
+    // 2. Check card present (fn 9) -> store D0 at $1000.
+    jsr_gdbios(&mut code, 9);
+    code.extend_from_slice(&[0x23, 0xc0, 0x00, 0x00, 0x10, 0x00]); // MOVE.L D0,$1000
+    // 3. Open "sub/in.txt" for read (mode 1), handle -> D2 (expected 0).
+    move_a0(&mut code, 0x00e0_0810);
+    move_d0(&mut code, 1);
+    jsr_gdbios(&mut code, 10);
+    code.extend_from_slice(&[0x24, 0x00]); // MOVE.L D0,D2
+    // Read 4 bytes into $1010.
+    code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
+    move_a0(&mut code, 0x0000_1010);
+    move_d1(&mut code, 4);
+    jsr_gdbios(&mut code, 13);
+    // Close handle D2.
+    code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
+    jsr_gdbios(&mut code, 11);
+    // 4. Create "sub/out.bin" (mode 2 | 8 = 10), write "DATA" (4 bytes), close.
+    move_a0(&mut code, 0x00e0_0820);
+    move_d0(&mut code, 0x0a);
+    jsr_gdbios(&mut code, 10);
+    code.extend_from_slice(&[0x24, 0x00]); // MOVE.L D0,D2
+    code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
+    move_a0(&mut code, 0x00e0_0830);
+    move_d1(&mut code, 4);
+    jsr_gdbios(&mut code, 14);
+    code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
+    jsr_gdbios(&mut code, 11);
+    // 5. Re-open "sub/out.bin" (mode 1), seek to +1, read 3 bytes into $1014, close.
+    move_a0(&mut code, 0x00e0_0820);
+    move_d0(&mut code, 1);
+    jsr_gdbios(&mut code, 10);
+    code.extend_from_slice(&[0x24, 0x00]); // MOVE.L D0,D2
+    code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
+    move_d1(&mut code, 1);
+    jsr_gdbios(&mut code, 12);
+    code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
+    move_a0(&mut code, 0x0000_1014);
+    move_d1(&mut code, 3);
+    jsr_gdbios(&mut code, 13);
+    code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
+    jsr_gdbios(&mut code, 11);
+    // Done marker at $1018.
+    store(&mut code, 0x0000_1018, 0x600d);
+    code.extend_from_slice(&[0x60, 0xfe]);
+
+    let mut firmware = firmware(Profile::default());
+    let mut rom = firmware.console.bytes.to_vec();
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    rom[0x800..0x806].copy_from_slice(b"GD-OK\0");
+    rom[0x810..0x81b].copy_from_slice(b"sub/in.txt\0");
+    rom[0x820..0x82c].copy_from_slice(b"sub/out.bin\0");
+    rom[0x830..0x834].copy_from_slice(b"DATA");
+    let block = top_cart::gamedrive::gdbios::block();
+    rom[0x1000..0x1000 + block.len()].copy_from_slice(&block);
+    firmware.console = Image::new(&rom);
+
+    let initial = HostFileImage::from_entries(&[("sub/in.txt", b"CARD".as_slice())]).unwrap();
+    let image = vec![0; 0x2000];
+    let start = |with_files: bool, execution| {
+        let board = super::Cartridge::gamedrive(&image).unwrap();
+        let board = if with_files {
+            board.with_host_files(initial.clone())
+        } else {
+            board
+        };
+        power_on_with_profile(firmware.clone(), Some(board), execution)
+    };
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let mut plain = start(false, execution);
+        let mut dense = start(true, execution);
+        assert!(!plain.jag_uses_dev_host());
+        assert!(dense.jag_uses_dev_host());
+        assert_ne!(plain.jag_state_identity().0, dense.jag_state_identity().0);
+
+        let s = dense.jag_timebase().system_period().get();
+        let split = dense.jag_turn_cut(Time::jag(800 * s)).unwrap().edge;
+        let end = dense.jag_turn_cut(Time::jag(20_000 * s)).unwrap().edge;
+        let mut text = Text::default();
+        let mut slot = dense.slot();
+        dense.jag_run_until_av(&mut Play, Time::jag(end), &mut slot, &mut text, &mut Silent);
+        assert_eq!(text.0, b"GD-OK");
+        assert_eq!(&dense.jag_dram()[0x1000..0x1004], &[0, 0, 0, 1]);
+        assert_eq!(&dense.jag_dram()[0x1010..0x101a], b"CARDATA\0\x60\x0d");
+        assert!(dense.jag_host_files_generation().unwrap() >= 2);
+        assert_eq!(
+            dense.jag_host_files().unwrap(),
+            vec![
+                (String::from("sub/in.txt"), b"CARD".to_vec()),
+                (String::from("sub/out.bin"), b"DATA".to_vec()),
+            ]
+        );
+
+        // Plain GameDrive (no virtual card attached) reports card absent (0).
+        run(&mut plain, &mut Play, end);
+        assert_eq!(&plain.jag_dram()[0x1000..0x1004], &[0, 0, 0, 0]);
+        assert_eq!(plain.jag_host_files(), None);
+
+        // Mid-run Slot save/restore reaches identical final state and files.
+        let mut sliced = start(true, execution);
+        let mut sliced_slot = sliced.slot();
+        run(&mut sliced, &mut Play, split);
+        sliced.save(&mut sliced_slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        sliced.load(&mut sliced_slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
+        assert_eq!(sliced.jag_host_files(), dense.jag_host_files());
+
+        // File save/restore reproduces the virtual store and refuses detached configs.
+        let file = file_image(&dense);
+        let mut fresh = start(true, execution);
+        let mut tools = fresh.jag_file_tools().unwrap();
+        fresh.jag_load_file(&file, &mut tools).unwrap();
+        assert_eq!(position(&fresh), position(&dense));
+        assert_eq!(fresh.jag_host_files(), dense.jag_host_files());
+        assert!(plain.jag_load_file(&file, &mut tools).is_err());
     }
 }
 
