@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "NEC V810 CPU for TopEmu"
 
 [dependencies]
+top-softfloat = { path = "../top-softfloat" }
 top-state = { path = "../top-state" }
 
 [lints]
