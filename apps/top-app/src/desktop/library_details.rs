@@ -237,6 +237,9 @@ pub(super) fn save_files(
         Some(Family::Gamecom) => Some(crate::launch::gamecom::library_files(
             folders, config, key, source,
         )),
+        Some(Family::Odyssey2) => Some(crate::launch::odyssey2::library_files(
+            folders, config, key, source,
+        )),
         Some(Family::Odyssey) => Some(crate::launch::odyssey::save_files(folders, config, key)),
         Some(Family::Channelf) => Some(crate::launch::channelf::save_files(folders, config, key)),
         Some(Family::N64) => Some(crate::launch::n64::save_files(folders, config, key)),

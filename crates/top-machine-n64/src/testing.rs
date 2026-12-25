@@ -63,6 +63,11 @@ impl Program {
         self.0.extend([0x3108_0000 | mask, 0x1500_fffd, 0]);
     }
 
+    /// Appends raw big-endian instruction words.
+    pub(crate) fn raw(&mut self, words: &[u32]) {
+        self.0.extend_from_slice(words);
+    }
+
     /// Divides for ever, which takes few parts for much time.
     pub(crate) fn idle(&mut self) {
         // DDIV r0, t1; BEQ r0, r0, to the division; NOP
