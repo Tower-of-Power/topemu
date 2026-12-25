@@ -375,15 +375,22 @@ same game would behave differently for no visible reason.
 
 In this order, each only when the step before is not enough:
 
-1. **Coarser.** Records older than two seconds are joined in pairs (H7), up to
-   eight fields for each step. The newest two seconds always go back field by
-   field. This saves memory where the same pages change again and again, which is
-   what a frame buffer does.
+1. **Coarser.** In the part older than the newest 120 cuts, which are two
+   seconds or more (§5.3), the joined record of four cuts (H7) takes the place of its parts,
+   oldest first. The three cuts between go, with their pictures. The worker has
+   joined that record already, so this costs the core thread no work. A group
+   whose job was lost or late stays as it is. This saves memory where the same pages
+   change again and again, which is what a frame buffer does.
 2. **Shorter.** The oldest records go.
 3. **Off.** If the mirror and one second of records do not fit, rewind stops and
    its memory is freed.
 
-A bench does step 2 and 3 only, because its machines must keep the same cuts.
+A cut further back may then be up to three fields earlier than asked, and a held
+rewind waits for as many fields as it went back, so its speed stays the same.
+
+A bench does step 2 and 3 only, because its machines must keep the same cuts. So
+does a session with a movie, which knows its own cuts. They say it with each
+capture (`RewindCapture::keep_every_cut`).
 Anchors (§6) are not joined away and not dropped. They exist only while the
 player uses the GPU engine with authority.
 
@@ -591,7 +598,8 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
 | 7 | Fault recovery and run-ahead use the mirror. Neo Geo CD first, then Mega CD, 32X CD and Mega LD; the other drives when their sessions have a history | `top-state`, `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
-| 9 | Coarser steps (the joined records of H7 come with step 4), anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
+| 9a | Coarser steps (the joined records of H7 come with step 4) | `top-session` | a joined history reaches the same states |
+| 9b | Anchors. They land with the pull request that opens step 14 of ADR-0068, their first user, and §6 is the contract | `top-session` | acceptance test 11 |
 | 10 | One row of §5.5 for each large family | the family thread | the row |
 
 The order at the start is 2, 0, 1, 3: step 2 depends on nothing and the new
@@ -787,7 +795,7 @@ other kept cuts to go back to; what it plays is the same.
 | L1 | Is H3 cheap enough on the core thread? | for a picture yes; for a scattered heap the row of the family says it (§10.1) |
 | L2 | Does zeroed memory stay uncommitted on both desktop hosts, through `Box<[u8]>`? | Linux: yes. macOS: B6 there |
 | L3 | How many pages does a real field change on each large machine? | §5.5, each family |
-| L4 | Is joining worth its work, or is a shorter history enough? | step 9, with the first family row |
+| L4 | Is joining worth its work, or is a shorter history enough? | settled by step 9: the records are joined for H7 in any case, and using them here is free |
 | L5 | The capacity of the Zeebo's OpenGL ES arena | the Zeebo family |
 | L6 | Are 5 %, 10 %, two seconds and five seconds the right limits? They are choices | the first two family rows |
 | L7 | Is the root of `hash_slot` equal to `hash` at the same cut? | settled: yes. The tests of step 3 compare them at every cut, also after going back |
