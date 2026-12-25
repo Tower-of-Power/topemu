@@ -27,7 +27,7 @@
 //! ```text
 //! Range          Content                               Evidence
 //! 0000h..007Fh   register file                         official [3] pp. 20, 21
-//! 0080h..03FFh   internal RAM (1,024 bytes total)      official [3] pp. 2, 20
+//! 0080h..03FFh   internal RAM (with 0000h..007Fh, 1 KiB) official [3] pp. 2, 20
 //! 0400h..0FFFh   reserved                              official [3] p. 20
 //! 1000h..1FFFh   internal mask ROM, 4 KiB              official [3] pp. 2, 20
 //! 2000h..3FFFh   banked window 0                       official [3] pp. 20, 45, 46

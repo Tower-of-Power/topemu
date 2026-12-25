@@ -325,12 +325,12 @@ impl Sm85 {
     /// [`VECTOR_BASE`].
     ///
     /// The core pushes PC and then PS1 \[1] pp. 79, 135, \[3] p. 12, and
-    /// vectors are stored high byte first (`official` \[3] p. 20; SM8521
-    /// sources \[3] p. 24). Clearing I on entry, entry cycle count, flag
-    /// auto-clear and the pushed PC for an illegal instruction are not
-    /// stated in the data sheets (U-4425): I is cleared,
-    /// `single-source (MAME)`. The board decides when a request is accepted
-    /// (enable bits, PS0 mask, I).
+    /// vectors are stored high byte first (`official` \[3] p. 20;
+    /// interrupt sources and priorities \[3] p. 24). Clearing I on entry,
+    /// entry cycle count, flag auto-clear and the pushed PC for an illegal
+    /// instruction are not stated in the data sheets (U-4425): I is
+    /// cleared, `single-source (MAME)`. The board decides when a request
+    /// is accepted (enable bits, PS0 mask, I).
     pub fn interrupt<B: Bus>(&mut self, bus: &mut B, index: u8) {
         self.state.standby = Standby::Running;
         let pc = self.state.registers.pc;

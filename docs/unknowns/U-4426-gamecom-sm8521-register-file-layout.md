@@ -7,7 +7,7 @@ impact_note: "the core intercepts these addresses"
 filed_from: "[SM85CPU core](../../crates/top-sm85/src/lib.rs)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# U-4426 — Register-file layout of the SM8521
+# U-4426 — Write-only, reserved and undefined register reads on the SM8521
 
 - **Question** — What do write-only registers, reserved addresses and undefined register bits read on the SM8521? (The control-register addresses and internal RAM size are settled below.)
 - **Why it matters** — A program that reads a write-only register, reserved address or undefined bit may depend on the value returned.
