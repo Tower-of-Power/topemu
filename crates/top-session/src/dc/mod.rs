@@ -9,7 +9,7 @@
 //!
 //! The renderer works with the floating-point unit of the host, so the machine
 //! runs under [`FloatMode`] (ADR-0068 §2.3). The caller of
-//! [`DcSession::boot`] says who runs the render jobs (§3.4).
+//! [`DcSession::boot`] says who runs the render jobs (§3.1).
 //!
 //! The set of discs is that of the title. The lid of the drive opens and closes
 //! at a cut, and a disc can be changed while it is open.
@@ -121,7 +121,7 @@ const fn refresh(broadcast: Broadcast, cable: Cable) -> Ratio {
 
 impl DcSession {
     /// Powers a console on with a controller in the first port. The caller has
-    /// identified the boot ROM. `workers` draws; no result depends on it.
+    /// identified the boot ROM. `workers` draws; no byte depends on it.
     ///
     /// # Errors
     /// Refuses a ROM of another size and a thread with a changed

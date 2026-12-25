@@ -85,7 +85,7 @@ fn program(stores: &[(u32, u32)]) -> Box<[u8]> {
             let place = POOL + 8 * n + 4 * register;
             rom[place..place + 4].copy_from_slice(&word.to_le_bytes());
             let base = ((2 * code.len()) & !3) + 4;
-            let distance = u16::try_from((place - base) / 4).unwrap();
+            let distance = u16::from(u8::try_from((place - base) / 4).unwrap());
             code.push(0xD000 | u16::try_from(register).unwrap() << 8 | distance);
         }
         code.push(0x2102); // mov.l r0,@r1
@@ -517,7 +517,7 @@ fn the_executor_of_the_caller_draws_and_changes_nothing() {
         [(256, 16), (0, 32)].map(|(x, y)| expected.0.at(x, y)),
         [0; 2]
     );
-    // A job draws four tiles.
+    // A job draws four tiles (`JOB_TILES` of the machine).
     for (width, batches, most) in [(1, 2, 1), (2, 1, 2), (16, 1, 2)] {
         let workers: &'static Counted = Box::leak(Box::new(Counted {
             inner: Shuffled { seed: 5, width },
