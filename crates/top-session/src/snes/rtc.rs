@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The saved clock of a cartridge (ADR-0069 §5).
 //!
-//! The session offers the clock of the last retained field, with the host time
+//! The session offers the clock of the last retained field or load, with the host time
 //! to write beside it. A session that was not given the host time of its start
 //! ([`SnesSession::keep_rtc`]) saves nothing of the clock.
 use core::num::NonZeroU64;
@@ -17,7 +17,7 @@ use super::SnesSession;
 const NTSC_HZ: NonZeroU64 = NonZeroU64::new(21_477_273).unwrap();
 const PAL_HZ: NonZeroU64 = NonZeroU64::new(21_281_370).unwrap();
 
-/// The clock at the end of a retained field.
+/// The clock at the end of a retained field, or after a load.
 #[derive(Clone, Copy)]
 struct Confirmed {
     record: RtcPersistRecord,
@@ -32,15 +32,6 @@ pub(super) struct SavedRtc {
     base: Option<ClockBase>,
     /// A state of another session was loaded, so the base has to start anew.
     replaced: bool,
-}
-
-impl SavedRtc {
-    /// The live clock went to another cut. The next retained field offers it.
-    pub(super) fn restored(&mut self, other_session: bool) {
-        self.confirmed = None;
-        self.pending = None;
-        self.replaced |= other_session;
-    }
 }
 
 /// One clock to write.
@@ -64,6 +55,14 @@ impl SnesSession {
             .map(|clock| ClockBase::new(utc, clock.cut, clock.dirty.generation));
     }
 
+    /// A state was loaded, so the live clock went to another cut. It is offered
+    /// at once, because the session may close before its next field.
+    pub(super) fn restored_rtc(&mut self, other_session: bool) {
+        self.rtc.pending = None;
+        self.rtc.replaced |= other_session;
+        self.confirm_rtc();
+    }
+
     pub(super) fn confirm_rtc(&mut self) {
         let clock = self.debug.system.snes_rtc_persistence();
         self.rtc.confirmed = clock.map(|(record, dirty)| Confirmed {
@@ -73,7 +72,7 @@ impl SnesSession {
         });
     }
 
-    /// The clock of the last retained field, if the guest set it or changed a
+    /// The clock of the last retained field or load, if the guest set it or changed a
     /// setting. A forced capture, at the end, also takes one that only ticked.
     /// `utc` is the host's time now. Call this between fields all the time: it
     /// also sees when the guest sets the date.

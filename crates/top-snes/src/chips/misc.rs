@@ -2642,8 +2642,9 @@ impl Rtc4513 {
                 set_bcd(&mut self.battery.nibbles, 0, 7, 0);
             }
         }
-        // `RESET` clears the seconds.
-        if index < 13 || index == 15 && data & 1 != 0 {
+        // `RESET` clears the seconds, and a change of `24/12` can cut the hour.
+        let time_changed = data & 1 != 0 || self.battery.nibbles[5] != previous[5];
+        if index < 13 || index == 15 && time_changed {
             self.battery.date_written();
         } else if self.settings() != settings {
             self.battery.dirty = true;

@@ -214,7 +214,9 @@ impl Stateful for Machine {
             if let Some(flash) = &bsx.flash {
                 f(flash);
             }
-            f(&bsx.clock);
+            if let Some(clock) = &bsx.clock {
+                f(clock);
+            }
         }
         if let Some(st) = &self.sufami_turbo {
             if let Some(sram) = st.slot_a.as_ref().and_then(|slot| slot.sram.as_ref()) {
@@ -262,7 +264,9 @@ impl Stateful for Machine {
             if let Some(flash) = &mut bsx.flash {
                 f(flash);
             }
-            f(&mut bsx.clock);
+            if let Some(clock) = &mut bsx.clock {
+                f(clock);
+            }
         }
         if let Some(st) = &mut self.sufami_turbo {
             if let Some(sram) = st.slot_a.as_mut().and_then(|slot| slot.sram.as_mut()) {

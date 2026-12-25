@@ -1499,8 +1499,8 @@ pub struct BsxAddressMap {
 /// Mounted BS-X base cartridge + Memory Pack storage and immutable metadata.
 pub struct BsxCartridge {
     pub psram: MemBlock,
-    /// [`BSX_CLOCK_MEM_ID`].
-    pub clock: MemBlock,
+    /// [`BSX_CLOCK_MEM_ID`], if the receiver is fitted.
+    pub clock: Option<MemBlock>,
     pub flash: Option<MemBlock>,
     pub mask_rom: Option<Box<[u8]>>,
     pub identity: BsxBootIdentity,
@@ -1529,9 +1529,12 @@ impl BsxCartridge {
             .unwrap_or(&[]);
         let direct_entry = validate_direct_entry(composition.boot, pack_kind, pack_bytes)?;
         let psram = MemBlock::new(BSX_PSRAM_MEM_ID, MemClass::Volatile, BSX_PSRAM_BYTES);
-        let mut clock = MemBlock::new(BSX_CLOCK_MEM_ID, MemClass::Volatile, 8);
-        let wrote = clock.write(0, &composition.now.seconds().to_le_bytes());
-        debug_assert!(wrote);
+        let clock = composition.receiver.then(|| {
+            let mut clock = MemBlock::new(BSX_CLOCK_MEM_ID, MemClass::Volatile, 8);
+            let wrote = clock.write(0, &composition.now.seconds().to_le_bytes());
+            debug_assert!(wrote);
+            clock
+        });
 
         let broadcast_status = if pack_kind == BsxPackKind::Empty {
             BsxBroadcastStatus::OfflinePlayable
@@ -1589,12 +1592,13 @@ impl BsxCartridge {
         }
     }
 
-    /// The date at master edge 0. A state holds it.
+    /// The date at master edge 0, for the receiver. A state holds it.
     #[must_use]
     pub fn clock_start(&self) -> CivilTime {
         let mut seconds = [0; 8];
         for (offset, byte) in seconds.iter_mut().enumerate() {
-            *byte = self.clock.get(offset).unwrap_or(0);
+            let cell = self.clock.as_ref().and_then(|clock| clock.get(offset));
+            *byte = cell.unwrap_or(0);
         }
         CivilTime::new(u64::from_le_bytes(seconds)).unwrap_or(CivilTime::MAX)
     }

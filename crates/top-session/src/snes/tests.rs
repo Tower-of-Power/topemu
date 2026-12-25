@@ -2041,17 +2041,13 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
     other
         .load_state(StateContext::File, StateSource::Bytes(&file.0))
         .unwrap();
-    assert_eq!(other.rtc_write(9000, true), None);
-    let _ = step_field(&mut other, ExecutionPhase::Retained);
     let loaded = other.rtc_write(9000, true).unwrap();
     assert_eq!((loaded.record.nibbles[0], loaded.stamp), (6, 9000));
 
-    // Back to the start: the seconds since then are given back.
+    // Back to before the game set its clock, and closed at once.
     session.load_slot(&mut start).unwrap();
-    assert_eq!(session.rtc_write(8300, true), None);
-    let _ = step_field(&mut session, ExecutionPhase::Retained);
     let again = session.rtc_write(8300, true).unwrap();
-    assert_eq!((again.record.nibbles[0], again.stamp), (5, 1010));
+    assert_eq!((again.record.nibbles[0], again.stamp), (0, 8300));
 
     // Peers whose clocks start differently cannot play together.
     let here = session.peer_identity(false);

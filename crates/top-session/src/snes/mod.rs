@@ -1622,7 +1622,7 @@ impl SnesSession {
         self.picture.clear();
         self.prediction = None;
         self.movie = None;
-        self.rtc.restored(true);
+        self.restored_rtc(true);
         let _ = self.stage.on_external_file_restore(&self.debug.system);
         self.refresh_identity();
     }
@@ -1634,7 +1634,7 @@ impl SnesSession {
         self.picture.clear();
         self.prediction = None;
         self.movie = None;
-        self.rtc.restored(false);
+        self.restored_rtc(false);
         self.stage.discard_prefix();
         self.refresh_identity();
     }

@@ -411,6 +411,10 @@ fn only_date_writes_count_and_only_changes_are_dirty() {
     assert_eq!(write(12, 3), (true, 2));
     assert_eq!(write(15, 6), (true, 2));
     assert_eq!(write(15, 7), (true, 3));
+    // 20 hours do not fit the 12-hour mode.
+    assert_eq!(write(5, 2), (true, 4));
+    assert_eq!(write(15, 0), (true, 5));
+    assert_eq!(write(15, 4), (true, 5));
 
     let mut sharp = SharpRtc::new(RtcBootPolicy::FixedEpoch);
     sharp.advance_edges(board, 22_000_000);
