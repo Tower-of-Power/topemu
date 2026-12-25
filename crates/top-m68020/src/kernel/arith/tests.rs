@@ -175,7 +175,8 @@ fn address_forms_sign_extend_word_and_preserve_x() {
     assert_eq!(suba(0x0001_1000, 0x0001_0000, Size::Long), 0x0000_1000);
 
     assert_eq!(cmpa(0xFFFF_FFFE, 0x0000_FFFE, Size::Word, X), X | Z);
-    assert_eq!(cmpa(0x0000_0001, 0x0000_FFFF, Size::Word, 0), 0);
+    // 0x0000_0001 - 0xFFFF_FFFF = 0x0000_0002 with unsigned borrow (C set).
+    assert_eq!(cmpa(0x0000_0001, 0x0000_FFFF, Size::Word, 0), C);
     assert_eq!(cmp(0x0000_0005, 0x0000_000A, Size::Long, X), X | N | C);
     assert_eq!(cmp(0x0000_000A, 0x0000_0005, Size::Long, 0), 0);
 }
