@@ -20,6 +20,7 @@ use crate::{
 
 mod attach;
 pub(crate) mod light;
+mod lynx;
 mod odyssey;
 
 struct Rig<'a> {
