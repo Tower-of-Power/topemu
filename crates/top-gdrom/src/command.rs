@@ -19,6 +19,11 @@ use crate::{FAD_OFFSET, packet::PACKET_LEN};
 const ENDLESS: u8 = 15;
 /// Length of the reply that ends the disc check.
 const CHECK_REPLY_LEN: usize = 1012;
+/// Length of the first record in the disc check reply (quirk 17).
+const CHECK_RECORD_LEN: u8 = 3;
+/// Result byte for a disc the boot ROM may start: bits 0..=4 set, including
+/// bit 4 (`0x10`) tested by the boot ROM (quirk 17, U-5260).
+const CHECK_PASSED: u8 = 0x1F;
 /// The error block starts with this byte.
 const ERROR_BLOCK: u8 = 0xF0;
 
@@ -136,13 +141,19 @@ impl GdRom {
             PacketCommand::GetSubcode => self.subcode(packet, media, frame)?,
             PacketCommand::CheckResult => {
                 // Quirk 17.
-                if !matches!(
+                let allowed = matches!(
                     self.s.mechanism.format,
                     DiscFormat::GdRom | DiscFormat::CdRomXa
-                ) {
+                );
+                if !allowed {
                     self.stop();
                 }
-                self.answer(&[0; CHECK_REPLY_LEN]);
+                let mut reply = [0; CHECK_REPLY_LEN];
+                reply[1] = CHECK_RECORD_LEN;
+                if allowed {
+                    reply[usize::from(CHECK_RECORD_LEN) - 1] = CHECK_PASSED;
+                }
+                self.answer(&reply);
             }
             // Test unit and the start of the check: the drive is ready.
             _ => self.finish(Ok(())),

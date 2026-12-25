@@ -7,7 +7,7 @@
 //! A movie plays on the running game's cartridge, which starts again as the
 //! machine of the manifest and without the player's save file.
 use std::{
-    fs, io,
+    io,
     path::Path,
     sync::mpsc::{Receiver, TryRecvError},
     thread,
@@ -273,18 +273,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 }
 
 fn read_movie(path: &Path) -> io::Result<Box<BenchMovie>> {
-    BenchMovie::decode(&fs::read(path)?)
-        .map(Box::new)
-        .map_err(|error| {
-            io::Error::other(t!(
-                "shell-notice-movie-unreadable",
-                error = format!("{error:?}")
-            ))
-        })
+    let bytes = top_runtime::movie::read_file(path)?;
+    BenchMovie::decode(&bytes).map(Box::new).map_err(|error| {
+        io::Error::other(t!(
+            "shell-notice-movie-unreadable",
+            error = format!("{error:?}")
+        ))
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
