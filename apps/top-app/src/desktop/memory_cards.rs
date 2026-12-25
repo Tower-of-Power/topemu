@@ -34,11 +34,13 @@ use top_runtime::{
 };
 use top_ui::{
     game_list::GameId,
+    living_room::Presentation,
     memory_cards::{Action, CardsWindow, Contents, File, Pick, Slot},
     settings::{DataFolder, option_text::keyed},
+    shell::{ShellCommand, SlotNumber},
 };
 
-use super::{Desktop, Pending, input};
+use super::{Desktop, Dialog, Pending, input};
 use crate::folders::Folders;
 
 /// How often the window asks the console for its cards.
@@ -55,6 +57,8 @@ pub(super) struct Cards {
     due: Option<Duration>,
     /// A row got other contents since the last poll: the window needs a new frame.
     changed: bool,
+    /// Load this state once the console has taken the card.
+    pub(super) state: Option<CardForState>,
     answers: (Sender<Answer>, Receiver<Answer>),
 }
 
@@ -65,7 +69,28 @@ impl Default for Cards {
             rows: Vec::new(),
             due: None,
             changed: false,
+            state: None,
             answers: channel(),
+        }
+    }
+}
+
+/// The change of cards that lets a state load (ADR-0070 T3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CardForState {
+    state: SlotNumber,
+    game: GameId,
+    index: usize,
+    choice: Choice,
+}
+
+impl CardForState {
+    /// The dialog button, in the interface language.
+    pub(super) fn label(self) -> String {
+        if self.choice == Choice::Empty {
+            t!("memory-cards-state-take-out")
+        } else {
+            t!("memory-cards-state-put-in")
         }
     }
 }
@@ -193,6 +218,28 @@ impl Place {
         t!("memory-cards-numbered", number = format!("{number:08X}"))
     }
 
+    /// The card with this tag, if it is there: how to choose it, and its title.
+    fn find(&self, slot: &UnitSlot, tag: [u8; 32]) -> Option<(Choice, String)> {
+        let shared = self.id(Choice::Default, slot);
+        if shared.is_some_and(|id| self.tag(slot, id) == tag) {
+            return Some((Choice::Default, t!("memory-cards-shared")));
+        }
+        let labels = UnitLabels::open(self.labels.clone()).ok();
+        let cards = self.cards(labels.as_ref(), slot, Choice::Default).ok()?;
+        let mut cards = cards.into_iter();
+        let (id, title) = cards.find(|&(id, _)| self.tag(slot, id) == tag)?;
+        Some((Choice::Unit(id), title))
+    }
+
+    /// The other slot that has the card of this choice.
+    fn in_use(&self, config: &Config, index: usize, choice: Choice) -> Option<usize> {
+        let id = self.id(choice, &self.slots()[index])?;
+        self.slots().iter().enumerate().position(|(other, taken)| {
+            let used = self.choice(config, taken).unwrap_or_default();
+            other != index && self.id(used, taken) == Some(id)
+        })
+    }
+
     fn contents(&self, slot: &UnitSlot, image: Option<&[u8]>) -> Contents {
         let Some(image) = image else {
             return Contents::New;
@@ -314,9 +361,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Place::new(game.family?, &local.save_key, title, &self.folders, config)
     }
 
-    /// The rows belong to the game that closes. The next poll builds new ones.
+    /// The rows and the offer of [`Self::state_needs_card`] belong to the game that
+    /// closes. The next poll builds new rows.
     pub(super) fn drop_card_rows(&mut self) {
         self.memory_cards.due = None;
+        self.memory_cards.state = None;
+        self.dialog
+            .take_if(|dialog| dialog.card_for_state.is_some());
     }
 
     pub(super) fn toggle_memory_cards(&mut self) {
@@ -387,12 +438,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let config = &self.config.settings;
         let slot = &place.slots()[index];
         let id = place.id(choice, slot);
-        for (other, taken) in place.slots().iter().enumerate() {
-            let used = place.choice(config, taken).unwrap_or_default();
-            if other != index && id.is_some() && place.id(used, taken) == id {
-                let slot = place.slot_name(other);
-                return Err(io::Error::other(t!("memory-cards-in-use", slot = slot)));
-            }
+        if let Some(other) = place.in_use(config, index, choice) {
+            let slot = place.slot_name(other);
+            return Err(io::Error::other(t!("memory-cards-in-use", slot = slot)));
         }
         let mut unit = None;
         if let Some(id) = id {
@@ -433,14 +481,86 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The running console took the card, or did not.
     pub(super) fn card_answer(&mut self, index: usize, choice: Choice, taken: bool) {
         self.memory_cards.due = None;
+        let running = self.game.as_ref().map(|game| game.id);
+        // The answer to another change leaves the state waiting for its own.
+        let wanted = self.memory_cards.state.take_if(|wanted| {
+            running == Some(wanted.game) && (wanted.index, wanted.choice) == (index, choice)
+        });
         let Some(place) = self.card_place(None) else {
             return;
         };
         if !taken {
             self.report(t!("memory-cards-refused", slot = place.slot_name(index)));
-        } else if let Err(error) = self.save_card_choice(&place, index, choice) {
+            return;
+        }
+        if let Err(error) = self.save_card_choice(&place, index, choice) {
             self.report(error);
         }
+        if let Some(wanted) = wanted
+            && let Err(error) = self.game_command(ShellCommand::LoadSlot(wanted.state))
+        {
+            self.report(error);
+        }
+    }
+
+    /// A state does not load with the cards in the console. The desktop offers to
+    /// change them and to load it then.
+    pub(super) fn state_needs_card(
+        &mut self,
+        state: SlotNumber,
+        at: DevicePath,
+        unit: Option<[u8; 32]>,
+    ) {
+        let message = self.other_card(state.get(), at, unit);
+        let offer = self.card_for_state(state, at, unit);
+        // The living room shows no dialog of this kind.
+        let shown = self.presentation == Presentation::Desktop && self.dialog.is_none();
+        let Some(offer) = offer.filter(|_| shown) else {
+            self.report(message);
+            return;
+        };
+        self.dialog = Some(Dialog {
+            card_for_state: Some(offer),
+            ..Dialog::plain(&t!("memory-cards-title"), vec![message])
+        });
+    }
+
+    fn card_for_state(
+        &self,
+        state: SlotNumber,
+        at: DevicePath,
+        unit: Option<[u8; 32]>,
+    ) -> Option<CardForState> {
+        let game = self.game.as_ref()?.id;
+        let place = self.card_place(None)?;
+        let index = place.slots().iter().position(|slot| slot.at.at == at)?;
+        let choice = unit.map_or(Some(Choice::Empty), |tag| {
+            Some(place.find(&place.slots()[index], tag)?.0)
+        })?;
+        let config = &self.config.settings;
+        place
+            .in_use(config, index, choice)
+            .is_none()
+            .then_some(CardForState {
+                state,
+                game,
+                index,
+                choice,
+            })
+    }
+
+    /// The player takes the offer of [`Self::state_needs_card`].
+    pub(super) fn change_card_for_state(&mut self, wanted: CardForState) -> io::Result<()> {
+        let running = self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.id == wanted.game);
+        let Some(place) = self.card_place(None).filter(|_| running) else {
+            return Ok(());
+        };
+        self.put_card(&place, wanted.index, wanted.choice)?;
+        self.memory_cards.state = Some(wanted);
+        Ok(())
     }
 
     /// The contents of a card in the running console. `None` for an empty slot.
@@ -572,18 +692,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(unit) = unit else {
             return t!("memory-cards-state-empty", number = state, slot = slot);
         };
-        let at = &place.slots()[index];
-        let labels = UnitLabels::open(place.labels.clone()).ok();
-        let shared = place.id(Choice::Default, at);
-        let card = if shared.is_some_and(|id| place.tag(at, id) == unit) {
-            Some(t!("memory-cards-shared"))
-        } else {
-            let cards = place.cards(labels.as_ref(), at, Choice::Default);
-            let mut cards = cards.unwrap_or_default().into_iter();
-            cards
-                .find(|&(id, _)| place.tag(at, id) == unit)
-                .map(|(_, title)| title)
-        };
+        let card = place.find(&place.slots()[index], unit);
         card.map_or_else(
             || {
                 t!(
@@ -592,7 +701,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     slot = slot.clone()
                 )
             },
-            |card| {
+            |(_, card)| {
                 t!(
                     "memory-cards-state-other",
                     number = state,
