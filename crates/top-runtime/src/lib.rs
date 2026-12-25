@@ -430,6 +430,43 @@ pub struct PortStatus {
     pub devices: [Option<u32>; Self::PORTS],
     pub levels: [Option<top_host_api::controls::DeviceInput>; Self::PORTS],
     pub console: Option<top_host_api::controls::DeviceInput>,
+    /// The declared control that the host pointer drives.
+    pub pointer: Option<HostPointer>,
+}
+
+/// What the host pointer is for the machine: the first pointer that a device in
+/// a port declares, by port (ADR-0065 §4.1). A device in a later port with the
+/// same role and surface gets the same samples. A gun of the older events is
+/// not here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostPointer {
+    pub port: u32,
+    pub role: top_host_api::controls::PointerRole,
+    pub surface: top_host_api::controls::Surface,
+}
+
+impl HostPointer {
+    /// The pointer of `controls`, for a device in `port`. The second pointer
+    /// of a device has no host pointer yet.
+    #[must_use]
+    pub fn of(port: u32, controls: &top_host_api::DeviceControls) -> Option<Self> {
+        controls.controls.iter().find_map(|control| {
+            if let top_host_api::controls::ControlKind::Pointer {
+                index: 0,
+                role,
+                surface,
+            } = control.kind
+            {
+                Some(Self {
+                    port,
+                    role,
+                    surface,
+                })
+            } else {
+                None
+            }
+        })
+    }
 }
 
 impl PortStatus {
@@ -441,6 +478,9 @@ impl PortStatus {
         use top_host_api::DevicePath;
         let mut status = Self {
             console: ports.device_state(DevicePath::CONSOLE),
+            pointer: (0..)
+                .take(Self::PORTS)
+                .find_map(|port| HostPointer::of(port, ports.controls(DevicePath::port(port))?)),
             ..Self::default()
         };
         for (port, (device, levels)) in (0..).zip(status.devices.iter_mut().zip(&mut status.levels))
@@ -488,8 +528,6 @@ pub struct Status {
     pub port_two_device: Option<u32>,
     /// Every port, and where the declared controls are.
     pub ports: PortStatus,
-    /// Port 0 takes a contact pointer (a touch panel).
-    pub contact_pointer: bool,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.
