@@ -462,6 +462,7 @@ impl CoreSession for N64Session {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::Attach { path, device } => self.attach(path, device),
             HostEventKind::Option { key, value } if self.set_option(&key, &value) => Ok(()),
             _ => Err(EventError::Unsupported),
         }
