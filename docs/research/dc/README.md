@@ -137,7 +137,7 @@ Interrupts: Holly presents three encoded levels to the SH-4's IRL pins. A normal
 
 Both are required. The boot ROM (2 MiB) holds the start-up animation, the system menu, the disc check and the system calls that programs reach through vectors in low RAM (GD-ROM, flash, font, miscellaneous). No free replacement of it exists that boots retail discs; the emulators that run without it replace the system calls with host code, which the owner's rule excludes. The flash ROM (128 KiB) holds the console region, language and broadcast standard in its factory partition and the user's settings; a blank image is not accepted by the boot ROM, so the family builds a valid image for the chosen region (its layout is documented in R9 and R11) instead of asking for a dump. Decision D11 of the plan.
 
-Known boot ROM revisions (`consensus`, R10): 1.004 (first Japanese consoles), 1.01c, 1.01d (the common one, all regions), 1.01e, 1.022 (last consoles, without MIL-CD boot). Region is not in the boot ROM but in the flash. **SHA-1 values are not written here**: the project's firmware pool has no Dreamcast entry yet, and a hash is pinned only from a file identified in the pool, never from memory or a web page. Owed to the integration step (unknown U-5281 records which revisions the first version accepts).
+Known boot ROM revisions (`consensus`, R10): 1.004 (first Japanese consoles), 1.01c, 1.01d (the common one, all regions), 1.01e, 1.022 (last consoles, without MIL-CD boot). Region is not in the boot ROM but in the flash. The SHA-1 of a revision is pinned in `crates/top-dc/src/firmware.rs` once an image of it was identified in the project's firmware pool. That is 1.01d so far; the others are U-5281.
 
 ## Maple bus and its devices
 
@@ -228,5 +228,5 @@ Each has an unknown file in U-5200..U-5299 unless the item says otherwise.
 8. The disc check command pair (U-5260), drive timing (U-5261), the status, mode and error reply blocks (U-5262).
 9. Whether a protocol-level Visual Memory is indistinguishable from the docked unit (U-5270); Maple frame timing and V-blank overrun (U-5271); the special controllers' condition formats (U-5272).
 10. The exact ratio of the clock generator that makes the processor clock (U-5280).
-11. Which boot ROM revisions to accept and their hashes (U-5281); the flash factory partition fields beyond region, language and broadcast (U-5282); the extent of the area images and unmapped reads (U-5283).
+11. The hashes of the boot ROM revisions other than 1.01d (U-5281); the flash factory partition fields beyond region, language and broadcast (U-5282); the extent of the area images and unmapped reads (U-5283).
 12. The modem line model and what a title needs from a network peer (U-5290, not filed yet: no code meets it).
