@@ -875,6 +875,25 @@ fn a_panel_places_what_stays_and_nothing_else() {
 }
 
 #[test]
+fn a_panel_presses_a_button_for_a_few_fields() {
+    let mut rig = Rig::new(&[(PORT, &PLAIN)]);
+    rig.field();
+    rig.input.set_control(PORT, "trigger", 1);
+    for _ in 0..TAP_FIELDS {
+        assert_eq!(rig.state().actions, 1 << 12);
+    }
+    assert_eq!(rig.state().actions, 0);
+    rig.input.set_control(PORT, "trigger", 0);
+    assert_eq!(rig.state().actions, 0);
+
+    // A load forgets the rest of the press.
+    rig.input.set_control(PORT, "trigger", 1);
+    rig.field();
+    rig.input.loaded();
+    assert_eq!(rig.state().actions, 0);
+}
+
+#[test]
 fn a_recorded_travel_belongs_to_one_stick() {
     let mut bindings = DeclaredBindings::default();
     let record = "0,0,-16000,-16000,16000,16000";

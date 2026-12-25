@@ -5,10 +5,10 @@
 
 Automated sweep: **No sweep yet**.
 
-The desktop starts the console with a cartridge or with an empty slot. Neither
-the released firmware nor a released cartridge has been run: the console's ROM
-images were not available to this project, so the launch is proven with programs
-written for it and with the refusal below.
+The desktop starts the console with a cartridge or with an empty slot. The
+released firmware (SL31253 with SL31254) runs with an empty slot: it draws its
+prompt, sees each button of the console, and starts its two games. How the games
+play has not been compared with a console. No released cartridge has been run.
 
 ## What starts
 
@@ -22,6 +22,13 @@ written for it and with the refusal below.
   for one; choose the Channel F row.
 - **Controls.** Both hand controllers (four directions, twist, pull and push)
   and the five buttons of the console.
+- **Starting a game.** The firmware shows `G?` and waits for one of the four
+  buttons on the console: Time (1), Mode (2), Hold (3) or Start (4). By default
+  they are the keys A, W, R and Enter, or West, North, Back and Start on the
+  first controller. The status bar names them until a game is on. The mouse
+  presses them, and Reset, in **Console controls** in the Game menu. With an
+  empty slot, Time and Mode start the two games; after Hold or Start the
+  firmware asks again.
 - **Saved states** work. The empty slot has its own.
 
 ## ROM images

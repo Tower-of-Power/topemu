@@ -93,10 +93,16 @@ pub fn resolve_firmware<'a>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::num::NonZeroU64;
+    use std::{
+        num::NonZeroU64,
+        sync::{Arc, Mutex},
+    };
 
     use top_core::channelf::Model;
-    use top_host_api::{CoreSession as _, DevicePath};
+    use top_host_api::{
+        CoreSession as _, DevicePath, ExecutionPhase, FrameOutputs, RunControl, RunOutcome,
+        VideoOut,
+    };
     use top_session::channelf::{ChannelFBoot, ChannelFSession};
 
     use super::*;
@@ -185,5 +191,124 @@ pub(crate) mod tests {
         // The first player's Start button is the panel's.
         let start = hold(vec![Control::Gamepad(0, Button::Start)]);
         assert_eq!(start, [0, 0, 1 << 3]);
+    }
+
+    /// What the player does at the desk, as the desktop reports it.
+    #[derive(Clone, Default)]
+    struct Desk(Arc<Mutex<Vec<ControlChange>>>);
+
+    impl Desk {
+        fn set(&self, control: Control, pressed: bool) {
+            let change = ControlChange { control, pressed };
+            self.0.lock().unwrap().push(change);
+        }
+    }
+
+    impl InputProvider for Desk {
+        fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
+            self.0.lock().unwrap().drain(..).for_each(change);
+        }
+    }
+
+    struct Discard;
+
+    impl top_host_api::AudioSink for Discard {
+        fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
+    }
+
+    impl top_host_api::EffectSink for Discard {
+        fn stage(&mut self, _: top_host_api::Effect) {}
+    }
+
+    /// A field, with the input that the runtime latches before it.
+    fn field(session: &mut ChannelFSession, input: &mut Input, turn: u64) -> Vec<u8> {
+        input.observe_declared(&declared_devices(session.ports()));
+        let cut = session.cut();
+        input
+            .latch(turn, cut, [None; 2], |event| session.push_event(event))
+            .unwrap();
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Discard,
+            effects: &mut Discard,
+        };
+        let control = RunControl {
+            video: true,
+            audio: false,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        };
+        assert!(matches!(
+            session.run_frame(control, &mut out),
+            RunOutcome::FrameDone
+        ));
+        let VideoOut::Software(frame) = out.video else {
+            panic!("no picture");
+        };
+        frame.pixels.to_vec()
+    }
+
+    /// The real firmware waits at its first prompt for a button of the panel. It
+    /// sees each of the four from the default keys, from the first controller
+    /// and from a click, and nothing of a hand controller. Time and Mode start
+    /// its two games; Hold and Start have none, so it clears the picture and
+    /// asks again. The files come from `$TOP_CORPUS_DIR/bios/channel-f`; without
+    /// them the test is skipped.
+    #[test]
+    fn the_default_controls_leave_the_prompt_of_the_real_firmware() {
+        let folder = std::env::var_os("TOP_CORPUS_DIR")
+            .map(|corpus| Path::new(&corpus).join("bios/channel-f"));
+        let Some((firmware, _)) =
+            folder.and_then(|folder| resolve_firmware(|_| None, &folder).ok())
+        else {
+            eprintln!("skipped: no Channel F firmware in TOP_CORPUS_DIR");
+            return;
+        };
+        /// The prompt is complete before this field.
+        const PRESS: u64 = 90;
+        // Whether the picture changes after `press`, which lasts one field.
+        let reacts = |press: &dyn Fn(&Desk, &mut Input, bool)| {
+            let boot = ChannelFBoot {
+                model: Model::FirstNtsc,
+                firmware: firmware.clone(),
+                cartridge: None,
+            };
+            let mut session = ChannelFSession::boot(boot, NonZeroU64::MIN).unwrap();
+            let desk = Desk::default();
+            let mut input = Input::new(desk.clone(), Vec::new());
+            let mut prompt = Vec::new();
+            for turn in 0..PRESS {
+                prompt = field(&mut session, &mut input, turn);
+            }
+            press(&desk, &mut input, true);
+            (PRESS..PRESS + 60).any(|turn| {
+                let picture = field(&mut session, &mut input, turn);
+                if turn == PRESS {
+                    press(&desk, &mut input, false);
+                }
+                picture != prompt
+            })
+        };
+        let holds = |control| reacts(&|desk, _, down| desk.set(control, down));
+        let pad = |button| Control::Gamepad(0, button);
+        // Time, Mode, Hold and Start: A, W, R and Enter.
+        for control in [0x04, 0x1a, 0x15, 0x28]
+            .map(Control::Key)
+            .into_iter()
+            .chain([Button::Y, Button::X, Button::Select, Button::Start].map(pad))
+        {
+            assert!(holds(control), "{control:?} does nothing");
+        }
+        assert!(reacts(&|_, input, down| if down {
+            input.set_control(DevicePath::CONSOLE, "time", 1);
+        }));
+        // J is Left on the second player's hand controller.
+        for control in [
+            Control::Key(0x0d),
+            Control::Gamepad(1, Button::Left),
+            pad(Button::B),
+        ] {
+            assert!(!holds(control), "{control:?} does something");
+        }
     }
 }

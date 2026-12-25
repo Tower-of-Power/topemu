@@ -228,6 +228,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             self.presenter.backend.renderer_name().unwrap_or("SDL")
         };
+        let start_buttons = self.start_buttons();
         let shader_off = (self.shader_off.as_ref())
             .filter(|(preset, _)| self.shader == Some(*preset))
             .map(|(_, reason)| reason.as_str());
@@ -262,6 +263,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.xegs_game();
         let console_rows = self.console_rows();
         status_model.console_panel = !console_rows.is_empty();
+        status_model.start_buttons = start_buttons.as_deref();
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(

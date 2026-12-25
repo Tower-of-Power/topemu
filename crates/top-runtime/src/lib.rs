@@ -199,8 +199,9 @@ pub enum Command {
         path: top_host_api::DevicePath,
         down: top_host_api::KeySet,
     },
-    /// Put a declared control that stays at a value of the machine, or set a
-    /// latching switch, from the next field.
+    /// Put a declared control that stays at a value of the machine, set a
+    /// latching switch, or press a button for a few fields with a value other
+    /// than 0, from the next field.
     SetControl {
         path: top_host_api::DevicePath,
         control: &'static str,
