@@ -385,6 +385,7 @@ fn a_disc_keeps_the_key_of_each_system() {
         (DiscFamily::Tdo, "tdo-disc-"),
         (DiscFamily::PcFx, "pcfx-disc-"),
         (DiscFamily::PlayStation, "psx-disc-"),
+        (DiscFamily::Dreamcast, "dc-disc-"),
     ] {
         assert_eq!(
             player.disc_key(&disc, family),
@@ -525,6 +526,7 @@ fn no_launcher_builds_a_staged_game_with_another_consoles_family() {
         ("a8.rs", &["Atari8Bit"]),
         ("channelf.rs", &["Channelf"]),
         ("coleco.rs", &["Coleco"]),
+        ("dc.rs", &["Dc"]),
         ("gb.rs", &["GameBoy", "GameBoyColor"]),
         ("gba.rs", &["GameBoyAdvance"]),
         ("intv.rs", &["Intellivision"]),

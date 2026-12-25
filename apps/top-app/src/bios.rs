@@ -1163,6 +1163,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Nintendo 64 boot ROM, PAL-M",
             "Optional for most games of Brazil. Some start only with it.",
         ),
+        Slot::DcBoot => (
+            "Dreamcast boot ROM",
+            "Needed to run Sega Dreamcast discs (2 MiB, revision 1.01d).",
+        ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",
             "Optional 16 KiB dump of the Game Boy Advance BIOS. The built-in open BIOS is used by default.",

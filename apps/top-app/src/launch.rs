@@ -43,6 +43,7 @@ pub(crate) mod a8;
 pub(crate) mod channelf;
 pub(crate) mod clock;
 pub(crate) mod coleco;
+pub(crate) mod dc;
 pub(crate) mod family;
 pub(crate) mod gb;
 pub(crate) mod gba;
@@ -428,6 +429,7 @@ enum Launch {
     Tdo(Box<tdo::Media>),
     Pcfx(Box<pcfx::Media>),
     Psx(Box<psx::Media>),
+    Dc(Box<dc::Media>),
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
@@ -1119,7 +1121,7 @@ pub(crate) fn stage_disc(
             })
             .and_then(|probe| match probe.evidence.identification {
                 DiscIdentification::Identified(
-                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation),
+                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation | DiscFamily::Dreamcast),
                 ) => Some((probe, family)),
                 _ => None,
             });
@@ -1163,7 +1165,8 @@ pub(crate) fn stage_disc(
             family @ (DiscFamily::NeoGeoCd
             | DiscFamily::Tdo
             | DiscFamily::PcFx
-            | DiscFamily::PlayStation),
+            | DiscFamily::PlayStation
+            | DiscFamily::Dreamcast),
         ) = probe.evidence.identification
     {
         let name = family.label();
@@ -1177,7 +1180,8 @@ pub(crate) fn stage_disc(
                 DiscFamily::PceCd
                 | DiscFamily::JaguarCd
                 | DiscFamily::PcFx
-                | DiscFamily::PlayStation,
+                | DiscFamily::PlayStation
+                | DiscFamily::Dreamcast,
             ) => false,
             DiscIdentification::Identified(family) if family.is_import_only() => false,
             DiscIdentification::Ambiguous { candidates }
@@ -1185,6 +1189,7 @@ pub(crate) fn stage_disc(
                     || candidates.contains(DiscFamily::JaguarCd)
                     || candidates.contains(DiscFamily::PcFx)
                     || candidates.contains(DiscFamily::PlayStation)
+                    || candidates.contains(DiscFamily::Dreamcast)
                     || candidates.iter().any(DiscFamily::is_import_only) =>
             {
                 candidates.contains(DiscFamily::Sega)
@@ -1318,9 +1323,10 @@ pub(crate) fn stage_selected_disc(
         top_content::DiscFamily::PlayStation => {
             psx::stage(config, folders, source, imported, trace)
         }
-        top_content::DiscFamily::Cdi
-        | top_content::DiscFamily::Saturn
-        | top_content::DiscFamily::Dreamcast => unreachable!("import-only family refused above"),
+        top_content::DiscFamily::Dreamcast => dc::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::Cdi | top_content::DiscFamily::Saturn => {
+            unreachable!("import-only family refused above")
+        }
     }
 }
 
@@ -1564,6 +1570,11 @@ fn stage_sega_disc_set(
     } else {
         stage_disc_boot(config, folders, source, imported, initial, region, trace)
             .map_err(refuse)?
+    };
+    staged.board.source = if crate::disc_target::is_chosen(&targets, config) {
+        BoardSource::Explicit
+    } else {
+        BoardSource::Detected
     };
     staged.disc_targets = targets;
     Ok(staged)
@@ -2578,6 +2589,7 @@ impl Staged {
             Launch::Tdo(media) => return media.diagnostic_media(),
             Launch::Pcfx(media) => return media.diagnostic_media(),
             Launch::Psx(media) => return media.diagnostic_media(),
+            Launch::Dc(media) => return media.diagnostic_media(),
             Launch::Jag(jaguar) => {
                 use top_runtime::launch::jag::ExecutionProfile;
 
@@ -2703,6 +2715,13 @@ impl Staged {
     pub(crate) fn psx_titles(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::Psx(media) => Some(&media.titles),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn dc_titles(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::Dc(media) => Some(&media.titles),
             _ => None,
         }
     }
@@ -3097,6 +3116,12 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
+            Launch::Vb(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::VirtualBoy,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
             Launch::Libretro(hosted) => Some(AchievementMedia::Hosted {
                 core_name: &hosted.core_name,
                 core_version: &hosted.core_version,
@@ -3361,6 +3386,11 @@ impl Staged {
         if let Launch::Psx(media) = &self.launch {
             return media
                 .spawn(clock, &self.files.save, options)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Dc(media) = &self.launch {
+            return media
+                .spawn(clock, options)
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Linked(linked) = &self.launch {

@@ -519,7 +519,8 @@ impl<'a> Saves<'a> {
                 | Family::Tdo
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
-                | Family::Psx,
+                | Family::Psx
+                | Family::Dc,
             ) => self.folders.library_has_save(
                 self.config,
                 key,

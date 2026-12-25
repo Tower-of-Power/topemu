@@ -249,6 +249,26 @@ impl Firmware {
         firmware
     }
 
+    /// A cartridge board fitted with the bundled TopEmu open boot ROM and a
+    /// blank wave ROM, for project-authored fixtures. User content never takes
+    /// this path.
+    #[must_use]
+    pub fn synthetic_topemu(standard: JagStandard) -> Self {
+        Self {
+            profile: Profile {
+                board: Board::Cart,
+                region: standard,
+            },
+            console: Image::new(&open_boot::image()),
+            wave: Image::new(&[0; 0x1000]),
+            expansion: None,
+            console_class: Console::TopEmu,
+            expansion_class: Expansion::Retail,
+            memory_track: None,
+            cd_eeprom_seed: None,
+        }
+    }
+
     /// Resolve the explicitly selected image per socket. [`Console::TopEmu`]
     /// needs no console bytes. Callers with a
     /// directory of candidates must identify a unique file for each role first.

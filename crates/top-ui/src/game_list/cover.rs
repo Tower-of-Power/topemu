@@ -104,6 +104,7 @@ fn system_of(system: &str) -> Option<System> {
         "Jaguar CD" | "Atari - Jaguar CD" => System::JaguarCd,
         "PC-FX" => System::Pcfx,
         "PlayStation" | "Sony - PlayStation" => System::Psx,
+        "Dreamcast" | "Sega - Dreamcast" => System::Dc,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,

@@ -10,8 +10,9 @@ use top_intv::{
     controller::Contacts,
     profile::{BoardProfile, Model, NTSC_TICKS_PER_CYCLE, VideoStandard},
 };
+use top_sp0256::Sp0256;
 use top_state::{
-    MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
+    Get, MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
     file::{
         self, FileMachine, FillProfile, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
     },
@@ -25,6 +26,10 @@ use crate::{
     cartridge::{LatchKind, Latches, SLOT_PATH},
     output::mixer_valid,
     run::valid_cut,
+    voice::{
+        SPEECH_PATH, SPEECH_SCHEMA, VOICE_PATH, VOICE_SCHEMA, VOICE_WIRING, Voice,
+        VoiceModuleScalars, VoiceScalars,
+    },
 };
 
 const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
@@ -52,8 +57,11 @@ const POWER: PowerOn = PowerOn {
 pub struct Parameters {
     latches: LatchKind,
     /// Digest and length of the Executive, the graphics ROM, the Executive
-    /// extension and the cartridge image. One that is absent has length zero.
-    media: [([u8; 32], u64); 4],
+    /// extension, the cartridge image, and (when attached) the Intellivoice
+    /// resident speech ROM. One that is absent has length zero.
+    media: [([u8; 32], u64); 5],
+    media_len: usize,
+    voice: bool,
     /// Model, attached units, cartridge form, then the digest of the
     /// cartridge's memory map.
     geometry: [u8; 35],
@@ -77,16 +85,22 @@ impl Parameters {
         profile: BoardProfile,
         firmware: &Firmware,
         cartridge: Option<&Cartridge>,
+        voice_unit: Option<&Voice>,
     ) -> Self {
-        let media = [
-            words(&firmware.executive),
-            (
-                Sha256::digest(&firmware.grom).into(),
-                firmware.grom.len() as u64,
-            ),
-            words(firmware.extension.as_deref().unwrap_or_default()),
-            words(cartridge.map_or(&[], Cartridge::image)),
-        ];
+        let mut media = [([0; 32], 0); 5];
+        media[0] = words(&firmware.executive);
+        media[1] = (
+            Sha256::digest(&firmware.grom).into(),
+            firmware.grom.len() as u64,
+        );
+        media[2] = words(firmware.extension.as_deref().unwrap_or_default());
+        media[3] = words(cartridge.map_or(&[], Cartridge::image));
+        let mut media_len = 4;
+        let voice = voice_unit.is_some();
+        if let Some(unit) = voice_unit {
+            media[media_len] = (Sha256::digest(unit.rom()).into(), unit.rom().len() as u64);
+            media_len += 1;
+        }
         let latches = cartridge.map_or(LatchKind::None, Cartridge::latch_kind);
         let mut geometry = [0; 35];
         geometry[0] = match profile.model {
@@ -114,15 +128,20 @@ impl Parameters {
         hash.update(NTSC_TICKS_PER_CYCLE.to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
-        for (digest, len) in &media {
+        for (digest, len) in &media[..media_len] {
             hash.update(digest);
             hash.update(len.to_be_bytes());
+        }
+        if voice {
+            hash.update(VOICE_WIRING);
         }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             latches,
             media,
+            media_len,
+            voice,
             geometry,
             tables,
             fingerprint,
@@ -131,25 +150,40 @@ impl Parameters {
 
     /// Passes the launch identity to the state file codec.
     pub(crate) fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        let tables = self.tables.to_be_bytes();
+        let mut fields = [
+            IdentityField {
+                name: "composition",
+                bytes: WIRING,
+            },
+            IdentityField {
+                name: "geometry",
+                bytes: &self.geometry,
+            },
+            IdentityField {
+                name: "Exact table",
+                bytes: &tables,
+            },
+            IdentityField {
+                name: "",
+                bytes: &[],
+            },
+        ];
+        let mut field_len = 3;
+        if self.voice {
+            fields[field_len] = IdentityField {
+                name: "slot module",
+                bytes: VOICE_WIRING,
+            };
+            field_len += 1;
+        }
+        let manifest = self.media.map(|(hash, len)| Medium { hash, len });
         f(&Identity {
             major: 0,
             release: u32::from(BEHAVIOUR_EPOCH),
             power: POWER,
-            fields: &[
-                IdentityField {
-                    name: "composition",
-                    bytes: WIRING,
-                },
-                IdentityField {
-                    name: "geometry",
-                    bytes: &self.geometry,
-                },
-                IdentityField {
-                    name: "Exact table",
-                    bytes: &self.tables.to_be_bytes(),
-                },
-            ],
-            manifest: &self.media.map(|(hash, len)| Medium { hash, len }),
+            fields: &fields[..field_len],
+            manifest: &manifest[..self.media_len],
         })
     }
 }
@@ -182,19 +216,56 @@ pub struct Scalars {
     right: Contacts,
     #[id(8)]
     audio: PsgMixer,
+    /// Present exactly when the Intellivoice is attached.
+    #[id(9)]
+    voice: Option<VoiceScalars>,
 }
 
+/// Visits every instance in ADR-0050 §3 path order.
 macro_rules! instances {
-    ($visit:ident) => {
+    ($visit:ident, $voice:block) => {
         $visit!(board, BoardScalars, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
         $visit!(cpu, Snapshot, CPU_PATH, *b"IVCP", 1_u16);
         $visit!(video, VideoScalars, VIDEO_PATH, *b"IVST", 1_u16);
         $visit!(sound, AySnapshot, SOUND_PATH, *b"AY38", 1_u16);
         $visit!(slot, Latches, SLOT_PATH, *b"IVSL", 1_u16);
+        $voice
         $visit!(left, Contacts, LEFT_PATH, *b"IVHC", 1_u16);
         $visit!(right, Contacts, RIGHT_PATH, *b"IVHC", 1_u16);
         $visit!(audio, PsgMixer, AUDIO_PATH, *b"IVAU", 1_u16);
     };
+}
+
+/// Every field of [`Scalars`] except optional pass-through modules.
+macro_rules! always_present {
+    ($action:ident, $s:ident, $io:ident) => {
+        always_present!(@$action $s $io board cpu video sound slot left right audio)
+    };
+    (@put $s:ident $io:ident $($field:ident)*) => { $($s.$field.put($io);)* };
+    (@get $s:ident $io:ident $($field:ident)*) => { $($s.$field.get($io)?;)* };
+}
+
+/// Describes every instance in path order, with or without the Intellivoice.
+fn describe<W: Put>(w: &mut W, voice: bool) {
+    fn instance<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
+        w.put(&path);
+        w.put(&tag);
+        version.put(w);
+        T::describe(w);
+    }
+    macro_rules! describe {
+        ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            instance::<$ty, W>(w, $path, $tag, $version);
+        };
+    }
+    instances!(describe, {
+        if voice {
+            let Schema { tag, version, .. } = VOICE_SCHEMA;
+            instance::<VoiceModuleScalars, W>(w, VOICE_PATH, tag, version);
+            let Schema { tag, version, .. } = SPEECH_SCHEMA;
+            instance::<Sp0256, W>(w, SPEECH_PATH, tag, version);
+        }
+    });
 }
 
 impl Machine {
@@ -226,6 +297,7 @@ impl Machine {
             left: board.controllers[LEFT],
             right: board.controllers[RIGHT],
             audio: board.mixer(),
+            voice: board.voice().map(Voice::scalars),
         }
     }
 }
@@ -255,6 +327,7 @@ impl Stateful for Machine {
                 &s.video.frame,
                 &s.sound,
                 s.audio,
+                s.voice,
             )
             .expect("validated sound chip");
         board.controllers[LEFT] = s.left;
@@ -269,11 +342,15 @@ impl Stateful for Machine {
         s.video.registers.validate()?;
         s.video.frame.validate(&Timing::NTSC)?;
         s.sound.validate_for(AyVariant::Ay38914)?;
+        if let Some(voice) = &s.voice {
+            voice.validate()?;
+        }
         // The board waits for the reset address up to the second cycle of the
         // reset sequence, and at no other time.
         let micro = s.cpu.micro;
         let vector_due = micro.activity == Activity::Reset && micro.step <= 1;
-        if s.board.reset_vector != vector_due
+        if s.voice.is_some() != params.voice
+            || s.board.reset_vector != vector_due
             || !params.latches.allows(&s.slot)
             || !s.left.is_valid()
             || !s.right.is_valid()
@@ -318,21 +395,38 @@ impl Stateful for Machine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        macro_rules! describe {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                w.put(&$path);
-                w.put(&$tag);
-                $version.put(w);
-                <$ty>::describe(w);
-            };
-        }
-        instances!(describe);
+        describe(w, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(&MACHINE_TAG);
         POSITIONAL_REVISION.put(w);
-        Self::describe_instances(w);
+        describe(w, self.params().voice);
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        let fitted = if self.params().voice {
+            VoiceScalars::WIRE_LEN
+        } else {
+            0
+        };
+        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN + fitted
+    }
+
+    fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
+        always_present!(put, s, w);
+        if let Some(voice) = &s.voice {
+            voice.put(w);
+        }
+    }
+
+    fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        always_present!(get, s, r);
+        s.voice = self.board().voice().map(Voice::scalars);
+        if let Some(voice) = &mut s.voice {
+            voice.get(r)?;
+        }
+        Ok(())
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -341,7 +435,14 @@ impl Stateful for Machine {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash);
+        instances!(hash, {
+            if let Some(voice) = &s.voice {
+                let (path, tag) = (VOICE_PATH, VOICE_SCHEMA.tag);
+                f(path, tag, top_state::scalar_hash(path, tag, &voice.module));
+                let (path, tag) = (SPEECH_PATH, SPEECH_SCHEMA.tag);
+                f(path, tag, top_state::scalar_hash(path, tag, &voice.speech));
+            }
+        });
     }
 }
 
@@ -360,7 +461,12 @@ impl FileMachine for Machine {
                 )?;
             };
         }
-        instances!(visit);
+        instances!(visit, {
+            if let Some(voice) = &mut s.voice {
+                visitor.instance(VOICE_PATH, &VOICE_SCHEMA, &mut voice.module)?;
+                visitor.instance(SPEECH_PATH, &SPEECH_SCHEMA, &mut voice.speech)?;
+            }
+        });
         Ok(())
     }
 }

@@ -164,3 +164,138 @@ fn a_cut_off_the_machine_cycle_is_refused() {
         assert!(Machine::validate_cut(&scalars, machine.params(), cut).is_err());
     }
 }
+
+fn launch_voice(speech_fill: u8) -> Machine {
+    let firmware = Firmware {
+        executive: vec![0; 4096].into_boxed_slice(),
+        grom: vec![0; 2048].into_boxed_slice(),
+        extension: None,
+    };
+    let profile = BoardProfile {
+        voice: true,
+        ..PROFILE
+    };
+    Machine::power_on_with_units(
+        profile,
+        firmware,
+        crate::Units {
+            cartridge: None,
+            speech_rom: Some(vec![speech_fill; 2048].into_boxed_slice()),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn every_instance_is_registered_in_path_order_with_voice() {
+    struct Witness(Vec<([u8; 4], [u8; 4])>);
+
+    impl Visitor for Witness {
+        fn instance<T: Pod>(
+            &mut self,
+            path: [u8; 4],
+            schema: &Schema<T>,
+            _: &mut T,
+        ) -> Result<(), file::Error> {
+            file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
+            self.0.push((path, schema.tag));
+            Ok(())
+        }
+
+        fn reading(&self) -> bool {
+            false
+        }
+
+        fn migrated(&mut self) {
+            panic!("writing the registered layout should not migrate")
+        }
+    }
+
+    let machine = launch_voice(0);
+    let mut seen = Witness(Vec::new());
+    Machine::visit(&mut machine.scalars(), &mut seen).unwrap();
+    assert_eq!(
+        seen.0,
+        [
+            ([0, 0, 0, 0], *b"IVBD"),
+            ([1, 0, 0, 0], *b"IVCP"),
+            ([2, 0, 0, 0], *b"IVST"),
+            ([3, 0, 0, 0], *b"AY38"),
+            ([4, 0, 0, 0], *b"IVSL"),
+            ([6, 0, 0, 0], *b"IVVO"),
+            ([6, 1, 0, 0], *b"S256"),
+            ([7, 1, 0, 0], *b"IVHC"),
+            ([7, 2, 0, 0], *b"IVHC"),
+            ([8, 0, 0, 0], *b"IVAU"),
+        ]
+    );
+}
+
+#[test]
+fn voice_launch_identity_differs_from_stock_and_checks_rom() {
+    let stock = launch(PROFILE, None, 0);
+    let voice_a = launch_voice(0);
+    let voice_b = launch_voice(1);
+    assert_ne!(stock.identity().fingerprint, voice_a.identity().fingerprint);
+    assert_ne!(
+        voice_a.identity().fingerprint,
+        voice_b.identity().fingerprint
+    );
+    assert!(voice_a.positional_scalar_len() > stock.positional_scalar_len());
+
+    let firmware = Firmware {
+        executive: vec![0; 4096].into_boxed_slice(),
+        grom: vec![0; 2048].into_boxed_slice(),
+        extension: None,
+    };
+    let voice_profile = BoardProfile {
+        voice: true,
+        ..PROFILE
+    };
+    assert!(matches!(
+        Machine::power_on(voice_profile, firmware.clone(), None),
+        Err(top_intv::profile::LaunchError::MissingFirmware(
+            top_intv::profile::FirmwareRole::SpeechRom
+        ))
+    ));
+    assert!(matches!(
+        Machine::power_on_with_units(
+            voice_profile,
+            firmware,
+            crate::Units {
+                cartridge: None,
+                speech_rom: Some(vec![0; 1024].into_boxed_slice()),
+            },
+        ),
+        Err(top_intv::profile::LaunchError::MissingFirmware(
+            top_intv::profile::FirmwareRole::SpeechRom
+        ))
+    ));
+}
+
+#[test]
+fn impossible_voice_state_is_refused() {
+    let stock = launch(PROFILE, None, 0);
+    refused(&stock, |s| s.voice = Some(VoiceScalars::COLD));
+
+    let voice = launch_voice(0);
+    refused(&voice, |s| s.voice = None);
+    refused(&voice, |s| {
+        let bad = [0xffu8; VoiceModuleScalars::WIRE_LEN];
+        s.voice
+            .as_mut()
+            .unwrap()
+            .module
+            .get(&mut bad.as_slice())
+            .unwrap();
+    });
+    refused(&voice, |s| {
+        let bad = [0u8; Sp0256::WIRE_LEN];
+        s.voice
+            .as_mut()
+            .unwrap()
+            .speech
+            .get(&mut bad.as_slice())
+            .unwrap();
+    });
+}

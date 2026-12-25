@@ -234,6 +234,7 @@ pub(super) fn save_files(
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         Some(Family::Psx) => Some(crate::launch::psx::save_files(folders, config, key)),
+        Some(Family::Dc) => Some(crate::launch::dc::save_files(folders, config, key)),
         Some(Family::Odyssey) => Some(crate::launch::odyssey::save_files(folders, config, key)),
         Some(Family::Channelf) => Some(crate::launch::channelf::save_files(folders, config, key)),
         Some(Family::N64) => Some(crate::launch::n64::save_files(folders, config, key)),

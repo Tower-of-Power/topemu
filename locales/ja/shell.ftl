@@ -971,7 +971,7 @@ shell-board-source-catalogue-description = カートリッジカタログによ�
 # Context: $source of the board chip's description, lowercase. Room: one clause.
 shell-board-source-file-name-description = ファイル名による指定
 # Context: $source of the board chip's description, lowercase. Room: one clause.
-shell-board-source-detected-description = カートリッジイメージから読み取り
+shell-board-source-detected-description = ゲームイメージから読み取り
 
 ## RetroAchievements status line pill (UX-B1). RA abbreviates RetroAchievements, a service's name.
 
@@ -1100,6 +1100,14 @@ shell-compare-advance = 画面 { $screen }: この画面だけ 1 フレーム進
 shell-compare-needs-pause = 先に一時停止してください。
 # Context: Tooltip of a disabled button, and a short notice, in the moment after time is locked while both games return to where they were. Room: one line.
 shell-compare-rejoining = 両方のゲームを元の場面に戻しています。
+# Context: Name and tooltip of the Same clock button while it is on. Both games have a clock of their own, as in a cartridge. Room: one line.
+shell-compare-clock-on = 同じ時計: 一方のゲームの時計を変えると両方が変わります
+# Context: Name and tooltip of the Same clock button while it is off. Turning it on sets both clocks. Room: one line.
+shell-compare-clock-off = 同じ時計: 両方のゲームの時計をこのコンピューターの時刻に合わせる
+# Context: Tooltip of the disabled Same clock button, and a short notice when a clock could not be changed, while one screen waits. Room: one line.
+shell-compare-clock-waits = 待機中の画面があります。両方の時計を変更できるように、先に再び動かしてください。
+# Context: Message while two games run beside each other with the Same clock button on: one game took a change of the clock and the other did not, so the button went off; $screen is 1 or 2. Room: a paragraph.
+shell-compare-clock-apart = 画面 { $screen } の時計を変更できなかったため、2 つのゲームの時計は同じではなくなりました。
 # Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
 shell-compare-both-pause = 両方の画面: 一時停止
 # Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.

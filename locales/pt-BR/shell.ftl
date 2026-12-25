@@ -978,7 +978,7 @@ shell-board-source-catalogue-description = indicada pelo catálogo de cartuchos
 # Context: $source of the board chip's description, lowercase. Room: one clause.
 shell-board-source-file-name-description = indicada pelo nome do arquivo
 # Context: $source of the board chip's description, lowercase. Room: one clause.
-shell-board-source-detected-description = lida da imagem do cartucho
+shell-board-source-detected-description = lida da imagem do jogo
 
 ## RetroAchievements status line pill (UX-B1). RA abbreviates RetroAchievements, a service's name.
 
@@ -1107,6 +1107,14 @@ shell-compare-advance = Tela { $screen }: Avançar só esta por um quadro
 shell-compare-needs-pause = Pause primeiro.
 # Context: Tooltip of a disabled button, and a short notice, in the moment after time is locked while both games return to where they were. Room: one line.
 shell-compare-rejoining = Os dois jogos ainda estão voltando para onde estavam.
+# Context: Name and tooltip of the Same clock button while it is on. Both games have a clock of their own, as in a cartridge. Room: one line.
+shell-compare-clock-on = Mesmo relógio: mudar o relógio de um jogo muda o dos dois
+# Context: Name and tooltip of the Same clock button while it is off. Turning it on sets both clocks. Room: one line.
+shell-compare-clock-off = Mesmo relógio: ajustar os relógios dos dois jogos para a hora deste computador
+# Context: Tooltip of the disabled Same clock button, and a short notice when a clock could not be changed, while one screen waits. Room: one line.
+shell-compare-clock-waits = Uma tela está esperando. Deixe-a jogar de novo primeiro, para que os dois relógios possam mudar.
+# Context: Message while two games run beside each other with the Same clock button on: one game took a change of the clock and the other did not, so the button went off; $screen is 1 or 2. Room: a paragraph.
+shell-compare-clock-apart = O relógio da tela { $screen } não aceitou a mudança, então os dois jogos não usam mais o mesmo relógio.
 # Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
 shell-compare-both-pause = As duas telas: Pausar
 # Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.

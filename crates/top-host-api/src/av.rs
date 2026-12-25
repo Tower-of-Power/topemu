@@ -206,6 +206,9 @@ pub enum EffectKind {
     Message(Message),
     /// One confirmed Game Boy Printer (`MGB-007`) `PRINT` job (ADR-0025 §7.1, §8).
     GbPrintedPage(GbPrintedPage),
+    /// A program on a Mega CD without a 32X looked for the 32X. Sent once in
+    /// a session. The machine is not changed by it.
+    X32Sought,
 }
 
 /// Canonical integer output of one Game Boy Printer (`MGB-007`) `PRINT` job
