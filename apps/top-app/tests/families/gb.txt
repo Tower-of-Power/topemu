@@ -2,7 +2,7 @@ family gb nintendo.gb layout=GameBoy recording=gb disc=gb
 files gb data/Saves/gb-<key>.sav data/States/gb-<key>.slot1.state
 system nintendo.gb "Nintendo - Game Boy" "Game Boy" GB 86a872 catalog
 page nintendo.gb shader.nintendo.gb layout=GameBoy console=Shared_with_Game_Boy_and_Game_Boy_Color. controls=Shared_with_Game_Boy_and_Game_Boy_Color. enhanced-psg=false
-options nintendo.gb gb.model=auto gb.on_gba=off gb.prefer_cgb=off gb.boot_mode=auto gb.power_on_random=off gb.run_ahead=0 gb.palette=auto gb.lcd.correction=off gb.lcd.blend=off shader=off
+options nintendo.gb gb.model=auto gb.on_gba=off gb.prefer_cgb=off gb.boot_mode=auto gb.power_on_random=off gb.rtc=host gb.run_ahead=0 gb.palette=auto gb.lcd.correction=off gb.lcd.blend=off shader=off
 bios nintendo.gb snes-sgb-bios snes-sgb2-bios gb-dmg gb-mgb gb-dmg0 gb-sgb gb-sgb2
 bios-row gb-dmg "Game Boy (DMG) boot ROM"
 bios-row gb-dmg0 "Game Boy (DMG-0) boot ROM"
