@@ -189,6 +189,9 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
 
     /// New limits, with the part of the history that fits them.
     pub(crate) fn set_limits(&mut self, byte_limit: usize, field_limit: usize) {
+        if byte_limit > self.byte_limit {
+            self.memory_limited = false;
+        }
         self.byte_limit = byte_limit;
         self.field_limit = field_limit;
         self.trim();
