@@ -242,7 +242,7 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
         .map_err(|error| format!("{}: {error}", opts.image.display()))?;
     if let Some((true, path)) = &opts.load {
         let path = path.clone();
-        return play_movie(opts, &image, &path);
+        return play_movie(&opts, &image, &path);
     }
     if let Some((true, path)) = &opts.save {
         let path = path.clone();
@@ -297,7 +297,7 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
     flush(&mut session, LynxSaveStore::Nvram, opts.nvram.as_deref())
 }
 
-fn play_movie(opts: Options, image: &[u8], path: &Path) -> Result<(), String> {
+fn play_movie(opts: &Options, image: &[u8], path: &Path) -> Result<(), String> {
     let bytes = super::read(path)?;
     let movie = BenchMovie::decode(&bytes).map_err(|error| format!("Lynx movie: {error:?}"))?;
     // The runner's check, until `top_runtime::movie` enters
