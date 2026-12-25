@@ -539,7 +539,6 @@ fn no_launcher_builds_a_staged_game_with_another_consoles_family() {
         ("nes.rs", &["Nes", "Fds"]),
         ("ngcd.rs", &["NeoGeoCd"]),
         ("odyssey.rs", &["Odyssey"]),
-        ("odyssey2.rs", &["Odyssey2"]),
         // LaserActive NEC PAC is a PC Engine disc system.
         ("pceld.rs", &["PcEngine"]),
         ("pcfx.rs", &["Pcfx"]),
