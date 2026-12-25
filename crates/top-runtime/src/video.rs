@@ -280,7 +280,7 @@ impl FrameSender {
     }
 
     /// Keep the picture of a made-up field back. It is shown only if the next
-    /// field repeats it.
+    /// field repeats it, or by [`Self::show_held`] if none follows.
     pub(crate) fn hold(&mut self, mut packet: Picture, active_lines: Option<u32>) {
         if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
             return;

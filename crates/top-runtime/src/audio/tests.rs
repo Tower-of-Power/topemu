@@ -501,7 +501,6 @@ fn the_status_reports_the_pitch_that_can_be_heard_and_not_the_law() {
     at(700, Recovering, 0.001, Recovering);
     at(949, Recovering, 0.001, Recovering);
     at(950, Recovering, 0.001, Dynamic);
-    assert!(audio.correction.abs() < f64::EPSILON);
 }
 
 /// Frames per device pull to try.

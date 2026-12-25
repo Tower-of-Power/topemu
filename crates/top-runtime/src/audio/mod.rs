@@ -77,7 +77,9 @@
 //! `PitchChanging` and `Recovering` are reported while the playback pitch is
 //! off by more than [`AUDIBLE`], which is what fill control alone may do at
 //! any time without a report. After that, the report ends once the pitch has
-//! stayed within [`INAUDIBLE`] for [`AudioConfig::hold`]. A machine that is
+//! stayed within [`INAUDIBLE`] for [`AudioConfig::hold`]. `Recovering` also
+//! covers a law that is back to `Dynamic` while the rest of its stronger
+//! correction still glides back (rule 6). A machine that is
 //! really slow passes `AUDIBLE` with the first field that is stretched for it.
 //!
 //! The constants were chosen on a model of this loop and are not yet backed

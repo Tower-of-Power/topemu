@@ -995,7 +995,7 @@ fn at_two_refreshes_per_field_the_debt_is_counted_in_fields() {
     let run = play(ratio(120, 1), 48_000, 1200, EMULATE, &one_in(100));
     let shown = run.status.pictures.refresh;
     assert_eq!(shown.missed, 12);
-    assert!((5..=6).contains(&shown.made_up), "{shown:?}");
+    assert_eq!(shown.made_up, 6, "{shown:?}");
     assert_eq!(run.reported, 0);
 }
 

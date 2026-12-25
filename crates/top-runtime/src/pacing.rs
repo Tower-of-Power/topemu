@@ -176,8 +176,8 @@ pub(crate) fn cadence_locks(refresh: Ratio, declared: Ratio, hz: Ratio, sum: u64
     multiple.is_some() && multiple == refresh_multiple(refresh, declared)
 }
 
-/// Console fields of debt that are still paid. A choice: 50 ms, the lateness at
-/// which the timer gives up its deadline too ([`SLIP_LIMIT`]).
+/// Console fields of debt that are still paid. A choice: 50 ms at 60 Hz, the
+/// lateness at which the timer gives up its deadline too ([`SLIP_LIMIT`]).
 const DEBT_LIMIT: i64 = 3;
 /// Recent fields whose cost says whether two fit in one present.
 const COST_FIELDS: usize = 16;
@@ -192,11 +192,12 @@ pub struct RefreshActivity {
     /// The refresh the shell reported for synchronized pacing, in thousandths
     /// of a hertz. `None` while it reports none.
     pub display_mhz: Option<u64>,
-    /// Display refreshes that went by without the picture due on them.
+    /// Display refreshes that went by without the picture due on them. A
+    /// present that comes back early takes its share off again.
     pub missed: u64,
     /// Fields run in addition to make up for them.
     pub made_up: u64,
-    /// Fields of guest time given up as too many to make up.
+    /// Whole fields of guest time given up as too many to make up.
     pub dropped: u64,
 }
 
@@ -227,7 +228,7 @@ struct RefreshDebt {
     /// Host time between two presents.
     span: Duration,
     costs: VecDeque<Duration>,
-    /// When the last field was made up.
+    /// When the last field to make up for one started.
     paid: Option<Duration>,
 }
 
@@ -339,14 +340,22 @@ impl VsyncPacer {
         self.debt.cost(cost);
     }
 
-    /// Take one field off the debt, if one is owed and two fields fit.
-    pub(crate) fn make_up(&mut self, now: Duration) -> bool {
+    /// Whether a field is owed and two of them fit. The caller then runs one
+    /// and calls [`Self::made_up`] if it finished.
+    pub(crate) fn owes_field(&mut self, now: Duration) -> bool {
         let due = self.debt.due();
         if due {
-            self.debt.owed -= self.debt.interval;
             self.debt.paid = Some(now);
         }
         due
+    }
+
+    /// Take the field that ran off the debt. A new timeline that started
+    /// meanwhile has none left to take it from.
+    pub(crate) fn made_up(&mut self) {
+        if self.debt.interval > 0 && self.debt.owed >= self.debt.interval {
+            self.debt.owed -= self.debt.interval;
+        }
     }
 
     /// The one-second speed still holds a field that was made up.

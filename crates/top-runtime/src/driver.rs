@@ -2093,12 +2093,17 @@ impl Driver<'_> {
         if self.status.pacing != PacingMode::Vsync
             || self.stepping.is_some()
             || self.gdb_stepping()
-            || !self.vsync.make_up(now)
+            || !self.vsync.owes_field(now)
         {
             return true;
         }
-        self.io.video.refresh.made_up += 1;
+        let field = self.field;
         self.run_turn(false, true);
+        // The end of a movie, for one, takes the turn without a field.
+        if self.field != field {
+            self.vsync.made_up();
+            self.io.video.refresh.made_up += 1;
+        }
         let next = !self.status.paused && self.status.pacing == PacingMode::Vsync;
         if !next {
             self.io.video.show_held();
