@@ -508,9 +508,11 @@ impl PortStatus {
     /// The device in a port of the console, or in a socket of that device.
     #[must_use]
     pub fn device(&self, path: top_host_api::DevicePath) -> Option<u32> {
-        if let [socket @ 1.., 0, 0] = path.sockets {
+        if let [socket, 0, 0] = path.sockets
+            && let Some(socket) = usize::from(socket).checked_sub(1)
+        {
             let units = self.units.get(usize::try_from(path.port).ok()?)?;
-            return *units.get(usize::from(socket) - 1)?;
+            return *units.get(socket)?;
         }
         *self.devices.get(Self::port(path)?)?
     }
