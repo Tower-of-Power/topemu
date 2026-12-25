@@ -15,7 +15,7 @@ pub const STEP_MAX: i32 = 24_576;
 /// Step scale by magnitude, in 64ths (OPNB spec §8.3).
 pub const STEP_SCALE: [i32; 8] = [57, 57, 57, 57, 77, 102, 128, 153];
 
-#[inline(always)]
+#[inline]
 fn step_in_range(accum: i16, step: i32, nibble: u8) -> (i16, i32) {
     let magnitude = usize::from(nibble & 7);
     let change = (2 * i32::from(nibble & 7) + 1) * step / 8;
