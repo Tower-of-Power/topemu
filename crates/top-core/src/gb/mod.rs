@@ -52,7 +52,7 @@ use top_sm83::{Completion, Dormant, Effect, Inputs, Kind, Proposal, Registers, S
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Slot, StateError, Stateful, Synced, file::PowerOn,
 };
-use top_time::{DomainId, GbTimebase, Time};
+use top_time::{DomainId, GbTimebase, Time, civil::CivilTime};
 
 use crate::{
     Composition, Exec, Execution, Inspect, MachineOwner, Play, Resource, ResourceTable, Rewind,
@@ -813,15 +813,11 @@ impl GbExt for System<Gb> {
         )
     }
 
-    fn gb_import_durable(
-        &mut self,
-        data: &[u8],
-        host_epoch: Option<u64>,
-    ) -> Result<DurableImport, CartError> {
+    fn gb_import_durable(&mut self, data: &[u8]) -> Result<DurableImport, CartError> {
         if self.cut() != Time::gb(0) || self.state().canonical().is_err() {
             return Err(CartError::InvalidImportCut);
         }
-        seed_cart(self, |cart| cart.import_durable(data, host_epoch))
+        seed_cart(self, |cart| cart.import_durable(data))
     }
 
     fn gb_import_sram(&mut self, data: &[u8]) -> Result<SramImport, CartError> {
@@ -829,6 +825,14 @@ impl GbExt for System<Gb> {
             return Err(CartError::InvalidImportCut);
         }
         Ok(seed_cart(self, |cart| cart.import_sram(data)))
+    }
+
+    fn gb_set_rtc_date(&mut self, date: CivilTime) -> Result<(), CartError> {
+        if self.cut() != Time::gb(0) || self.state().canonical().is_err() {
+            return Err(CartError::InvalidRtcCut);
+        }
+        seed_cart(self, |cart| cart.set_rtc_date(date));
+        Ok(())
     }
 
     fn gb_set_rtc_start(&mut self, start: RtcSnapshot) -> Result<(), CartError> {

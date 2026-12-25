@@ -566,6 +566,7 @@ pub enum HostEventKind {
     /// Press a key of the cassette deck at the event tick: the Atari 2600
     /// Supercharger's tape. Movies and netplay record it like any other input.
     AtariTape(TapeKey),
+    /// Retired: decoded, never sent (ADR-0069 §7.3).
     /// Initial normalized RTC seed/anchor at a Game Boy session's start cut
     /// (ADR-0025 §7.1). `seat` is `0` in standalone or `0`/`1` in a linked
     /// pair; `epoch_seconds` is the host-normalized Unix timestamp in seconds
@@ -574,6 +575,7 @@ pub enum HostEventKind {
         seat: u8,
         epoch_seconds: u64,
     },
+    /// Retired: decoded, never sent (ADR-0069 §7.3).
     /// One stamped offline RTC catch-up delta applied on Game Boy reopen
     /// before first guest execution (ADR-0025 §7.1). `elapsed_seconds` is the
     /// clamped non-negative advance and `anchor_seconds` is the resulting

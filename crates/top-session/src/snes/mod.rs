@@ -65,6 +65,7 @@ use top_host_api::{
     OptionDef, OptionSet, OptionValue, PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio,
     ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
     StateSource, StateToken, Time, VideoOut,
+    clock::{CivilTime, ClockChoice},
 };
 use top_state::file::{FillProfile, LoadReport};
 
@@ -336,7 +337,7 @@ pub struct SnesSgbBoot<'a> {
     pub gb_boot: BootSource,
     pub gb_rom: Box<[u8]>,
     /// Optional durable GB save image. `boot_with_sgb*` imports with
-    /// `host_epoch: None` (deterministic); callers needing host RTC catch-up
+    /// a fixed date (deterministic); callers whose clock follows the host
     /// should pass `None` here and call [`SnesSession::import_sgb_save`].
     pub gb_save_ram: Option<&'a [u8]>,
     pub power: PowerOnPolicy,
@@ -798,9 +799,13 @@ impl SnesSession {
             .is_some_and(|id| id.gb_cart_battery);
         let mut session = Self::from_system(system, battery_backed);
         if let Some(save) = gb_save_ram {
-            session.import_sgb_save(save, None).map_err(|err| {
-                SnesBootError::Machine(BootError::Sgb(SgbBootError::Gb(GbPowerOnError::Cart(err))))
-            })?;
+            session
+                .import_sgb_save(save, ClockChoice::Fixed(CivilTime::Y2000))
+                .map_err(|err| {
+                    SnesBootError::Machine(BootError::Sgb(SgbBootError::Gb(GbPowerOnError::Cart(
+                        err,
+                    ))))
+                })?;
         }
         session.machine_altering_options = machine_altering_options;
         session.refresh_identity();

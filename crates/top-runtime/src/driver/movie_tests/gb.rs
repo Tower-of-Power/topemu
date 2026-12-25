@@ -6,19 +6,19 @@
 use sha2::{Digest as _, Sha256};
 use top_core::{
     System,
-    gb::{
-        BootSource, GbCartConfig, GbConfig, GbExt, GbProfile, MONO_BOOT_LEN, MapperKind,
-        RtcSnapshot,
-    },
+    gb::{BootSource, GbCartConfig, GbConfig, GbExt, GbProfile, MONO_BOOT_LEN, MapperKind},
 };
-use top_host_api::{GB_CAMERA_PIXELS, HostEvent, HostEventKind, Time};
+use top_host_api::{
+    GB_CAMERA_PIXELS, HostEvent, HostEventKind, Time,
+    clock::{ClockChoice, HostInstant},
+};
 use top_session::GbSession;
 use top_workbench::DigestScheme;
 
 use super::*;
 use crate::launch::gb::{
-    BOOT_CLASS, BOOT_ROM, CARTRIDGE, GbDesktop, GbLaunchParams, GbLcdCorrection, GbMedia,
-    GbPalette, GbPresentation, GbScreen, PROFILE, SEED, from_manifest, from_movie,
+    BOOT_CLASS, BOOT_ROM, CARTRIDGE, FIXED_CLOCK, GbDesktop, GbLaunchParams, GbLcdCorrection,
+    GbMedia, GbPalette, GbPresentation, GbScreen, PROFILE, SEED, from_manifest, from_movie,
     inspect_cartridge, parse_custom_palette,
 };
 
@@ -325,9 +325,8 @@ fn gb_desktop_movie_records_and_replays() {
         custom_palette: parsed,
         palette_auto: false,
         run_ahead: 0,
-        use_host_rtc_epoch: false,
     };
-    let desktop = GbDesktop::open(params, bytes.clone(), None, None).unwrap();
+    let desktop = GbDesktop::open(params, bytes.clone(), None, FIXED_CLOCK).unwrap();
     let clock = VirtualClock::default();
     let mut recorder = rig(&clock, desktop, None);
     record_gb(&mut recorder);
@@ -418,9 +417,7 @@ fn rtc_inputs_refuse_recording() {
     let clock = VirtualClock::default();
 
     let mut seeded = boot_dmg(&bytes);
-    seeded
-        .set_rtc_start(RtcSnapshot::default(), Some(EPOCH))
-        .unwrap();
+    seeded.start_clock(FIXED_CLOCK).unwrap();
     assert!(seeded.manifest_consoles().is_none());
     let mut rig_seeded = rig(&clock, seeded, None);
     assert_eq!(
@@ -437,7 +434,15 @@ fn rtc_inputs_refuse_recording() {
     footer[20] = 12;
     footer[40..48].copy_from_slice(&EPOCH.to_le_bytes());
     save.extend(footer);
-    reopened.import_save(&save, Some(EPOCH + 70)).unwrap();
+    reopened
+        .import_save(
+            &save,
+            ClockChoice::Host(HostInstant {
+                utc: EPOCH + 70,
+                offset_seconds: 0,
+            }),
+        )
+        .unwrap();
     assert!(reopened.manifest_consoles().is_none());
 }
 

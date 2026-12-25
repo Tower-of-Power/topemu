@@ -51,6 +51,7 @@ use top_host_api::{
     HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
     OptionCategory, OptionDef, OptionSet, OptionValue, PortSet, Probe, ResetKind, RunControl,
     RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time,
+    clock::{CivilTime, ClockChoice},
 };
 use top_session::{
     WriteAck,
@@ -255,7 +256,7 @@ pub fn from_manifest(
     session.record_boot_firmware(boot_firmware);
     if let Some(save) = save {
         session
-            .import_save(save, None)
+            .import_save(save, FIXED_CLOCK)
             .map_err(ReplayLaunchError::SaveImport)?;
     }
     let live = movie::seat_manifest(&mut session, &row.system, &[])
@@ -1418,8 +1419,10 @@ pub struct GbLaunchParams {
     pub custom_palette: [[u8; 3]; 4],
     pub palette_auto: bool,
     pub run_ahead: u8,
-    pub use_host_rtc_epoch: bool,
 }
+
+/// The start of a fixed clock, and of a program without a host clock.
+pub const FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
 
 /// Desktop Game Boy runtime wrapper owning [`GbSession`], custom user palette
 /// presentation overrides, host RTC epoch updates, and movie helpers.
@@ -1428,13 +1431,13 @@ pub struct GbDesktop {
     presentation: GbPresentation,
     custom_palette: [[u8; 3]; 4],
     palette_auto: bool,
-    use_host_rtc_epoch: bool,
     last_import: Option<DurableImport>,
 }
 
 impl GbDesktop {
     /// Power on a Game Boy session from validated launch parameters and an
-    /// optional existing battery save image read by the runtime.
+    /// optional existing battery save image read by the runtime. `clock` says
+    /// where the clock of the cartridge starts.
     ///
     /// # Errors
     /// Returns [`GbLaunchError::PowerOn`] or [`GbLaunchError::SaveImport`] if
@@ -1443,7 +1446,7 @@ impl GbDesktop {
         params: GbLaunchParams,
         mut rom: Vec<u8>,
         initial_save: Option<&[u8]>,
-        host_epoch: Option<u64>,
+        clock: ClockChoice,
     ) -> Result<Self, GbLaunchError> {
         rom.truncate(params.board.rom_bytes);
         let config = GbConfig {
@@ -1462,21 +1465,12 @@ impl GbDesktop {
         .map_err(|error| GbLaunchError::PowerOn(error.to_string()))?;
         let mut session = GbSession::from_system(system);
         session.record_boot_firmware(boot_firmware);
-        let epoch = if params.use_host_rtc_epoch {
-            host_epoch.or_else(now_unix_seconds)
-        } else {
-            host_epoch
-        };
-        let last_import = if let Some(bytes) = initial_save {
-            Some(
-                session
-                    .import_save(bytes, epoch)
-                    .map_err(|error| GbLaunchError::SaveImport(format!("{error:?}")))?,
-            )
-        } else {
-            None
-        };
-        session.set_save_epoch(epoch);
+        let last_import = match initial_save {
+            Some(bytes) => session.import_save(bytes, clock).map(Some),
+            None => session.start_clock(clock).map(|()| None),
+        }
+        .map_err(|error| GbLaunchError::SaveImport(format!("{error:?}")))?;
+        session.set_save_epoch(now_unix_seconds());
         let _ = session.set_presentation(params.presentation);
         if params.run_ahead > 0 {
             let _ = session.set_run_ahead(params.run_ahead.min(2));
@@ -1486,7 +1480,6 @@ impl GbDesktop {
             presentation: params.presentation,
             custom_palette: params.custom_palette,
             palette_auto: params.palette_auto,
-            use_host_rtc_epoch: params.use_host_rtc_epoch,
             last_import,
         })
     }
@@ -1773,11 +1766,14 @@ impl RuntimeSession for GbDesktop {
     }
 
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
-        if self.use_host_rtc_epoch {
-            self.session.set_save_epoch(now_unix_seconds());
-        }
+        self.session.set_save_epoch(now_unix_seconds());
         let write = self.session.take_save_write()?;
         Some((write.id(), write.into_bytes()))
+    }
+
+    fn save_clock_at(&mut self, _seat: top_session::GgSeat) {
+        self.session.set_save_epoch(now_unix_seconds());
+        self.session.save_clock();
     }
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
@@ -2060,7 +2056,7 @@ pub(crate) mod tests {
             boot: BootSource::DeterministicHandover,
         };
         let mut session = GbSession::boot(config, rom.clone().into(), NonZeroU64::MIN).unwrap();
-        session.import_save(&save, None).unwrap();
+        session.import_save(&save, FIXED_CLOCK).unwrap();
         let row = movie::seat_manifest(&mut session, "gb", &[]).unwrap();
         assert_eq!(row.consoles[0].durable[0].bytes, save);
         assert!(row.consoles[0].firmware.is_empty());
@@ -2111,9 +2107,8 @@ pub(crate) mod tests {
             custom_palette: DEFAULT_CUSTOM_PALETTE,
             palette_auto: true,
             run_ahead: 0,
-            use_host_rtc_epoch: false,
         };
-        let mut desktop = GbDesktop::open(params.clone(), rom.clone(), None, None).unwrap();
+        let mut desktop = GbDesktop::open(params.clone(), rom.clone(), None, FIXED_CLOCK).unwrap();
         {
             let probe = desktop.probe().expect("full GB debugger probe");
             assert!(probe.gb_ppu_view().is_ok());
@@ -2150,7 +2145,7 @@ pub(crate) mod tests {
             RunOutcome::Stopped(_)
         ));
 
-        let mut locked = GbDesktop::open(params, rom, None, None).unwrap();
+        let mut locked = GbDesktop::open(params, rom, None, FIXED_CLOCK).unwrap();
         locked.session_mut().set_integrity_mode(true);
         assert!(locked.probe().is_none());
     }

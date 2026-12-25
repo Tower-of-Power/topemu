@@ -3,6 +3,7 @@
 //! Canonical pixels and PCM are retained across exact stops. The presenter
 //! and confirmed battery writer consume independent copies of retained output.
 
+mod clock;
 mod debug;
 mod host;
 mod peripherals;
@@ -21,10 +22,11 @@ pub use crate::debug::gb::{
     PPU as GB_PPU, ROM as GB_ROM, SM83 as GB_SM83, SRAM as GB_SRAM, VRAM as GB_VRAM,
     WRAM as GB_WRAM, format_gb_banked_address,
 };
+pub use clock::{CartClock, CartSeat};
+pub(crate) use saves::encode_save;
 pub use saves::{
     GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode, gb_eeprom_interchange,
 };
-pub(crate) use saves::{initial_snapshot, normalize};
 pub use state::GbCheckpoint;
 pub use video::{GbLcdCorrection, GbPalette, GbPresentation, GbScreen};
 
@@ -39,7 +41,7 @@ use top_core::{
 };
 use top_host_api::{
     CoreInfo, DebugError, EventError, ExecutionPhase, HostEventKind, Level, PortDevice, StateError,
-    Time,
+    Time, clock::ClockStart,
 };
 
 use crate::{FrameDigests, IntegrityClaim, IntegrityGate, debug::gb_apu::ApuTap};
@@ -77,9 +79,8 @@ pub struct GbSession {
     barcode_rewind: Vec<(Time, top_core::gb::BarcodeBoyState)>,
     /// Identity of the boot ROM supplied at launch (ADR-0042 §2.4).
     boot_firmware: GbBootFirmware,
-    rtc: RtcInputs,
+    clock: CartClock,
     saves: saves::Saves,
-    writer_epoch: Option<u64>,
     save_key: Option<alloc::string::String>,
     cheats: top_cheats::Patches,
     gate: IntegrityGate,
@@ -94,19 +95,6 @@ struct Prediction {
     slot: Slot<Machine>,
     capture: Capture,
     picture: Picture,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct RtcInputs {
-    start: Option<u64>,
-    reopen: Option<(u64, u64)>,
-}
-
-impl RtcInputs {
-    fn anchor(self) -> u64 {
-        self.reopen
-            .map_or_else(|| self.start.unwrap_or(0), |(_, anchor)| anchor)
-    }
 }
 
 impl GbSession {
@@ -170,10 +158,10 @@ impl GbSession {
     }
 
     /// Whether the session has RTC start or reopen inputs. Until ADR-0069 §6
-    /// M1 and steps 7–9 land, such sessions cannot produce a replay manifest.
+    /// M1 and steps 8–9 land, such sessions cannot produce a replay manifest.
     #[must_use]
     pub const fn has_rtc_inputs(&self) -> bool {
-        self.rtc.start.is_some() || self.rtc.reopen.is_some()
+        self.clock.record().is_some()
     }
 
     /// Whether a peripheral without a `HostEventKind` wire tag is active
@@ -233,9 +221,8 @@ impl GbSession {
             rewind: None,
             barcode_rewind: Vec::new(),
             boot_firmware,
-            rtc: RtcInputs::default(),
+            clock: CartClock::default(),
             saves: saves::Saves::default(),
-            writer_epoch: None,
             save_key,
             cheats: top_cheats::Patches::new(),
             gate: IntegrityGate::default(),
@@ -341,41 +328,19 @@ impl GbSession {
         &self.cheats
     }
 
-    /// The epoch retained by the normalized RTC input timeline.
+    /// Where the clock of the cartridge started. `None` without a clock.
     #[must_use]
-    pub fn rtc_anchor(&self) -> Option<u64> {
-        let anchor = self.rtc.anchor();
-        (anchor != 0).then_some(anchor)
-    }
-
-    /// Apply a caller-supplied normalized initial MBC3/MBC30 RTC seed.
-    ///
-    /// # Errors
-    /// Refuses invalid clock registers, noninitial cuts and locked sessions.
-    pub fn set_rtc_start(
-        &mut self,
-        start: top_core::gb::RtcSnapshot,
-        epoch: Option<u64>,
-    ) -> Result<(), EventError> {
-        self.gate.check()?;
-        if self.cut().edge != 0 || self.rtc.start.is_some() {
-            return Err(EventError::Refused);
-        }
-        self.system
-            .gb_set_rtc_start(start)
-            .map_err(|_| EventError::Unsupported)?;
-        self.rtc.start = Some(epoch.unwrap_or(0));
-        self.saves.rtc_seeded(epoch);
-        self.rewind = None;
-        Ok(())
+    pub const fn clock_start(&self) -> Option<&ClockStart> {
+        self.clock.record()
     }
 
     /// Mark a fresh official-firmware boot as operating under the supplied
     /// ADR-0005 integrity claim (`Hardcore`, `Ranked`, or `Verify`).
     ///
     /// # Errors
-    /// Refuses unqualified firmware, active cheats, run-ahead, custom RTC
-    /// start, or a tainted launch.
+    /// Refuses unqualified firmware, active cheats, run-ahead, a tainted
+    /// launch, and a clock that the player set by hand, which only `Verify`
+    /// admits (ADR-0069 I2).
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
         if self.debug.attached() {
             return Err(DebugError::IntegrityRequiresColdBoot);
@@ -386,7 +351,7 @@ impl GbSession {
             class,
             !self.cheats.is_empty(),
             self.run_ahead.is_some(),
-            self.rtc.start.is_some(),
+            self.clock.entered() && claim != IntegrityClaim::Verify,
         )?;
         self.debug.apu = crate::debug::gb_apu::ApuMonitor::default();
         self.gate.enter(claim);
@@ -743,14 +708,14 @@ const fn check_claim_eligibility(
     class: BootClass,
     has_cheats: bool,
     has_run_ahead: bool,
-    has_rtc_start: bool,
+    has_entered_clock: bool,
 ) -> Result<(), DebugError> {
     if !class.claim_eligible() {
         return Err(DebugError::IntegrityOption(
             "Game Boy integrity claims require an official boot ROM.",
         ));
     }
-    if has_cheats || has_run_ahead || has_rtc_start {
+    if has_cheats || has_run_ahead || has_entered_clock {
         return Err(DebugError::IntegrityOption(
             "Game Boy claim requires stock launch inputs.",
         ));

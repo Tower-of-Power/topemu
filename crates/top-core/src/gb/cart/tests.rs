@@ -387,11 +387,10 @@ fn huc3_commits_mailbox_ticks_clock_and_emits_tone() {
     assert_eq!(huc_command(&mut device, 0x10), 0x92);
 
     let epoch = 1_800_000_000;
-    let encoded = device.durable_snapshot().unwrap().encode(epoch).unwrap();
+    let encoded = device.durable_now().encode(epoch).unwrap();
     let mut loaded = cart(MapperKind::Huc3, 128, 32768, true);
-    let report = loaded.import_durable(&encoded, Some(epoch - 5)).unwrap();
-    assert_eq!(report.warning, Some(RtcWarning::ClockRegression));
-    assert_eq!(report.anchor, Some(epoch - 5));
+    let report = loaded.import_durable(&encoded).unwrap();
+    assert_eq!((report.warning, report.stamp), (None, Some(epoch)));
     assert_eq!(loaded.scalars.huc.mcu, device.scalars.huc.mcu);
     assert_eq!(loaded.ram_bytes(), device.ram_bytes());
     assert!(!loaded.battery_dirty());
@@ -452,9 +451,9 @@ fn tama5_banks_saves_and_rolls_over_leap_day() {
     let encoded = device.durable_snapshot().unwrap().encode(epoch).unwrap();
     assert_eq!(encoded.len(), 72);
     let mut loaded = cart(MapperKind::Tama5, 32, 32, true);
-    loaded
-        .import_durable(&encoded, Some(epoch + 86400))
-        .unwrap();
+    loaded.import_durable(&encoded).unwrap();
+    loaded.advance_rtc_offline(86400);
+    assert!(!loaded.battery_dirty());
     assert_eq!(loaded.ram_bytes()[31], 0xc7);
     assert_eq!(loaded.scalars.tama5.clock.pages[7..10], [1, 0, 3]);
     tama_command(&mut loaded, 2, 0, 0);
@@ -518,14 +517,14 @@ fn mbc6_split_banks_and_flash_page_survive_a_savestate() {
     synced.sys.write_rom(0x6000, 0xf0);
     let encoded = synced.sys.durable_snapshot().unwrap().encode(0).unwrap();
     let mut copy = cart(MapperKind::Mbc6, 64, 32768, true);
-    copy.import_durable(&encoded, None).unwrap();
+    copy.import_durable(&encoded).unwrap();
     assert_eq!(copy.ram_bytes()[0x4001], 0x54);
     assert_eq!(copy.flash_and_hidden()[17 * 0x2000], 0x37);
     let mut invalid = saved;
     invalid.mbc6.rom_banks[0] = 128;
     assert_eq!(synced.sys.restore(&invalid), Err(StateError::InvalidScalar));
     assert_eq!(
-        copy.import_durable(&encoded[..encoded.len() - 1], None),
+        copy.import_durable(&encoded[..encoded.len() - 1]),
         Err(CartError::InvalidDurableSave)
     );
 }
@@ -1197,4 +1196,111 @@ fn mbc7_state_restores_partial_program_and_pending_tilt() {
     assert_eq!(microwire_read(&mut synced.sys, 0xff), 0x8743);
     synced.sys.write_ram(0xa010, 0xaa);
     assert_eq!(mbc7_axes(&synced.sys), [0x8390, 0x8010]);
+}
+
+#[test]
+fn only_a_set_date_or_a_changed_setting_makes_a_clock_dirty() {
+    type Step = (fn(&mut GbCart), u32, bool);
+    fn huc_write(device: &mut GbCart, index: u8, value: u8) {
+        huc_seek(device, index);
+        huc_command(device, 0x30 | value);
+    }
+    let mbc3: &[Step] = &[
+        (|c| write_clock(c, 8, 0), 1, true),
+        (|c| write_clock(c, 12, 0), 0, false),
+        (|c| write_clock(c, 12, 0x40), 0, true),
+        (|c| write_clock(c, 12, 0x40), 0, false),
+        // It starts again after it stood still.
+        (|c| write_clock(c, 12, 0), 1, true),
+        (|c| write_clock(c, 12, 1), 1, true),
+        (
+            |c| {
+                c.write_rom(0x6000, 0);
+                c.write_rom(0x6000, 1);
+            },
+            0,
+            false,
+        ),
+    ];
+    let huc3: &[Step] = &[
+        // The copy on its way in or out, then the counters.
+        (|c| huc_write(c, 0, 3), 0, false),
+        (|c| _ = huc_command(c, 0x60), 0, false),
+        (|c| _ = huc_command(c, 0x61), 1, true),
+        (|c| huc_write(c, 0x10, 0), 1, true),
+        (|c| huc_write(c, 0x26, 2), 0, true),
+        (|c| huc_write(c, 0x26, 2), 0, false),
+    ];
+    let tama5: &[Step] = &[
+        (|c| tama_command(c, 2, 4, 0x30), 1, true),
+        (|c| tama_command(c, 4, 0, 0x08), 1, true),
+        (|c| tama_command(c, 2, 0, 0), 0, false),
+        // The 12 or 24 hours at midnight read the same.
+        (|c| tama_command(c, 4, 2, 0x0a), 0, true),
+        (|c| tama_command(c, 4, 4, 0x52), 0, true),
+        (|c| tama_command(c, 2, 1, 0), 1, true),
+    ];
+    for (mapper, rom, ram, steps) in [
+        (MapperKind::Mbc3Rtc, 2, 0, mbc3),
+        (MapperKind::Huc3, 128, 32768, huc3),
+        (MapperKind::Tama5, 32, 32, tama5),
+    ] {
+        let mut device = cart(mapper, rom, ram, true);
+        device.write_rom(0, 0x0a);
+        for (index, &(step, dates, dirty)) in steps.iter().enumerate() {
+            let before = device.date_writes();
+            step(&mut device);
+            assert_eq!(device.date_writes() - before, dates, "{mapper:?} {index}");
+            assert_eq!(device.battery_dirty(), dirty, "{mapper:?} {index}");
+            device.confirm_battery();
+            device.tick_rtc(90 * SECOND);
+            device.advance_rtc_offline(86400);
+            assert!(!device.battery_dirty(), "{mapper:?} {index} ticked");
+            // A restore of a state sees a set date, and no ticks.
+            let now = device.scalars();
+            device.restore(&now).unwrap();
+            assert!(!device.battery_dirty(), "{mapper:?} {index} restored");
+        }
+        let now = device.scalars();
+        steps[0].0(&mut device);
+        device.confirm_battery();
+        device.restore(&now).unwrap();
+        assert_eq!(device.battery_dirty(), steps[0].1 != 0, "{mapper:?}");
+    }
+}
+
+#[test]
+fn only_tama5_takes_a_date() {
+    // 2023-11-14 22:13:20, a Tuesday.
+    let date = CivilTime::new(1_700_000_000).unwrap();
+    let mut device = cart(MapperKind::Tama5, 32, 32, true);
+    device.set_rtc_date(date);
+    let pages = device.scalars.tama5.clock.pages;
+    assert_eq!(pages[..13], [0, 2, 3, 1, 2, 2, 2, 4, 1, 1, 1, 3, 2]);
+    assert_eq!(pages[0x1b], 3);
+    assert_eq!((device.date_writes(), device.battery_dirty()), (1, true));
+    let mut device = cart(MapperKind::Mbc3Rtc, 2, 0, true);
+    let before = device.scalars();
+    device.set_rtc_date(date);
+    assert_eq!(device.scalars(), before);
+}
+
+#[test]
+fn the_count_of_date_writes_wraps_inside_a_valid_state() {
+    let last = u32::try_from(SECOND - 1).unwrap();
+    let mut device = cart(MapperKind::Tama5, 32, 32, true);
+    device.set_rtc_date(CivilTime::Y2000);
+    device.scalars.rtc_start.as_mut().unwrap().phase = last;
+    assert_eq!(device.date_writes(), last);
+    let config = device.config();
+    GbCart::validate(&device.scalars(), &config).unwrap();
+    device.set_rtc_date(CivilTime::Y2000);
+    assert_eq!(device.date_writes(), 0);
+    GbCart::validate(&device.scalars(), &config).unwrap();
+
+    // Only a cartridge with a clock has the record.
+    let plain = cart(MapperKind::Mbc3, 2, 0, true);
+    let mut state = plain.scalars();
+    state.rtc_start = Some(RtcSnapshot::ZERO);
+    assert!(GbCart::validate(&state, &plain.config()).is_err());
 }
