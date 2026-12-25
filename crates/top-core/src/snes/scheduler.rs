@@ -1526,12 +1526,13 @@ fn count_pass(system: &mut System<Snes>) {
 }
 
 /// Run to an exact exclusive cut using the bit-exact Play fast path.
-pub(super) fn run_play_fast(
+pub(super) fn run_play_fast<H: Hooks>(
     system: &mut System<Snes>,
     target: Time,
     video: &mut super::video::DirectVideoSink<'_, '_>,
     pcm: &mut alloc::vec::Vec<SnesSample>,
     pcm_stereo: &mut alloc::vec::Vec<[i16; 2]>,
+    hooks: H,
 ) -> StopOutcome {
     let from = system.cut();
     let grid = system.machine().board.clocks();
@@ -1548,7 +1549,7 @@ pub(super) fn run_play_fast(
     let mut pass = access.begin_pass();
     let result = pass
         .machine_mut()
-        .run_play_fast(target, video, pcm, pcm_stereo);
+        .run_play_fast(target, video, pcm, pcm_stereo, hooks);
     let (Ok(cut) | Err((cut, _))) = result;
     pass.commit(cut);
     if cut != from {
