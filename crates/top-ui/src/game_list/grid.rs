@@ -285,10 +285,15 @@ pub(super) fn paint_tile(
                     next_left += badge.size().x + space::XS;
                 }
             }
-            if game.details.sgb_enhanced {
-                let sgb_chip = Chip::new("SGB", Tone::Accent).small().layout(&clipped);
-                if next_left + sgb_chip.size().x <= chip.right() {
-                    sgb_chip.paint(&clipped, pos2(next_left, line));
+            let flag = if game.details.sgb_enhanced {
+                Some("SGB".to_owned())
+            } else {
+                game.details.flag_badge()
+            };
+            if let Some(flag) = flag {
+                let flag = Chip::new(&flag, Tone::Accent).small().layout(&clipped);
+                if next_left + flag.size().x <= chip.right() {
+                    flag.paint(&clipped, pos2(next_left, line));
                 }
             }
         }
