@@ -734,7 +734,7 @@ impl Machine {
         let sample = self.converter.take_second().or_else(|| {
             if !self.board.display.batch.is_empty() && self.board.ai.count != 0 {
                 self.board
-                    .settle_display_if(self.board.ai.address[0], 4, workers);
+                    .settle_display_if(self.board.ai.address[0], 8, workers);
             }
             let (samples, interrupt) = self.board.ai.fetch(&mut self.board.ram)?;
             self.board.mi.signal(Source::Ai, interrupt);

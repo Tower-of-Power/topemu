@@ -334,6 +334,7 @@ impl BatchQueue {
     }
 
     /// Whether no lines are queued.
+    #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
@@ -341,6 +342,7 @@ impl BatchQueue {
 
     /// Whether `[address, address + len)` overlaps any queued colour or depth
     /// byte range (Q3.1, Q3.2, Q3.4).
+    #[inline]
     #[must_use]
     pub fn touches(&self, address: u32, len: u32) -> bool {
         if self.lines.is_empty() || len == 0 {

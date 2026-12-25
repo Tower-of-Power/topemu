@@ -588,9 +588,8 @@ impl Rasterizer {
         self.next = line.unwrap_or_default();
     }
 
-    /// Draws one line, or queues it in `batch` when eligible and `workers` has
-    /// more than one slot. Returns its cost in RCP clocks, or `None` when the
-    /// primitive has no more lines.
+    /// Draws one line, or queues it in `batch` when eligible. Returns its cost
+    /// in RCP clocks, or `None` when the primitive has no more lines.
     #[allow(
         clippy::too_many_arguments,
         reason = "internal pipeline-to-queue handoff"

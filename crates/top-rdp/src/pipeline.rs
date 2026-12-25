@@ -140,7 +140,8 @@ impl Pipeline {
     }
 
     /// Draws the next line of the primitive in work, queuing it in `batch` when
-    /// eligible and `workers` has more than one slot.
+    /// eligible. Callers with a single worker slot can call [`Self::line`]
+    /// directly after flushing `batch`.
     pub fn line_queued(
         &mut self,
         memory: &mut impl BandMemory,
