@@ -4,12 +4,47 @@ use super::PcmBus;
 use top_state::pod_struct;
 
 const ADDRESS_MASK: u32 = 0x0f_ffff;
-const STEPS: [i16; 49] = [
+/// YM2610 ADPCM-A step sizes indexed by step index `0..=48` (OPNB spec §4.2).
+pub const STEPS: [i16; 49] = [
     16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130,
     143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
     876, 963, 1060, 1166, 1282, 1411, 1552,
 ];
-const INDEX_CHANGE: [i8; 8] = [-1, -1, -1, -1, 2, 5, 7, 9];
+/// Step-index change selected by the low three bits of an ADPCM-A nibble.
+pub const INDEX_CHANGE: [i8; 8] = [-1, -1, -1, -1, 2, 5, 7, 9];
+
+/// Wrap an integer into the 12-bit signed range `-2048..=2047`.
+#[must_use]
+pub const fn wrap_i12(value: i32) -> i16 {
+    let bytes = value.to_le_bytes();
+    ((i16::from_le_bytes([bytes[0], bytes[1]])) << 4) >> 4
+}
+
+/// Decode one ADPCM-A nibble, returning the next `(predictor, step)`.
+///
+/// `step` is clamped to `0..=48`, only the low four bits of `nibble` are used,
+/// and the predictor wraps modulo 4096 into `-2048..=2047`.
+#[must_use]
+pub fn decode_nibble(predictor: i16, step: i8, nibble: u8) -> (i16, i8) {
+    let step = step.clamp(0, 48);
+    let step_index = usize::from(step.to_ne_bytes()[0]);
+    let delta = i32::from(2 * i16::from(nibble & 7) + 1) * i32::from(STEPS[step_index]) / 8;
+    let raw = i32::from(predictor) + if nibble & 8 == 0 { delta } else { -delta };
+    let next_step = (step + INDEX_CHANGE[usize::from(nibble & 7)]).clamp(0, 48);
+    (wrap_i12(raw), next_step)
+}
+
+#[inline]
+fn step_in_range(predictor: i16, step: i8, nibble: u8) -> (i16, i8) {
+    let magnitude = usize::from(nibble & 7);
+    let step_size = STEPS[usize::from(step.to_ne_bytes()[0])];
+    let delta = (2 * i16::from(nibble & 7) + 1) * step_size / 8;
+    let predictor = predictor + if nibble & 8 == 0 { delta } else { -delta };
+    (
+        (predictor << 4) >> 4,
+        (step + INDEX_CHANGE[magnitude]).clamp(0, 48),
+    )
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Voice {
@@ -74,12 +109,7 @@ impl Voice {
             self.byte >> 4
         };
         self.low_next = !self.low_next;
-        let magnitude = usize::from(nibble & 7);
-        let step = STEPS[usize::from(self.step.to_ne_bytes()[0])];
-        let delta = (2 * i16::from(nibble & 7) + 1) * step / 8;
-        let predictor = self.predictor + if nibble & 8 == 0 { delta } else { -delta };
-        self.predictor = (predictor << 4) >> 4;
-        self.step = (self.step + INDEX_CHANGE[magnitude]).clamp(0, 48);
+        (self.predictor, self.step) = step_in_range(self.predictor, self.step, nibble);
         false
     }
 
@@ -273,5 +303,74 @@ mod tests {
         voice.start();
         assert!(!voice.clock::<[u8]>(&[0x70]));
         assert_eq!((voice.predictor, voice.step), (30, 9));
+    }
+
+    fn legacy_decode_nibble(predictor: i16, step: i8, nibble: u8) -> (i16, i8) {
+        let step = step.clamp(0, 48);
+        let step_index = usize::from(step.to_ne_bytes()[0]);
+        let delta = i32::from(2 * i16::from(nibble & 7) + 1) * i32::from(STEPS[step_index]) / 8;
+        let raw = i32::from(predictor) + if nibble & 8 == 0 { delta } else { -delta };
+        let wrapped = raw.rem_euclid(4096);
+        let signed = if wrapped >= 2048 {
+            wrapped - 4096
+        } else {
+            wrapped
+        };
+        let next_predictor = i16::try_from(signed).unwrap_or(0);
+        let next_step = (step + INDEX_CHANGE[usize::from(nibble & 7)]).clamp(0, 48);
+        (next_predictor, next_step)
+    }
+
+    #[test]
+    fn decode_nibble_matches_voice_clock_and_legacy_formula() {
+        for predictor in [-2048_i16, -2047, -1000, -1, 0, 1, 1000, 2046, 2047] {
+            for step in 0_i8..=48 {
+                for nibble in 0_u8..16 {
+                    let expected = legacy_decode_nibble(predictor, step, nibble);
+                    assert_eq!(decode_nibble(predictor, step, nibble), expected);
+                    let mut voice = Voice {
+                        active: true,
+                        end: 1,
+                        predictor,
+                        step,
+                        ..Voice::RESET
+                    };
+                    assert!(!voice.clock::<[u8]>(&[nibble << 4]));
+                    assert_eq!((voice.predictor, voice.step), expected);
+                }
+            }
+        }
+        for (predictor, step, nibble) in [
+            (i16::MIN, -10, 0xff),
+            (i16::MAX, 49, 0x07),
+            (-2000, 127, 0x0f),
+            (2047, 48, 0x77),
+        ] {
+            assert_eq!(
+                decode_nibble(predictor, step, nibble),
+                legacy_decode_nibble(predictor, step, nibble)
+            );
+        }
+        assert_eq!(wrap_i12(i32::MIN), 0);
+        assert_eq!(wrap_i12(i32::MAX), -1);
+        assert_eq!(wrap_i12(-2049), 2047);
+        assert_eq!(wrap_i12(2048), -2048);
+
+        let stream: [u8; 8] = [0x77, 0x77, 0xf7, 0x08, 0x5a, 0xc3, 0x00, 0x7f];
+        let mut voice = Voice {
+            end: 1,
+            ..Voice::RESET
+        };
+        voice.start();
+        let (mut predictor, mut step) = (0_i16, 0_i8);
+        for byte in stream {
+            for nibble in [byte >> 4, byte & 15] {
+                let expected = legacy_decode_nibble(predictor, step, nibble);
+                (predictor, step) = decode_nibble(predictor, step, nibble);
+                assert_eq!((predictor, step), expected);
+                assert!(!voice.clock::<[u8]>(&stream));
+                assert_eq!((voice.predictor, voice.step), expected);
+            }
+        }
     }
 }
