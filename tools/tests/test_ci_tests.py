@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
+import contextlib
 import importlib.util
+import io
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 CI = Path(__file__).resolve().parents[1] / "ci"
 
@@ -17,6 +21,7 @@ def load(name):
 
 ci = load("tests")
 affected = load("affected")
+times = load("target_times")
 
 
 class Quarantine(unittest.TestCase):
@@ -144,6 +149,85 @@ class NeedsCode(unittest.TestCase):
     def test_code_and_text_that_code_reads_need_it(self):
         for name in ("src/new.rs", "Cargo.toml", "docs/data.md", "locales/en-US/a.ftl"):
             self.assertEqual(self.answer("README.md", name), "true", name)
+
+
+class TargetTimes(unittest.TestCase):
+    """A small repository with a recorded build."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder.name)
+        for path in ("schemas/a.lock", "schemas/deep/b.lock", "locales/en/a.ftl", "src/lib.rs"):
+            self.write(path, "one")
+        subprocess.run(["git", "init", "-q"], check=True)
+        self.stage()
+        Path("target").mkdir()
+        self.version = mock.patch.object(times, "tools", lambda: "1 | rustc 1")
+        self.version.start()
+        self.addCleanup(mock.patch.stopall)
+        times.save()
+
+    def write(self, path, text):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(text, encoding="utf-8")
+
+    def stage(self):
+        subprocess.run(["git", "add", "-A", "--", ".", ":!target"], check=True)
+
+    def old(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            times.restore()
+        return {path for path in ("schemas", "schemas/deep", "schemas/a.lock", "locales", "locales/en", "src", "src/lib.rs")
+                if Path(path).stat().st_mtime == times.OLD}
+
+    def faults(self, log):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return " ".join(times.check(log)[0])
+
+    def test_an_unchanged_tree_is_old(self):
+        self.assertEqual(self.old(), {"schemas", "schemas/deep", "schemas/a.lock", "locales", "locales/en", "src/lib.rs"})
+        self.assertNotIn("schemas", self.faults(""))
+
+    def test_a_changed_new_or_deleted_file_leaves_its_watched_folder_new(self):
+        for change in (lambda: self.write("schemas/deep/b.lock", "two"), lambda: self.write("schemas/c.lock", "one"),
+                       lambda: Path("schemas/deep/b.lock").unlink(),
+                       lambda: Path("schemas/deep/b.lock").rename("schemas/deep/c.lock")):
+            with self.subTest():
+                self.setUp()
+                change()
+                self.stage()
+                self.assertEqual(self.old(), {"schemas/a.lock", "locales", "locales/en", "src/lib.rs"})
+                self.assertIn("top-state watches schemas", self.faults("   Compiling top-core v0.1.0 (/x)"))
+                self.assertNotIn("schemas", self.faults("\x1b[1m\x1b[92m   Compiling\x1b[0m top-state v0.1.0 (/x)"))
+
+    def test_a_doubtful_record_leaves_everything_new(self):
+        def other_tools():
+            mock.patch.object(times, "tools", lambda: "1 | rustc 2").start()
+        for damage in (other_tools, times.RECORD.unlink, lambda: times.RECORD.write_text("1 | rustc 1\0broken"),
+                       lambda: times.RECORD.write_bytes(b"\xff")):
+            with self.subTest():
+                self.setUp()
+                damage()
+                self.assertEqual(self.old(), set())
+                self.assertIn("top-state watches schemas", self.faults(""))
+
+    def test_a_folder_that_only_a_build_script_names_is_a_fault(self):
+        self.write("crates/top-new/data/a", "")
+        output = Path("target/debug/build/top-new-0123/output")
+        self.write(output, "cargo:rerun-if-changed=build.rs\ncargo:rerun-if-changed=data\n")
+        os.utime(times.RECORD, (1, 1))
+        self.assertIn("top-new watches crates/top-new/data", self.faults(""))
+        os.utime(output, (0, 0))
+        self.assertNotIn("top-new", self.faults(""))
+
+    def test_the_document_lists_the_watched_folders(self):
+        text = (CI.parents[1] / "docs/process/MERGE-GATE.md").read_text(encoding="utf-8")
+        for crate, folders in times.WATCHED.items():
+            self.assertIn(f"| `{crate}` | {', '.join(f'`{folder}`' for folder in folders)} |", text)
+            for folder in folders:
+                self.assertTrue((CI.parents[1] / folder).is_dir(), folder)
 
 
 if __name__ == "__main__":

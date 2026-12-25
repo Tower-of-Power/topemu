@@ -9,7 +9,7 @@ use top_core::{
     CdMedia, CdSector, CdTrack,
     tdo::{PREGAP_FRAMES, ROM_LEN, TdoController, TdoProfile},
 };
-use top_host_api::{AudioSink, Effect, EffectSink, PcmBatch};
+use top_host_api::{AudioSink, Effect, EffectSink, Parity, PcmBatch};
 
 use super::*;
 use crate::WriteAck;
@@ -992,6 +992,21 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
 }
 
 /// `HDELAY` 0 starts the picture at dot 120, left of the window.
+/// `F0` starts at 0 and changes with each field, so it is 1 in the fields with
+/// an odd index. The field with `F0` = 1
+/// holds the upper row of each pair (module header of `presentation.rs`).
+#[test]
+fn the_field_that_clio_counts_as_odd_is_the_upper_one() {
+    let mut session = boot(0, None, None, 1);
+    for index in 0..4 {
+        let _ = run(&mut session, ExecutionPhase::Retained);
+        let field = *session.retained_picture().unwrap().field.unwrap();
+        let upper = index % 2 == 1;
+        let expected = if upper { Parity::Even } else { Parity::Odd };
+        assert_eq!((field.index, field.parity), (index, expected));
+    }
+}
+
 #[test]
 fn a_picture_that_starts_early_loses_only_the_dots_left_of_the_window() {
     let mut session = TdoSession::boot(
