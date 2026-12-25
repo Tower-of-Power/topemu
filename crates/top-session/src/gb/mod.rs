@@ -49,7 +49,7 @@ use top_host_api::{
 use crate::{
     FrameDigests, IntegrityClaim, IntegrityGate, VerifyGate, VerifyHold,
     debug::gb_apu::ApuTap,
-    verify::{check_fed, port_error},
+    verify::{check_fed, check_vacant, port_error},
 };
 use video::{Capture, Display, Picture};
 
@@ -753,6 +753,7 @@ fn simulate(
 
 impl VerifyGate for GbSession {
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
         self.enter_integrity_claim(IntegrityClaim::Verify)?;
         Ok(VerifyHold::mint())
     }

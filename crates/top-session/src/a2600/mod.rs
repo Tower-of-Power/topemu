@@ -51,7 +51,7 @@ use crate::{
     state::{file_error, positional_error},
     submit_a2600_input,
     system::stopped,
-    verify::{check_fed, check_live_event, check_live_port, port_error},
+    verify::{check_fed, check_live_event, check_live_port, check_vacant, port_error},
 };
 
 mod chips;
@@ -1499,6 +1499,7 @@ impl A2600Session {
 
 impl VerifyGate for A2600Session {
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
         self.enter_integrity_claim(IntegrityClaim::Verify)?;
         Ok(VerifyHold::mint())
     }

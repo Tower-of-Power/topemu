@@ -32,7 +32,7 @@ use crate::{
     FrameDigests, IntegrityClaim, IntegrityGate, PauseHandle, VerifyGate, VerifyHold,
     persistence::LynxSaves,
     system::stopped,
-    verify::{check_fed, check_live, check_live_event, port_error},
+    verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
 };
 
 mod debug;
@@ -800,6 +800,7 @@ impl LynxSession {
 
 impl VerifyGate for LynxSession {
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
         self.enter_integrity_claim(IntegrityClaim::Verify)?;
         Ok(VerifyHold::mint())
     }

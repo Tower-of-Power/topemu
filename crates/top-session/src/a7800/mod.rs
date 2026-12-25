@@ -23,7 +23,7 @@ use top_host_api::{
 
 use crate::{
     FrameDigests, IntegrityClaim, PauseHandle, VerifyGate, VerifyHold,
-    verify::{check_fed, check_live_event, port_error},
+    verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
 };
 use durable::Battery;
 use presentation::{Capture, Picture, field_info, ratio};
@@ -864,6 +864,7 @@ impl A7800Session {
 
 impl VerifyGate for A7800Session {
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
         self.enter_integrity_claim(IntegrityClaim::Verify, None)?;
         Ok(VerifyHold::mint())
     }
@@ -985,6 +986,7 @@ impl CoreSession for A7800Session {
     fn release_state(&mut self, _: StateToken) {}
 
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        check_live(self.active_integrity_claim())?;
         match kind {
             ResetKind::PowerOn => self.power_cycle(),
             ResetKind::Soft => Err(EventError::Unsupported),

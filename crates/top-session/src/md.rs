@@ -15,7 +15,7 @@ use crate::{
     VerifyGate, VerifyHold, project,
     settings::{APERTURE_KEY, DAC_PROFILE_KEY, PAD_KEYS, PbcLaunch},
     system::{LINE_TICKS, SAMPLE_RATE, stopped},
-    verify::{check_fed, check_live, check_live_event, port_error},
+    verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
 };
 
 /// The options that plug a controller in.
@@ -472,6 +472,7 @@ impl NativeSession<Md> {
 
 impl VerifyGate for NativeSession<Md> {
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
         self.enter_integrity_claim(IntegrityClaim::Verify)?;
         Ok(VerifyHold::mint())
     }

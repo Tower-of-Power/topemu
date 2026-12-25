@@ -24,7 +24,7 @@ use crate::{
     Capture, FrameDigests, IntegrityClaim, NativeSession, SessionSystem, Surface, VerifyGate,
     VerifyHold,
     system::{SAMPLE_RATE, stopped},
-    verify::{check_fed, check_live_event, port_error},
+    verify::{check_fed, check_live_event, check_vacant, port_error},
 };
 use present::Picture;
 #[cfg(test)]
@@ -64,7 +64,7 @@ pub type A5200Session = NativeSession<A5200>;
 type A5200Inspect = Inspect<A5200SharedObserver>;
 
 const TICK_RATE: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
-const VERIFY_CHEATS: &str = "Cheats are machine-altering and refused under Atari 5200 Verify.";
+const CLAIM_CHEATS: &str = "Cheats are machine-altering and refused under Atari 5200 claims.";
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
     layers: false,
@@ -370,12 +370,15 @@ impl A5200Session {
     }
 
     /// # Errors
-    /// Refuses an unqualified cold entry or a mismatched ranked peer.
+    /// Refuses active cheats, an unqualified cold entry or a mismatched ranked peer.
     pub fn enter_integrity_claim(
         &mut self,
         claim: IntegrityClaim,
         peer: Option<A5200Identity>,
     ) -> Result<(), DebugError> {
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
+        }
         self.integrity_gate.check_entry(self.cut().edge)?;
         // The resolver records disagreeing header hints for diagnostics.
         // A verified, concrete payload hash supplies the mapper authority.
@@ -396,9 +399,6 @@ impl A5200Session {
             }
             IntegrityClaim::Hardcore | IntegrityClaim::Verify if peer.is_some() => {
                 return Err(DebugError::Refused);
-            }
-            IntegrityClaim::Verify if !self.cheats.is_empty() => {
-                return Err(DebugError::IntegrityOption(VERIFY_CHEATS));
             }
             _ => {}
         }
@@ -789,6 +789,7 @@ impl A5200Session {
 
 impl VerifyGate for A5200Session {
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
         self.enter_integrity_claim(IntegrityClaim::Verify, None)?;
         Ok(VerifyHold::mint())
     }

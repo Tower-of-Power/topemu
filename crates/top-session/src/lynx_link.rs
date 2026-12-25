@@ -29,7 +29,7 @@ use crate::{
     persistence::SaveRam,
     state::positional_error,
     system::stopped,
-    verify::{check_fed, check_live, check_live_event, port_error},
+    verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
 };
 
 mod netplay;
@@ -1263,6 +1263,7 @@ impl LynxLinkSession {
 
 impl VerifyGate for LynxLinkSession {
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
         self.enter_integrity_claim(IntegrityClaim::Verify)?;
         Ok(VerifyHold::mint())
     }
