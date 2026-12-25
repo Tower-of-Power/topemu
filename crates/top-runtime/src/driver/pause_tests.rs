@@ -429,7 +429,7 @@ fn an_option_that_redraws_the_held_picture_shows_it_while_paused() {
 
     let clock = VirtualClock::default();
     let mut rig = Rig::of(&clock, |_| {
-        crate::launch::vb::boot(vec![0; 0x400].into(), None, []).unwrap()
+        crate::launch::vb::open(vec![0; 0x400].into(), None, []).unwrap()
     });
     let width = |rig: &mut Rig<'_>| match rig.frames.take() {
         Some(FramePacket::Software(frame)) => Some(frame.as_frame().width),

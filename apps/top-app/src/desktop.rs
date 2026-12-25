@@ -930,7 +930,7 @@ struct Desktop<I = SdlInput> {
     declared_adjust: Option<declared_controls::Adjusting>,
     /// The switches and knobs of the running machine.
     console_panel: top_ui::console_panel::ConsolePanel,
-    /// The families that declare their ports.
+    /// The families that declare their ports and saves.
     families: &'static [(
         top_content::Family,
         &'static dyn top_runtime::family::FamilyRuntime,
