@@ -198,7 +198,8 @@ impl CartClock {
     }
 
     /// The save of a cartridge at `cut`. A clock without a known host time is
-    /// left out, because nobody could tell later how long it was away.
+    /// left out, a typed date too, because nobody could tell later how long it
+    /// was away.
     pub(crate) fn encode(
         &self,
         cart: &GbCart,

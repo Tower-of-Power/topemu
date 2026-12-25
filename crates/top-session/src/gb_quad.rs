@@ -486,6 +486,9 @@ impl GbQuadSession {
                 .gb_quad_cart(seat)
                 .and_then(top_core::gb::GbCart::dirty_generation);
         }
+        for clock in &mut self.clocks {
+            clock.replaced();
+        }
         if ctx == StateContext::File {
             self.saves_detached = true;
             self.movie = None;

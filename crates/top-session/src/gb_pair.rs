@@ -615,6 +615,9 @@ impl GbPairSession {
         if let Some(history) = &mut self.rewind {
             history.forget();
         }
+        for clock in &mut self.clocks {
+            clock.replaced();
+        }
         if ctx == StateContext::File {
             self.writers_detached = true;
             self.movie = None;

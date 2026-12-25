@@ -559,7 +559,7 @@ impl GbCartScalars {
         self.rtc_start.map_or(0, |start| start.phase)
     }
 
-    /// The count wraps where a phase does, so older versions accept it too.
+    /// The count wraps where a phase does, so the record stays a valid one.
     fn count_date_write(&mut self) {
         let start = self.rtc_start.get_or_insert(RtcSnapshot::ZERO);
         let wraps = u64::from(start.phase) + 1 == GbTimebase::TICKS_PER_SECOND;

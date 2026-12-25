@@ -186,8 +186,8 @@ impl SnesSession {
     /// start the clock of the cartridge.
     ///
     /// # Errors
-    /// Refuses non-SGB sessions, non-zero cuts, active claims/movies, already
-    /// imported or batteryless media, and malformed durable save data.
+    /// Refuses non-SGB sessions, non-zero cuts, active claims/movies, a
+    /// second import, and malformed durable save data.
     pub fn import_sgb_save(
         &mut self,
         bytes: &[u8],
