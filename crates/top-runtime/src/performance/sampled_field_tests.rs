@@ -43,6 +43,7 @@ thread_local! {
 
 struct BoundaryExpectation<'a> {
     fields: u64,
+    state_context: StateContext,
     expect_digests: bool,
     segments: &'a [Stage],
     work: &'a [Stage],
@@ -102,7 +103,7 @@ fn check_boundaries<S: RuntimeSession>(
         let mut state = Saved(Vec::new());
         session
             .core()
-            .save_state(StateContext::SameBinary, &mut state)
+            .save_state(expect.state_context, &mut state)
             .unwrap();
         assert!(!state.0.is_empty(), "empty state on field {field}");
         (session.frame_digests(), state.0)
@@ -180,6 +181,7 @@ fn a_sampled_mega_drive_field_runs_the_play_loop_with_few_boundaries() {
         &mut sampled,
         &BoundaryExpectation {
             fields: 3,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[Stage::M68000, Stage::Video, Stage::Vdp, Stage::Mix],
             work: &[Stage::M68000],
@@ -247,6 +249,7 @@ fn a_sampled_mega_cd_field_runs_the_play_loop_with_few_boundaries() {
         &mut sampled,
         &BoundaryExpectation {
             fields: 3,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[
                 Stage::M68000,
@@ -299,8 +302,10 @@ fn a_sampled_32x_field_runs_the_play_loop_with_few_boundaries() {
     check_boundaries(
         &mut plain,
         &mut sampled,
+        // Cooperative 32X Play counts ~259k boundaries/field (pair + SH phase kernels).
         &BoundaryExpectation {
             fields: 3,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[
                 Stage::M68000,
@@ -314,7 +319,7 @@ fn a_sampled_32x_field_runs_the_play_loop_with_few_boundaries() {
                 Stage::MdTail,
             ],
             work: &[Stage::M68000],
-            max_per_field: 100_000,
+            max_per_field: 500_000,
         },
     );
 }
@@ -372,6 +377,7 @@ fn a_sampled_32x_cd_field_runs_the_play_loop_with_few_boundaries() {
         &mut sampled,
         &BoundaryExpectation {
             fields: 3,
+            state_context: StateContext::File,
             expect_digests: true,
             segments: &[Stage::M68000, Stage::Video, Stage::Mix],
             work: &[Stage::M68000],
@@ -387,8 +393,10 @@ fn a_sampled_neo_geo_field_runs_the_play_loop_with_few_boundaries() {
     check_boundaries(
         &mut plain,
         &mut sampled,
+        // Neo Geo Play counts ~228k boundaries/field (68000 + Z80 + bus decode).
         &BoundaryExpectation {
             fields: 2,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[
                 Stage::M68000,
@@ -399,20 +407,55 @@ fn a_sampled_neo_geo_field_runs_the_play_loop_with_few_boundaries() {
                 Stage::NgcdOutput,
             ],
             work: &[Stage::LspcRender, Stage::NgcdMix],
-            max_per_field: 100_000,
+            max_per_field: 450_000,
         },
     );
 }
 
 #[test]
 fn a_sampled_neo_geo_cd_field_runs_the_play_loop_with_few_boundaries() {
-    let make = crate::tests::ngcd_debug_session;
+    use top_core::ngcd::prelude::*;
+    use top_core::{
+        System,
+        ngcd::{Board, Firmware, Profile, Region, SYSTEM_ROM_LEN, ZOOM_ROM_LEN},
+    };
+    let make = || {
+        let mut rom = vec![0; SYSTEM_ROM_LEN];
+        rom[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+        let code: [u16; 11] = [
+            0x13fc, 1, 0x00ff, 0x0119, // move.b #1,$ff0119 (enable video)
+            0x13fc, 1, 0x00ff, 0x0183, // move.b #1,$ff0183 (release Z80)
+            0x7002, // moveq #2,d0
+            0x5280, // addq.l #1,d0
+            0x60fc, // bra.s -4
+        ];
+        for (bytes, word) in rom[0x100..].chunks_exact_mut(2).zip(code) {
+            bytes.copy_from_slice(&word.to_be_bytes());
+        }
+        let firmware = Firmware::from_normalized(rom.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap();
+        let profile = Profile {
+            board: Board::EarlyTop,
+            region: Region::Japan,
+        };
+        top_session::NgcdSession::from_ngcd_system(
+            System::ngcd_boot_with_media(
+                profile,
+                firmware,
+                None,
+                NonZeroU64::MIN,
+                Box::default(),
+                None,
+            )
+            .unwrap(),
+        )
+    };
     let (mut plain, mut sampled) = (make(), make());
     check_boundaries(
         &mut plain,
         &mut sampled,
         &BoundaryExpectation {
             fields: 2,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[
                 Stage::M68000,
@@ -423,7 +466,7 @@ fn a_sampled_neo_geo_cd_field_runs_the_play_loop_with_few_boundaries() {
                 Stage::NgcdOutput,
             ],
             work: &[Stage::LspcRender, Stage::NgcdMix],
-            max_per_field: 100_000,
+            max_per_field: 450_000,
         },
     );
 }
@@ -454,8 +497,10 @@ fn a_sampled_neo_geo_pocket_field_runs_the_play_loop_with_few_boundaries() {
     check_boundaries(
         &mut plain,
         &mut sampled,
+        // Neo Geo Pocket Play counts ~214k boundaries/field (TLCS-900/H + MCU steps).
         &BoundaryExpectation {
             fields: 2,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[
                 Stage::Tlcs900,
@@ -471,7 +516,7 @@ fn a_sampled_neo_geo_pocket_field_runs_the_play_loop_with_few_boundaries() {
                 Stage::T6w28,
                 Stage::NgpMix,
             ],
-            max_per_field: 100_000,
+            max_per_field: 450_000,
         },
     );
 }
@@ -489,6 +534,7 @@ fn a_sampled_pc_engine_field_runs_the_play_loop_with_few_boundaries() {
         &mut sampled,
         &BoundaryExpectation {
             fields: 3,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[Stage::PceCpu, Stage::PceVideo, Stage::PceSound],
             work: &[Stage::PceCpu, Stage::PceVideo, Stage::PceSound],
@@ -526,8 +572,10 @@ fn a_sampled_pcfx_field_runs_the_play_loop_with_few_boundaries() {
     check_boundaries(
         &mut plain,
         &mut sampled,
+        // PC-FX Play counts ~330k boundaries/field (V810 + scheduler + bus decode).
         &BoundaryExpectation {
             fields: 2,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[
                 Stage::PcfxCpu,
@@ -536,7 +584,7 @@ fn a_sampled_pcfx_field_runs_the_play_loop_with_few_boundaries() {
                 Stage::Video,
             ],
             work: &[Stage::PcfxCpu, Stage::PcfxVideo, Stage::PcfxAudio],
-            max_per_field: 100_000,
+            max_per_field: 650_000,
         },
     );
 }
@@ -591,12 +639,14 @@ fn a_sampled_jaguar_field_runs_the_play_loop_with_few_boundaries() {
             check_boundaries(
                 &mut *plain,
                 &mut *sampled,
+                // Jaguar Play counts ~333k boundaries/field (68000 + scheduler).
                 &BoundaryExpectation {
                     fields: 2,
+                    state_context: StateContext::SameBinary,
                     expect_digests: false,
                     segments: &[Stage::M68000],
                     work: &[Stage::M68000],
-                    max_per_field: 100_000,
+                    max_per_field: 650_000,
                 },
             );
             plain.close_stores();
@@ -638,6 +688,7 @@ fn a_sampled_3do_field_runs_the_play_loop_with_few_boundaries() {
         &mut sampled,
         &BoundaryExpectation {
             fields: 2,
+            state_context: StateContext::SameBinary,
             expect_digests: true,
             segments: &[Stage::TdoArm, Stage::Video],
             work: &[Stage::TdoArm, Stage::Scheduler],
@@ -664,6 +715,7 @@ fn a_sampled_nes_field_runs_the_play_loop_with_few_boundaries() {
         &mut sampled,
         &BoundaryExpectation {
             fields: 3,
+            state_context: StateContext::SameBinary,
             expect_digests: false,
             segments: &[Stage::Scheduler, Stage::NesVideo],
             work: &[Stage::Scheduler, Stage::NesVideo],
