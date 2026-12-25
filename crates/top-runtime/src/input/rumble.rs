@@ -93,7 +93,7 @@ impl Input {
 
 impl Control {
     /// The host controller that has this control.
-    pub(super) const fn slot(self) -> Option<u8> {
+    pub(crate) const fn slot(self) -> Option<u8> {
         match self {
             Self::Gamepad(slot, _) => Some(slot),
             Self::Key(_) => None,

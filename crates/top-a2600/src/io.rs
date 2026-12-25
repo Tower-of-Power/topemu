@@ -2181,6 +2181,15 @@ impl Jack {
         ]
     }
 
+    /// The resistance and the button of each paddle in the last sample, while
+    /// the jack holds a pair.
+    #[must_use]
+    pub fn paddles(self) -> Option<[(u16, bool); 2]> {
+        let ([first, second], [fire_first, fire_second]) =
+            (self.paddle_resistance(), self.paddle_buttons());
+        (self.device == Controller::Paddles).then_some([(first, fire_first), (second, fire_second)])
+    }
+
     const fn paddle_buttons(self) -> [bool; 2] {
         [self.sample[4] & 1 != 0, self.sample[4] & 2 != 0]
     }

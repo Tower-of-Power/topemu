@@ -364,6 +364,15 @@ impl A8Start {
     }
 }
 
+const fn board_source(provenance: cart::Provenance) -> BoardSource {
+    match provenance {
+        cart::Provenance::Override => BoardSource::Explicit,
+        cart::Provenance::Hash => BoardSource::Catalogue,
+        cart::Provenance::Header => BoardSource::Header,
+        cart::Provenance::Heuristic => BoardSource::Detected,
+    }
+}
+
 /// Stage a cartridge before touching any running game.
 pub(super) fn stage(
     config: &Config,
@@ -375,8 +384,11 @@ pub(super) fn stage(
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(source, Some(key.to_owned()), problem);
     let chosen = chosen_type(config, key);
-    let type_id = match cart::resolve(&bytes, chosen, &[]) {
-        Ok(resolved) => resolved.scheme.cart_type(),
+    let (type_id, source_kind) = match cart::resolve(&bytes, chosen, &[]) {
+        Ok(resolved) => (
+            resolved.scheme.cart_type(),
+            board_source(resolved.provenance),
+        ),
         Err(error) => {
             let candidates = match &error {
                 cart::ResolveError::AmbiguousScheme { candidates, .. } => Some(candidates.clone()),
@@ -403,6 +415,7 @@ pub(super) fn stage(
         bytes,
         label,
         resolution,
+        source_kind,
     )
 }
 
@@ -427,6 +440,7 @@ fn stage_console(config: &Config, folders: &Folders, entry: &Entry) -> Result<St
         provenance: FamilyProvenance::Declaration,
         conflicting_hints: false,
     };
+    let source = super::system_status(resolution).source;
     ready(
         config,
         folders,
@@ -436,6 +450,7 @@ fn stage_console(config: &Config, folders: &Folders, entry: &Entry) -> Result<St
         Vec::new(),
         t!(entry.name),
         resolution,
+        source,
     )
 }
 
@@ -451,6 +466,7 @@ fn ready(
     bytes: Vec<u8>,
     label: String,
     resolution: FamilyResolution,
+    board_source: BoardSource,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::of(locator.clone(), Some(key.to_owned()), problem);
     let roms =
@@ -468,7 +484,7 @@ fn ready(
     let board = BoardStatus {
         short: label.clone(),
         full: label,
-        source: BoardSource::Explicit,
+        source: board_source,
         ..super::system_status(resolution)
     };
     Ok(Staged {
@@ -823,5 +839,28 @@ mod tests {
                 row.key
             );
         }
+    }
+
+    #[test]
+    fn board_source_follows_resolution_provenance() {
+        assert_eq!(
+            board_source(cart::Provenance::Override),
+            BoardSource::Explicit
+        );
+        assert_eq!(board_source(cart::Provenance::Hash), BoardSource::Catalogue);
+        assert_eq!(board_source(cart::Provenance::Header), BoardSource::Header);
+        assert_eq!(
+            board_source(cart::Provenance::Heuristic),
+            BoardSource::Detected
+        );
+        let declared = FamilyResolution {
+            family: Family::Atari8Bit,
+            provenance: FamilyProvenance::Declaration,
+            conflicting_hints: false,
+        };
+        assert_eq!(
+            super::super::system_status(declared).source,
+            BoardSource::Explicit
+        );
     }
 }

@@ -37,7 +37,7 @@ use top_session::NEOGEO_FIXED_CLOCK;
 
 use crate::{
     config::Config,
-    input::{Declares, HostSource},
+    input::{Binding, Declares, HostSource},
     launch::{gb, gba},
     ngp_desktop, save_names, snes,
     start::{FamilyStart, Medium, StartError, StartRequest},
@@ -74,12 +74,15 @@ pub trait FamilyRuntime: Sync {
     }
 
     /// Defaults that a family preserves from its earlier desktop controls.
+    /// `older` is the player's table of those controls. A device can follow its
+    /// rows until the player sets one of its own (ADR-0065 §5).
     fn control_defaults(
         &self,
         _path: DevicePath,
         _device: &DeviceControls,
         _control: &ControlSpec,
         _first_of_kind: bool,
+        _older: &[Binding],
     ) -> Option<Vec<HostSource>> {
         None
     }

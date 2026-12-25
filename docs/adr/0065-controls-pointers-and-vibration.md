@@ -849,7 +849,7 @@ Nothing here depends on their order except where the list above says so.
   | Family | What it waits for |
   | --- | --- |
   | Atari 5200 | Nothing: done |
-  | Atari 2600, for the paddles | Nothing. The port device is a host event since step 10 of ADR-0042, and a movie with paddles plugged in during play replays. Its paddles are not on the declared controls yet |
+  | Atari 2600, for the paddles | Nothing: done |
   | 3DO | Its profile tag on main, then its row of step 12 of ADR-0042 |
 
 - **The Atari paddles are two pull requests.** The first is the latch for ports of
@@ -884,6 +884,23 @@ Masterplay, and the ball. The keypad moved to `Keys` with it (ADR-0067, step 13)
 - **Page.** A key with a default pad button, here Start and Pause, has a row
   behind the controls.
 
+Note of 2026-12-25, on the paddles of the Atari 2600 (step 10). They are the
+first user of a port on the declared latch beside one on the older layout (§5).
+The pair on one plug is one device: two knobs with `Rest::Stays` and two buttons.
+
+- **Movies.** `AtariPaddles` is accepted as before. A test records the same moves
+  with both kinds of event, with paddles in both jacks and with a joystick beside
+  them in either jack, and compares the state.
+- **Where a knob starts.** The machine starts a jack without a sample, at the
+  lowest resistance. The session names the middle until the first sample, which
+  is where the older host started. The desktop sends that sample in the first
+  field, so a state has the place of the knobs.
+- **Settings.** The defaults follow the `a26_bindings` rows (§11, "defaults from an
+  older binding table"). A held direction and the mouse turn a knob as fast as
+  before, to one percent. New: each source has a sensitivity, and a stick places a knob.
+- **Shared types.** `FamilyRuntime::control_defaults` gets the rows of the older
+  table, empty for a family without one.
+
 ## Consequences
 
 - A new system writes a table of its controls and one function from
@@ -905,7 +922,7 @@ Masterplay, and the ball. The keypad moved to `Keys` with it (ADR-0067, step 13)
 | Item | Effect |
 | --- | --- |
 | Wire tags | 42 in step 1, 43 in step 9; 1 to 41 unchanged |
-| Savestates of existing families | None. No chunk, layout or epoch changes in steps 1 to 9, nor for the Atari 5200 |
+| Savestates of existing families | None. No chunk, layout or epoch changes in steps 1 to 9, nor for the Atari 5200 and the paddles of the Atari 2600 |
 | Savestates of new families | The family stores its control levels in its own chunk (R4) |
 | Movie identity | None. Older builds refuse a movie with `Device` by its tag |
 | Settings | New keys in the existing pattern. Only the Atari 5200's old keys move, in step 10 |

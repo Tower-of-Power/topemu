@@ -507,6 +507,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
             || self.settings_window.is_open()
             || self.tdo_nvram.is_open()
+            || self.jag_saves.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.disc_search.is_some()
@@ -532,6 +533,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn host_overlay_open(&self) -> bool {
         self.settings_window.is_open()
             || self.tdo_nvram.is_open()
+            || self.jag_saves.is_open()
+            || self.memory_cards.window.is_open()
+            || self.hack_browser.is_some()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.disc_search.is_some()
@@ -962,7 +966,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.bindings_changed();
         }
         if let Some(scope) = declared {
-            self.move_declared(scope, before, after);
+            let scope = self.follow_older(scope, game);
+            self.move_declared(&scope, before, after);
         }
     }
 
@@ -1509,7 +1514,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             row.inactive = !active;
         }
         let note = match device {
-            A26Device::Paddles => " · mouse turns paddle 1, buttons fire",
             A26Device::Driving => " · mouse turns the wheel",
             A26Device::Keypad => " · fixed keys: 1–9, 0, [ for *, ] for #",
             A26Device::Nothing => " · nothing to press here",
