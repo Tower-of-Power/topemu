@@ -7339,9 +7339,9 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
     keypad.open(false);
     let mut picture = None;
     let mut card_area = None;
-    let mut actions = Vec::new();
-    let mut pass = |events: Vec<UiEvent>, area: Option<CardArea>| {
-        let mut draw = |ui: &mut egui::Ui| {
+    let mut pass = |events: Option<UiEvent>, area: Option<CardArea>| {
+        let mut actions = Vec::new();
+        let shown = gallery.page(events, |ui| {
             if picture.is_none() {
                 picture = Some(ui.ctx().load_texture(
                     "synthetic card",
@@ -7360,15 +7360,16 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
                     calibrate: false,
                 },
             ));
-        };
-        gallery.page(events, &mut draw)
+        });
+        (shown, actions)
     };
-    pass(vec![], card_area);
-    let shown = pass(vec![], card_area);
+    pass(None, card_area);
+    let (shown, actions) = pass(None, card_area);
+    assert!(actions.is_empty());
     let toggle = shown.click(Role::CheckBox, "Keys on the picture");
-    pass(vec![toggle], card_area);
+    let (_, actions) = pass(Some(toggle), card_area);
     assert_eq!(
-        std::mem::take(&mut actions),
+        actions,
         [KeypadAction::SetCardArea {
             path: DevicePath::port(0),
             area: Some(CardArea::default()),
@@ -7381,15 +7382,16 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
         right: 100,
         bottom: 50,
     });
-    pass(vec![], card_area);
-    let shown = pass(vec![], card_area);
+    pass(None, card_area);
+    let (shown, actions) = pass(None, card_area);
+    assert!(actions.is_empty());
     for slider in ["Left", "Top", "Right", "Bottom"] {
         shown.node(Role::Slider, slider);
     }
     let click = shown.click(Role::Button, "5: Jump");
-    pass(vec![click], card_area);
+    let (_, actions) = pass(Some(click), card_area);
     assert_eq!(
-        std::mem::take(&mut actions),
+        actions,
         [
             KeypadAction::Keys {
                 path: DevicePath::port(0),
