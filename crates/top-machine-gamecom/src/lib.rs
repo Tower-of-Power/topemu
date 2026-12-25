@@ -82,5 +82,7 @@ pub use top_gamecom::{
 };
 pub use top_sm8521::{lcd::ROWS, sound::MAX_LEVEL};
 
-/// First behaviour profile of the console (ADR-0052 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Behaviour profile of the console (ADR-0052 §3).
+/// Epoch 2 adds the SM8521 MMU0 one-byte internal-ROM prefetch overlap
+/// (data sheet p. 46, issue #4345).
+pub const BEHAVIOUR_EPOCH: u16 = 2;

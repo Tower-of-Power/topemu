@@ -128,12 +128,16 @@
 //!    darkest; this crate follows \[4] (issue #4346). LCC bits 5..4 choose
 //!    the two middle levels, and bit 0 turns the scale over \[2] p. 37.
 //! 9. **MMU.** Each of four 8 KiB windows from `2000h` shows one of 256
-//!    pages of the external bus. A write to MMU0 replaces the internal
-//!    ROM at `1000h..1FFFh` with external memory \[2] pp. 45, 46.
+//!    pages of the external bus. The first write to MMU0 replaces the
+//!    internal ROM at `1000h..1FFFh` with external memory \[2] pp. 45, 46.
 //!    \[2] p. 46 notes that the next byte after writing MMU0 is prefetched
-//!    from internal ROM, so only a one-byte instruction may follow; this
-//!    crate switches immediately instead of delaying one instruction
-//!    (issue #4345).
+//!    from internal ROM, so only a one-byte instruction may follow. The
+//!    first write arms `boot_prefetch`: the next opcode fetch in
+//!    `1000h..1FFFh` reads internal ROM and clears the flag, while operand
+//!    and data reads see external memory immediately. An opcode fetch
+//!    outside `1000h..1FFFh`, or taking an interrupt before the next
+//!    fetch, clears the flag so it never outlives one instruction
+//!    (`inferred` for the interrupt discard, issue #4345).
 //! 10. **DMA.** It copies a rectangle of pixels, from video RAM, ROM or
 //!     extended RAM to video RAM, or from video RAM to extended RAM.
 //!     Each pixel value goes through a palette. Value zero is
