@@ -1184,11 +1184,10 @@ impl<B: GfxBackend> Runner<'_, B> {
         key: &str,
         rom: Vec<u8>,
     ) -> io::Result<()> {
-        let save = top_runtime::launch::vb::save_filename(&rom);
         self.game = Some(GameRuntime::new(
             crate::launch::vb::VbStart::new(config, key).spawn(
                 MonotonicClock::default(),
-                self.saves.as_ref().map(|saves| saves.join(save)),
+                self.saves.clone(),
                 RuntimeOptions {
                     audio_device: Box::new(NullAudioDevice::default()),
                     ..RuntimeOptions::default()
@@ -1902,8 +1901,8 @@ impl<B: GfxBackend> Runner<'_, B> {
                         reply = Some(result.map_err(|e| io::Error::other(format!("{e:?}")))?);
                     }
                     Event::Stopped(reason) => stop = Some(reason),
-                    // Kept as the desktop keeps it: a note for developers,
-                    // drawn as a toast in the Developer view only.
+                    // A script runs its author's own image, so the card is a
+                    // toast in the Developer view, as for any own build.
                     Event::GuestDiagnostic(diagnostic) => self.shell.show_guest_diagnostic(
                         GameId(0),
                         crate::desktop::guest_card(&diagnostic, None, None),

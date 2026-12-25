@@ -781,6 +781,7 @@ pub(crate) fn shell_status<'a>(
         patched_rom: false,
         can_record_movie: false,
         movie: status.movie.map(movie_reading),
+        can_link_handhelds: false,
         can_link_gg: false,
         linked_gg: None,
         cd: None,

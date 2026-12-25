@@ -45,6 +45,8 @@ pub(super) enum Operand {
     /// Selected cartridge bank, or -1 where no cartridge ROM is mapped. A
     /// value rather than an error, so that a rule outlives other mappings.
     Bank,
+    /// Payload byte offset, or -1 outside mapped cartridge ROM.
+    RomOffset,
     In(u8),
 }
 
@@ -52,6 +54,7 @@ impl Operand {
     pub(super) fn parse(text: &str) -> Option<Self> {
         Some(match text.to_ascii_lowercase().as_str() {
             "bank" => Self::Bank,
+            "rom_offset" => Self::RomOffset,
             "in_cart" => Self::In(CARTRIDGE),
             "in_os" => Self::In(OS),
             "in_ram" => Self::In(RAM),
@@ -68,6 +71,10 @@ impl Operand {
                 .backing
                 .filter(|backing| backing.space == CARTRIDGE)
                 .map_or(-1, |backing| i64::from(backing.bank)),
+            Self::RomOffset => ctx
+                .backing
+                .filter(|backing| backing.space == CARTRIDGE)
+                .map_or(-1, |backing| i64::from(backing.offset)),
             Self::In(space) => i64::from(ctx.backing.is_some_and(|backing| backing.space == space)),
         })
     }

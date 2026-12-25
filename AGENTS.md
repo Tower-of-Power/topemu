@@ -31,9 +31,11 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
   and refresh `crates/top-systems/tests/standalone_ids/<family>.rs` for families
   whose identity tests already live there. Other families keep using
   `crates/top-core/tests/standalone_ids.rs`.
-- Before a pull request: `cargo fmt --all -- --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings`, and the focused tests
-  for what you touched.
+- The gate of a pull request is its own checks on GitHub Actions, green on the
+  merge with `main`: [docs/process/MERGE-GATE.md](docs/process/MERGE-GATE.md).
+  Before you push, run `cargo fmt --all -- --check` and the focused tests that
+  help you. Do not build the workspace or `top-app` on a shared machine for the
+  gate. A test that needs external media skips there: run it where the media is.
 - New debugger methods and commands for one family go in
   `crates/top-host-api/src/debug/family/<fam>.rs`, not on `Probe` or
   `WorkspaceCommand` (see `CONTRIBUTING.md`, "Family debugger extensions").

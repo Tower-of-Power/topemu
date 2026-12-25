@@ -1234,6 +1234,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_held_cut_keeps_its_scalars_outside_the_slot() {
+        let pointers = size_of::<(Time, Box<[Scalars]>, alloc::collections::BTreeMap<u8, u8>)>();
+        assert_eq!(size_of::<undo::Held<Machine>>(), pointers);
+    }
+
     /// A block of zeros, and one with a base image that is not zero.
     fn origin_blocks() -> [fn() -> MemBlock; 2] {
         [

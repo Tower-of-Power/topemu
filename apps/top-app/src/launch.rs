@@ -956,13 +956,6 @@ pub(crate) fn stage_game_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    if source.member.is_none()
-        && let Some(basic) = a8::console_start(&source.path)
-    {
-        let mut staged = a8::stage_console(config, folders, source, basic)?;
-        staged.trace = trace.clone();
-        return Ok(staged);
-    }
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
         if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
@@ -2873,6 +2866,28 @@ impl Staged {
         crate::games_index::rom_sha1(bytes)
     }
 
+    /// Whether symbols or source lines were found beside the image.
+    pub(crate) fn has_symbols(&self) -> bool {
+        match &self.launch {
+            Launch::Md(md) => !md.symbols.symbols().is_empty(),
+            Launch::Gba(start) => !start.symbols.is_empty(),
+            Launch::A2600(start) => !start.symbols.is_empty(),
+            Launch::A5200(start) => !start.symbols().is_empty(),
+            Launch::A7800(start) => start.has_symbols(),
+            Launch::Ngp(start) => !start.symbols().is_empty(),
+            Launch::Ngcd(media) => !media.symbols.symbols().is_empty(),
+            Launch::Pce(start) => !start.symbols.is_empty(),
+            Launch::Pcfx(media) => media.symbols.has_symbols(),
+            _ => false,
+        }
+    }
+
+    /// Whether the cartridge is a known release, and `None` for a system
+    /// with no release catalogue.
+    pub(crate) fn catalogued_release(&self) -> Option<bool> {
+        top_content::is_catalogued_release(self.family, &self.bytes)
+    }
+
     /// Whether [`Self::rom_sha1`] names one game, so its cheats have a place.
     pub(crate) fn names_one_game(&self) -> bool {
         !matches!(&self.launch, Launch::NeoGeo(neogeo) if neogeo.cheat_program().is_none())
@@ -3221,11 +3236,12 @@ impl Staged {
         }
     }
 
-    /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
+    /// Sidecar discovery diagnostics for an Atari 2600, 7800 or XEGS launch.
     pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
             Launch::A7800(a7800) => Some(&a7800.symbol_diagnostics),
+            Launch::A8(a8) => Some(a8.sidecars.diagnostics()),
             _ => None,
         }
     }
@@ -3488,8 +3504,9 @@ impl Staged {
                     "A Virtual Boy cartridge cannot start with a companion disc.",
                 )));
             }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
             return start
-                .spawn(clock, save_path, options, bytes)
+                .spawn(clock, saves, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);

@@ -322,22 +322,23 @@ pub fn launching_label(launching: &Launching) -> String {
     }
 }
 
-/// The guest diagnostics the running game has reported (frontend.md,
-/// "Guest diagnostics"). Nothing pauses the game or takes the input: the
-/// Developer view shows the newest card as a toast, and every view lists
-/// the cards in the game's Details as notes for developers.
+/// The guest diagnostics the running game has reported. Nothing pauses the
+/// game or takes the input: every view lists the cards in the game's Details
+/// as notes for developers, and the Developer view shows the newest one of
+/// the player's own build as a toast.
 #[derive(Debug)]
 struct GuestNotes {
     /// The game that reported them. The toast never outlives its game.
     game: GameId,
     cards: Vec<GuestCard>,
     /// The Developer view's toast shows the newest card until it is closed.
+    /// Never set for a card that is only a note.
     toast: bool,
     copied_until: f64,
 }
 
-/// A known homebrew mistake that real hardware rejects (frontend.md,
-/// "Guest diagnostics"). The developer card's title, explanation and prompt.
+/// A known homebrew mistake that real hardware rejects: the developer card's
+/// title, explanation and prompt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuestCard {
     pub title: String,
@@ -419,6 +420,9 @@ pub enum ShellCommand {
     VolumeDown,
     Launch(GameId),
     RemoveFromRecents(GameId),
+    LinkGameBoys,
+    LinkAtariLynxes,
+    LinkGameBoyAdvances,
     LinkGameGears(Option<GameId>),
     GgView(GgView),
     MarsView(top_host_api::S32xView),
@@ -2395,7 +2399,7 @@ impl Shell {
                             disc_items(ui, disc, (open, count, selected), out);
                         });
                     }
-                    self.gg_system_menu(ui, model, out);
+                    self.console_link_menu(ui, model, out);
                     let selected = model
                         .game
                         .is_none()
@@ -2826,20 +2830,41 @@ impl Shell {
         }
     }
 
-    fn gg_system_menu(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    fn console_link_items(&self, model: &ShellModel<'_>) -> [(String, bool, ShellCommand); 4] {
         let selected = self
             .library
             .selected_game_gear()
             .filter(|_| model.game.is_none());
-        if model.status.can_link_gg || selected.is_some() {
-            menu_item(
-                ui,
-                &t!("shell-menu-link-game-gears"),
-                true,
+        let handhelds = model.status.can_link_handhelds;
+        [
+            (t!("gb-link-menu"), handhelds, ShellCommand::LinkGameBoys),
+            (
+                t!("lynx-link-menu"),
+                handhelds,
+                ShellCommand::LinkAtariLynxes,
+            ),
+            (
+                t!("gba-link-menu"),
+                handhelds,
+                ShellCommand::LinkGameBoyAdvances,
+            ),
+            (
+                t!("shell-menu-link-game-gears"),
+                model.status.can_link_gg || selected.is_some(),
                 ShellCommand::LinkGameGears(selected),
-                out,
-            );
-        }
+            ),
+        ]
+    }
+
+    fn console_link_menu(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+        let items = self.console_link_items(model);
+        ui.add_enabled_ui(items.iter().any(|(_, enabled, _)| *enabled), |ui| {
+            ui.menu_button(t!("shell-menu-link-consoles"), |ui| {
+                for (label, enabled, command) in items {
+                    menu_item(ui, &label, enabled, command, out);
+                }
+            });
+        });
         if let Some(linked) = model.status.linked_gg {
             ui.menu_button(t!("shell-menu-audio-focus"), |ui| {
                 for (seat_b, label) in [
@@ -3277,20 +3302,35 @@ impl Shell {
 }
 
 impl Shell {
-    /// Add `game`'s guest diagnostic. Nothing pauses the game or takes the
-    /// input (UX-A1, plan §2.5 D1): the Developer view shows it as a toast
-    /// with Copy prompt, and every view lists it in the game's Details
-    /// under "Notes for developers".
+    /// Add the guest diagnostic of `game`, an image that looks like the
+    /// player's own build. Nothing pauses the game or takes the input (UX-A1,
+    /// plan §2.5 D1): the Developer view shows it as a toast with Copy
+    /// prompt, and every view lists it in the game's Details under "Notes for
+    /// developers".
+    ///
+    /// The host decides what an own build is. For a system without a release
+    /// catalogue that takes symbols or source beside the image: any other
+    /// build there goes through [`Self::note_guest_diagnostic`].
     pub fn show_guest_diagnostic(&mut self, game: GameId, card: GuestCard) {
+        self.add_guest_diagnostic(game, card, true);
+    }
+
+    /// Add the guest diagnostic of `game`, which may be a released game: the
+    /// note in its Details, and nothing over the picture in any view.
+    pub fn note_guest_diagnostic(&mut self, game: GameId, card: GuestCard) {
+        self.add_guest_diagnostic(game, card, false);
+    }
+
+    fn add_guest_diagnostic(&mut self, game: GameId, card: GuestCard, toast: bool) {
         self.library.add_developer_note(game, card.clone());
         if let Some(notes) = self.guest.as_mut().filter(|notes| notes.game == game) {
             notes.cards.push(card);
-            notes.toast = true;
+            notes.toast = toast;
         } else {
             self.guest = Some(GuestNotes {
                 game,
                 cards: vec![card],
-                toast: true,
+                toast,
                 copied_until: 0.,
             });
         }
@@ -3320,10 +3360,20 @@ impl Shell {
             .map(|notes| (notes.game, notes.cards.as_slice()))
     }
 
-    /// The Developer view's toast for the newest guest diagnostic: its
-    /// explanation, the prompt offer, Copy prompt and Close. Not modal; the
-    /// game keeps running and keeps its input. The Player view draws
-    /// nothing over the game: its note waits in the game's Details.
+    /// The card the Developer view's toast shows until it is closed.
+    #[must_use]
+    pub fn guest_toast_card(&self) -> Option<&GuestCard> {
+        self.guest
+            .as_ref()
+            .filter(|notes| notes.toast)
+            .and_then(|notes| notes.cards.last())
+    }
+
+    /// The Developer view's toast for the newest guest diagnostic of the
+    /// player's own build: its explanation, the prompt offer, Copy prompt and
+    /// Close. Not modal; the game keeps running and keeps its input. A
+    /// released game and the Player view get nothing over the picture: the
+    /// note waits in the game's Details.
     fn guest_toast(&mut self, ui: &mut Ui, area: egui::Rect, audience: Audience) {
         if !audience.is_developer() {
             return;
