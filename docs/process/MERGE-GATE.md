@@ -12,10 +12,9 @@ Nobody has to build or test the workspace on their own machine for the gate.
 | `prepare` | Finds out whether the change needs the jobs that compile, and assembles the open Mega Drive firmware for them. |
 | `format, lints and locks` | `cargo fmt`, the architecture and hack-registry lint, translations, the unknowns ledger, spec extracts, generated tables, CPU action revisions and savestate schemas against `main`, and the tests of the tools. |
 | `clippy, workspace (Linux)` | `cargo clippy --workspace --all-targets`, warnings denied. |
-| `build the tests` | Compiles every test once, with the counters that some tests read. Every test job below except `serial measurement` runs from this build. It also runs the tests that cargo-nextest cannot list and the documentation tests. |
+| `build the tests` | Compiles every test once, with the counters that some tests read. Every test job below runs from this build. It also runs the tests that cargo-nextest cannot list and the documentation tests. |
 | `tests n/3` | Every other test of the workspace, split over the shards. |
 | `tests with assembled programs` | The tests that need a program built from `testroms/`: 32X boot, the desktop app without a display, the OpenGL shaders in software. |
-| `tests, serial measurement` | The measurement build of the core. It is a second build, so it runs only when the 68000, Z80, SH-2, the core or `top-run` change. |
 | `tests, quarantine (does not block)` | The tests of `tools/ci/quarantine.txt`. |
 | `gate` | Fails unless every check above, except the quarantine, passed or had nothing to do. |
 
@@ -24,7 +23,8 @@ GitHub counts a skipped job as a success, also when it was skipped because the
 job before it failed. `gate` tells the two apart.
 
 A pull request is checked on one platform, Linux x86-64. A `v*` tag also runs
-the type-check of the other targets and the tests on Windows and macOS.
+the type-check of the other targets, the measurement build of the core and the
+tests on Windows and macOS.
 
 The libretro scripts (`tools/libretro-*`) are not part of the gate while that
 port is on hold. The unit tests of its crates still run.

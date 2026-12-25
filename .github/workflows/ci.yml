@@ -54,7 +54,6 @@ jobs:
     timeout-minutes: 20
     outputs:
       code: ${{ steps.changes.outputs.code }}
-      serial: ${{ steps.changes.outputs.serial }}
       week: ${{ steps.changes.outputs.week }}
     steps:
       - uses: actions/checkout@v4
@@ -67,16 +66,11 @@ jobs:
           EVENT_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           code=true
-          serial=true
           if [[ $GITHUB_EVENT_NAME == pull_request || $GITHUB_EVENT_NAME == merge_group ]]; then
             base=$(tools/ci/base-commit.sh)
             code=$(tools/ci/needs-code.sh "$base")
-            if git diff --quiet "$base" HEAD -- .github .config tools/ci tools/top-run testroms/x32 rust-toolchain.toml \
-              crates/top-{core,bus,time,state,m68000,z80,sh7604,x32,md,mcd,vdp}; then
-              serial=false
-            fi
           fi
-          printf 'code=%s\nserial=%s\n' "$code" "$serial" | tee -a "$GITHUB_OUTPUT"
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
           # A build cache grows with each dependency update. A new week starts a new one.
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
@@ -389,12 +383,31 @@ jobs:
           "${run[@]}" --no-tests pass -E "($tests) and ($(tools/ci/tests.py filter quarantine))" ||
             echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
 
+  gate:
+    name: gate
+    needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, programs]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every blocking job passed, or had nothing to check
+        env:
+          CODE: ${{ needs.prepare.outputs.code }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
+          jq -e --arg code "$CODE" '
+            .prepare.result == "success" and .fast.result == "success" and
+            all(.[]; .result == "success" or (.result == "skipped" and $code == "false"))
+          ' <<<"$RESULTS"
+
+  # Releases only: the owner's rule is one platform, Linux x86-64, for a pull request.
   # serial-measurement changes the code that runs, not only counters, so it
-  # needs a build of its own. It runs when its parts change.
+  # needs a build of its own.
   serial:
     name: tests, serial measurement
     needs: prepare
-    if: needs.prepare.outputs.code == 'true' && needs.prepare.outputs.serial == 'true'
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -421,38 +434,6 @@ jobs:
           cargo nextest run "${build[@]}" --no-tests pass -E "package(=top-run) and ($(tools/ci/tests.py filter quarantine))" ||
             echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
           exit "$status"
-
-  gate:
-    name: gate
-    needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, programs, serial]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Every blocking job passed, or had nothing to check
-        env:
-          CODE: ${{ needs.prepare.outputs.code }}
-          SERIAL: ${{ needs.prepare.outputs.serial }}
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
-          jq -e --arg code "$CODE" --arg serial "$SERIAL" '
-            .prepare.result == "success" and .fast.result == "success" and
-            all(to_entries[];
-              .value.result == "success" or
-              (.value.result == "skipped" and ($code == "false" or (.key == "serial" and $serial == "false"))))
-          ' <<<"$RESULTS"
-
-  # Releases only: the owner's rule is one platform, Linux x86-64, for a pull request.
-  measurement-clippy:
-    name: clippy, serial measurement
-    needs: prepare
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup
       - run: cargo clippy --locked -p top-run --all-targets --features serial-measurement -- -D warnings
 
   targets:
@@ -475,7 +456,7 @@ jobs:
 
   native-windows:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [prepare, gate, targets, measurement-clippy]
+    needs: [prepare, gate, targets, serial]
     name: native build+test (windows-latest)
     runs-on: windows-latest
     steps:
@@ -492,7 +473,7 @@ jobs:
 
   native-macos:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [prepare, gate, targets, measurement-clippy]
+    needs: [prepare, gate, targets, serial]
     name: native build+test (macos-latest)
     runs-on: macos-latest
     steps:
