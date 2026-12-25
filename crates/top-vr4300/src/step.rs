@@ -41,6 +41,7 @@ use top_state::pod_struct;
 use crate::bus::{Bus, Port};
 use crate::cache::{DataCache, InstructionCache, Place};
 use crate::cp0::{Register, status};
+use crate::decode::Unit;
 use crate::interlock::Interlock;
 use crate::segment::{Cache, Mode, Segment, segment};
 use crate::{
@@ -472,6 +473,23 @@ impl Cpu {
     }
 
     fn translate(&mut self, address: u64, store: bool) -> Result<Place, Fault> {
+        // The two fixed windows of kernel mode, where most programs live.
+        let low = address as u32;
+        if address == low as i32 as u64
+            && low >> 30 == 2
+            && Mode::from_status(self.cp0.status) == Mode::Kernel
+        {
+            return Ok(Place {
+                index: low,
+                physical: low & 0x1fff_ffff,
+                cached: low >> 29 == 4 && self.cp0.config & 7 != K0_UNCACHED,
+            });
+        }
+        self.translate_any(address, store)
+    }
+
+    /// [`Cpu::translate`] for every address.
+    fn translate_any(&mut self, address: u64, store: bool) -> Result<Place, Fault> {
         match segment(self.cp0.status, address) {
             None => return Err(self.address_error(address, store)),
             Some(Segment::Direct { physical, cache }) => {
@@ -580,7 +598,7 @@ impl Cpu {
             16 | 47 => (0, status::CU0),
             17 | 49 | 53 | 57 | 61 => (1, status::CU1),
             18 | 50 | 54 | 58 | 62 => (2, status::CU2),
-            _ if is_double(op) && !kernel && !self.is_wide() => {
+            _ if !kernel && is_double(op) && !self.is_wide() => {
                 return Err(Exception::ReservedInstruction.into());
             }
             _ => return Ok(()),
@@ -605,22 +623,31 @@ impl Cpu {
         let full = self.full();
         // The branch module counts from the address before the delay slot.
         let origin = next.wrapping_sub(4);
-        if let Some(outcome) = branch::evaluate(&self.registers, op, word, origin) {
-            let run_slot = branch::apply(&mut self.registers, outcome, origin);
-            return Ok(Flow::Branch { run_slot });
-        }
-        if alu::arithmetic(&mut self.registers, op, word)?
-            || alu::logic(&mut self.registers, op, word)
-            || alu::shift(&mut self.registers, op, word)
-            || alu::multiply_divide(&mut self.registers, op, word)
-            || branch::trap(&self.registers, op, word)?
-            || fpu::execute(&mut self.registers, full, op, word)?
-            || self.load(port, op, word)?
-            || self.store(port, op, word)?
-            || self.float_access(port, op, word)?
-        {
-            return Ok(Flow::Next);
-        }
+        let known = match Unit::of(op) {
+            Unit::Branch => {
+                let Some(outcome) = branch::evaluate(&self.registers, op, word, origin) else {
+                    return Err(Stop::Unsupported);
+                };
+                let run_slot = branch::apply(&mut self.registers, outcome, origin);
+                return Ok(Flow::Branch { run_slot });
+            }
+            Unit::Arithmetic => alu::arithmetic(&mut self.registers, op, word)?,
+            Unit::Logic => alu::logic(&mut self.registers, op, word),
+            Unit::Shift => alu::shift(&mut self.registers, op, word),
+            Unit::Multiply => alu::multiply_divide(&mut self.registers, op, word),
+            Unit::Trap => branch::trap(&self.registers, op, word)?,
+            Unit::Load => self.load(port, op, word)?,
+            Unit::Store => self.store(port, op, word)?,
+            Unit::FloatAccess => self.float_access(port, op, word)?,
+            Unit::Other if opcode(word) == 17 => fpu::execute(&mut self.registers, full, op, word)?,
+            Unit::Other => return self.control(port, op, word),
+        };
+        debug_assert!(known, "the unit of {op:?} does not know it");
+        Ok(Flow::Next)
+    }
+
+    /// System control and the instructions that only raise an exception.
+    fn control(&mut self, port: &mut Port<'_, impl Bus>, op: Op, word: u32) -> Result<Flow, Stop> {
         match op {
             Op::Syscall => return Err(Exception::Syscall.into()),
             Op::Break => return Err(Exception::Breakpoint.into()),
@@ -784,5 +811,103 @@ impl Cpu {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every row of the instruction maps goes to the one unit that knows it.
+    #[test]
+    fn each_operation_reaches_the_unit_that_knows_it() {
+        let rows = (0..64_u32).map(|row| row << 26);
+        let words = rows.flat_map(|row| {
+            let functions = (0..64_u32).map(move |code| row | code);
+            let fields = (0..1024_u32).map(move |code| row | code << 16);
+            functions.chain(fields)
+        });
+        // The coprocessor rows use both parts of the word at once.
+        let coprocessors = (0..1_u32 << 18).map(|code| {
+            let (row, field, function) = (16 | code >> 16, code >> 6 & 0x3ff, code & 63);
+            row << 26 | field << 16 | function
+        });
+        for word in words.chain(coprocessors) {
+            let op = decode(word);
+            let mut registers = Registers::blank();
+            let known = [
+                (
+                    Unit::Branch,
+                    branch::evaluate(&registers, op, word, 0).is_some(),
+                ),
+                (
+                    Unit::Arithmetic,
+                    alu::arithmetic(&mut registers, op, word) != Ok(false),
+                ),
+                (Unit::Logic, alu::logic(&mut registers, op, word)),
+                (Unit::Shift, alu::shift(&mut registers, op, word)),
+                (
+                    Unit::Multiply,
+                    alu::multiply_divide(&mut registers, op, word),
+                ),
+                (Unit::Trap, branch::trap(&registers, op, word) != Ok(false)),
+            ];
+            for (unit, known) in known {
+                assert_eq!(Unit::of(op) == unit, known, "{op:?} in {unit:?}");
+            }
+            let row = opcode(word);
+            let access = match row {
+                26 | 27 | 32..=39 | 48 | 52 | 55 => Some(Unit::Load),
+                40..=46 | 56 | 60 | 63 => Some(Unit::Store),
+                49 | 53 | 57 | 61 => Some(Unit::FloatAccess),
+                _ => None,
+            };
+            for unit in [Unit::Load, Unit::Store, Unit::FloatAccess] {
+                assert_eq!(Unit::of(op) == unit, access == Some(unit), "{op:?}");
+            }
+            if Unit::of(op) == Unit::Other && row == 17 {
+                let known = fpu::execute(&mut registers, true, op, word) != Ok(false);
+                assert!(known, "{op:?} in the floating-point unit");
+            }
+        }
+    }
+
+    /// The short way for the kernel windows gives what the segments say.
+    #[test]
+    fn the_short_translation_equals_the_segments() {
+        let edges = [
+            0x7fff_ffff_u64,
+            0x8000_0000,
+            0x8000_1234,
+            0x9fff_ffff,
+            0xa000_0000,
+            0xbfc0_0000,
+            0xbfff_ffff,
+            0xc000_0000,
+        ];
+        for low in edges {
+            for address in [low, low | 0xffff_ffff_0000_0000] {
+                for bits in [0, status::ERL, status::EXL, status::KX, 1 << 3, 2 << 3] {
+                    for config in [0, 2, 3] {
+                        let mut cpu = Cpu::default();
+                        cpu.cp0.status = bits;
+                        cpu.cp0.config = config;
+                        let mut other = cpu;
+                        let short = cpu.translate(address, false);
+                        let long = other.translate_any(address, false);
+                        let same = match (short, long) {
+                            (Ok(short), Ok(long)) => {
+                                (short.index, short.physical, short.cached)
+                                    == (long.index, long.physical, long.cached)
+                            }
+                            (Err(short), Err(long)) => short.exception == long.exception,
+                            _ => false,
+                        };
+                        assert!(same, "{address:x} {bits:x} {config}");
+                        assert_eq!(cpu, other);
+                    }
+                }
+            }
+        }
     }
 }
