@@ -13,7 +13,7 @@ use top_host_api::{
 };
 use top_session::{
     A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, MediumIdentity,
-    PauseHandle, WriteAck, guarded_load, inspect_slot, wrap_slot,
+    PauseHandle, VerifyGate, WriteAck, guarded_load, inspect_slot, wrap_slot,
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
@@ -270,6 +270,13 @@ pub trait RuntimeSession {
     /// are those it starts with. `None` for a session that cannot record. The
     /// entries of the manifest are those of [`Inspected`].
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        None
+    }
+
+    /// The gate that keeps every input but the movie's out of the machine
+    /// (ADR-0042 §2.11 V6). `None` for a session that has no such gate, which
+    /// then verifies no movie.
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
         None
     }
 
@@ -1173,6 +1180,10 @@ impl RuntimeSession for DebugSession {
         }])
     }
 
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
+    }
+
     fn xband_game_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let write = self.xband_game_save_write()?.clone();
         Some(save_image(&write, self.persisted_xband_game_save()?))
@@ -1516,6 +1527,10 @@ impl RuntimeSession for top_session::A2600Session {
         Some(vec![a2600::console(self)])
     }
 
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
+    }
+
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         let (ticks, tolerance) = A2600Session::fixed_vsync_field(self);
         Some(FixedVsyncField { ticks, tolerance })
@@ -1675,6 +1690,11 @@ impl RuntimeSession for top_session::A7800Session {
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
         self.manifest_data().map(|data| vec![a7800::console(&data)])
     }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
+    }
+
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
     }
@@ -2494,6 +2514,10 @@ impl RuntimeSession for top_session::GbSession {
         Some(vec![gb::console(self)?])
     }
 
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
+    }
+
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         top_session::GbSession::set_integrity_mode(self, enabled);
         Ok(())
@@ -2523,6 +2547,10 @@ impl RuntimeSession for top_session::A5200Session {
 
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
         Some(vec![a5200::console(self)])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn port_one_device(&self) -> Option<u32> {
@@ -2763,6 +2791,10 @@ impl RuntimeSession for top_session::LynxSession {
             Vec::new(),
             None,
         )])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn slot_ready(&self) -> bool {
@@ -3586,6 +3618,14 @@ impl RuntimeSession for LinkedLynxSession {
         Some(crate::launch::lynx::link_manifest_consoles(&self.link))
     }
 
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(&mut self.link)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.link.active_integrity_claim().is_some(), false)
+    }
+
     fn port_one_device(&self) -> Option<u32> {
         Some(1)
     }
@@ -3713,6 +3753,7 @@ impl RuntimeSession for top_session::PceSession {
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
     }
+
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
     }
