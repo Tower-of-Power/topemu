@@ -3179,6 +3179,7 @@ impl Staged {
                 cartridge: &bytes,
                 tmss: &tmss,
                 svp: &svp,
+                ..top_runtime::launch::md::MdMedia::default()
             };
             let mut session = top_runtime::launch::md::from_movie(&movie, media, &settings)
                 .map_err(|error| io::Error::other(error.to_string()))?;

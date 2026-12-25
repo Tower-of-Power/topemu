@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 use sha2::{Digest as _, Sha256};
 use top_core::{
-    Board, Md, MdMedium,
-    cartridge::{Mapper, Save},
+    Board, Md, MdMedium, MdMediumRole,
+    cartridge::{Mapper, Save, sms},
 };
 
 use crate::NativeSession;
@@ -36,6 +36,15 @@ pub struct MdFirmwareIdentity {
     pub svp: Option<MediumIdentity>,
 }
 
+/// Mega Drive composition described by a movie manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MdComposition {
+    /// One native Mega Drive cartridge in the console slot.
+    Cartridge,
+    /// Power Base Converter holding an SMS cartridge or Sega Card.
+    Pbc(sms::Board),
+}
+
 impl NativeSession<Md> {
     /// The digest of the machine's state schema.
     #[must_use]
@@ -64,6 +73,56 @@ impl NativeSession<Md> {
     #[must_use]
     pub fn mounted_media(&self) -> Vec<MdMedium> {
         self.system.mounted_media()
+    }
+
+    /// SMS cartridge board mounted in the Power Base Converter, if active.
+    #[must_use]
+    pub const fn pbc_board(&self) -> Option<sms::Board> {
+        self.system.pbc_board()
+    }
+
+    /// Composition and mounted media in [`Self::mounted_media`] order, if this
+    /// session can record a movie that cold-boot replay can rebuild.
+    ///
+    /// Returns `None` for:
+    /// - missing TMSS firmware when the board boots TMSS;
+    /// - SVP cartridges without internal ROM or cartridge-boot workaround;
+    /// - network cartridges (`MegaNet`), flash cartridges (`EverDrive`, `MegaSD`),
+    ///   `MegaSD` / MD+ tracks, and flash saves;
+    /// - compositions not yet wired for cold-boot replay (XBAND, lock-on).
+    #[must_use]
+    pub fn movie_media(&self) -> Option<(MdComposition, Vec<MdMedium>)> {
+        let media = self.mounted_media();
+        if let Some(pbc_board) = self.system.pbc_board() {
+            return (!media.is_empty()).then_some((MdComposition::Pbc(pbc_board), media));
+        }
+        if self.system.md_board().boot_tmss
+            && !media.iter().any(|medium| medium.role == MdMediumRole::Tmss)
+        {
+            return None;
+        }
+        let board = self.system.cartridge_board().ok()?;
+        let supported = match board.mapper {
+            Mapper::Svp => {
+                media.iter().any(|medium| medium.role == MdMediumRole::Svp)
+                    || self.using_svp_cartridge_boot()
+            }
+            Mapper::Xband
+            | Mapper::LockOnUnit { .. }
+            | Mapper::MegaNet
+            | Mapper::EverDriveX
+            | Mapper::EverDriveV2
+            | Mapper::EverDrivePro
+            | Mapper::EverDriveCdRam128
+            | Mapper::EverDriveCdRam256
+            | Mapper::MegaSdSsf2
+            | Mapper::MegaSdWritable => false,
+            _ => true,
+        };
+        if !supported || board.megasd.is_some() || matches!(board.save, Save::Flash(_)) {
+            return None;
+        }
+        Some((MdComposition::Cartridge, media))
     }
 
     /// The cartridge, if [`Self::firmware`] names everything else the machine

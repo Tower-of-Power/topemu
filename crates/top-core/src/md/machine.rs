@@ -2936,6 +2936,16 @@ impl System<Md> {
         self.machine().config.is_pbc()
     }
 
+    /// The SMS cartridge board mounted in the original converter, or `None`
+    /// for native Mega Drive sessions.
+    #[must_use]
+    pub const fn pbc_board(&self) -> Option<top_cart::sms::Board> {
+        match &self.machine().config.media {
+            MediaConfig::Pbc { cart, .. } => Some(*cart),
+            MediaConfig::Native { .. } => None,
+        }
+    }
+
     /// The SMS battery identity and live bytes for a PBC cartridge.
     #[must_use]
     pub fn pbc_battery_save(&self) -> Option<top_cart::sms::BatterySave<'_>> {

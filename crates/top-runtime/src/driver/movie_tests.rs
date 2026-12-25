@@ -25,6 +25,7 @@ mod attach;
 mod gb;
 pub(crate) mod light;
 mod lynx;
+mod md_compositions;
 mod odyssey;
 mod pce;
 
