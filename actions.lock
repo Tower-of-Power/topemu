@@ -1592,11 +1592,11 @@ Decode 1 c1e735393b960dc0
 Execute 1 16a4eedb9a528d4a
 # v810 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 1946d3d15d569103
+behaviour_rev 1 b747e7fff5b55903
 Cache 1 169e74ca4408f46a
 Decode 1 599f6d98e8feecdb
 Exception 1 5525403b6411c5ed
-Execute 1 091aa41afa789179
+Execute 1 eb4c2a84f9495f19
 String 1 c1ea663a3dba885c
 Transfer 1 2fdf5cc94772954d
 # huc6280 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
