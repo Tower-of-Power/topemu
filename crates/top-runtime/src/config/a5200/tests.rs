@@ -32,7 +32,7 @@ fn sources(options: &Options, key: &str) -> Vec<HostSource> {
 /// row that equals them is not written.
 #[test]
 fn the_rows_that_nothing_changed_are_the_defaults_of_the_family() {
-    let rows = Old::default().rows(&[false; 4]);
+    let rows = Old::default().rows();
     let (_, family) = crate::family::FAMILIES
         .iter()
         .find(|(family, _)| *family == top_content::Family::Atari5200)
