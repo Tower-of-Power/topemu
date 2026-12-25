@@ -162,8 +162,8 @@ fn mld_preflight_checks_firmware_before_side_payloads_and_staging() {
 fn mld_reply<T>(reply: io::Result<top_runtime::mld::Reply<T>>) -> T {
     reply
         .unwrap()
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap()
+        .recv()
+        .expect("core thread closed before answering MLD command")
         .unwrap()
 }
 

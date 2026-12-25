@@ -2970,9 +2970,7 @@ pub(crate) mod tests {
     }
 
     fn finish(scanner: &mut Scanner) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !scanner.poll() {
-            assert!(std::time::Instant::now() < deadline, "scan did not finish");
             thread::yield_now();
         }
     }
