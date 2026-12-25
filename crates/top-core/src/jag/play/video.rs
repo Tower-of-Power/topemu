@@ -94,6 +94,14 @@ pub(in crate::jag) fn handoff(
             byte_enable: u8::MAX,
             ..Request::default()
         };
+        // DRAM needs no target check. A phrase costs at most 80 clocks, so
+        // only a smaller remainder has to be probed before the transfer.
+        if remaining >= 80
+            && let Some(reply) = bus.play_dram(board, OP, kind, req.addr, req.width, req.data)
+        {
+            hooks.work(Stage::JagObjects, 1);
+            return Some(reply);
+        }
         // Any live ASIC or CD aperture needs the normal board scheduler.
         let target = board.decode(req.addr, OP, kind, 0, bus.state.memcon1);
         if !matches!(
