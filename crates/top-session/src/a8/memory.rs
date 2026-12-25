@@ -19,8 +19,8 @@ use top_core::{
     cartridge::a8::Select,
 };
 use top_host_api::{
-    A8MapRange, A8PiaPort, A8ProbeExt, A8Storage, A8SystemView, AddressSpace, AppliedWrite,
-    DebugError, LastWriter, WriterOrigin,
+    A8FaultsView, A8MapRange, A8PiaPort, A8ProbeExt, A8Storage, A8SystemView, AddressSpace,
+    AppliedWrite, DebugError, LastWriter, WriterOrigin,
 };
 
 use super::{
@@ -42,6 +42,18 @@ const ROMS: [(AddressSpace, &str, u8); 4] = [
     (AddressSpace(5), "Built-in game ROM", GAME),
     (AddressSpace(6), "Cartridge ROM", CARTRIDGE),
 ];
+
+pub(super) const CART_ROM: AddressSpace = ROMS[3].0;
+
+/// CDL storage IDs, matching the corresponding physical memory views.
+pub(super) fn coverage_spaces(
+    machine: &Machine,
+) -> impl Iterator<Item = (u8, AddressSpace, usize)> + '_ {
+    core::iter::once((RAM, DRAM, machine.ram().len())).chain(
+        ROMS.into_iter()
+            .filter_map(|(space, _, backing)| Some((backing, space, machine.rom(backing)?.len()))),
+    )
+}
 
 const CPU_LEN: u64 = 0x1_0000;
 // PORTA, PORTB, PACTL and PBCTL, in address order.
@@ -287,5 +299,21 @@ impl A8ProbeExt for A8Session {
             portb_writer: self.writer(PIA_WRITES, PORTB).ok(),
             ranges: self.map_ranges(),
         })
+    }
+
+    fn a8_faults_tracking(&self) -> bool {
+        self.tracks_faults()
+    }
+
+    fn set_a8_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.set_fault_tracking(enabled)
+    }
+
+    fn a8_faults_view(&self) -> Result<A8FaultsView, DebugError> {
+        self.fault_view()
+    }
+
+    fn clear_a8_faults(&mut self) -> Result<(), DebugError> {
+        self.clear_fault_view()
     }
 }

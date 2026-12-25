@@ -349,10 +349,10 @@ impl Entry {
         }
     }
 
-    fn update_jaguar_title(&mut self, database: &Database) {
+    fn update_database_title(&mut self, database: &Database) {
         if matches!(
             self.game.catalogue_system,
-            System::Jaguar | System::JaguarCd
+            System::Tdo | System::Jaguar | System::JaguarCd
         ) {
             let title = self
                 .database(database)
@@ -641,6 +641,13 @@ impl GameList {
             .collect();
         self.changed = true;
         self.tv_revision = self.tv_revision.wrapping_add(1);
+    }
+
+    /// Clear the search and filter choices for a manual refresh.
+    pub fn clear_filters(&mut self) {
+        self.filter.text.clear();
+        self.filter.facets = filters::Filters::default();
+        self.changed = true;
     }
 
     pub(crate) fn select_initial_game(&mut self) {
@@ -2263,7 +2270,7 @@ impl GameList {
         design::focus_ring(ui, &response);
         let response = match reason {
             Some(reason) => response.on_disabled_hover_text(reason),
-            None => response.on_hover_text(t!("library-refresh-library.tooltip")),
+            None => response.on_hover_text(name),
         };
         response.clicked().then_some(GameListCommand::Refresh)
     }
@@ -2310,7 +2317,7 @@ impl GameList {
         let filters_changed = std::mem::take(&mut self.changed);
         if filters_changed {
             for entry in self.entries.values_mut() {
-                entry.update_jaguar_title(&self.database);
+                entry.update_database_title(&self.database);
             }
         }
         let recently_played = self.filter.recently_played;
@@ -3195,6 +3202,34 @@ mod tests {
             "jagcd"
         );
         list.set_database_system("jagcd", HashMap::new());
+        list.refresh();
+        assert_eq!(list.entries[&id].game.title, "Game 1");
+    }
+
+    #[test]
+    fn tdo_database_title_preserves_the_volume_label() {
+        let mut game = played(1, System::Tdo, None);
+        game.details.header_name = Some("CD-ROM".into());
+        game.sha1 = Some([7; 20]);
+        let id = game.id;
+        let mut list = GameList::default();
+        list.set_games([game]);
+        list.set_database_system(
+            "tdo",
+            [(
+                [7; 20],
+                DatabaseGame {
+                    title: Some("Catalogued title".into()),
+                    ..DatabaseGame::default()
+                },
+            )]
+            .into(),
+        );
+        list.refresh();
+        let entry = &list.entries[&id];
+        assert_eq!(entry.game.title, "Catalogued title");
+        assert_eq!(entry.game.details.header_name.as_deref(), Some("CD-ROM"));
+        list.set_database_system("tdo", HashMap::new());
         list.refresh();
         assert_eq!(list.entries[&id].game.title, "Game 1");
     }

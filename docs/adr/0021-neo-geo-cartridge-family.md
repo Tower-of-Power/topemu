@@ -1,11 +1,21 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0021 — Neo Geo AES and MVS as a cartridge family (`System<NeoGeo>`)
 
-- Status: accepted (2026-12-17, orchestrator under the owner's delegation; one cross-family review by muse-spark-1.3, approved with no blocking findings). Notes of 2026-12-24 in "Durable storage" rule 2 and under the identity table, amended by [ADR-0069](0069-session-clock.md)
+- Status: accepted (2026-12-17, orchestrator under the owner's delegation; one cross-family review by muse-spark-1.3, approved with no blocking findings). Notes of 2026-12-24 in "Durable storage" rule 2 and under the identity table, amended by [ADR-0069](0069-session-clock.md). Rewind policy amended 2026-12-25.
 - Date: 2026-12-17
 - Decider: orchestrator under the owner's delegation, after one cross-family review
 - Scope: [#867](https://github.com/Tower-of-Power/topemu/issues/867) in [M-NG](https://github.com/Tower-of-Power/topemu/issues/816), [approved plan r2](https://plans.paulo.dev/p/m-ng-neo-geo-aes-mvs-b5b38b21) D1–D14
 - Specs: S-NG-SYS ([board.rs](../../crates/top-neogeo/src/board.rs), #836), S-NG-CART ([cartridge](../../crates/top-cart/src/neogeo/mod.rs), [Z80 banking](../../crates/top-cart/src/neogeo/z80_banking.rs), [ADPCM buses](../../crates/top-cart/src/neogeo/pcm_buses.rs), [layout](../../crates/top-content/src/neogeo/layout.rs), [catalogue](../../crates/top-content/src/neogeo/catalogue.rs), [.neo](../../crates/top-content/src/neogeo/neo_format.rs), [prepared image](../../crates/top-content/src/neogeo/prepared.rs), #840), S-NG-PROT ([protection.rs](../../crates/top-cart/src/neogeo/protection.rs), #843), S-NG-MVS ([mvs](../../crates/top-neogeo/src/mvs.rs), [rtc](../../crates/top-neogeo/src/rtc.rs), [card](../../crates/top-neogeo/src/card.rs), [slots](../../crates/top-neogeo/src/slots.rs), #845), S-NG-AV (LSPC §9 in [top-lspc](../../crates/top-lspc/src/lib.rs), OPNB §8 in [top-opnb](../../crates/top-opnb/src/lib.rs), #861) and the CORPUS0 [firmware inventory](../../crates/top-content/src/firmware/neogeo.rs) (#824)
+
+## Amendment (2026-12-25)
+
+Remove rewind onto a divergent timeline from the detach cases in
+"Durable storage", item 4 ("Detach"). A rewind inside one launch stays on the session's own
+lineage in every family. An attached session keeps confirming battery saves
+after rewind and writes the restored image, even if the file holds a newer
+image. Foreign or uncertain savestate-file loads still detach and notify the
+player. Replay and competing sessions remain detached. See
+[ADR-0070 T4](0070-save-media.md#25-states).
 
 ## Context
 

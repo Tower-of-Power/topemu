@@ -376,6 +376,7 @@ impl Machine {
                     _ => None,
                 },
                 window,
+                ignored_write: None,
             },
         );
     }
