@@ -14,6 +14,7 @@ mod declared;
 mod jaguar;
 mod odyssey2;
 mod profiles;
+mod rumble;
 pub use a8::{
     A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, Observed as A8Observed,
 };
@@ -31,10 +32,11 @@ pub use declared::{
     AxisBinding, AxisSource, DeclaredBindings, HostSource, SECOND_PAD_KEYS, calibration_key, edit,
     has_light_probe, option_key, stays,
 };
-pub(crate) use declared::{Declared, declared_devices};
+pub(crate) use declared::{Declared, declared_devices, sees_picture};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
+pub use rumble::HostRumble;
 
 use serde::{Deserialize, Serialize};
 use top_host_api::{EventError, HostEvent, HostEventKind, Time};

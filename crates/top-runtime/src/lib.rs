@@ -80,7 +80,7 @@ pub use ngp_desktop::{
     NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
 };
 pub use observe::{PacketIdentity, SharedObservation};
-pub use pacing::vsync_interval;
+pub use pacing::{RefreshActivity, vsync_interval};
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use rewind_worker::{CaptureKind, RewindActivity};
@@ -425,11 +425,14 @@ impl CdTrayStatus {
 }
 
 /// What the ports hold at the published cut, and the levels of the devices that
-/// declare their controls. Units in a socket are not in it.
+/// declare their controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PortStatus {
     pub devices: [Option<u32>; Self::PORTS],
     pub levels: [Option<top_host_api::controls::DeviceInput>; Self::PORTS],
+    /// What the sockets of the device in each port hold, socket 1 first. A
+    /// unit behind another unit is not here.
+    pub units: [[Option<u32>; Self::SOCKETS]; Self::PORTS],
     pub console: Option<top_host_api::controls::DeviceInput>,
     /// The declared control that the host pointer drives.
     pub pointer: Option<HostPointer>,
@@ -473,6 +476,8 @@ impl HostPointer {
 impl PortStatus {
     /// The most ports that a session is asked for.
     const PORTS: usize = 8;
+    /// The most sockets of one device.
+    const SOCKETS: usize = 8;
 
     #[must_use]
     pub fn read(ports: &dyn top_host_api::PortSet) -> Self {
@@ -489,12 +494,26 @@ impl PortStatus {
             *device = ports.device(port);
             *levels = ports.device_state(DevicePath::port(port));
         }
+        for (port, units) in (0..).zip(&mut status.units) {
+            for (socket, unit) in (1..).zip(units) {
+                *unit = ports.socket_device(DevicePath {
+                    port,
+                    sockets: [socket, 0, 0],
+                });
+            }
+        }
         status
     }
 
-    /// The device in a port of the console.
+    /// The device in a port of the console, or in a socket of that device.
     #[must_use]
     pub fn device(&self, path: top_host_api::DevicePath) -> Option<u32> {
+        if let [socket, 0, 0] = path.sockets
+            && let Some(socket) = usize::from(socket).checked_sub(1)
+        {
+            let units = self.units.get(usize::try_from(path.port).ok()?)?;
+            return *units.get(socket)?;
+        }
         *self.devices.get(Self::port(path)?)?
     }
 
@@ -529,6 +548,10 @@ pub struct Status {
     pub port_two_device: Option<u32>,
     /// Every port, and where the declared controls are.
     pub ports: PortStatus,
+    /// What the controllers of the host do for the motors of the machine at
+    /// the published cut. The levels stay while the game is paused, and the
+    /// host silences its controllers then.
+    pub rumble: input::HostRumble,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.

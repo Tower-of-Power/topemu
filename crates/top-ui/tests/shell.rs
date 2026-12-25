@@ -1595,6 +1595,24 @@ fn guest_diagnostic_is_a_quiet_note_in_the_player_view() {
     assert_eq!(script.shell.library.developer_notes(id), [card]);
 }
 
+/// A diagnostic of a released game is a note in every view, the Developer
+/// view included.
+#[test]
+fn guest_diagnostic_of_a_released_game_draws_no_toast() {
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    let id = model.game.unwrap().id;
+    let card = guest_card();
+    script.frame(model, []);
+    script.shell.note_guest_diagnostic(id, card.clone());
+    script.frame(model, []);
+    let developer = script.frame(model, []);
+    developer.no_text(&card.title);
+    assert!(developer.find(Role::Button, "Copy prompt").is_none());
+    assert_eq!(script.shell.guest_diagnostic(), Some((id, &card)));
+    assert_eq!(script.shell.library.developer_notes(id), [card]);
+}
+
 #[test]
 fn rebinding_refuses_navigation_keys() {
     let mut script = UiScript::default();
@@ -5669,4 +5687,175 @@ fn tdo_compare_and_game_only_keep_the_native_picture_area() {
             height: 800
         })
     );
+}
+
+/// Two machines side by side have a status bar each, from their own facts.
+/// One machine has the one bar it always had.
+#[test]
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)] // One journey through the bars.
+fn each_of_two_machines_has_its_own_status_bar() {
+    use egui::PointerButton;
+    use top_ui::achievements::{AchievementsState, StatusPill};
+    use top_ui::shell::{
+        CompareCommand, CompareModel, CompareSide, Screen, ShellStatus, SideStatus,
+    };
+
+    const WIDTH: u32 = 1800;
+    let reading = |ratio, rewind| ShellStatus {
+        speed: Some(SpeedReading {
+            ratio,
+            band: SpeedBand::Full,
+        }),
+        rewind_seconds: Some(rewind),
+        video_backend: Some("OpenGL"),
+        audio: Some(AudioState {
+            band: AudioBand::Dynamic,
+            muted: false,
+        }),
+        ..ShellStatus::default()
+    };
+    let one = SideStatus {
+        status: reading(1., 10.),
+        ..SideStatus::default()
+    };
+    let mut two = SideStatus {
+        paused: true,
+        status: reading(1., 3.5),
+        ..SideStatus::default()
+    };
+    two.status.audio.as_mut().unwrap().band = AudioBand::OtherScreen;
+    let sides = [one, two];
+    let mut model = running(&EMPTY);
+    model.status = one.status;
+    model.sides = Some(&sides);
+    let mut script = UiScript {
+        surface: Some(([WIDTH, 700], 1.)),
+        ..UiScript::default()
+    };
+    // The labels of the bar, from left to right, in each half of the window.
+    let chips = |state: &State| {
+        let mut found = [Vec::new(), Vec::new()];
+        for (_, node) in &state.tree.nodes {
+            let label = node.value().or(node.label()).unwrap_or_default();
+            let known = ["Speed", "Paused", "Rewind ", "Video ", "Audio ", "Slot "];
+            if node.role() == Role::Label && known.iter().any(|start| label.starts_with(start)) {
+                let bounds = node.bounds().unwrap();
+                let half = usize::from(bounds.x0 > f64::from(WIDTH / 2));
+                found[half].push((bounds.x0 as i64, label.to_owned()));
+            }
+        }
+        found.map(|mut side| {
+            side.sort();
+            side.into_iter().map(|(_, label)| label).collect::<Vec<_>>()
+        })
+    };
+
+    // The sides alone change nothing for one machine.
+    let first = [
+        "Speed 100 %",
+        "Rewind 10.0 s",
+        "Video OpenGL",
+        "Audio on",
+        "Slot 1",
+    ];
+    let alone = script.frame(model, []);
+    let [bar, rest] = chips(&alone);
+    assert_eq!(bar, first);
+    assert!(rest.is_empty(), "{rest:?}");
+    assert!(alone.find(Role::Group, "Status of screen 1").is_none());
+
+    let video = model.game.unwrap().video;
+    let side = |title: &str| CompareSide {
+        title: title.into(),
+        system: "Mega Drive".into(),
+        video,
+        ..CompareSide::default()
+    };
+    script.shell.set_compare(Some(CompareModel {
+        sides: [side("Port A"), side("Port B")],
+        active: Screen::One,
+        ..CompareModel::default()
+    }));
+    let both = script.frame(model, []);
+    let [left, right] = chips(&both);
+    assert_eq!(left, first);
+    assert_eq!(
+        right,
+        [
+            "Paused",
+            "Rewind 3.5 s",
+            "Video OpenGL",
+            "Audio muted",
+            "Slot 1"
+        ]
+    );
+    both.node(Role::Group, "Status of screen 1");
+    both.node(Role::Group, "Status of screen 2");
+    let (_, muted) = both.node(Role::Label, "Audio muted");
+    assert_eq!(
+        muted.description(),
+        Some("Silent: the other screen has the sound.")
+    );
+    // Each bar is under its own picture.
+    let bounds = muted.bounds().unwrap();
+    let picture = both.output.compare_rect.unwrap();
+    assert!(bounds.y0 >= f64::from(picture.y + picture.height));
+    assert_eq!(picture.width, both.output.video_rect.unwrap().width);
+
+    // The accent line marks the bar of the active screen and no other.
+    let marks = |state: &State| {
+        let line = &state.pixels[((698 * WIDTH + 4) * 4) as usize..][..4];
+        let other = &state.pixels[((698 * WIDTH + WIDTH - 5) * 4) as usize..][..4];
+        (line.to_vec(), other.to_vec())
+    };
+    let (active, passive) = marks(&both);
+    assert_ne!(active, passive);
+    script.shell.set_compare(Some(CompareModel {
+        sides: [side("Port A"), side("Port B")],
+        active: Screen::Two,
+        ..CompareModel::default()
+    }));
+    let swapped = script.frame(model, []);
+    assert_eq!(marks(&swapped), (passive, active));
+    // The bar of the other screen makes it the active one, as its caption does.
+    let at = [6., 690.];
+    let press = |pressed| UiEvent::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    script.frame(model, [UiEvent::PointerMoved(at)]);
+    script.frame(model, [press(true)]);
+    let clicked = script.frame(model, [press(false)]);
+    assert_eq!(
+        clicked.output.commands,
+        [ShellCommand::Compare(CompareCommand::Activate(Screen::One))]
+    );
+    // A chip of that bar keeps its click to itself.
+    let pill = StatusPill {
+        state: AchievementsState::Hardcore,
+        rich_presence: None,
+        detail: None,
+    };
+    let mut sides = sides;
+    sides[0].status.achievements = Some(&pill);
+    model.sides = Some(&sides);
+    let shown = script.frame(model, []);
+    let (_, node) = shown.node(Role::Button, "RA: Hardcore");
+    let bounds = node.bounds().unwrap();
+    let at = [
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    ];
+    let press = |pressed| UiEvent::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    script.frame(model, [UiEvent::PointerMoved(at)]);
+    script.frame(model, [press(true)]);
+    let clicked = script.frame(model, [press(false)]);
+    assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
 }
