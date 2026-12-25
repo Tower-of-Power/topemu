@@ -1217,8 +1217,11 @@ impl<'a> Stage<'a> {
             // One event reaches every clock at a path.
             let mut paths = Vec::new();
             for clock in machine.session.clock_readings() {
-                let dateless = matches!(clock.value, ClockValue::Counter(_));
-                if !(dateless && matches!(act, ClockAct::Set(_))) && !paths.contains(&clock.path) {
+                let takes = !matches!(
+                    (act, clock.value),
+                    (ClockAct::Set(_), ClockValue::Counter(_))
+                );
+                if takes && !paths.contains(&clock.path) {
                     paths.push(clock.path);
                 }
             }
