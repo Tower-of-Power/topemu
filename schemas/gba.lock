@@ -39,3 +39,5 @@
 47424143 2 9ff9fa02b6daf5d5
 # GBA S-3511A cartridge clock wrapper, present only on RTC boards (#4359).
 4742414b 1 32393e0705a64400
+# UART mode FIFOs, shift stages, fractional baud accumulators and flags (#644).
+47424149 2 40ac938656658dda
