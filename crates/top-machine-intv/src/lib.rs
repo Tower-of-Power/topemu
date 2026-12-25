@@ -115,6 +115,7 @@ pub use top_intv::{
     profile::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
     },
+    psg,
 };
 pub use top_stic as stic;
 pub use voice::{Voice, speech_rom_from_images};

@@ -37,6 +37,16 @@ option-intv-model-intellivision = Intellivision
 option-intv-model-sears = Sears Super Video Arcade
 # Context: Intellivision console choice: the smaller, later model. Its name. Room: ~28 characters.
 option-intv-model-intellivision-2 = Intellivision II
+# Context: Controls page: horizontal axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
+control-intv-hand-disc-x = ディスク左右
+# Context: Controls page: vertical axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
+control-intv-hand-disc-y = ディスク上下
+# Context: Controls page: the two upper side action buttons on the Intellivision hand controller (wired as one contact). Room: ~28 characters.
+control-intv-hand-top = 上部ボタン
+# Context: Controls page: the lower left side action button on the Intellivision hand controller. Room: ~28 characters.
+control-intv-hand-bottom-left = 左下ボタン
+# Context: Controls page: the lower right side action button on the Intellivision hand controller. Room: ~28 characters.
+control-intv-hand-bottom-right = 右下ボタン
 
 ## The debugger.
 
@@ -120,3 +130,59 @@ debug-intv-rows = 最後に描画した行: { $row } · テーブルの次の行
 debug-intv-late = バスの許可が遅れて画面が下がった行数: { $rows }
 # Context: Intellivision debugger, frame page, heading over the background words of the row of cards drawn last. Room: ~32 characters.
 debug-intv-words = 最後の行のワード
+# Context: Intellivision debugger, tab with the AY-3-8914 sound chip. Room: ~16 characters.
+debug-intv-sound = サウンド
+# Context: Intellivision debugger, sound page, shown when there is no data yet. Room: a line.
+debug-intv-sound-none = この時点ではサウンドチップを利用できません。
+# Context: Intellivision debugger, sound page, heading for the main console sound chip. Room: ~28 characters.
+debug-intv-sound-main = 本体 AY-3-8914
+# Context: Intellivision debugger, sound page, input clock in Hz and combined channel sum. Room: a line.
+debug-intv-sound-clock = クロック: { $clock } Hz · 合成値: { $mix }
+# Context: Intellivision debugger, sound page, table column header for channels A, B, C. Room: ~12 characters.
+debug-intv-sound-channel = チャンネル
+# Context: Intellivision debugger, sound page, table column header for raw and effective tone period. Room: ~16 characters.
+debug-intv-sound-period = 周期
+# Context: Intellivision debugger, sound page, table column header for frequency and note name. Room: ~16 characters.
+debug-intv-sound-pitch = 音高
+# Context: Intellivision debugger, sound page, table column header for tone and noise mixer gates. Room: ~16 characters.
+debug-intv-sound-gates = ゲート
+# Context: Intellivision debugger, sound page, table column header for volume or envelope mode. Room: ~16 characters.
+debug-intv-sound-level = レベル
+# Context: Intellivision debugger, sound page, table column header for current DAC output. Room: ~12 characters.
+debug-intv-sound-output = 出力
+# Context: Intellivision debugger, sound page, tone mixer gate enabled with square wave high. Room: ~12 characters.
+debug-intv-sound-tone-high = トーン (高)
+# Context: Intellivision debugger, sound page, tone mixer gate enabled with square wave low. Room: ~12 characters.
+debug-intv-sound-tone-low = トーン (低)
+# Context: Intellivision debugger, sound page, noise mixer gate enabled. Room: ~12 characters.
+debug-intv-sound-noise-gate = ノイズ
+# Context: Intellivision debugger, sound page, channel using a fixed volume level (0 to 15) and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-fixed = 固定 { $level } ({ $raw })
+# Context: Intellivision debugger, sound page, channel driven by the envelope at full scale and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-env = エンベロープ ({ $raw })
+# Context: Intellivision debugger, sound page, channel driven by an attenuated envelope (divided by 2 or 4) and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-env-shift = エンベロープ ÷{ $divisor } ({ $raw })
+# Context: Intellivision debugger, sound page, section heading for the noise generator. Room: ~20 characters.
+debug-intv-sound-noise = ノイズ生成器
+# Context: Intellivision debugger, sound page, noise generator raw period, effective period and LFSR hex value. Room: a line.
+debug-intv-sound-noise-state = 周期: { $raw } (実効 { $period }) · LFSR: { $lfsr }
+# Context: Intellivision debugger, sound page, section heading for the envelope generator. Room: ~20 characters.
+debug-intv-sound-envelope = エンベロープ生成器
+# Context: Intellivision debugger, sound page, envelope period, shape flags, current level and state. Room: a line.
+debug-intv-sound-envelope-state = 周期: { $period } · 波形: { $shape } · レベル: { $level } · { $state }
+# Context: Intellivision debugger, sound page, envelope generator is ascending. Room: ~12 characters.
+debug-intv-sound-env-rising = 上昇
+# Context: Intellivision debugger, sound page, envelope generator is descending. Room: ~12 characters.
+debug-intv-sound-env-falling = 下降
+# Context: Intellivision debugger, sound page, envelope generator is held. Room: ~12 characters.
+debug-intv-sound-env-held = 保持
+# Context: Intellivision debugger, sound page, section heading for the two controller I/O ports. Room: ~20 characters.
+debug-intv-sound-ports = I/O ポート
+# Context: Intellivision debugger, sound page, I/O port configured as input. Room: ~10 characters.
+debug-intv-sound-port-in = 入力
+# Context: Intellivision debugger, sound page, I/O port configured as output. Room: ~10 characters.
+debug-intv-sound-port-out = 出力
+# Context: Intellivision debugger, sound page, one I/O port line with port letter, bus address, direction and hex byte. Room: a line.
+debug-intv-sound-port-row = ポート { $port } ({ $address }): { $direction } · { $value }
+# Context: Intellivision debugger, sound page, section heading for raw registers in machine bus address order. Room: ~32 characters.
+debug-intv-sound-registers = レジスター (バスアドレス順)

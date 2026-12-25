@@ -21,6 +21,7 @@ mod gba;
 mod guest_faults;
 mod huc6270;
 mod inspection;
+mod intv_sound;
 mod intv_stic;
 pub(super) mod jag;
 mod jag_metrics;
@@ -182,6 +183,8 @@ pub(super) enum Panel {
     /// An Atari Jaguar viewer, registered in [`jag`].
     /// The Intellivision video chip.
     Intv(intv_stic::Page),
+    /// The Intellivision sound chip.
+    IntvSound,
     Jag(jag::Page),
 }
 
@@ -414,6 +417,7 @@ pub(super) enum Data {
     },
     A7800Audio(Box<top_host_api::A7800AudioView>),
     Intv(Option<Box<top_host_api::IntvSticView>>),
+    IntvSound(Option<Box<top_host_api::IntvSoundView>>),
     Jag(jag::Data),
 }
 
@@ -618,6 +622,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::A7800Audio);
     }
     panels.extend(intv_stic::pages(probe).map(Panel::Intv));
+    if probe.intv_ext().is_some() {
+        panels.push(Panel::IntvSound);
+    }
     panels.extend(jag::pages(probe).map(Panel::Jag));
     panels
 }
@@ -1129,6 +1136,7 @@ impl Request {
             Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
             Panel::A7800Audio => Data::A7800Audio(Box::new(probe.a7800_audio().ok()?)),
             Panel::Intv(_) => Data::Intv(probe.intv_ext()?.intv_stic().ok().map(Box::new)),
+            Panel::IntvSound => Data::IntvSound(probe.intv_ext()?.intv_sound().ok().map(Box::new)),
             Panel::Jag(page) => Data::Jag(jag::capture(probe, page, self.jag)),
         })
     }
@@ -1225,6 +1233,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::SnesAudio, None),
             (Panel::Hardware, Some(ngp::Page::Sound)),
             (Panel::Sound, None),
+            (Panel::IntvSound, None),
         ],
     };
     choices
@@ -1466,6 +1475,13 @@ impl Tools {
                 match panel {
                     Panel::Intv(page) => {
                         ui.selectable_value(&mut self.panel, panel, page.label());
+                    }
+                    Panel::IntvSound => {
+                        ui.selectable_value(
+                            &mut self.panel,
+                            panel,
+                            top_i18n::t!("debug-intv-sound"),
+                        );
                     }
                     Panel::Jag(page) => {
                         ui.selectable_value(&mut self.panel, panel, page.label());
@@ -1937,6 +1953,10 @@ impl Tools {
             }
             (Panel::Intv(page), Data::Intv(view)) => {
                 self.intv_stic.show(ui, page, view.as_deref());
+                None
+            }
+            (Panel::IntvSound, Data::IntvSound(view)) => {
+                intv_sound::show(ui, view.as_deref());
                 None
             }
             (Panel::Jag(page), Data::Jag(data)) => return self.jag.show(ui, page, data),

@@ -389,7 +389,9 @@ impl Board {
         self.mixer.mixer()
     }
 
-    pub(crate) const fn profile(&self) -> BoardProfile {
+    /// Board model and television standard.
+    #[must_use]
+    pub const fn profile(&self) -> BoardProfile {
         self.profile
     }
 

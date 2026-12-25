@@ -37,6 +37,16 @@ option-intv-model-intellivision = Intellivision
 option-intv-model-sears = Sears Super Video Arcade
 # Context: Intellivision console choice: the smaller, later model. Its name. Room: ~28 characters.
 option-intv-model-intellivision-2 = Intellivision II
+# Context: Controls page: horizontal axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
+control-intv-hand-disc-x = Disco, izquierda y derecha
+# Context: Controls page: vertical axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
+control-intv-hand-disc-y = Disco, arriba y abajo
+# Context: Controls page: the two upper side action buttons on the Intellivision hand controller (wired as one contact). Room: ~28 characters.
+control-intv-hand-top = Botones superiores
+# Context: Controls page: the lower left side action button on the Intellivision hand controller. Room: ~28 characters.
+control-intv-hand-bottom-left = Botón inferior izquierdo
+# Context: Controls page: the lower right side action button on the Intellivision hand controller. Room: ~28 characters.
+control-intv-hand-bottom-right = Botón inferior derecho
 
 ## The debugger.
 
@@ -120,3 +130,59 @@ debug-intv-rows = Última fila dibujada: { $row } · Siguiente fila de la tabla:
 debug-intv-late = Filas que bajó la imagen porque el bus llegó tarde: { $rows }
 # Context: Intellivision debugger, frame page, heading over the background words of the row of cards drawn last. Room: ~32 characters.
 debug-intv-words = Palabras de la última fila
+# Context: Intellivision debugger, tab with the AY-3-8914 sound chip. Room: ~16 characters.
+debug-intv-sound = Sonido
+# Context: Intellivision debugger, sound page, shown when there is no data yet. Room: a line.
+debug-intv-sound-none = El chip de sonido no está disponible en este punto.
+# Context: Intellivision debugger, sound page, heading for the main console sound chip. Room: ~28 characters.
+debug-intv-sound-main = AY-3-8914 de la consola
+# Context: Intellivision debugger, sound page, input clock in Hz and combined channel sum. Room: a line.
+debug-intv-sound-clock = Reloj: { $clock } Hz · Suma de mezcla: { $mix }
+# Context: Intellivision debugger, sound page, table column header for channels A, B, C. Room: ~12 characters.
+debug-intv-sound-channel = Canal
+# Context: Intellivision debugger, sound page, table column header for raw and effective tone period. Room: ~16 characters.
+debug-intv-sound-period = Periodo
+# Context: Intellivision debugger, sound page, table column header for frequency and note name. Room: ~16 characters.
+debug-intv-sound-pitch = Tono
+# Context: Intellivision debugger, sound page, table column header for tone and noise mixer gates. Room: ~16 characters.
+debug-intv-sound-gates = Puertas
+# Context: Intellivision debugger, sound page, table column header for volume or envelope mode. Room: ~16 characters.
+debug-intv-sound-level = Nivel
+# Context: Intellivision debugger, sound page, table column header for current DAC output. Room: ~12 characters.
+debug-intv-sound-output = Salida
+# Context: Intellivision debugger, sound page, tone mixer gate enabled with square wave high. Room: ~12 characters.
+debug-intv-sound-tone-high = Tono (alto)
+# Context: Intellivision debugger, sound page, tone mixer gate enabled with square wave low. Room: ~12 characters.
+debug-intv-sound-tone-low = Tono (bajo)
+# Context: Intellivision debugger, sound page, noise mixer gate enabled. Room: ~12 characters.
+debug-intv-sound-noise-gate = Ruido
+# Context: Intellivision debugger, sound page, channel using a fixed volume level (0 to 15) and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-fixed = Fijo { $level } ({ $raw })
+# Context: Intellivision debugger, sound page, channel driven by the envelope at full scale and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-env = Env ({ $raw })
+# Context: Intellivision debugger, sound page, channel driven by an attenuated envelope (divided by 2 or 4) and its raw hex register. Room: ~20 characters.
+debug-intv-sound-level-env-shift = Env ÷{ $divisor } ({ $raw })
+# Context: Intellivision debugger, sound page, section heading for the noise generator. Room: ~20 characters.
+debug-intv-sound-noise = Generador de ruido
+# Context: Intellivision debugger, sound page, noise generator raw period, effective period and LFSR hex value. Room: a line.
+debug-intv-sound-noise-state = Periodo: { $raw } (efectivo { $period }) · LFSR: { $lfsr }
+# Context: Intellivision debugger, sound page, section heading for the envelope generator. Room: ~20 characters.
+debug-intv-sound-envelope = Generador de envolvente
+# Context: Intellivision debugger, sound page, envelope period, shape flags, current level and state. Room: a line.
+debug-intv-sound-envelope-state = Periodo: { $period } · Forma: { $shape } · Nivel: { $level } · { $state }
+# Context: Intellivision debugger, sound page, envelope generator is ascending. Room: ~12 characters.
+debug-intv-sound-env-rising = Subiendo
+# Context: Intellivision debugger, sound page, envelope generator is descending. Room: ~12 characters.
+debug-intv-sound-env-falling = Bajando
+# Context: Intellivision debugger, sound page, envelope generator is held. Room: ~12 characters.
+debug-intv-sound-env-held = Mantenido
+# Context: Intellivision debugger, sound page, section heading for the two controller I/O ports. Room: ~20 characters.
+debug-intv-sound-ports = Puertos de E/S
+# Context: Intellivision debugger, sound page, I/O port configured as input. Room: ~10 characters.
+debug-intv-sound-port-in = Entrada
+# Context: Intellivision debugger, sound page, I/O port configured as output. Room: ~10 characters.
+debug-intv-sound-port-out = Salida
+# Context: Intellivision debugger, sound page, one I/O port line with port letter, bus address, direction and hex byte. Room: a line.
+debug-intv-sound-port-row = Puerto { $port } ({ $address }): { $direction } · { $value }
+# Context: Intellivision debugger, sound page, section heading for raw registers in machine bus address order. Room: ~32 characters.
+debug-intv-sound-registers = Registros (orden del bus)
