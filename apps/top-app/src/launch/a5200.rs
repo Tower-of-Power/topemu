@@ -458,11 +458,10 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         true,
     )];
     rows.push(rt::BiosChoice::option_def());
-    for jack in 0..JACKS {
-        let port = jack + 1;
+    for (port, key) in (1..).zip(PORT_KEYS) {
         rows.push(row(
             "controls",
-            PORT_KEYS[jack],
+            key,
             format!("Port {port} controller"),
             "What is plugged into this port of the console.",
             &[

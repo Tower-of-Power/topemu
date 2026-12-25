@@ -127,6 +127,7 @@ pub enum AxisSource {
     PointerPress,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent settings of one source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AxisBinding {
     pub source: AxisSource,

@@ -252,6 +252,64 @@ fn the_intellivision_page_shows_both_hand_controllers() {
 }
 
 #[test]
+fn the_atari_5200_page_shows_the_unit_of_each_port_and_its_start_key() {
+    use crate::launch::a5200::{MODEL_KEY, PORT_KEYS};
+    use top_host_api::controls::{Axis, Side};
+    use top_runtime::input::edit::HostMove;
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("declared-a5200");
+    let mut app = desktop(&scratch.0.join("config"));
+    let options = &mut app.config.settings.options;
+    options.insert(PORT_KEYS[1].into(), "trakball".into());
+    options.insert(PORT_KEYS[2].into(), "none".into());
+    open_system_controls(&mut app, System::Atari5200);
+    let page = app.controls_page();
+    let actions = |port: usize| -> Vec<_> {
+        page.ports[port]
+            .rows
+            .iter()
+            .map(|row| row.action.as_str())
+            .collect()
+    };
+    assert_eq!(page.ports.len(), 4);
+    // Two ways for each axis of the stick, two buttons, Start and Pause.
+    assert_eq!(actions(0).len(), 8);
+    assert_eq!(actions(0)[6..], ["Start", "Pause"]);
+    assert_eq!(actions(1).len(), 8);
+    assert!(actions(1)[0].starts_with("Ball"), "{:?}", actions(1));
+    assert!(actions(2).is_empty());
+    let devices: Vec<_> = page
+        .ports
+        .iter()
+        .filter_map(|port| port.device.as_deref())
+        .collect();
+    assert_eq!(devices, PORT_KEYS);
+    assert_eq!(page.options.len(), 4);
+
+    // Start takes another button, and no stick.
+    let start = BindingTarget { port: 0, row: 6 };
+    let pad = Control::Gamepad(0, input::Button::X);
+    assert!(app.capture_declared(start, HostMove::Control(pad)));
+    let push = HostMove::Stick {
+        slot: 0,
+        stick: Side::Left,
+        axis: Axis::X,
+        positive: true,
+    };
+    let stored = app.config.settings.options["input.a5200-keypad.0.start"].clone();
+    assert!(stored.contains(r#"{"Gamepad":[0,"X"]}"#), "{stored}");
+    assert!(app.capture_declared(start, push));
+    assert_eq!(
+        app.config.settings.options["input.a5200-keypad.0.start"],
+        stored
+    );
+
+    let options = &mut app.config.settings.options;
+    options.insert(MODEL_KEY.into(), "two".into());
+    assert_eq!(app.controls_page().ports.len(), 2);
+}
+
+#[test]
 fn the_channel_f_page_shows_both_controllers_and_the_panel() {
     use top_ui::game_list::System;
     let scratch = Scratch::new("declared-channelf");
@@ -415,7 +473,8 @@ fn a_declared_port_shows_another_device_and_another_controller() {
     let page = app.controls_page();
     assert_eq!(page.catalog.port, 1);
     let wheel = page.catalog.selected.unwrap();
-    assert_eq!(wheel.rows.len(), 2);
+    // Two ways to turn, and Start and Pause of its keypad.
+    assert_eq!(wheel.rows.len(), 4);
     assert_eq!(wheel.rows[1].action, "Wheel: clockwise");
     let target = BindingTarget {
         port: top_ui::settings::PROFILE_BINDINGS,
