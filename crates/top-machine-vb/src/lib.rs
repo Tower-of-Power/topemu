@@ -61,11 +61,11 @@
 //!    frame is 416 2/3 processor clocks, and all of it is integer arithmetic.
 //!    The output level is a project choice (U-4132).
 //! 10. **What drew the picture.** A run can tell a [`Tap`] the origin of each
-//!    dot ([`top_vip::origin`]) and the columns of each eye, so that a
-//!    presentation can colour the picture. This is a presentation fact only:
-//!    nothing in the machine reads it back, and it never reaches a saved
-//!    state, a movie, a digest or a comparison of two runs. A run for
-//!    nobody draws with code of its own that has none of this.
+//!     dot ([`top_vip::origin`]) and the columns of each eye, so that a
+//!     presentation can colour the picture. This is a presentation fact only:
+//!     nothing in the machine reads it back, and it never reaches a saved
+//!     state, a movie, a digest or a comparison of two runs. A run for
+//!     nobody draws with code of its own that has none of this.
 //!
 //! ## What is not written yet
 //!

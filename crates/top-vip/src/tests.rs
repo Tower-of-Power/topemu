@@ -633,8 +633,10 @@ fn origins_say_what_drew_each_dot() {
     let mut vip = scene();
     let mut record = Record::new();
     vip.run_traced(2 * FRAME_CLOCKS, &mut record);
-    assert_eq!(record.passes, [1, 0]);
-    assert_eq!(record.blocks, 2 * 2 * usize::from(DRAW_BLOCKS));
+    assert_eq!(record.passes, [0, 1]);
+    // The run ends on a frame edge, where the second pass draws its first
+    // block.
+    assert_eq!(record.blocks, 2 * (usize::from(DRAW_BLOCKS) + 1));
     let origin = |x, y| record.dot(false, x, y);
 
     // Column 0 of the flipped cell is column 7 of the character, row 7.
@@ -676,7 +678,7 @@ fn a_traced_run_is_the_same_run() {
         plain.run(clocks, |column| columns.push(*column));
         traced.run_traced(clocks, &mut record);
         assert_eq!(plain.state(), traced.state());
-        assert!(plain.memory().bytes() == traced.memory().bytes());
+        assert_eq!(plain.memory().bytes(), traced.memory().bytes());
     }
     assert_eq!(columns, record.columns);
     // The level of an origin is what the frame buffer holds.
