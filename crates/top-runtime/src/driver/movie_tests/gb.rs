@@ -180,13 +180,11 @@ fn power_on_record_replay_and_mutants_with_timed_pad() {
         0,
         &[
             0x3e, 0x10, 0xe0, 0x00, // Select action buttons in JOYP.
-            0x06, 0x00, // B = 0.
-            0xf0, 0x00, // LDH A, (JOYP)
-            0x07, // RLCA
-            0xa8, // XOR B
-            0x47, // LD B, A
+            0xf0, 0x00, // Latch initial JOYP after turn-0 inputs.
             0xea, 0x00, 0xc0, // LD ($C000), A
-            0x18, 0xf6, // JR -10
+            0xf0, 0x00, // LDH A, (JOYP)
+            0xea, 0x01, 0xc0, // LD ($C001), A
+            0x18, 0xf9, // JR -7
         ],
     );
     let media = GbMedia {
@@ -223,10 +221,11 @@ fn power_on_record_replay_and_mutants_with_timed_pad() {
         REPRODUCED
     );
     for order in [&[0, 1][..], &[1, 0, 2][..]] {
-        assert!(matches!(
-            replay_gb(&rebuild_movie(&movie, order), media).0,
-            MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end
-        ));
+        let (event, _) = replay_gb(&rebuild_movie(&movie, order), media);
+        assert!(
+            matches!(&event, MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end),
+            "{order:?}: {event:?}"
+        );
     }
 
     assert_mismatches(&clock, &bytes, &movie);
