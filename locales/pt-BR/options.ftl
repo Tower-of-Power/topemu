@@ -1012,20 +1012,6 @@ option-a5200-port1-wico = Controle analógico Wico
 option-a5200-port1-masterplay = Masterplay com joystick digital
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port1-none = Nada
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
-option-a5200-port1-input = Mover o joystick da porta 1 com
-    .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-analog = Analógico
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-digital = Direções liga/desliga
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-mouse = Mouse
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
-option-a5200-port1-deadzone = Zona morta da porta 1
-    .help = Quanto o analógico precisa se mover para o jogo perceber.
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port1-deadzone-0 = Desligada
 # Context: Atari 5200 Controls tab: what is plugged into port 2. Room: ~28 characters.
 option-a5200-port2 = Controle da porta 2
     .help = O que está ligado nesta porta do console.
@@ -1039,22 +1025,6 @@ option-a5200-port2-wico = Controle analógico Wico
 option-a5200-port2-masterplay = Masterplay com joystick digital
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port2-none = Nada
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
-option-a5200-port2-input = Mover o joystick da porta 2 com
-    .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-analog = Analógico
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-digital = Direções liga/desliga
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-mouse = Mouse
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-right-stick = Analógico direito do jogador 1
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 2. Room: ~28 characters.
-option-a5200-port2-deadzone = Zona morta da porta 2
-    .help = Quanto o analógico precisa se mover para o jogo perceber.
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port2-deadzone-0 = Desligada
 # Context: Atari 5200 Controls tab: what is plugged into port 3. Room: ~28 characters.
 option-a5200-port3 = Controle da porta 3
     .help = O que está ligado nesta porta do console.
@@ -1068,20 +1038,6 @@ option-a5200-port3-wico = Controle analógico Wico
 option-a5200-port3-masterplay = Masterplay com joystick digital
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port3-none = Nada
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
-option-a5200-port3-input = Mover o joystick da porta 3 com
-    .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-analog = Analógico
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-digital = Direções liga/desliga
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-mouse = Mouse
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
-option-a5200-port3-deadzone = Zona morta da porta 3
-    .help = Quanto o analógico precisa se mover para o jogo perceber.
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port3-deadzone-0 = Desligada
 # Context: Atari 5200 Controls tab: what is plugged into port 4. Room: ~28 characters.
 option-a5200-port4 = Controle da porta 4
     .help = O que está ligado nesta porta do console.
@@ -1095,20 +1051,6 @@ option-a5200-port4-wico = Controle analógico Wico
 option-a5200-port4-masterplay = Masterplay com joystick digital
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port4-none = Nada
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
-option-a5200-port4-input = Mover o joystick da porta 4 com
-    .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-analog = Analógico
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-digital = Direções liga/desliga
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-mouse = Mouse
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
-option-a5200-port4-deadzone = Zona morta da porta 4
-    .help = Quanto o analógico precisa se mover para o jogo perceber.
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port4-deadzone-0 = Desligada
 # Context: Atari 5200 Video tab: which colors the picture uses. Room: ~24 characters.
 option-a5200-palette = Paleta
     .help = Qual conjunto de cores a imagem usa.
@@ -1230,7 +1172,7 @@ option-jag-region-ntsc = NTSC (60 Hz)
 option-jag-region-pal = PAL (50 Hz)
 # Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
 option-jag-boot-rom = ROM de boot
-    .help = Automática usa o arquivo escolhido em Configurações → BIOS; sem ele, Series K e depois Model M. A ROM de boot aberta do TopEmu não precisa de arquivo, só inicia cartuchos e só é usada quando você a escolhe. Alguns jogos podem não funcionar com ela.
+    .help = Automática usa o arquivo escolhido em Configurações → BIOS; sem ele, Series K e depois Model M. A ROM de boot aberta do TopEmu não precisa de arquivo e só inicia cartuchos. Automática a usa para um arquivo de cartucho sem cabeçalho de boot, que as ROMs de boot originais não conseguem iniciar. Alguns jogos podem não funcionar com ela.
 # Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
 option-jag-boot-rom-auto = Automática
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.

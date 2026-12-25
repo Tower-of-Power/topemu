@@ -370,12 +370,33 @@ settings-playback-heading = Retroceder e avanço rápido
 settings-rewind-enable = Ativar retroceder
 # Context: Hotkeys page, slider of the rewind history length in seconds. Room: ~16 characters.
 settings-rewind-length = Duração do retrocesso
-# Context: Hotkeys page, under the rewind slider. $seconds is the history length, $estimate and $budget are memory sizes in MiB. Room: one line.
-settings-rewind-estimate = A RAM estimada para { $seconds } s é de cerca de { $estimate } MiB. O orçamento é de { $budget } MiB.
+# Context: Hotkeys page, choice of the most memory that the rewind history may take. Also named inside the messages below. Room: ~16 characters.
+settings-rewind-memory = Memória para retroceder
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of MiB. Room: ~8 characters.
+settings-rewind-memory-mib = { $size } MiB
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of GiB. Room: ~8 characters.
+settings-rewind-memory-gib = { $size } GiB
+# Context: Hotkeys page, help under "Rewind memory". Room: two lines.
+settings-rewind-memory-help = O máximo de memória que o retrocesso pode usar. Jogos com muita memória precisam de mais para manter a duração completa.
+# Context: Hotkeys page, about the running game. $seconds is the history length, $used and $limit are memory sizes in MiB. Room: one line.
+settings-rewind-full = O retrocesso guarda { $seconds ->
+        [one] o último segundo
+       *[other] os últimos { $seconds } segundos
+    } deste jogo ({ $used } de { $limit } MiB).
+# Context: Hotkeys page, warning about the running game: the memory holds $kept of the $seconds that were asked for. Room: two lines.
+settings-rewind-short = O retrocesso guarda só os últimos { $kept } de { $seconds } segundos deste jogo. Aumente “{ settings-rewind-memory }” para guardar mais.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-short-largest = O retrocesso guarda só os últimos { $kept } de { $seconds } segundos deste jogo: o limite de memória foi atingido.
+# Context: Hotkeys page, about the running game, when its console starts without rewind. Room: two lines.
+settings-rewind-off-by-default = O retrocesso fica desligado neste console até você ligar: ele pode deixar o jogo mais lento.
+# Context: Hotkeys page, warning about the running game: the memory does not hold one second. Room: two lines.
+settings-rewind-stopped-memory = O retrocesso parou: este jogo precisa de mais memória do que “{ settings-rewind-memory }” permite. Aumente o valor para tentar de novo.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-stopped-memory-largest = O retrocesso parou: este jogo precisa de mais memória do que o retrocesso pode usar.
+# Context: Hotkeys page, warning about the running game: keeping the history took too much time. Room: two lines.
+settings-rewind-stopped-time = O retrocesso parou: ele estava deixando este jogo lento. Mude um ajuste do retrocesso para tentar de novo.
 # Context: Hotkeys page, under the rewind slider while integrity mode is on. Room: one line.
 settings-rewind-locked = Retroceder está bloqueado pelo modo de integridade.
-# Context: Hotkeys page, warning when the memory budget limits rewind. A field is half a video frame. Room: two lines.
-settings-rewind-budget-warning = O orçamento de RAM pode encurtar o histórico para retroceder. Retroceder continua andando um campo por vez.
 # Context: Hotkeys page, menu of the fast-forward speed cap. Room: ~20 characters.
 settings-fast-forward-speed = Velocidade do avanço rápido
 # Context: Hotkeys page, fast-forward speed choice with no cap. Room: ~12 characters.
@@ -626,6 +647,10 @@ settings-library-scanning = Escaneando…
 settings-library-rescan-scanning = Escanear, escaneando agora
 # Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
 settings-library-online-database = Banco de dados on-line
+# Context: Library page, check box: show the name from the game database for the console's region instead of the file name. Room: ~28 characters.
+settings-library-database-names = Usar nomes do banco de dados
+# Context: Library page, tooltip of Use database names.
+settings-library-database-names-help = Mostra o nome que o jogo teve na região do console escolhido. Desligado: o nome do arquivo.
 # Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
 settings-library-typed = Ou digite o caminho de uma pasta
 # Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.
@@ -735,6 +760,14 @@ controls-row-bound = { $control } agora está em { $row }.
 controls-adjust = Ajustar
 # Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
 controls-adjust-for = Ajustar { $row }
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for the device in the port. Room: ~20 characters.
+controls-vibration = Vibração
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for a unit plugged into the device. $unit is the unit's name. Room: ~32 characters.
+controls-vibration-unit = Vibração, { $unit }
+# Context: Controls tab, button beside the vibration slider: the player's controller vibrates for a moment. Room: ~12 characters.
+controls-vibration-test = Testar
+# Context: Controls tab, accessible name of "Test". $row is the name of the slider and its port. Read by screen readers only.
+controls-vibration-test-for = Testar { $row }
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = Restaurar padrões
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.

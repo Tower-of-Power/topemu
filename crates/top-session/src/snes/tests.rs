@@ -16,17 +16,18 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::snes::{
-    Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, SnesDebugExt, SnesExt,
-    SnesInputExt, SnesStateExt, StopOutcome, XBAND_SRAM_BYTES, XbandFirmwareInput,
-    XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
-    snes_xband_digest_firmware, snes_xband_synthetic_rom,
+    Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, RtcBootPolicy,
+    SnesDebugExt, SnesExt, SnesInputExt, SnesStateExt, StopOutcome, XBAND_SRAM_BYTES,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy,
+    cart::Mapper, snes_xband_digest_firmware, snes_xband_synthetic_rom,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AchievementConsole, AchievementMemory, AudioSink,
-    CdlConfig, CoreSession, DebugError, Effect, EffectSink, EnhancementClass, EventError,
-    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, LastWriter, PcmBatch, PortSet,
-    ResetKind, Rule, RuleAction, RuleSelector, RunControl, RunOutcome, StateContext, StateError,
-    StateSource, StepUnit, StopDetail, StopReason, Time, TraceConfig, VideoOut,
+    CdlConfig, CoreSession, DebugError, DevicePath, Effect, EffectSink, EnhancementClass,
+    EventError, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, LastWriter, PcmBatch,
+    PortSet, ResetKind, Rule, RuleAction, RuleSelector, RunControl, RunOutcome, StateContext,
+    StateError, StateSource, StepUnit, StopDetail, StopReason, Time, TraceConfig, VideoOut,
+    clock::{CivilTime, ClockAct},
     snes::{CPU, LOGICAL, ROM, WRAM},
 };
 
@@ -456,7 +457,7 @@ fn rewind_run_ahead_and_confirmed_sram_persistence_with_separate_save_key() {
         let (outcome, _) = step_field(&mut session, ExecutionPhase::Retained);
         assert_eq!(outcome, RunOutcome::FrameDone);
         hashes.push(session.state_hash().unwrap());
-        // The field has captured itself; the worker gets those bytes.
+        // The host keeps the field, and the worker gets those bytes.
         let capture = session.capture_rewind().unwrap().unwrap();
         if let Some(result) = capture.compress() {
             assert!(session.accept_rewind(result));
@@ -540,7 +541,7 @@ fn a_rewind_shows_the_picture_of_its_cut_and_leaves_the_machine_alone() {
                 pixels(&session),
                 session.last_presentation().unwrap(),
             ));
-            // The worker gets the picture although the field captured itself.
+            // The worker gets the picture too.
             // Half of the history stays raw, as with a busy worker.
             let job = session.capture_rewind().unwrap().unwrap();
             if field % 2 == 1 {
@@ -587,6 +588,7 @@ fn a_cut_without_a_drawn_field_does_not_keep_the_older_picture() {
     let mut session = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0, false, false);
     assert!(session.enable_rewind(16 << 20));
     step_field(&mut session, ExecutionPhase::Retained);
+    session.capture_rewind().unwrap().unwrap();
     let mut out = FrameOutputs {
         video: VideoOut::None,
         audio: &mut CaptureAudio::default(),
@@ -599,7 +601,9 @@ fn a_cut_without_a_drawn_field_does_not_keep_the_older_picture() {
         phase: ExecutionPhase::Retained,
     };
     assert_eq!(session.run_frame(skipped, &mut out), RunOutcome::FrameDone);
+    session.capture_rewind().unwrap().unwrap();
     step_field(&mut session, ExecutionPhase::Retained);
+    session.capture_rewind().unwrap().unwrap();
     session.rewind(1).unwrap();
     assert!(session.retained_picture().is_none());
     session.rewind(1).unwrap();
@@ -1979,4 +1983,168 @@ fn guest_fault_detectors_are_off_until_asked_for() {
     assert!(!snes.snes_faults_tracking());
     assert!(!watched.probe().unwrap().armed());
     assert!(plain.take_guest_diagnostics().is_empty());
+}
+
+/// The guest sets one digit of its S-RTC, and then only waits.
+#[test]
+fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() {
+    let mut half = vec![0u8; 0x8000];
+    let mut code = vec![0x78]; // SEI
+    for value in [14, 0, 5, 13] {
+        code.extend([0xa9, value, 0x8d, 0x01, 0x28]); // LDA #value / STA $2801
+    }
+    code.extend([0x80, 0xfe]); // BRA to itself
+    half[..code.len()].copy_from_slice(&code);
+    half[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    let rom: Box<[u8]> = half.iter().copied().cycle().take(5 << 20).collect();
+    let boot = || {
+        let rom = rom.clone();
+        boot_session(
+            Board::Ntsc3Chip213,
+            Mapper::SharpRtc,
+            rom,
+            0x2000,
+            true,
+            false,
+        )
+    };
+
+    // A session that was not told the time of its start saves no clock.
+    let mut silent = boot();
+    let _ = step_field(&mut silent, ExecutionPhase::Retained);
+    assert_eq!(silent.rtc_write(1010, true), None);
+
+    let mut session = boot();
+    session.keep_rtc(1000);
+    let mut start = session.new_slot();
+    session.save_slot(&mut start).unwrap();
+    assert_eq!(session.rtc_write(1000, false), None);
+    let _ = step_field(&mut session, ExecutionPhase::Retained);
+    let set = session.rtc_write(1010, false).unwrap();
+    assert_eq!(
+        (set.record.nibbles[0], set.stamp, set.generation),
+        (5, 1010, 1)
+    );
+    // The answer to an older write leaves this one open.
+    session.confirm_rtc_flushed(set.generation - 1);
+    assert_eq!(session.rtc_write(1010, false), Some(set));
+    session.confirm_rtc_flushed(set.generation);
+    for _ in 0..61 {
+        let _ = step_field(&mut session, ExecutionPhase::Retained);
+    }
+    // Two hours of pause. A tick alone is no reason to write.
+    assert_eq!(session.rtc_write(8210, false), None);
+    let closed = session.rtc_write(8210, true).unwrap();
+    assert_eq!((closed.record.nibbles[0], closed.stamp), (6, 1011));
+
+    // The state of another session starts the count anew.
+    let mut file = Buffer(Vec::new());
+    session.save_state(StateContext::File, &mut file).unwrap();
+    let mut other = boot();
+    other.keep_rtc(5000);
+    other
+        .load_state(StateContext::File, StateSource::Bytes(&file.0))
+        .unwrap();
+    let loaded = other.rtc_write(9000, true).unwrap();
+    assert_eq!((loaded.record.nibbles[0], loaded.stamp), (6, 9000));
+
+    // Back to before the game set its clock, and closed at once.
+    session.load_slot(&mut start).unwrap();
+    let again = session.rtc_write(8300, true).unwrap();
+    assert_eq!((again.record.nibbles[0], again.stamp), (0, 8300));
+
+    // Peers whose clocks start differently cannot play together.
+    let here = session.peer_identity(false);
+    let mut there = here.clone();
+    assert_eq!(here.compatible_with(&there), Ok(()));
+    there.rtc_boot = Some(RtcBootPolicy::FixedEpoch);
+    assert_eq!(
+        here.compatible_with(&there),
+        Err(SnesNetplayMismatch::Clock)
+    );
+}
+
+#[test]
+fn a_clock_event_is_admitted_recorded_and_replayed() {
+    let event = |at, path, act| HostEvent {
+        at,
+        kind: HostEventKind::Clock { path, act },
+    };
+    let here = DevicePath::CONSOLE;
+    let date = CivilTime::new(1_709_251_199).unwrap();
+    let boot = |mapper| {
+        let mut half = vec![0u8; 0x8000];
+        half[..2].copy_from_slice(&[0x80, 0xfe]); // BRA to itself
+        half[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+        let len = if mapper == LOROM { 1 } else { 5 } << 20;
+        let rom = half.iter().copied().cycle().take(len).collect();
+        boot_session(Board::Ntsc3Chip213, mapper, rom, 0x2000, true, false)
+    };
+    let mut session = boot(Mapper::SharpRtc);
+    session.keep_rtc(1000);
+    session.begin_movie().unwrap();
+    let _ = step_field(&mut session, ExecutionPhase::Retained);
+    session
+        .push_event(event(None, here, ClockAct::Set(date)))
+        .unwrap();
+    // The date goes with the host's time of its moment, even if the session
+    // ends before its next field.
+    let set = session.rtc_write(8210, false).unwrap();
+    assert_eq!((set.record.nibbles[0], set.stamp), (9, 8210));
+    session
+        .push_event(event(None, here, ClockAct::Advance(1)))
+        .unwrap();
+    let away = session.rtc_write(9000, false).unwrap();
+    assert_eq!(
+        (away.record.nibbles[..9].to_vec(), away.stamp),
+        (vec![0, 0, 0, 0, 0, 0, 1, 0, 3], 8210)
+    );
+    let cut = session.cut();
+    let at = |edge| Some(Time { edge, ..cut });
+    for (at, path, error) in [
+        (at(cut.edge - 1), here, EventError::Past),
+        (at(cut.edge + 1), here, EventError::Refused),
+        (None, DevicePath::port(0), EventError::Unsupported),
+    ] {
+        assert_eq!(
+            session.push_event(event(at, path, ClockAct::Advance(1))),
+            Err(error)
+        );
+    }
+    let _ = step_field(&mut session, ExecutionPhase::Retained);
+    let movie = session.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+    let movie = SnesMovie::decode(&movie.encode()).unwrap();
+
+    let mut replay = boot(Mapper::SharpRtc);
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut replay, &mut cursor).unwrap();
+        let _ = step_field(&mut replay, ExecutionPhase::Retained);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
+
+    assert_eq!(
+        boot(LOROM).push_event(event(None, here, ClockAct::Advance(1))),
+        Err(EventError::Unsupported)
+    );
+    let mut changed = boot(Mapper::SharpRtc);
+    changed
+        .push_event(event(None, here, ClockAct::Advance(1)))
+        .unwrap();
+    assert!(changed.cold_boot_invalidated);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut claimed = boot(Mapper::SharpRtc);
+        claimed.claim = Some(claim);
+        assert_eq!(
+            claimed.push_event(event(None, here, ClockAct::Advance(1))),
+            Err(EventError::Refused)
+        );
+    }
 }

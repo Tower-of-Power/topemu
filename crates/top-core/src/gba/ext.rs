@@ -18,7 +18,7 @@ use top_state::{
     Scratch, StateError,
     file::{Directory, Error, LoadReport},
 };
-use top_time::Time;
+use top_time::{Time, civil::ClockAct};
 
 use super::{
     CardId, GbaCheatError, GbaConfig, GbaConfigError, GbaCut, GbaDebugView, GbaDebugWrite,
@@ -63,6 +63,12 @@ pub trait GbaExt: Sized {
     /// The running calendar, on boards with an RTC.
     #[must_use]
     fn gba_rtc(&self) -> Option<cart::RtcSeed>;
+
+    /// Change the clock of the Game Pak at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run and a pak without a clock.
+    fn gba_change_clock(&mut self, act: ClockAct) -> Result<(), InputError>;
 
     #[must_use]
     fn next_frame_cut(&self) -> Time;
@@ -334,6 +340,12 @@ pub trait GbaLinkExt: Sized {
 
     #[must_use]
     fn gba_link_rtc(&self, seat: SeatId) -> Option<cart::RtcSeed>;
+
+    /// Change the clock of one console's Game Pak at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run and a pak without a clock.
+    fn gba_link_change_clock(&mut self, seat: SeatId, act: ClockAct) -> Result<(), InputError>;
 
     #[must_use]
     fn gba_link_peek(&self, seat: SeatId, addr: u32, width: Size) -> Option<u32>;

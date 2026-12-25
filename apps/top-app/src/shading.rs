@@ -900,7 +900,14 @@ impl DesktopOptions {
         ) = match system {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
-            System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
+            // The page declares its ports, so the layout is never read.
+            System::Atari5200 => (
+                &self.a5200,
+                crate::launch::coleco::stand_in_layout(),
+                None,
+                None,
+                false,
+            ),
             System::Coleco => (
                 &self.plain,
                 crate::launch::coleco::stand_in_layout(),
@@ -1141,7 +1148,7 @@ pub(crate) fn interlace_chosen(
         Some(
             System::MegaDrive | System::MegaCd | System::S32x | System::X32Cd | System::MegaLd,
         ) => (top_session::INTERLACE_KEY, Interlace::Bob),
-        Some(System::Tdo) => (INTERLACE_TDO, Interlace::Single),
+        Some(System::Tdo) => (INTERLACE_TDO, Interlace::Weave),
         Some(System::Snes) => (INTERLACE_SNES, Interlace::Weave),
         _ => return Interlace::Single,
     };

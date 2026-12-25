@@ -4,10 +4,16 @@
 error-not-jaguar = このファイルは Jaguar 用ではありません。{ -product-name } が開けるのは、カートリッジイメージ（.j64、.jag、.rom）か、ABS、COFF、JagServer 形式の実行ファイルです。Jaguar のカートリッジだとわかっている場合は、カートリッジのシステムを選んでもう一度開いてください。
 # Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
 jaguar-headerless-size = { $size } MB カートリッジ（ヘッダーなし）
+# Context: Library table, list, grid and details badge: a cartridge image without its first 8 KiB, beside a whole image with the same title. Room: ~16 characters.
+library-badge-no-boot-header = ヘッダーなし
+# Context: Library row, a sentence for screen readers only.
+library-row-no-boot-header = ブートヘッダーなし。
 # Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
 jaguar-executable = { $format } 実行ファイル
-# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
-jaguar-need-development-boot = このファイルは Jaguar の開発用ブートROMでしか起動できませんが、見つかりませんでした。{ $newer } または { $older } を BIOS フォルダー（{ $folder }）に入れてください。通常の本体のブートROMでは起動できません。
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-open-boot = このカートリッジファイルにはブートヘッダーがないため、TopEmu のブートROMで起動しました。
+# Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = これは Jaguar のプログラムファイルで、カートリッジではありません。開発用本体のブートROMでしか起動できませんが、見つかりませんでした。{ $newer } または { $older } を BIOS フォルダー（{ $folder }）に入れてください。通常の本体のブートROMでは起動できません。
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = 実行プロファイル

@@ -103,6 +103,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         91 => (1, (32, 8, 512), (8, 1024, true)),
         156 => (1, (32, 16, 2048), (8, 1024, true)),
         518 => (1, (32, 16, 2048), (8, 0, false)),
+        519 => (1, (32, 16, 1024), (8, 1024, true)),
         38 => (1, (32, 32, 128), (8, 32, true)),
         41 => (1, (32, 32, 256), (8, 128, true)),
         107 => (1, (32, 32, 4096), (8, 2048, true)),
@@ -161,6 +162,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         95 => (1, (32, 8, 128), (1, 64, true)),
         162 => (1, (32, 32, 2048), (8, 0, false)),
         163 => (1, (32, 32, 2048), (8, 0, false)),
+        165 => (1, (32, 8, 512), (4, 512, true)),
         178 => (1, (32, 32, 8192), (8, 0, false)),
         551 => (1, (32, 32, 8192), (8, 2048, true)),
         177 => (1, (32, 32, 1024), (8, 0, false)),
@@ -173,6 +175,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         184 => (1, (16, 16, 32), (4, 32, true)),
         210 => (7, (32, 8, 512), (1, 256, true)),
         232 => (3, (64, 64, 256), (8, 0, false)),
+        234 => (1, (32, 32, 1024), (8, 1024, true)),
         _ => return None,
     };
     #[cfg(not(any(feature = "board-exceptions", feature = "identify")))]
@@ -201,6 +204,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
         89 => true,
         185 => true,
         41 | 144 | 149 => true,
+        234 => true,
         _ => false,
     }
 }
@@ -208,7 +212,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 16 | 18 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156 | 159 | 172 | 176..=178 | 187 | 189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 242 | 243 | 245 | 250 | 264 | 268 | 422 | 518 | 534 | 552, _) | (32, 0) | (210, 2)
+        (12 | 16 | 18 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156 | 159 | 165 | 172 | 176..=178 | 187 | 189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 264 | 268 | 422 | 518 | 519 | 534 | 552, _) | (32, 0) | (210, 2)
     )
 }
 
@@ -232,6 +236,7 @@ pub(in crate::nes) const fn memory_aperture(
         (105, _) => 8 * KIB,
         (83, 2) => 32 * KIB,
         (162 | 163 | 551, _) => 8 * KIB,
+        (165, _) => 8 * KIB,
         (178, _) => 32 * KIB,
         (74 | 192, _) => 8 * KIB,
         (195, _) => 8 * KIB,
@@ -265,6 +270,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (210, 1) => matches!(capacity, 0 | 2048),
         (83, 2) => matches!(capacity, 0 | 8192 | 32768),
         (162 | 163 | 551, _) => matches!(capacity, 0 | 8192),
+        (165, _) => matches!(capacity, 0 | 8192),
         (178, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (199, _) => matches!(capacity, 0 | 8192 | 32768),
         (195, _) => matches!(capacity, 0 | 8192),
@@ -296,6 +302,7 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
         (74, _) => ram == 2 * KIB,
         (77, _) => ram == 8 * KIB,
         (192, _) => ram == 4 * KIB,
+        (165, _) => ram == 4 * KIB,
         (195, _) => ram == 8 * KIB,
         (176, 0) => matches!(ram, 0x2000 | 0x8000 | 0x2_0000 | 0x4_0000),
         (176, _) => matches!(ram, 0 | 8192),

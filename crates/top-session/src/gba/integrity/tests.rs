@@ -5,7 +5,7 @@
 
 use alloc::boxed::Box;
 use top_core::gba::{CartInput, GbaCut, GbaInput, KeyMask, SensorSample};
-use top_host_api::{CoreSession, EnhancementClass, StateContext};
+use top_host_api::{CoreSession, EnhancementClass, EventError, StateContext, clock::ClockAct};
 
 use super::{BOOT, CHEATS, CLAIMED, GbaClaimError, MOVIE, VERIFY};
 use crate::{
@@ -206,4 +206,32 @@ fn active_claim_refuses_playback() {
         Err(GbaClaimError::Refused(CLAIMED))
     );
     session.start_recording().unwrap();
+}
+
+#[test]
+fn a_clock_change_ends_eligibility_and_only_the_sealed_log_brings_one() {
+    let act = ClockAct::Advance(3_600);
+    for kind in [IntegrityClaim::Hardcore, IntegrityClaim::Ranked] {
+        let mut session = admitted(1);
+        claim(&mut session, kind).unwrap();
+        assert_eq!(session.change_clock(act), Err(EventError::Refused));
+    }
+    let mut changed = admitted(2);
+    changed.change_clock(act).unwrap();
+    assert_eq!(
+        claim(&mut changed, IntegrityClaim::Ranked),
+        Err(GbaClaimError::RequiresColdBoot)
+    );
+
+    let mut source = admitted(3);
+    source.start_recording().unwrap();
+    source.change_clock(act).unwrap();
+    run(&mut source, false);
+    let movie = source.finish_recording().unwrap();
+    let end = source.state_hash().unwrap();
+    let mut verifier = admitted(4);
+    verifier.start_verification(movie, end).unwrap();
+    assert_eq!(verifier.change_clock(act), Err(EventError::Refused));
+    run(&mut verifier, false);
+    assert_eq!(verifier.verification_result(), Ok(true));
 }

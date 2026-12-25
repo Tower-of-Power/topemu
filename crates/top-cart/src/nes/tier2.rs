@@ -1338,6 +1338,9 @@ mod jaleco;
 mod latch_boards;
 mod licensed;
 mod mapper112;
+mod mapper165;
+mod mapper519;
+mod maxi15;
 mod mmc3_boards;
 mod mmc3_clones;
 mod mmc3_wirings;
@@ -1452,6 +1455,7 @@ impl Registers {
     fn strobed_latches(self, prg: u8) -> bool {
         self.mode <= 15 && Self { mode: 0, ..self }.only_latches(prg, [15, 0])
     }
+    #[allow(clippy::too_many_lines, reason = "one arm per tier-2 board family")]
     fn valid(self, mapper: u16, submapper: u8) -> bool {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
@@ -1502,6 +1506,7 @@ impl Registers {
             81 | 190 | 228 | 246 => self.valid_unlicensed(mapper),
             13 => self.only_latches(0, [0, 3]),
             126 | 422 | 534 => simple && ing022::registers_valid(&self),
+            165 => simple && mapper165::registers_valid(&self),
             89 => {
                 self.only_latches(7, [15, 0])
                     && (self.mirroring == Mirroring::OneScreenLow as u8
@@ -1513,6 +1518,7 @@ impl Registers {
                         || self.mirroring == Mirroring::Vertical as u8)
             }
             185 => self.only_latches(0, [3, 0]),
+            519 => simple && mapper519::registers_valid(&self),
             80 | 207 => {
                 self.rom_timer == 0
                     && self
@@ -1551,6 +1557,7 @@ impl Registers {
                     && self.ram_control <= u8::from(submapper == 1)
             }
             232 => simple && bank <= 3 && self.outer <= 3 && self.chr[0] == 0,
+            234 => simple && maxi15::registers_valid(&self),
             _ => simple && self.valid_latch_board(mapper),
         }
     }
@@ -1625,6 +1632,8 @@ impl Tier2State {
                 self.valid_aa6023()
             } else if matches!(self.mapper, 126 | 422 | 534) {
                 self.mmc3.valid_tier2() && ing022::registers_valid(&self.regs)
+            } else if self.mapper == 165 {
+                self.mmc3.valid_tier2() && mapper165::registers_valid(&self.regs)
             } else {
                 self.mmc3 == Self::cold().mmc3
             }
@@ -1899,7 +1908,21 @@ impl Tier2Board {
         });
         let mmc3 = (matches!(
             mapper,
-            37 | 47 | 118 | 119 | 45 | 74 | 114 | 115 | 126 | 189 | 192 | 215 | 250 | 422 | 534
+            37 | 47
+                | 118
+                | 119
+                | 45
+                | 74
+                | 114
+                | 115
+                | 126
+                | 165
+                | 189
+                | 192
+                | 215
+                | 250
+                | 422
+                | 534
         ) || matches!(mapper, 121 | 176 | 195 | 199 | 224 | 268)
             || matches!(mapper, 12 | 187 | 191 | 194 | 245))
         .then_some(self.state.mmc3);
@@ -1936,13 +1959,12 @@ impl Tier2Board {
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
             )),
-            37 | 47 | 45 | 74 | 114 | 115 | 126 | 189 | 192 | 215 | 250 | 224 | 268 | 422 | 534 => {
-                Some((
-                    (self.state.mmc3.signals & 1) != 0,
-                    self.state.mmc3.a12_low_edges,
-                    self.state.mmc3.a12_low_edges == 3,
-                ))
-            }
+            37 | 47 | 45 | 74 | 114 | 115 | 126 | 165 | 189 | 192 | 215 | 250 | 224 | 268 | 422
+            | 534 => Some((
+                (self.state.mmc3.signals & 1) != 0,
+                self.state.mmc3.a12_low_edges,
+                self.state.mmc3.a12_low_edges == 3,
+            )),
             12 | 187 | 191 | 194 | 245 => Some((
                 (self.state.mmc3.signals & 1) != 0,
                 self.state.mmc3.a12_low_edges,
@@ -1990,6 +2012,7 @@ impl Tier2Board {
             105 => event::prg_fixed(regs),
             73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
+            234 => [false, false, false, false],
             137..=139 | 141 | 150 | 243 => [false, false, false, false],
             77 => [false, false, false, false],
             72 => [false, false, true, true],
@@ -2005,8 +2028,9 @@ impl Tier2Board {
             89 => [false, false, true, true],
             97 => [true, true, false, false],
             185 => [true, true, true, true],
+            519 => [false, false, false, false],
             87 | 184 => [true, true, true, true],
-            118 | 119 => {
+            118 | 119 | 165 => {
                 let swap = (self.state.mmc3.select & 0x40) != 0;
                 [swap, false, !swap, true]
             }
@@ -2122,7 +2146,7 @@ impl Tier2Board {
             177 | 227 | 240 | 241 | 242 => true,
             190 => true,
             246 => (0x6800..0x7000).contains(&addr),
-            118 => self.state.mmc3.tier2_ram_enabled(write),
+            118 | 165 => self.state.mmc3.tier2_ram_enabled(write),
             74 | 192 => self.state.mmc3.tier2_ram_enabled(write),
             195 => self.state.mmc3.tier2_ram_enabled(write),
             191 | 194 | 245 => self.state.mmc3.tier2_ram_enabled(write),
@@ -2192,6 +2216,7 @@ impl Tier2Board {
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_chr_bank(slot),
             121 | 195 | 199 => self.mmc3_board_chr_bank(slot),
+            165 => return self.mapper165_chr_location(slot),
             176 => return self.chr_location_8025(slot),
             12 | 187 | 191 | 194 | 245 => return self.mmc3_wiring_chr(slot),
             224 | 268 => self.aa6023_chr_bank(slot),
@@ -2216,6 +2241,7 @@ impl Tier2Board {
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
+            234 => self.maxi15_chr_bank(slot),
             _ => usize::from(regs.chr[0]) * 8 + slot,
         };
         let ram = self.chr.is_empty()
@@ -2261,6 +2287,7 @@ impl Tier2Board {
             12 | 187 | 191 | 194 => KIB,
             224 | 268 => KIB,
             76 => 2 * KIB,
+            165 => 4 * KIB,
             552 => KIB,
             162 | 163 => 4 * KIB,
             137 => KIB,
@@ -2344,6 +2371,7 @@ impl NesBoardTrait for Tier2Board {
             37 | 47 => self.write_mmc3_multicart(addr, value),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.write_mmc3_clone(addr, value),
             121 | 195 | 199 => self.write_mmc3_board(addr, value),
+            165 => self.write_mapper165(addr, value),
             176 => self.write_8025(addr, value),
             12 | 187 | 191 | 194 | 245 => self.write_mmc3_wiring(addr, value),
             224 | 268 => self.write_aa6023(addr, value),
@@ -2353,6 +2381,8 @@ impl NesBoardTrait for Tier2Board {
             95 => self.write_namco_tengen(addr, value),
             177 | 240 | 241 => self.write_data_latch(addr, value),
             227 | 242 => self.write_address_latch(addr),
+            234 => self.latch_maxi15(addr, value),
+            519 => self.write_mapper519(addr, value),
             _ => self.write_discrete(addr, value),
         }
         None
@@ -2398,6 +2428,7 @@ impl NesBoardTrait for Tier2Board {
                 .observe_a12(super::mmc3::Mmc3Revision::Alternate, addr14),
             126 | 422 | 534 => self.observe_ing022(addr14),
             162 | 163 => self.observe_waixing(addr14),
+            165 => self.observe_mapper165(addr14),
             _ => {}
         }
     }
@@ -2409,7 +2440,7 @@ impl NesBoardTrait for Tier2Board {
             68 => self.state.regs.rom_timer = self.state.regs.rom_timer.saturating_sub(1),
             105 => self.tick_event(),
             83 | 264 => self.tick_yoko(),
-            118 | 119 => self.state.mmc3.tick_a12_low(),
+            118 | 119 | 165 => self.state.mmc3.tick_a12_low(),
             37 | 47 => self.state.mmc3.tick_a12_low(),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.state.mmc3.tick_a12_low(),
             121 | 195 | 199 => self.state.mmc3.tick_a12_low(),
@@ -2447,6 +2478,12 @@ impl NesBoardTrait for Tier2Board {
         if matches!(self.config.mapper, 227 | 242) {
             self.reset_address_latch();
         }
+        if self.config.mapper == 234 {
+            self.reset_maxi15();
+        }
+        if self.config.mapper == 519 {
+            self.reset_mapper519();
+        }
         self.reset_unlicensed();
         if matches!(self.config.mapper, 224 | 268) {
             self.reset_aa6023();
@@ -2464,6 +2501,16 @@ impl NesBoardTrait for Tier2Board {
         self.prg.get(offset).copied()
     }
 
+    fn read_cpu(&mut self, addr: u16, open_bus: u8, _m2_cycle: u64) -> CpuReadResult {
+        let read = self.peek_cpu(addr, open_bus);
+        if self.config.mapper == 234
+            && let CpuReadResult::Driven(value) = read
+        {
+            self.latch_maxi15(addr, value);
+        }
+        read
+    }
+
     fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
         let selected = addr >= 0x8000
             || (matches!(self.config.mapper, 83 | 264) && self.yoko_low_window(addr));
@@ -2471,7 +2518,7 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
-        if let Some(offset) = self.prg_rom_offset(addr) {
+        if let Some(offset) = self.prg_rom_offset(self.mapper519_read_addr(addr)) {
             return CpuReadResult::Driven(self.prg[offset]);
         }
         if matches!(self.config.mapper, 137..=139 | 141 | 150 | 243)
@@ -2572,7 +2619,7 @@ impl NesBoardTrait for Tier2Board {
 
     fn mirroring(&self) -> Mirroring {
         let raw = match self.config.mapper {
-            119 => self.state.mmc3.mirroring,
+            119 | 165 => self.state.mmc3.mirroring,
             37 | 47 => self.state.mmc3.mirroring,
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.state.mmc3.mirroring,
             121 | 195 | 199 => self.state.mmc3.mirroring,

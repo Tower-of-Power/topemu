@@ -73,8 +73,7 @@
 //!
 //! - U-5280: the exact oscillators and whether the processor, video and
 //!   audio clocks are related.
-//! - U-5281: which boot ROM revisions the first version accepts, and their
-//!   hashes.
+//! - U-5281: the boot ROM revisions that [`firmware`] does not list.
 //! - U-5282: the factory partition fields of the flash ROM beyond region,
 //!   language and broadcast standard.
 //! - U-5284: the device code of the flash ROM and its undefined status bits.
@@ -103,6 +102,7 @@
 #![forbid(unsafe_code)]
 
 pub mod board;
+pub mod firmware;
 pub mod flash;
 pub mod flash_image;
 pub mod graphics;

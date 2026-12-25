@@ -178,6 +178,7 @@ pub enum Rest {
 
 pub enum Hint {
     Pad(u8),                          // a libretro joypad id, 0 to 15
+    Starts(u8),                       // the same, on the case: needed to start a game
     SecondPad(Direction),
     Stick { index: u8, axis: Axis },  // the two axes of one index are a pair
     Trigger(Side),
@@ -332,7 +333,7 @@ Notes of 2026-12-24, from step 7:
   key: the first player's pad has the same button. The player can bind one.
 - A key or button bound to `light` is the binding "Aim at a lamp".
 - An overlay is not measured: it is not in the guest's pixels.
-- On a bench a probe sees no picture until step 8.
+- On a bench a probe measures the last picture of its own seat (step 8).
 
 **4.3 Relative pointers** (a mouse, a trackball) are `Relative` slots. The
 desktop captures the host mouse while a relative control is bound to it, as
@@ -446,6 +447,25 @@ declaration, so one knob can drive two different machines. `PadMap` still acts
 on pad ids, now action bits 0 to 15. Motion adds up per seat until its turn, and
 a held seat accepts nothing, as today.
 
+Note of 2026-12-25, on step 8. `Route` and its bytes in files and movies did not
+change: a route already names a host player and a port of a seat, and a seat of
+any family gets that same form. The runtime maps the buttons, sticks and
+triggers of the player through the bindings or the declaration of the seat.
+`PadMap` moves buttons only, never a stick. The travel recorded for a stick
+stays with its controller, in whatever slot a route puts it.
+Sticks and their travel exist for the first four controllers only, as before.
+`InputRouter::events_for` makes finished pad events for a headless host whose
+seats all take pads; the desktop does not use it.
+
+Note of 2026-12-25, on step 9. `PortSet::socket_device` answers what a socket
+holds now, by its id in `socket_devices`, and `Status::ports` has the units in
+the sockets of the eight ports. A unit behind another unit is not in it. The
+PlayStation takes its memory cards out with `Attach`. The Nintendo 64 takes any
+pak out, plugs a Rumble Pak in, and plugs or unplugs a controller. A unit with
+data goes in with `Insert` only: there that is the Controller Pak, and later the
+Transfer Pak with its cartridge. Each is one more id for the same socket, so
+neither `socket_device` nor the status changes for it.
+
 ### 8. Output to the host
 
 ```rust
@@ -467,6 +487,15 @@ Level::Rumble { at: DevicePath, motor: RumbleMotor, strength: u16 }   // was `po
   interface silence it. Output is never recorded and never read by a machine.
 - V5. `Level::Led` stays. It serves the light of the PlayStation's analogue
   mode.
+
+Note of 2026-12-25, on step 5. The runtime publishes the strength by host
+controller in `Status::rumble`, and the desktop only applies it. The controller
+of a device is the first one that its bindings name; a pack has the one of the
+pad that holds it. A player without a controller feels nothing, except the first
+player of a system with an older layout: that one keeps controller 0 while
+nobody else plays with it. On a bench the router says which host player
+holds each controller slot of a seat, and a seat that waits drives none. Only the game on screen 1 vibrates, as before. The
+strength setting of §11 with its test came later (note in §11).
 
 ### 9. Where this ends and #3341 begins
 
@@ -522,8 +551,8 @@ it is in the options of one game, exactly as today. A control key is never a
 number, so it cannot meet an old action number. The reader skips a device or an
 action that it does not know (`apps/top-app/src/desktop/input_profiles.rs:71-95`),
 so an older build ignores these keys. That reader accepts ports 0 and 1 only and
-must be widened. A device with a declaration needs no `Profile` value. The Atari
-5200 keys stay as they are.
+must be widened. A device with a declaration needs no `Profile` value. The older
+keys of the Atari 5200 became rows of this pattern in step 10 (§13).
 
 What the player sees, for every game and for one game:
 
@@ -575,9 +604,33 @@ Note of 2026-12-24, on step 4b:
   in the next sample. A movie holds the device event, as for a stick.
 - Test mode also lights the rows of the sticks and triggers that are held.
 - The status reports the device and the levels of eight ports, not two. A unit
-  in a socket is not in it: that comes with `Attach`, in step 9.
+  in a socket is in it since step 9.
 - The Controllers screen of the living room has no **Adjust**. The settings
   window has it.
+
+Note of 2026-12-25, on buttons of the case (#4456). Some consoles choose and
+start a game with momentary buttons on the case, as the Channel F does. Their
+rows have `Hint::Starts(id)`: the defaults of `Hint::Pad(id)`, and the fact that
+a player needs the button before a game runs. The desktop reads nothing else.
+When a row of the case has it, the Console controls window also has the
+momentary buttons of the case, each with what presses it on the host, if any,
+and `Command::SetControl` with a value other than 0 presses one for four fields.
+The event is that of any other press, so a movie holds it. A chip in the status
+bar names the start buttons from the start of a game until the player has
+pressed one and then moves a controller. It says what the console has, not that
+it waits for one, and nothing is drawn over the game. It is not in fullscreen or
+in the living room, which have no status bar: there the window is in the quick
+menu.
+
+Note of 2026-12-25, on the strength of vibration. The Controls page has a slider
+and a **Test** button in the section of a device with a motor, and in that of a
+device whose socket takes a unit with one. The key names the unit and its place:
+`input.n64-rumble-pak.0-1.vibration`. The runtime scales the level of each motor
+before it takes the strongest one. A family lists such a socket in
+`FamilyRuntime::ports`, although it has nothing to map. A system with an older
+layout has no device key, so the vibration of a Game Boy or Game Boy Advance
+cartridge has no strength setting until its pad is declared. The living room has
+none either.
 
 ### 12. The systems, written out
 
@@ -686,15 +739,15 @@ control. *Still lacks:* the session, which waits for the two views of ADR-0063.
 | Device | Controls |
 | --- | --- |
 | `n64-controller`, ports 0 to 3 | A, B, Start, L, R and directions act pad, Z act bit 12 (L2); the C buttons act bits 16 to 19, `SecondPad`; `stick-x` abs -85..85 * springs to 0; `stick-y` abs 85..-85 *, because up is positive |
-| `n64-rumble`, socket 1 | no controls; motor `Strong`, duty over the field |
+| `n64-rumble-pak`, socket 1 | no controls; motor `Strong`, duty over the field |
 | `n64-mouse` | two act; `x`, `y` rel |
 
 `Absolute` holds the range that a real stick reaches, about two thirds of the
 byte, so a host stick at its end does not give a value that no game expects. No
 unknown is filed for that range here: the N64 family files one when it writes
 its declaration, and this ADR is not a source for the number.
-*Still lacks:* a measured range, `Attach` for a pak changed during play (G6),
-and the Rumble Pak (JOY-05).
+*Still lacks:* a measured range, and `Insert` for a pak with data during play
+(G6).
 
 **Others that need no more than this:** the Intellivision disc (two axes; the
 session makes 16 directions of them), CD-i (`Relative` mouse, `Position` tablet,
@@ -747,16 +800,45 @@ came with step 3.
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
   families; and 8, the bench. Step 1 needs none.
 
-Note of 2026-12-24, on what is next. Steps 1 to 4, 6 and 7 are done; step 7 went
-before step 6. The other steps have not started, and nothing here depends on
-their order except where the list above says so.
+Note of 2026-12-25, on what is next. Steps 1 to 9 are done, in the
+order 1 to 4, 7, 6, 5, 8 and 9, and so is the Atari 5200 of step 10 (next note).
+Nothing here depends on their order except where the list above says so.
 
-- **Step 5 is next.** It gives a declared motor a host. The PlayStation and the
-  Nintendo 64 declare motors that need it.
-- **Step 8** lets a light probe see a picture on a bench. Until then it is dark
-  there.
-- **Step 9** also brings a unit in a socket into `Status::ports`, which holds
-  the ports and the console only.
+- **The strength of vibration (§11) is done too**, with its test.
+- **The rest of step 10 needs the container of ADR-0042.** These families record
+  in it now: Mega Drive, Odyssey, Atari 2600, 5200 and 7800, Lynx and the PC
+  Engine with HuCards. What each family of step 10 still waits for:
+
+  | Family | What it waits for |
+  | --- | --- |
+  | Atari 5200 | Nothing: done |
+  | Atari 2600, for the paddles | Nothing. The port device is a host event since step 10 of ADR-0042, and a movie with paddles plugged in during play replays. Its paddles are not on the declared controls yet |
+  | 3DO | Its profile tag on main, then its row of step 12 of ADR-0042 |
+
+- **Left from step 9:** the recorded movie where a pak goes out and in is one of a
+  test machine. A Nintendo 64 movie waits until that family is on the container.
+
+Note of 2026-12-25, on the Atari 5200 (step 10). Each unit of a jack is a
+declaration: the stick of the CX52 and the Wico, the directions of the
+Masterplay, and the ball. The keypad moved to `Keys` with it (ADR-0067, step 13).
+
+- **Movies.** `Atari5200` and `Trackball` are accepted as before, so container
+  movies made with them play. A test records the same moves with both kinds of
+  event, for the CX52, the Wico, the Masterplay and the Trak-Ball, and compares
+  the state. The motion of a `Device` sample is that of one field: the session
+  queues its end together with its start, where the older host sent a second
+  report.
+- **Settings.** `a5200.port<n>.input`, `.deadzone` and `.calibration` and the two
+  `a52_bindings` tables are read once, when the file is opened, and become rows
+  of §11 (`rt/config/a5200.rs`). An older build that opens the file afterwards
+  shows its own defaults for these controls.
+- **Shared types.** `AxisBinding` has one new field, `digital`: a stick that only
+  has the ends. `counts` now also works on a control with a spring, where a mouse
+  leaves the position instead of letting it return. A changed sensitivity keeps
+  the ratio between the sources of a control, because the ball takes a different
+  one from the mouse, a key and a stick.
+- **Page.** A key with a default pad button, here Start and Pause, has a row
+  behind the controls.
 
 ## Consequences
 
@@ -779,10 +861,10 @@ their order except where the list above says so.
 | Item | Effect |
 | --- | --- |
 | Wire tags | 42 in step 1, 43 in step 9; 1 to 41 unchanged |
-| Savestates of existing families | None. No chunk, layout or epoch changes in steps 1 to 9 |
+| Savestates of existing families | None. No chunk, layout or epoch changes in steps 1 to 9, nor for the Atari 5200 |
 | Savestates of new families | The family stores its control levels in its own chunk (R4) |
 | Movie identity | None. Older builds refuse a movie with `Device` by its tag |
-| Settings | New keys in the existing pattern; no old key moves |
+| Settings | New keys in the existing pattern. Only the Atari 5200's old keys move, in step 10 |
 
 ## Alternatives considered
 

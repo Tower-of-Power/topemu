@@ -155,6 +155,9 @@ fn boot(cartridge: Box<[u8]>) -> N64Boot {
             cartridge,
             chip: Some(Cic::Nus6102),
             save: SaveKind::Eeprom4k,
+            clock: false,
+            clock_start: top_time::civil::CivilTime::Y2000,
+            clock_away: None,
         },
         save: None,
         cards: [const { None }; 4],
@@ -321,8 +324,8 @@ fn a_controller_takes_its_buttons_and_the_stick() {
         ),
         (device(SOCKET, 0, [0; 2]), EventError::Unsupported),
         (
-            device(DevicePath::CONSOLE, 0, [0; 2]),
-            EventError::Unsupported,
+            device(DevicePath::CONSOLE, 1 << 17, [0; 2]),
+            EventError::Refused,
         ),
     ] {
         assert_eq!(event(&mut session, kind), Err(error));
@@ -355,7 +358,7 @@ fn a_rumble_pak_moves_the_motor_of_its_port() {
     assert_eq!(session.controls(SOCKET), Some(&RUMBLE_PAK));
     let level = |strength| {
         [Level::Rumble {
-            port: 0,
+            at: SOCKET,
             motor: RumbleMotor::Strong,
             strength,
         }]
@@ -371,6 +374,65 @@ fn a_rumble_pak_moves_the_motor_of_its_port() {
     assert_eq!(session.levels(), Some(&level(u16::MAX)[..]));
     plug(&mut session, 0, "controller").unwrap();
     assert_eq!(session.levels(), Some(&[][..]));
+}
+
+#[test]
+fn a_pak_changes_while_the_machine_runs() {
+    let mut boot = boot(Program(Vec::new()).cartridge());
+    boot.cards[0] = Some(vec![5; CONTROLLER_PAK_BYTES]);
+    let mut session = N64Session::boot(boot, NonZeroU64::MIN).unwrap();
+    let attach = |session: &mut N64Session, path, device| {
+        event(session, HostEventKind::Attach { path, device })
+    };
+    assert_eq!(session.socket_device(SOCKET), Some(N64_CONTROLLER_PAK));
+    run(&mut session);
+    attach(&mut session, SOCKET, N64_NO_PAK).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_NO_PAK));
+    assert_eq!(session.value(N64_PORT_KEYS[0]), Some("controller"));
+    attach(&mut session, SOCKET, N64_RUMBLE_PAK).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_RUMBLE_PAK));
+    assert_eq!(session.controls(SOCKET), Some(&RUMBLE_PAK));
+    run(&mut session);
+
+    // A state knows what was in the connector.
+    let state = session.save_bytes(StateContext::File).unwrap();
+    attach(&mut session, SOCKET, N64_NO_PAK).unwrap();
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_RUMBLE_PAK));
+
+    // The pak with data has an event of its own, and nothing changed.
+    let deeper = DevicePath {
+        port: 0,
+        sockets: [1, 1, 0],
+    };
+    let elsewhere = DevicePath {
+        port: 0,
+        sockets: [2, 0, 0],
+    };
+    for (path, device) in [
+        (SOCKET, N64_CONTROLLER_PAK),
+        (SOCKET, 9),
+        (deeper, N64_NO_PAK),
+        (elsewhere, N64_NO_PAK),
+        (PORT, 9),
+        (DevicePath::port(PORTS), N64_NOTHING),
+        (DevicePath::CONSOLE, N64_NOTHING),
+    ] {
+        let refused = attach(&mut session, path, device);
+        assert_eq!(refused, Err(EventError::Unsupported), "{path:?} {device}");
+    }
+    assert_eq!(session.socket_device(SOCKET), Some(N64_RUMBLE_PAK));
+
+    // The pak goes with its controller. The card of the port has its contents.
+    attach(&mut session, PORT, N64_NOTHING).unwrap();
+    assert_eq!(session.device(0), Some(N64_NOTHING));
+    assert_eq!(session.socket_device(SOCKET), None);
+    let empty = attach(&mut session, SOCKET, N64_RUMBLE_PAK);
+    assert_eq!(empty, Err(EventError::Unsupported));
+    attach(&mut session, PORT, N64_CONTROLLER).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_NO_PAK));
+    plug(&mut session, 0, "controller-pak").unwrap();
+    assert_eq!(session.controller_pak(0).unwrap()[0], 5);
 }
 
 #[test]
@@ -496,6 +558,103 @@ fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
 }
 
 #[test]
+fn a_test_program_writes_and_reads_two_controller_pak_banks() {
+    fn frame(command: &[u8]) -> [u8; 64] {
+        let mut frame = [0; 64];
+        frame[..command.len()].copy_from_slice(command);
+        frame[command.len()] = 0xfe;
+        frame[63] = 1;
+        frame
+    }
+
+    let mut write_bank0 = [0x11; 38];
+    write_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
+    let mut select_bank1 = [0x01; 38];
+    select_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
+    let mut write_bank1 = [0x22; 38];
+    write_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
+    let mut read_block = [0; 38];
+    read_block[..5].copy_from_slice(&[3, 33, 0x02, 0x00, 0x35]);
+    let mut select_bank0 = [0x00; 38];
+    select_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
+    let frames = [
+        frame(&[1, 3, 0x00, 0xff, 0xff, 0xff]), // 0: announce pak
+        frame(&write_bank0),                    // 1: bank 0[0x0020] = 0x11
+        frame(&select_bank1),                   // 2: select bank 1
+        frame(&write_bank1),                    // 3: bank 1[0x0020] = 0x22
+        frame(&read_block),                     // 4: read bank 1[0x0020] -> 0x6100
+        frame(&select_bank0),                   // 5: select bank 0
+        frame(&read_block),                     // 6: read bank 0[0x0020] -> 0x6180
+    ];
+
+    let mut program = Program(Vec::new());
+    program.memory();
+    // Copy all frames from cartridge ROM 0x1000_1000 to RDRAM 0x5000 via PI DMA.
+    program.store(0x0460_0000, 0x5000);
+    program.store(0x0460_0004, 0x1000_1000);
+    program.store(0x0460_000c, u32::try_from(frames.len() * 64 - 1).unwrap());
+    program.load(T1, 0xa460_0010);
+    program.0.extend([0x8d28_0000, 0x3108_0001, 0x1500_fffd, 0]);
+    for index in 0..frames.len() {
+        let offset = u32::try_from(index * 64).unwrap();
+        program.store(0x0480_0000, 0x5000 + offset);
+        program.store(0x0480_0010, 0x1fc0_07c0);
+        program.wait();
+        program.store(0x0480_0000, 0x6000 + offset);
+        program.store(0x0480_0004, 0x1fc0_07c0);
+        program.wait();
+    }
+
+    let mut image = program.cartridge();
+    for (index, bytes) in frames.iter().enumerate() {
+        let start = 0x1000 + index * 64;
+        image[start..start + 64].copy_from_slice(bytes);
+    }
+
+    let mut two_bank_boot = boot(image);
+    two_bank_boot.cards[0] = Some(vec![0; 2 * CONTROLLER_PAK_BYTES]);
+    let mut session = N64Session::boot(two_bank_boot, NonZeroU64::MIN).unwrap();
+    run(&mut session);
+    run(&mut session);
+    assert_eq!(session.system().machine().stop(), None);
+
+    let ram = session.system().machine().board().ram.bytes();
+    // The 32-byte payload starts at offset 5 of each 64-byte reply frame.
+    assert_eq!(&ram[0x6105..0x6105 + 32], &[0x22; 32]);
+    assert_eq!(&ram[0x6185..0x6185 + 32], &[0x11; 32]);
+
+    let pak = session.controller_pak(0).unwrap();
+    assert_eq!(pak.len(), 2 * CONTROLLER_PAK_BYTES);
+    assert_eq!(&pak[0x0020..0x0040], &[0x11; 32]);
+    assert_eq!(
+        &pak[CONTROLLER_PAK_BYTES + 0x0020..CONTROLLER_PAK_BYTES + 0x0040],
+        &[0x22; 32]
+    );
+
+    // State round-trip and power cycle keep both banks.
+    let state = session.save_bytes(StateContext::File).unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(
+        session.controller_pak(0).unwrap().len(),
+        2 * CONTROLLER_PAK_BYTES
+    );
+    assert_eq!(
+        &session.controller_pak(0).unwrap()[0x0020..0x0040],
+        &[0x11; 32]
+    );
+    assert_eq!(
+        &session.controller_pak(0).unwrap()
+            [CONTROLLER_PAK_BYTES + 0x0020..CONTROLLER_PAK_BYTES + 0x0040],
+        &[0x22; 32]
+    );
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(
+        session.controller_pak(0).unwrap().len(),
+        2 * CONTROLLER_PAK_BYTES
+    );
+}
+
+#[test]
 fn the_declarations_name_every_save_memory() {
     for (at, decl) in SAVES.iter().enumerate() {
         assert_eq!(decl.validate(), Ok(()), "{at}");
@@ -579,9 +738,20 @@ fn a_state_continues_the_run_it_was_saved_in() {
 
 /// The boot ROM is a program of our own.
 #[test]
-fn only_a_console_with_a_boot_rom_has_a_reset_button() {
+fn both_boot_paths_have_a_reset_button() {
     let mut without = session();
-    assert_eq!(without.reset(ResetKind::Soft), Err(EventError::Refused));
+    assert_eq!(without.controls(DevicePath::CONSOLE), Some(&CONSOLE));
+    let press = device(DevicePath::CONSOLE, 1 << 16, [0; 2]);
+    event(&mut without, press).unwrap();
+    assert_eq!(
+        without.device_state(DevicePath::CONSOLE).unwrap().actions,
+        1 << 16
+    );
+    without.reset(ResetKind::Soft).unwrap();
+    assert_eq!(
+        without.device_state(DevicePath::CONSOLE).unwrap().actions,
+        0
+    );
     run(&mut without);
     without.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(without.cut().edge, 0);

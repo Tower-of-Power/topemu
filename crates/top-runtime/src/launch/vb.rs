@@ -5,7 +5,7 @@
 //! The start locks the file of the battery RAM, and the driver writes to it what
 //! the game changes (ADR-0070). A new save has no file until then.
 
-use std::{io, num::NonZeroU64, path::PathBuf};
+use std::{io, num::NonZeroU64};
 
 use sha2::{Digest as _, Sha256};
 use top_content::vb::DEFAULT_RAM_BYTES;
@@ -15,7 +15,7 @@ use top_session::{VbSession, vb::PAK_SAVE};
 use crate::{
     content_key,
     family::VB_SAVES,
-    save_media::{Attached, FileSize, SaveStore},
+    save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, save_files},
 };
 
@@ -61,7 +61,7 @@ pub struct Console {
 /// Those of [`boot`], and a save file that cannot be read or has another size.
 pub fn open(
     rom: Box<[u8]>,
-    saves: Option<PathBuf>,
+    saves: Option<SaveFolder>,
     options: impl IntoIterator<Item = (String, String)>,
 ) -> io::Result<Console> {
     let mut files = saves.map(SaveStore::open).transpose()?;
@@ -130,7 +130,7 @@ mod tests {
         use crate::save_media::SaveMedia;
 
         let dir = tempfile::tempdir().unwrap();
-        let start = || open(rom(), Some(dir.path().to_owned()), []);
+        let start = || open(rom(), Some(dir.path().to_owned().into()), []);
         // The name from before the declaration, so old files are found.
         let path = dir.path().join(save_filename(&rom()));
         let mut console = start().unwrap();
@@ -157,6 +157,14 @@ mod tests {
         fs::write(&path, [1; 12]).unwrap();
         let error = start().err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let folder = SaveFolder {
+            path: dir.path().to_owned(),
+            leave_unfit: true,
+        };
+        let mut without = open(rom(), Some(folder), []).unwrap();
+        assert_eq!(without.session.battery_ram().unwrap(), [0; 0x2000]);
+        let why = without.session.saves().detached(PAK_SAVE);
+        assert_eq!(why, Some(DetachReason::Unfit));
         assert_eq!(fs::read(&path).unwrap(), [1; 12]);
         assert!(open(rom(), None, []).unwrap().files.is_none());
     }

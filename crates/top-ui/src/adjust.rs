@@ -73,7 +73,7 @@ pub struct Adjust {
 }
 
 /// The value to report: the one that a slider was left at.
-fn settled<T: Copy>(response: &Response, value: T, held: &mut Option<T>) -> Option<T> {
+pub(crate) fn settled<T: Copy>(response: &Response, value: T, held: &mut Option<T>) -> Option<T> {
     if response.changed() {
         *held = Some(value);
     }

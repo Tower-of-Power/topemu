@@ -156,10 +156,12 @@ impl Tier2Board {
             67 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             73 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             180 => (if upper { bank } else { 0 }, prg16),
+            519 => (self.mapper519_prg_bank(upper), prg16),
             232 => (
                 usize::from(regs.outer) * 4 + if upper { 3 } else { bank },
                 prg16,
             ),
+            234 => (self.maxi15_prg_bank(), 32 * KIB),
             79 | 87 | 113 | 140 | 148 | 184 => (bank, 32 * KIB),
             77 => (bank, 32 * KIB),
             72 => (if upper { len / prg16 - 1 } else { bank }, prg16),
@@ -192,6 +194,7 @@ impl Tier2Board {
         let regs = &self.state.regs;
         match self.config.mapper {
             118 | 119 => self.state.mmc3.prg_bank(slot, count),
+            165 => self.state.mmc3.prg_bank(slot, count),
             37 => self.multicart37_prg_bank(slot),
             47 => self.multicart47_prg_bank(slot),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_prg_bank(slot, count),

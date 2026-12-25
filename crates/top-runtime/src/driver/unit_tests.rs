@@ -153,6 +153,47 @@ fn a_card_goes_out_and_in_while_the_game_runs() {
     rig.driver.close_saves(true).unwrap();
 }
 
+/// Why the first card has no way to its file, after everything is written.
+fn detached(rig: &mut Rig<'_>) -> Option<DetachReason> {
+    rig.driver.commit_saves().unwrap();
+    rig.driver.session.saves().unwrap().detached(card_id(0))
+}
+
+#[test]
+fn a_card_that_another_game_had_is_kept_on_the_players_word() {
+    let dir = Scratch::new();
+    let path = dir.0.join("psx-card-05050505050505050505050505050505.mcr");
+    fs::write(&path, vec![1; CARD_LEN]).unwrap();
+    let (first_clock, second_clock) = (VirtualClock::default(), VirtualClock::default());
+    let mut first = rig(&first_clock, &start(&dir.0));
+    let mut second = rig(&second_clock, &start(&dir.0));
+    let card = psx::card(0, [5; 16]).unwrap();
+    for rig in [&mut first, &mut second] {
+        rig.take(0);
+        rig.insert(&card).unwrap();
+    }
+    let keep = || Command::KeepSave(card_id(0));
+    second.write(0, 3);
+    second.driver.command(keep()).unwrap();
+    assert_eq!(detached(&mut second), Some(DetachReason::Locked));
+
+    first.driver.command(keep()).unwrap();
+    first.driver.close_saves(true).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), vec![1; CARD_LEN]);
+    assert!(!dir.0.join("backups").exists(), "an attached card stays");
+    second.driver.command(keep()).unwrap();
+    assert_eq!(detached(&mut second), None);
+    assert_eq!(fs::read(&path).unwrap(), vec![3; CARD_LEN]);
+    assert_eq!(fs::read_dir(dir.0.join("backups")).unwrap().count(), 1);
+
+    let elsewhere = top_host_api::SaveId {
+        at: DevicePath::port(0),
+        ..card_id(0)
+    };
+    assert!(second.driver.command(Command::KeepSave(elsewhere)).is_err());
+    second.driver.close_saves(true).unwrap();
+}
+
 /// Two games with the card in turn, and one that has it already.
 #[test]
 fn two_games_share_a_card() {

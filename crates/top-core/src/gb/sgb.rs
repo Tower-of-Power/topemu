@@ -607,7 +607,10 @@ use core::num::NonZeroU64;
 use top_bus::av::{FrameSink, PixelCode, Span};
 use top_gb_apu::PsgStems;
 use top_state::{MachineIdentity, MemBlock, MemId, Pod, StateError, Stateful, Synced};
-use top_time::{DomainId, GbTimebase, Time};
+use top_time::{
+    DomainId, GbTimebase, Time,
+    civil::{CivilTime, ClockAct},
+};
 
 use super::{
     BootError, BootRom, BootSource, CART_RAM_ID, CartError, DurableImport, GbCart, GbOutput,
@@ -1248,15 +1251,23 @@ impl SgbCoreDevice {
     ///
     /// # Errors
     /// Rejects non-initial cuts, running devices, or malformed durable payloads.
-    pub fn import_durable(
-        &mut self,
-        bytes: &[u8],
-        host_epoch: Option<u64>,
-    ) -> Result<DurableImport, CartError> {
+    pub fn import_durable(&mut self, bytes: &[u8]) -> Result<DurableImport, CartError> {
         if self.gb_at != 0 || self.master_at != 0 || self.running {
             return Err(CartError::InvalidImportCut);
         }
-        self.gb.cart.import_durable(bytes, host_epoch)
+        self.gb.cart.import_durable(bytes)
+    }
+
+    /// Set the clock of the child cartridge to a date at the initial cold cut, if it has dates.
+    ///
+    /// # Errors
+    /// Rejects non-initial cuts and running devices.
+    pub fn set_rtc_date(&mut self, date: CivilTime) -> Result<(), CartError> {
+        if self.gb_at != 0 || self.master_at != 0 || self.running {
+            return Err(CartError::InvalidRtcCut);
+        }
+        self.gb.cart.set_rtc_date(date);
+        Ok(())
     }
 
     /// Advance the child cartridge RTC by a normalized offline delta at the initial cold cut.
@@ -1272,6 +1283,12 @@ impl SgbCoreDevice {
         }
         self.gb.cart.advance_rtc_offline(elapsed_seconds);
         Ok(())
+    }
+
+    /// Change the clock of the child cartridge at the present cut. `false`
+    /// without a clock, and for a date on a clock that has none.
+    pub fn change_clock(&mut self, act: ClockAct) -> bool {
+        self.gb.cart.change_clock(act)
     }
 
     /// Forward confirmation from the durable save writer for the exact snapshot generation.

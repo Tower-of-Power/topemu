@@ -16,15 +16,15 @@
 //! 4. A trigger drives one way, so two triggers can share an axis. For a
 //!    button it is the pad button L2 or R2.
 //! 5. An adjustment is of the control, not of one source: it goes to all of
-//!    them. A plain key or button becomes a pair with one half when it needs a
+//!    them, and their sensitivities keep their ratio. A plain key or button becomes a pair with one half when it needs a
 //!    speed or the other direction.
 
 use std::collections::BTreeSet;
 
 use super::{
-    Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Declared, DeclaredBindings,
-    DeviceControls, DevicePath, Host, HostSource, Probe, Reading, Rest, Side, Sticks, Triggers,
-    defaults, first_of_kind, players,
+    Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Controllers, Declared,
+    DeclaredBindings, DeviceControls, DevicePath, Host, HostSource, Probe, Reading, Rest, Side,
+    Sticks, Triggers, defaults, first_of_kind, players,
 };
 use crate::family::DeviceDecl;
 use top_host_api::{TrackballInput, controls::ControlSpec};
@@ -103,13 +103,8 @@ pub fn rows(
         })
 }
 
-/// The default sources of each control of the device at `path`, when `plugged`
-/// are the devices of the machine. Empty for a path that declares no controls.
-#[must_use]
-pub fn default_sources(
-    plugged: &[(DevicePath, &DeviceDecl)],
-    path: DevicePath,
-) -> Vec<Vec<HostSource>> {
+/// The devices of `plugged` in the order in which a session's are found.
+fn found(plugged: &[(DevicePath, &DeviceDecl)]) -> Vec<Declared> {
     let mut devices: Vec<_> = plugged
         .iter()
         .filter(|(_, device)| device.controls.is_some() || device.keys.is_some())
@@ -120,7 +115,6 @@ pub fn default_sources(
             state: None,
         })
         .collect();
-    // The order in which a session's devices are found.
     devices.sort_by_key(|device| {
         (
             device.path.port != DevicePath::CONSOLE.port,
@@ -128,6 +122,27 @@ pub fn default_sources(
             device.path.sockets,
         )
     });
+    devices
+}
+
+/// The default sources of each key of the device at `path`, as
+/// [`default_sources`] has those of its controls.
+#[must_use]
+pub fn default_key_sources(
+    plugged: &[(DevicePath, &DeviceDecl)],
+    path: DevicePath,
+) -> Vec<Vec<HostSource>> {
+    super::keys::defaults(&found(plugged), path)
+}
+
+/// The default sources of each control of the device at `path`, when `plugged`
+/// are the devices of the machine. Empty for a path that declares no controls.
+#[must_use]
+pub fn default_sources(
+    plugged: &[(DevicePath, &DeviceDecl)],
+    path: DevicePath,
+) -> Vec<Vec<HostSource>> {
+    let devices = found(plugged);
     devices
         .iter()
         .zip(players(&devices))
@@ -390,15 +405,24 @@ fn pairs(row: &mut [HostSource]) {
     }
 }
 
-/// Give every source of an axis the same adjustment.
+/// Give an axis this adjustment. The dead zone and the turn are the same for
+/// every source. The sensitivity is that of [`adjustment`], and the other
+/// sources keep their ratio to it.
 pub fn adjust(row: &mut [HostSource], to: Adjustment) {
+    let from = u32::from(adjustment(row).sensitivity);
     if to.sensitivity != 100 {
         pairs(row);
     }
     for source in row {
         if let HostSource::Axis(binding) = source {
             binding.dead_zone = to.dead_zone;
-            binding.sensitivity = to.sensitivity;
+            let old = u32::from(binding.sensitivity);
+            binding.sensitivity = if from == 0 || old == from {
+                to.sensitivity
+            } else {
+                let kept = (old * u32::from(to.sensitivity) + from / 2) / from;
+                u16::try_from(kept).unwrap_or(u16::MAX).max(1)
+            };
             binding.turn = to.turn;
         }
     }
@@ -433,6 +457,7 @@ pub fn reading(
         mouse: TrackballInput::default(),
         probe: Probe::default(),
         calibrations: &bindings.1,
+        controllers: Controllers::default(),
     };
     let mut furthest = 0.0_f64;
     for source in row {
@@ -786,6 +811,18 @@ mod tests {
         assert_eq!(adjustment(&row), to);
         assert_eq!(adjustment(&row[..1]), to, "the button too");
         assert_eq!(moves(&row, Way::High).len(), 2, "both still drive it");
+        // Sources that were set apart keep their ratio.
+        let HostSource::Axis(button) = &mut row[0] else {
+            panic!("a pair");
+        };
+        button.sensitivity = 100;
+        let to = Adjustment {
+            sensitivity: 80,
+            ..to
+        };
+        adjust(&mut row, to);
+        assert_eq!(adjustment(&row), to);
+        assert_eq!(adjustment(&row[..1]).sensitivity, 160);
         assert_eq!(stick(&row), Some((0, Side::Left)));
     }
 

@@ -16,10 +16,14 @@ use top_host_api::{
     CoreSession, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, RunControl, RunOutcome,
     StateContext, VideoOut,
 };
-use top_runtime::{atomic_replace, firmware::Slot};
-use top_session::{
-    IntegrityClaim, LynxInitialSaves, LynxMovie, LynxSaveStore, LynxSession, WriteAck,
+use top_runtime::{
+    Command, CommandError, Event, MonotonicClock, NullAudioDevice, Reply, Runtime, RuntimeOptions,
+    atomic_replace,
+    firmware::Slot,
+    launch::lynx::{LynxMedia, from_movie},
+    movie::{BenchMovie, MovieCommand, MovieEvent, Outcome, Verification},
 };
+use top_session::{IntegrityClaim, LynxInitialSaves, LynxSaveStore, LynxSession, WriteAck};
 
 pub(super) const USAGE: &str = "top-run --lynx IMAGE FIELDS [--lynx-boot PATH] [--strict | --bll] [--format lnx|lnx2|lyx] [--geometry BANK0:BANK1[:audin]] [--rotation none|cw90|ccw90] [--model i|ii]\n  [--claim hardcore|ranked|verify] [--state-in PATH | --movie-in PATH] [--state-out PATH | --movie-out PATH] [--pad FIELD:HEX]...\n  [--eeprom PATH] [--nvram PATH] [--ram-cheat ADDRESS:VALUE]... [--rom-cheat BANK:PAGE:OFFSET:VALUE]...";
 
@@ -139,10 +143,32 @@ impl Options {
                 _ => return Err(USAGE.into()),
             }
         }
-        if out.load.as_ref().is_some_and(|(movie, _)| *movie)
-            && (!out.pads.is_empty() || out.save.as_ref().is_some_and(|(movie, _)| *movie))
+        let movie_in = out.load.as_ref().is_some_and(|(movie, _)| *movie);
+        let movie_out = out.save.as_ref().is_some_and(|(movie, _)| *movie);
+        if out.claim == Some(IntegrityClaim::Verify) && !movie_in {
+            return Err("--claim verify requires --movie-in.".into());
+        }
+        if matches!(
+            out.claim,
+            Some(IntegrityClaim::Hardcore | IntegrityClaim::Ranked)
+        ) && (movie_in || movie_out)
         {
+            return Err(
+                "--claim hardcore/ranked cannot be combined with movie playback or recording."
+                    .into(),
+            );
+        }
+        if movie_in && (!out.pads.is_empty() || movie_out) {
             return Err("Movie playback requires its recorded input log.".into());
+        }
+        if movie_out && !out.patches.is_empty() {
+            return Err("Movie recording refuses preconfigured cheats.".into());
+        }
+        if movie_in && !out.patches.is_empty() {
+            return Err("Movie playback refuses preconfigured cheats.".into());
+        }
+        if movie_in && out.save.as_ref().is_some_and(|(movie, _)| !*movie) {
+            return Err("Saving a state during movie playback is not supported here.".into());
         }
         if out.eeprom.is_some() && out.eeprom == out.nvram {
             return Err("EEPROM and NVRAM require separate files.".into());
@@ -214,6 +240,14 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
     let (image, _, _) = Source::file(&opts.image)
         .read_family(FamilyChoice::Explicit(Family::Lynx), None)
         .map_err(|error| format!("{}: {error}", opts.image.display()))?;
+    if let Some((true, path)) = &opts.load {
+        let path = path.clone();
+        return play_movie(&opts, &image, &path);
+    }
+    if let Some((true, path)) = &opts.save {
+        let path = path.clone();
+        return record_movie(opts, &image, &path);
+    }
     let eeprom = initial(opts.eeprom.as_deref())?;
     let nvram = initial(opts.nvram.as_deref())?;
     let mut session = launch(
@@ -235,34 +269,14 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
             .set_patches(top_cheats::Patches::from_patches(opts.patches))
             .map_err(|error| format!("Lynx cheats: {error:?}"))?;
     }
-    let movie = if let Some((movie, path)) = &opts.load {
-        let bytes = super::read(path)?;
-        if *movie {
-            let movie = LynxMovie::decode(&bytes).map_err(state_error)?;
-            movie.restore_start(&mut session).map_err(state_error)?;
-            Some(movie)
-        } else {
-            session
-                .load_bytes(StateContext::File, &bytes)
-                .map_err(state_error)?;
-            None
-        }
-    } else {
-        None
-    };
-    if opts.save.as_ref().is_some_and(|(movie, _)| *movie) {
-        session.begin_movie().map_err(state_error)?;
+    if let Some((false, path)) = &opts.load {
+        let bytes = super::state_file(path)?;
+        session
+            .load_bytes(StateContext::File, &bytes)
+            .map_err(state_error)?;
     }
-    let mut cursor = 0;
     let mut pads = opts.pads.into_iter().peekable();
     for field in 0..opts.fields {
-        if let Some(movie) = &movie
-            && opts.claim != Some(IntegrityClaim::Verify)
-        {
-            movie
-                .replay_due(&mut session, &mut cursor)
-                .map_err(|error| format!("Lynx replay: {error:?}"))?;
-        }
         while let Some((_, buttons)) = pads.next_if(|&(at, _)| at == field) {
             session
                 .push_event(HostEvent {
@@ -273,20 +287,223 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
         }
         run_field(&mut session, field)?;
     }
-    if let Some((movie, path)) = opts.save {
-        let bytes = if movie {
-            session
-                .finish_movie()
-                .ok_or("Lynx recording ended early.")?
-                .encode()
-        } else {
-            session.save_bytes(StateContext::File)
-        }
-        .map_err(state_error)?;
+    if let Some((false, path)) = opts.save {
+        let bytes = session
+            .save_bytes(StateContext::File)
+            .map_err(state_error)?;
         atomic_replace(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     flush(&mut session, LynxSaveStore::Eeprom, opts.eeprom.as_deref())?;
     flush(&mut session, LynxSaveStore::Nvram, opts.nvram.as_deref())
+}
+
+fn play_movie(opts: &Options, image: &[u8], path: &Path) -> Result<(), String> {
+    let bytes = super::read(path)?;
+    let movie = BenchMovie::decode(&bytes).map_err(|error| format!("Lynx movie: {error:?}"))?;
+    let verify = opts.claim == Some(IntegrityClaim::Verify);
+    let boot = opts
+        .boot
+        .as_deref()
+        .map(|boot_path| super::firmware(Slot::LynxBoot, boot_path))
+        .transpose()?;
+    let rom = image.to_vec();
+    let recipe = movie.clone();
+    let mut machine = Machine::start(move || {
+        from_movie(
+            &recipe,
+            LynxMedia {
+                cartridge: &rom,
+                boot: boot.as_deref(),
+            },
+            None,
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))
+    })?;
+    let turns = movie.end.saturating_sub(movie.start.turns());
+    let movie = Box::new(movie);
+    machine.send(Command::Movie(if verify {
+        MovieCommand::Verify { movie }
+    } else {
+        MovieCommand::Play {
+            movie,
+            unchecked: false,
+        }
+    }))?;
+    for _ in 0..opts.fields.min(turns) {
+        machine.send(Command::RunField)?;
+        if let Some(event) = machine.paused.take() {
+            let verified = machine.verified();
+            machine.shutdown()?;
+            return judge_movie(&event, verify, verified);
+        }
+    }
+    if turns <= opts.fields {
+        // Process Cue::End without executing an extra guest field.
+        machine.send(Command::RunField)?;
+        if let Some(event) = machine.paused.take() {
+            let verified = machine.verified();
+            machine.shutdown()?;
+            return judge_movie(&event, verify, verified);
+        }
+    }
+    machine.shutdown()?;
+    if verify {
+        return Err("Lynx movie did not finish within the requested fields.".into());
+    }
+    Ok(())
+}
+
+fn record_movie(opts: Options, image: &[u8], out_path: &Path) -> Result<(), String> {
+    let from_here = opts.load.as_ref().is_some_and(|(movie, _)| !*movie);
+    let eeprom = initial(opts.eeprom.as_deref())?;
+    let nvram = initial(opts.nvram.as_deref())?;
+    let mut session = launch(
+        image,
+        opts.resolve,
+        opts.boot.as_deref(),
+        opts.direct_load,
+        LynxInitialSaves {
+            eeprom: eeprom.as_deref(),
+            nvram: nvram.as_deref(),
+        },
+        opts.claim,
+    )?;
+    for warning in session.save_warnings().into_iter().flatten() {
+        eprintln!("Lynx save import: {warning:?}");
+    }
+    if let Some((false, path)) = &opts.load {
+        let bytes = super::state_file(path)?;
+        session
+            .load_bytes(StateContext::File, &bytes)
+            .map_err(state_error)?;
+    }
+    let mut machine = Machine::start(move || Ok(session))?;
+    let command = if from_here {
+        MovieCommand::RecordFromHere {
+            system: "lynx".into(),
+        }
+    } else {
+        MovieCommand::RecordFromPowerOn {
+            system: "lynx".into(),
+        }
+    };
+    machine.send(Command::Movie(command))?;
+    let mut pads = opts.pads.into_iter().peekable();
+    for field in 0..opts.fields {
+        while let Some((_, buttons)) = pads.next_if(|&(at, _)| at == field) {
+            machine.send(Command::Input(HostEvent {
+                at: None,
+                kind: HostEventKind::Pad { port: 0, buttons },
+            }))?;
+        }
+        machine.send(Command::RunField)?;
+    }
+    let reply = machine.send(Command::Movie(MovieCommand::Stop))?;
+    machine.shutdown()?;
+    let Reply::Movie(movie) = reply else {
+        return Err("No Lynx recording".into());
+    };
+    let bytes = movie
+        .encode()
+        .map_err(|error| format!("Lynx movie: {error:?}"))?;
+    atomic_replace(out_path, &bytes).map_err(|error| format!("{}: {error}", out_path.display()))?;
+    println!("movie: recorded {} fields", opts.fields);
+    Ok(())
+}
+
+/// `verified`: the runtime held the claim to the end of the movie.
+fn judge_movie(event: &MovieEvent, verify: bool, verified: bool) -> Result<(), String> {
+    match event {
+        MovieEvent::Ended(Outcome::Reproduced) if verify && !verified => {
+            Err("Lynx movie: the claim did not hold to the end".into())
+        }
+        MovieEvent::Ended(Outcome::Reproduced) if verify => {
+            println!("movie: verified");
+            Ok(())
+        }
+        MovieEvent::Ended(Outcome::Reproduced) => {
+            println!("movie: reproduced");
+            Ok(())
+        }
+        MovieEvent::Ended(Outcome::Unchecked) => {
+            println!("movie: unchecked");
+            if verify {
+                Err("Lynx movie: nothing confirms the whole movie".into())
+            } else {
+                Ok(())
+            }
+        }
+        MovieEvent::Ended(Outcome::Diverged { turn }) => {
+            Err(format!("Lynx movie diverged at turn {turn}"))
+        }
+        MovieEvent::Diverged(divergence) => Err(format!(
+            "Lynx movie diverged at turn {}: {divergence:?}",
+            divergence.at.turns
+        )),
+        MovieEvent::Refused { turn, error } => Err(format!(
+            "Lynx movie refused input at turn {turn}: {error:?}"
+        )),
+    }
+}
+
+struct Machine {
+    runtime: Runtime,
+    tag: u64,
+    paused: Option<MovieEvent>,
+}
+
+impl Machine {
+    fn start(
+        build: impl FnOnce() -> std::io::Result<LynxSession> + Send + 'static,
+    ) -> Result<Self, String> {
+        let options = RuntimeOptions {
+            audio_device: Box::<NullAudioDevice>::default(),
+            ..RuntimeOptions::default()
+        };
+        let (runtime, _) =
+            Runtime::spawn_with(MonotonicClock::default(), None, options, move |_| build())
+                .map_err(|error| format!("Lynx runtime: {error}"))?;
+        Ok(Self {
+            runtime,
+            tag: 0,
+            paused: None,
+        })
+    }
+
+    fn send(&mut self, command: Command) -> Result<Reply, String> {
+        self.tag += 1;
+        self.runtime
+            .send(self.tag, command)
+            .map_err(|error| format!("Lynx runtime: {error}"))?;
+        loop {
+            match self
+                .runtime
+                .events()
+                .recv()
+                .map_err(|error| format!("Lynx runtime: {error}"))?
+            {
+                Event::Command { tag, result } if tag == self.tag => {
+                    return result.map_err(|error| match error {
+                        CommandError::Movie(refusal) => format!("Lynx movie: {refusal}"),
+                        error => format!("Lynx runtime: {error:?}"),
+                    });
+                }
+                Event::Movie(event) => self.paused = Some(event),
+                _ => {}
+            }
+        }
+    }
+
+    fn verified(&self) -> bool {
+        let movie = self.runtime.status().movie;
+        movie.is_some_and(|movie| movie.verification == Some(Verification::Verified))
+    }
+
+    fn shutdown(self) -> Result<(), String> {
+        self.runtime
+            .shutdown()
+            .map_err(|error| format!("Lynx runtime: {error}"))
+    }
 }
 
 struct Sink;
@@ -397,5 +614,16 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_reproduced_movie_is_verified_only_under_the_claim() {
+        let reproduced = MovieEvent::Ended(Outcome::Reproduced);
+        assert!(judge_movie(&reproduced, false, false).is_ok());
+        assert!(judge_movie(&reproduced, true, true).is_ok());
+        assert!(judge_movie(&reproduced, true, false).is_err());
+        let unchecked = MovieEvent::Ended(Outcome::Unchecked);
+        assert!(judge_movie(&unchecked, false, false).is_ok());
+        assert!(judge_movie(&unchecked, true, false).is_err());
     }
 }

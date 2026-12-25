@@ -328,6 +328,13 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
              8000000000000001 0000000000000001 0000000000000000 8000000000000000",
         ),
         (
+            K::Clock {
+                path: DevicePath::CONSOLE,
+                act: ClockAct::Set(CivilTime::MAX),
+            },
+            "002d ffffffff 000000 0001 0000003afff4417f",
+        ),
+        (
             K::Insert {
                 path: DevicePath {
                     port: 0x0102_0304,
@@ -347,6 +354,20 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
              000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f \
              fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0 \
              01 0b0c0d0e0f101112",
+        ),
+        (
+            K::GbBarcodeSwipe {
+                seat: 1,
+                digits: BarcodeDigits::new(b"0123456789012").unwrap(),
+            },
+            "002f 01 30313233343536373839303132",
+        ),
+        (
+            K::GbSonarProfile {
+                seat: 1,
+                samples: SonarSamples::new(&[0x87, 0, 0xff]).unwrap(),
+            },
+            "0030 01 0000000000000003 8700ff",
         ),
     ]
 }
@@ -408,6 +429,13 @@ fn nested() -> Vec<(HostEventKind, &'static str)> {
             })),
             "0022 0007 01 80 81 00 01",
         ),
+        (
+            K::Clock {
+                path: DevicePath::port(1),
+                act: ClockAct::Advance(0x0102_0304_0506_0708),
+            },
+            "002d 00000001 000000 0002 0102030405060708",
+        ),
     ]
 }
 
@@ -421,7 +449,7 @@ fn every_tag_has_its_golden_bytes() {
         assert_eq!(encode(&event), expected, "{event:?}");
         assert_eq!(decode_event(&mut &expected[..]), Ok(event));
     }
-    let all: Vec<u16> = (1..=46).filter(|tag| ![28, 45].contains(tag)).collect();
+    let all: Vec<u16> = (1..=48).filter(|tag| *tag != 28).collect();
     assert_eq!(tags, all);
     for (kind, hex) in nested() {
         let event = cut(kind);
@@ -441,6 +469,19 @@ fn a_camera_frame_is_its_seat_and_its_pixels() {
     let event = cut(HostEventKind::GbCameraFrame { seat: 1, pixels });
     assert_eq!(encode(&event), expected);
     assert_eq!(decode_event(&mut &expected[..]), Ok(event));
+}
+
+#[test]
+fn a_sonar_profile_holds_none_to_256_samples() {
+    for count in [0, SonarSamples::MAX] {
+        let samples = SonarSamples::new(&vec![0x5a; count]).unwrap();
+        let event = cut(HostEventKind::GbSonarProfile { seat: 0, samples });
+        assert_eq!(decode_event(&mut &encode(&event)[..]), Ok(event));
+    }
+    assert_eq!(SonarSamples::new(&[0; SonarSamples::MAX + 1]), None);
+    for card in [&b"123456789012"[..], b"12345678901234", b"490789205202X"] {
+        assert_eq!(BarcodeDigits::new(card), None);
+    }
 }
 
 #[test]
@@ -481,9 +522,22 @@ fn unknown_and_damaged_events_are_refused() {
     let refused = |hex: &str| decode_event(&mut &bytes(hex)[..]).unwrap_err();
     // Tag 0 is never assigned. Extend this when a tag is added.
     assert_eq!(refused("00 0000"), WireError::UnknownTag(0));
-    // Tag 45 is reserved for a clock that the player sets (ADR-0069).
-    assert_eq!(refused("00 002d"), WireError::UnknownTag(45));
-    assert_eq!(refused("00 002f"), WireError::UnknownTag(47));
+    assert_eq!(
+        refused("00 002d 00000000 000000 0003"),
+        WireError::UnknownTag(3)
+    );
+    // The second after the last date.
+    assert_eq!(
+        refused("00 002d 00000000 000000 0001 0000003afff44180"),
+        WireError::Malformed
+    );
+    assert_eq!(refused("00 0031"), WireError::UnknownTag(49));
+    // A letter among the digits of a card, and one sample too many.
+    assert_eq!(
+        refused("00 002f 00 30313233343536373839303158"),
+        WireError::Malformed
+    );
+    assert_eq!(refused("00 0030 00 0000000000000101"), WireError::Malformed);
     assert_eq!(refused("00 ffff 00"), WireError::UnknownTag(0xffff));
     assert_eq!(refused("00 0017 0005"), WireError::UnknownTag(5));
     assert_eq!(refused("02 001e 00"), WireError::Malformed);

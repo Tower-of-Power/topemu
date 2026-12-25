@@ -56,11 +56,16 @@ impl Program {
     }
 
     /// Waits until the bits of a word are clear.
-    fn wait(&mut self, address: u32, mask: u32) {
+    pub(crate) fn wait(&mut self, address: u32, mask: u32) {
         assert!(mask <= 0xffff);
         self.read(address);
         // ANDI t0, t0, mask; BNE t0, r0, to the load; NOP
         self.0.extend([0x3108_0000 | mask, 0x1500_fffd, 0]);
+    }
+
+    /// Appends raw big-endian instruction words.
+    pub(crate) fn raw(&mut self, words: &[u32]) {
+        self.0.extend_from_slice(words);
     }
 
     /// Divides for ever, which takes few parts for much time.
@@ -94,6 +99,9 @@ impl Program {
             cartridge: self.cartridge().into(),
             chip: Some(Cic::Nus6102),
             save: SaveKind::Eeprom4k,
+            clock: false,
+            clock_start: top_time::civil::CivilTime::Y2000,
+            clock_away: None,
         }
     }
 

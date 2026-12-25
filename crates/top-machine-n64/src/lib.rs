@@ -36,8 +36,9 @@
 //!    run returns. [`Machine::stop`] tells why.
 //! 6. **Reset button.** Pressing it warns the program. The processor starts
 //!    again half a second later, when the button is up. Nothing else is reset
-//!    (`doc-verified` in `top_n64::pif`). It starts in the boot ROM, so a
-//!    console that started without one has no reset button.
+//!    (`doc-verified` in `top_n64::pif`). With a boot ROM the processor starts
+//!    in it; after a direct boot it enters the cartridge's boot code through
+//!    `top_n64::boot::warm_enter` with register 21 (`s5`) set to `1`.
 //! 7. **Display processor status.** The command and transfer bits are set from
 //!    the first command until none is left, and the pipeline bits until a full
 //!    synchronisation ends (`doc-verified` \[2]). The bit for a ready command
@@ -60,8 +61,7 @@
 //!
 //! # What is not written yet
 //!
-//! - A reset after a direct boot.
-//! - The cartridge clock, the 64DD, the Transfer Pak and paks with banks.
+//! - The 64DD.
 //! - Speed: the parts run one by one.
 //!
 //! # Known unknowns
@@ -98,12 +98,18 @@ pub use machine::{Boot, Launch, LaunchError, Machine, Stopped};
 pub use plugs::{CONNECTOR, Pak};
 pub use run::{HostError, N64, N64Ext};
 pub use state::{Parameters, Scalars};
-pub use top_joybus::{CONTROLLER_PAK_BYTES, Controller, button};
+pub use top_joybus::{
+    CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, CartridgeSlot, Clock, Controller,
+    ControllerPak, MAX_CONTROLLER_PAK_BANKS, MAX_CONTROLLER_PAK_BYTES, POWER_OFF, POWER_ON,
+    TransferPak, button, transfer_status,
+};
 pub use top_n64::boot::Refusal;
 pub use top_n64::cartridge::SaveKind;
 pub use top_n64::clock::Standard;
 pub use top_n64::flash::Model as FlashModel;
 pub use top_n64::pif::Cic;
+pub use top_n64::save_table;
+pub use top_time::civil::CivilTime;
 
 /// Machine tag in saved states (ADR-0059 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"N64C";

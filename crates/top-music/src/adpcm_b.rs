@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! YM2610 ADPCM-B (Delta-T) encoder and V-B ROM packer for Neo Geo cartridges.
 //!
-//! Clean-room encoder matching the decoder modelled in
-//! `crates/top-opnb/src/adpcm_b.rs` (OPNB spec sections 8.3 and 8.4):
+//! Clean-room encoder matching the decoder in `top_opnb::adpcm_b_codec`
+//! (`crates/top-opnb/src/adpcm_b.rs`, OPNB spec sections 8.3 and 8.4).
+//! `STEP_MIN`, `STEP_MAX`, `STEP_SCALE` and `decode_nibble` are re-exported
+//! from `top_opnb::adpcm_b_codec`:
 //!
 //! - Initial state on start or repeat rewind: `accum = 0` (16-bit signed),
 //!   `step = 127` (`STEP_MIN = 127`, `STEP_MAX = 24_576`).
@@ -17,7 +19,7 @@
 //! (`$19`/`$1A`), so samples are encoded directly at their native `Sample::rate`
 //! without resampling and packed onto 256-byte blocks in the 16 MiB V-B bus.
 //! Because hardware drops the low nibble of the final byte of `end_page`
-//! (`crates/top-opnb/src/adpcm_b.rs:184`), the packer reserves at least one
+//! (`crates/top-opnb/src/adpcm_b.rs:207`), the packer reserves at least one
 //! trailing silence nibble when computing the block count and pads the tail of
 //! the last block with encoded silence (target 0).
 
@@ -34,14 +36,7 @@ pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum addressable 256-byte V-B blocks (`0..=65535`).
 pub const MAX_PAGES: usize = MAX_BYTES / PAGE_SIZE;
 
-/// Minimum ADPCM-B step size (OPNB section 8.3).
-pub const STEP_MIN: i32 = 127;
-
-/// Maximum ADPCM-B step size (OPNB section 8.3).
-pub const STEP_MAX: i32 = 24_576;
-
-/// Step scale factors by nibble magnitude, in 64ths (OPNB section 8.3).
-pub const STEP_SCALE: [i32; 8] = [57, 57, 57, 57, 77, 102, 128, 153];
+pub use top_opnb::adpcm_b_codec::{STEP_MAX, STEP_MIN, STEP_SCALE, decode_nibble};
 
 /// Errors returned while encoding or packing ADPCM-B samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,19 +83,6 @@ pub struct PackedVb {
     pub bytes: Vec<u8>,
     /// Span of each packed sample, in packing order.
     pub spans: Vec<AdpcmBSpan>,
-}
-
-/// Decode one ADPCM-B nibble exactly as the hardware does, returning the next
-/// `(accum, step)`.
-#[must_use]
-pub fn decode_nibble(accum: i16, step: i32, nibble: u8) -> (i16, i32) {
-    let step = step.clamp(STEP_MIN, STEP_MAX);
-    let magnitude = usize::from(nibble & 7);
-    let change = (2 * i32::from(nibble & 7) + 1) * step / 8;
-    let raw = i32::from(accum) + if nibble & 8 == 0 { change } else { -change };
-    let next_accum = i16::try_from(raw.clamp(-32_768, 32_767)).unwrap_or(0);
-    let next_step = (step * STEP_SCALE[magnitude] / 64).clamp(STEP_MIN, STEP_MAX);
-    (next_accum, next_step)
 }
 
 /// Decode packed ADPCM-B bytes (high nibble first) into 16-bit signed samples,
@@ -188,7 +170,7 @@ pub fn u8_to_i16(value: u8) -> i16 {
 
 /// Compute the 256-byte block count needed to hold `nibbles` playable nibbles,
 /// reserving at least one trailing slot for the hardware's dropped final low
-/// nibble (`crates/top-opnb/src/adpcm_b.rs:184`).
+/// nibble (`crates/top-opnb/src/adpcm_b.rs:207`).
 #[must_use]
 pub const fn pages_for_nibbles(nibbles: usize) -> usize {
     (nibbles + 1).div_ceil(2 * PAGE_SIZE)
