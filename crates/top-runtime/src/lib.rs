@@ -220,6 +220,9 @@ pub enum Command {
     /// [`HostEventKind::Attach`](top_host_api::HostEventKind::Attach) with
     /// device 0 takes it out (ADR-0070 §2.4).
     InsertUnit(Box<save_units::Unit>),
+    /// Copy the last confirmed contents of a declared save medium, in the plain
+    /// form that other programs read (ADR-0070 B5).
+    ExportSave(top_host_api::SaveId),
     /// Present card strips to the GBA e-Reader, one per scan, in order.
     SwipeGbaCards(Vec<top_session::gba::cards::Swipe>),
     Rewind {
