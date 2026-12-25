@@ -77,9 +77,10 @@
 //!
 //! ## Saved state and ADR-0069 interface
 //!
-//! Saved embedded inside each owner's chunk until a second family saves it
-//! (currently WonderSwan `WSRT 2`). When a second family saves [`S3511a`],
-//! assign it a shared chunk tag and append its row to `schemas/shared.lock`.
+//! Two families now save [`S3511a`], each in its own chunk: WonderSwan
+//! embeds it inside `WSRT 2`, and GBA saves it inside `GBAK 1` (optional,
+//! present only on RTC boards). No shared chunk tag is assigned so
+//! WonderSwan does not incur a second savestate break for nothing.
 //!
 //! Owners following ADR-0069 use [`S3511a::set_date`] to load a start date
 //! without incrementing the guest write counter, [`S3511a::advance_seconds`]
@@ -143,6 +144,39 @@ pub enum BitOrder {
     MostSignificantFirst,
     /// The byte's bit 0 is sent or received first.
     LeastSignificantFirst,
+}
+
+/// Calendar, control and subsecond phase for seeding a running,
+/// battery-backed chip (with `POWER` clear).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Seed {
+    /// Years since 2000 (0..=99).
+    pub year: u8,
+    /// Month (1..=12).
+    pub month: u8,
+    /// Day of month (1..=days in month).
+    pub day: u8,
+    /// Independent weekday counter (0..=6).
+    pub weekday: u8,
+    /// Hour (0..=23).
+    pub hour: u8,
+    /// Minute (0..=59).
+    pub minute: u8,
+    /// Second (0..=59).
+    pub second: u8,
+    /// Writable status bits (bits 1, 3, 5, 6); `POWER` is cleared.
+    pub status: u8,
+    /// Ticks already elapsed within the current second.
+    pub phase: u64,
+}
+
+/// Board-level behaviour options that live outside the chip's saved state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Options {
+    /// Raise a one-shot force-IRQ pulse when command `0x6C` (datasheet factory
+    /// TEST start) is decoded. Observed on GBA cartridges (single-source; see
+    /// U-2660). Off by default.
+    pub force_irq_on_test_start: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -266,6 +300,62 @@ impl S3511a {
             steady_low: false,
             serial: Serial::IDLE,
             date_writes: 0,
+        }
+    }
+
+    /// Build a running, battery-backed chip from a seed with `POWER` clear
+    /// and the interrupt register cleared. Returns `None` for an invalid
+    /// calendar, non-writable status bits, or an out-of-range phase.
+    #[must_use]
+    pub const fn from_seed(ticks_per_second: NonZeroU32, seed: Seed) -> Option<Self> {
+        let rate = ticks_per_second.get() as u64;
+        if seed.phase >= rate || seed.status & !WRITABLE != 0 {
+            return None;
+        }
+        let Some(calendar) = Calendar::from_fields(
+            seed.year,
+            seed.month,
+            seed.day,
+            seed.weekday,
+            seed.hour,
+            seed.minute,
+            seed.second,
+        ) else {
+            return None;
+        };
+        Some(Self {
+            ticks_per_second: rate,
+            phase: seed.phase,
+            calendar,
+            status: seed.status,
+            int_register: 0,
+            supply: VoltageDetector {
+                below_threshold: false,
+                sampling: false,
+            },
+            irq_latch: false,
+            minute_carry: false,
+            steady_low: false,
+            serial: Serial::IDLE,
+            date_writes: 0,
+        })
+    }
+
+    /// Current calendar, status and subsecond phase as a [`Seed`]. An
+    /// uncarried invalid BCD second is reported as `0`.
+    #[must_use]
+    pub const fn seed(&self) -> Seed {
+        let (year, month, day, weekday, hour, minute, second) = self.calendar.fields();
+        Seed {
+            year,
+            month,
+            day,
+            weekday,
+            hour,
+            minute,
+            second,
+            status: self.status,
+            phase: self.phase,
         }
     }
 
@@ -474,6 +564,72 @@ impl S3511a {
         }
     }
 
+    /// Ticks from now until the next change in [`Self::int_low`], or `None`
+    /// when no enabled interrupt mode can produce another transition (so
+    /// lazy owners need no scheduled deadline). Always returns at least `1`
+    /// when `Some`.
+    #[must_use]
+    pub fn next_int_edge(&self) -> Option<u64> {
+        let rate = self.ticks_per_second;
+        let phase = self.phase % rate;
+        let to_minute = || {
+            let secs = match self.calendar.second_decimal() {
+                Some(second) if second < 60 => u64::from(60 - second),
+                _ => 1,
+            };
+            secs * rate - phase
+        };
+        match self.interrupt() {
+            Interrupt::Disabled => None,
+            Interrupt::MinuteEdge => (!self.irq_latch).then(to_minute),
+            Interrupt::MinuteSteady => {
+                if self.steady_low {
+                    let second = self.calendar.second_decimal()?;
+                    (second < 30).then(|| u64::from(30 - second) * rate - phase)
+                } else {
+                    Some(to_minute())
+                }
+            }
+            Interrupt::Alarm => {
+                if self.irq_latch {
+                    return None;
+                }
+                let target = alarm_target(self.int_register, self.is_24_hour())?;
+                let first_carry = match self.calendar.second_decimal() {
+                    Some(second) if second < 60 => u64::from(60 - second),
+                    _ => 1,
+                };
+                let next_minute = (self.calendar.minute_of_day() + 1) % 1440;
+                let extra_minutes = if target >= next_minute {
+                    target - next_minute
+                } else {
+                    1440 - next_minute + target
+                };
+                Some((first_carry + extra_minutes * 60) * rate - phase)
+            }
+            Interrupt::Frequency => {
+                let mask = u64::from(self.int_register);
+                if mask == 0 {
+                    return None;
+                }
+                let cur = (phase << 16) / rate;
+                let next_div = if cur & mask != mask {
+                    // Currently low: find the smallest divider >= cur with all mask bits set.
+                    let missing = mask & !cur;
+                    let high_bit = 63 - missing.leading_zeros();
+                    let below = (1_u64 << high_bit) - 1;
+                    (cur & !below) | mask
+                } else {
+                    // Currently high: find the smallest divider > cur clearing any mask bit.
+                    let clear_bit = mask.trailing_zeros();
+                    ((cur | ((1_u64 << clear_bit) - 1)) + 1).min(1_u64 << 16)
+                };
+                let next_phase = (u128::from(next_div) * u128::from(rate)).div_ceil(1_u128 << 16);
+                u64::try_from(next_phase).ok()?.checked_sub(phase)
+            }
+        }
+    }
+
     fn write_status(&mut self, data: u8) {
         let old_mode = self.interrupt();
         self.status = (self.status & POWER) | (data & WRITABLE);
@@ -494,21 +650,35 @@ impl S3511a {
     /// Set chip select, serial clock, and the logic level presented by the
     /// owner on SIO. Change SIO before or with a falling SCK edge.
     pub fn set_pins(&mut self, cs: bool, sck: bool, sio: bool) {
+        let _ = self.set_pins_with_options(cs, sck, sio, Options::default());
+    }
+
+    /// Like [`Self::set_pins`], applying board-level [`Options`]. Returns
+    /// `true` when [`Options::force_irq_on_test_start`] triggers on command
+    /// `0x6C`.
+    pub fn set_pins_with_options(
+        &mut self,
+        cs: bool,
+        sck: bool,
+        sio: bool,
+        options: Options,
+    ) -> bool {
         if !cs || !self.serial.cs {
             self.serial = Serial {
                 cs,
                 sck,
                 ..Serial::IDLE
             };
-            return;
+            return false;
         }
         let was_high = self.serial.sck;
         self.serial.sck = sck;
         if was_high && !sck {
             self.serial_fall(sio);
         } else if !was_high && sck && self.serial.stage == COMMAND && self.serial.bits == 8 {
-            self.decode_command();
+            return self.decode_command(options);
         }
+        false
     }
 
     /// Clock one byte with CS already high and SCK high at entry and exit.
@@ -558,34 +728,36 @@ impl S3511a {
         }
     }
 
-    fn decode_command(&mut self) {
+    fn decode_command(&mut self, options: Options) -> bool {
         let command = self.serial.command;
         self.serial.bits = 0;
         self.serial.stage = DONE;
         if command >> 4 != 6 {
-            return;
+            return false;
         }
         let read = command & 1 != 0;
         let length = match (command >> 1 & 7, read) {
             (0, _) => {
                 self.reset_registers();
-                return;
+                return false;
             }
             (1, _) => 8,
             (2, _) => 56,
             (3, _) => 24,
             (4, false) => 16,
             (6 | 7, false) => {
-                self.calendar.test = command == 0x6c;
-                return;
+                let start = command == 0x6c;
+                self.calendar.test = start;
+                return start && options.force_irq_on_test_start;
             }
-            _ => return,
+            _ => return false,
         };
         self.serial.length = length;
         self.serial.stage = if read { READ } else { WRITE };
         if read {
             self.snapshot_read();
         }
+        false
     }
 
     fn snapshot_read(&mut self) {

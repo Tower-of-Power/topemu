@@ -644,7 +644,7 @@ impl GbaLinkExt for System<GbaLink> {
 
     fn gba_link_rtc(&self, seat: SeatId) -> Option<super::cart::RtcSeed> {
         let board = self.machine().seats.get(usize::from(seat.0))?;
-        board.devices.cart.0.as_ref()?.rtc_at(self.gba_link_cut())
+        board.devices.cart.rtc_at(self.gba_link_cut())
     }
 
     fn gba_link_peek(&self, seat: SeatId, addr: u32, width: Size) -> Option<u32> {

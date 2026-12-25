@@ -22,8 +22,9 @@ use top_state::{MemBlock, Stateful};
 
 use super::{
     GbaCut,
-    cart::{CartScalars, Cartridge, VideoPakState, sensors::SensorState},
+    cart::{CartScalars, Cartridge, RtcSeed, VideoPakState, sensors::SensorState},
     ports::{ByteOp, CartAccess, CartSignals, PakBeat, RomOp},
+    rtc::GbaRtc,
     sio::Sio,
     sound::Sound,
 };
@@ -36,18 +37,18 @@ pub(super) struct Devices {
 }
 
 impl Devices {
-    pub(super) fn new(cart: Option<Cartridge>) -> Self {
+    pub(super) fn new(cart: Option<Cartridge>, rtc: Option<GbaRtc>) -> Self {
         Self {
             ppu: AgbPpu::new(),
             sound: Sound::power_on(),
-            cart: Slot(cart),
+            cart: Slot(cart, rtc),
             sio: Sio::COLD,
         }
     }
 }
 
-/// The Game Pak slot.
-pub(super) struct Slot(pub(super) Option<Cartridge>);
+/// The Game Pak slot and its optional S-3511A cartridge clock (`GBAK 1`).
+pub(super) struct Slot(pub(super) Option<Cartridge>, pub(super) Option<GbaRtc>);
 
 impl Slot {
     /// The mounted image, empty for an empty slot.
@@ -56,9 +57,10 @@ impl Slot {
     }
 
     pub(super) fn peek_rom(&self, at: GbaCut, halfword: u32) -> u16 {
+        let sio = self.1.as_ref().is_some_and(GbaRtc::sio_level);
         self.0.as_ref().map_or_else(
             || super::board::low_halfword(halfword),
-            |pak| pak.peek_rom(at, halfword),
+            |pak| pak.peek_rom_with_rtc(at, halfword, sio),
         )
     }
 
@@ -74,13 +76,28 @@ impl Slot {
     }
 
     pub(super) fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
-        match &mut self.0 {
-            Some(pak) => pak.rom_beat(at, beat, op),
-            None => CartAccess {
+        let Self(cart, rtc) = self;
+        let Some(pak) = cart else {
+            return CartAccess {
                 data: super::board::low_halfword(beat.halfword_addr),
                 signals: CartSignals::default(),
-            },
+            };
+        };
+        let mut rtc_irq = false;
+        let mut access = pak.rom_beat_with_rtc(at, beat, op, || {
+            let Some(rtc) = rtc else {
+                return false;
+            };
+            rtc_irq |= rtc.advance_to(at);
+            rtc.sio_level()
+        });
+        access.signals.game_pak_irq |= rtc_irq;
+        if let Some(pins) = access.signals.rtc_pins.take()
+            && let Some(rtc) = rtc
+        {
+            access.signals.game_pak_irq |= rtc.set_pins(at, pins);
         }
+        access
     }
 
     pub(super) fn backup_byte(&mut self, at: GbaCut, raw_addr: u32, op: ByteOp) -> CartAccess<u8> {
@@ -94,13 +111,25 @@ impl Slot {
     }
 
     pub(super) fn next_deadline(&self) -> Option<GbaCut> {
-        self.0.as_ref().and_then(Cartridge::next_deadline)
+        let cart = self.0.as_ref().and_then(Cartridge::next_deadline);
+        let rtc = self.1.as_ref().and_then(GbaRtc::next_deadline);
+        match (cart, rtc) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(super) fn advance(&mut self, at: GbaCut) -> CartSignals {
-        self.0
+        let mut signals = self
+            .0
             .as_mut()
-            .map_or_else(CartSignals::default, |pak| pak.advance(at))
+            .map_or_else(CartSignals::default, |pak| pak.advance(at));
+        if let Some(rtc) = &mut self.1
+            && rtc.next_deadline().is_some_and(|due| due <= at)
+        {
+            signals.game_pak_irq |= rtc.advance_to(at);
+        }
+        signals
     }
 
     pub(super) fn reset(&mut self, at: GbaCut) {
@@ -108,6 +137,21 @@ impl Slot {
             pak.reset_sensors(at);
             pak.reset();
         }
+        if let Some(rtc) = &mut self.1 {
+            rtc.deselect(at);
+        }
+    }
+
+    pub(super) fn rtc(&self) -> Option<&GbaRtc> {
+        self.1.as_ref()
+    }
+
+    pub(super) fn load_rtc(&mut self, src: Option<GbaRtc>) {
+        self.1 = src;
+    }
+
+    pub(super) fn rtc_at(&self, at: GbaCut) -> Option<RtcSeed> {
+        self.1.as_ref().map(|rtc| rtc.now(at))
     }
 
     pub(super) fn scalars(&self) -> CartScalars {
