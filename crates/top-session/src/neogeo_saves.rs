@@ -102,8 +102,8 @@ enum SavedClock {
         anchor: u64,
         rtc: [u8; Upd4990a::BATTERY_LEN],
     },
-    /// The running clock. The base of an entered date is set at the first cut
-    /// that is confirmed or restored with the host's time.
+    /// The running clock. The base of an entered date is set when the host gives
+    /// its time first, which is at the start.
     Runs(Option<ClockBase>),
 }
 

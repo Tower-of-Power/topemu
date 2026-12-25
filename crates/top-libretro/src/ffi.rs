@@ -877,6 +877,9 @@ impl Core {
         let dither_settings = loaded.session.dither_settings(self.environment);
         let pcfx_loaded = matches!(loaded.session, Session::Pcfx(_));
         let crop_304 = loaded.neogeo_crop_304 && matches!(loaded.session, Session::NeoGeo(_));
+        if let Session::NeoGeo(session) = &mut loaded.session {
+            neogeo::set_time(session);
+        }
         let _ = loaded.session.as_core_mut().run_frame(control, &mut out);
         if let VideoOut::Software(frame) = out.video {
             let frame = if crop_304 {
