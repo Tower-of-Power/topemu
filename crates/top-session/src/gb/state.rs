@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
+use sha2::{Digest as _, Sha256};
 use top_core::{
     Slot, System,
     gb::{
@@ -64,6 +65,10 @@ pub(super) fn horizon(cut: Time) -> Time {
 impl GbSession {
     /// Hash the canonical machine state at the current cut.
     ///
+    /// The Barcode Boy lies outside the machine's state tree. While one is
+    /// attached, the hash also covers its record, the one that follows the
+    /// machine in a savestate. Without one it is the hash of the machine.
+    ///
     /// # Errors
     /// Refuses unregistered or invalid machine state.
     pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
@@ -71,9 +76,24 @@ impl GbSession {
             .states
             .hash
             .get_or_insert_with(|| self.system.hash_tools().1);
-        self.system
+        let machine = self
+            .system
             .state_hash(&mut self.states.scratch, hash)
-            .map_err(positional_error)
+            .map_err(positional_error)?;
+        if !self.system.gb_barcode_boy_attached() {
+            return Ok(machine);
+        }
+        let mut reader = [0; BARCODE_STATE_LEN];
+        self.system
+            .gb_encode_barcode_boy(&mut reader)
+            .map_err(positional_error)?;
+        let digest = Sha256::new()
+            .chain_update(machine.to_be_bytes())
+            .chain_update(reader)
+            .finalize();
+        Ok(digest[..8]
+            .iter()
+            .fold(0, |hash, &byte| (hash << 8) | StateHash::from(byte)))
     }
 
     /// Take a private checkpoint including the retained A/V prefix.
