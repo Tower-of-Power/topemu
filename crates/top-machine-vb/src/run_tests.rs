@@ -401,7 +401,7 @@ fn halted_cpu_with_vip_timer_and_vsu_matches_plain_step() {
     let mut plain = Machine::new(pak);
     let mut system = insert(rom);
     let mut tick = 0;
-    while plain.clock() < 480_000 {
+    while plain.clock() < 600_000 {
         tick += 13_333_337;
         let clock = run_to_tick(&mut system, tick);
         while plain.clock() < clock {
