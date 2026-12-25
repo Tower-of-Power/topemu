@@ -10,6 +10,8 @@ use super::{SettingsEdit, focus_ring};
 #[derive(Clone, Debug, Default)]
 pub struct LibraryFolders {
     pub offline: bool,
+    /// "Use database names" is off (ADR-0066 rule N5).
+    pub own_titles: bool,
     pub pictures: LibraryPictures,
     pub folders: Vec<Folder>,
     /// A scan is running. Each folder's status is from the previous one.
@@ -103,6 +105,7 @@ pub struct Folder {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FolderEdit {
     OnlineDatabase(bool),
+    DatabaseNames(bool),
     DownloadPictures(bool),
     PictureCacheLimit(PictureCacheLimit),
     ClearPictureCache,
@@ -220,6 +223,14 @@ impl State {
         focus_ring(ui, &toggle);
         if toggle.changed() {
             edits.push(SettingsEdit::Folder(FolderEdit::OnlineDatabase(online)));
+        }
+        let mut names = !model.own_titles;
+        let toggle = ui
+            .checkbox(&mut names, t!("settings-library-database-names"))
+            .on_hover_text(t!("settings-library-database-names-help"));
+        focus_ring(ui, &toggle);
+        if toggle.changed() {
+            edits.push(SettingsEdit::Folder(FolderEdit::DatabaseNames(names)));
         }
         picture_settings(ui, &model.pictures, edits);
     }

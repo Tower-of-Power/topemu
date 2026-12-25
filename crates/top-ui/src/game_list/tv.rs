@@ -56,6 +56,16 @@ impl GameList {
             .filter(|game| !game.details.recent_only && !game.details.missing)
     }
 
+    /// Those of [`Self::tv_games`] that have `text`, in lower case, in the
+    /// title or in another of their names.
+    pub(crate) fn tv_titled<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a Game> + 'a {
+        self.entries
+            .values()
+            .filter(move |entry| entry.title_contains(text))
+            .map(|entry| &entry.game)
+            .filter(|game| !game.details.recent_only && !game.details.missing)
+    }
+
     /// One listed game, whatever its state.
     #[must_use]
     pub fn tv_game(&self, id: GameId) -> Option<&Game> {

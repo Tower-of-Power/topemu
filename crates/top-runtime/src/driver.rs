@@ -2484,7 +2484,9 @@ impl Driver<'_> {
         let capture = native.capture_rewind();
         self.movie.note_cut(self.session.cut().edge);
         match capture {
-            Ok(Some(capture)) => worker.offer(capture),
+            Ok(Some(capture)) if self.movie.idle() => worker.offer(capture),
+            // A movie counts its cuts.
+            Ok(Some(capture)) => worker.offer(capture.keep_every_cut()),
             Ok(None) => {}
             Err(error) => self.emit(Event::RewindCaptureFailed(error)),
         }
@@ -2721,11 +2723,15 @@ impl Driver<'_> {
         if self.status.rewind_fields == 0 {
             return;
         }
+        let before = self.status.rewind_fields;
         if let Err(error) = self.restore_rewind(1) {
             self.set_rewinding(false);
             self.emit(Event::RewindCaptureFailed(error));
         } else {
-            let period = self.field_period * self.rewind_guard.every();
+            // An old cut can be several fields before the next one.
+            let cuts = before.saturating_sub(self.status.rewind_fields).max(1);
+            let cuts = u32::try_from(cuts).unwrap_or(u32::MAX);
+            let period = self.field_period * self.rewind_guard.every() * cuts;
             let due = self.status.deadline.unwrap_or(now).saturating_add(period);
             self.status.deadline = Some(if due > now {
                 due
@@ -3120,9 +3126,14 @@ impl SaveRam {
             Some(AuxiliarySave::LynxLink(seat, store)) => session
                 .lynx_link_save_write(seat, store)
                 .map(|(id, bytes)| (id, bytes, false)),
-            None => session
-                .save_ram_write_at(self.seat)
-                .map(|(id, bytes)| (id, bytes, false)),
+            None => {
+                if force {
+                    session.save_clock_at(self.seat);
+                }
+                session
+                    .save_ram_write_at(self.seat)
+                    .map(|(id, bytes)| (id, bytes, false))
+            }
         };
         if let Some((id, bytes, backup)) = image {
             if backup {

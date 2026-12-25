@@ -9,8 +9,10 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
-    HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, StateError, Time, VideoOut,
+    AudioSink, CoreSession, DevicePath, Effect, EffectSink, EventError, ExecutionPhase,
+    FrameOutputs, HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext,
+    StateError, Time, VideoOut,
+    clock::{CivilTime, ClockAct},
 };
 use top_session::{
     WriteAck,
@@ -18,10 +20,19 @@ use top_session::{
 };
 
 fn seat(code: &[u8], battery: bool) -> System<Gb> {
+    mapped(code, if battery { 0x03 } else { 0 }) // MBC1 + RAM + battery.
+}
+
+/// An MBC3 cartridge with a clock that does nothing.
+fn clock_seat() -> System<Gb> {
+    mapped(&[0x18, 0xfe], 0x10)
+}
+
+fn mapped(code: &[u8], mapper: u8) -> System<Gb> {
     let mut rom = vec![0; 0x8000];
     rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
-    if battery {
-        rom[0x147] = 0x03; // MBC1 + RAM + battery.
+    if mapper != 0 {
+        rom[0x147] = mapper;
         rom[0x149] = 0x02; // 8 KiB.
     }
     rom[0x14d] = rom[0x134..0x14d]
@@ -400,4 +411,47 @@ fn a_rewind_goes_back_on_every_seat_and_repeats_the_same_play() {
         .load_bytes(StateContext::SameInstance, &cuts[1].1)
         .unwrap();
     assert_eq!(linked.rewind_available(), 0);
+}
+
+#[test]
+fn a_clock_change_belongs_to_one_console_and_replays() {
+    use top_core::gb::CartInspect as _;
+
+    let clock = |port, act| HostEvent {
+        at: None,
+        kind: HostEventKind::Clock {
+            path: DevicePath::port(port),
+            act,
+        },
+    };
+    let open = || session(std::array::from_fn(|port| (port % 2 == 0).then(clock_seat)));
+    let mut linked = open();
+    linked.begin_movie().unwrap();
+    slice(&mut linked, ExecutionPhase::Retained);
+    linked.push_event(clock(2, ClockAct::Advance(60))).unwrap();
+    for (port, act) in [
+        (0, ClockAct::Set(CivilTime::Y2000)),
+        (1, ClockAct::Advance(60)),
+        (4, ClockAct::Advance(60)),
+        (u32::MAX, ClockAct::Advance(60)),
+    ] {
+        assert_eq!(
+            linked.push_event(clock(port, act)),
+            Err(EventError::Unsupported)
+        );
+    }
+    let minutes = |seat| {
+        let cart = linked.system().gb_quad_cart(seat).unwrap();
+        cart.rtc_snapshot().unwrap().live[1]
+    };
+    assert_eq!((minutes(GbQuadSeat::A), minutes(GbQuadSeat::C)), (0, 1));
+    slice(&mut linked, ExecutionPhase::Retained);
+    let movie = linked.finish_movie().unwrap();
+    assert_eq!(movie.entries().len(), 1);
+    let mut replay = open();
+    movie.restore_start(&mut replay).unwrap();
+    movie
+        .replay_to(&mut replay, &mut 0, Time::gb(2 * QUAD_DELIVERY_TICKS))
+        .unwrap();
+    assert_eq!(replay.save_bytes().unwrap(), linked.save_bytes().unwrap());
 }

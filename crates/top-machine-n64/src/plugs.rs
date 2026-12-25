@@ -6,11 +6,13 @@ use alloc::boxed::Box;
 
 use top_bus::DevicePath;
 use top_joybus::{
-    Answer, CONTROLLER_PAK_BYTES, Command, Connector, Controller, Reply, Request, RumblePak,
+    Answer, CONTROLLER_PAK_BYTES, Clock, Command, Connector, Controller, ControllerPak,
+    MAX_CONTROLLER_PAK_BANKS, Reply, Request, RumblePak,
 };
 use top_n64::cartridge::{Chips, SaveKind, Slot};
 use top_n64::pi::CartridgeBus;
 use top_state::{MemBlock, MemClass, MemId, Pod};
+use top_time::civil::CivilTime;
 
 /// Controller ports.
 pub(crate) const PORTS: usize = 4;
@@ -22,8 +24,9 @@ pub const CONNECTOR: u8 = 1;
 /// A pak for the connector of a controller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Pak<'a> {
-    /// A Controller Pak with these contents.
-    Memory(&'a [u8; CONTROLLER_PAK_BYTES]),
+    /// A Controller Pak with these contents (1 to [`MAX_CONTROLLER_PAK_BANKS`]
+    /// banks of [`CONTROLLER_PAK_BYTES`]).
+    Memory(&'a [u8]),
     Rumble,
 }
 
@@ -47,6 +50,8 @@ pub(crate) struct PakState {
     kind: u8,
     #[id(2)]
     rumble: RumblePak,
+    #[id(3)]
+    pak: ControllerPak,
 }
 
 impl Default for PakState {
@@ -61,6 +66,7 @@ impl PakState {
         Self {
             kind: 0,
             rumble: RumblePak::default(),
+            pak: ControllerPak::default(),
         }
     }
 }
@@ -85,6 +91,12 @@ pub(crate) struct Plugs {
     pub kind: SaveKind,
     pub chips: Chips,
     pub save: MemBlock,
+    pub clock_present: bool,
+    pub clock: Clock,
+    /// RCP cycles accumulated toward the next whole second of [`Self::clock`].
+    pub clock_cycles: u32,
+    /// Tick up to which [`Self::clock`] has been caught up.
+    pub clock_time: u64,
     pub controllers: [Option<Controller>; PORTS],
     pub paks: [PakState; PORTS],
     pub pak_memory: [MemBlock; PORTS],
@@ -99,7 +111,14 @@ fn with_block<T>(block: &mut MemBlock, op: impl FnOnce(&mut [u8]) -> T) -> Optio
 }
 
 impl Plugs {
-    pub(crate) fn new(rom: Box<[u8]>, kind: SaveKind) -> Self {
+    pub(crate) fn new(
+        rom: Box<[u8]>,
+        kind: SaveKind,
+        pak_banks: [u8; PORTS],
+        clock_present: bool,
+        clock_start: CivilTime,
+        clock_away: Option<u64>,
+    ) -> Self {
         let save = MemId {
             path: [7, 1, 0, 0],
             key: 1,
@@ -107,21 +126,43 @@ impl Plugs {
         let mut save = MemBlock::new(save, MemClass::Durable, kind.bytes());
         // An erased chip.
         let _ = with_block(&mut save, |bytes| bytes.fill(0xff));
+        let mut clock = Clock::default();
+        if clock_present {
+            clock.set_date(clock_start);
+            if let Some(away) = clock_away {
+                clock.advance(away);
+            }
+        }
+        let pak_memory = core::array::from_fn(|index| {
+            let banks = usize::from(pak_banks[index]).clamp(1, MAX_CONTROLLER_PAK_BANKS);
+            let port = u8::try_from(index + 1).unwrap_or(1);
+            let id = MemId {
+                path: [8, port, 1, 0],
+                key: 1,
+            };
+            MemBlock::new(id, MemClass::Durable, banks * CONTROLLER_PAK_BYTES)
+        });
         Self {
             rom,
             kind,
             chips: Chips::new(kind),
             save,
+            clock_present,
+            clock,
+            clock_cycles: 0,
+            clock_time: 0,
             controllers: [None; PORTS],
             paks: [PakState::default(); PORTS],
-            pak_memory: [1, 2, 3, 4].map(|port| {
-                let id = MemId {
-                    path: [8, port, 1, 0],
-                    key: 1,
-                };
-                MemBlock::new(id, MemClass::Durable, CONTROLLER_PAK_BYTES)
-            }),
+            pak_memory,
         }
+    }
+
+    /// Number of 32 KiB banks allocated for each port's Controller Pak.
+    pub(crate) fn pak_banks(&self) -> [u8; PORTS] {
+        core::array::from_fn(|port| {
+            let banks = self.pak_memory[port].len() / CONTROLLER_PAK_BYTES;
+            u8::try_from(banks).unwrap_or(1)
+        })
     }
 
     /// The port of a path to a controller.
@@ -145,6 +186,10 @@ impl Plugs {
 
     /// Plugs a pak into the controller in a port, or takes it out.
     pub(crate) fn set_pak(&mut self, port: usize, pak: Option<Pak<'_>>) -> Result<(), PathError> {
+        let expected = self.pak_memory[port].len();
+        if matches!(pak, Some(Pak::Memory(contents)) if contents.len() != expected) {
+            return Err(PathError);
+        }
         let controller = self.controllers[port].as_mut().ok_or(PathError)?;
         controller.set_pak(pak.is_some());
         let (kind, contents) = match pak {
@@ -155,6 +200,7 @@ impl Plugs {
         self.paks[port] = PakState {
             kind,
             rumble: RumblePak::default(),
+            pak: ControllerPak::default(),
         };
         let _ = with_block(&mut self.pak_memory[port], |bytes| match contents {
             Some(contents) => bytes.copy_from_slice(contents),
@@ -163,9 +209,15 @@ impl Plugs {
         Ok(())
     }
 
-    /// Plugs in what another console has in its controller ports. The
-    /// controllers and the Rumble Paks lose their power.
+    /// Plugs in what another console has in its controller ports and keeps the
+    /// battery-backed cartridge clock. The controllers, Rumble Paks and bank
+    /// registers lose their power.
     pub(crate) fn keep(&mut self, before: &Self) {
+        if self.clock_present && before.clock_present {
+            self.clock = before.clock;
+            self.clock_cycles = before.clock_cycles;
+            self.clock_time = 0;
+        }
         for (port, controller) in before.controllers.iter().enumerate() {
             self.controllers[port] = controller.map(|before| {
                 let mut controller = Controller {
@@ -180,6 +232,7 @@ impl Plugs {
             self.paks[port] = PakState {
                 kind: before.paks[port].kind,
                 rumble: RumblePak::default(),
+                pak: ControllerPak::default(),
             };
             let contents = before.pak_memory[port].bytes();
             let _ = with_block(&mut self.pak_memory[port], |bytes| {
@@ -202,12 +255,14 @@ impl Plugs {
     ) -> Answer {
         if channel == CARTRIDGE_CHANNEL {
             let (kind, chips) = (self.kind, &mut self.chips);
+            let clock = self.clock_present.then_some(&mut self.clock);
             return with_block(&mut self.save, |save| {
                 Slot {
                     rom: &[],
                     kind,
                     save,
                     chips,
+                    clock,
                 }
                 .answer(request, reply)
             })
@@ -227,7 +282,7 @@ impl Plugs {
         );
         let length = match state.kind {
             kind::MEMORY if uses_pak => with_block(&mut self.pak_memory[channel], |bytes| {
-                controller.answer(sent, reply, &mut Connector::Memory(bytes))
+                controller.answer(sent, reply, &mut Connector::Memory(&mut state.pak, bytes))
             })
             .flatten(),
             kind::RUMBLE => {
@@ -245,6 +300,7 @@ impl Plugs {
             kind: self.kind,
             save: &mut [],
             chips: &mut self.chips,
+            clock: None,
         }
     }
 
@@ -257,6 +313,7 @@ impl Plugs {
                 kind,
                 save,
                 chips,
+                clock: None,
             })
         })
     }

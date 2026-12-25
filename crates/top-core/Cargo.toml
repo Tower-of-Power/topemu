@@ -52,6 +52,7 @@ top-sppu = { path = "../top-sppu" }
 top-arm = { path = "../top-arm" }
 top-disc = { path = "../top-disc" }
 top-riot = { path = "../top-riot" }
+top-s3511a = { path = "../top-s3511a" }
 top-tia = { path = "../top-tia" }
 top-m92 = { path = "../top-m92" }
 top-x32 = { path = "../top-x32" }

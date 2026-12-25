@@ -125,13 +125,17 @@ error-image-allocation = Es war nicht genug Speicher frei, um diese Datei zu lad
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = Der Spielstand dieses Moduls passt nicht in seinen Speicher, daher wurde das Spiel nicht gestartet. Um ohne ihn zu starten, verschiebe diese Datei an einen anderen Ort: { $path }
 # Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
-save-detached-loaded = Der geladene Zustand enthält andere Speicherdaten. Was du im Spiel selbst speicherst, kommt daher nicht mehr in die Speicherdatei. Die Datei behält, was vor dem Laden gespeichert wurde. Speichere einen Zustand, um neuen Fortschritt zu behalten, oder starte das Spiel neu, um zur Datei zurückzukehren.
+save-detached-loaded = Der geladene Zustand enthält andere Speicherdaten. Was du im Spiel selbst speicherst, kommt daher nicht mehr in die Speicherdatei. Die Datei behält, was vor dem Laden gespeichert wurde. Um die jetzigen Speicherdaten in die Datei zu schreiben, wähle „Diese Speicherdaten behalten“ im Menü „Spiel“. Um zur Datei zurückzukehren, starte das Spiel neu.
 # Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
 save-detached-locked = Ein anderes laufendes Spiel benutzt diese Speicherdatei. Was du im Spiel selbst speicherst, kommt daher nicht mehr hinein. Speichere einen Zustand, um neuen Fortschritt zu behalten. Um die Datei zu benutzen, schließe das andere Spiel und starte dieses neu.
 # Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
-save-detached-replaced = Ein anderes Programm hat die Speicherdatei geändert. Was du im Spiel selbst speicherst, kommt daher nicht mehr hinein. Speichere einen Zustand, um neuen Fortschritt zu behalten, oder starte das Spiel mit der geänderten Datei neu.
+save-detached-replaced = Ein anderes Programm hat die Speicherdatei geändert. Was du im Spiel selbst speicherst, kommt daher nicht mehr hinein. Um die jetzigen Speicherdaten in die Datei zu schreiben, wähle „Diese Speicherdaten behalten“ im Menü „Spiel“. Um die geänderte Datei zu benutzen, starte das Spiel neu.
 # Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
 save-detached-unfit = Die Speicherdatei hat die falsche Größe oder das falsche Format für dieses Spiel. Sie bleibt, wie sie war, und was du im Spiel selbst speicherst, kommt nicht mehr hinein. Speichere einen Zustand, um neuen Fortschritt zu behalten.
+# Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
+save-keep-done = Die Speicherdaten des Spiels kommen wieder in ihre Datei
+# Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
+save-keep-refused = Diese Speicherdaten konnten nicht in ihre Datei übernommen werden. Speichere einen Zustand, um neuen Fortschritt zu behalten.
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = Dieses Modul hat { $bytes } Byte, die gewählte Platine kann aber nur { $capacity } Byte adressieren. Wähle in den Einstellungen dieses Spiels eine größere Platine.
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.

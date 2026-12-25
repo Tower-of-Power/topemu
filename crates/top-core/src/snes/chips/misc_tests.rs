@@ -555,7 +555,7 @@ fn rtc_lifecycle_determinism_and_persistence() {
         assert_eq!(trace, replay_trace);
 
         let (_, generation) = replay.snes_rtc_persistence().unwrap();
-        assert!(generation.dirty);
+        assert!(!generation.dirty, "a tick is not a write");
         if chip == RtcChipKind::SharpSrtc {
             out(&mut replay, 0x2801, 14);
             out(&mut replay, 0x2801, 4);
@@ -585,6 +585,63 @@ fn rtc_lifecycle_determinism_and_persistence() {
             assert_eq!(input(&mut replay, 0x4840), 0);
         }
     }
+}
+
+/// A state holds the running clock, so it does not matter how the clock of the
+/// session was started (ADR-0069 S6). The fingerprints are those of a factory
+/// cold start from before that rule, so its states still load.
+#[test]
+fn a_state_loads_after_a_start_with_other_seconds_away() {
+    const SHARP: [u8; 16] = [
+        81, 217, 223, 66, 88, 164, 33, 27, 152, 69, 159, 23, 149, 9, 166, 39,
+    ];
+    const EPSON: [u8; 16] = [
+        135, 5, 76, 216, 49, 138, 8, 147, 17, 210, 210, 160, 108, 245, 103, 208,
+    ];
+    for (mapper, chip, len, fingerprint) in [
+        (Mapper::SharpRtc, RtcChipKind::SharpSrtc, 5 * MIB, SHARP),
+        (
+            Mapper::Spc7110 { rtc: true },
+            RtcChipKind::EpsonRtc4513,
+            2 * MIB,
+            EPSON,
+        ),
+    ] {
+        let start = |policy| boot(Board::default(), mapper, vec![0; len], policy);
+        let kept = [1, 0, 2, 0, 3, 0, 4, 0, 5, 6, 0, 10, 0, 0, 0, 0];
+        let mut first = start(RtcBootPolicy::FactoryCold);
+        run(&mut first, 347, &mut ());
+        let bytes = file(&mut first);
+        let identity = first.snes_state_identity().0;
+        for policy in [
+            RtcBootPolicy::FactoryCold,
+            seed_policy(chip, kept, 5, 0),
+            seed_policy(chip, kept, 5, 86_400),
+        ] {
+            let mut later = start(policy);
+            assert_eq!(later.snes_state_identity().0, identity);
+            load(&mut later, &bytes);
+            assert_eq!(later.snes_rtc_persistence(), first.snes_rtc_persistence());
+        }
+        assert_eq!(identity, fingerprint);
+    }
+}
+
+fn file(sys: &mut System<Snes>) -> Vec<u8> {
+    let mut scratch = sys.state_scratch();
+    let (size, _) = sys.snes_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let used = sys.save_snes_file(&mut bytes, &mut scratch).unwrap();
+    bytes.truncate(used);
+    bytes
+}
+
+fn load(sys: &mut System<Snes>, bytes: &[u8]) {
+    let mut scratch = sys.state_scratch();
+    let (_, entries) = sys.snes_file_requirements(&mut scratch).unwrap();
+    let mut directory = top_state::file::Directory::new(entries);
+    sys.load_snes_file(bytes, &mut scratch, &mut directory)
+        .unwrap();
 }
 
 /// The CPU polls each clock through its ports while a second passes. The reset

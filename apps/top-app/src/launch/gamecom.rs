@@ -3,7 +3,11 @@
 //! ROM images; a launch without them is refused and names what is missing.
 //! The model is read when the game starts, the colours apply at once.
 
-use std::{io, num::NonZeroU64, path::Path, sync::Arc};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use top_content::{Family, FamilyResolution, MediumId, Profile, Source};
 use top_host_api::{OptionCategory, OptionDef};
@@ -12,12 +16,11 @@ use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     attachment::{Attachment, Change, Placed, image_medium, read_image, slot_stem},
     config::Config,
-    launch::gamecom as rt,
+    launch::gamecom::{self as rt, model},
 };
 use top_session::gamecom::{Cartridge, CartridgeError, Model};
 use top_session::{
-    GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomFirmware, GamecomPalette, GamecomSession,
-    gamecom_option_schema,
+    GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomFirmware, GamecomPalette, gamecom_option_schema,
 };
 use top_ui::settings::DataFolder;
 
@@ -49,13 +52,6 @@ fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
         .and_then(|game| game.get(name))
         .or_else(|| config.options.get(name))
         .map(String::as_str)
-}
-
-fn model(config: &Config, key: &str) -> Model {
-    match option(config, key, GAMECOM_MODEL_KEY) {
-        Some("pocket_pro") => Model::PocketPro,
-        _ => Model::Original,
-    }
 }
 
 const fn model_label(model: Model) -> &'static str {
@@ -95,7 +91,7 @@ pub(crate) struct GamecomStart {
     palette: GamecomPalette,
     firmware: GamecomFirmware,
     /// The files of the internal ROM and the system ROM.
-    paths: [std::path::PathBuf; 2],
+    paths: [PathBuf; 2],
     /// The cartridge the player put in the second slot.
     second: Option<Arc<[u8]>>,
 }
@@ -134,25 +130,24 @@ impl GamecomStart {
         ]
     }
 
-    fn boot(&self, bytes: &[u8]) -> io::Result<GamecomSession> {
-        GamecomSession::boot(
-            self.model,
-            self.firmware.clone(),
-            [Some(bytes.into()), self.second.as_deref().map(Into::into)],
-            self.palette,
-            NonZeroU64::MIN,
-        )
-        .map_err(|error| io::Error::other(error.to_string()))
+    /// Switches the console on. `saves` is the folder of save files. Without one
+    /// its memory is new and nothing is saved.
+    fn boot(&self, bytes: &[u8], saves: Option<PathBuf>) -> io::Result<rt::Console> {
+        let second = self.second.as_deref().map(Into::into);
+        let media = self.firmware.clone().media([Some(bytes.into()), second]);
+        let media = media.map_err(|error| io::Error::other(error.to_string()))?;
+        rt::open(self.model, media, self.palette, saves)
     }
 
     pub(super) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
+        saves: Option<PathBuf>,
         options: RuntimeOptions,
         bytes: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let start = self.clone();
-        Runtime::spawn_with(clock, None, options, move |_| start.boot(&bytes))
+        Runtime::spawn_with(clock, None, options, move |_| start.boot(&bytes, saves))
     }
 }
 
@@ -193,7 +188,7 @@ pub(super) fn stage(
     let start = GamecomStart::new(config, &key, &bios_dir, second).map_err(&refuse)?;
     // A trial boot, so that a refusal leaves the running game alone.
     start
-        .boot(&bytes)
+        .boot(&bytes, None)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     folders
         .game(config, &key, Some(&source.title()))
@@ -226,8 +221,8 @@ pub(super) fn stage(
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Gamecom(Box::new(start)),
-        // The console's own memory lives in the saved state (U-4451).
-        save_enabled: false,
+        // The console's own memory: one file for each model (U-4451).
+        save_enabled: true,
         bytes,
     })
 }
@@ -281,14 +276,14 @@ fn state_files(folders: &Folders, config: &Config, stem: &str) -> GameFiles {
 ///
 /// # Errors
 /// Returns cartridge, firmware or boot errors.
-pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<GamecomSession> {
+pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<rt::Console> {
     let refused = |problem: Problem| io::Error::other(problem.summary);
     check_cartridge(rom).map_err(refused)?;
     let second = second_cartridge(config, key).map_err(refused)?;
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
     GamecomStart::new(config, key, bios_dir, second)
         .map_err(refused)?
-        .boot(rom)
+        .boot(rom, None)
 }
 
 /// The words for a cartridge image the slot cannot hold.

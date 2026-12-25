@@ -376,7 +376,10 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
     }
     if let Some(path) = &options.state_in {
         session
-            .load_state(StateContext::File, StateSource::Bytes(&read(path)?))
+            .load_state(
+                StateContext::File,
+                StateSource::Bytes(&super::state_file(path)?),
+            )
             .map_err(|error| format!("{}: {error:?}", path.display()))?;
     }
     if options.probe {

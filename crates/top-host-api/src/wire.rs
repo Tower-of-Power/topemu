@@ -60,6 +60,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use crate::{
     DeviceInput, DevicePath, DomainId, EnhancementClass, GunInput, HostEvent, HostEventKind,
     KeySet, ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
+    clock::{CivilTime, ClockAct},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -246,6 +247,17 @@ impl Wire for KeySet {
 
     fn get(from: &mut &[u8]) -> Result<Self, WireError> {
         Wire::get(from).map(Self)
+    }
+}
+
+/// Seconds since 1970-01-01 00:00:00 on the wall of the machine.
+impl Wire for CivilTime {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.seconds().put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Result<Self, WireError> {
+        Self::new(u64::get(from)?).ok_or(WireError::Malformed)
     }
 }
 
@@ -464,6 +476,7 @@ tagged!(HostEventKind {
     42 Device { path, input };
     43 Attach { path, device };
     44 Keys { path, down };
+    45 Clock { path, act };
     46 Insert { path, device, medium, image, protected, away };
 });
 
@@ -472,6 +485,11 @@ tagged!(TapeKey {
     2 Stop;
     3 Rewind;
     4 Cue(load);
+});
+
+tagged!(ClockAct {
+    1 Set(date);
+    2 Advance(seconds);
 });
 
 tagged!(ResetKind {

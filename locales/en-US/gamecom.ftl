@@ -60,3 +60,5 @@ control-gamecom-power = Power
 library-slot-gamecom-second = Second cartridge slot
 # Context: Launch-failure reason: the game was set up with a second cartridge, but the Pocket Pro has only one slot; $slot is library-slot-gamecom-second. Room: a paragraph.
 error-gamecom-no-slot = The Game.com Pocket Pro has one cartridge slot. Take the cartridge out of “{ $slot }” on the game's page, or choose the Game.com as the console.
+# Context: Saves tab of a Game.com game: name of the memory inside the console, with scores, the phone book and the calendar. Room: ~28 characters.
+console-memory-gamecom-extended-ram = Console memory

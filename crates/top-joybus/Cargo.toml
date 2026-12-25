@@ -9,6 +9,7 @@ description = "Nintendo 64 joybus frames, commands, checks and controller state 
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 
 [lints]
 workspace = true

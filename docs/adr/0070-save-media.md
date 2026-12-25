@@ -809,10 +809,13 @@ the function for a `Generated` first image comes with the first family that need
 one. A Game.com file of a wrong size refuses the start. The offer of B4 to start
 without it is not there yet for any family.
 
-**Next step.** The desktop part of step 6: start the Game.com with its file, and the
-two actions for the player. Until then the message can only advise a saved state.
-Step 10b of ADR-0066 has the `Insert` it waited for. Step 5 belongs to the thread of
-the WonderSwan.
+The desktop starts the Game.com with its file. *Keep these saves* is in the Game
+menu while a medium is detached, and the messages for T4 and O5 name it. The factory
+reset is in the Saves tab of a library game. It asks to close a running game first and
+does not switch the console off and on by itself (G5).
+
+**Next step.** Step 5 belongs to the thread of the WonderSwan, and brings the first
+`Generated` first image. Step 10b of ADR-0066 has the `Insert` it waited for.
 
 ## 5. Consequences
 

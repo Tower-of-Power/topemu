@@ -29,14 +29,14 @@ pub use a7800::{
 pub use atari::ConsoleAction;
 pub use calibration::StickCalibration;
 pub use declared::{
-    AxisBinding, AxisSource, DeclaredBindings, HostSource, SECOND_PAD_KEYS, calibration_key, edit,
-    has_light_probe, option_key, stays,
+    AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, SECOND_PAD_KEYS,
+    calibration_key, edit, has_light_probe, option_key, stays, vibration_key,
 };
 pub(crate) use declared::{Declared, declared_devices, sees_picture};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
-pub use rumble::HostRumble;
+pub use rumble::{HostRumble, scaled as scaled_rumble};
 
 use serde::{Deserialize, Serialize};
 use top_host_api::{EventError, HostEvent, HostEventKind, Time};
