@@ -7,9 +7,12 @@
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
+use sha2::{Digest as _, Sha256};
 use top_core::{
     Inspect, Slot, SubmitError, System, av,
-    cartridge::lynx::{BootMode, CatalogueStatus, Model, Resolved, Rotation, SaveWarning},
+    cartridge::lynx::{
+        BootMode, CatalogueStatus, Eeprom, Format, Geometry, Model, Resolved, Rotation, SaveWarning,
+    },
     lynx::{
         FIELD_MAX, Lynx, LynxBoot, LynxClaim, LynxConfig, LynxDebugExt, LynxError, LynxExt,
         LynxField, LynxInput, LynxModel, LynxRunExt, LynxSaveError, LynxVideoArena, Machine,
@@ -31,14 +34,80 @@ use crate::{
 };
 
 mod debug;
-mod movie;
 mod present;
 mod state;
 #[cfg(test)]
 mod tests;
 
-pub use movie::{LYNX_FRAME_CUT, LynxMovie, LynxMovieEntry};
 pub use present::{LYNX_DAC_REVISION, LynxPresentation};
+
+/// ADR-0027 §5 exclusive predicted vertical cut.
+pub const LYNX_FRAME_CUT: u8 = 1;
+
+/// Cold-boot media, firmware, durable and hardware identity values for one
+/// Atari Lynx console, used to build a movie manifest (ADR-0042 §2.4).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LynxManifestData {
+    pub payload_sha256: [u8; 32],
+    pub payload_len: u64,
+    pub boot_rom_sha256: Option<[u8; 32]>,
+    pub initial_eeprom: Option<Vec<u8>>,
+    pub initial_nvram: Option<Vec<u8>>,
+    pub config: LynxConfig,
+    pub stock_boot: bool,
+    pub format: Format,
+    pub geometry: Geometry,
+    pub eeprom: Eeprom,
+    pub nvram_blank_fill: u8,
+    pub bll_load: Option<(u16, u16)>,
+    pub rom_offsets: [usize; 4],
+    pub verified_cart: bool,
+    pub model_compatible: bool,
+}
+
+impl LynxManifestData {
+    pub(crate) fn capture(
+        system: &System<Lynx>,
+        resolved: &Resolved<'_>,
+        config: LynxConfig,
+        verified_cart: bool,
+        model_compatible: bool,
+        initial: LynxInitialSaves<'_>,
+    ) -> Self {
+        let board = resolved.board();
+        let boot_rom_sha256 = system
+            .lynx_peek_boot_rom()
+            .map(|bytes| Sha256::digest(bytes).into());
+        let initial_eeprom = initial
+            .eeprom
+            .and_then(|_| system.lynx_eeprom_bytes().map(<[u8]>::to_vec));
+        let initial_nvram = initial.nvram.map(|_| system.lynx_nvram_bytes().into_vec());
+        let bll_load = match resolved.boot_mode() {
+            BootMode::BllDirectLoad {
+                load_addr,
+                payload_len,
+            } => Some((load_addr, payload_len)),
+            BootMode::StockBootRom => None,
+        };
+        Self {
+            payload_sha256: resolved.payload_sha256(),
+            payload_len: resolved.payload().len() as u64,
+            boot_rom_sha256,
+            initial_eeprom,
+            initial_nvram,
+            config,
+            stock_boot: system.lynx_stock_boot(),
+            format: resolved.format(),
+            geometry: board.geometry,
+            eeprom: board.eeprom,
+            nvram_blank_fill: resolved.nvram_blank_fill(),
+            bll_load,
+            rom_offsets: resolved.rom_offsets(),
+            verified_cart,
+            model_compatible,
+        }
+    }
+}
 
 const NOMINAL_TICKS: u64 = 267_120;
 const HZ: NonZeroU64 = NonZeroU64::new(16_000_000).unwrap();
@@ -114,8 +183,7 @@ pub struct LynxSession {
     pub(crate) detached: bool,
     /// The player was told that a save is detached.
     detach_told: bool,
-    movie: Option<LynxMovie>,
-    verification: Option<movie::Verification>,
+    manifest: LynxManifestData,
     symbols: crate::Symbols,
     debugger: Option<Inspect<debug::Mux>>,
     guest_ram_origin: Option<top_core::Time>,
@@ -183,6 +251,14 @@ impl LynxSession {
             .map_err(LynxLaunchError::Save)?
             .flatten();
         let saves = LynxSaves::new(&system);
+        let manifest = LynxManifestData::capture(
+            &system,
+            resolved,
+            config,
+            verified_cart,
+            model_compatible,
+            initial,
+        );
         Ok(Self {
             states: Box::new(state::States::new(&system)),
             system,
@@ -212,8 +288,7 @@ impl LynxSession {
             save_warnings: [eeprom, nvram],
             detached: false,
             detach_told: false,
-            movie: None,
-            verification: None,
+            manifest,
             symbols: crate::Symbols::default(),
             debugger: None,
             guest_ram_origin: Some(top_core::Time::lynx(0)),
@@ -231,8 +306,26 @@ impl LynxSession {
     }
 
     #[must_use]
-    pub fn cut(&self) -> top_host_api::Time {
+    pub const fn cut(&self) -> top_host_api::Time {
         self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    /// Digest of the layout of the saved state.
+    #[must_use]
+    pub const fn schema_digest(&self) -> u64 {
+        self.system.state().schema_digest()
+    }
+
+    /// Cold-boot media, firmware, durable and hardware identity values captured
+    /// at power-on for building a movie manifest.
+    #[must_use]
+    pub const fn manifest_data(&self) -> &LynxManifestData {
+        &self.manifest
     }
 
     /// The notice that cartridge storage is no longer written, once per session.
@@ -302,7 +395,6 @@ impl LynxSession {
         if self.debugger.is_some()
             || self.informed
             || self.prediction.is_some()
-            || self.movie.is_some()
             || self.memory_tools.has_freezes()
         {
             return Err(DebugError::Refused);
@@ -318,7 +410,6 @@ impl LynxSession {
     /// Leave the active claim. A new claim requires a clean boot.
     pub fn leave_integrity_claim(&mut self) {
         self.gate.leave();
-        self.verification = None;
     }
 
     /// # Errors
@@ -333,10 +424,10 @@ impl LynxSession {
     }
 
     /// # Errors
-    /// Refuses claims, an active recording or any patch outside the actual board.
+    /// Refuses claims or any patch outside the actual board.
     pub fn set_patches(&mut self, patches: top_cheats::Patches) -> Result<(), DebugError> {
         self.allow_mutation()?;
-        if self.movie.is_some() || self.capture.is_some() {
+        if self.capture.is_some() {
             return Err(DebugError::Refused);
         }
         patches
@@ -534,7 +625,6 @@ impl LynxSession {
         self.capture = None;
         self.incomplete = false;
         self.speculative = false;
-        self.movie = None;
         self.digests = None;
         self.picture.invalidate();
         let cut = self.cut();
@@ -691,14 +781,6 @@ impl CoreSession for LynxSession {
                 );
                 let input = LynxInput::Pad { buttons, pause };
                 self.submit(at, input)?;
-                if let Some(movie) = &mut self.movie {
-                    movie.record_pad(LynxMovieEntry {
-                        accepted_at: cut,
-                        at,
-                        buttons,
-                        pause,
-                    });
-                }
                 Ok(())
             }
             HostEventKind::Reset(kind) if at == cut => self.reset(kind),
@@ -749,12 +831,6 @@ impl CoreSession for LynxSession {
             self.speculative = true;
             self.picture.invalidate_history();
         }
-        if self.active_integrity_claim() == Some(IntegrityClaim::Verify)
-            && self.feed_verification().is_err()
-        {
-            let cut = self.cut();
-            return RunOutcome::Stopped(stopped(cut, cut));
-        }
         if self.prediction.is_some() {
             self.picture.invalidate_history();
         }
@@ -790,7 +866,6 @@ impl CoreSession for LynxSession {
         }
         if ctl.phase == ExecutionPhase::Retained
             && !self.speculative
-            && self.movie.is_none()
             && self.allow_mutation().is_ok()
         {
             self.reassert_freezes();
@@ -839,10 +914,7 @@ impl CoreSession for LynxSession {
         if kind != ResetKind::PowerOn {
             return Err(EventError::Unsupported);
         }
-        if self.movie.is_some()
-            || self.speculative
-            || self.active_integrity_claim() == Some(IntegrityClaim::Verify)
-        {
+        if self.speculative || self.active_integrity_claim() == Some(IntegrityClaim::Verify) {
             return Err(EventError::Refused);
         }
         self.system.lynx_reset();
