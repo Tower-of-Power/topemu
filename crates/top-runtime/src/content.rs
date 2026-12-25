@@ -17,7 +17,69 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
+/// The system picker: the older rows as they were written, then each newer
+/// family by key (its file name, so the order of [`Family::ALL`]), then the
+/// console profiles.
+pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &{
+    let mut rows = [("", ""); OLDER.len() + newer_families() + PROFILES.len()];
+    let (mut len, mut at) = (0, 0);
+    while at < OLDER.len() {
+        rows[len] = OLDER[at];
+        (len, at) = (len + 1, at + 1);
+    }
+    at = 0;
+    while at < Family::ALL.len() {
+        if is_newer(Family::ALL[at]) {
+            rows[len] = (Family::ALL[at].key(), Family::ALL[at].label());
+            len += 1;
+        }
+        at += 1;
+    }
+    at = 0;
+    while at < PROFILES.len() {
+        rows[len] = PROFILES[at];
+        (len, at) = (len + 1, at + 1);
+    }
+    rows
+};
+
+/// Whether the family joined after the picker's rows were written and has a
+/// row. Three older families of files have none of their own: no player chooses
+/// the 32X, and the SG-1000 and the SC-3000 are offered by console.
+const fn is_newer(family: Family) -> bool {
+    let mut at = 0;
+    while at < OLDER.len() {
+        if same(OLDER[at].0, family.key()) {
+            return false;
+        }
+        at += 1;
+    }
+    family.single_file() && !matches!(family, Family::S32x | Family::Sg1000 | Family::Sc3000)
+}
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut at = 0;
+    while at < a.len() && at < b.len() && a[at] == b[at] {
+        at += 1;
+    }
+    at == a.len() && at == b.len()
+}
+
+const fn newer_families() -> usize {
+    let (mut at, mut count) = (0, 0);
+    while at < Family::ALL.len() {
+        if is_newer(Family::ALL[at]) {
+            count += 1;
+        }
+        at += 1;
+    }
+    count
+}
+
+/// Rows whose order has no rule. Nothing is added: a new family joins by its
+/// declaration.
+const OLDER: &[(&str, &str)] = &[
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -46,6 +108,9 @@ pub const CARTRIDGE_SYSTEMS: &[(&str, &str)] = &[
     ("intv", Family::Intellivision.label()),
     ("vb", Family::VirtualBoy.label()),
     ("channelf", Family::Channelf.label()),
+];
+
+const PROFILES: &[(&str, &str)] = &[
     profile(top_session::SmsBoard::Sms1ExportNtsc),
     profile(top_session::SmsBoard::Sms2ExportNtsc),
     profile(top_session::SmsBoard::SmsJapanNtsc),
@@ -88,7 +153,8 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
     };
     match Family::from_key(key) {
         // The picker offers none of them: a cartridge file cannot be one.
-        Some(Family::S32x | Family::NeoGeoCd | Family::Psx | Family::Odyssey) => FamilyChoice::Auto,
+        Some(Family::S32x) => FamilyChoice::Auto,
+        Some(family) if !family.single_file() => FamilyChoice::Auto,
         Some(family) => FamilyChoice::Explicit(family),
         None => top_session::SmsBoard::SMS_PROFILES
             .into_iter()

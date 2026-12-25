@@ -15,5 +15,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
 pub const FAMILY: FamilyDecl = FamilyDecl {
     key: "a78",
     label: "Atari 7800",
+    frame_cut: 3,
     ..FamilyDecl::BASE
 };

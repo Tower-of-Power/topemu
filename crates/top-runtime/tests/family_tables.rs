@@ -118,41 +118,14 @@ fn in_order(kind: &str, actual: &[&str]) {
 }
 
 fn family(key: &str) -> Family {
-    match (key, family_choice(Some(key))) {
-        // The player cannot choose these three for a file.
-        ("32x", _) => Family::S32x,
-        ("ngcd", _) => Family::NeoGeoCd,
-        ("psx", _) => Family::Psx,
-        (_, FamilyChoice::Explicit(family)) if family.key() == key => family,
-        _ => panic!("no family has the key {key}"),
-    }
-}
-
-/// Every family: those the player can choose for a file, and the five that
-/// the picker does not offer by name.
-fn families() -> Vec<Family> {
-    let mut families = vec![
-        Family::S32x,
-        Family::NeoGeoCd,
-        Family::Atari8Bit,
-        Family::Odyssey,
-        Family::Psx,
-    ];
-    for (key, _) in CARTRIDGE_SYSTEMS {
-        if let FamilyChoice::Explicit(family) = family_choice(Some(key))
-            && !families.contains(&family)
-        {
-            families.push(family);
-        }
-    }
-    families
+    Family::from_key(key).unwrap_or_else(|| panic!("no family has the key {key}"))
 }
 
 #[test]
 fn family_names_are_the_recorded_ones() {
     compare(
         "family",
-        families().into_iter().map(|family| {
+        Family::ALL.iter().map(|family| {
             format!(
                 "family {} \"{}\" frame-cut={}",
                 family.key(),
@@ -173,6 +146,20 @@ fn the_picker_offers_the_recorded_rows() {
     );
     let keys: Vec<_> = CARTRIDGE_SYSTEMS.iter().map(|(key, _)| *key).collect();
     in_order("picker", &keys);
+}
+
+/// A saved choice reads back as the family it names, unless no player can make
+/// it for a file.
+#[test]
+fn a_choice_reads_back_as_its_family() {
+    for &family in Family::ALL {
+        let expected = if family.single_file() && family != Family::S32x {
+            FamilyChoice::Explicit(family)
+        } else {
+            FamilyChoice::Auto
+        };
+        assert_eq!(family_choice(Some(family.key())), expected, "{family:?}");
+    }
 }
 
 #[test]
@@ -341,7 +328,7 @@ fn every_recorded_file_is_detected_as_before() {
         let (name, bytes) = mark(&line).unwrap_or_else(|| panic!("cannot read: {line}"));
         assert!(marks.insert(name, bytes).is_none(), "used twice: {line}");
     }
-    for family in families() {
+    for family in Family::ALL.iter().copied() {
         // Its titles are in the build (ADR-0066 §3.1): no file is ever one.
         if family == Family::Odyssey {
             continue;
