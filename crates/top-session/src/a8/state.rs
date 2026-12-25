@@ -191,7 +191,7 @@ impl A8Session {
     }
 
     /// # Errors
-    /// Refuses to enable a rewind ring during a claim or movie.
+    /// Refuses to enable a rewind history during a claim or movie.
     pub fn configure_rewind(&mut self, fields: usize) -> Result<(), StateError> {
         if fields != 0 {
             self.check_restore(A8Operation::Rewind)?;
