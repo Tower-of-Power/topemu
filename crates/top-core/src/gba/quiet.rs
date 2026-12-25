@@ -155,7 +155,10 @@ impl Machine {
             let (phase, io_write) = self.quiet_bus(out);
             if io_write {
                 let edge = self.firmware.power.edge(self.board.tick);
-                let wire = self.devices.sio.resolve_detached(false);
+                let wire = self
+                    .devices
+                    .sio
+                    .resolve_detached(MasterCycle(self.board.tick), false);
                 self.post_sio(edge, wire, phase.oscillator);
             }
             self.finish_edge(&phase, &mut None);

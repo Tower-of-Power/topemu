@@ -24,7 +24,7 @@ use top_core::gba::{
     SeatId, Sha256,
     cart::{CartCold, FlashId, RtcSeed, SaveHardware, SaveStatus},
 };
-use top_host_api::clock::{ClockSource, ClockStart};
+use top_host_api::clock::{ClockSource, ClockStart, ClockValue};
 
 use crate::{
     WriteAck,
@@ -168,6 +168,12 @@ impl RtcTrailer {
 
 /// The role under which the clock's row stands in a start record.
 pub const CLOCK_ROLE: &str = "cartridge";
+
+/// The date of a running clock, for the player. The chip counts from 2000.
+pub(super) fn clock_value(clock: &RtcSeed) -> ClockValue {
+    let time = [clock.hour, clock.minute, clock.second];
+    ClockValue::date(2000 + u16::from(clock.year), clock.month, clock.day, time)
+}
 
 /// The cold clock of a start (ADR-0069 S3). `kept` is the clock of the stored
 /// record. It counts on by the seconds it was away, or keeps only its control

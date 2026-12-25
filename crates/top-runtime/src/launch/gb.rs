@@ -29,7 +29,7 @@ use top_host_api::{
     HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
     OptionCategory, OptionDef, OptionSet, OptionValue, PortSet, Probe, ResetKind, RunControl,
     RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time,
-    clock::{CivilTime, ClockChoice},
+    clock::{CivilTime, ClockChoice, ClockReading},
 };
 use top_session::{WriteAck, gb::GbSession};
 
@@ -1335,6 +1335,10 @@ impl RuntimeRewind for GbDesktop {
 }
 
 impl RuntimeSession for GbDesktop {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.session.clock_reading().into_iter().collect()
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(1)
     }
