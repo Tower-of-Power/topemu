@@ -44,6 +44,10 @@ struct Found {
 }
 
 impl Sidecars {
+    pub fn is_empty(&self) -> bool {
+        self.symbols.is_empty()
+    }
+
     /// Read the sidecars of the cartridge at `rom` and import them. `layout` is how its
     /// image is cut into banks, which a linked ELF file needs to place its bytes.
     pub(crate) fn discover(rom: &Path, layout: ImageLayout) -> Self {

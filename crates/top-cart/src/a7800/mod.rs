@@ -164,7 +164,7 @@ pub mod mapper;
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]
 mod resolver;
 #[cfg(feature = "identify")]
-pub(crate) use resolver::hints;
+pub(crate) use resolver::{hints, is_known};
 
 pub use header::{Header, Image, Malformed, RawHardware, Unsupported};
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]

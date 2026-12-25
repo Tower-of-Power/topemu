@@ -31,17 +31,19 @@ pub struct PictureActivity {
     /// Pictures that a newer one replaced before the shell took them. Two can
     /// wait at once, so the older one counts when the shell takes the newer.
     pub displaced: u64,
+    pub refresh: crate::RefreshActivity,
 }
 
 impl fmt::Display for PictureActivity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Pictures: posted {} | copied {}, {} MiB | displaced {}",
+            "Pictures: posted {} | copied {}, {} MiB | displaced {} | {}",
             self.posted,
             self.copied,
             crate::rewind_worker::Mib(self.copied_bytes),
             self.displaced,
+            self.refresh,
         )
     }
 }
@@ -191,6 +193,10 @@ pub(crate) struct FrameSender {
     pub duplicated: u64,
     /// Without `displaced`, which the mailbox counts.
     activity: PictureActivity,
+    /// The synchronized presents, which the driver counts.
+    pub refresh: crate::RefreshActivity,
+    /// The picture of a field that was made up, until a newer one is posted.
+    held: Option<Picture>,
     pub timing: Option<crate::performance::FieldTiming>,
     pub input: Option<FieldInput>,
     mailbox: Arc<Mailbox<Delivery>>,
@@ -218,6 +224,8 @@ pub(crate) fn frames_with_wake(
         FrameSender {
             duplicated: 0,
             activity: PictureActivity::default(),
+            refresh: crate::RefreshActivity::default(),
+            held: None,
             timing: None,
             input: None,
             mailbox: Arc::clone(&mailbox),
@@ -249,6 +257,7 @@ impl FrameSender {
     pub(crate) fn activity(&self) -> PictureActivity {
         PictureActivity {
             displaced: self.dropped(),
+            refresh: self.refresh,
             ..self.activity
         }
     }
@@ -270,12 +279,50 @@ impl FrameSender {
             .find(|p| Arc::strong_count(p) == 1)
     }
 
+    /// Keep the picture of a made-up field back. It is shown only if the next
+    /// field repeats it, or by [`Self::show_held`] if none follows.
+    pub(crate) fn hold(&mut self, mut packet: Picture, active_lines: Option<u32>) {
+        if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
+            return;
+        }
+        if let (Picture::Frame(FramePacket::Software(frame)), Some(lines)) =
+            (&mut packet, active_lines)
+        {
+            set_lines(frame, lines);
+        }
+        if let Some(older) = self.held.replace(packet) {
+            self.reclaim(older);
+        }
+    }
+
+    /// Show a picture that was held back when no newer one follows.
+    pub(crate) fn show_held(&mut self) {
+        if self.held.is_some() {
+            self.post(Picture::Frame(FramePacket::Duplicate), None, None);
+        }
+    }
+
+    fn reclaim(&mut self, picture: Picture) {
+        match picture {
+            Picture::Frame(FramePacket::Software(frame)) => self.spare = Some(frame),
+            Picture::Native(field, _) => self.spare_codes = Some(field),
+            Picture::Frame(_) => {}
+        }
+    }
+
     pub(crate) fn post(
         &mut self,
         mut packet: Picture,
         active_lines: Option<u32>,
         ticket: Option<u64>,
     ) {
+        if let Some(held) = self.held.take() {
+            if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
+                packet = held;
+            } else {
+                self.reclaim(held);
+            }
+        }
         if let (Picture::Frame(FramePacket::Software(frame)), Some(lines)) =
             (&mut packet, active_lines)
         {
@@ -309,10 +356,8 @@ impl FrameSender {
         {
             wake();
         }
-        match displaced.map(|p| p.picture) {
-            Some(Picture::Frame(FramePacket::Software(frame))) => self.spare = Some(frame),
-            Some(Picture::Native(field, _)) => self.spare_codes = Some(field),
-            _ => {}
+        if let Some(older) = displaced {
+            self.reclaim(older.picture);
         }
     }
 
@@ -332,6 +377,7 @@ impl FrameSender {
     }
 
     pub(crate) fn discard_pending(&mut self) {
+        self.held = None;
         drop(self.mailbox.take(drop));
     }
 
@@ -415,6 +461,7 @@ mod tests {
                 copied: 2,
                 copied_bytes: 40,
                 displaced: 0,
+                refresh: crate::RefreshActivity::default(),
             }
         );
         assert_eq!(allocation, reused.as_frame().pixels.as_ptr());
