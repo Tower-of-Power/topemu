@@ -82,7 +82,7 @@ pub const REGISTERS: [Register; 48] = [
     partial(0x2c, "URTR", 0, 0),
     partial(0x2d, "URTS", 0x02, 0),
     plain(0x2e, "URTC", 0),
-    plain(0x30, "LCDC", 0),
+    plain(0x30, "LCC", 0),
     plain(0x31, "LCH", 0),
     partial(0x32, "LCV", 0, 0x7f),
     plain(0x34, "DMC", 0),

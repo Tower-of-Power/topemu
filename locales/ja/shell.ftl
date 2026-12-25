@@ -353,6 +353,48 @@ shell-menu-import-memory-base = メモリーベース128を読み込む…
 shell-menu-export-memory-base = メモリーベース128を書き出す…
 # Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
 shell-menu-scan-ereader-card = カードeのカードを読み込む…
+# Context: Heading of the memory cards of a game, in the Saves tab and as a window title. Room: ~24 characters.
+memory-cards-title = メモリーカード
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, the card that all games of the console share in this slot. Room: ~28 characters.
+memory-cards-shared = 共有カード
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, the shared card of another slot; $slot is its name, such as "Memory card slot 2". Room: ~40 characters.
+memory-cards-shared-of = 共有カード · { $slot }
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, nothing in the slot. Room: ~28 characters.
+memory-cards-none = カードなし
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, makes an empty card and puts it in. Room: ~28 characters.
+memory-cards-new = このゲーム用の新しいカード
+# Context: Memory cards of a game (Saves tab and the window over the game): shown in place of a title when the chosen card is not known. Room: ~28 characters.
+memory-cards-missing = 不明なカード
+# Context: Memory cards of a game (Saves tab and the window over the game): a card without a title; $number is an 8-digit hexadecimal identifier. Room: ~28 characters.
+memory-cards-numbered = カード { $number }
+# Context: Memory cards of a game (Saves tab and the window over the game): button, reads a card from a file and puts it in. Room: ~14 characters.
+memory-cards-import = 読み込む…
+# Context: Memory cards of a game (Saves tab and the window over the game): button, writes a copy of the card to a file. Room: ~14 characters.
+memory-cards-export = 書き出す…
+# Context: Memory cards of a game (Saves tab and the window over the game): below a new card, which the game or the console formats. Room: one line.
+memory-cards-unformatted = 新しいカードです。まだ何も保存されていません。
+# Context: Memory cards of a game (Saves tab and the window over the game): how full the card is; $used and $free are counts of blocks, the unit of the console. Room: one line.
+memory-cards-blocks = ブロック: 使用 { $used }、空き { $free }
+# Context: Memory cards of a game (Saves tab and the window over the game): one save on the card; $title is the name that its game gave it, $blocks its size in blocks. Room: one line, cut at the end.
+memory-cards-file = { $title } · { $blocks }
+# Context: Memory cards of a game (Saves tab and the window over the game): the card's own file does not have the size of a card. Room: a paragraph.
+memory-cards-damaged = このカードは使えません。ファイルのサイズが正しくありません。
+# Context: Memory cards of a game (Saves tab and the window over the game): the stored choice for the slot cannot be read. Room: a paragraph.
+memory-cards-setting = このスロットに選んだカードが不明です。別のカードを選んでください。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the chosen card is already in another slot; $slot is that slot's name. Room: a paragraph.
+memory-cards-in-use = このカードはすでに「{ $slot }」に入っています。1枚のカードは1つのスロットにしか入りません。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the running console did not take the card; $slot is the slot's name. Room: a paragraph.
+memory-cards-refused = 「{ $slot }」のカードを交換できませんでした。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the file to import has another size than a card; $found and $expected are counts of bytes. Room: a paragraph.
+memory-cards-import-size = このファイルは、この本体用のメモリーカードではありません。{ $found } バイトですが、カードは { $expected } バイトです。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the file to import has the size of a card and other contents. Room: a paragraph.
+memory-cards-import-other = このファイルは、この本体用のメモリーカードではありません。サイズは正しいですが、内容がカードではありません。
+# Context: Memory cards of a game (Saves tab and the window over the game): message after a copy of the card was written. Room: one line.
+memory-cards-exported = メモリーカードを書き出しました
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the copy cannot go into the folder of the program's own saves. Room: a paragraph.
+memory-cards-export-live = セーブ用以外のフォルダーを選んでください。そこには TopEmu が使用中のカードがあります。
+# Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
+memory-cards-export-empty = このスロットには書き出すカードがないか、まだ何も保存されていません。
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -721,6 +763,10 @@ shell-chip-ready = 準備完了
 shell-chip-paused = 一時停止中
 # Context: Description of the Paused chip. Room: one sentence.
 shell-chip-paused-description = ゲームは一時停止中です。
+# Context: Description of the status line chip Waiting (shell-compare-waiting) under one of two machines that run side by side. Room: one sentence.
+shell-chip-waiting-description = もう一方の画面が動いている間、この画面は待機します。
+# Context: Last status line chip of a narrow bar; $count is how many more chips had no room. Its tooltip lists them. Room: ~4 characters.
+shell-chip-more = +{ $count }
 # Context: Status line chip: the emulation speed; $percent is a whole percentage with its sign ("98 %"). Room: ~12 characters.
 shell-chip-speed = 速度 { $percent }
 # Context: Description of the speed chip at full speed; $percent as in the chip. Room: one sentence.
@@ -735,6 +781,8 @@ shell-chip-speed-measuring-description = 速度を測定しています。
 shell-chip-audio-muted = 音声ミュート
 # Context: Description of Audio muted when sound playback is off. Room: one sentence.
 shell-chip-audio-off-description = 音声の再生はオフです。
+# Context: Description of Audio muted under one of two machines that run side by side, while only the other one is heard. Room: one sentence.
+shell-chip-audio-other-screen-description = 無音: 音声はもう一方の画面から出ています。
 # Context: Description of Audio muted while rewinding. Room: one sentence.
 shell-chip-audio-rewind-description = 巻き戻し中は音声が出ません。
 # Context: Description of Audio muted while paused or starting. Room: one sentence.
@@ -886,6 +934,8 @@ shell-slots-field = フィールド { $field }
 
 ## Compare view (UX-B1). Screen 1 is the running game, screen 2 the second game beside it.
 
+# Context: What a screen reader says for the status bar under one of the two pictures; $screen is 1 or 2. Read by screen readers only.
+shell-compare-status = 画面 { $screen } のステータス
 # Context: What a screen reader says for the compare view's middle column. Read by screen readers only.
 shell-compare-region = 比較のコマンド
 # Context: Name and tooltip of the screen button of the screen that has the controllers and audio; $screen is 1 or 2. Room: one line.

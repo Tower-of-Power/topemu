@@ -21,6 +21,7 @@ mod line_map;
 mod list_focus;
 pub mod living_room;
 pub mod lspc;
+pub mod memory_cards;
 pub mod motion;
 pub mod music;
 pub mod neogeo_manager;

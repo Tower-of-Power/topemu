@@ -12,8 +12,8 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Slot, System, av,
     coleco::{
-        Cartridge, Coleco, ColecoExt, Config, FieldTarget, Firmware, Machine, PowerOnError,
-        VideoStandard,
+        BoardProfile, Cartridge, Coleco, ColecoExt, Config, FieldTarget, Firmware, Machine,
+        PowerOnError, VideoStandard,
     },
 };
 use top_host_api::{
@@ -165,6 +165,12 @@ impl ColecoSession {
     pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
         let (info, ..) = self.capture.view.as_ref().filter(|_| self.shown)?;
         Some(self.surface.frame(info))
+    }
+
+    /// Board profile of this session.
+    #[must_use]
+    pub const fn profile(&self) -> BoardProfile {
+        self.boot.config.profile
     }
 
     const fn video(&self) -> VideoStandard {
@@ -338,6 +344,7 @@ impl CoreSession for ColecoSession {
 
     fn av_info(&self) -> AvInfo {
         let (width, height) = (self.surface.width(), self.surface.height());
+        let (numerator, denominator) = self.video().field_rate();
         AvInfo {
             width,
             height,
@@ -345,8 +352,8 @@ impl CoreSession for ColecoSession {
             max_height: height,
             aspect: self.surface.aspect(),
             fps: Ratio {
-                numerator: HZ.get(),
-                denominator: NonZeroU64::new(self.video().field_ticks()).expect("field length"),
+                numerator,
+                denominator: NonZeroU64::new(denominator).expect("field length"),
             },
             sample_rate: PCM_RATE,
         }

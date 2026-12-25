@@ -82,7 +82,8 @@
 //!    with no usable retained transaction is refused without overwriting.
 //!    Orphan member files from crashed writes are ignored and reported.
 //! 7. **Dirty tracking.** For the cabinet, only `cabinet_id` and backup RAM
-//!    bytes mark the image dirty; a moving RTC phase or anchor alone does not.
+//!    bytes mark the image dirty, and a calendar that was set
+//!    ([`Writer::touch_cabinet`]); a moving RTC phase or anchor alone does not.
 //!    For cards, `card_id`, `write_protected` and the 2,048 bytes are compared.
 //!    For cartridge RAM, `key` and bytes are compared.
 //!

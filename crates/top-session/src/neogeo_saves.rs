@@ -4,8 +4,15 @@
 //!
 //! Bridges [`crate::neogeo_persist`] with `top_core::System<NeoGeo>`:
 //!
-//! - Resolves a store load into [`CabinetBoot`], [`CardBoot`] and a sealed
-//!   [`RtcSeed`] without reading any wall clock inside `top-core`.
+//! - Resolves a store load into [`CabinetBoot`], [`CardBoot`] and an
+//!   [`RtcSeed`]. The host owns the clock: the [`ClockChoice`] of [`open`] and
+//!   the `utc` of [`NeoGeoSaves::confirm`] are the only times that enter, and
+//!   the machine never sees them.
+//! - Keeps the clock of the cabinet (ADR-0069). The anchor is the stamp of K2: a
+//!   paused session is made up for at the next start, and a guest that sets its
+//!   date begins a new count and makes the cabinet dirty. A session with a fixed
+//!   date leaves the clock and the anchor as they were. A cabinet that had none
+//!   gets the anchor 0, which says that no clock was saved.
 //! - Surfaces [`BiosChangeNotice`] when an MVS cabinet was last run with a
 //!   different BIOS and applies the declared [`BiosChangePolicy`].
 //! - Manages multiple memory cards as user objects (insert, eject, swap,
@@ -13,15 +20,17 @@
 //! - Feeds [`Writer`] from confirmed cuts only, never from live cursors or
 //!   speculative run-ahead frames.
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use core::num::NonZeroU64;
 use top_core::neogeo::prelude::*;
 use top_core::{
     SubmitError, System, Time,
     neogeo::{
         Board, CART_RAM_8K_BYTES, CabinetBoot, CardBoot, CartRamBoot, Fit, Input, NeoGeo,
         board::MEMCARD_BYTES,
-        rtc::{Calendar, RtcPolicy, Upd4990a},
+        rtc::{Calendar, Upd4990a},
     },
 };
+use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, ClockSource, resolve};
 
 use crate::neogeo_persist::{
     BiosChangeNotice, BiosChangePolicy, CabinetBody, CabinetId, Capture, CardBody, CardId,
@@ -29,28 +38,91 @@ use crate::neogeo_persist::{
     Notice, Outcome, Warning, Writer,
 };
 
-/// How the MVS uPD4990A calendar resolves at a cold open (ADR-0021 "Durable
-/// storage" rule 2). Ignored on AES, which has no calendar chip.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RtcChoice {
-    /// Sample the host once. A virgin or fresh cabinet seeds `calendar` with
-    /// phase zero; a retained cabinet ignores `calendar` and advances its
-    /// stored battery calendar by `now.saturating_sub(anchor)` whole seconds.
-    Host { now: u64, calendar: Calendar },
-    /// Apply this calendar at every cold boot with zero off-time advance.
-    Fixed(Calendar),
-    /// Deterministic replay from a previously sealed seed (never touches host time).
-    Sealed(RtcSeed),
-}
+/// The role of the cabinet's clock in the start record (ADR-0070 M1).
+const CLOCK_ROLE: &str = "console";
 
-/// Sealed RTC seed recorded in movie/replay headers (ADR-0021 D8/D9).
+/// The fixed date of the clock option: Thursday, 2026-01-01.
+pub const FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(FIXED_DATE);
+const FIXED_DATE: CivilTime = match CivilTime::new(1_767_225_600) {
+    Some(date) => date,
+    None => panic!("in range"),
+};
+
+/// How the calendar chip of a session starts. A movie compares it until the
+/// start record takes its place (ADR-0069 step 8).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RtcSeed {
-    pub policy: RtcPolicy,
+    /// Where the date came from. It decides the claims (ADR-0069 I2) and enters
+    /// no machine identity.
+    pub source: ClockSource,
     pub start_calendar: Calendar,
     pub phase_ticks: u32,
     pub applied_off_seconds: u64,
     pub rtc: Upd4990a,
+}
+
+impl RtcSeed {
+    /// The start of a cabinet that has no saved clock.
+    #[must_use]
+    pub fn new(clock: ClockChoice) -> Self {
+        Self::resolve(clock, None)
+    }
+
+    /// `kept` is the saved chip with its stamp.
+    fn resolve(clock: ClockChoice, kept: Option<(u64, Upd4990a)>) -> Self {
+        // The stamp 0 says that no clock was saved.
+        let row = kept
+            .filter(|(stamp, _)| *stamp != 0)
+            .map(|(stamp, _)| (CLOCK_ROLE, Some(stamp)));
+        // The player is told of a notice with step 10 of ADR-0069.
+        let Ok((start, _)) = resolve(clock, row.as_slice()) else {
+            unreachable!("there is one role")
+        };
+        let mut rtc = kept.map_or_else(Upd4990a::inert, |(_, rtc)| rtc);
+        let away = start.away(CLOCK_ROLE);
+        match (start.source, away) {
+            (ClockSource::Host, Some(away)) => rtc.advance_off_seconds(away),
+            _ => rtc.set_date(Calendar::new(start.now)),
+        }
+        Self {
+            source: start.source,
+            start_calendar: rtc.calendar(),
+            phase_ticks: rtc.phase_ticks(),
+            applied_off_seconds: away.unwrap_or(0),
+            rtc,
+        }
+    }
+}
+
+/// What a session writes of the clock.
+#[derive(Clone, Copy, Debug)]
+enum SavedClock {
+    /// The date is fixed: what the cabinet had.
+    Kept {
+        anchor: u64,
+        rtc: [u8; Upd4990a::BATTERY_LEN],
+    },
+    /// The running clock. The base of an entered date is set when the host gives
+    /// its time first, which is at the start.
+    Runs(Option<ClockBase>),
+}
+
+impl SavedClock {
+    fn new(clock: ClockChoice, retained: Option<&CabinetBody>) -> Self {
+        match clock {
+            ClockChoice::Fixed(_) => {
+                let (anchor, rtc) = retained.map_or_else(
+                    || (0, Upd4990a::inert().to_battery_bytes(0)),
+                    |cabinet| (cabinet.anchor, cabinet.rtc),
+                );
+                Self::Kept { anchor, rtc }
+            }
+            ClockChoice::Host(host) => {
+                Self::Runs(Some(ClockBase::new(host.utc, Time::ng_mvs(0), 0)))
+            }
+            ClockChoice::Entered(_) => Self::Runs(None),
+        }
+    }
 }
 
 /// Why a loaded store could not be opened for a Neo Geo session.
@@ -76,8 +148,6 @@ pub enum OpenError {
     Generation,
     /// [`BiosChangePolicy::NewCabinet`] reused the existing cabinet's id.
     NewCabinetSameId,
-    /// Supplied or stored calendar/RTC state is invalid at tick zero.
-    RtcInvalid,
 }
 
 /// Boot inputs and confirmed writer returned by [`open`].
@@ -89,7 +159,7 @@ pub enum OpenError {
 pub struct NeoGeoStart {
     pub cabinet: CabinetBoot,
     pub card: CardBoot,
-    /// `Some` on MVS, `None` on AES. Record this in movie/replay headers.
+    /// `Some` on MVS, `None` on AES.
     pub rtc_seed: Option<RtcSeed>,
     /// Present when an MVS cabinet was last run under a different BIOS.
     pub bios_change: Option<BiosChangeNotice>,
@@ -104,67 +174,11 @@ pub struct OpenRequest<'a> {
     pub cabinet_id: Option<CabinetId>,
     pub card_id: Option<CardId>,
     pub loaded: &'a Loaded,
-    pub rtc: RtcChoice,
+    /// Where the calendar of an MVS starts. The AES has none.
+    pub clock: ClockChoice,
     pub bios_policy: BiosChangePolicy,
     pub fit: Fit,
     pub dips: u8,
-}
-
-fn valid_calendar(calendar: Calendar) -> bool {
-    Calendar::from_record(calendar.to_record()) == calendar
-}
-
-fn resolve_rtc(choice: RtcChoice, retained: Option<&CabinetBody>) -> Result<RtcSeed, OpenError> {
-    match choice {
-        RtcChoice::Sealed(seed) => {
-            if !seed.rtc.valid_at(0) || seed.rtc.synced() != 0 {
-                return Err(OpenError::RtcInvalid);
-            }
-            Ok(seed)
-        }
-        RtcChoice::Fixed(calendar) => {
-            if !valid_calendar(calendar) {
-                return Err(OpenError::RtcInvalid);
-            }
-            let rtc = Upd4990a::start(calendar, 0);
-            Ok(RtcSeed {
-                policy: RtcPolicy::Fixed,
-                start_calendar: calendar,
-                phase_ticks: 0,
-                applied_off_seconds: 0,
-                rtc,
-            })
-        }
-        RtcChoice::Host { now, calendar } => {
-            if let Some(stored) = retained {
-                let elapsed = now.saturating_sub(stored.anchor);
-                let mut rtc =
-                    Upd4990a::from_battery_bytes(&stored.rtc).ok_or(OpenError::RtcInvalid)?;
-                rtc.advance_off_seconds(elapsed);
-                let start_calendar = rtc.calendar();
-                let phase_ticks = rtc.phase_ticks();
-                Ok(RtcSeed {
-                    policy: RtcPolicy::Retained,
-                    start_calendar,
-                    phase_ticks,
-                    applied_off_seconds: elapsed,
-                    rtc,
-                })
-            } else {
-                if !valid_calendar(calendar) {
-                    return Err(OpenError::RtcInvalid);
-                }
-                let rtc = Upd4990a::start(calendar, 0);
-                Ok(RtcSeed {
-                    policy: RtcPolicy::Virgin,
-                    start_calendar: calendar,
-                    phase_ticks: 0,
-                    applied_off_seconds: 0,
-                    rtc,
-                })
-            }
-        }
-    }
 }
 
 fn decode_card(
@@ -227,12 +241,12 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
     let mut baseline_cabinet = None;
     let mut bios_change = None;
 
-    let (active_cabinet_id, cabinet_boot, rtc_seed) = match req.board {
+    let (active_cabinet_id, cabinet_boot, rtc_seed, saved_clock) = match req.board {
         Board::Aes => {
             if req.cabinet_id.is_some() || req.loaded.cabinet.is_some() {
                 return Err(OpenError::CabinetOnAes);
             }
-            (None, CabinetBoot::default(), None)
+            (None, CabinetBoot::default(), None, SavedClock::Runs(None))
         }
         Board::Mvs => {
             let requested_id = req.cabinet_id.ok_or(OpenError::MissingCabinetId)?;
@@ -278,8 +292,7 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
                         BiosChangePolicy::FreshGeneration => {
                             // Keep expected head so the new zeroed image writes
                             // the next generation while the old one stays recoverable.
-                            // With `RtcChoice::Host`, `retained` is `None`, so RTC
-                            // resolves as `RtcPolicy::Virgin` (no retained anchor).
+                            // `retained` is `None`, so its clock starts anew too.
                             (body.id, None, Some((requested_id, expected_head)))
                         }
                         BiosChangePolicy::NewCabinet(new_id) => {
@@ -292,16 +305,19 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
                 }
             };
             expected.cabinet = exp_cab;
-            let seed = resolve_rtc(req.rtc, retained.as_ref())?;
+            let saved_clock = SavedClock::new(req.clock, retained.as_ref());
+            let kept = retained.as_ref().and_then(|cabinet| {
+                Some((cabinet.anchor, Upd4990a::from_battery_bytes(&cabinet.rtc)?))
+            });
+            let seed = RtcSeed::resolve(req.clock, kept);
             let backup = retained.map(|cab| cab.backup);
             let boot = CabinetBoot {
                 fit: req.fit,
                 dips: req.dips,
-                rtc_policy: seed.policy,
                 rtc: seed.rtc,
                 backup,
             };
-            (Some(active_id), boot, Some(seed))
+            (Some(active_id), boot, Some(seed), saved_clock)
         }
     };
 
@@ -354,6 +370,10 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
         cards: baseline_cards,
         cart_rams: baseline_cart_rams,
     };
+    let mut writer = Writer::new(expected, baseline);
+    if active_cabinet_id.is_some() && matches!(req.clock, ClockChoice::Entered(_)) {
+        writer.touch_cabinet();
+    }
     Ok(NeoGeoStart {
         cabinet: cabinet_boot,
         card: card_boot,
@@ -364,7 +384,9 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
             cabinet_id: active_cabinet_id,
             bios_sha256: req.bios_sha256,
             active_card: req.card_id,
-            writer: Writer::new(expected, baseline),
+            clock: saved_clock,
+            date_writes: 0,
+            writer,
         },
         warnings: req.loaded.warnings.clone(),
     })
@@ -379,6 +401,9 @@ pub struct NeoGeoSaves {
     cabinet_id: Option<CabinetId>,
     bios_sha256: [u8; 32],
     active_card: Option<CardId>,
+    clock: SavedClock,
+    /// The chip's count at the last look.
+    date_writes: u64,
     writer: Writer,
 }
 
@@ -417,11 +442,54 @@ impl NeoGeoSaves {
         self.writer.take_notice()
     }
 
-    /// Capture dirty cabinet and active card bytes at a confirmed cut.
+    /// Compare the calendar of `system` with the host at `utc`, in seconds since
+    /// the Unix epoch, or 0 if it is not known yet. [`Self::confirm`] does this;
+    /// call it after each restore.
+    pub fn follow_clock(&mut self, system: &System<NeoGeo>, utc: u64) {
+        let (SavedClock::Runs(base), Some(rtc)) = (&mut self.clock, system.neogeo_rtc()) else {
+            return;
+        };
+        if utc == 0 {
+            return;
+        }
+        let (cut, date_writes) = (system.cut(), rtc.date_writes());
+        if let Some(base) = base {
+            base.follow(utc, cut, date_writes);
+        } else {
+            *base = Some(ClockBase::new(utc, cut, date_writes));
+        }
+        // A date that was set is worth a write; one that ticks is not (K4).
+        if date_writes != self.date_writes {
+            self.date_writes = date_writes;
+            self.writer.touch_cabinet();
+        }
+    }
+
+    /// The anchor and the battery bytes to save with the cut of `system`.
+    fn clock_at(
+        &self,
+        system: &System<NeoGeo>,
+        rtc: &Upd4990a,
+        utc: u64,
+    ) -> (u64, [u8; Upd4990a::BATTERY_LEN]) {
+        match self.clock {
+            SavedClock::Kept { anchor, rtc } => (anchor, rtc),
+            SavedClock::Runs(base) => {
+                let cut = system.cut();
+                let rate = NonZeroU64::new(system.neogeo_grid().ticks_per_second())
+                    .expect("nonzero Neo Geo tick rate");
+                let anchor = base.map_or(utc, |base| base.stamp(utc, cut, rate));
+                (anchor, rtc.to_battery_bytes(cut.edge))
+            }
+        }
+    }
+
+    /// Capture dirty cabinet and active card bytes at a confirmed cut. `utc` is
+    /// the host's time now, in seconds since the Unix epoch.
     ///
     /// Never call this on a live cursor or during speculative run-ahead.
-    pub fn confirm(&mut self, system: &System<NeoGeo>, anchor: u64) -> Confirm {
-        self.confirm_with_cart_rams(system, anchor, &[])
+    pub fn confirm(&mut self, system: &System<NeoGeo>, utc: u64) -> Confirm {
+        self.confirm_with_cart_rams(system, utc, &[])
     }
 
     /// As [`Self::confirm`], also capturing the fitted slot-0 cartridge battery
@@ -429,7 +497,7 @@ impl NeoGeoSaves {
     pub fn confirm_cart_ram(
         &mut self,
         system: &System<NeoGeo>,
-        anchor: u64,
+        utc: u64,
         key: CartRamKey,
     ) -> Confirm {
         if let Some(bytes) = system.neogeo_cart_ram() {
@@ -437,9 +505,9 @@ impl NeoGeoSaves {
                 key,
                 bytes: bytes.to_vec(),
             };
-            self.confirm_with_cart_rams(system, anchor, &[body])
+            self.confirm_with_cart_rams(system, utc, &[body])
         } else {
-            self.confirm(system, anchor)
+            self.confirm(system, utc)
         }
     }
 
@@ -448,7 +516,7 @@ impl NeoGeoSaves {
     pub fn confirm_with_cart_rams(
         &mut self,
         system: &System<NeoGeo>,
-        anchor: u64,
+        utc: u64,
         cart_rams: &[CartRamBody],
     ) -> Confirm {
         let cut = system.cut().edge;
@@ -459,14 +527,16 @@ impl NeoGeoSaves {
                 Confirm::Skipped(crate::neogeo_persist::Skipped::Stale)
             };
         }
+        self.follow_clock(system, utc);
         let cabinet = if let (Some(id), Some(backup), Some(rtc)) =
             (self.cabinet_id, system.neogeo_backup(), system.neogeo_rtc())
         {
+            let (anchor, rtc) = self.clock_at(system, &rtc, utc);
             Some(CabinetBody {
                 id,
                 bios_sha256: self.bios_sha256,
                 anchor,
-                rtc: rtc.to_battery_bytes(cut),
+                rtc,
                 backup: Box::from(backup),
             })
         } else {
