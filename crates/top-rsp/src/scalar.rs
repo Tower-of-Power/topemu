@@ -223,46 +223,43 @@ impl Core {
                 return self.jump(s);
             }
             Op::Break => return Step::Break,
-            Op::Sb => {
-                transfer::write(data, address, [t as u8]);
+            _ => {
+                self.act(op, word, (s, t), data, interface);
                 return Step::Continue;
             }
-            Op::Sh => {
-                transfer::write(data, address, (t as u16).to_be_bytes());
-                return Step::Continue;
-            }
-            Op::Sw => {
-                transfer::write(data, address, t.to_be_bytes());
-                return Step::Continue;
-            }
-            Op::Mtc0 => {
-                interface.write(register & 15, t);
-                return Step::Continue;
-            }
-            Op::Mtc2 => {
-                transfer::move_to(&mut self.vector.registers[register as usize], e, t);
-                return Step::Continue;
-            }
-            Op::Ctc2 => {
-                self.vector.write_control(register, t);
-                return Step::Continue;
-            }
-            Op::Vector(_) => {
-                execute_vector(&mut self.vector, word);
-                return Step::Continue;
-            }
-            Op::Load(form) => {
-                transfer::load(&mut self.vector, data, form, word, s);
-                return Step::Continue;
-            }
-            Op::Store(form) => {
-                transfer::store(&self.vector, data, form, word, s);
-                return Step::Continue;
-            }
-            Op::Rsvd => return Step::Continue,
         };
         self.registers.set(target, value);
         Step::Continue
+    }
+
+    /// The instructions whose result is not a scalar register: stores, moves to
+    /// a coprocessor and the vector unit. The reserved ones do nothing.
+    fn act(
+        &mut self,
+        op: Op,
+        word: u32,
+        (s, t): (u32, u32),
+        data: &mut Memory,
+        interface: &mut impl Interface,
+    ) {
+        let register = rd(word);
+        let address = s.wrapping_add(immediate(word));
+        match op {
+            Op::Sb => transfer::write(data, address, [t as u8]),
+            Op::Sh => transfer::write(data, address, (t as u16).to_be_bytes()),
+            Op::Sw => transfer::write(data, address, t.to_be_bytes()),
+            Op::Mtc0 => interface.write(register & 15, t),
+            Op::Mtc2 => transfer::move_to(
+                &mut self.vector.registers[register as usize],
+                move_element(word) as usize,
+                t,
+            ),
+            Op::Ctc2 => self.vector.write_control(register, t),
+            Op::Vector(_) => execute_vector(&mut self.vector, word),
+            Op::Load(form) => transfer::load(&mut self.vector, data, form, word, s),
+            Op::Store(form) => transfer::store(&self.vector, data, form, word, s),
+            _ => {}
+        }
     }
 
     /// The end of the branch at `pc`.
