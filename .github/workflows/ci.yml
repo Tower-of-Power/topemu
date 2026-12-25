@@ -292,7 +292,7 @@ jobs:
         run: |
           mkdir -p "$HOME/.cache" # some tests write their scratch files there
           status=0
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap . \
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --extract-overwrite \
             --profile ci --no-tests pass --partition "$PARTITION" \
             -E "$(tools/ci/tests.py filter "$SELECT")" || status=$?
           junit=$(find "$RUNNER_TEMP" . -name junit.xml -print -quit 2>/dev/null)
@@ -356,13 +356,14 @@ jobs:
       - name: Assemble the programs
         run: |
           export PATH="$TOP_X32_SDK/bin:$PATH"
-          tools/test-compressed-dwarf.sh
+          tools/test-compressed-dwarf.sh "$RUNNER_TEMP/dwarf-fixture"
           testroms/x32/build.sh "$RUNNER_TEMP/x32-fixture"
           app=$RUNNER_TEMP/app-fixture
           mkdir "$app"
           make -C testroms CROSS="$TOP_X32_SDK/bin/m68k-elf-" OUT="$app" "$app/frontend.bin" "$app/frontend.elf" "$app/frontend-sweep.bin"
           {
             echo "TOP_X32_FIXTURE_DIR=$RUNNER_TEMP/x32-fixture"
+            echo "TOP_DWARF_FIXTURES=$RUNNER_TEMP/dwarf-fixture"
             echo "TOP_MF1_FIXTURE=$app"
             echo "TOP_F18_FIXTURE=$app"
           } >> "$GITHUB_ENV"
@@ -375,8 +376,9 @@ jobs:
           tests='(package(=top-core) and kind(lib) and test(boot_comm))
             or (package(=top-app) and binary(=mf1) and (test(=mf1) or test(shader_vid2)))
             or (package(=compat-sweep) and binary(=cli) and test(=mf1))
-            or (package(=top-gfx-gl) and test(shader_corpus))'
-          run=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap . --profile ci --run-ignored only)
+            or (package(=top-gfx-gl) and test(shader_corpus))
+            or (package(=top-probe) and binary(=symbols) and test(=compressed_dwarf_preserves_symtab))'
+          run=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --extract-overwrite --profile ci --run-ignored only)
           "${run[@]}" -E "($tests) and $(tools/ci/tests.py filter blocking)"
           "${run[@]}" --no-tests pass -E "($tests) and ($(tools/ci/tests.py filter quarantine))" ||
             echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
@@ -404,13 +406,15 @@ jobs:
         run: |
           build=(--locked --profile ci -p top-core -p top-run --features top-core/serial-measurement,top-run/serial-measurement --lib --bins --test a8 --test pce --test serial)
           blocking=$(tools/ci/tests.py filter blocking)
+          status=0
           cargo nextest run "${build[@]}" \
-            -E "(package(=top-run) or (package(=top-core) and test(measured))) and $blocking"
+            -E "(package(=top-run) or (package(=top-core) and test(measured))) and $blocking" || status=$?
           cargo nextest run "${build[@]}" --run-ignored only \
-            -E "((package(=top-run) and test(boot_comm_measurements)) or (package(=top-core) and test(measured))) and $blocking"
+            -E "((package(=top-run) and test(boot_comm_measurements)) or (package(=top-core) and test(measured))) and $blocking" || status=$?
           # The quarantine job has no build with this feature. This does not block.
           cargo nextest run "${build[@]}" --no-tests pass -E "package(=top-run) and ($(tools/ci/tests.py filter quarantine))" ||
             echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
+          exit "$status"
 
   gate:
     name: gate
