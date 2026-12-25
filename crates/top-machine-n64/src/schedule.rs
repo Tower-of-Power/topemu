@@ -79,6 +79,16 @@ impl Schedule {
         first
     }
 
+    /// The tick of the earliest part of a unit that is not a processor. All of
+    /// them go before the processors on a tie.
+    pub(crate) fn first_device(&self) -> u64 {
+        self.due[..Unit::Signal as usize]
+            .iter()
+            .copied()
+            .min()
+            .unwrap_or(NEVER)
+    }
+
     /// Whether every part is at or after a cut. The video interface always has
     /// one.
     pub(crate) fn is_valid(&self, cut: u64) -> bool {

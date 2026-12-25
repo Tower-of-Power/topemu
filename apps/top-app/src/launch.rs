@@ -1145,33 +1145,19 @@ pub(crate) fn stage_disc(
         &ngcd::stream_options(folders, config),
     )
     .map_err(|error| refuse(error.to_string()))?;
+    // An explicit Mega CD for a disc of another system (ADR-0064 §6.3, rule 5).
     if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+        && let DiscIdentification::Identified(
+            family @ (DiscFamily::NeoGeoCd
+            | DiscFamily::Tdo
+            | DiscFamily::PcFx
+            | DiscFamily::PlayStation),
+        ) = probe.evidence.identification
     {
-        return Err(refuse(
-            "This disc identifies as Neo Geo CD. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::Tdo)
-    {
-        return Err(refuse(
-            "This disc identifies as 3DO. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
-    {
-        return Err(refuse(
-            "This disc identifies as PC-FX. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PlayStation)
-    {
-        return Err(refuse(
-            "This disc identifies as PlayStation. Open it again to choose its system.".into(),
-        ));
+        let name = family.label();
+        return Err(refuse(format!(
+            "This is a {name} disc, not a Mega CD disc. Open it again to start it as {name}."
+        )));
     }
     let explicit_sega = retry_mega_cd
         && match probe.evidence.identification {
@@ -4045,19 +4031,17 @@ pub(crate) mod tests {
 
     pub(crate) fn command(game: &mut GameRuntime, command: Command) -> Reply {
         let tag = game.send(command).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut events = Vec::new();
         loop {
-            game.drain(&mut events);
-            for event in events.drain(..) {
-                if let top_runtime::Event::Command { tag: t, result } = event
-                    && t == tag
-                {
-                    return result.unwrap();
-                }
+            let event = game
+                .runtime
+                .events()
+                .recv()
+                .expect("core thread closed before replying");
+            if let top_runtime::Event::Command { tag: t, result } = event
+                && t == tag
+            {
+                return result.unwrap();
             }
-            assert!(std::time::Instant::now() < deadline, "no reply");
-            std::thread::yield_now();
         }
     }
 

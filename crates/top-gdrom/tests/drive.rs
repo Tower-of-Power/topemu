@@ -667,9 +667,21 @@ fn lid() {
 }
 
 #[test]
+fn the_disc_check_tells_discs_apart() {
+    let rows = [(gdrom(), 1), (mode2(true), 1), (mode2(false), 2)];
+    for (media, status) in rows {
+        let mut rig = Rig::ready(media);
+        assert!(rig.reply(&[0x70]).is_empty());
+        assert_eq!(rig.place().0, 1);
+        assert_eq!(rig.reply(&[0x71]).len(), 1012);
+        assert_eq!(rig.place().0, status);
+    }
+}
+
+#[test]
 fn unknown_packets_are_refused() {
     let mut rig = Rig::ready(gdrom());
-    for code in [0x01, 0x32, 0x70, 0x71, 0xFF] {
+    for code in [0x01, 0x32, 0x72, 0xFF] {
         assert_eq!(rig.refused(&[code]), Sense::UNSUPPORTED);
     }
 }

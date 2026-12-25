@@ -20,7 +20,9 @@ use top_runtime::{
 };
 use top_ui::settings::DataFolder;
 
-use super::{Desktop, Dialog, Pending, Running, leaving::PATIENCE};
+#[cfg(not(test))]
+use super::leaving::PATIENCE;
+use super::{Desktop, Dialog, Pending, Running};
 
 /// The movie to play, or nothing after a cancel.
 pub(super) type Choice = Receiver<io::Result<Option<Box<BenchMovie>>>>;
@@ -235,8 +237,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => return self.movie_lost(&error),
         };
         game.pending.insert(tag, Pending::MovieAtClose);
+        #[cfg(test)]
+        let limit = self.patience;
+        #[cfg(not(test))]
+        let limit = Some(PATIENCE);
         let since = Instant::now();
-        while since.elapsed() < PATIENCE {
+        while limit.is_none_or(|patience| since.elapsed() < patience) {
             let Some(game) = &self.game else { return };
             match game.core.runtime.events().try_recv() {
                 // Replies to earlier commands, such as a slot save, count too.
