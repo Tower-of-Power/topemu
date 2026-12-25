@@ -3,18 +3,23 @@ use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{InputEvent, Md, PortId, RenderError, SubmitError, System, buttons};
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, DeviceFault, Diagnostic, EventError, Field, FrameOutputs,
-    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
-    MemoryMap, OptionSet, PcmBatch, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
-    SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource, StateToken,
-    StopReason, Time, VideoOut,
+    AvInfo, CoreInfo, CoreSession, DebugError, DeviceFault, Diagnostic, EventError, Field,
+    FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionSet, PcmBatch, PortSet, Probe, Ratio, ResetKind, RunControl,
+    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
+    StateToken, StopReason, Time, VideoOut,
 };
 
 use crate::{
-    Capture, FrameDigests, MdSettings, NativeSession, SessionSystem, Surface, project,
-    settings::{APERTURE_KEY, DAC_PROFILE_KEY},
+    Capture, FrameDigests, IntegrityClaim, MdSettings, NativeSession, SessionSystem, Surface,
+    VerifyGate, VerifyHold, project,
+    settings::{APERTURE_KEY, DAC_PROFILE_KEY, PAD_KEYS, PbcLaunch},
     system::{LINE_TICKS, SAMPLE_RATE, stopped},
+    verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
 };
+
+/// The options that plug a controller in.
+const PORT_OPTIONS: [&str; 3] = [PAD_KEYS[0], PAD_KEYS[1], PbcLaunch::PAD];
 
 pub(crate) const RASTER_ROWS: u16 = 512;
 pub(crate) const PCM_RATE: Ratio = Ratio {
@@ -48,16 +53,17 @@ impl Surface {
 
 impl NativeSession<Md> {
     fn live_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
-        if crate::settings::PAD_KEYS.contains(&key) {
+        if PAD_KEYS.contains(&key) {
             if self.is_pbc() {
                 return Err(EventError::Unsupported);
             }
-            return crate::settings::apply_port_option(
-                self,
-                crate::settings::md_port_choice(key, value),
-            );
+            let (port, device) =
+                crate::settings::md_port_choice(key, value).ok_or(EventError::Unsupported)?;
+            return self
+                .plug(port, device)
+                .map_err(crate::settings::port_option_error);
         }
-        if key == crate::settings::PbcLaunch::PAD && self.is_pbc() {
+        if key == PbcLaunch::PAD && self.is_pbc() {
             return crate::settings::swap_converter_pad(self, value);
         }
         if self
@@ -291,8 +297,10 @@ impl NativeSession<Md> {
     /// Sample a `RetroPad` at the current cut and queue a change if needed.
     ///
     /// # Errors
-    /// Returns the port or queue refusal for this sample.
+    /// Returns the port or queue refusal for this sample. A movie under Verify
+    /// is the only input.
     pub fn sample_pad(&mut self, port: u32, buttons: u16) -> Result<(), EventError> {
+        check_live(self.active_integrity_claim())?;
         self.queue_pad(self.cut(), port, buttons)
     }
 
@@ -301,7 +309,7 @@ impl NativeSession<Md> {
         let cut = self.cut();
         if self.is_pbc() {
             if port == PortId::One {
-                self.sample_converter_pause(at, buttons & (1 << 2) != 0)?;
+                self.queue_converter_pause(at, buttons & (1 << 2) != 0)?;
             }
             buttons &= !(1 << 2);
         }
@@ -317,8 +325,13 @@ impl NativeSession<Md> {
     /// Submit the converter's independent Pause level at an MD cut.
     ///
     /// # Errors
-    /// Refuses native MD, past or invalid cuts, and a full host queue.
+    /// Refuses native MD, past or invalid cuts, a full host queue, and Verify.
     pub fn sample_converter_pause(&mut self, at: Time, pressed: bool) -> Result<(), EventError> {
+        check_live(self.active_integrity_claim())?;
+        self.queue_converter_pause(at, pressed)
+    }
+
+    fn queue_converter_pause(&mut self, at: Time, pressed: bool) -> Result<(), EventError> {
         self.system
             .submit_input(at, PortId::One, InputEvent::ConverterPause(pressed))
             .map_err(event_error)
@@ -380,51 +393,9 @@ impl NativeSession<Md> {
     }
 }
 
-impl CoreSession for NativeSession<Md> {
-    fn info(&self) -> &CoreInfo {
-        &self.info
-    }
-    fn caps(&self) -> &SessionCaps {
-        &self.caps
-    }
-
-    fn av_info(&self) -> AvInfo {
-        let lines = if self.system.md_board().pal { 313 } else { 262 };
-        AvInfo {
-            width: self.surface.width(),
-            height: self.surface.height(),
-            max_width: u32::from(LINE_TICKS / 6),
-            max_height: u32::from(RASTER_ROWS) * 2,
-            aspect: self.surface.aspect(),
-            fps: Ratio {
-                numerator: self.ticks_per_second().get() / 3,
-                denominator: NonZeroU64::new(3420 * lines).unwrap(),
-            },
-            sample_rate: PCM_RATE,
-        }
-    }
-
-    fn options(&mut self) -> &mut dyn OptionSet {
-        &mut self.settings
-    }
-    fn ports(&mut self) -> &mut dyn PortSet {
-        self
-    }
-    fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
-    }
-    fn memory(&self) -> &dyn MemoryMap {
-        self
-    }
-    fn levels(&self) -> Option<&[Level]> {
-        Some(self.system.levels())
-    }
-
-    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
-        self.system.take_guest_diagnostics()
-    }
-
-    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+impl NativeSession<Md> {
+    /// An event from the player or from a movie, once its source is admitted.
+    fn accept_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         let cut = self.cut();
         let at = ev.at.unwrap_or(cut);
         if at.domain != cut.domain || at.edge == u64::MAX {
@@ -496,6 +467,82 @@ impl CoreSession for NativeSession<Md> {
             HostEventKind::Option { key, value } if at == cut => self.live_option(&key, &value),
             _ => Err(EventError::Unsupported),
         }
+    }
+}
+
+impl VerifyGate for NativeSession<Md> {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
+        self.enter_integrity_claim(IntegrityClaim::Verify)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.active_integrity_claim())?;
+        match event.kind {
+            HostEventKind::PortDevice { port, device } => {
+                self.plug(port, device).map_err(port_error)
+            }
+            _ => self.accept_event(event),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
+    }
+}
+
+impl CoreSession for NativeSession<Md> {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+    fn caps(&self) -> &SessionCaps {
+        &self.caps
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let lines = if self.system.md_board().pal { 313 } else { 262 };
+        AvInfo {
+            width: self.surface.width(),
+            height: self.surface.height(),
+            max_width: u32::from(LINE_TICKS / 6),
+            max_height: u32::from(RASTER_ROWS) * 2,
+            aspect: self.surface.aspect(),
+            fps: Ratio {
+                numerator: self.ticks_per_second().get() / 3,
+                denominator: NonZeroU64::new(3420 * lines).unwrap(),
+            },
+            sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        &mut self.settings
+    }
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+    fn levels(&self) -> Option<&[Level]> {
+        Some(self.system.levels())
+    }
+
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.system.take_guest_diagnostics()
+    }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        check_live_event(self.active_integrity_claim(), &ev.kind, &PORT_OPTIONS)?;
+        self.accept_event(ev)
     }
 
     fn run_frame<'frame>(

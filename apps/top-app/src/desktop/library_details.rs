@@ -265,6 +265,8 @@ pub(super) fn save_files(
             | Family::Jaguar
             | Family::NeoGeo
             | Family::NeoGeoCd
+            | Family::Pcfx
+            | Family::Tdo
             | Family::NeoGeoPocket
             | Family::NeoGeoPocketColor,
         ) => folders.library_save_files(config, key),

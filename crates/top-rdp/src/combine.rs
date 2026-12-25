@@ -286,13 +286,19 @@ impl Selectors {
 
     /// The arithmetic of one cycle.
     pub(crate) fn run(&self, inputs: &Inputs) -> Output {
-        let [r, g, b, alpha] = self.slots.map(|slots| {
-            let [a, b, c, d] = slots.map(|slot| inputs.get(usize::from(slot)));
-            equation(a, b, c, d)
-        });
+        let channel = |slots: &[u8; 4]| {
+            let [a, b, c, d] = *slots;
+            equation(
+                inputs.get(usize::from(a)),
+                inputs.get(usize::from(b)),
+                inputs.get(usize::from(c)),
+                inputs.get(usize::from(d)),
+            )
+        };
+        let [r, g, b, alpha] = &self.slots;
         Output {
-            wide: [r, g, b],
-            alpha: alpha >> 8,
+            wide: [channel(r), channel(g), channel(b)],
+            alpha: channel(alpha) >> 8,
         }
     }
 

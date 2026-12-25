@@ -72,7 +72,7 @@ fn command_bytes() {
     assert_eq!(PacketCommand::from_byte(0x30), Some(PacketCommand::Read));
     assert_eq!(
         PacketCommand::from_byte(0x71),
-        Some(PacketCommand::DiscCheck(0x71))
+        Some(PacketCommand::CheckResult)
     );
     let known = (0..=u8::MAX)
         .filter(|byte| PacketCommand::from_byte(*byte).is_some())

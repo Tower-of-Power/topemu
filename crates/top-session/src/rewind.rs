@@ -519,9 +519,9 @@ impl crate::NeoGeoSession {
     }
 
     /// Step back `fields` retained field cuts. Refused while an integrity claim
-    /// is active. A rewind whose durable backup/card images differ from the
-    /// writer's newest known baseline detaches every durable key permanently to
-    /// session-private working copies (ADR-0021 "Durable storage" rule 4).
+    /// is active. Stays on this launch's lineage so an attached writer keeps
+    /// confirming saves and replaces any queued future image with the restored
+    /// cut (ADR-0021 "Durable storage" rule 4, amended 2026-12-25).
     ///
     /// # Errors
     /// Refuses an active claim, an unavailable cut, or a damaged history.
@@ -535,15 +535,7 @@ impl crate::NeoGeoSession {
         history.back_to(&mut self.system, target)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
-        let matches = self.durable_matches_writer();
-        let cut_edge = self.system.cut().edge;
-        if let Some(saves) = &mut self.saves {
-            saves.restore(if matches {
-                crate::neogeo_persist::Lineage::Retained { cut: cut_edge }
-            } else {
-                crate::neogeo_persist::Lineage::Foreign
-            });
-        }
+        self.confirm_restored_saves();
         Ok(())
     }
 }

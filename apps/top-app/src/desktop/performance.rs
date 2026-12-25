@@ -49,15 +49,8 @@ pub(super) const fn recording_id(family: Family, disc: bool) -> &'static str {
 }
 
 impl System {
-    fn for_game(game: &super::Running, status: &Status) -> Self {
-        // The Virtual Boy counts in the time domain of the PC-FX (ADR-0046).
-        if game.family == Family::VirtualBoy {
-            Self::Own(game.family)
-        } else if status.cut.domain == top_host_api::Time::pcfx(0).domain {
-            Self::Pcfx
-        } else if crate::launch::tdo::game_key(&game.key) {
-            Self::Tdo
-        } else if game
+    fn for_game(game: &super::Running) -> Self {
+        if game
             .cd
             .as_ref()
             .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::MegaLd)
@@ -76,6 +69,8 @@ impl System {
                 Family::Atari8Bit => Self::Atari8Bit,
                 Family::Jaguar => Self::Jaguar,
                 Family::NeoGeoCd => Self::Ngcd,
+                Family::Pcfx => Self::Pcfx,
+                Family::Tdo => Self::Tdo,
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
@@ -358,7 +353,7 @@ impl History {
 
     pub(super) fn view_for_game(&self, game: &super::Running, status: &Status) -> PanelData {
         let mut data = self.view(
-            System::for_game(game, status),
+            System::for_game(game),
             status,
             super::presentation::content_period(status.content_rate),
         );
@@ -638,15 +633,11 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         let status = game.core.runtime.status();
-        let system = System::for_game(game, &status);
+        let system = System::for_game(game);
         let system_id = if matches!(system, System::Pbc) {
             "md-pbc"
         } else if matches!(system, System::MarsCd) {
             "32xcd"
-        } else if matches!(system, System::Pcfx) {
-            "pcfx"
-        } else if matches!(system, System::Tdo) {
-            "tdo"
         } else {
             recording_id(game.family, game.cd.is_some())
         };

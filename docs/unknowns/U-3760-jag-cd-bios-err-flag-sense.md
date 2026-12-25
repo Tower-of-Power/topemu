@@ -11,6 +11,6 @@ filed_from: "[CD BIOS calls](../../crates/top-core/src/jag/cd_bios.rs) (issue #7
 
 - **Question** — Which values of the CD BIOS error flag at $3E00 mean success and failure in each BIOS revision?
 - **Why it matters** — A trace that prints "error" for a successful call would mislead the person who debugs a title.
-- **What the references say** — The manual of 15 June 1995 says 0 is success and any other value an error (`official`). The release notes of BIOS 4.05, dated August 1995, say that the sense of the flag changed in that release and give no values (`official (vendor source)`). They do not say whether 4.05 adopted the documented sense or left it.
-- **How it could be settled** — Read the flag after one successful and one failed acknowledged call, on revisions 2.x, 4.04 and 4.05 and on a retail unit.
-- **Current implementation choice** — The trace keeps the raw value without a success or failure label.
+- **What the references say** — The manual of 15 June 1995 says 0 is success and any other value an error (`official`). The installed code of revision 2.0 does that. The installed code of revision 4.05 writes 0 for an error reply and 1 for any other, which is the change its release notes mention (`official (vendor source)`, see the module). Which sense the revisions in between use was not checked.
+- **How it could be settled** — Read the routine behind the acknowledge call in a 2.x or 4.0x image between those two.
+- **Current implementation choice** — The trace keeps the raw value without a success or failure label. The [open CD BIOS](../../firmware/jag-open-cd/README.md) follows 4.05, the revision it reports.

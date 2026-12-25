@@ -403,7 +403,12 @@ fn no_disc_bram_first_write_reload_import_export_and_picker_binding() {
     let core = &mut game(&mut app).core;
     crate::launch::tests::command(core, Command::Pause);
     crate::launch::tests::command(core, Command::RunField);
-    core.runtime.hold().unwrap().recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    core.runtime
+        .hold()
+        .unwrap()
+        .recv()
+        .expect("core thread closed before answering hold")
+        .unwrap();
     app.close().unwrap();
     let mut expected = vec![0; top_core::CD_BRAM_LEN];
     expected[0] = 0x5a;

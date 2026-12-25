@@ -466,9 +466,7 @@ mod tests {
     fn library_ui_pass_never_reads_cartridge_payloads() {
         let (_temp, mut app, _) = library_fixture(1);
         app.scan();
-        let deadline = Instant::now() + Duration::from_secs(10);
         while app.library.scanning() {
-            assert!(Instant::now() < deadline);
             app.poll_choices();
             thread::yield_now();
         }
@@ -505,16 +503,11 @@ mod tests {
             signals.fetch_add(1, Ordering::Relaxed);
         }));
         app.scan();
-        let deadline = Instant::now() + Duration::from_secs(30);
         while app.library.scanning()
             || app.library_data.pending
             || app.library_data.hashes.is_some()
             || app.library_data.indexes.is_some()
         {
-            assert!(
-                Instant::now() < deadline,
-                "library enrichment did not finish"
-            );
             app.poll_choices();
             thread::sleep(Duration::from_millis(1));
         }

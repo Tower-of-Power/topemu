@@ -513,6 +513,10 @@ impl GbQuadExt for System<GbQuad> {
         }
     }
 
+    fn gb_quad_boot_image(&self, seat: GbQuadSeat) -> Option<&[u8]> {
+        self.machine().boards[seat as usize].as_ref()?.boot.image()
+    }
+
     fn gb_quad_hub(&self) -> &Dmg07Hub {
         &self.machine().hub
     }

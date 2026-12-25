@@ -2,7 +2,7 @@
 //! Clocks of short programs. The programs and their clocks are the examples
 //! of the pipeline page (reference 4 of the crate header).
 
-use top_rsp::{Core, Interface, Memory, Step, Timing};
+use top_rsp::{Core, Interface, Memory, Program, Step, Timing};
 
 const NOP: u32 = 0;
 const ADDI: u32 = 8;
@@ -62,14 +62,20 @@ fn clocks(start: u32, program: &[u32], steps: usize) -> Vec<u64> {
         instructions[at..at + 4].copy_from_slice(&word.to_be_bytes());
     }
     let (mut core, mut timing) = (Core::default(), Timing::default());
+    let mut decoded = Program::default();
     core.set_pc(start);
     core.registers.set(1, 1);
     let mut total = 0;
     (0..steps)
         .map(|_| {
             let before = timing.clock;
-            let (step, spent) =
-                core.step_timed(&mut timing, &instructions, &mut data, &mut NoRegisters);
+            let (step, spent) = core.step_timed(
+                &mut timing,
+                &mut decoded,
+                &instructions,
+                &mut data,
+                &mut NoRegisters,
+            );
             assert_eq!(step, Step::Continue);
             assert_eq!(timing.clock - before, u64::from(spent));
             total += u64::from(spent);
@@ -194,4 +200,59 @@ fn a_branch_target_pairs_when_aligned() {
     assert_eq!(clocks(0, &program, 4), [0, 1, 3, 3]);
     let program = [imm(4, 0, 0, 4), NOP, NOP, NOP, NOP, NOP, add];
     assert_eq!(clocks(0, &program, 4), [0, 1, 3, 4]);
+}
+
+/// What a program keeps between steps changes no clock, also when the words
+/// under it change or the last instruction came from the same place.
+#[test]
+fn a_kept_program_counts_like_an_empty_one() {
+    let words = [
+        lw(8),
+        imm(ADDI, 8, 8, 2),
+        transfer(50, LQV, 4),
+        vector(VADD, 2, 4, 6, 0),
+        transfer(50, LTV, 8),
+        vector(VRCP, 1, 9, 10, 15),
+        transfer(58, LTV, 8),
+        sw(24),
+        moves(2, 4, 8, 4),
+        vector(VMRG, 0, 1, 2, 0),
+        imm(5, 1, 0, 0xfffe),
+        imm(4, 0, 0, 0xffff),
+        NOP,
+    ];
+    let mut data: Box<Memory> = Box::new([0; 4096]);
+    let mut instructions: Box<Memory> = Box::new([0; 4096]);
+    let mut core = Core::default();
+    core.registers.set(1, 1);
+    let mut kept = Program::default();
+    let mut timing = Timing::default();
+    let mut seed = 1_u32;
+    for _ in 0..4000 {
+        // Four slots only, so that entries change all the time.
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let at = (seed >> 16) as usize % 4 * 4;
+        let word = words[(seed >> 20) as usize % words.len()];
+        instructions[at..at + 4].copy_from_slice(&word.to_be_bytes());
+        if core.registers.pc >= 16 {
+            core.set_pc(0);
+        }
+        let (mut fresh_core, mut fresh_timing, mut fresh_data) = (core, timing, data.clone());
+        let fresh = fresh_core.step_timed(
+            &mut fresh_timing,
+            &mut Program::default(),
+            &instructions,
+            &mut fresh_data,
+            &mut NoRegisters,
+        );
+        let step = core.step_timed(
+            &mut timing,
+            &mut kept,
+            &instructions,
+            &mut data,
+            &mut NoRegisters,
+        );
+        assert_eq!(step, fresh);
+        assert!(timing == fresh_timing && core == fresh_core && data == fresh_data);
+    }
 }

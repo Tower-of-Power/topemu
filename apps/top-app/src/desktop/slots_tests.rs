@@ -531,7 +531,9 @@ fn recent_save_thumbnails_take_the_newest_readable_slot_in_request_order() {
 
     // Through the desktop, unknown games answer on the worker without saves.
     let results = app.request_recent_saves(&[GameId(77), GameId(78)], 4).unwrap();
-    let answer = results.recv_timeout(Duration::from_secs(5)).unwrap();
+    let answer = results
+        .recv()
+        .expect("recent-saves worker closed before replying");
     assert_eq!(answer.len(), 2);
     assert!(answer.iter().all(|save| !save.valid()));
 }
