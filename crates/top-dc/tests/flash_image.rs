@@ -115,8 +115,11 @@ fn the_settings_keep_up_with_the_clock() {
     let before = block(&first[0x1_C000..], 2, 5).expect("a settings block");
     assert_eq!(found[6..62], before[6..62]);
     assert_eq!(found[8..10], [1, 1]);
-    // The blocks are a log: the old ones stay, and so does the console block.
-    assert_eq!(image[..0x1_C0C0], first[..0x1_C0C0]);
+    // ADR-0069 S12: only the witness field and its CRC in block 2 (0x1_C080) change;
+    // the bitmap, unused space and every other block stay identical.
+    assert_eq!(image[..0x1_C082], first[..0x1_C082]);
+    assert_eq!(image[0x1_C086..0x1_C0BE], first[0x1_C086..0x1_C0BE]);
+    assert_eq!(image[0x1_C0C0..], first[0x1_C0C0..]);
     assert!(block(&image[0x1_C000..], 2, 0).is_some());
 }
 
@@ -151,16 +154,17 @@ fn a_long_pause_needs_no_date_and_keeps_the_settings() {
 }
 
 #[test]
-fn a_full_or_unreadable_settings_partition_stays() {
+fn a_full_settings_partition_updates_in_place_and_unreadable_stays() {
+    // Even with every slot in the settings partition marked used, in-place
+    // update succeeds without modifying the bitmap.
     let mut full = image(ConsoleProfile::default(), Settings::default());
-    for n in 1..=252 {
-        keep_clock(n * 100 * 86_400, &mut full);
+    for byte in &mut full[SIZE - BLOCK..SIZE - BLOCK + 32] {
+        *byte = 0;
     }
-    // 254 blocks: two of the new image and 252 of the loop.
-    assert_eq!(clock_set(&full), 252 * 100 * 86_400);
-    let before = full.clone();
-    keep_clock(300 * 100 * 86_400, &mut full);
-    assert_eq!(full, before);
+    let before_bitmap = full[SIZE - BLOCK..].to_vec();
+    keep_clock(300 * 86_400, &mut full);
+    assert_eq!(clock_set(&full), 300 * 86_400);
+    assert_eq!(&full[SIZE - BLOCK..], before_bitmap.as_slice());
 
     let mut broken = image(ConsoleProfile::default(), Settings::default());
     broken[0x1_C080 + 62] ^= 1;

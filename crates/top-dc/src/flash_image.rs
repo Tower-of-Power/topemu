@@ -66,10 +66,13 @@
 //! 3. When the settings block cannot be read, the boot ROM takes the date in the
 //!    factory record in place of the time in the block. (\[3], confidence
 //!    medium)
-//! 4. The time in the block is a stored witness of the clock (ADR-0069 S12). At
-//!    every start [`keep_clock`] brings it up to the date at which the clock
-//!    starts, so a player never meets the question of quirk 2, however long the
-//!    console was off. It depends on nothing but the image and that date. An
+//! 4. The time in the block is a stored witness of the clock (ADR-0069 S12),
+//!    declared by [`CLOCK_WITNESS_BLOCK`], [`CLOCK_WITNESS_FIELD`] and
+//!    [`CLOCK_WITNESS_CHECK`]. At every power-on [`keep_clock`] updates only
+//!    those six bytes of the newest valid settings block in place to the date
+//!    at which the clock starts, so a player never meets the question of quirk
+//!    2, however long the console was off. It depends on nothing but the image
+//!    and that date, and leaves the bitmap and every other byte untouched. An
 //!    option "as the hardware" would leave the block alone.
 //! 5. Consoles also have a list of names and filler bytes in the factory
 //!    partition. They are `FF` here. (U-5282)
@@ -110,8 +113,17 @@ const MARK: &[u8; 16] = b"KATANA_FLASH____";
 const RECORD: usize = 160;
 /// Offset of the board version byte after the two factory records.
 const BOARD_VERSION: usize = 0x176;
+/// Logical number of the settings block that carries the clock witness
+/// (ADR-0069 S12).
+pub const CLOCK_WITNESS_BLOCK: u8 = 5;
+/// Byte range of the stored clock witness (seconds since 1950, little-endian)
+/// within logical block [`CLOCK_WITNESS_BLOCK`].
+pub const CLOCK_WITNESS_FIELD: core::ops::Range<usize> = 2..6;
+/// Byte range of the 16-bit CRC covering logical block [`CLOCK_WITNESS_BLOCK`].
+pub const CLOCK_WITNESS_CHECK: core::ops::Range<usize> = BLOCK - 2..BLOCK;
+
 /// Logical number of the settings block.
-const SETTINGS_BLOCK: u8 = 5;
+const SETTINGS_BLOCK: u8 = CLOCK_WITNESS_BLOCK;
 
 /// Offset of the bitmap of the settings partition, and how many blocks lie
 /// between its header and its bitmap.
@@ -153,12 +165,14 @@ pub fn write_image(profile: ConsoleProfile, settings: Settings, image: &mut [u8;
     image[BITMAP] = 0x3F;
 }
 
-/// Adds a copy of the newest settings block with the time `now`, in seconds from
-/// 1950, unless the newest one is recent enough for the boot ROM (quirk 4). Only
-/// the time and the check value differ.
+/// Updates the clock witness field ([`CLOCK_WITNESS_FIELD`]) and check value
+/// ([`CLOCK_WITNESS_CHECK`]) of the newest valid settings block in place to
+/// `now`, in seconds from 1950, unless it is already recent enough for the boot
+/// ROM (quirk 4, ADR-0069 S12). Every other byte of `image`, including the
+/// allocation bitmap and all other blocks, is untouched.
 ///
 /// Does nothing to an image without a valid settings block, which is for the
-/// boot ROM to repair, or without room for another one.
+/// boot ROM to repair.
 pub fn keep_clock(now: u32, image: &mut [u8; SIZE]) {
     if image[SETTINGS..SETTINGS + 16] != *MARK {
         return;
@@ -167,20 +181,22 @@ pub fn keep_clock(now: u32, image: &mut [u8; SIZE]) {
         .take_while(|bit| image[BITMAP + bit / 8] & (0x80 >> (bit % 8)) == 0)
         .count();
     let at = |index: usize| SETTINGS + (index + 1) * BLOCK;
-    let Some(mut block) = (0..used).rev().find_map(|index| {
+    let Some((index, mut block)) = (0..used).rev().find_map(|index| {
         let block: [u8; BLOCK] = image[at(index)..at(index + 1)].try_into().ok()?;
-        (block[..2] == [SETTINGS_BLOCK, 0] && seal(block) == block).then_some(block)
+        (block[..2] == [SETTINGS_BLOCK, 0] && seal(block) == block).then_some((index, block))
     }) else {
         return;
     };
     let set = u32::from_le_bytes([block[2], block[3], block[4], block[5]]);
     let recent = now.checked_sub(set).is_some_and(|age| age < RENEWAL);
-    if recent || used == SETTINGS_BLOCKS {
+    if recent {
         return;
     }
-    block[2..6].copy_from_slice(&now.to_le_bytes());
-    image[at(used)..at(used + 1)].copy_from_slice(&seal(block));
-    image[BITMAP + used / 8] &= !(0x80 >> (used % 8));
+    block[CLOCK_WITNESS_FIELD].copy_from_slice(&now.to_le_bytes());
+    let sealed = seal(block);
+    let slot = &mut image[at(index)..at(index + 1)];
+    slot[CLOCK_WITNESS_FIELD].copy_from_slice(&sealed[CLOCK_WITNESS_FIELD]);
+    slot[CLOCK_WITNESS_CHECK].copy_from_slice(&sealed[CLOCK_WITNESS_CHECK]);
 }
 
 fn factory_record(profile: ConsoleProfile) -> [u8; RECORD] {

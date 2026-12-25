@@ -3,10 +3,12 @@
 //! table of ADR-0060 §2 and the durations in `schedule`.
 mod common;
 
+use core::num::NonZeroU64;
+
 use common::{CORE, CORE_REGS, EMPTY, MAPLE, MASK_6, NOP, NORMAL, Program, RAM, SECOND, run, word};
 use top_dc::{Broadcast, Cable, ConsoleProfile};
 use top_holly::sb::normal;
-use top_machine_dc::{BuildError, DiscSet, Halt, Machine, Setup};
+use top_machine_dc::{BuildError, Dc, DiscSet, Halt, Machine, Setup};
 use top_maple::{ControllerCondition, DeviceInfo};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
@@ -97,6 +99,42 @@ fn the_clock_of_the_sound_chip_keeps_the_time() {
         settings.map(|block| &block[2..]),
         Some(&set.to_le_bytes()[..])
     );
+}
+
+#[test]
+fn a_power_cycle_brings_the_flash_witness_up_to_the_kept_clock() {
+    let mut program = Program::new();
+    // Write a new AICA RTC counter 40 days past the initial 1_000_000_000 date
+    // (1950-to-1970 offset = 7305 * 86_400 = 631_152_000).
+    let initial: u32 = 1_631_152_000;
+    let target: u32 = initial + 40 * 86_400;
+    program
+        .store(&[
+            (0xA071_0008, 1),
+            (0xA071_0004, target & 0xFFFF),
+            (0xA071_0000, target >> 16),
+        ])
+        .halt();
+    let mut system =
+        Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+    let mut slot = system.slot();
+    let outcome = system.run_until(&mut top_core::Play, Time::dc(10_000 * CORE), &mut slot);
+    assert!(matches!(outcome, top_core::RunOutcome::Reached(_)));
+    assert_eq!(system.machine().board().clock.seconds(), target);
+    // Before power-cycle, the flash still holds the original power-on witness.
+    assert_eq!(
+        &system.machine().flash()[0x1_C082..0x1_C086],
+        &initial.to_le_bytes()
+    );
+    // ADR-0069 S12: a power cycle brings the witness up to the kept clock in place.
+    let cycled = Dc::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    assert_eq!(cycled.machine().board().clock.seconds(), target);
+    assert_eq!(
+        &cycled.machine().flash()[0x1_C082..0x1_C086],
+        &target.to_le_bytes()
+    );
+    // The bitmap stays untouched (only two blocks used).
+    assert_eq!(cycled.machine().flash()[0x1_FFC0], 0x3F);
 }
 
 /// The time of a loop: one clock for DT, two for a taken BF.
