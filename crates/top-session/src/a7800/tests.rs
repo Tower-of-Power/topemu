@@ -1364,7 +1364,10 @@ fn memory_page_hsc_edit_and_freeze_use_the_workspace_journal() {
 
 mod claims {
     use super::*;
-    use crate::{IntegrityClaim, a7800::claims::HardcoreApproval};
+    use crate::{
+        IntegrityClaim, VerifyGate, a7800::claims::HardcoreApproval,
+        verify::proof::only_the_movie_reaches,
+    };
     use top_host_api::{CoreSession, DebugError, EventError, HostEvent, HostEventKind, Probe};
 
     /// The DMA fixture standing in for catalogued content, which tests cannot
@@ -1465,13 +1468,24 @@ mod claims {
     }
 
     #[test]
-    fn verify_entry_is_refused_until_common_runtime_verify_lands() {
+    fn verify_takes_its_input_from_the_movie_only() {
         let mut session = qualified();
+        let peer = Some(session.claim_identity());
         assert!(matches!(
-            session.enter_integrity_claim(IntegrityClaim::Verify, None),
+            session.enter_integrity_claim(IntegrityClaim::Verify, peer),
             Err(DebugError::IntegrityOption(_))
         ));
-        assert_eq!(session.active_integrity_claim(), None);
+        let hold = session.enter_verify().unwrap();
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Verify)
+        );
+        assert!(session.submit_input(session.cut(), &pad(1)).is_err());
+        assert_eq!(
+            session.push_event(option(super::A7800_PORT_KEYS[1], "none")),
+            Err(EventError::Refused)
+        );
+        only_the_movie_reaches(&mut session, hold, &pad(1), true);
     }
 
     #[test]

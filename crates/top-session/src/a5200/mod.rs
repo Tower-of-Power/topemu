@@ -21,8 +21,10 @@ use top_host_api::{
 };
 
 use crate::{
-    Capture, FrameDigests, IntegrityClaim, NativeSession, SessionSystem, Surface,
+    Capture, FrameDigests, IntegrityClaim, NativeSession, SessionSystem, Surface, VerifyGate,
+    VerifyHold,
     system::{SAMPLE_RATE, stopped},
+    verify::{check_fed, check_live_event, port_error},
 };
 use present::Picture;
 #[cfg(test)]
@@ -62,6 +64,7 @@ pub type A5200Session = NativeSession<A5200>;
 type A5200Inspect = Inspect<A5200SharedObserver>;
 
 const TICK_RATE: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
+const VERIFY_CHEATS: &str = "Cheats are machine-altering and refused under Atari 5200 Verify.";
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
     layers: false,
@@ -380,7 +383,6 @@ impl A5200Session {
             || self.staging.firmware != FirmwareRole::Stock
             || self.staging.inspect.is_some()
             || self.staging.ahead.is_some()
-            || claim == IntegrityClaim::Verify
             || !self.staging.catalogued
             || self.staging.seed.is_user()
         {
@@ -392,7 +394,12 @@ impl A5200Session {
             {
                 return Err(DebugError::Refused);
             }
-            IntegrityClaim::Hardcore if peer.is_some() => return Err(DebugError::Refused),
+            IntegrityClaim::Hardcore | IntegrityClaim::Verify if peer.is_some() => {
+                return Err(DebugError::Refused);
+            }
+            IntegrityClaim::Verify if !self.cheats.is_empty() => {
+                return Err(DebugError::IntegrityOption(VERIFY_CHEATS));
+            }
             _ => {}
         }
         self.staging.rewind = None;
@@ -731,42 +738,9 @@ impl A5200Session {
     }
 }
 
-impl CoreSession for A5200Session {
-    fn info(&self) -> &CoreInfo {
-        &self.info
-    }
-    fn caps(&self) -> &SessionCaps {
-        &self.caps
-    }
-    fn av_info(&self) -> AvInfo {
-        let (width, height, aspect) = self.settings.0.geometry();
-        AvInfo {
-            width,
-            height,
-            aspect,
-            max_width: 456,
-            max_height: 262,
-            fps: ratio(3_579_545, 59_736),
-            sample_rate: ratio(48_000, 1),
-        }
-    }
-    fn options(&mut self) -> &mut dyn OptionSet {
-        &mut self.settings
-    }
-    fn ports(&mut self) -> &mut dyn PortSet {
-        self
-    }
-    fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
-    }
-    fn memory(&self) -> &dyn MemoryMap {
-        self
-    }
-    fn levels(&self) -> Option<&[Level]> {
-        Some(&[])
-    }
-
-    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+impl A5200Session {
+    /// An event from the player or from a movie, once its source is admitted.
+    fn accept_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         // Picture settings never reach the machine, so they apply during
         // replay and under a claim too.
         if let HostEventKind::Option { key, value } = &ev.kind {
@@ -810,6 +784,72 @@ impl CoreSession for A5200Session {
             _ => return Err(EventError::Unsupported),
         };
         self.submit(at, input)
+    }
+}
+
+impl VerifyGate for A5200Session {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        self.enter_integrity_claim(IntegrityClaim::Verify, None)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.active_integrity_claim())?;
+        match event.kind {
+            HostEventKind::PortDevice { port, device } => {
+                PortSet::set_device(self, port, device).map_err(port_error)
+            }
+            _ => self.accept_event(event),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
+    }
+}
+
+impl CoreSession for A5200Session {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+    fn caps(&self) -> &SessionCaps {
+        &self.caps
+    }
+    fn av_info(&self) -> AvInfo {
+        let (width, height, aspect) = self.settings.0.geometry();
+        AvInfo {
+            width,
+            height,
+            aspect,
+            max_width: 456,
+            max_height: 262,
+            fps: ratio(3_579_545, 59_736),
+            sample_rate: ratio(48_000, 1),
+        }
+    }
+    fn options(&mut self) -> &mut dyn OptionSet {
+        &mut self.settings
+    }
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+    fn levels(&self) -> Option<&[Level]> {
+        Some(&[])
+    }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        check_live_event(self.active_integrity_claim(), &ev.kind, &[])?;
+        self.accept_event(ev)
     }
 
     fn run_frame<'frame>(

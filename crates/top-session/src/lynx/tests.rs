@@ -209,6 +209,18 @@ fn claimed() -> LynxSession {
 }
 
 #[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    let mut session = session(TIMER_PROGRAM);
+    assert!(session.enter_verify().is_err());
+    session.gate.enter(IntegrityClaim::Verify);
+    let input = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    crate::verify::proof::only_the_movie_reaches(&mut session, VerifyHold::mint(), &input, false);
+}
+
+#[test]
 fn lynx_claim_refuses_cheats_and_debug_write() {
     let mut session = claimed();
     let patches = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {

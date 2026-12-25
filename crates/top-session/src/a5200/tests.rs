@@ -265,6 +265,48 @@ fn claim_dispatch_requires_eligible_cold_identity() {
 }
 
 #[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    let qualified = || {
+        let mut session = fixture();
+        session.staging.firmware = FirmwareRole::Stock;
+        session.staging.catalogued = true;
+        session
+    };
+    let mut session = qualified();
+    let peer = Some(session.boot_identity().unwrap());
+    assert_eq!(
+        session.enter_integrity_claim(IntegrityClaim::Verify, peer),
+        Err(DebugError::Refused)
+    );
+    let mut cheated = qualified();
+    let _ = cheated.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x80,
+            value: 1,
+        },
+    ]));
+    assert!(cheated.enter_verify().is_err());
+    assert_eq!(cheated.active_integrity_claim(), None);
+
+    let hold = session.enter_verify().unwrap();
+    // An observer that stops nothing stays allowed.
+    assert_eq!(session.inspect(true, None), Ok(()));
+    assert_eq!(
+        session.inspect(true, Some(0xb000)),
+        Err(DebugError::Refused)
+    );
+    session.detach_inspect();
+    let input = HostEventKind::Atari5200(ControllerInput {
+        port: 0,
+        axes: [10, 20],
+        keys: 0,
+        lower_fire: true,
+        upper_fire: false,
+    });
+    crate::verify::proof::only_the_movie_reaches(&mut session, hold, &input, false);
+}
+
+#[test]
 fn presentation_is_downstream_of_native_evidence() {
     let mut reference = fixture();
     let mut full = fixture();

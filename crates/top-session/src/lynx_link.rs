@@ -24,11 +24,12 @@ use top_state::{HashCache, Scratch, StateHash, xxh64};
 
 use crate::{
     IntegrityClaim, IntegrityGate, LynxInitialSaves, LynxLaunchError, LynxManifestData,
-    LynxPresentation, LynxSaveStore, SaveWrite, WriteAck,
+    LynxPresentation, LynxSaveStore, SaveWrite, VerifyGate, VerifyHold, WriteAck,
     lynx::{LYNX_FRAME_CUT, parse_rotation},
     persistence::SaveRam,
     state::positional_error,
     system::stopped,
+    verify::{check_fed, check_live, check_live_event, port_error},
 };
 
 mod netplay;
@@ -707,13 +708,24 @@ impl LynxLinkSession {
     /// # Errors
     /// Refuses missing seats, playback overrides and invalid or full input queues.
     pub fn submit_pad(&mut self, seat: LynxSeat, at: Time, buttons: u16) -> Result<(), EventError> {
+        check_live(self.active_integrity_claim())?;
+        self.accept_pad(seat, at, buttons)
+    }
+
+    /// [`Self::submit_pad`] for the player or for a movie.
+    fn accept_pad(&mut self, seat: LynxSeat, at: Time, buttons: u16) -> Result<(), EventError> {
         let presentation = self.presentation(seat).ok_or(EventError::Unsupported)?;
         let (flipped, left_hand, _) = self
             .system
             .lynx_link_display_flags(seat)
             .ok_or(EventError::Unsupported)?;
         let (buttons, pause) = map_pad(presentation, buttons, flipped, left_hand);
-        self.submit_contacts(seat, at, buttons, pause)
+        submit_input(
+            &mut self.system,
+            seat,
+            at,
+            LynxInput::Pad { buttons, pause },
+        )
     }
 
     /// Submit physical pad contacts before Suzy's LEFTHAND wiring.
@@ -727,9 +739,7 @@ impl LynxLinkSession {
         buttons: u8,
         pause: bool,
     ) -> Result<(), EventError> {
-        if self.active_integrity_claim() == Some(IntegrityClaim::Verify) {
-            return Err(EventError::Refused);
-        }
+        check_live(self.active_integrity_claim())?;
         submit_input(
             &mut self.system,
             seat,
@@ -1208,6 +1218,74 @@ fn submit_input(
         })
 }
 
+impl LynxLinkSession {
+    /// An event from the player or from a movie, once its source is admitted.
+    fn accept_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        let cut = self.cut();
+        let at = ev.at.unwrap_or(cut);
+        match ev.kind {
+            HostEventKind::Pad { port, buttons } => {
+                let seat = usize::try_from(port)
+                    .ok()
+                    .filter(|&index| index < self.seats.len())
+                    .map(|index| LynxSeat::ALL[index])
+                    .ok_or(EventError::Unsupported)?;
+                self.accept_pad(seat, at, buttons)
+            }
+            HostEventKind::Option { key, value } if at == cut => {
+                if key == LYNX_LINK_AUDIO_FOCUS_KEY {
+                    if value == "next" {
+                        self.cycle_audio_focus();
+                        return Ok(());
+                    }
+                    if value == "prev" {
+                        let count = self.seats.len();
+                        self.focus = LynxSeat::ALL[(self.focus.index() + count - 1) % count];
+                        return Ok(());
+                    }
+                    let seat = parse_lynx_seat_key(&value).ok_or(EventError::Unsupported)?;
+                    return self.set_audio_focus(seat);
+                }
+                if let Some(suffix) = key.strip_prefix("lynx.link.rotation.") {
+                    let seat = parse_lynx_seat_key(suffix).ok_or(EventError::Unsupported)?;
+                    let rotation = parse_rotation(&value).ok_or(EventError::Unsupported)?;
+                    let mut presentation =
+                        self.presentation(seat).ok_or(EventError::Unsupported)?;
+                    presentation.rotation = rotation;
+                    return self.set_presentation(seat, presentation);
+                }
+                Err(EventError::Unsupported)
+            }
+            _ => Err(EventError::Unsupported),
+        }
+    }
+}
+
+impl VerifyGate for LynxLinkSession {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        self.enter_integrity_claim(IntegrityClaim::Verify)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.active_integrity_claim())?;
+        match event.kind {
+            HostEventKind::PortDevice { port, device } => {
+                PortSet::set_device(self, port, device).map_err(port_error)
+            }
+            _ => self.accept_event(event),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
+    }
+}
+
 impl CoreSession for LynxLinkSession {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -1251,43 +1329,8 @@ impl CoreSession for LynxLinkSession {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
-        let cut = self.cut();
-        let at = ev.at.unwrap_or(cut);
-        match ev.kind {
-            HostEventKind::Pad { port, buttons } => {
-                let seat = usize::try_from(port)
-                    .ok()
-                    .filter(|&index| index < self.seats.len())
-                    .map(|index| LynxSeat::ALL[index])
-                    .ok_or(EventError::Unsupported)?;
-                self.submit_pad(seat, at, buttons)
-            }
-            HostEventKind::Option { key, value } if at == cut => {
-                if key == LYNX_LINK_AUDIO_FOCUS_KEY {
-                    if value == "next" {
-                        self.cycle_audio_focus();
-                        return Ok(());
-                    }
-                    if value == "prev" {
-                        let count = self.seats.len();
-                        self.focus = LynxSeat::ALL[(self.focus.index() + count - 1) % count];
-                        return Ok(());
-                    }
-                    let seat = parse_lynx_seat_key(&value).ok_or(EventError::Unsupported)?;
-                    return self.set_audio_focus(seat);
-                }
-                if let Some(suffix) = key.strip_prefix("lynx.link.rotation.") {
-                    let seat = parse_lynx_seat_key(suffix).ok_or(EventError::Unsupported)?;
-                    let rotation = parse_rotation(&value).ok_or(EventError::Unsupported)?;
-                    let mut presentation =
-                        self.presentation(seat).ok_or(EventError::Unsupported)?;
-                    presentation.rotation = rotation;
-                    return self.set_presentation(seat, presentation);
-                }
-                Err(EventError::Unsupported)
-            }
-            _ => Err(EventError::Unsupported),
-        }
+        check_live_event(self.active_integrity_claim(), &ev.kind, &[])?;
+        self.accept_event(ev)
     }
 
     fn run_frame<'frame>(
@@ -1533,6 +1576,41 @@ mod tests {
                 .is_none()
         );
         assert!(session.seats.iter().all(|host| host.staged.is_none()));
+    }
+
+    #[test]
+    fn verify_takes_its_input_from_the_movie_only() {
+        let image = fixture();
+        let cart = fixture_cart(&image);
+        let seats = [LynxSeat::A, LynxSeat::B].map(|_| LynxLinkSeatBoot {
+            cart: &cart,
+            image_sha256: Sha256::digest(&image).into(),
+            config: LynxConfig::default(),
+            boot: None,
+            initial: LynxInitialSaves::default(),
+        });
+        let mut session = LynxLinkSession::boot(seats, LynxSeat::A, None, NonZeroU64::MIN).unwrap();
+        // The synthetic cartridge is not a verified one.
+        assert!(session.enter_verify().is_err());
+        session.gate.enter(IntegrityClaim::Verify);
+        for seat in [LynxSeat::A, LynxSeat::B] {
+            let cut = session.cut();
+            assert_eq!(session.submit_pad(seat, cut, 1), Err(EventError::Refused));
+            assert_eq!(
+                session.submit_contacts(seat, cut, 1, false),
+                Err(EventError::Refused)
+            );
+        }
+        let input = HostEventKind::Pad {
+            port: 1,
+            buttons: 1,
+        };
+        crate::verify::proof::only_the_movie_reaches(
+            &mut session,
+            VerifyHold::mint(),
+            &input,
+            false,
+        );
     }
 
     #[test]
