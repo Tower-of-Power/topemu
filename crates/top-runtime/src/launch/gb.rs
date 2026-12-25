@@ -52,7 +52,10 @@ use top_host_api::{
     OptionCategory, OptionDef, OptionSet, OptionValue, PortSet, Probe, ResetKind, RunControl,
     RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time,
 };
-use top_session::{WriteAck, gb::GbSession};
+use top_session::{
+    WriteAck,
+    gb::{GbBootFirmware, GbSession},
+};
 
 /// Default deterministic cold-boot power-on seed (ADR-0025 §6).
 pub const DEFAULT_SEED: u64 = GbConfig::DEFAULT_SEED;
@@ -127,13 +130,14 @@ pub(crate) fn console(session: &GbSession) -> Option<Console> {
     if session.has_rtc_inputs() || session.has_unrecordable_peripheral() {
         return None;
     }
-    let firmware = match session.boot_firmware()? {
-        None => Vec::new(),
-        Some((digest, size)) => vec![Medium {
+    let firmware = match session.boot_firmware() {
+        GbBootFirmware::Unknown => return None,
+        GbBootFirmware::None => Vec::new(),
+        GbBootFirmware::Image { sha256, bytes } => vec![Medium {
             role: BOOT_ROM.into(),
             scheme: DigestScheme::Sha256,
-            digest,
-            size,
+            digest: sha256,
+            size: bytes,
         }],
     };
     let cart = session.system().gb_cart();

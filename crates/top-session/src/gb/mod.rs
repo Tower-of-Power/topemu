@@ -45,6 +45,17 @@ use top_host_api::{
 use crate::{FrameDigests, IntegrityClaim, IntegrityGate, debug::gb_apu::ApuTap};
 use video::{Capture, Display, Picture};
 
+/// Identity of the boot ROM supplied at launch (ADR-0042 §2.4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GbBootFirmware {
+    /// Built via `from_system` without boot ROM bytes; cannot produce a manifest.
+    Unknown,
+    /// Deterministic handover: no boot ROM image was executed.
+    None,
+    /// SHA-256 digest and byte length of the boot ROM image.
+    Image { sha256: [u8; 32], bytes: u64 },
+}
+
 /// Standalone Game Boy family execution, including canonical A/V prefix.
 pub struct GbSession {
     system: System<Gb>,
@@ -64,11 +75,8 @@ pub struct GbSession {
     prediction: Option<Box<Prediction>>,
     rewind: Option<crate::history::History<top_core::gb::Machine>>,
     barcode_rewind: Vec<(Time, top_core::gb::BarcodeBoyState)>,
-    /// SHA-256 and byte length of the boot ROM supplied at launch.
-    /// `Some(None)` is deterministic handover (no boot ROM image); `None`
-    /// means `from_system` did not receive the boot ROM bytes and cannot
-    /// produce a replay manifest (ADR-0042 §2.4).
-    boot_firmware: Option<Option<([u8; 32], u64)>>,
+    /// Identity of the boot ROM supplied at launch (ADR-0042 §2.4).
+    boot_firmware: GbBootFirmware,
     rtc: RtcInputs,
     saves: saves::Saves,
     writer_epoch: Option<u64>,
@@ -115,34 +123,37 @@ impl GbSession {
         let boot_firmware = Self::boot_firmware_of(&config.boot);
         System::gb_power_on(config, rom, None, instance).map(|system| {
             let mut session = Self::from_system(system);
-            session.boot_firmware = Some(boot_firmware);
+            session.boot_firmware = boot_firmware;
             session
         })
     }
 
     /// SHA-256 digest and byte length of the boot ROM image in `boot`, or
-    /// `None` for deterministic handover.
+    /// [`GbBootFirmware::None`] for deterministic handover.
     #[must_use]
-    pub fn boot_firmware_of(boot: &top_core::gb::BootSource) -> Option<([u8; 32], u64)> {
+    pub fn boot_firmware_of(boot: &top_core::gb::BootSource) -> GbBootFirmware {
         use sha2::Digest as _;
         let bytes = match boot {
             top_core::gb::BootSource::Official(bytes)
             | top_core::gb::BootSource::Open(bytes)
             | top_core::gb::BootSource::TestStub(bytes) => bytes,
-            top_core::gb::BootSource::DeterministicHandover => return None,
+            top_core::gb::BootSource::DeterministicHandover => return GbBootFirmware::None,
         };
-        Some((sha2::Sha256::digest(bytes).into(), bytes.len() as u64))
+        GbBootFirmware::Image {
+            sha256: sha2::Sha256::digest(bytes).into(),
+            bytes: bytes.len() as u64,
+        }
     }
 
     /// Record the boot ROM image identity for a session built via
     /// [`Self::from_system`], enabling replay manifests for non-handover boots.
-    pub fn record_boot_firmware(&mut self, firmware: Option<([u8; 32], u64)>) {
-        self.boot_firmware = Some(firmware);
+    pub fn record_boot_firmware(&mut self, firmware: GbBootFirmware) {
+        self.boot_firmware = firmware;
     }
 
-    /// Boot ROM SHA-256 and byte length if known. `Some(None)` is handover.
+    /// Boot ROM identity if known.
     #[must_use]
-    pub const fn boot_firmware(&self) -> Option<Option<([u8; 32], u64)>> {
+    pub const fn boot_firmware(&self) -> GbBootFirmware {
         self.boot_firmware
     }
 
@@ -198,8 +209,11 @@ impl GbSession {
             GbPalette::Green
         };
         let save_key = saves::filename(&system);
-        let boot_firmware =
-            (system.gb_firmware().1 == BootClass::DeterministicHandover).then_some(None);
+        let boot_firmware = if system.gb_firmware().1 == BootClass::DeterministicHandover {
+            GbBootFirmware::None
+        } else {
+            GbBootFirmware::Unknown
+        };
         Self {
             system,
             states,
