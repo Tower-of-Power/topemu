@@ -353,6 +353,7 @@ pub trait UartEndpoint {
 impl UartEndpoint for () {
     fn on_tx(&mut self, _at: MasterCycle, _frame: UartFrame) {}
 
+    /// Detached SC is pulled up, so CTS is not asserted.
     fn cts_low(&self) -> bool {
         false
     }
@@ -1221,7 +1222,12 @@ impl Sio {
                 let internal = self.internal();
                 let old_control = self.control;
                 let busy = self.remaining != 0 || self.multi_busy() || self.multi_start;
-                let next = merge(self.control | (u16::from(busy) * START));
+                let raw_next = merge(self.control);
+                let next = if raw_next & UART_MODE == UART_MODE {
+                    raw_next
+                } else {
+                    merge(self.control | (u16::from(busy) * START))
+                };
                 self.control = next & Self::control_mask(next);
                 if self.mode() != mode || (mode.width() != 0 && self.internal() != internal) {
                     self.cancel();
@@ -1825,5 +1831,30 @@ mod tests {
             UART_RX_EMPTY
         );
         assert!(sio.valid(3));
+    }
+
+    #[test]
+    fn uart_mode_switch_from_busy_normal_or_multi_does_not_force_8bit() {
+        // Case 1: busy Normal8 (`remaining != 0`, `control` bit 7 is 0).
+        let mut sio = Sio::COLD;
+        write_at(&mut sio, 0, 0x128, Size::Word, 0x0081);
+        assert_eq!(sio.mode(), Mode::Normal8);
+        assert_ne!(sio.remaining, 0);
+        assert_eq!(sio.control & UART_DATA_8BIT, 0);
+        write_at(&mut sio, 1, 0x129, Size::Byte, 0x30);
+        assert_eq!(sio.mode(), Mode::Uart);
+        assert_eq!(read_peek_half(&sio, 0x128) & UART_DATA_8BIT, 0);
+        assert!(sio.valid(1));
+
+        // Case 2: pending Multiplayer round (`multi_start == true`, `control` bit 7 is 0).
+        let mut sio = Sio::COLD;
+        write_at(&mut sio, 0, 0x128, Size::Word, 0x2080);
+        assert_eq!(sio.mode(), Mode::Multi);
+        assert!(sio.multi_start);
+        assert_eq!(sio.control & UART_DATA_8BIT, 0);
+        write_at(&mut sio, 1, 0x129, Size::Byte, 0x30);
+        assert_eq!(sio.mode(), Mode::Uart);
+        assert_eq!(read_peek_half(&sio, 0x128) & UART_DATA_8BIT, 0);
+        assert!(sio.valid(1));
     }
 }
