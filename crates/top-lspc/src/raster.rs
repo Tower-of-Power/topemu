@@ -223,9 +223,7 @@ pub(crate) fn deadline_with_stop(grid: BoardGrid, at: u64, dots: u64, timer_stop
         return deadline(grid, at, dots);
     }
     let start_dot = at / grid.dot();
-    advance_active_dots(grid, start_dot, dots)
-        .checked_mul(grid.dot())
-        .unwrap_or(u64::MAX)
+    advance_active_dots(grid, start_dot, dots).saturating_mul(grid.dot())
 }
 
 /// Returns the dot index on which the `dots`-th active decrement completes,
