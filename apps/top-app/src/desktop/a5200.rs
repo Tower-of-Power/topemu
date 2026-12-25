@@ -829,5 +829,20 @@ mod tests {
             card_area_option(&settings, game, "intv-hand", DevicePath::port(0)),
             None
         );
+        // Console paths have no per-port suffix; socket paths append each socket.
+        assert_eq!(
+            card_port_key("odyssey2-keyboard", DevicePath::CONSOLE),
+            None
+        );
+        assert_eq!(
+            card_port_key(
+                "jag-keypad",
+                DevicePath {
+                    port: 0,
+                    sockets: [2, 0, 0],
+                }
+            ),
+            Some("card.jag-keypad.0-2".into())
+        );
     }
 }

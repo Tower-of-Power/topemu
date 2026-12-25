@@ -476,7 +476,7 @@ impl Keypad {
         };
         if path != self.path {
             actions.extend(self.release());
-            self.area.moving = false;
+            self.area = AreaEdit::default();
             self.path = path;
         }
         let mut pressed = None;
@@ -652,7 +652,7 @@ impl Keypad {
                 let chosen = self.path == path;
                 if ui.selectable_label(chosen, device_name(path)).clicked() && !chosen {
                     actions.extend(self.release());
-                    self.area.moving = false;
+                    self.area = AreaEdit::default();
                     self.path = path;
                 }
             }
@@ -1330,5 +1330,20 @@ mod tests {
         assert!((inner.top() - 120.).abs() < 0.001);
         assert!((inner.right() - 200.).abs() < 0.001);
         assert!((inner.bottom() - 380.).abs() < 0.001);
+        assert_eq!(
+            CardArea {
+                left: 800,
+                top: 999,
+                right: 400,
+                bottom: 50,
+            }
+            .clamped(),
+            CardArea {
+                left: 800,
+                top: 950,
+                right: 150,
+                bottom: 0,
+            }
+        );
     }
 }

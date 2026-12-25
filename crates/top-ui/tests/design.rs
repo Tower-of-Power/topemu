@@ -7323,6 +7323,10 @@ fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
         for name in ["1", "0", "#"] {
             shown.node(Role::Button, name);
         }
+        assert_eq!(
+            shown.find(Role::CheckBox, "Keys on the picture").is_some(),
+            overlay
+        );
         shown.dump(scene);
     }
 }
