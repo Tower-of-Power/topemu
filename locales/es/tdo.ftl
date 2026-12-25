@@ -23,7 +23,7 @@ option-tdo-interlace-single = Campo único
 
 # Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
 option-tdo-execution = Perfil de ejecución
-    .help = Jugar es más rápido y es la opción para jugar. Exacto sigue paso a paso la temporización del hardware, es mucho más lento y se requiere para el depurador y las acreditaciones de integridad. Cada perfil tiene sus propias ranuras de estado. Se aplica al abrir el juego.
+    .help = Jugar es más rápido y es la opción para jugar, pero una imagen puede aparecer un campo antes o después. Exacto sigue paso a paso la temporización del hardware, es mucho más lento y se requiere para el depurador y las acreditaciones de integridad. Cada perfil tiene sus propias ranuras de estado. Se aplica al abrir el juego.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-tdo-execution-exact = Exacto
 # Context: Execution profile choice, also shown in the board's status detail.

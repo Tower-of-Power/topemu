@@ -584,15 +584,22 @@ measured under 12.5 ms per field, through the real runtime with rewind on.
 Exact stays selectable for good.
 
 Amended 2026-12-25, under the decisions the owner delegated. Play is the
-desktop default. Exact was the only profile the desktop could start, it costs
-about 1.6 to 1.75 times Play on the two measured scenes, and it ran the
-owner's discs at about 80% speed. The measurement on the target machine is the
-owner's own play, instead of a figure taken before the switch, and the 12.5 ms
-goal stays open as speed work. This does not claim that the four checks have
-passed: Hardcore, Ranked and Verify stay refused on Play. Exact stays
-selectable for good, globally and per game. States of the two profiles are kept
-in separate slot files. The default is one constant in the desktop launch code,
-so the switch can be reverted by changing it.
+desktop default. Exact was the only profile the desktop could start, and it
+costs about 1.6 to 1.75 times Play on the two measured scenes.
+
+- *Checks 1 and 3* passed before the switch ([#4265], [#2685]).
+- *Checks 2 and 4*, the checkpoint pictures and the PCM length and gaps, have
+  no documented result yet. They run after the switch.
+- *The p99 on the target machine* is replaced by the owner's own play. The
+  12.5 ms goal stays open as speed work.
+
+The default is one constant in the desktop launch code. It goes back to Exact
+if check 2 or 4 fails. Exact stays selectable for good, globally and per game,
+and the state slots of the two profiles are separate files. Hardcore, Ranked
+and Verify stay refused on Play.
+
+[#4265]: https://github.com/Tower-of-Power/topemu/pull/4265
+[#2685]: https://github.com/Tower-of-Power/topemu/pull/2685
 
 #### Order of implementation
 
