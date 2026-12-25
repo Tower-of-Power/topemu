@@ -314,7 +314,7 @@ fn holds(session: &mut NeoGeoSession, state: &[u8]) -> bool {
 fn history_and_old_ring_agree() {
     for board in [Board::Mvs, Board::Aes] {
         let mut session = match board {
-            Board::Mvs => boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
+            Board::Mvs => boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL)),
             Board::Aes => boot_aes(),
         };
         let len = session.positional_len();
