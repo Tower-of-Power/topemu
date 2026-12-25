@@ -1025,7 +1025,7 @@ fn declared_keys_appear_on_the_page_without_a_session() {
     assert!(!page.keys[0].rows[0].analog);
 
     // ColecoVision opens without a session and offers both 12-key pads.
-    open_system_controls(&mut app, System::ColecoVision);
+    open_system_controls(&mut app, System::Coleco);
     let page = app.controls_page();
     assert_eq!(page.keys.len(), 2);
     assert_eq!(page.keys[0].rows.len(), 12);

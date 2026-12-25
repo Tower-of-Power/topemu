@@ -7489,7 +7489,7 @@ fn the_controls_page_shows_a_clickable_key_panel_above_the_key_list() {
         SettingsWindow,
     };
 
-    let options = top_runtime::RuntimeOptions::new(Vec::new());
+    let options = GalleryOptions(Vec::new(), Vec::new());
     let global = BTreeMap::new();
     let per_game = BTreeMap::new();
     let key_rows: Vec<_> = top_session::intv::KEYS
@@ -7546,15 +7546,17 @@ fn the_controls_page_shows_a_clickable_key_panel_above_the_key_list() {
         audio_latency: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
+        achievements: None,
+        libretro: None,
     };
-    let open = gallery.page([], |ui| {
-        let button = ui.button("Settings");
-        window.open_controls_for(&button, System::Intellivision);
-    });
-    let _ = open;
     let mut pass = |events: Option<UiEvent>| {
         gallery.page(events, |ui| {
-            let _ = window.show(ui.ctx(), &model);
+            let button = ui.button("Settings");
+            if !window.is_open() {
+                window.open_controls_for(&button, System::Intellivision);
+            }
+            let _ = window.show(ui, &model);
         })
     };
     pass(None);
