@@ -16,10 +16,10 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::snes::{
-    Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, SnesDebugExt, SnesExt,
-    SnesInputExt, SnesStateExt, StopOutcome, XBAND_SRAM_BYTES, XbandFirmwareInput,
-    XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
-    snes_xband_digest_firmware, snes_xband_synthetic_rom,
+    Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, RtcBootPolicy,
+    SnesDebugExt, SnesExt, SnesInputExt, SnesStateExt, StopOutcome, XBAND_SRAM_BYTES,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy,
+    cart::Mapper, snes_xband_digest_firmware, snes_xband_synthetic_rom,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AchievementConsole, AchievementMemory, AudioSink,
@@ -2012,6 +2012,8 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
 
     let mut session = boot();
     session.keep_rtc(1000);
+    let mut start = session.new_slot();
+    session.save_slot(&mut start).unwrap();
     assert_eq!(session.rtc_write(1000, false), None);
     let _ = step_field(&mut session, ExecutionPhase::Retained);
     let set = session.rtc_write(1010, false).unwrap();
@@ -2019,6 +2021,9 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
         (set.record.nibbles[0], set.stamp, set.generation),
         (5, 1010, 1)
     );
+    // The answer to an older write leaves this one open.
+    session.confirm_rtc_flushed(set.generation - 1);
+    assert_eq!(session.rtc_write(1010, false), Some(set));
     session.confirm_rtc_flushed(set.generation);
     for _ in 0..61 {
         let _ = step_field(&mut session, ExecutionPhase::Retained);
@@ -2040,4 +2045,21 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
     let _ = step_field(&mut other, ExecutionPhase::Retained);
     let loaded = other.rtc_write(9000, true).unwrap();
     assert_eq!((loaded.record.nibbles[0], loaded.stamp), (6, 9000));
+
+    // Back to the start: the seconds since then are given back.
+    session.load_slot(&mut start).unwrap();
+    assert_eq!(session.rtc_write(8300, true), None);
+    let _ = step_field(&mut session, ExecutionPhase::Retained);
+    let again = session.rtc_write(8300, true).unwrap();
+    assert_eq!((again.record.nibbles[0], again.stamp), (5, 1010));
+
+    // Peers whose clocks start differently cannot play together.
+    let here = session.peer_identity(false);
+    let mut there = here.clone();
+    assert_eq!(here.compatible_with(&there), Ok(()));
+    there.rtc_boot = Some(RtcBootPolicy::FixedEpoch);
+    assert_eq!(
+        here.compatible_with(&there),
+        Err(SnesNetplayMismatch::Clock)
+    );
 }

@@ -2041,7 +2041,8 @@ impl RtcPersistRecord {
     /// The same clock with its date replaced by `now`, at the beginning of that
     /// second. The settings stay, `LOST` is cleared. The RTC-4513 keeps two
     /// digits of the year. The S-RTC holds no year after 2599, so it takes its
-    /// last second for a later date.
+    /// last second for a later date. With `CAL/HW` = 0 the date cells of the
+    /// RTC-4513 are the game's own memory, so only the time of day changes.
     #[must_use]
     pub fn with_date(mut self, now: CivilTime) -> Self {
         let mut date = now.civil();
@@ -2056,10 +2057,15 @@ impl RtcPersistRecord {
         };
         let [year, century] = [date.year % 100, date.year / 100].map(|n| n.to_le_bytes()[0]);
         let n = &mut self.nibbles;
-        for (index, value) in [(0, date.second), (2, date.minute), (4, hour), (6, date.day)] {
+        for (index, value) in [(0, date.second), (2, date.minute), (4, hour)] {
             set_bcd(n, index, 15, value);
         }
         n[5] |= pm;
+        self.subsecond_ticks = 0;
+        if !sharp && n[13] & 2 == 0 {
+            return self;
+        }
+        set_bcd(n, 6, 15, date.day);
         if sharp {
             n[8] = date.month;
             set_bcd(n, 9, 15, year);
@@ -2069,7 +2075,6 @@ impl RtcPersistRecord {
             set_bcd(n, 10, 15, year);
         }
         n[12] = date.weekday;
-        self.subsecond_ticks = 0;
         self
     }
 

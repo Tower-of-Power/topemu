@@ -377,13 +377,13 @@ fn a_date_goes_into_the_cells_of_each_clock() {
     );
     // 12-hour mode, no calendar, an interrupt setting and `LOST` with a phase.
     kept.nibbles[1] |= 8;
-    kept.nibbles[13..].copy_from_slice(&[0, 9, 0]);
+    kept.nibbles[6..].copy_from_slice(&[9, 8, 7, 6, 5, 4, 3, 0, 9, 0]);
     kept.subsecond_ticks = 77;
     for (hour, cells) in [(0, [2, 1]), (9, [9, 0]), (12, [2, 5]), (23, [1, 5])] {
         let set = kept.with_date(civil(2024, 3, 1, hour, 34, 56));
         assert_eq!(set.nibbles[4..6], cells, "{hour}");
         assert_eq!(set.nibbles[..4], [6, 5, 4, 3]);
-        assert_eq!(set.nibbles[13..], [0, 9, 0]);
+        assert_eq!(set.nibbles[6..], [9, 8, 7, 6, 5, 4, 3, 0, 9, 0]);
         assert_eq!(set.subsecond_ticks, 0);
         assert!(set.valid_for(epson));
     }
