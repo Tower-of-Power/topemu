@@ -3,7 +3,8 @@
 
 use alloc::vec::Vec;
 
-/// SHA-1 of the full 128 KiB image.
+/// SHA-1 of the full 128 KiB image, version 2. Name the version in `firmware.rs`
+/// too when the image changes: savestates and movies are bound to it.
 pub const OPEN_BOOT_SHA1: &str = "3b40a1dd29970ca56a07356a2a0dc11f2e0eab3a";
 
 const IMAGE_LEN: usize = 0x2_0000;

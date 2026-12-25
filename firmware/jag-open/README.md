@@ -22,7 +22,7 @@ When the first byte and the longs at `$800400`, `$800404` and `$800408` are all 
 - entry `$802000`;
 - flags 0.
 
-Both Stubulator ROMs do the same for a program in their cartridge window: they write `$1865` and jump to `$802000` without reading a header (read in both images). A cartridge that needs another width cannot say so here (U-2833). If the long at `$802000` is `$FFFFFFFF` too, the ROM reports that there is no cartridge.
+Both Stubulator ROMs do the same for a program in their cartridge window: they write `$1865` and jump to `$802000` without reading a header (read in both images). An image of a cartridge with a narrower ROM cannot say so here: the first instruction, and every read after it, would be wrong, and the cartridge would not start. The way out is the whole image, whose header says the width (U-2833). If the long at `$802000` is `$FFFFFFFF` too, the ROM reports that there is no cartridge.
 
 Without this rule the byte `$FF` would mean a 64-bit bus and the entry would be `$FFFFFFFF`.
 

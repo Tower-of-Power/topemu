@@ -266,7 +266,10 @@ resident:
 | D7 = MEMCON1 for the cartridge. Returns A5 = entry, D5 = flags and
 | D4 = 0 start, 1 nothing there, 2 no program at the entry, 3 GPU block only.
 | A header that is $FF throughout says nothing, so the 32-bit bus and the
-| standard entry address apply, and D7 changes to match.
+| standard entry address apply, and D7 changes to match. An image from a
+| cartridge with a narrower ROM would read wrong from its first instruction,
+| and nothing here can tell. The way out is the whole image, whose header
+| gives the width (U-2833).
 probe:
     move.w  #CART_BUS,MEMCON1
     moveq   #-1,%d2

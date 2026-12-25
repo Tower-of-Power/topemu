@@ -20,8 +20,17 @@
 //!    started as any cartridge. The `$FF` stands for erased ROM, as in Atari's
 //!    unencrypted test cartridges, and never for bytes of the dump. TopEmu's
 //!    own boot ROM works that way, and `firmware/jag-open/README.md` has its
-//!    rule for the bus width and the entry address (U-2833). The Stubulators
-//!    take the upload, entered at the same address on the same 32-bit bus.
+//!    rule for the bus width and the entry address (U-2833).
+//!
+//!    The Stubulators keep the upload, because it is how they run such a
+//!    cartridge without anyone at the console. Both ROMs have a path that sets
+//!    MEMCON1 to `$1865` and jumps to `$802000` without reading a header, but
+//!    only when a controller button is held at power-on (`$E00030` in '93,
+//!    `$E00064` in '94, both to `$E01BFA`). Otherwise the ROM ignores the
+//!    fitted cartridge and waits in its monitor for the host to start the
+//!    program. The image is fitted from power-on either way, and the ready PC
+//!    stands for that host command. `inference`: from a disassembly of each
+//!    dump.
 //! 3. An image that straddles a region, or overlaps the boot header, is
 //!    refused.
 //!

@@ -30,4 +30,4 @@ List the longs at `$400` and `$404` over a library of whole images, by hash.
 
 ## Current implementation choice
 
-With a header that is `$FF` throughout, the open boot ROM uses the 32-bit bus at the slowest speed, the entry `$802000` and flags 0. The rule has no per-game exception.
+With a header that is `$FF` throughout, the open boot ROM uses the 32-bit bus at the slowest speed, the entry `$802000` and flags 0. The rule has no per-game exception. An image that lost another width reads wrong from its first instruction, and the whole image is the way out.
