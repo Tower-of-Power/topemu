@@ -871,6 +871,7 @@ enum Pending {
     ImportPceSave,
     /// What the running console was given for the slot with this place.
     MemoryCard(usize, top_runtime::save_units::Choice),
+    MemoryCardImage(usize),
     /// The card that was in the slot before. The answer to the new one counts.
     MemoryCardOut,
     ExportMemoryCard(PathBuf),
@@ -2039,6 +2040,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::ToggleMemoryCards => self.toggle_memory_cards(),
             ShellCommand::MemoryCard(id, action) => self.memory_card(id, action, window)?,
             ShellCommand::ScanEreaderCard => self.choose_ereader_card(window)?,
             ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,

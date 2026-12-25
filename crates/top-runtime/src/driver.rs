@@ -536,6 +536,7 @@ fn setup<S: RuntimeSession + 'static>(
         saves,
         media,
         pce_save_dir: None,
+        loaded_thumb: None,
         cheats: None,
         rewind,
         rewind_guard: CaptureGuard::default(),
@@ -645,6 +646,9 @@ struct Driver<'a> {
     /// The declared save media. A family has these or `saves`.
     media: Option<SaveMedia>,
     pce_save_dir: Option<PathBuf>,
+    /// Thumbnail of the last loaded slot, kept as a `wrap_slot` fallback until
+    /// a field runs, the timeline rewinds or resets, or another state loads.
+    loaded_thumb: Option<Vec<u8>>,
     cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
     rewind_guard: CaptureGuard,
@@ -1174,6 +1178,22 @@ impl Driver<'_> {
         result
     }
 
+    /// Gives a detached medium its file again. The next poll writes it, and a
+    /// file that another session still has detaches it once more.
+    fn keep_save(&mut self, id: top_host_api::SaveId) -> Result<(), CommandError> {
+        let unsupported = || CommandError::State(StateError::Unsupported);
+        let set = self.session.saves().ok_or_else(unsupported)?;
+        let image = set.image(id).ok_or_else(unsupported)?.to_vec();
+        if set.detached(id).is_none() {
+            return Ok(());
+        }
+        if self.media.is_some() && set.keep(id, &image) {
+            Ok(())
+        } else {
+            Err(unsupported())
+        }
+    }
+
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
         self.session
             .presenter_session()
@@ -1350,6 +1370,7 @@ impl Driver<'_> {
                     .map(|image| Reply::State(image.to_vec()))
                     .ok_or(CommandError::State(StateError::Unsupported));
             }
+            Command::KeepSave(id) => self.keep_save(id)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::CapturePcfxAudioCd(enable) => self
@@ -1441,6 +1462,7 @@ impl Driver<'_> {
                     return Err(CommandError::State(StateError::Refused));
                 }
                 self.session.undo_user_load().map_err(CommandError::State)?;
+                self.loaded_thumb = None;
                 self.after_load();
             }
             Command::Rewind { fields } => {
@@ -1766,6 +1788,7 @@ impl Driver<'_> {
             input.observe_devices([ports.device(0), ports.device(1)]);
         }
         if reset {
+            self.loaded_thumb = None;
             if let Some(input) = &self.io.input {
                 input.clear_gun_pulses();
             }
@@ -2125,6 +2148,7 @@ impl Driver<'_> {
         if !self.begin_turn() {
             return;
         }
+        self.loaded_thumb = None;
         self.io.video.timing = None;
         let started =
             (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
@@ -2671,6 +2695,7 @@ impl Driver<'_> {
             .rewind_session()
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
+        self.loaded_thumb = None;
         self.movie.rewound(self.session.cut().edge);
         self.follow_movie_cheats();
         let packet = restored_picture(&mut *self.session, &mut self.io.video);

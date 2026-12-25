@@ -153,5 +153,6 @@ pub use top_wswan::{
     model::Model,
 };
 
-/// First behaviour profile of the console (ADR-0051 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Behaviour profile of the console (ADR-0051 §3). Bumped to 2 when the
+/// cartridge clock moved onto `top-s3511a` (`WSRT 2`).
+pub const BEHAVIOUR_EPOCH: u16 = 2;
