@@ -972,7 +972,7 @@ impl DesktopOptions {
             ),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::Tdo => (&self.tdo, Layout::Snes, None, None, false),
-            System::PcFx => (&self.pcfx, Layout::PcFx, None, None, false),
+            System::Pcfx => (&self.pcfx, Layout::PcFx, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,
