@@ -575,9 +575,17 @@ mod play_tests {
     use crate::RuntimeSession;
     use std::num::NonZeroU64;
     use top_host_api::{
-        AudioSink, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
-        RunOutcome, VideoOut,
+        AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch,
+        RunControl, RunOutcome, StateError, StateSink, VideoOut,
     };
+
+    struct Saved(Vec<u8>);
+    impl StateSink for Saved {
+        fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+            self.0.extend_from_slice(bytes);
+            Ok(())
+        }
+    }
 
     struct Discard;
     impl AudioSink for Discard {
@@ -647,6 +655,134 @@ mod play_tests {
         for &stage in expected {
             assert!(wall[stage as usize] > Duration::ZERO, "{}", stage.label());
         }
+    }
+
+    thread_local! {
+        /// Stage boundaries and work units of the sampled fields.
+        static SNES: std::cell::RefCell<([u64; STAGES], [u64; STAGES])> =
+            const { std::cell::RefCell::new(([0; STAGES], [0; STAGES])) };
+    }
+
+    /// A cartridge that scrolls on every line by HDMA, so that the S-PPU has to
+    /// catch up at least once per line.
+    fn snes_session() -> top_session::SnesSession {
+        let mut rom = vec![0; 0x8000];
+        let mut code = vec![0x78, 0xd8, 0xe2, 0x30]; // SEI / CLD / SEP #$30
+        for (register, value) in [
+            (0x2105_u16, 1),
+            (0x212c, 1),
+            (0x4310, 0),    // One byte per line ...
+            (0x4311, 0x0d), // ... to BG1HOFS ...
+            (0x4312, 0),    // ... from $9000.
+            (0x4313, 0x90),
+            (0x4314, 0),
+            (0x420c, 2),
+            (0x2100, 0x0f),
+        ] {
+            let [low, high] = register.to_le_bytes();
+            code.extend([0xa9, value, 0x8d, low, high]); // LDA # / STA
+        }
+        code.extend([0xee, 0x01, 0x01, 0x80, 0xfb]); // INC $0101 / BRA -5
+        rom[..code.len()].copy_from_slice(&code);
+        for (line, entry) in (0_u8..224).zip(rom[0x1000..].chunks_exact_mut(2)) {
+            entry.copy_from_slice(&[1, line]);
+        }
+        rom[0x7ffc..0x7ffe].copy_from_slice(&0x8000_u16.to_le_bytes());
+        top_session::SnesSession::boot(top_session::SnesBoot {
+            board: top_core::snes::Board::default(),
+            mapper: top_core::snes::cart::Mapper::LoRom {
+                lower_rom: true,
+                full_sram: false,
+            },
+            rom: rom.into(),
+            sram_len: 0,
+            battery_backed: false,
+            initial_sram: None,
+            power: top_core::snes::board::PowerOnPolicy::Zeroed,
+            instance: NonZeroU64::MIN,
+            ipl: top_core::snes::IplRequest::OpenIpl,
+            mode: top_core::snes::BootMode::Play,
+            peripherals: [top_session::SnesPeripheral::Pad; 2],
+            machine_altering_options: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    /// The panel must not slow the game down that it measures. A field costs
+    /// what an ordinary one does plus its stage boundaries, a few nanoseconds
+    /// each. The reference loop has one pair per master clock for the S-PPU
+    /// alone, which is more than 700 000 in a field.
+    #[test]
+    fn a_sampled_snes_field_runs_the_play_loop_with_few_boundaries() {
+        const FIELDS: u64 = 4;
+        let sampling = top_session::profile::SampleCallbacks {
+            boundary: |_, _| {},
+            totals: |stage, segments, work| {
+                SNES.with_borrow_mut(|(all_segments, all_work)| {
+                    all_segments[stage as usize] += segments;
+                    all_work[stage as usize] += work;
+                });
+            },
+        };
+        let hooks = Callbacks {
+            enter: |_| {},
+            exit: |_| {},
+            work: |_, _| {},
+            sampling: Some(sampling),
+            inclusive_regions: false,
+        };
+        let run = |session: &mut top_session::SnesSession, journal: &mut _, field| {
+            let mut pcm = crate::audio::PcmQueue::default();
+            let outcome = RuntimeSession::run_field(
+                session,
+                journal,
+                field,
+                RunControl {
+                    video: true,
+                    audio: true,
+                    audio_never_needed: false,
+                    phase: ExecutionPhase::Retained,
+                },
+                &mut FrameOutputs {
+                    video: VideoOut::None,
+                    audio: &mut pcm,
+                    effects: &mut Discard,
+                },
+            );
+            assert_eq!(outcome, RunOutcome::FrameDone);
+            let mut state = Saved(Vec::new());
+            session
+                .save_state(top_host_api::StateContext::SameBinary, &mut state)
+                .unwrap();
+            (session.frame_digests(), state.0)
+        };
+        let (mut plain, mut sampled) = (snes_session(), snes_session());
+        let mut plain_journal = top_session::EffectJournal::default();
+        let mut sampled_journal = top_session::EffectJournal::default();
+        for field in 0..FIELDS {
+            let expected = run(&mut plain, &mut plain_journal, field);
+            sampled.set_profiling(Some(hooks));
+            let measured = run(&mut sampled, &mut sampled_journal, field);
+            sampled.set_profiling(None);
+            assert!(expected.0.is_some());
+            assert_eq!(measured.0, expected.0, "field {field}");
+            assert!(measured.1 == expected.1, "state of field {field}");
+        }
+        SNES.with_borrow(|(segments, work)| {
+            for stage in [
+                Stage::SnesCpu,
+                Stage::SnesPpu,
+                Stage::SnesSmp,
+                Stage::SnesDsp,
+            ] {
+                assert!(work[stage as usize] > 0, "{}", stage.label());
+                assert!(segments[stage as usize] > 0, "{}", stage.label());
+            }
+            let ppu = segments[Stage::SnesPpu as usize] / FIELDS;
+            assert!((100..2_000).contains(&ppu), "{ppu} S-PPU segments");
+            let all = segments.iter().sum::<u64>() / FIELDS;
+            assert!(all < 100_000, "{all} stage boundaries");
+        });
     }
 
     #[test]

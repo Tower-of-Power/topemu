@@ -331,6 +331,39 @@ impl Machine {
         self.plugs.set_pak(Plugs::connector(path)?, pak)
     }
 
+    /// Mounts a Transfer Pak (with or without a Game Boy cartridge) in the
+    /// connector of a controller.
+    pub(crate) fn set_transfer_pak(
+        &mut self,
+        path: DevicePath,
+        cartridge: Option<top_core::gb::cart::GbCart>,
+    ) -> Result<(), PathError> {
+        self.plugs
+            .set_transfer_pak(Plugs::connector(path)?, cartridge)
+    }
+
+    /// Whether a Transfer Pak is mounted in the connector at `path`.
+    #[must_use]
+    pub fn has_transfer_pak(&self, path: DevicePath) -> bool {
+        Plugs::connector(path).is_ok_and(|port| self.plugs.has_transfer_pak(port))
+    }
+
+    /// The Game Boy cartridge mounted inside the Transfer Pak at `path`, if any.
+    #[must_use]
+    pub fn transfer_pak_cartridge(&self, path: DevicePath) -> Option<&top_core::gb::cart::GbCart> {
+        self.plugs
+            .transfer_pak_cartridge(Plugs::connector(path).ok()?)
+    }
+
+    /// Unmounts the Transfer Pak at `path` (if any) and returns its Game Boy
+    /// cartridge so the host can retain any RAM written through the pak.
+    pub(crate) fn take_transfer_pak(
+        &mut self,
+        path: DevicePath,
+    ) -> Result<Option<top_core::gb::cart::GbCart>, PathError> {
+        self.plugs.take_transfer_pak(Plugs::connector(path)?)
+    }
+
     /// Number of 32 KiB banks allocated for each port's Controller Pak.
     #[must_use]
     pub fn pak_banks(&self) -> [u8; 4] {

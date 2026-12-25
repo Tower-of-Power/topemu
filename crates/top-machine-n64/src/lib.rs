@@ -61,7 +61,7 @@
 //!
 //! # What is not written yet
 //!
-//! - The 64DD, the Transfer Pak and paks with banks.
+//! - The 64DD.
 //! - Speed: the parts run one by one.
 //!
 //! # Known unknowns
@@ -99,8 +99,9 @@ pub use plugs::{CONNECTOR, Pak};
 pub use run::{HostError, N64, N64Ext};
 pub use state::{Parameters, Scalars};
 pub use top_joybus::{
-    CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, Clock, Controller, ControllerPak,
-    MAX_CONTROLLER_PAK_BANKS, MAX_CONTROLLER_PAK_BYTES, button,
+    CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, CartridgeSlot, Clock, Controller,
+    ControllerPak, MAX_CONTROLLER_PAK_BANKS, MAX_CONTROLLER_PAK_BYTES, POWER_OFF, POWER_ON,
+    TransferPak, button, transfer_status,
 };
 pub use top_n64::boot::Refusal;
 pub use top_n64::cartridge::SaveKind;

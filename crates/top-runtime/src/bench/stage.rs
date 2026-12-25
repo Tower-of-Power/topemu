@@ -1404,10 +1404,6 @@ impl<'a> Stage<'a> {
                 self.controls
                     .update(index, |input| input.console_action(action));
             }
-            Command::A5200Keypad { port, keys } => {
-                self.controls
-                    .update(index, |input| input.set_a5200_keys(port, keys));
-            }
             Command::JagKeypad { port, keys } => {
                 self.controls
                     .update(index, |input| input.set_jag_keys(port, keys));
@@ -1427,10 +1423,6 @@ impl<'a> Stage<'a> {
             } => {
                 self.controls
                     .update(index, |input| input.set_control(path, control, value));
-            }
-            Command::A5200Sticks(sticks) => {
-                self.controls
-                    .update(index, |input| input.set_a5200_sticks(sticks));
             }
             Command::SetMasterVolume(volume) => self.audio.set_volume(volume),
             Command::SetAudioBufferTarget(target) => self.audio.set_buffer_target(target),

@@ -351,6 +351,17 @@ impl A5200Ext for System<A5200> {
         self.machine().params.config.device(usize::from(port))
     }
 
+    fn a5200_controller(&self, port: u8) -> Controller {
+        let pad = self.machine().board.controller_at(self.cut().edge, port);
+        Controller {
+            port,
+            axes: pad.axes,
+            keys: pad.keys,
+            lower_fire: pad.lower_fire,
+            upper_fire: pad.upper_fire,
+        }
+    }
+
     fn a5200_peek(&self, address: u16) -> u8 {
         let machine = self.machine();
         if select(address) == Select::Antic && address & 0x0f == 0x0b {

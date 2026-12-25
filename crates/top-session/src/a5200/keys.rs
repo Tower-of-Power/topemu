@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The keypad of an Atari 5200 controller as data (ADR-0067 §10).
 //!
-//! The on-screen keypad is drawn from this table. The session does not answer
-//! it from [`PortSet::keys`](top_host_api::PortSet::keys) yet: its keys still
-//! travel in [`HostEventKind::Atari5200`](top_host_api::HostEventKind), until
-//! the family moves (step 13 of the ADR).
+//! Every unit that a jack takes has it. Start and Pause are on the keypad too,
+//! so their default pad buttons are hints here.
 
 use top_host_api::{
     DeviceKeys,
@@ -42,14 +40,14 @@ pub const A5200_KEYPAD: DeviceKeys = DeviceKeys {
         key(Key::Three, "digit-3", "3", [0x20, 0x5b]),
         KeySpec {
             hint: Hint::Pad(3),
-            ..key(Key::Start, "start", "Start", [0; 2])
+            ..key(Key::Start, "start", "Start", [0x28, 0])
         },
         key(Key::Four, "digit-4", "4", [0x21, 0x5c]),
         key(Key::Five, "digit-5", "5", [0x22, 0x5d]),
         key(Key::Six, "digit-6", "6", [0x23, 0x5e]),
         KeySpec {
             hint: Hint::Pad(2),
-            ..key(Key::Pause, "pause", "Pause", [0; 2])
+            ..key(Key::Pause, "pause", "Pause", [0x13, 0])
         },
         key(Key::Seven, "digit-7", "7", [0x24, 0x5f]),
         key(Key::Eight, "digit-8", "8", [0x25, 0x60]),
