@@ -283,12 +283,15 @@ fn a_held_rewind_keeps_its_speed_over_joined_cuts() {
     driver.command(Command::SetPlayback(narrow)).unwrap();
     assert_eq!(driver.status.rewind_fields, fields, "a shorter history");
 
+    // Nobody reads the events.
+    driver.io.outbox.closer().close();
     driver.command(Command::RewindHold(true)).unwrap();
     let mut steps = Vec::new();
     while driver.status.rewind_fields != 0 {
         let now = clock.now();
         let before = driver.status.rewind_fields;
         driver.rewind_tick(now);
+        assert!(driver.status.rewinding, "stopped {before} fields back");
         let step = before - driver.status.rewind_fields;
         let due = driver.status.deadline.unwrap();
         assert_eq!(

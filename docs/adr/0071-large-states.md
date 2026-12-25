@@ -376,10 +376,10 @@ same game would behave differently for no visible reason.
 In this order, each only when the step before is not enough:
 
 1. **Coarser.** In the part older than the newest 120 cuts, which are two
-   seconds, the joined record of four cuts (H7) takes the place of its parts,
+   seconds or more (§5.3), the joined record of four cuts (H7) takes the place of its parts,
    oldest first. The three cuts between go, with their pictures. The worker has
    joined that record already, so this costs the core thread no work. A group
-   whose job was lost stays as it is. This saves memory where the same pages
+   whose job was lost or late stays as it is. This saves memory where the same pages
    change again and again, which is what a frame buffer does.
 2. **Shorter.** The oldest records go.
 3. **Off.** If the mirror and one second of records do not fit, rewind stops and

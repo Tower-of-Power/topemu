@@ -34,7 +34,8 @@ const LEAPS: [usize; 3] = [64, 16, 4];
 /// the worker has joined it already.
 const COARSE: usize = LEAPS[2];
 
-/// The newest cuts stay one by one: two seconds of 60 fields each.
+/// The newest cuts stay one by one: two seconds of 60 fields each, or more if
+/// not every field is captured.
 const FINE: usize = 120;
 
 /// A record, with its bytes apart so that they can be packed.
@@ -466,7 +467,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         while freed < wanted && place + COARSE <= end {
             let first = self.settled;
             let single = |step: &Step<P>| step.span == 1;
-            let whole = place.is_multiple_of(COARSE)
+            let whole = place % COARSE == 0
                 && self.steps.len() >= first + COARSE
                 && self.steps.range(first..first + COARSE).all(single);
             if whole {
@@ -494,7 +495,8 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         let way = last.leaps.remove(at).way;
         let leaps = core::mem::take(&mut last.leaps);
         self.counters.picture_bytes -= last.cut.picture_len();
-        // The cuts between go. The oldest one is where the record leads.
+        // The cuts between go. The oldest one is where the record leads. The
+        // last step that leaves here was counted above.
         for passed in self.steps.drain(first + 1..first + COARSE).take(COARSE - 2) {
             self.held -= passed.len();
             self.counters.picture_bytes -= passed.cut.picture_len();
@@ -635,10 +637,10 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     fn go_back<C: Composition<Machine = S>>(
         &mut self,
         system: &mut System<C>,
-        steps: usize,
+        kept_cuts: usize,
     ) -> Result<(Time, Option<Arc<P>>), StateError> {
         self.mirror.release();
-        let passed = self.steps.iter().rev().take(steps);
+        let passed = self.steps.iter().rev().take(kept_cuts);
         let mut captures: usize = passed.map(|step| step.span).sum();
         while captures > 0 {
             let last = self.pop_newest()?;
