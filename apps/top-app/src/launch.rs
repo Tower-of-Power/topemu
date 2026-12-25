@@ -2879,9 +2879,10 @@ impl Staged {
             Launch::Gba(start) => !start.symbols.is_empty(),
             Launch::A2600(start) => !start.symbols.is_empty(),
             Launch::A5200(start) => !start.symbols().is_empty(),
+            Launch::A7800(start) => start.has_symbols(),
             Launch::Ngp(start) => !start.symbols().is_empty(),
             Launch::Ngcd(media) => !media.symbols.symbols().is_empty(),
-            Launch::Pce(start) => !start.symbols.entries().is_empty(),
+            Launch::Pce(start) => !start.symbols.is_empty(),
             Launch::Pcfx(media) => media.symbols.has_symbols(),
             _ => false,
         }

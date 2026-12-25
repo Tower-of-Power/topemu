@@ -5,7 +5,8 @@
 //! released cartridges of one system by SHA-1, so an image missing from its
 //! table is probably not a release. The other tables in this crate list only
 //! boards that need an exception, where a miss says nothing: those systems
-//! have no catalogue here. A system that gains one joins [`listed`].
+//! have no catalogue here. A system that gains one joins
+//! [`has_catalogue`] and [`listed`].
 
 use alloc::{format, string::String};
 
@@ -18,8 +19,23 @@ use crate::{a2600, a5200, a7800, cart_envelope, gb, lynx};
 /// `family`. `None` when that system has no release catalogue.
 #[must_use]
 pub fn is_catalogued_release(family: Family, image: &[u8]) -> Option<bool> {
+    if !has_catalogue(family) {
+        return None;
+    }
     let payload = payload(family, image);
-    listed(family, &Sha1::digest(payload).into(), payload.len())
+    Some(listed(family, &Sha1::digest(payload).into(), payload.len()))
+}
+
+const fn has_catalogue(family: Family) -> bool {
+    matches!(
+        family,
+        Family::Atari2600
+            | Family::Atari5200
+            | Family::Atari7800
+            | Family::GameBoy
+            | Family::GameBoyColor
+            | Family::Lynx
+    )
 }
 
 /// The cartridge bytes without the transport header the family's files carry.
@@ -33,8 +49,8 @@ fn payload(family: Family, image: &[u8]) -> &[u8] {
     }
 }
 
-fn listed(family: Family, sha1: &[u8; 20], len: usize) -> Option<bool> {
-    Some(match family {
+fn listed(family: Family, sha1: &[u8; 20], len: usize) -> bool {
+    match family {
         Family::Atari2600 => a2600::lookup_sha1(&hex(sha1)).is_some(),
         Family::Atari5200 => a5200::lookup_sha1(&hex(sha1)).is_some(),
         Family::Atari7800 => a7800::is_known(len as u64, sha1),
@@ -46,8 +62,8 @@ fn listed(family: Family, sha1: &[u8; 20], len: usize) -> Option<bool> {
         Family::Lynx => {
             lynx::lookup_sha1(sha1).is_some_and(|entry| entry.format == lynx::Format::Lyx)
         }
-        _ => return None,
-    })
+        _ => false,
+    }
 }
 
 fn hex(sha1: &[u8; 20]) -> String {
@@ -86,7 +102,7 @@ mod tests {
             ),
         ];
         for (family, sha1, len) in released {
-            assert_eq!(listed(family, &sha1, len), Some(true), "{family:?}");
+            assert!(listed(family, &sha1, len), "{family:?}");
         }
         for family in [
             Family::Atari2600,
@@ -110,7 +126,7 @@ mod tests {
             .flatten()
             .find(|fact| fact.set == "TEST")
             .unwrap();
-        assert_eq!(listed(Family::GameBoy, &test.sha1, 0), Some(false));
+        assert!(!listed(Family::GameBoy, &test.sha1, 0));
     }
 
     #[test]
@@ -126,5 +142,11 @@ mod tests {
         image[..4].copy_from_slice(b"CART");
         assert_eq!(payload(Family::Atari5200, &image).len(), 0x2000);
         assert_eq!(payload(Family::Atari2600, &image).len(), image.len());
+
+        let mut image = alloc::vec![0x5a; 64 + 0x2_0000];
+        image[..64].fill(0);
+        image[..4].copy_from_slice(b"LYNX");
+        image[4..10].copy_from_slice(&[0, 2, 0, 0, 1, 0]);
+        assert_eq!(payload(Family::Lynx, &image), &image[64..]);
     }
 }
