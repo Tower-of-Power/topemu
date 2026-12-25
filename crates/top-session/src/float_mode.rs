@@ -28,6 +28,13 @@ impl fmt::Display for WrongFloatMode {
 
 impl core::error::Error for WrongFloatMode {}
 
+/// Whether this thread has the floating-point mode that render jobs need. For a
+/// thread that takes jobs of a run; [`FloatMode`] watches the thread of the run.
+#[must_use]
+pub fn thread_float_mode_holds() -> bool {
+    top_hostfloat::environment_holds()
+}
+
 /// Watches the thread that runs one machine.
 #[derive(Debug)]
 pub struct FloatMode {
