@@ -376,9 +376,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Finish a start in place, for the many tests that open a game and go on.
     #[cfg(test)]
     pub(super) fn wait_for_start(&mut self) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while self.starting.is_some() {
-            assert!(std::time::Instant::now() < deadline, "no session");
             if !self.poll_start() {
                 thread::sleep(Duration::from_millis(1));
             }

@@ -23,6 +23,10 @@
 //! Card swipes and sonar profiles are host events 47 and 48. A reader that is
 //! attached or detached during a movie is not (`top_session`,
 //! `gb/peripherals.rs`).
+//!
+//! Linked consoles have a row each, with more keys: [`link`].
+
+pub mod link;
 
 use std::{
     fmt, io,
@@ -32,7 +36,10 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use top_content::firmware::{gb as firmware, images, snes as firmware_snes};
+use top_content::{
+    Family,
+    firmware::{gb as firmware, images, snes as firmware_snes},
+};
 pub use top_core::cartridge::gb::{ResolveError, UnsupportedMapper};
 pub use top_core::gb::{BootClass, BootSource, GbProfile};
 pub use top_core::snes::SgbModel;
@@ -44,7 +51,7 @@ use top_core::{
         self as cart, BoardProfile, CgbSupport, Image, LibraryLabel, MapperKind, Options,
         PreferredModel, Resolution,
     },
-    gb::{CartError, DurableImport, GbCartConfig, GbConfig, GbExt, GbPowerOnError},
+    gb::{CartError, DurableImport, Gb, GbCart, GbCartConfig, GbConfig, GbExt, GbPowerOnError},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError, FrameOutputs,
@@ -54,7 +61,7 @@ use top_host_api::{
     clock::{CivilTime, ClockChoice, ClockReading, ClockStart},
 };
 use top_session::{
-    WriteAck,
+    VerifyGate, VerifyHold, WriteAck,
     gb::{GbBootFirmware, GbSession},
 };
 
@@ -66,6 +73,7 @@ use top_workbench::{
 };
 
 use crate::{
+    family::clock_start_option,
     movie::{self, BadManifest, Mismatch},
     session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession},
 };
@@ -94,7 +102,8 @@ pub struct GbMedia<'a> {
 /// Reason a Game Boy movie manifest could not rebuild its session.
 #[derive(Debug)]
 pub enum ReplayLaunchError {
-    /// The row does not describe one standalone Game Boy or Game Boy Color.
+    /// The row does not describe what the launcher builds: one Game Boy, a
+    /// linked pair or a four-player adapter.
     Unsupported,
     PowerOn(GbPowerOnError),
     SaveImport(CartError),
@@ -107,7 +116,7 @@ pub enum ReplayLaunchError {
 impl fmt::Display for ReplayLaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported => f.write_str("the movie is not of a single Game Boy cartridge"),
+            Self::Unsupported => f.write_str("the movie does not describe such a Game Boy session"),
             Self::PowerOn(error) => write!(f, "the movie's console does not start: {error}"),
             Self::SaveImport(error) => write!(f, "the movie's save does not load: {error:?}"),
             Self::Manifest(error) => error.fmt(f),
@@ -129,7 +138,36 @@ pub(crate) fn replay_law(session: &GbSession) -> ReplayLaw {
 }
 
 pub(crate) fn console(session: &GbSession) -> Option<Console> {
-    let firmware = match session.boot_firmware() {
+    let system = session.system();
+    let save = session.manifest_durable_bytes();
+    let mut row = console_row(
+        (
+            system.gb_profile(),
+            system.gb_seed(),
+            system.gb_firmware().1,
+        ),
+        session.boot_firmware(),
+        system.gb_cart(),
+        save.as_deref(),
+    )?;
+    if session.barcode_boy_attached() {
+        row.boot.push((BARCODE_BOY.into(), vec![1]));
+    }
+    if let Some(clock) = session.clock_start() {
+        row.boot.extend(clock.to_boot());
+    }
+    Some(row)
+}
+
+/// The part of the row that every Game Boy has. `None` if nobody knows which
+/// boot ROM ran.
+fn console_row(
+    (profile, seed, boot_class): (GbProfile, u64, BootClass),
+    firmware: GbBootFirmware,
+    cart: &GbCart,
+    save: Option<&[u8]>,
+) -> Option<Console> {
+    let firmware = match firmware {
         GbBootFirmware::Unknown => return None,
         GbBootFirmware::None => Vec::new(),
         GbBootFirmware::Image { sha256, bytes } => vec![Medium {
@@ -139,42 +177,28 @@ pub(crate) fn console(session: &GbSession) -> Option<Console> {
             size: bytes,
         }],
     };
-    let cart = session.system().gb_cart();
     let rom = cart.rom();
-    let media = vec![Medium {
-        role: CARTRIDGE.into(),
-        scheme: DigestScheme::Sha256,
-        digest: Sha256::digest(rom).into(),
-        size: rom.len() as u64,
-    }];
-    let durable = session
-        .manifest_durable_bytes()
-        .into_iter()
-        .map(|bytes| DurableImage {
-            role: SAVE.into(),
-            sha256: Sha256::digest(&bytes).into(),
-            bytes,
-        })
-        .collect();
-    let (_, boot_class, _) = session.system().gb_firmware();
-    let mut boot = vec![
-        (PROFILE.into(), vec![session.system().gb_profile() as u8]),
-        (SEED.into(), session.system().gb_seed().to_be_bytes().into()),
-        (BOOT_CLASS.into(), vec![boot_class as u8]),
-        (CART_CONFIG.into(), encode_cart_config(cart.config())),
-    ];
-    if session.barcode_boy_attached() {
-        boot.push((BARCODE_BOY.into(), vec![1]));
-    }
-    if let Some(clock) = session.clock_start() {
-        boot.extend(clock.to_boot());
-    }
+    let durable = save.map(|bytes| DurableImage {
+        role: SAVE.into(),
+        sha256: Sha256::digest(bytes).into(),
+        bytes: bytes.into(),
+    });
     Some(Console {
         name: "gb".into(),
-        media,
+        media: vec![Medium {
+            role: CARTRIDGE.into(),
+            scheme: DigestScheme::Sha256,
+            digest: Sha256::digest(rom).into(),
+            size: rom.len() as u64,
+        }],
         firmware,
-        durable,
-        boot,
+        durable: durable.into_iter().collect(),
+        boot: vec![
+            (PROFILE.into(), vec![profile as u8]),
+            (SEED.into(), seed.to_be_bytes().into()),
+            (BOOT_CLASS.into(), vec![boot_class as u8]),
+            (CART_CONFIG.into(), encode_cart_config(cart.config())),
+        ],
         ports: Vec::new(),
     })
 }
@@ -211,63 +235,22 @@ pub fn from_manifest(
     let [console] = &row.consoles[..] else {
         return Err(ReplayLaunchError::Unsupported);
     };
-    let save = match &console.durable[..] {
-        [] => None,
-        [image] if image.role == SAVE => Some(image.bytes.as_slice()),
-        _ => return Err(ReplayLaunchError::Unsupported),
-    };
-    let boot_value = |key: &str| {
-        console
-            .boot
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.as_slice())
-    };
-    let profile = boot_value(PROFILE)
-        .and_then(|bytes| match bytes {
-            [value] => profile_from_u8(*value),
-            _ => None,
-        })
-        .ok_or(ReplayLaunchError::Unsupported)?;
-    let seed = boot_value(SEED)
-        .and_then(|bytes| bytes.try_into().ok().map(u64::from_be_bytes))
-        .ok_or(ReplayLaunchError::Unsupported)?;
-    let boot_class = boot_value(BOOT_CLASS)
-        .and_then(|bytes| match bytes {
-            [value] => boot_class_from_u8(*value),
-            _ => None,
-        })
-        .ok_or(ReplayLaunchError::Unsupported)?;
-    let cart_config = boot_value(CART_CONFIG)
-        .and_then(decode_cart_config)
-        .ok_or(ReplayLaunchError::Unsupported)?;
-    let boot = decode_boot_source(boot_class, &console.firmware, media.boot)?;
-    let config = GbConfig {
-        profile,
-        seed,
-        boot,
-    };
-    let boot_firmware = GbSession::boot_firmware_of(&config.boot);
-    let system = System::gb_power_on_with_cart_config(
-        config,
-        cart_config,
-        media.cartridge.into(),
-        None,
-        NonZeroU64::MIN,
-    )
-    .map_err(ReplayLaunchError::PowerOn)?;
-    let clock_start = ClockStart::from_boot(&console.boot)
-        .map_err(|bad| ReplayLaunchError::Mismatch(Mismatch::Boot(bad.0)))?;
+    let PoweredOn {
+        system,
+        firmware,
+        save,
+        clock,
+    } = power_on(console, media)?;
     let mut session = GbSession::from_system(system);
-    session.record_boot_firmware(boot_firmware);
-    match boot_value(BARCODE_BOY) {
+    session.record_boot_firmware(firmware);
+    match boot_value(console, BARCODE_BOY) {
         None => {}
         Some([1]) => session
             .attach_barcode_boy()
             .map_err(|_| ReplayLaunchError::Unsupported)?,
         Some(_) => return Err(ReplayLaunchError::Unsupported),
     }
-    match (clock_start, save) {
+    match (clock, save) {
         (Some(start), save) => session
             .restore_clock_start(save, start)
             .map_err(ReplayLaunchError::SaveImport)?,
@@ -282,6 +265,71 @@ pub fn from_manifest(
         .ok_or(ReplayLaunchError::Unsupported)?;
     movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
     Ok(session)
+}
+
+/// A console at its first cut, and what is left to do before it runs.
+struct PoweredOn<'a> {
+    system: System<Gb>,
+    firmware: GbBootFirmware,
+    save: Option<&'a [u8]>,
+    clock: Option<ClockStart>,
+}
+
+fn boot_value<'a>(console: &'a Console, key: &str) -> Option<&'a [u8]> {
+    let mut boot = console.boot.iter();
+    let (_, value) = boot.find(|(name, _)| name == key)?;
+    Some(value)
+}
+
+fn power_on<'a>(
+    console: &'a Console,
+    media: GbMedia<'_>,
+) -> Result<PoweredOn<'a>, ReplayLaunchError> {
+    let save = match &console.durable[..] {
+        [] => None,
+        [image] if image.role == SAVE => Some(image.bytes.as_slice()),
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let profile = boot_value(console, PROFILE)
+        .and_then(|bytes| match bytes {
+            [value] => profile_from_u8(*value),
+            _ => None,
+        })
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let seed = boot_value(console, SEED)
+        .and_then(|bytes| bytes.try_into().ok().map(u64::from_be_bytes))
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let boot_class = boot_value(console, BOOT_CLASS)
+        .and_then(|bytes| match bytes {
+            [value] => boot_class_from_u8(*value),
+            _ => None,
+        })
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let cart_config = boot_value(console, CART_CONFIG)
+        .and_then(decode_cart_config)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let boot = decode_boot_source(boot_class, &console.firmware, media.boot)?;
+    let firmware = GbSession::boot_firmware_of(&boot);
+    let system = System::gb_power_on_with_cart_config(
+        GbConfig {
+            profile,
+            seed,
+            boot,
+        },
+        cart_config,
+        media.cartridge.into(),
+        None,
+        NonZeroU64::MIN,
+    )
+    .map_err(ReplayLaunchError::PowerOn)?;
+    let clock = ClockStart::from_boot(&console.boot)
+        .map_err(|bad| ReplayLaunchError::Mismatch(Mismatch::Boot(bad.0)))?;
+    Ok(PoweredOn {
+        system,
+        firmware,
+        save,
+        clock,
+    })
 }
 
 fn decode_boot_source(
@@ -462,6 +510,8 @@ pub const GB_CUSTOM_PALETTE_KEY: &str = "gb.palette.custom";
 pub const GB_CORRECTION_KEY: &str = "gb.lcd.correction";
 /// Integer frame blending weight (`off`, `quarter`, `half`, `three_quarters`).
 pub const GB_BLEND_KEY: &str = "gb.lcd.blend";
+/// How the clock of the cartridge starts (`host`, `fixed`).
+pub const GB_RTC_KEY: &str = "gb.rtc";
 /// Speculative run-ahead depth (`0`, `1`, `2`).
 pub const GB_RUN_AHEAD_KEY: &str = "gb.run_ahead";
 
@@ -1367,6 +1417,7 @@ pub fn gb_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             takes_effect_on_load: true,
             enhancement: Some(EnhancementClass::Configuration),
         },
+        clock_start_option(GB_RTC_KEY, Family::GameBoy),
         OptionDef {
             key: GB_RUN_AHEAD_KEY.into(),
             label: "Run-ahead".into(),
@@ -1671,6 +1722,28 @@ impl CoreSession for GbDesktop {
     }
 }
 
+/// The options have their own keys here, as in [`CoreSession::push_event`].
+impl VerifyGate for GbDesktop {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        self.session.enter_verify()
+    }
+
+    fn feed_verified(&mut self, hold: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        if self.holds_verify() && matches!(event.kind, HostEventKind::Option { .. }) {
+            return self.push_event(event);
+        }
+        self.session.feed_verified(hold, event)
+    }
+
+    fn leave_verify(&mut self, hold: VerifyHold) {
+        self.session.leave_verify(hold);
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.session.holds_verify()
+    }
+}
+
 impl RuntimeRewind for GbDesktop {
     fn integrity_mode(&self) -> bool {
         self.session.integrity_mode()
@@ -1724,6 +1797,10 @@ impl RuntimeSession for GbDesktop {
 
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
         Some(vec![console(&self.session)?])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn core(&mut self) -> &mut dyn CoreSession {

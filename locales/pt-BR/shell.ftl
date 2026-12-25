@@ -444,6 +444,52 @@ memory-cards-state-missing = O slot { $number } foi salvo com um cartão que nã
 memory-cards-state-put-in = Colocar e carregar
 # Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
 memory-cards-state-take-out = Retirar e carregar
+# Context: Game menu and command palette item: shows the clock that the console or the cartridge keeps. Room: ~24 characters.
+shell-menu-clock = Relógio…
+# Context: Title of the Clock window over a game: the clock that the console or the cartridge keeps. Room: ~24 characters.
+clock-title = Relógio
+# Context: Clock window over a game: in place of the date, when the clock holds no real date. Room: ~32 characters.
+clock-no-date = Sem data válida
+# Context: Clock window over a game: a length of time, or a clock that counts days instead of a date. $days is a count, $time hours, minutes and seconds such as 04:05:06. Room: ~32 characters.
+clock-span =
+    { $days ->
+        [one] { $days } dia, { $time }
+       *[other] { $days } dias, { $time }
+    }
+# Context: Clock window over a game: where the date came from when the game started. $source is host (the time of this computer), fixed (the fixed date of the settings) or entered (a date typed by the player). Room: one line.
+clock-source =
+    { $source ->
+        [host] No início: hora do computador
+        [fixed] No início: data fixa
+       *[entered] No início: data digitada
+    }
+# Context: Clock window over a game: how long the game was closed, which its saved clock caught up at the start; $span is clock-span. Room: one line.
+clock-away = Adiantado no início: { $span }
+# Context: Clock window over a game: button, sets the clock to the time of this computer. Room: ~32 characters.
+clock-set-now = Ajustar para agora
+# Context: Clock window over a game: label of the field where the player types a date and a time. Room: ~32 characters.
+clock-set-label = Data e hora
+# Context: Clock window over a game: button beside that field, sets the clock to the typed date. Room: ~14 characters.
+clock-set = Ajustar
+# Context: Clock window over a game: below the field when it does not hold a date; $example is a date in the form that the field takes. Room: one line.
+clock-set-form = Digite uma data como { $example }
+# Context: Clock window over a game: label of the number and the unit of time to advance the clock by. Room: ~32 characters.
+clock-advance-label = Adiantar em
+# Context: Clock window over a game: button, moves the clock ahead by that time. Room: ~14 characters.
+clock-advance = Adiantar
+# Context: Clock window over a game: choice of the unit beside the number to advance by. $unit is minutes, hours or days. Room: ~12 characters.
+clock-unit =
+    { $unit ->
+        [minutes] minutos
+        [hours] horas
+       *[days] dias
+    }
+# Context: Clock window over a game: message, the running game did not take the change: a movie plays, or the session allows no changes. Room: a paragraph.
+clock-refused = Não foi possível mudar o relógio. Um filme ou as regras desta sessão não permitem.
+# Context: Message after a start: the clock of this computer is earlier than at the last save, so the clock of the game did not move. Room: a paragraph.
+clock-notice-went-back = O relógio deste computador está antes do último salvamento. O relógio do jogo continua de onde estava.
+# Context: Message after a start: the save has a clock but does not say when it was written. "Clock" is the title of the window. Room: a paragraph.
+clock-notice-no-stamp = Este salvamento não diz quando foi gravado, então o relógio do jogo continua da própria data. Em Jogo → Relógio você pode ajustar para agora.
 # Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
 shell-menu-keep-saves = Manter estes saves
 # Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.
@@ -828,6 +874,12 @@ shell-chip-accuracy-workarounds-description = O emulador usou aproximações par
 shell-chip-idle-description = Nenhum jogo em execução.
 # Context: Status line chip, Developer view, with no game running. Room: ~10 characters.
 shell-chip-ready = Pronto
+# Context: Status line chip on a console whose games start with buttons on its own case. It must be true at any moment, so it does not say that the console waits. $buttons lists them with the key that presses each, as in "Time (1): A · Start (4): Enter". Choosing the chip opens the Console controls window. Room: ~50 characters besides the list.
+shell-chip-start-buttons = Botões do console: { $buttons }
+# Context: The same chip in a narrow window. Room: ~24 characters.
+shell-chip-start-buttons-short = Botões do console
+# Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
+shell-chip-start-buttons-description = O console inicia os jogos com os botões do próprio aparelho. Selecione para abrir Controles do console, que lista as teclas de cada um e os aperta com o mouse.
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = Pausado
 # Context: Description of the Paused chip. Room: one sentence.
@@ -2345,8 +2397,12 @@ console-panel-off = Desligado
 console-panel-center = Centralizar
 # Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
 console-panel-center-for = Centralizar { $control }
+# Context: One button in the list of shell-chip-start-buttons. $button is its name on the console, $key the key or controller button that presses it. Room: ~16 characters.
+console-panel-button-key = { $button }: { $key }
 # Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
 console-panel-pad-hint = Cima e baixo escolhem, esquerda e direita mudam. O botão de baixo alterna ou centraliza. O da direita fecha.
+# Context: Same help when the window has only buttons to press. Room: two lines.
+console-panel-pad-hint-buttons = Cima e baixo escolhem. O botão de baixo aperta. O da direita fecha.
 # Context: Console controls window, while a recorded movie plays. Room: one line.
 console-panel-movie = A gravação move estes controles.
 # Context: Joystick calibration, step 1. Room: two lines.

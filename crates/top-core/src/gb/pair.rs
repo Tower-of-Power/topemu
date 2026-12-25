@@ -1733,6 +1733,10 @@ impl GbPairExt for System<GbPair> {
         }
     }
 
+    fn gb_pair_boot_image(&self, seat: GbSeat) -> Option<&[u8]> {
+        self.machine().boards[seat as usize].boot.image()
+    }
+
     fn gb_pair_topology(&self) -> SerialTopology {
         self.machine().topology()
     }

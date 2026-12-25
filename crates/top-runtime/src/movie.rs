@@ -2,18 +2,77 @@
 //! Movies of running machines (ADR-0042): what a machine says about itself,
 //! and whether it is the one a movie was made on.
 mod deck;
+mod verify;
 
-use std::fmt;
+use std::{
+    fmt, fs,
+    io::{self, Read as _},
+    path::Path,
+};
 
 use sha2::{Digest as _, Sha256};
 use top_host_api::{entry_binds, wire::Entry};
-pub use top_workbench::{BenchMovie, Divergence, FileError, Outcome};
+pub use top_workbench::{
+    BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, Outcome,
+};
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatManifest};
 
 pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, door, patches};
 pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus};
+pub(crate) use verify::{Claim, preconditions, standard};
+pub use verify::{Verification, VerifyRefusal};
 
 use crate::{RuntimeSession, session::Inspected};
+
+/// Read an untrusted movie file without reading past [`MAX_MOVIE_FILE_BYTES`].
+///
+/// Refuses non-regular files and files whose metadata reports more than
+/// [`MAX_MOVIE_FILE_BYTES`] before allocating, then caps the read at one byte
+/// past the limit so a file that grows during reading is still refused without
+/// being read whole.
+///
+/// # Errors
+/// Returns an I/O error if the file cannot be opened, is not a regular file,
+/// exceeds [`MAX_MOVIE_FILE_BYTES`], or fails to read.
+pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    read_file_bounded(path, MAX_MOVIE_FILE_BYTES)
+}
+
+fn read_file_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the movie path is not a regular file",
+        ));
+    }
+    if meta.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the movie file is {} bytes, more than the {limit} byte limit",
+                meta.len()
+            ),
+        ));
+    }
+    let hint = usize::try_from(meta.len().min(1024 * 1024)).unwrap_or(0);
+    read_stream_bounded(file, limit, hint)
+}
+
+fn read_stream_bounded(reader: impl io::Read, limit: u64, hint: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(hint);
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the movie file exceeds the {limit} byte limit"),
+        ));
+    }
+    Ok(bytes)
+}
 
 /// The manifest row of a machine that has not run yet. `None` for one that
 /// cannot record.
@@ -399,5 +458,49 @@ mod tests {
             assert_eq!(compare(a, b), Ok(()));
             assert_eq!(compare(b, a), Ok(()));
         }
+    }
+
+    #[test]
+    fn an_oversized_movie_file_is_refused_without_reading_it_whole() {
+        struct CountingZeros {
+            read: u64,
+        }
+        impl io::Read for CountingZeros {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                buf.fill(0);
+                self.read += buf.len() as u64;
+                Ok(buf.len())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small.topmovie");
+        fs::write(&small, b"TOPM").unwrap();
+        assert_eq!(read_file(&small).unwrap(), b"TOPM");
+
+        let oversized = dir.path().join("oversized.topmovie");
+        let file = fs::File::create(&oversized).unwrap();
+        file.set_len(MAX_MOVIE_FILE_BYTES + 1).unwrap();
+        drop(file);
+        assert_eq!(
+            read_file(&oversized).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut source = CountingZeros { read: 0 };
+        let error = read_stream_bounded(&mut source, 16, 0).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(source.read <= 17, "read {} bytes", source.read);
+
+        assert_eq!(
+            read_file(dir.path()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            read_file(&dir.path().join("missing.topmovie"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
     }
 }

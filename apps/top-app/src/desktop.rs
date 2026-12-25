@@ -22,6 +22,7 @@ mod events;
 #[cfg(test)]
 mod family_tables_tests;
 mod fonts;
+mod game_clock;
 mod game_runtime;
 mod game_switch;
 pub(crate) mod gb_camera;
@@ -828,11 +829,7 @@ struct Running {
 }
 impl Running {
     fn is_tdo(&self) -> bool {
-        crate::launch::tdo::game_key(&self.key)
-    }
-
-    fn is_pcfx(&self) -> bool {
-        crate::launch::pcfx::game_key(&self.key)
+        self.family == top_content::Family::Tdo
     }
 
     /// Whether the game is paused once every Pause or Resume sent so far has
@@ -853,10 +850,6 @@ impl Running {
     fn input_layout(&self) -> top_runtime::input::Layout {
         if self.hosted.is_some() {
             top_runtime::input::Layout::Libretro
-        } else if self.is_tdo() {
-            top_runtime::input::Layout::Snes
-        } else if self.is_pcfx() {
-            top_runtime::input::Layout::PcFx
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
@@ -899,6 +892,9 @@ enum Pending {
     /// The card that was in the slot before. The answer to the new one counts.
     MemoryCardOut,
     ExportMemoryCard(PathBuf),
+    /// What the clocks of the running game show.
+    Clocks,
+    ClockChange,
     /// Card strips sent to the e-Reader.
     SwipeCard(usize),
     Events,
@@ -964,6 +960,7 @@ struct Desktop<I = SdlInput> {
     settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
     memory_cards: memory_cards::Cards,
+    clocks: game_clock::Clocks,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
     input_profile: Option<input::Profile>,
@@ -985,6 +982,7 @@ struct Desktop<I = SdlInput> {
     declared_adjust: Option<declared_controls::Adjusting>,
     /// The switches and knobs of the running machine.
     console_panel: top_ui::console_panel::ConsolePanel,
+    start_hint: declared_controls::StartHint,
     /// The families that declare their ports and saves.
     families: &'static [(
         top_content::Family,
@@ -1046,6 +1044,11 @@ struct Desktop<I = SdlInput> {
     /// Whether `switch` waits for the session, as most tests want.
     #[cfg(test)]
     start_in_place: bool,
+    /// Ceiling for waits on the running game (`hold`, `stop_game`,
+    /// `wait_for_screens`, movie stop). `None` waits for the reply with no
+    /// limit of its own; tests default to `None` so load cannot trip them.
+    #[cfg(test)]
+    patience: Option<Duration>,
     /// Hung cores of closed games.
     left: Vec<leaving::Left>,
     /// The file last asked for as a whole, without naming a game inside it.
@@ -1300,6 +1303,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
             memory_cards: memory_cards::Cards::default(),
+            clocks: game_clock::Clocks::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),
             music: music::DesktopMusic::new(
@@ -1318,6 +1322,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             move_watch: None,
             declared_adjust: None,
             console_panel: top_ui::console_panel::ConsolePanel::default(),
+            start_hint: declared_controls::StartHint::default(),
             families: top_runtime::family::FAMILIES,
             options,
             shader: None,
@@ -1353,6 +1358,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             starting_two: None,
             #[cfg(test)]
             start_in_place: true,
+            #[cfg(test)]
+            patience: None,
             left: Vec::new(),
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),
@@ -1561,6 +1568,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_queued();
         changed |= self.poll_compare_picker();
         changed |= self.poll_memory_cards();
+        changed |= self.poll_clocks();
         while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice.and_then(|path| {
                 path.map_or(Ok(()), |path| {
@@ -2065,6 +2073,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
             ShellCommand::ToggleMemoryCards => self.toggle_memory_cards(),
+            ShellCommand::ToggleClock => self.toggle_clock(),
+            ShellCommand::Clock(action) => self.change_clock(action)?,
             ShellCommand::ResetMemory(id, index) => self.reset_console_memory(id, index)?,
             ShellCommand::KeepSaves => self.keep_saves()?,
             ShellCommand::MemoryCard(id, action) => self.memory_card(id, action, window)?,

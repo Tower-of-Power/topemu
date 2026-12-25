@@ -801,6 +801,40 @@ fn claim_eligibility_requires_official_boot_and_stock_inputs() {
 }
 
 #[test]
+fn claims_refuse_active_cheats_on_entry_and_while_held() {
+    let cheat = decode(top_cheats::System::GameBoy, Kind::Par, "825A00A0").unwrap();
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        // Active cheat refuses entry with the named IntegrityOption before cold-boot taint.
+        let mut cheated = boot(0, 0, false);
+        cheated.set_cheats(&[cheat]).unwrap();
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(CLAIM_CHEATS))
+        );
+        assert_eq!(cheated.active_integrity_claim(), None);
+
+        // Clearing the cheat leaves the timeline tainted and refuses entry.
+        cheated.set_cheats(&[]).unwrap();
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        assert_eq!(cheated.active_integrity_claim(), None);
+
+        // Enabling a cheat while the claim is held is refused without dropping the claim.
+        let mut held = boot(0, 0, false);
+        held.gate.enter(claim);
+        assert_eq!(held.set_cheats(&[cheat]), Err(EventError::Refused));
+        assert!(held.cheats().is_empty());
+        assert_eq!(held.active_integrity_claim(), Some(claim));
+    }
+}
+
+#[test]
 fn shoulder_presses_switch_the_gba_view_and_leave_the_game_boy_view_alone() {
     const L: u16 = 1 << 10;
     const R: u16 = 1 << 11;
@@ -1140,6 +1174,57 @@ fn a_clock_event_is_admitted_at_the_cut_by_a_session_with_a_clock() {
         claimed.gate.enter(claim);
         assert_eq!(claimed.push_event(clock(set)), Err(EventError::Refused));
     }
+}
+
+#[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    use crate::verify::{VerifyGate as _, VerifyHold, proof::only_the_movie_reaches};
+    let event = |kind| HostEvent { at: None, kind };
+    // The movie also brings what the peripherals see.
+    let tilt = HostEventKind::GbTilt {
+        seat: 0,
+        x: 100,
+        y: -100,
+    };
+    let picture = HostEventKind::GbCameraFrame {
+        seat: 0,
+        pixels: Box::new([7; GB_CAMERA_PIXELS]),
+    };
+    let set = clock(ClockAct::Set(CivilTime::Y2000)).kind;
+    let only_fed = |mut session: GbSession, kind: HostEventKind| {
+        for claim in [IntegrityClaim::Hardcore, IntegrityClaim::Verify] {
+            session.gate.enter(claim);
+            assert_eq!(
+                session.push_event(event(kind.clone())),
+                Err(EventError::Refused)
+            );
+        }
+        let hold = VerifyHold::mint();
+        session.feed_verified(&hold, event(kind)).unwrap();
+        session.leave_verify(hold);
+    };
+    only_fed(boot(0xfd, 0, false), set);
+    only_fed(boot(0x22, 0, false), tilt);
+    only_fed(boot_camera_rom(), picture);
+    let mut reader = boot(0, 0, false);
+    reader.attach_barcode_boy().unwrap();
+    let digits = top_host_api::gb::BarcodeDigits::new(b"4902776804927").unwrap();
+    only_fed(reader, HostEventKind::GbBarcodeSwipe { seat: 0, digits });
+    let samples = top_host_api::gb::SonarSamples::new(&[1, 2, 3]).unwrap();
+    only_fed(
+        boot_sonar_program(&[0x18, 0xfe]),
+        HostEventKind::GbSonarProfile { seat: 0, samples },
+    );
+
+    let mut session = boot(3, 3, false);
+    // The handover start has no official boot ROM.
+    assert!(session.enter_verify().is_err());
+    session.gate.enter(IntegrityClaim::Verify);
+    let input = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    only_the_movie_reaches(&mut session, VerifyHold::mint(), &input, false);
 }
 
 #[test]

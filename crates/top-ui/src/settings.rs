@@ -3051,6 +3051,10 @@ fn option_tab(option: &OptionDef) -> SettingsTab {
 /// colour table, interlace presentation and per-channel audio mutes. Matched
 /// by the stable option key, never by its label.
 fn is_advanced_option(key: &str) -> bool {
+    // How a clock starts. The running clock has its own window.
+    if top_host_api::clock::is_start_key(key) {
+        return true;
+    }
     matches!(
         key,
         // General: console hardware and firmware.
@@ -3058,6 +3062,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "md_tmss"
             | "32xcd_profile"
             | top_host_api::JAG_EXECUTION_PROFILE_KEY
+            | "tdo_execution"
             | "pbc_host"
             | "pbc_slot"
             | "pbc_pad"
@@ -3066,10 +3071,8 @@ fn is_advanced_option(key: &str) -> bool {
             | "sms_ports"
             | "sms_audio_route"
             | "neogeo_bios"
-            | "neogeo_rtc"
             | "ngcd_copy_protection"
             | "ngp.model"
-            | "ngp.rtc"
             | "ngp.hle_bios"
             | "a2600_power_on"
             | "a2600_fast_load"

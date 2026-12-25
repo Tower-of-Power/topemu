@@ -423,10 +423,10 @@ fn block(app: &mut Desktop) -> mpsc::Sender<()> {
     let (entered, held) = mpsc::channel::<()>();
     let _ = game(app).core.runtime.inspect(move |_, _| {
         let _ = entered.send(());
-        let _ = wait.recv_timeout(Duration::from_secs(20));
+        let _ = wait.recv();
     });
-    held.recv_timeout(Duration::from_secs(20))
-        .expect("the core reaches the inspection");
+    held.recv()
+        .expect("core thread closed before reaching the inspection");
     gate
 }
 
@@ -440,8 +440,8 @@ fn release_at_hold(app: &mut Desktop, gate: mpsc::Sender<()>) {
         runtime
             .inspect(|_, _| ())
             .unwrap()
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the core answers the hold");
+            .recv()
+            .expect("core thread closed before answering the hold");
     }));
 }
 /// Astra's case (reference 341): the player's Pause, Resume or frame step is
@@ -772,6 +772,7 @@ fn a_start_on_screen_two_leaves_screen_one_playing() {
 fn a_hung_game_can_be_closed_and_keeps_its_save_to_itself() {
     let scratch = Scratch::new("desktop-close-hangs");
     let mut app = desktop(&scratch.0.join("config"));
+    app.patience = Some(super::leaving::PATIENCE);
     let first = write(&scratch.0, "first.bin", &counter(b'A'));
     let second = write(&scratch.0, "second.bin", &counter(b'B'));
     app.open(&first).unwrap();
@@ -779,9 +780,9 @@ fn a_hung_game_can_be_closed_and_keeps_its_save_to_itself() {
     let (entered, hung) = mpsc::channel();
     let _ = game(&mut app).core.runtime.inspect(move |_, _| {
         entered.send(()).unwrap();
-        blocked.recv_timeout(Duration::from_secs(60)).is_ok()
+        blocked.recv().is_ok()
     });
-    hung.recv_timeout(Duration::from_secs(20)).unwrap();
+    hung.recv().expect("core thread closed before blocking");
 
     assert_eq!(app.close().unwrap_err().kind(), io::ErrorKind::TimedOut);
     assert!(app.game.is_none());

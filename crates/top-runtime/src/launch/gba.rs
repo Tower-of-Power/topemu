@@ -16,6 +16,7 @@ use std::{
 use sha1::{Digest, Sha1};
 use top_cheats::gba::Program;
 use top_content::{
+    Family,
     firmware::{Folder, Slot, gba::BIOS_LEN, images},
     gba::{BoardProfile, FlashId, Overrides, SaveHardware, SaveSource, SaveStatus, catalog_record},
 };
@@ -45,7 +46,10 @@ use top_session::{
 };
 
 use super::gb::now_unix_seconds;
-use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
+use crate::{
+    family::clock_start_option,
+    session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession},
+};
 
 mod link;
 
@@ -152,12 +156,7 @@ pub fn gba_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             "Turn on for a game with a real-time clock that Auto does not recognise.",
             &[("auto", "Auto"), ("on", "Present"), ("off", "Absent")],
         ),
-        row(
-            GBA_RTC_KEY,
-            "Clock start time",
-            "Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.",
-            &[("host", "Host time"), ("fixed", "Fixed (2000-01-01)")],
-        ),
+        clock_start_option(GBA_RTC_KEY, Family::GameBoyAdvance),
         OptionDef {
             enhancement: Some(EnhancementClass::MachineAltering),
             ..row(

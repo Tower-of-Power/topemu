@@ -412,10 +412,13 @@ cases only. One is a history that holds no cut, as after a load or a power
 cycle: it takes the cut at which the machine stands. The other is a field that
 ends inside a debugger run and does not return to the driver.
 
-**On a bench** the guard is to act for the whole bench: the seat with the slowest
-capture sets the spacing for all, as §5.2 does for memory. This is not built yet.
-A bench has the budget only, because its machines count the same cuts and a
-skipped capture would break that count.
+**On a bench** the guard acts for the whole bench. Every machine is measured by
+itself, against its own field, and the one with the slowest captures sets the
+spacing for all, as §5.2 does for memory. The machines count the same cuts, so a
+spaced bench captures all of them at one turn: the last one before a machine
+would run more fields than the spacing since the cut before. After a change every
+machine is measured afresh. When rewind stops, it stops for the whole bench
+(#4431).
 
 ### 5.4 Defaults
 
@@ -611,7 +614,7 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 3 | `save_with_undo`, `undo`, `UndoRecord::join` | `top-state` | random writes, saves and steps back against a full copy without stamps; `hash_slot` equals `hash` (L7) |
 | 4 | `History`, used by Neo Geo CD | `top-session` | old ring and new history give equal states at every cut; the cost table before and after |
 | 5 | The other native sessions, one pull request for each family or for each group that shares a session file. `Ring`, `positional_delta` and `positional_checkpoint` go with the last | `top-session`, `top-core` | the rewind tests of each family, unchanged |
-| 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
+| 6 | Budget, defaults, time guard (on a bench: #4431), setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
 | 7 | Fault recovery and run-ahead use the mirror. Neo Geo CD first, then Mega CD, 32X CD and Mega LD; the other drives when their sessions have a history | `top-state`, `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
 | 9a | Coarser steps (the joined records of H7 come with step 4) | `top-session` | a joined history reaches the same states |

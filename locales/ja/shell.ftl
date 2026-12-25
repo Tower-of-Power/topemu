@@ -443,6 +443,48 @@ memory-cards-state-missing = スロット { $number } は、「{ $slot }」に�
 memory-cards-state-put-in = 挿入してロード
 # Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
 memory-cards-state-take-out = 取り出してロード
+# Context: Game menu and command palette item: shows the clock that the console or the cartridge keeps. Room: ~24 characters.
+shell-menu-clock = 時計…
+# Context: Title of the Clock window over a game: the clock that the console or the cartridge keeps. Room: ~24 characters.
+clock-title = 時計
+# Context: Clock window over a game: in place of the date, when the clock holds no real date. Room: ~32 characters.
+clock-no-date = 有効な日付なし
+# Context: Clock window over a game: a length of time, or a clock that counts days instead of a date. $days is a count, $time hours, minutes and seconds such as 04:05:06. Room: ~32 characters.
+clock-span = { $days }日 { $time }
+# Context: Clock window over a game: where the date came from when the game started. $source is host (the time of this computer), fixed (the fixed date of the settings) or entered (a date typed by the player). Room: one line.
+clock-source =
+    { $source ->
+        [host] 開始時：このコンピューターの時刻
+        [fixed] 開始時：固定の日付
+       *[entered] 開始時：入力した日付
+    }
+# Context: Clock window over a game: how long the game was closed, which its saved clock caught up at the start; $span is clock-span. Room: one line.
+clock-away = 開始時に進めた時間：{ $span }
+# Context: Clock window over a game: button, sets the clock to the time of this computer. Room: ~32 characters.
+clock-set-now = 現在時刻に合わせる
+# Context: Clock window over a game: label of the field where the player types a date and a time. Room: ~32 characters.
+clock-set-label = 日付と時刻
+# Context: Clock window over a game: button beside that field, sets the clock to the typed date. Room: ~14 characters.
+clock-set = 合わせる
+# Context: Clock window over a game: below the field when it does not hold a date; $example is a date in the form that the field takes. Room: one line.
+clock-set-form = { $example } の形で日付を入力してください
+# Context: Clock window over a game: label of the number and the unit of time to advance the clock by. Room: ~32 characters.
+clock-advance-label = 進める時間
+# Context: Clock window over a game: button, moves the clock ahead by that time. Room: ~14 characters.
+clock-advance = 進める
+# Context: Clock window over a game: choice of the unit beside the number to advance by. $unit is minutes, hours or days. Room: ~12 characters.
+clock-unit =
+    { $unit ->
+        [minutes] 分
+        [hours] 時間
+       *[days] 日
+    }
+# Context: Clock window over a game: message, the running game did not take the change: a movie plays, or the session allows no changes. Room: a paragraph.
+clock-refused = 時計を変更できませんでした。ムービーの再生中か、このセッションの規則で許可されていません。
+# Context: Message after a start: the clock of this computer is earlier than at the last save, so the clock of the game did not move. Room: a paragraph.
+clock-notice-went-back = このコンピューターの時計は、前回のセーブ時より前を指しています。ゲームの時計は元の時刻から続きます。
+# Context: Message after a start: the save has a clock but does not say when it was written. "Clock" is the title of the window. Room: a paragraph.
+clock-notice-no-stamp = このセーブデータには保存した時刻がないため、ゲームの時計は自身の日付から続きます。「ゲーム」→「時計」で現在時刻に合わせられます。
 # Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
 shell-menu-keep-saves = このセーブを残す
 # Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.
@@ -825,6 +867,12 @@ shell-chip-accuracy-workarounds-description = 実機での測定がまだ必要�
 shell-chip-idle-description = 実行中のゲームはありません。
 # Context: Status line chip, Developer view, with no game running. Room: ~10 characters.
 shell-chip-ready = 準備完了
+# Context: Status line chip on a console whose games start with buttons on its own case. It must be true at any moment, so it does not say that the console waits. $buttons lists them with the key that presses each, as in "Time (1): A · Start (4): Enter". Choosing the chip opens the Console controls window. Room: ~50 characters besides the list.
+shell-chip-start-buttons = 本体のボタン: { $buttons }
+# Context: The same chip in a narrow window. Room: ~24 characters.
+shell-chip-start-buttons-short = 本体のボタン
+# Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
+shell-chip-start-buttons-description = この本体は、本体のボタンでゲームを開始します。選択すると「本体のスイッチ」が開き、割り当てを確認したり、マウスで押したりできます。
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = 一時停止中
 # Context: Description of the Paused chip. Room: one sentence.
@@ -2342,8 +2390,12 @@ console-panel-off = オフ
 console-panel-center = 中央
 # Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
 console-panel-center-for = { $control }を中央に戻す
+# Context: One button in the list of shell-chip-start-buttons. $button is its name on the console, $key the key or controller button that presses it. Room: ~16 characters.
+console-panel-button-key = { $button }: { $key }
 # Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
 console-panel-pad-hint = 上下で選び、左右で変更します。下のボタンは切り替え、または中央に戻します。右のボタンで閉じます。
+# Context: Same help when the window has only buttons to press. Room: two lines.
+console-panel-pad-hint-buttons = 上下で選びます。下のボタンで押し、右のボタンで閉じます。
 # Context: Console controls window, while a recorded movie plays. Room: one line.
 console-panel-movie = 再生中の記録がこれらを操作しています。
 # Context: Joystick calibration, step 1. Room: two lines.

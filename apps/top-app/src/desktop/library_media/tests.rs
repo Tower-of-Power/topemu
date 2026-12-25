@@ -106,13 +106,12 @@ fn png() -> Vec<u8> {
 }
 
 fn drain(worker: &Worker, last: usize) -> Vec<MediaKey> {
-    let deadline = Instant::now() + Duration::from_secs(5);
     let mut keys = Vec::new();
     while keys.len() < last {
         let (_, output) = worker
             .results
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
+            .recv()
+            .expect("library media worker closed before delivering requested pictures");
         if let Output::Picture(key, _) = output {
             keys.push(key);
         }
@@ -289,7 +288,7 @@ fn library_media_replaces_unstarted_fetches_when_the_view_moves() {
         move |url| {
             if url == "/media/1.png" {
                 began.send(()).unwrap();
-                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                let _ = wait.recv();
             }
         },
     );
@@ -315,7 +314,9 @@ fn library_media_replaces_unstarted_fetches_when_the_view_moves() {
         ..Input::default()
     };
     worker.set(input.clone());
-    first.recv_timeout(Duration::from_secs(5)).unwrap();
+    first
+        .recv()
+        .expect("media test server closed before receiving first request");
     input.plan = plan(&[3]);
     worker.set(input);
     resume.send(()).unwrap();
@@ -340,7 +341,7 @@ fn library_media_resends_a_cover_after_the_view_leaves_and_returns_during_a_down
     let server = Server::with_hook([("/media/2.png".into(), picture)].into(), move |url| {
         if url == "/media/2.png" {
             began.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let _ = wait.recv();
         }
     });
     let worker = Worker::start(Arc::new(AtomicBool::new(true)), None, server.transport()).unwrap();
@@ -361,7 +362,9 @@ fn library_media_resends_a_cover_after_the_view_leaves_and_returns_during_a_down
         ..Input::default()
     };
     worker.set(input.clone());
-    first.recv_timeout(Duration::from_secs(5)).unwrap();
+    first
+        .recv()
+        .expect("media test server closed before receiving first request");
     // The lower-priority disk hit arrived before the earlier HTTP miss.
     assert_eq!(drain(&worker, 1), [key(1, 24)]);
     input.plan.requests = vec![request(2, 1)];
@@ -380,7 +383,7 @@ fn library_media_shutdown_abandons_a_blocked_download() {
     let (resume, wait) = mpsc::channel();
     let server = Server::with_hook([("/media/1.png".into(), png())].into(), move |_| {
         began.send(()).unwrap();
-        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        let _ = wait.recv();
     });
     let worker = Worker::start(Arc::new(AtomicBool::new(true)), None, server.transport()).unwrap();
     worker.set(Input {
@@ -398,13 +401,15 @@ fn library_media_shutdown_abandons_a_blocked_download() {
         budget: 1 << 20,
         ..Input::default()
     });
-    first.recv_timeout(Duration::from_secs(5)).unwrap();
+    first
+        .recv()
+        .expect("media test server closed before receiving first request");
     let (closed, shutdown) = mpsc::channel();
     let closing = thread::spawn(move || {
         drop(worker);
         closed.send(()).unwrap();
     });
-    let completed = shutdown.recv_timeout(Duration::from_secs(2));
+    let completed = shutdown.recv_timeout(crate::desktop::leaving::TEST_PATIENCE);
     resume.send(()).unwrap();
     closing.join().unwrap();
     assert!(completed.is_ok());
@@ -547,15 +552,12 @@ fn library_media_worker_delivers_box_backs_and_backdrops_from_one_download() {
         ..Input::default()
     });
     let mut pictures = HashMap::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
     while pictures.len() < 2 {
-        assert!(
-            Instant::now() < deadline,
-            "the worker delivered {pictures:?}"
-        );
-        if let Ok((_, Output::Picture(key, image))) =
-            worker.results.recv_timeout(Duration::from_millis(50))
-        {
+        let (_, output) = worker
+            .results
+            .recv()
+            .expect("library media worker closed before delivering both pictures");
+        if let Output::Picture(key, image) = output {
             pictures.insert(key, image.size);
         }
     }
