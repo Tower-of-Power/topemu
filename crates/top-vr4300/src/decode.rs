@@ -208,6 +208,7 @@ pub(crate) enum Unit {
 }
 
 impl Unit {
+    #[allow(clippy::too_many_lines)] // One row per operation.
     pub(crate) const fn of(op: Op) -> Self {
         match op {
             O::J
