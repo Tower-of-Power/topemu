@@ -455,7 +455,7 @@ fn rewind_replays_the_same_fields_across_a_long_frame_and_a_vsync_cut() {
         }
         let f = run(&mut session);
         history.push((f.hash, f.digests, f.cut, f.picture, f.size, f.info));
-        // The field has captured itself; the worker gets those bytes.
+        // The host keeps the field, and the worker gets those bytes.
         if let Ok(Some(capture)) = session.capture_rewind() {
             offered += 1;
             if let Some(result) = capture.compress() {
@@ -1619,6 +1619,7 @@ fn rewind_replays_the_same_fields_with_the_cheats_on() {
     let history: Vec<_> = (0..9)
         .map(|_| {
             let f = run(&mut session);
+            session.capture_rewind().unwrap();
             (f.hash, f.digests, f.cut)
         })
         .collect();

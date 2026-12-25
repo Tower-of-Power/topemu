@@ -473,4 +473,4 @@ fn cold_miss_resolves_region_and_side_or_fails_without_substitution() {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

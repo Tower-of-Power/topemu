@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{Div, div_l, div_w, mul_l, mul_w, pack_div_w};
+use super::{Div, apply_div_l, apply_mul_l, div_l, div_w, mul_l, mul_w, pack_div_w};
 use crate::state::{CCR_C as C, CCR_N as N, CCR_V as V, CCR_X as X, CCR_Z as Z};
 
 #[test]
@@ -34,15 +34,57 @@ fn long_products_use_the_selected_width_and_return_both_halves() {
     for (src, dst, signed, wide, expected) in [
         (0, u32::MAX, false, true, (0, 0, Z)),
         (u32::MAX, 1, false, false, (0, u32::MAX, N)),
+        (u32::MAX, u32::MAX, false, false, (0xffff_fffe, 1, V)),
         (0x8000_0000, 2, false, false, (1, 0, Z | V)),
         (0x8000_0000, 2, true, false, (u32::MAX, 0, Z | V)),
+        (0x8000_0000, u32::MAX, true, false, (0, 0x8000_0000, N | V)),
         (0x8000_0000, 1, true, false, (u32::MAX, 0x8000_0000, N)),
         (0x8000_0000, 2, false, true, (1, 0, 0)),
         (0x8000_0000, 2, true, true, (u32::MAX, 0, N)),
+        (0x8000_0000, u32::MAX, true, true, (0, 0x8000_0000, 0)),
+        (0x8000_0000, 0x8000_0000, true, true, (0x4000_0000, 0, 0)),
         (u32::MAX, u32::MAX, false, true, (0xffff_fffe, 1, N)),
     ] {
         assert_eq!(mul_l(src, dst, signed, wide, N | Z | V | C), expected);
     }
+}
+
+#[test]
+fn apply_mul_l_writes_high_half_last_on_alias() {
+    let mut regs = [0xaaaa_aaaa; 8];
+    apply_mul_l(&mut regs, 2, 1, 0x1111_2222, 0x3333_4444, false);
+    assert_eq!(regs[1], 0x3333_4444);
+    assert_eq!(regs[2], 0xaaaa_aaaa);
+
+    apply_mul_l(&mut regs, 2, 1, 0x1111_2222, 0x3333_4444, true);
+    assert_eq!(regs[1], 0x3333_4444);
+    assert_eq!(regs[2], 0x1111_2222);
+
+    apply_mul_l(&mut regs, 3, 3, 0x1111_2222, 0x3333_4444, true);
+    assert_eq!(regs[3], 0x1111_2222);
+}
+
+#[test]
+fn apply_div_l_prefers_quotient_on_alias_and_preserves_regs_on_fault() {
+    let mut regs = [0xdead_beef; 8];
+    let result = ok(0x1234_5678, 0x9abc_def0, X);
+
+    apply_div_l(&mut regs, 2, 1, result, false);
+    assert_eq!(regs[1], 0x1234_5678);
+    assert_eq!(regs[2], 0xdead_beef);
+
+    apply_div_l(&mut regs, 2, 1, result, true);
+    assert_eq!(regs[1], 0x1234_5678);
+    assert_eq!(regs[2], 0x9abc_def0);
+
+    apply_div_l(&mut regs, 3, 3, result, true);
+    assert_eq!(regs[3], 0x1234_5678);
+
+    let before = regs;
+    apply_div_l(&mut regs, 4, 5, overflow(X | V), true);
+    assert_eq!(regs, before);
+    apply_div_l(&mut regs, 4, 5, zero(X | Z), true);
+    assert_eq!(regs, before);
 }
 
 const fn ok(quotient: u32, remainder: u32, ccr: u16) -> Div {
@@ -147,6 +189,25 @@ fn long_division_supports_quotient_only_and_both_remainder_forms() {
             ok(0xffff_fffe, u32::MAX, X | N),
         ),
         (0, 2, 3, true, true, true, ok(0, 2, X | Z)),
+        (0, 0, u32::MAX, true, false, true, ok(0, 0, X | Z)),
+        (
+            u32::MAX,
+            0x8000_0000,
+            1,
+            true,
+            true,
+            true,
+            ok(0x8000_0000, 0, X | N),
+        ),
+        (
+            0xffff_fffe,
+            1,
+            u32::MAX,
+            false,
+            true,
+            true,
+            ok(u32::MAX, 0, X | N),
+        ),
     ] {
         assert_eq!(
             div_l(high, low, divisor, signed, wide, keep, X | N | Z | V | C),
@@ -172,6 +233,7 @@ fn long_unsigned_and_narrow_signed_overflow_use_low_half_for_nz() {
     for (high, low, divisor, signed, wide, expected) in [
         (1, 0, 1, false, true, overflow(X | Z | V)),
         (1, 0x8000_0000, 1, false, true, overflow(X | N | V)),
+        (u32::MAX, u32::MAX, 1, false, true, overflow(X | N | V)),
         (0, 0x8000_0000, u32::MAX, true, false, overflow(X | N | V)),
     ] {
         assert_eq!(
@@ -188,6 +250,9 @@ fn signed_wide_overflow_tracks_half_signs_and_keeps_incoming_z() {
         (1, 0x8000_0000, 1, X | C, overflow(X | N | V)),
         (0xffff_fffe, 1, 0xffff_fffd, X | N | C, overflow(X | V)),
         (0x8000_0000, 0, u32::MAX, X | N | Z, overflow(X | Z | V)),
+        (0x8000_0000, 0, u32::MAX, X | N, overflow(X | V)),
+        (0x8000_0000, 0, 1, X | N | Z, overflow(X | Z | V)),
+        (0x8000_0000, 0, 0x8000_0000, X | N | C, overflow(X | V)),
     ] {
         assert_eq!(div_l(high, low, divisor, true, true, true, ccr), expected);
     }
