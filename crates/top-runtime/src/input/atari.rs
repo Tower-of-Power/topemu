@@ -138,6 +138,19 @@ impl Default for Mate {
     }
 }
 
+/// A paddle, a wheel, a pointing device or a head controller.
+pub(super) const fn takes_mouse(device: u32) -> bool {
+    matches!(
+        device,
+        top_session::A2600_PADDLES
+            | top_session::A2600_DRIVING
+            | top_session::A2600_TRACKBALL
+            | top_session::A2600_ATARI_MOUSE
+            | top_session::A2600_AMIGA_MOUSE
+            | top_session::A2600_MINDLINK
+    )
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct State {
     console: Option<ConsoleSwitches>,
@@ -279,19 +292,9 @@ impl Input {
         }
         // The mouse drives the first jack that holds a paddle, a wheel, a
         // pointing device or a head controller.
-        let pointer = devices.iter().position(|device| {
-            matches!(
-                device,
-                Some(
-                    top_session::A2600_PADDLES
-                        | top_session::A2600_DRIVING
-                        | top_session::A2600_TRACKBALL
-                        | top_session::A2600_ATARI_MOUSE
-                        | top_session::A2600_AMIGA_MOUSE
-                        | top_session::A2600_MINDLINK
-                )
-            )
-        });
+        let pointer = devices
+            .iter()
+            .position(|device| device.is_some_and(takes_mouse));
         for (port, device) in devices.into_iter().enumerate() {
             let Some(device) = device else { continue };
             let jack = u32::try_from(port).expect("two jacks");

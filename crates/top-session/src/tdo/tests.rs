@@ -209,6 +209,50 @@ fn ram_cheat_installation_validates_the_set_and_taints_the_cold_cut() {
 }
 
 #[test]
+fn claims_refuse_active_cheats_on_entry_and_while_held() {
+    let byte = Patch::RamByte {
+        address: 0x10,
+        value: 0x5a,
+    };
+    let claims = [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ];
+    for claim in claims {
+        // Active cheat refuses entry with the named IntegrityOption.
+        let mut cheated = boot(0, None, None, 1);
+        assert!(cheated.set_cheats(Patches::from_patches([byte])).ram);
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(CLAIM_CHEATS))
+        );
+        assert_eq!(cheated.gate.active_claim(), None);
+
+        // Clearing the cheat leaves the timeline tainted and no longer hits CLAIM_CHEATS.
+        assert!(cheated.set_cheats(Patches::new()).ram);
+        assert_eq!(
+            cheated.gate.check_entry(cheated.cut().edge),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL))
+        );
+
+        // Enabling a cheat while the claim is held is refused without dropping the claim.
+        let mut held = boot(0, None, None, 1);
+        held.gate.enter(claim);
+        assert_eq!(
+            held.set_cheats(Patches::from_patches([byte])),
+            Support::NONE
+        );
+        assert!(held.cheats().is_empty());
+        assert_eq!(held.gate.active_claim(), Some(claim));
+    }
+}
+
+#[test]
 fn state_forms_round_trip_queue_and_reject_corruption_atomically() {
     let mut session = boot(0, Some(disc(0)), None, 1);
     let at = Time::tdo(session.system.next_tdo_field_cut().edge + 1);
@@ -575,7 +619,7 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
         TDO_OPEN_FIRMWARE_CLAIM_REFUSAL
     );
 
-    // Each machine-altering option (Fast CD, ARM overclock, Fast CEL) carries its own
+    // Each machine-altering option (Fast CD, ARM overclock, Fast CEL, Play) carries its own
     // distinct refusal reason on live sessions across Hardcore/Ranked/Verify — including
     // Fast CEL at tick 0 with zero CEL draws.
     let cases = [
@@ -599,6 +643,12 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
             TDO_FAST_CEL_CLAIM_REFUSAL,
             TDO_CEL_SPEED_KEY,
             "fast",
+        ),
+        (
+            stock_cfg.with_execution(TdoExecutionProfile::Play),
+            TDO_PLAY_PROFILE_CLAIM_REFUSAL,
+            TDO_EXECUTION_KEY,
+            "play",
         ),
     ];
 
@@ -631,7 +681,7 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
         }
     }
 
-    // Turning all three options off yields no MachineAltering enhancement class.
+    // Turning all four options off yields no MachineAltering enhancement class.
     let plain = boot(0, None, None, 20);
     let plain_report = plain.integrity();
     assert!(

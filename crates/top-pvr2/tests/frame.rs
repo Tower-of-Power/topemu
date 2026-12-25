@@ -82,6 +82,64 @@ fn clip_window() {
     assert_eq!(touched(&memory, 0), [(3, 6), (4, 6), (3, 7), (4, 7)]);
 }
 
+/// A tile of one colour, as 16-bit pixels in rows of 32.
+fn words(control: u32, colour: [u8; 4]) -> Vec<u16> {
+    let memory = stored(&registers(control), colour);
+    let pairs = memory[..32 * 64].chunks_exact(2);
+    pairs
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect()
+}
+
+#[test]
+fn dithering_keeps_the_mean_of_a_colour() {
+    const DITHER: u32 = 1 << 3;
+    // Formats 555, 565, 4444 and 1555: shifts and widths of red, green, blue.
+    let formats = [
+        [(10, 5), (5, 5), (0, 5)],
+        [(11, 5), (5, 6), (0, 5)],
+        [(8, 4), (4, 4), (0, 4)],
+        [(10, 5), (5, 5), (0, 5)],
+    ];
+    for (format, components) in (0..).zip(formats) {
+        for level in 0..=255_u8 {
+            let plain = words(format, [0x60, level, level, level]);
+            let mixed = words(DITHER | format, [0x60, level, level, level]);
+            // The pattern repeats after four pixels both ways, and alpha is not
+            // part of it.
+            let alpha = [0x8000, 0, 0xF000, 0x8000][format as usize];
+            for (place, word) in mixed.iter().enumerate() {
+                assert_eq!(*word, mixed[place / 32 % 4 * 32 + place % 4]);
+                assert_eq!(word & alpha, plain[place] & alpha, "{format}");
+            }
+            for (shift, width) in components {
+                let part = |word: u16| u32::from(word >> shift & ((1 << width) - 1));
+                let step = 1_u32 << (8 - width);
+                let sum: u32 = (0..16).map(|n| part(mixed[n / 4 * 32 + n % 4])).sum();
+                // The top step has nothing above it.
+                let wanted = u32::from(level).min(256 - step) * 16 / step;
+                assert_eq!(sum, wanted, "format {format}, level {level}, bit {shift}");
+            }
+        }
+    }
+    // 24 bits lose nothing, so the bit does nothing.
+    for format in 4..=6 {
+        assert_eq!(words(DITHER | format, COLOUR), words(format, COLOUR));
+    }
+}
+
+#[test]
+fn a_half_step_becomes_a_checkerboard() {
+    let mixed = words(1 << 3 | 1, [0xFF, 0xBC, 0, 0]);
+    let up: Vec<bool> = mixed[..8].iter().map(|word| word >> 11 == 0x18).collect();
+    assert_eq!(up, [false, true, false, true, false, true, false, true]);
+    let next: Vec<bool> = mixed[32..36]
+        .iter()
+        .map(|word| word >> 11 == 0x18)
+        .collect();
+    assert_eq!(next, [true, false, true, false]);
+}
+
 #[test]
 fn half_width_and_second_field() {
     let mut buffers = vec![Accumulators::default(); 1024];

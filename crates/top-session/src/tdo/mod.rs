@@ -79,6 +79,8 @@ use movie::Playback;
 use nvram::Nvram;
 use presentation::{ASPECT, Capture, Pcm, dimensions, new_image};
 
+const CLAIM_CHEATS: &str = "Cheats are machine-altering and refused under 3DO claims.";
+
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
     layers: false,
@@ -420,10 +422,14 @@ impl TdoSession {
     /// Start a stock integrity claim at an eligible cold boot.
     ///
     /// # Errors
-    /// Refuses machine-altering policies (with a distinct per-option reason for
-    /// Fast CD, ARM overclock, Fast CEL, and `PatchedNoRsa`), non-stock firmware,
-    /// a private timeline, or a non-cold cut.
+    /// Refuses active cheats, machine-altering policies (with a distinct
+    /// per-option reason for Fast CD, ARM overclock, Fast CEL, and
+    /// `PatchedNoRsa`), non-stock firmware, a private timeline, or a non-cold
+    /// cut.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
+        }
         if self.tdo_faults_enabled() {
             return Err(DebugError::IntegrityOption(
                 "3DO guest-fault detectors are enabled.",
