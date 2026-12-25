@@ -340,3 +340,79 @@ fn what_cannot_run_is_refused() {
         ));
     }
 }
+
+#[test]
+fn halted_cpu_with_vip_timer_and_vsu_matches_plain_step() {
+    let main: &[u16] = &[
+        0xbc60, 0x0200, // MOVHI 0x0200, r0, r3: board registers
+        0xbc80, 0x0006, // MOVHI 0x0006, r0, r4: video registers
+        0xbcc0, 0x0100, // MOVHI 0x0100, r0, r6: VSU registers
+        // VSU wave 0 step 0..3 and channel 0 enabled
+        0xa0a0, 0x0020, // MOVEA 0x20, r0, r5
+        0xd0a6, 0x0000, // ST.B r5, wave0[0]
+        0xa0a0, 0x00ee, // MOVEA 0xee, r0, r5
+        0xd0a6, 0x0404, // ST.B r5, S1LRV
+        0xa0a0, 0x0005, // MOVEA 5, r0, r5
+        0xd0a6, 0x040c, // ST.B r5, S1FQH
+        0xa0a0, 0x00f0, // MOVEA 0xf0, r0, r5
+        0xd0a6, 0x0410, // ST.B r5, S1EV0
+        0xa0a0, 0x0080, // MOVEA 0x80, r0, r5
+        0xd0a6, 0x0400, // ST.B r5, S1INT (enable)
+        // VIP display, drawing, and interrupts (FRAMESTART | LFBEND | XPEND)
+        0xa0a0, 0x0202, // MOVEA 0x0202, r0, r5
+        0xd4a4, 0xf822, // ST.H r5, DPCTRL
+        0xa0a0, 0x0002, // MOVEA 2, r0, r5
+        0xd4a4, 0xf842, // ST.H r5, XPCTRL
+        0xa0a0, 0x4012, // MOVEA 0x4012, r0, r5
+        0xd4a4, 0xf802, // ST.H r5, INTENB
+        // Timer every 100 us * 10 = 1 ms
+        0xa0a0, 0x000a, // MOVEA 10, r0, r5
+        0xd0a3, 0x0018, // ST.B r5, TLR
+        0xd003, 0x001c, // ST.B r0, THR
+        0xa0a0, 0x0009, // MOVEA 0x09, r0, r5: enable + irq, 100 us
+        0xd0a3, 0x0020, // ST.B r5, TCR
+        0x7005, // LDSR r0, PSW: enable interrupts
+        // Halt loop
+        0x6800, // HALT
+        0x8bfe, // BR -2
+    ];
+    let timer_irq: &[u16] = &[
+        0xa120, 0x000d, // MOVEA 0x0d, r0, r9: clear Z-Stat
+        0xd123, 0x0020, // ST.B r9, TCR
+        0x4541, // ADD 1, r10
+        0x6400, // RETI
+    ];
+    let vip_irq: &[u16] = &[
+        0xa120, 0x4012, // MOVEA 0x4012, r0, r9
+        0xd524, 0xf804, // ST.H r9, INTCLR
+        0x4561, // ADD 1, r11
+        0x6400, // RETI
+    ];
+    // Timer = level 1 (0xFFFF_FE10 -> ROM_BYTES - 0x1f0), VIP = level 4 (0xFFFF_FE40 -> ROM_BYTES - 0x1c0).
+    let rom = place(
+        ROM_BYTES,
+        &[
+            (0, main),
+            (ROM_BYTES - 0x1f0, timer_irq),
+            (ROM_BYTES - 0x1c0, vip_irq),
+        ],
+    );
+    let pak = Pak::new(rom.clone(), None, PAK_RAM).unwrap();
+    let mut plain = Machine::new(pak);
+    let mut system = insert(rom);
+    let mut tick = 0;
+    while plain.clock() < 480_000 {
+        tick += 13_333_337;
+        let clock = run_to_tick(&mut system, tick);
+        while plain.clock() < clock {
+            plain.step(&mut ());
+        }
+        assert_eq!(system.machine().scalars(), plain.scalars());
+        assert_eq!(
+            system.machine().parts().vip.memory().bytes(),
+            plain.parts().vip.memory().bytes()
+        );
+    }
+    assert!(system.machine().cpu().registers()[10] > 10);
+    assert!(system.machine().cpu().registers()[11] >= 3);
+}
