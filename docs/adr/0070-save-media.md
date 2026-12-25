@@ -383,7 +383,8 @@ player saves, and the state from a minute ago names a card that no longer exists
 - **T5. A detached medium can be kept.** The command *Keep these saves* writes
   the working image to the file, after a backup, and attaches it again. Today a
   detached session can only lose its progress or export it. It is a host command
-  outside a claim, and it changes nothing in the machine.
+  and changes nothing in the machine, so an integrity claim does not refuse it.
+  A sealed session does (C6).
 - **T6. The cost.** The set of blocks is fixed when a machine is built (ADR-0003
   §2.3). So a family has one block for each socket that its start can fill, and
   the length of the empty ones counts too: 1 MiB for eight Dreamcast units.
