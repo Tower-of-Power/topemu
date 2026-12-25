@@ -92,6 +92,40 @@ pub const BENCH_MOVIE_VERSION: u16 = 1;
 /// The version this build writes.
 pub const BENCH_MOVIE_V2: u16 = 2;
 
+/// Largest movie file a reader will load into memory (2 GiB).
+///
+/// The densest recording on `main` today is Mega Drive with two multitaps
+/// (`MD_TEAM_PLAYER` or `MD_EA_TAP`, `crates/top-runtime/src/input.rs`): two
+/// `Pad` records (19 bytes each: 10-byte record header, 1-byte absent time,
+/// 2-byte tag, 4-byte port, 2-byte buttons) plus eight `TapPad` records (21
+/// bytes each: adds 1-byte `ea` and 1-byte `socket`) total 206 bytes per turn.
+/// PC Engine `TurboTap` + Mouse is 129 bytes per turn (one `Pad`, four `TapPad`,
+/// one 26-byte `Mouse`); Atari Lynx is 19 bytes per turn.
+///
+/// - 24 hours at 60 fields/s (`5_184_000` turns): ~1,018 MiB for Mega Drive
+///   double multitap (~188 MiB for two plain pads, ~638 MiB for PC Engine
+///   `TurboTap` + Mouse).
+/// - Full [`MAX_MOVIE_TURNS`] (`6_480_000` turns): ~1,273 MiB for Mega Drive
+///   double multitap (~117 MiB for Lynx at 75 Hz).
+/// - Periodic anchors every 600 turns (43 bytes each for one seat): under
+///   0.5 MiB.
+/// - Largest embedded start state: Neo Geo CD is 7.25 MiB on `main`, and
+///   ADR-0071 §8 Z7 caps a compressed savestate slot at 256 MiB.
+///
+/// Worst-case total is ~1,530 MiB (~1.49 GiB); 2 GiB leaves comfortable margin
+/// while refusing multi-GiB crafted files before reading them into memory.
+pub const MAX_MOVIE_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Largest number of turns headless playback will run for a movie (6,480,000).
+///
+/// Chosen as 24 hours at 75 fields/s — the highest standard field rate among
+/// families that record today (Atari Lynx at `PBKUP = 126`, `213_360` ticks at
+/// 16 MHz; `crates/top-core/src/lynx/tests.rs`). One constant covers every
+/// recording family: lower-rate systems simply get more wall-clock time (30
+/// hours at 60 Hz NTSC, 36 hours at 50 Hz PAL), while crafted `end` values are
+/// refused before starting a machine.
+pub const MAX_MOVIE_TURNS: u64 = 24 * 60 * 60 * 75;
+
 /// The version 1 grammar of the module header on one line. Its XXH64 is a
 /// digest in `schemas/bench.lock`.
 pub const BENCH_MOVIE_LAYOUT: &str = "start:0 identity router|1 file:1 end:u64 \
