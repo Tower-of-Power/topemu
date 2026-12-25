@@ -17,11 +17,13 @@
 pub mod deinterlace;
 pub mod dither;
 mod frame;
+mod light;
 pub mod reference;
 pub mod refresh;
 pub mod scenes;
 mod viewport;
 pub use frame::*;
+pub use light::{LIGHT_SURFACE, light_at};
 pub use refresh::{RefreshPredictor, SyncedPresent};
 pub use viewport::*;
 

@@ -123,6 +123,14 @@ error-image-part-chain = This is one part of a split copier image. This build op
 error-image-allocation = There was not enough memory to load this file.
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = The saved game for this cartridge does not fit its save memory, so the game was not started. To start without it, move this file elsewhere: { $path }
+# Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
+save-detached-loaded = The loaded state has different save data, so the game's own saves are no longer written to its save file. The file keeps the saves made before the load. Save a state to keep new progress, or start the game again to go back to the file.
+# Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
+save-detached-locked = Another running game uses this save file, so the game's own saves are no longer written to it. Save a state to keep new progress. To use the file, close the other game and start this one again.
+# Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
+save-detached-replaced = Another program changed the save file, so the game's own saves are no longer written to it. Save a state to keep new progress, or start the game again to use the changed file.
+# Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
+save-detached-unfit = The save file has the wrong size or format for this game, so it stays as it was and the game's own saves are no longer written to it. Save a state to keep new progress.
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = This cartridge has { $bytes } bytes, but the selected board can address only { $capacity } bytes. Choose a larger board in this game's settings.
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.

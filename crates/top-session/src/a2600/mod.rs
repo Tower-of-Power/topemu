@@ -371,7 +371,7 @@ impl Arenas {
 
 pub(crate) struct States {
     scratch: Scratch<Machine>,
-    rewind: Option<crate::rewind::Ring>,
+    rewind: Option<crate::history::History<Machine>>,
     hash: Option<HashCache>,
     file: Option<A2600FileTools>,
     bytes: Vec<u8>,

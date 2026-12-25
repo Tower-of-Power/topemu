@@ -151,6 +151,8 @@ fn presenting_a_pal_field_changes_no_machine_digest() {
     assert!(picture.render(&field, A8Crop::FullRaster));
     check_lines(&field, &picture, 0, 0);
     assert!(picture.render(&field, A8Crop::Active));
+    check_lines(&field, &picture, 88, 8);
+    assert!(picture.render(&field, A8Crop::Overscan));
     check_lines(&field, &picture, 68, 8);
 
     let (mut arenas, mut control_arenas) = (Arenas::new(), Arenas::new());

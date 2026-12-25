@@ -1125,13 +1125,6 @@ option-a5200-artifact-off = Aus
 option-a5200-artifact-normal = An
 # Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
 option-a5200-artifact-reversed = An, Farben getauscht
-# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
-option-a5200-crop = Ränder
-    .help = Blendet die Ränder aus oder zeigt das ganze Bild.
-# Context: Border choice. Room: ~16 characters.
-option-a5200-crop-active = Ausgeblendet
-# Context: Border choice. Room: ~16 characters.
-option-a5200-crop-full = Sichtbar
 # Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
 option-a5200-aspect = Seitenverhältnis
     .help = Die Form des Bildes.

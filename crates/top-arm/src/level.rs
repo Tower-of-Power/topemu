@@ -7,6 +7,8 @@
 
 use core::fmt::Debug;
 
+use crate::v6::decode::{Added, NOTHING, V6_TABLE};
+
 /// Steps of the ARM architecture, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Arch {
@@ -18,9 +20,14 @@ pub enum Arch {
     V6K,
 }
 
-mod sealed {
-    /// Stops other crates from adding a level.
-    pub trait Sealed {}
+pub(crate) mod sealed {
+    use crate::v6::decode::Added;
+
+    /// What a level keeps to itself. It also stops other crates from adding a level.
+    pub trait Sealed {
+        /// What the level adds, by bits 27:20 and 7:4 of an ARM opcode.
+        const ADDED: &'static [Added; 4096];
+    }
 }
 
 /// One processor of the list in ADR-0072 §2.1.
@@ -34,11 +41,26 @@ pub trait Level: sealed::Sealed + Copy + Eq + Debug + 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct V4T;
 
-impl sealed::Sealed for V4T {}
+impl sealed::Sealed for V4T {
+    const ADDED: &'static [Added; 4096] = &NOTHING;
+}
 
 impl Level for V4T {
     const ARCH: Arch = Arch::V4T;
     const COPROCESSORS: bool = false;
+}
+
+/// `ARMv6` with a coprocessor port: the ARM1136 of the Zeebo (first revision, U-5401).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct V6;
+
+impl sealed::Sealed for V6 {
+    const ADDED: &'static [Added; 4096] = &V6_TABLE;
+}
+
+impl Level for V6 {
+    const ARCH: Arch = Arch::V6;
+    const COPROCESSORS: bool = true;
 }
 
 /// `ARMv4T` with a coprocessor port. Only the tests of the port use it.
@@ -47,7 +69,9 @@ impl Level for V4T {
 pub(crate) struct WithCoprocessor;
 
 #[cfg(test)]
-impl sealed::Sealed for WithCoprocessor {}
+impl sealed::Sealed for WithCoprocessor {
+    const ADDED: &'static [Added; 4096] = &NOTHING;
+}
 
 #[cfg(test)]
 impl Level for WithCoprocessor {

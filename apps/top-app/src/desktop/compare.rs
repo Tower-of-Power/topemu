@@ -807,6 +807,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 _ => return,
             },
             Event::SaveFailed(error) => Err(format!("Screen 2: {error}")),
+            Event::SaveDetached(notice) => {
+                self.save_detached(Screen::Two, notice.detached);
+                return;
+            }
             _ => return,
         };
         match message {

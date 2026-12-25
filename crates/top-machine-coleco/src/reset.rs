@@ -80,6 +80,11 @@ impl ResetLine {
         }
     }
 
+    /// Whether the line is active.
+    pub(crate) const fn held(&self) -> bool {
+        self.line.level != 0
+    }
+
     /// Queue one change. Equal ticks keep the order they came in.
     pub(crate) fn insert(&mut self, tick: u64, held: bool) -> Result<(), InputError> {
         let len = usize::from(self.len);

@@ -118,6 +118,8 @@ source, not an AST analysis; each names the ADR rule it approximates:
   * Only the files in RENDER_JOBS ask a run policy for its executor or name
     `Workers` or `WithWorkers` (ADR-0068 section 3.1). A family's row arrives with its
     first render job and the proof of its shipped copies.
+  * Only launch code names `render_pool` (ADR-0068 section 7.1). Sessions and
+    machines take the executor as a parameter. Tests and examples may name it.
 
 Views (ADR-0063 section 2):
   * A shipped `FrameSink` either defines `view_span` or is listed in
@@ -229,6 +231,9 @@ UNSAFE_ALLOWLIST = {
 }
 DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos", "top-achievements"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}
+# These declare package.links so that the graph has one version of them. They
+# link no native library.
+LINKS_FOR_ONE_VERSION = {"rayon-core", "wasm-bindgen-shared"}
 # Bindings without Cargo's package.links declaration.
 SYSTEM_BINDINGS = SDL_PACKAGES | {
     "ash", "gl", "glow", "metal", "objc2-metal", "windows", "windows-sys",
@@ -461,6 +466,10 @@ DERIVED_POWER_ON = _DATA.derived_power_on
 SINGLE_VIEW_SINKS = _DATA.single_view_sinks
 RENDER_JOBS = _DATA.render_jobs
 RENDER_JOBS_RE = re.compile(r"\b(?:With)?Workers\b|\bworkers\s*\(")
+# Who may name the pool of the process: its module, the crate root that
+# declares it, and launch code. Everybody else takes a `&'static dyn Workers`.
+RENDER_POOL_FILES = {"crates/top-runtime/src/lib.rs", "crates/top-runtime/src/render_pool.rs"}
+RENDER_POOL_LAUNCH = ("crates/top-runtime/src/launch/", "apps/top-app/src/launch/", "apps/top-app/src/launch.rs")
 HOST_FLOAT = _DATA.host_float
 
 
@@ -1172,9 +1181,7 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             if binding in SDL_PACKAGES:
                 if name not in {"top-gfx-sdl", "top-platform-sdl"}:
                     errors.append(f"'{name}' may not link SDL through '{binding}' (ADR-0014 §2)")
-            # wasm-bindgen-shared uses links to require one protocol
-            # version in the graph. It does not link a native library.
-            elif (target["links"] and binding != "wasm-bindgen-shared") or binding in SYSTEM_BINDINGS:
+            elif (target["links"] and binding not in LINKS_FOR_ONE_VERSION) or binding in SYSTEM_BINDINGS:
                 # zip's filesystem extractor uses Windows bindings. Zstandard's
                 # Rust backend supplies the symbols without building native code.
                 archive_binding = name in {"top-content", "top-run", "top-mmi-synth"} and (
@@ -2834,6 +2841,24 @@ def check_render_jobs(root: Path, errors: list[str]) -> None:
         errors.append(f"{rel}: RENDER_JOBS entry is unused; remove it")
 
 
+def check_render_pool(root: Path, errors: list[str]) -> None:
+    """Only launch code asks for the render pool (ADR-0068 s.7.1, item 2)."""
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package.endswith("-tests") or "tests" in crate_dir.parts:
+            continue
+        for path in production_rs_files(crate_dir):
+            rel = path.relative_to(root).as_posix()
+            if (rel in RENDER_POOL_FILES or rel.startswith(RENDER_POOL_LAUNCH)
+                    or "render_pool" not in path.read_text(encoding="utf-8")):
+                continue
+            for lineno, line in enumerate(production_code(path).splitlines(), start=1):
+                if re.search(r"\brender_pool\b", line):
+                    errors.append(
+                        f"{rel}:{lineno}: names render_pool outside launch code; "
+                        "take a `&'static dyn Workers` (ADR-0068 section 7.1)"
+                    )
+
+
 def check_inspect_mux(root: Path, errors: list[str]) -> None:
     """Inspect outside test crates only with Mux (ADR-0004 s.8, 17)."""
     for package, crate_dir in sorted(crate_dirs(root).items()):
@@ -2958,6 +2983,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     check_upc_assignments(root, errors, rules=rules)
     check_inspect_mux(root, errors)
     check_render_jobs(root, errors)
+    check_render_pool(root, errors)
     check_hacks(root, errors)
     unknowns_index.check(root, errors)
 

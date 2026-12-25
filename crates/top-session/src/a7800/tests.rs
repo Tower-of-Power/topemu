@@ -127,6 +127,27 @@ fn rewind_and_prediction_keep_the_authoritative_cut_and_digests() {
 }
 
 #[test]
+fn a_power_cycle_empties_the_history_and_the_next_cuts_are_kept() {
+    let mut session = fixture(|_| {});
+    assert!(session.configure_rewind(8 << 20, 4));
+    for _ in 0..2 {
+        run(&mut session);
+        session.capture_rewind().unwrap().unwrap();
+    }
+    let instance = NonZeroU64::new(2).unwrap();
+    let new = A7800Session::dma_fixture(Config::default(), instance).unwrap();
+    session.system = new.system;
+    session.states.power_cycled(&session.system);
+    assert_eq!(session.rewind_available(), 0);
+    run(&mut session);
+    let first = session.state_hash().unwrap();
+    session.capture_rewind().unwrap().unwrap();
+    run(&mut session);
+    session.rewind(1).unwrap();
+    assert_eq!(session.state_hash().unwrap(), first);
+}
+
+#[test]
 fn a_rewind_cut_keeps_the_picture_as_packed_codes() {
     let mut session = fixture(|_| {});
     assert!(session.configure_rewind(8 << 20, 4));

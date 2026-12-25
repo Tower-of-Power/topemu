@@ -1125,13 +1125,6 @@ option-a5200-artifact-off = No
 option-a5200-artifact-normal = Sí
 # Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
 option-a5200-artifact-reversed = Sí, colores invertidos
-# Context: Atari 5200 Video tab: whether the border around the picture is shown. Room: ~24 characters.
-option-a5200-crop = Bordes
-    .help = Oculta los bordes o muestra la imagen entera.
-# Context: Border choice. Room: ~16 characters.
-option-a5200-crop-active = Ocultos
-# Context: Border choice. Room: ~16 characters.
-option-a5200-crop-full = Visibles
 # Context: Atari 5200 Video tab: the shape of the picture. Room: ~24 characters.
 option-a5200-aspect = Relación de aspecto
     .help = La forma de la imagen.
