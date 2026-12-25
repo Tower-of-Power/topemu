@@ -5,7 +5,10 @@ use top_core::{
     a5200::{Config, Device, FirmwareRole, Model, OPEN_BIOS},
     cartridge::a5200::resolve,
 };
-use top_host_api::{TrackballInput, a5200::ControllerInput};
+use top_host_api::{
+    DeviceInput, DevicePath, KeySet, TrackballInput,
+    a5200::{ControllerInput, Key, digital_axis},
+};
 use top_session::{A5200Seed, A5200Session};
 
 use super::*;
@@ -236,5 +239,143 @@ fn jacks_model_and_firmware_mismatch_refuse_replay() {
         let result = other.play(&movie);
         assert_eq!(refusal(result), MovieRefusal::Mismatch(mismatch));
         assert_eq!(session_point(&mut other), before);
+    }
+}
+
+/// What a player does in one field on the first jack.
+#[derive(Clone, Copy, Default)]
+struct Move {
+    /// The place of the stick from its rest, or the motion of the ball.
+    axes: [i16; 2],
+    lower: bool,
+    upper: bool,
+    key: Option<Key>,
+}
+
+/// The moves, and still fields at the end.
+fn moves() -> Vec<Move> {
+    let still = Move::default();
+    let mut moves = vec![
+        Move {
+            axes: [40, -9],
+            ..still
+        },
+        Move {
+            axes: [40, -9],
+            lower: true,
+            ..still
+        },
+        Move {
+            axes: [-70, 0],
+            lower: true,
+            upper: true,
+            key: Some(Key::Star),
+        },
+        Move {
+            key: Some(Key::Start),
+            ..still
+        },
+        Move {
+            axes: [0, 75],
+            upper: true,
+            ..still
+        },
+    ];
+    moves.extend([still; 3]);
+    moves
+}
+
+/// The events from before the declared controls: a report with every level, and
+/// the ball beside it.
+fn older(unit: Device, at: Move) -> Vec<HostEventKind> {
+    let ball = unit == Device::Trackball;
+    let [x, y] = at.axes.map(|axis| match unit {
+        Device::Masterplay => digital_axis(axis < 0, axis > 0),
+        _ => u8::try_from(128 + axis).unwrap(),
+    });
+    let mut events = vec![HostEventKind::Atari5200(ControllerInput {
+        port: 0,
+        axes: if ball { [128; 2] } else { [x, y] },
+        keys: at.key.map_or(0, Key::mask),
+        lower_fire: at.lower,
+        upper_fire: at.upper,
+    })];
+    if ball {
+        events.push(HostEventKind::Trackball {
+            port: 0,
+            input: TrackballInput {
+                delta: at.axes,
+                buttons: u8::from(at.lower) | u8::from(at.upper) << 1,
+            },
+        });
+    }
+    events
+}
+
+fn declared(unit: Device, at: Move) -> Vec<HostEventKind> {
+    let path = DevicePath::port(0);
+    let rest = if unit == Device::Trackball { 0 } else { 128 };
+    let mut input = DeviceInput {
+        actions: u32::from(at.lower) | u32::from(at.upper) << 8,
+        ..DeviceInput::default()
+    };
+    if unit == Device::Masterplay {
+        // Its directions are contacts: up, down, left and right.
+        let [x, y] = at.axes;
+        for (bit, pushed) in (4..).zip([y < 0, y > 0, x < 0, x > 0]) {
+            input.actions |= u32::from(pushed) << bit;
+        }
+        return events_of(path, input, at.key);
+    }
+    for (axis, moved) in input.axes.iter_mut().zip(at.axes) {
+        *axis = i32::from(moved) + rest;
+    }
+    events_of(path, input, at.key)
+}
+
+fn events_of(path: DevicePath, input: DeviceInput, key: Option<Key>) -> Vec<HostEventKind> {
+    let down = key.map_or(KeySet::EMPTY, |key| KeySet::EMPTY.with(key as u8));
+    vec![
+        HostEventKind::Device { path, input },
+        HostEventKind::Keys { path, down },
+    ]
+}
+
+/// ADR-0065 §13, step 10: a recording of the older events and one of the
+/// declared controls, with the same moves, reach the same state.
+#[test]
+fn older_and_declared_recordings_of_the_same_moves_reach_the_same_state() {
+    let image = cartridge();
+    let bios = test_bios();
+    let media = A5200Media {
+        cartridge: &image,
+        firmware: Some(&bios),
+    };
+    for unit in [
+        Device::Cx52,
+        Device::Wico,
+        Device::Masterplay,
+        Device::Trackball,
+    ] {
+        let ends = [older, declared].map(|events| {
+            let mut config = Config::default();
+            config.jacks[0] = unit;
+            let clock = VirtualClock::default();
+            let (role, seed) = (FirmwareRole::Testboot, A5200Seed::Host(17));
+            let machine = console(&image, config, role, Some(&bios), seed);
+            let mut rig = rig(&clock, machine, None);
+            rig.record();
+            for at in moves() {
+                for kind in events(unit, at) {
+                    send(&mut rig, HostEvent { at: None, kind });
+                }
+                rig.run(1);
+            }
+            let end = session_point(&mut rig);
+            let movie = rig.stop();
+            assert_eq!(replay(&movie, media), (REPRODUCED, end), "{unit:?}");
+            end
+        });
+        assert_eq!(ends[0], ends[1], "{unit:?}");
     }
 }

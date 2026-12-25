@@ -14,7 +14,7 @@ use top_i18n::t;
 use top_runtime::{
     Command,
     family::FAMILIES,
-    input::{self, A5200_JACKS, A5200Method, Layout, StickCalibration},
+    input::{InputProvider, StickCalibration},
 };
 use top_session::{
     A5200_KEYPAD, jag::KEYPAD as JAG_KEYPAD, odyssey2::KEYBOARD as ODYSSEY2_KEYBOARD,
@@ -37,7 +37,7 @@ const PICTURE_SIDE: u32 = 4096;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct A5200Running {
     /// The controllers in the jacks.
-    pub profiles: [Profile; A5200_JACKS],
+    pub profiles: [Profile; launch::JACKS],
     /// The catalogue's key names for the game.
     pub labels: Option<&'static str>,
 }
@@ -64,8 +64,9 @@ const JAG_OVERLAY_KEY: &str = "jag_keypad_overlay";
 /// The same for the Odyssey² keyboard, whose games came with overlays.
 const ODYSSEY2_OVERLAY_KEY: &str = "odyssey2_keyboard_overlay";
 
-/// The games that have a panel of keys on screen. The first three still have a
-/// command of their own to the runtime (ADR-0067 step 4a).
+/// The games that have a panel of keys on screen. The Jaguar and
+/// the Odyssey² still have a command of their own to the runtime (ADR-0067 step
+/// 4a).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum KeypadKind {
     Atari5200,
@@ -110,17 +111,16 @@ fn jack(path: DevicePath) -> u8 {
     u8::try_from(path.port).unwrap_or(0)
 }
 
-/// The runtime command for the keys held on screen. No code of the three older
-/// panels is above 63, and none of a 5200 or Jaguar keypad above 15.
+/// The runtime command for the keys held on screen. No code of the two older
+/// panels is above 63, and none of a Jaguar keypad above 15.
 pub(super) fn keys_command(kind: KeypadKind, path: DevicePath, down: KeySet) -> Command {
     let port = jack(path);
     let [keys, ..] = down.0;
     let pad = u16::try_from(keys).unwrap_or(0);
     match kind {
-        KeypadKind::Atari5200 => Command::A5200Keypad { port, keys: pad },
         KeypadKind::Jaguar => Command::JagKeypad { port, keys: pad },
         KeypadKind::Odyssey2 => Command::Odyssey2Keyboard(keys),
-        KeypadKind::Declared(_) => Command::PanelKeys { path, down },
+        KeypadKind::Atari5200 | KeypadKind::Declared(_) => Command::PanelKeys { path, down },
     }
 }
 
@@ -343,7 +343,7 @@ fn decode_picture(bytes: &[u8]) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(size, &rgba))
 }
 
-impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// What the screens read this pass, while one is open.
     pub(super) fn a5200_model(&self) -> Option<A5200Model> {
         let game = self.game.as_ref()?;
@@ -352,14 +352,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return None;
         }
         let position = self.a5200.calibration.as_ref().map_or([0; 2], |(port, _)| {
-            let jack = usize::from(*port);
-            let method = launch::sticks(&self.config.settings, &game.key)
-                .get(jack)
-                .map_or(A5200Method::Analog, |stick| stick.method);
-            let bindings = self.binding_layer(Layout::Atari5200, Some(&game.key));
-            let (controller, axis) = input::a5200_stick_source(&bindings, jack, method);
-            let sticks = self.input.clone().raw_sticks();
-            [sticks[controller][axis], sticks[controller][axis + 1]]
+            self.raw_stick(self.port_stick(DevicePath::port((*port).into())))
         });
         Some(A5200Model {
             devices,
@@ -390,7 +383,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if let Some((port, action)) = actions.calibration {
             self.a5200.calibration = None;
-            self.store_calibration(usize::from(port), action);
+            self.store_stick(self.port_stick(DevicePath::port(port.into())), action);
         }
     }
 
@@ -407,47 +400,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         if let Err(error) = game.core.send(command) {
             self.report(error);
-        }
-    }
-
-    /// Calibration belongs to the player's controller, so it is saved for
-    /// every game.
-    fn store_calibration(&mut self, jack: usize, action: CalibrationAction) {
-        let Some(&name) = launch::CALIBRATION_KEYS.get(jack) else {
-            return;
-        };
-        let value = match action {
-            CalibrationAction::Cancel => return,
-            CalibrationAction::UseDefaults => None,
-            CalibrationAction::Save(travel) => Some(
-                StickCalibration {
-                    centre: travel.centre,
-                    min: travel.min,
-                    max: travel.max,
-                }
-                .to_setting(),
-            ),
-        };
-        match value {
-            Some(value) => {
-                self.config.settings.options.insert(name.into(), value);
-            }
-            None => {
-                self.config.settings.options.remove(name);
-            }
-        }
-        // A value saved for one game would hide the new one.
-        let key = self.game.as_ref().map(|game| game.key.clone());
-        if let Some(game) = key
-            .as_ref()
-            .and_then(|key| self.config.settings.game_options.get_mut(key))
-        {
-            game.remove(name);
-        }
-        self.save_config();
-        if let Some(key) = key {
-            let sticks = launch::sticks(&self.config.settings, &key);
-            self.send_controller(Command::A5200Sticks(sticks));
         }
     }
 
@@ -543,16 +495,12 @@ mod tests {
                 let bit = 1_u64 << key.code;
                 let pad = u16::try_from(bit);
                 let expected = match kind {
-                    KeypadKind::Atari5200 => Command::A5200Keypad {
-                        port: 1,
-                        keys: pad.unwrap(),
-                    },
                     KeypadKind::Jaguar => Command::JagKeypad {
                         port: 1,
                         keys: pad.unwrap(),
                     },
                     KeypadKind::Odyssey2 => Command::Odyssey2Keyboard(bit),
-                    KeypadKind::Declared(_) => Command::PanelKeys {
+                    KeypadKind::Atari5200 | KeypadKind::Declared(_) => Command::PanelKeys {
                         path: DevicePath::port(1),
                         down: KeySet::EMPTY.with(key.code),
                     },
