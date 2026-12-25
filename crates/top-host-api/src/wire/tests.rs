@@ -369,6 +369,13 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
             },
             "0030 01 0000000000000003 8700ff",
         ),
+        (
+            K::GbMobileService {
+                seat: 1,
+                event: answer(ServiceAnswer::Data(ServiceData::new(b"ok").unwrap())),
+            },
+            "0031 01 0003 01020304 0006 0000000000000002 6f6b",
+        ),
     ]
 }
 
@@ -449,7 +456,7 @@ fn every_tag_has_its_golden_bytes() {
         assert_eq!(encode(&event), expected, "{event:?}");
         assert_eq!(decode_event(&mut &expected[..]), Ok(event));
     }
-    let all: Vec<u16> = (1..=48).filter(|tag| *tag != 28).collect();
+    let all: Vec<u16> = (1..=49).filter(|tag| *tag != 28).collect();
     assert_eq!(tags, all);
     for (kind, hex) in nested() {
         let event = cut(kind);
@@ -469,6 +476,49 @@ fn a_camera_frame_is_its_seat_and_its_pixels() {
     let event = cut(HostEventKind::GbCameraFrame { seat: 1, pixels });
     assert_eq!(encode(&event), expected);
     assert_eq!(decode_event(&mut &expected[..]), Ok(event));
+}
+
+const fn answer(answer: ServiceAnswer) -> ServiceEvent {
+    let ticket = 0x0102_0304;
+    ServiceEvent::Answer { ticket, answer }
+}
+
+#[test]
+fn every_event_of_a_phone_service_has_its_bytes() {
+    let logged_in = ServiceAnswer::LoggedIn {
+        address: [10, 0, 0, 7],
+        dns: [[10, 0, 0, 1], [10, 0, 0, 2]],
+    };
+    for (event, hex) in [
+        (ServiceEvent::Ringing, "0001"),
+        (ServiceEvent::LineLost, "0002"),
+        (answer(ServiceAnswer::Connected), "0003 01020304 0001"),
+        (answer(ServiceAnswer::Busy), "0003 01020304 0002"),
+        (answer(ServiceAnswer::Failed), "0003 01020304 0003"),
+        (
+            answer(logged_in),
+            "0003 01020304 0004 0a000007 0a000001 0a000002",
+        ),
+        (
+            answer(ServiceAnswer::Address([192, 0, 2, 6])),
+            "0003 01020304 0005 c0000206",
+        ),
+        (
+            answer(ServiceAnswer::Data(ServiceData::new(&[]).unwrap())),
+            "0003 01020304 0006 0000000000000000",
+        ),
+        (answer(ServiceAnswer::Closed), "0003 01020304 0007"),
+    ] {
+        let event = cut(HostEventKind::GbMobileService { seat: 0, event });
+        let expected = bytes(&format!("00 0031 00 {hex}"));
+        assert_eq!(encode(&event), expected, "{event:?}");
+        assert_eq!(decode_event(&mut &expected[..]), Ok(event));
+    }
+    let full = ServiceData::new(&[0x5a; ServiceData::MAX]).unwrap();
+    let event = answer(ServiceAnswer::Data(full));
+    let event = cut(HostEventKind::GbMobileService { seat: 0, event });
+    assert_eq!(decode_event(&mut &encode(&event)[..]), Ok(event));
+    assert_eq!(ServiceData::new(&[0; ServiceData::MAX + 1]), None);
 }
 
 #[test]
@@ -531,7 +581,22 @@ fn unknown_and_damaged_events_are_refused() {
         refused("00 002d 00000000 000000 0001 0000003afff44180"),
         WireError::Malformed
     );
-    assert_eq!(refused("00 0031"), WireError::UnknownTag(49));
+    assert_eq!(refused("00 0032"), WireError::UnknownTag(50));
+    // The lists of the service are closed, and its data has 254 bytes at most.
+    for bytes in [
+        "00 0031 00 0000",
+        "00 0031 00 0004",
+        "00 0031 00 0003 00000001 0000",
+        "00 0031 00 0003 00000001 0008",
+        "00 0031 00 0003 00000001 0006 00000000000000ff",
+        "00 0031 00 0003 00000001 0006 ffffffffffffffff",
+    ] {
+        assert_eq!(refused(bytes), WireError::Malformed, "{bytes}");
+    }
+    assert_eq!(
+        refused("00 0031 00 0003 00000001 0006 0000000000000002 6f"),
+        WireError::Truncated
+    );
     // A letter among the digits of a card, and one sample too many.
     assert_eq!(
         refused("00 002f 00 30313233343536373839303158"),
