@@ -3338,10 +3338,25 @@ impl RuntimeRewind for top_session::NesSession {
     }
 }
 
-struct LinkedGbSession {
+pub(crate) struct LinkedGbSession {
     pair: top_session::gb_pair::GbPairSession,
     saves: [Option<PathBuf>; 2],
     mobile: Option<crate::gb_mobile::MemoryFile>,
+}
+
+impl LinkedGbSession {
+    pub(crate) fn into_pair(self) -> top_session::gb_pair::GbPairSession {
+        self.pair
+    }
+}
+
+/// A pair that writes no save files.
+pub(crate) const fn linked_gb(pair: top_session::gb_pair::GbPairSession) -> LinkedGbSession {
+    LinkedGbSession {
+        pair,
+        saves: [None, None],
+        mobile: None,
+    }
 }
 
 impl crate::Runtime {
@@ -3383,6 +3398,18 @@ impl crate::Runtime {
 }
 
 impl RuntimeSession for LinkedGbSession {
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.pair.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(crate::launch::gb::link::pair_law(&self.pair))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        crate::launch::gb::link::pair_consoles(&self.pair)
+    }
+
     fn clock_readings(&self) -> Vec<ClockReading> {
         self.pair.clock_readings()
     }

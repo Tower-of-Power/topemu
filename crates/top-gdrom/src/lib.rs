@@ -92,10 +92,19 @@
 //! 16. The document wants reserved packet bytes refused if they are not
 //!     zero. They are ignored here (choice).
 //!
+//! 17. The disc check leaves the drive in pause if the boot ROM may start the
+//!     disc, a GD-ROM or a CD-ROM XA, and in standby if not. Secondary \[4],
+//!     confidence medium. The meaning of the data it sends is not known;
+//!     zeros here (U-5260).
+//! 18. The boot ROM reads the system version of the mode block before it
+//!     looks at a disc, and gives up unless it is "Rev" or "rev", a space
+//!     and a digit. From the digit it learns what the drive can do.
+//!     Confidence high (observed in the boot ROM).
+//!
 //! ## Known unknowns
 //!
-//! - U-5260: the two packets the boot ROM uses for its disc check, and
-//!   what the drive answers. They are refused as unsupported.
+//! - U-5260: what the two packets of the disc check do, and the meaning of
+//!   the data.
 //! - U-5261: spin-up, seek and read timing, and the delays between the
 //!   phases of a command.
 //! - U-5262: the identification texts, and replies the document leaves
@@ -112,6 +121,8 @@
 //!    <https://segaretro.org/images/7/72/Cdif131e.pdf>
 //! 3. Sega, *GD-ROM Format Basic Specifications*, version 2.14, table 4-1,
 //!    as cited by the layout module of `top-disc`.
+//! 4. Flycast, `core/hw/gdrom/gdromv3.cpp` (`0x70`, `0x71`, the texts of
+//!    the mode block) and `gdrom_response.cpp` (the length of the reply).
 
 #![no_std]
 #![forbid(unsafe_code)]

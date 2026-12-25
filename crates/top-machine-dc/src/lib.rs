@@ -133,7 +133,7 @@ pub use top_maple::ControllerCondition;
 
 /// Behaviour of the machine as saved states see it. A change that a state
 /// could notice is a new epoch.
-pub const BEHAVIOUR_EPOCH: u16 = 3;
+pub const BEHAVIOUR_EPOCH: u16 = 6;
 /// Machine tag of saved states (ADR-0060 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"DCST";
 /// Order of events on one tick (ADR-0060 §4). A change is a new revision.
