@@ -70,6 +70,18 @@
 //!    Frames that do not fit in the queue are dropped as a last resort, and
 //!    counted in [`AudioStatus::dropped`].
 //!
+//! # What the status reports
+//!
+//! [`AudioStatus::band`] says what a player can hear, not what the law does.
+//! The law can follow a slowdown that is far too small to notice.
+//! `PitchChanging` and `Recovering` are reported while the playback pitch is
+//! off by more than [`AUDIBLE`], which is what fill control alone may do at
+//! any time without a report. After that, the report ends once the pitch has
+//! stayed within [`INAUDIBLE`] for [`AudioConfig::hold`]. `Recovering` also
+//! covers a law that is back to `Dynamic` while the rest of its stronger
+//! correction still glides back (rule 6). A machine that is
+//! really slow passes `AUDIBLE` with the first field that is stretched for it.
+//!
 //! The constants were chosen on a model of this loop and are not yet backed
 //! by a listening test (see `SLOW_MAX_CORRECTION`). Known weak point: rule 2
 //! starts late, because a clock mismatch that rule 1 absorbs and a machine
@@ -358,7 +370,7 @@ pub enum AudioBand {
     #[default]
     Dynamic,
     PitchChanging,
-    /// Full-speed cadence has returned and the recovery hold is still running.
+    /// Full-speed cadence has returned and the pitch is still settling.
     Recovering,
     SpeedingUp,
     /// Playback is suspended by the runtime.
@@ -510,6 +522,12 @@ impl Default for AudioStatus {
 const FILL_GAIN: f64 = 0.012;
 /// Largest fill correction. Half a percent is about 9 cents of pitch.
 const MAX_CORRECTION: f64 = 0.005;
+/// Pitch deviation above which the status reports a pitch change: the largest
+/// one that fill control applies unreported ([`MAX_CORRECTION`]).
+const AUDIBLE: f64 = MAX_CORRECTION;
+/// Pitch deviation below which the report ends. A choice, not a measurement:
+/// far enough below `AUDIBLE` that a steady correction does not blink.
+const INAUDIBLE: f64 = 0.003;
 /// Part of the distance to the wanted correction covered in one field.
 const CORRECTION_STEP: f64 = 0.125;
 /// `FILL_GAIN` while following a slow game: a tenth more output at half the
@@ -675,6 +693,11 @@ pub(crate) struct Audio {
     clean_since: Option<Duration>,
     resampler: Resampler,
     correction: f64,
+    /// Host time of the last observed field.
+    clock: Duration,
+    /// The pitch deviation is reported, and since when it has been small.
+    audible: bool,
+    quiet_since: Option<Duration>,
 }
 
 impl Audio {
@@ -721,6 +744,9 @@ impl Audio {
             clean_since: None,
             resampler: Resampler::default(),
             correction: 0.0,
+            clock: Duration::ZERO,
+            audible: false,
+            quiet_since: None,
         }
     }
 
@@ -806,7 +832,7 @@ impl Audio {
     pub(crate) fn status(&self) -> AudioStatus {
         AudioStatus {
             device_rate: self.rate.get(),
-            band: self.band,
+            band: self.heard(),
             fill: self.ring.fill(),
             target: self.target,
             capacity: self.capacity,
@@ -817,6 +843,38 @@ impl Audio {
             effective_target_ms: self.effective_target.ms(),
             fallback: self.fallback,
             device_buffer_frames: self.device_buffer_frames,
+        }
+    }
+
+    /// The band as a player hears it (see "What the status reports").
+    const fn heard(&self) -> AudioBand {
+        match self.band {
+            AudioBand::Dynamic | AudioBand::PitchChanging | AudioBand::Recovering
+                if !self.audible =>
+            {
+                AudioBand::Dynamic
+            }
+            // What is left of the stronger correction is still gliding back.
+            AudioBand::Dynamic => AudioBand::Recovering,
+            band => band,
+        }
+    }
+
+    /// Note the source step per output sample of the field being written.
+    fn note_pitch(&mut self, step: f64) {
+        // Output frames per source frame, which is what the limits are about.
+        let deviation = (1.0 / step - 1.0).abs();
+        // The margin keeps rounding at the limit of fill control silent.
+        if deviation > AUDIBLE + 1e-9 {
+            self.audible = true;
+            self.quiet_since = None;
+        } else if self.audible {
+            if deviation >= INAUDIBLE {
+                self.quiet_since = None;
+            } else {
+                let since = *self.quiet_since.get_or_insert(self.clock);
+                self.audible = self.clock.saturating_sub(since) < self.config.hold;
+            }
         }
     }
 
@@ -865,6 +923,8 @@ impl Audio {
         self.ring.flush(if suspended { QUIET } else { PRIMING });
         self.resampler = Resampler::default();
         self.correction = 0.0;
+        self.audible = false;
+        self.quiet_since = None;
         // Keep the safer effective target across a discontinuity.
         self.reset_target_recovery();
     }
@@ -880,6 +940,7 @@ impl Audio {
     ) {
         let previous = self.band;
         self.observed = Some(now);
+        self.clock = now;
         self.update_band(now, speed, fast_forward);
         if previous != AudioBand::Dynamic && self.band == AudioBand::Dynamic {
             // Pulls before this transition belonged to the previous band.
@@ -1071,6 +1132,11 @@ impl Audio {
         // This is the source step per output sample. Increasing the output
         // rate when the ring runs low therefore means a smaller step.
         let adjustment = (base / (1.0 + self.correction)).max(1.0 / f64::from(1 << 24));
+        self.note_pitch(if self.band == AudioBand::SpeedingUp {
+            1.0
+        } else {
+            adjustment
+        });
         {
             let mut writer = self.ring.writer();
             for (rate, frames) in pcm.batches() {
