@@ -527,6 +527,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(action) = cards.window.show(ui.ctx(), &cards.rows) {
                 output.commands.push(ShellCommand::MemoryCard(None, action));
             }
+            let clocks = &mut self.clocks;
+            let shown = clocks.rows.as_deref().unwrap_or_default();
+            if let Some(action) = clocks.window.show(ui.ctx(), shown) {
+                output.commands.push(ShellCommand::Clock(action));
+            }
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
             }
@@ -1303,6 +1308,7 @@ fn status_bar<'a>(
         model.memory_cards = game.is_some_and(|game| {
             game.hosted.is_none() && super::memory_cards::has_slots(game.family)
         });
+        model.clock = game.is_some() && self.clocks.any();
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));

@@ -184,3 +184,26 @@ fn a_counter_has_no_date_and_a_game_without_a_clock_has_no_reading() {
     assert_eq!(game_boy(0x03, HOST).clock_readings(), []);
     assert_eq!(advance("off", HOST).clock_readings(), []);
 }
+
+#[test]
+fn the_option_for_the_clock_acts_at_the_next_start_and_names_the_fixed_date() {
+    for (family, _) in CLOCKS_WITHOUT_A_ROW {
+        let option = clock_start_option("test.rtc", *family);
+        assert!(option.takes_effect_on_load, "{family:?}");
+        assert_eq!(option.default, "host");
+        let year = fixed_clock(*family).unwrap().civil().year;
+        let [host, fixed] = &option.values[..] else {
+            panic!("{family:?} has {} choices", option.values.len())
+        };
+        assert_eq!((&*host.key, &*fixed.key), ("host", "fixed"));
+        assert_eq!(fixed.label, format!("Fixed ({year}-01-01)"));
+    }
+    for (key, rows) in [
+        (gb::GB_RTC_KEY, gb::gb_option_schema().1),
+        (gba::GBA_RTC_KEY, gba::gba_option_schema().1),
+        (snes::SNES_RTC_KEY, snes::option_schema().1),
+    ] {
+        assert!(top_host_api::clock::is_start_key(key));
+        assert_eq!(rows.iter().filter(|row| row.key == key).count(), 1);
+    }
+}

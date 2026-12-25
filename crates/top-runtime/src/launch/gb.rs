@@ -10,7 +10,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use top_content::firmware::{gb as firmware, images, snes as firmware_snes};
+use top_content::{
+    Family,
+    firmware::{gb as firmware, images, snes as firmware_snes},
+};
 pub use top_core::cartridge::gb::{ResolveError, UnsupportedMapper};
 pub use top_core::gb::{BootClass, BootSource, GbProfile};
 pub use top_core::snes::SgbModel;
@@ -36,7 +39,10 @@ use top_session::{WriteAck, gb::GbSession};
 /// Default deterministic cold-boot power-on seed (ADR-0025 §6).
 pub const DEFAULT_SEED: u64 = GbConfig::DEFAULT_SEED;
 
-use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
+use crate::{
+    family::clock_start_option,
+    session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession},
+};
 
 /// Hardware model choice (`auto`, `dmg`, `mgb`, `sgb`, `sgb2`, `cgb`, `agb`, `dmg0`, `cgb0`).
 pub const GB_MODEL_KEY: &str = "gb.model";
@@ -56,6 +62,8 @@ pub const GB_CUSTOM_PALETTE_KEY: &str = "gb.palette.custom";
 pub const GB_CORRECTION_KEY: &str = "gb.lcd.correction";
 /// Integer frame blending weight (`off`, `quarter`, `half`, `three_quarters`).
 pub const GB_BLEND_KEY: &str = "gb.lcd.blend";
+/// How the clock of the cartridge starts (`host`, `fixed`).
+pub const GB_RTC_KEY: &str = "gb.rtc";
 /// Speculative run-ahead depth (`0`, `1`, `2`).
 pub const GB_RUN_AHEAD_KEY: &str = "gb.run_ahead";
 
@@ -961,6 +969,7 @@ pub fn gb_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             takes_effect_on_load: true,
             enhancement: Some(EnhancementClass::Configuration),
         },
+        clock_start_option(GB_RTC_KEY, Family::GameBoy),
         OptionDef {
             key: GB_RUN_AHEAD_KEY.into(),
             label: "Run-ahead".into(),

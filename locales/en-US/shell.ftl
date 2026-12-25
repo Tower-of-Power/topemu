@@ -405,6 +405,52 @@ memory-cards-state-empty = Slot { $number } was saved without a card in: { $slot
 memory-cards-state-other = Slot { $number } was saved with the card “{ $card }” in: { $slot }. Put that card in, then load it again.
 # Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
 memory-cards-state-missing = Slot { $number } was saved with a card that is no longer here, in: { $slot }.
+# Context: Game menu and command palette item: shows the clock that the console or the cartridge keeps. Room: ~24 characters.
+shell-menu-clock = Clock…
+# Context: Title of the Clock window over a game: the clock that the console or the cartridge keeps. Room: ~24 characters.
+clock-title = Clock
+# Context: Clock window over a game: in place of the date, when the clock holds no real date. Room: ~32 characters.
+clock-no-date = No valid date
+# Context: Clock window over a game: a length of time, or a clock that counts days instead of a date. $days is a count, $time hours, minutes and seconds such as 04:05:06. Room: ~32 characters.
+clock-span =
+    { $days ->
+        [one] { $days } day, { $time }
+       *[other] { $days } days, { $time }
+    }
+# Context: Clock window over a game: where the date came from when the game started. $source is host (the time of this computer), fixed (the fixed date of the settings) or entered (a date typed by the player). Room: one line.
+clock-source =
+    { $source ->
+        [host] Started from this computer's time
+        [fixed] Started from the fixed date
+       *[entered] Started from a date you entered
+    }
+# Context: Clock window over a game: how long the game was closed, which its saved clock caught up at the start; $span is clock-span. Room: one line.
+clock-away = Moved ahead at the start by: { $span }
+# Context: Clock window over a game: button, sets the clock to the time of this computer. Room: ~32 characters.
+clock-set-now = Set to now
+# Context: Clock window over a game: label of the field where the player types a date and a time. Room: ~32 characters.
+clock-set-label = Date and time
+# Context: Clock window over a game: button beside that field, sets the clock to the typed date. Room: ~14 characters.
+clock-set = Set
+# Context: Clock window over a game: below the field when it does not hold a date; $example is a date in the form that the field takes. Room: one line.
+clock-set-form = Type a date like { $example }
+# Context: Clock window over a game: label of the number and the unit of time to advance the clock by. Room: ~32 characters.
+clock-advance-label = Move ahead by
+# Context: Clock window over a game: button, moves the clock ahead by that time. Room: ~14 characters.
+clock-advance = Advance
+# Context: Clock window over a game: choice of the unit beside the number to advance by. $unit is minutes, hours or days. Room: ~12 characters.
+clock-unit =
+    { $unit ->
+        [minutes] minutes
+        [hours] hours
+       *[days] days
+    }
+# Context: Clock window over a game: message, the running game did not take the change: a movie plays, or the session allows no changes. Room: a paragraph.
+clock-refused = The clock could not be changed. A movie or the rules of this session do not allow it.
+# Context: Message after a start: the clock of this computer is earlier than at the last save, so the clock of the game did not move. Room: a paragraph.
+clock-notice-went-back = This computer's clock is earlier than at the last save. The game's clock goes on from where it was.
+# Context: Message after a start: the save has a clock but does not say when it was written. "Clock" is the title of the window. Room: a paragraph.
+clock-notice-no-stamp = This save does not say when it was written, so the game's clock goes on from its own date. Game → Clock can set it to now.
 # Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
 shell-menu-keep-saves = Keep these saves
 # Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.

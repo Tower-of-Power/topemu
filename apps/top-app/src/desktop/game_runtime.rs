@@ -527,6 +527,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (Some(Pending::MemoryCard(slot, choice)), result) => {
                         self.card_answer(slot, choice, result.is_ok());
                     }
+                    (Some(Pending::Clocks), result) => self.clocks_read(result),
+                    (Some(Pending::ClockChange), result) => self.clock_changed(result.is_ok()),
                     (Some(Pending::KeepSave(id)), result) => {
                         self.saves_kept(Screen::One, id, result.is_ok());
                     }

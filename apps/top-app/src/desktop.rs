@@ -22,6 +22,7 @@ mod events;
 #[cfg(test)]
 mod family_tables_tests;
 mod fonts;
+mod game_clock;
 mod game_runtime;
 mod game_switch;
 pub(crate) mod gb_camera;
@@ -892,6 +893,9 @@ enum Pending {
     /// The card that was in the slot before. The answer to the new one counts.
     MemoryCardOut,
     ExportMemoryCard(PathBuf),
+    /// What the clocks of the running game show.
+    Clocks,
+    ClockChange,
     /// Card strips sent to the e-Reader.
     SwipeCard(usize),
     Events,
@@ -957,6 +961,7 @@ struct Desktop<I = SdlInput> {
     settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
     memory_cards: memory_cards::Cards,
+    clocks: game_clock::Clocks,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
     input_profile: Option<input::Profile>,
@@ -1293,6 +1298,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
             memory_cards: memory_cards::Cards::default(),
+            clocks: game_clock::Clocks::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),
             music: music::DesktopMusic::new(
@@ -1554,6 +1560,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_queued();
         changed |= self.poll_compare_picker();
         changed |= self.poll_memory_cards();
+        changed |= self.poll_clocks();
         while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice.and_then(|path| {
                 path.map_or(Ok(()), |path| {
@@ -2058,6 +2065,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
             ShellCommand::ToggleMemoryCards => self.toggle_memory_cards(),
+            ShellCommand::ToggleClock => self.toggle_clock(),
+            ShellCommand::Clock(action) => self.change_clock(action)?,
             ShellCommand::ResetMemory(id, index) => self.reset_console_memory(id, index)?,
             ShellCommand::KeepSaves => self.keep_saves()?,
             ShellCommand::MemoryCard(id, action) => self.memory_card(id, action, window)?,

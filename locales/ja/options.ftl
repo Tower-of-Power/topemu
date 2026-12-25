@@ -1177,13 +1177,13 @@ option-gba-clock-auto = 自動
 option-gba-clock-on = あり
 # Context: Game Boy Advance cartridge clock choice: the cartridge has no clock. Room: ~24 characters.
 option-gba-clock-off = なし
-# Context: Game Boy Advance General tab, the time the cartridge clock starts from. Room: ~24 characters.
-option-gba-rtc = 時計の開始時刻
+# Context: General tab of a system with a clock, the time its clock starts from. Room: ~24 characters.
+option-clock-start = 時計の開始時刻
     .help = 本体の時刻は、経過時間の分だけ保存された時計を進めます。固定は毎回同じ日付から始まり、何も保存しません。
-# Context: Game Boy Advance clock start choice: the computer's time. Room: ~28 characters.
-option-gba-rtc-host = 本体の時刻
-# Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
-option-gba-rtc-fixed = 固定（2000-01-01）
+# Context: Clock start choice: the computer's time. Room: ~28 characters.
+option-clock-start-host = 本体の時刻
+# Context: Clock start choice: a fixed date. Room: ~28 characters.
+option-clock-start-fixed = 固定の日付
 # Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
 option-gba-log-ports = 自作ソフトのデバッグログ
     .help = 本体にはない mGBA と no$gba のログポートを追加します。メッセージはデバッガーのコンソールに表示されます。反映にはゲームの再起動が必要です。
