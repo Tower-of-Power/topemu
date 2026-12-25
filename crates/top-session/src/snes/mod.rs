@@ -2108,7 +2108,7 @@ impl CoreSession for SnesSession {
     ) -> RunOutcome {
         let retained = ctl.phase == ExecutionPhase::Retained;
         if retained {
-            self.checkpoint_rewind();
+            self.open_rewind();
         }
         let result = self.advance_field(ctl, out.audio);
         let finished = match &result {
@@ -2116,9 +2116,6 @@ impl CoreSession for SnesSession {
             RunOutcome::Stopped(stop) => stop.field_finalized,
         };
         let done = finished && retained;
-        if done {
-            self.checkpoint_rewind();
-        }
         let predicted = ctl.video
             && done
             && self.claim.is_none()
