@@ -56,15 +56,17 @@ pub(crate) fn boot_program() -> Vec<u8> {
     code.into_iter().flat_map(u16::to_be_bytes).collect()
 }
 
-/// Count in work RAM for four fields and a half, then read the program RAM of
-/// the sub CPU without its bus. No hardware model answers that, so the run stops.
+/// Count in work RAM for four fields and a half, then release the sub CPU and
+/// read its program RAM, for which the main CPU no longer has the bus. No
+/// hardware model answers that, so the run stops.
 pub(crate) fn fault_program() -> Vec<u8> {
-    let code: [u16; 14] = [
+    let code: [u16; 16] = [
         0x203c, 0x0000, 0x30d4, // MOVE.L #12500,D0.
         0x52b9, 0x00ff, 0x0100, // ADDQ.L #1,count.
         0x5380, 0x66f6, // SUBQ.L #1,D0; BNE to the ADDQ.
+        0x13fc, 0x0001, 0x00a1, 0x2001, // MOVE.B #1,$A12001.
         0x3039, 0x0002, 0x0000, // MOVE.W $20000,D0.
-        0x60fe, 0x4e71, 0x4e71, // BRA.S *.
+        0x60fe, // BRA.S *.
     ];
     code.into_iter().flat_map(u16::to_be_bytes).collect()
 }
@@ -471,16 +473,16 @@ pub(crate) fn fault_leaves_the_history<S: Rewinds>(new: impl Fn() -> S) {
         cuts.push(Cut::of(&mut s));
     }
     assert!(!s.private_slot(), "the mirror serves a confirmed run");
-    assert!(stop(&mut s, ExecutionPhase::Retained) == stopped);
+    assert_eq!(stop(&mut s, ExecutionPhase::Retained), stopped);
     assert_eq!(s.older(), 5);
     s.back(1).unwrap();
     assert!(Cut::of(&mut s) == cuts[4], "after a confirmed stop");
 
-    assert!(stop(&mut s, ExecutionPhase::Speculative) == stopped);
+    assert_eq!(stop(&mut s, ExecutionPhase::Speculative), stopped);
     assert!(s.private_slot(), "a hidden run has its own slot");
     s.back(1).unwrap();
     assert!(Cut::of(&mut s) == cuts[4], "after a hidden stop");
-    assert!(stop(&mut s, ExecutionPhase::Retained) == stopped);
+    assert_eq!(stop(&mut s, ExecutionPhase::Retained), stopped);
     s.back(4).unwrap();
     assert!(Cut::of(&mut s) == cuts[1], "older cuts");
 }
