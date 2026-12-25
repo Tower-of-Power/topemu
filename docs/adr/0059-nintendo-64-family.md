@@ -227,7 +227,7 @@ machine is written.
 
 **Bigger pieces.** Play may run the same RSP and RDP for longer before it
 switches between units. It uses the same models. Its switch points are part of
-the behaviour identity of the Play profile.
+the behaviour identity of the Play profile (§9).
 
 ### 5. Picture
 
@@ -294,8 +294,152 @@ Each of these is a later ticket or a checklist line of the epic:
 - the voice unit
 - a renderer on the host's graphics hardware
 - replacements for microcode at function level
-- the Play profile and its recompilers
+- recompilers for the Play profile (§9)
 - the variant of the console sold in China
+
+### 9. Play profile
+
+*Added 2026-12-25. Nothing of it is implemented.*
+
+Play takes the size of its steps from the family's reference emulator, ares
+\[A]. It uses the same chip models as Exact and drives them differently. It is
+selected at power-on. Exact stays the default and does not change: its order,
+epoch, digests and states stay as they are, and it stays selectable for good.
+
+Drawing the lines of the RDP on worker threads (ADR-0068 step 8) is not part of
+this section. It gives the same bytes, so both profiles use it.
+
+#### What changes for the guest
+
+**T. The machine runs in turns.**
+
+- *Exact:* the processor and the RSP alternate instruction by instruction, and
+  every line of the RDP is an event of its own (§4).
+- *Reference:* the processor runs alone for at most 2,048 of its clocks, less
+  when the timer or the next queued event is nearer. An interrupt that can be
+  taken ends the turn. Then the VI, the AI, the RSP, the RDP and the PIF catch
+  up, in that order \[A1] \[A2].
+- *Play:* a turn ends at the first of
+  1. the next multiple of 2,048 processor clocks, counted from power-on,
+  2. the next VI line, the end of a PI or SI transfer, or the timer interrupt,
+  3. an access of the processor to anything but RDRAM and cartridge ROM.
+
+  The processor runs alone inside a turn. At its end the other units run what
+  fell due, each at its own tick, merged in the order of §4. For the third case
+  they first run up to and including the tick of the access, and then the access
+  takes effect. A program that polls a register therefore sees it change at the
+  same tick as under Exact.
+- *Tighter than the reference:* there, a register access does not end the turn.
+- *Guest-visible difference:* an interrupt of the RSP, the RDP or the AI reaches
+  the processor up to 2,048 clocks late, 22 microseconds or a third of a line.
+  The RSP and the RDP read and write RDRAM at the end of the turn, so they can
+  see a write that the processor made up to 2,048 clocks after them, and the
+  processor can miss theirs for as long.
+
+**R. The RSP runs in slices.**
+
+- *Exact:* one instruction at a time. Each is timed by the pair model of
+  `top-rsp`, from the registers that are still in flight.
+- *Reference:* blocks of instructions with a clock count that is known for the
+  block \[A3].
+- *Play:* a slice runs until the end of the turn, a move to or from a
+  coprocessor 0 register, or `BREAK`. The time of a straight run of
+  instructions is what the pair model gives when nothing is in flight at its
+  start. It is computed once for each run and kept with the decoded program.
+  A straight run ends after a delay slot, before a coprocessor 0 move, at
+  `BREAK`, and after 32 instructions.
+- *Registers:* before a coprocessor 0 move takes effect, the RDP and the RSP's
+  own transfer run up to and including its tick.
+- *Guest-visible difference:* a stall that crosses from one run into the next is
+  not counted, so a task ends a little early. The amount is **UNVERIFIED**. The
+  pull request reports it for each scene as the difference in RSP clocks per
+  task.
+
+**C. The processor runs in blocks.**
+
+- *Exact:* one part of an instruction at a time, with the interrupt check before
+  each instruction.
+- *Reference:* generated code for a block. Both caches keep their tags, and a
+  line fill or a write-back costs a fixed number of clocks \[A4].
+- *Play:* a block is what is left of one line of the instruction cache, at most
+  eight instructions, decoded when the line is filled. A jump leaves it early,
+  after its delay slot. Interrupts are taken between blocks. Code outside the
+  instruction cache runs one instruction at a time.
+- *Kept:* the tags and the data of both caches, the cost of every miss and
+  interlock, `Count` and `Random` as an instruction reads them, and precise
+  exceptions. The words come from the instruction cache as under Exact, so a
+  program that forgets a `CACHE` instruction fails in the same way.
+- *Why the caches stay:* the time of the misses sets the speed of the
+  processor. Without it Play would draw more frames than the hardware.
+- *Guest-visible difference:* an interrupt that the timer raises inside a block
+  is taken up to seven instructions later.
+- *Not covered:* generated machine code. It needs a decision of its own, because
+  the workspace forbids `unsafe`.
+
+#### Identity and states
+
+- Play numbers its behaviour epochs from 1000. Exact keeps its sequence, so a
+  bump of one never takes a number of the other.
+- The fingerprint adds the profile, its epoch, a schedule version and the turn
+  length of 2,048 clocks. A change to T, R or C is a new schedule version.
+- The machine and the state layouts are the same for both. If a continuation
+  does not fit, the pull request appends a layout to `schemas/n64.lock`.
+  Decoded blocks and the times of runs are never saved: they are made again
+  from the memories.
+- States, movies and netplay sessions are refused across the profiles, in both
+  directions and without touching the running machine. Every state saved before
+  this profile exists is an Exact state. The save memory of cartridges and paks
+  holds guest data and is shared.
+- A run ends at the tick that was asked for. A cut services nothing, and neither
+  does saving. `run(a); save; load; run(b)` equals `run(a + b)` bit for bit. The
+  schedule already holds the tick up to which each unit has run, and the end of
+  a turn follows from the time and the next events alone.
+- A straight run of the RSP and a block of the processor are parts in the sense
+  of §4: one that has started before the target is completed. A cut therefore
+  never falls inside one, and neither does the end of a turn.
+- Tracing, exclusive stops and replay need Exact at first. A Play session
+  refuses them with a message that names the profile. Hardcore, Ranked and
+  Verify claims are refused until the four checks pass.
+- Play starts by the PIF image or by direct boot. Exact needs the image (§6).
+
+#### Checks
+
+Play never takes a digest of Exact as its expected value. It becomes selectable
+when these pass, on the menu scene and the race scene of the speed rounds:
+
+1. Two cold boots, and one run that is split and restored at uneven cuts, give
+   the same video, audio and state digests.
+2. The input scripts reach the same scene as under Exact, checked by looking at
+   the pictures at the checkpoints.
+3. The number of frame buffer swaps in 600 fields is within 2 % of Exact.
+4. The sound has the same length as under Exact and no new gaps.
+
+R has one more: the registers and memories of a task equal those of Exact when
+nothing else touches them, on random programs. C has the same for blocks.
+
+Exact counts no clocks for main memory today
+([U-5103](../unknowns/U-5103-n64-vr4300-bus-timing.md)). Check 3 is worth little
+before that is corrected, so the correction comes first.
+
+#### Becoming the default
+
+Play becomes the default of the desktop when the four checks pass and the 99th
+percentile of the race scene is under 12.5 ms per field on the target machine,
+through the real runtime with rewind on.
+
+#### Order
+
+T with R, then C, each in its own pull request behind the same option. Each one
+raises the schedule version and reports host instructions per field for both
+profiles from one build, the digests of check 1 and the count of check 3.
+
+References, read 2026-12-25 at commit `620acad1`:
+
+- \[A] ares, `ares/n64`, <https://github.com/ares-emulator/ares/tree/620acad1fa87ad7e04abc1994621e21932693064/ares/n64>.
+- \[A1] `accuracy.hpp:10` (the limit) and `cpu/cpu.cpp:163-173` (what shortens it).
+- \[A2] `cpu/cpu.cpp:83-121`, the catch-up of the other units.
+- \[A3] `rsp/recompiler.cpp:69-82`, deferred clocks of a block.
+- \[A4] `cpu/cpu.hpp:208-221`, 48 clocks for an instruction line, and `cpu/dcache.cpp:6-20`, 40 for a data line.
 
 ## Consequences
 
