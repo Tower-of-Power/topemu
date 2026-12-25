@@ -1142,16 +1142,16 @@ impl State {
     }
 
     /// The host controller of the device at `at`. A unit without controls has
-    /// the one of the device that holds it. `None` when no device there has
-    /// controls, and `Some(None)` when its player has no controller.
-    pub(super) fn controller(&self, at: DevicePath) -> Option<Option<u8>> {
+    /// the one of the device that holds it. `None` when no device is there, or
+    /// when its player has no controller.
+    pub(super) fn controller(&self, at: DevicePath) -> Option<u8> {
         std::iter::successors(Some(at), |&path| parent(path))
             .find_map(|path| {
                 self.devices
                     .iter()
                     .find(|device| device.path == path && !device.lines.is_empty())
             })
-            .map(Device::controller)
+            .and_then(Device::controller)
     }
 
     /// The machine moved without the player: read its positions again.

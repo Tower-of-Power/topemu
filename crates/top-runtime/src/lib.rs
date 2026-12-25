@@ -530,8 +530,8 @@ pub struct Status {
     /// Every port, and where the declared controls are.
     pub ports: PortStatus,
     /// What the controllers of the host do for the motors of the machine at
-    /// the published cut. It holds while the game is paused: the host silences
-    /// its controllers then.
+    /// the published cut. The levels stay while the game is paused, and the
+    /// host silences its controllers then.
     pub rumble: input::HostRumble,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,

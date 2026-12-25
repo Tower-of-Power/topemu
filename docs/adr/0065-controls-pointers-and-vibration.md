@@ -473,8 +473,8 @@ controller in `Status::rumble`, and the desktop only applies it. The controller
 of a device is the first one that its bindings name; a pack has the one of the
 pad that holds it. A player without a controller feels nothing, except the first
 player of a system with an older layout: that one keeps controller 0 while
-nobody else plays with it. On a bench the routes turn the seat's controllers
-into the host players'. Only the game on screen 1 vibrates, as before. The
+nobody else plays with it. On a bench the router says which host player
+holds each controller slot of a seat, and a seat that waits drives none. Only the game on screen 1 vibrates, as before. The
 strength setting of §11 with its test is not in step 5.
 
 ### 9. Where this ends and #3341 begins

@@ -580,6 +580,23 @@ fn a_motor_drives_the_controller_that_plays_its_device() {
     };
     // The pack is in the second pad, and the stronger of the two wins.
     assert_eq!(felt(&rig), [5, 70, 0, 0, 0, 0, 0, 0]);
+    // Behind a multitap each pad has a player. A path without a device has
+    // none, also in the first port.
+    let tap = |number| DevicePath {
+        port: 0,
+        sockets: [number, 0, 0],
+    };
+    let mut behind = Rig::new(&[(tap(1), &PLAIN), (tap(2), &PLAIN)]);
+    behind.machine.taps = vec![PORT];
+    behind.field();
+    let levels = [
+        level(tap(1), 1),
+        level(tap(2), 2),
+        level(tap(3), 3),
+        level(PORT, 4),
+    ];
+    let found = behind.input.rumble(&levels).0.map(|[strong, _]| strong);
+    assert_eq!(found, [1, 2, 0, 0, 0, 0, 0, 0]);
     // The second player takes another controller.
     let row =
         |path, control: &str, source: &str| (option_key(path, "plain", control), source.to_owned());

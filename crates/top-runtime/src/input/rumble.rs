@@ -59,8 +59,8 @@ impl Input {
     /// The controller that plays the device at `at`, or the one that holds it.
     /// It is the first one that the bindings name.
     fn controller(&self, at: DevicePath) -> Option<u8> {
-        if let Some(found) = self.declared.controller(at) {
-            return found;
+        if !self.declared.is_empty() {
+            return self.declared.controller(at);
         }
         let rows: Vec<(u32, u8)> = if let Some((_, rows)) = &self.seat_bindings {
             rows.iter()
