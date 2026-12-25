@@ -585,7 +585,7 @@ Exact stays selectable for good.
 
 Amended 2026-12-25, under the decisions the owner delegated. Play is the
 desktop default. Exact was the only profile the desktop could start, and it
-costs about 1.6 to 1.75 times Play on the two measured scenes.
+costs about 1.6 to 1.75 times Play on the two measured scenes ([#4458]).
 
 - *Checks 1 and 3* passed before the switch ([#4265], [#2685]).
 - *Checks 2 and 4*, the checkpoint pictures and the PCM length and gaps, have
@@ -600,6 +600,7 @@ and Verify stay refused on Play.
 
 [#4265]: https://github.com/Tower-of-Power/topemu/pull/4265
 [#2685]: https://github.com/Tower-of-Power/topemu/pull/2685
+[#4458]: https://github.com/Tower-of-Power/topemu/issues/4458
 
 #### Order of implementation
 

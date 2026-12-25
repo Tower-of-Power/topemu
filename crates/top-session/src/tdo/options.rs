@@ -22,6 +22,8 @@ pub const TDO_ARM_CLOCK_KEY: &str = "tdo_arm_clock";
 pub const TDO_CEL_SPEED_KEY: &str = "tdo_cel_speed";
 
 /// Key of the execution profile in the settings and in the integrity report.
+/// The report lists it only for Play: a movie recorded on Exact has no such
+/// entry, and one more entry would make it refuse to play.
 pub const TDO_EXECUTION_KEY: &str = "tdo_execution";
 
 /// Informational note shown beside flow-controlled Fast CD options.

@@ -527,13 +527,22 @@ fn machine(
         problem.firmware_system = Some(System::Tdo);
         Box::new(problem)
     })?;
+    Ok((
+        machine_config(config, game, profile),
+        firmware,
+        model.name().into(),
+    ))
+}
+
+/// The machine a launch builds, from the settings of the game.
+fn machine_config(config: &Config, game: &str, profile: TdoProfile) -> TdoConfig {
     let mut machine = TdoConfig::stock(profile);
     machine.multiplier = CLOCKS
         .iter()
         .find(|&&(id, _, _)| Some(id) == option(config, game, CLOCK))
         .map_or(TdoClockMultiplier::X1, |&(_, _, multiplier)| multiplier);
     machine.execution = execution(config, game);
-    Ok((machine, firmware, model.name().into()))
+    machine
 }
 
 pub(super) struct Media {
@@ -772,7 +781,8 @@ mod tests {
         let mut config = Config::default();
         let mut files = |choice: &str| {
             config.options.insert(EXECUTION.into(), choice.into());
-            let machine = TdoConfig::default().with_execution(execution(&config, "tdo-empty"));
+            let machine = machine_config(&config, "tdo-empty", TdoProfile::Fz1Usa);
+            assert_eq!(machine.execution.key(), choice);
             let key = state_key("tdo-empty", &machine, [0x11; 32], None);
             game_files(&folders, &config, &machine, &key).unwrap()
         };

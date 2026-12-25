@@ -962,14 +962,17 @@ impl CoreSession for TdoSession {
             TDO_CEL_SPEED_KEY.into(),
             self.settings.cel_speed.key().into(),
         ));
-        report.options.push((
-            TDO_EXECUTION_KEY.into(),
-            self.settings.execution.key().into(),
-        ));
+        let play = self.settings.execution == TdoExecutionProfile::Play;
+        if play {
+            report.options.push((
+                TDO_EXECUTION_KEY.into(),
+                self.settings.execution.key().into(),
+            ));
+        }
         let mut machine_altering = self.settings.cd_speed.is_enhanced()
             || self.settings.multiplier.is_overclock()
             || self.settings.cel_speed.is_fast()
-            || self.settings.execution == TdoExecutionProfile::Play;
+            || play;
         match self.firmware.class() {
             TdoFirmwareClass::Stock => {}
             TdoFirmwareClass::PatchedNoRsa => {
