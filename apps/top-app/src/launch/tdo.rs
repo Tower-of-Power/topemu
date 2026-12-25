@@ -337,7 +337,7 @@ pub(crate) fn options() -> Vec<OptionDef> {
         ),
         top_gfx::deinterlace::option(
             crate::shading::INTERLACE_TDO,
-            top_gfx::deinterlace::Interlace::Single,
+            top_gfx::deinterlace::Interlace::Weave,
         ),
     ]
 }
