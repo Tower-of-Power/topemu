@@ -1501,6 +1501,13 @@ fn odyssey2_codes_use_the_flat_ram_map_and_image_offsets() {
 
 #[test]
 fn virtual_boy_codes_target_work_and_cartridge_ram_little_endian() {
+    struct Log<'a>(&'a mut Vec<(u32, u8)>);
+    impl top_cheats::Memory for Log<'_> {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.0.push((address, value));
+        }
+    }
+
     let system = System::VirtualBoy;
     assert_eq!(system.key(), "vb");
     assert_eq!(System::from_key("vb"), Some(system));
@@ -1530,12 +1537,6 @@ fn virtual_boy_codes_target_work_and_cartridge_ram_little_endian() {
     let patch = decode(system, Kind::Ram, "05000010:1234").unwrap();
     let patches = Patches::from_patches([patch]);
     let mut writes = Vec::new();
-    struct Log<'a>(&'a mut Vec<(u32, u8)>);
-    impl top_cheats::Memory for Log<'_> {
-        fn write_byte(&mut self, address: u32, value: u8) {
-            self.0.push((address, value));
-        }
-    }
     top_cheats::apply_ram(system, &patches, &mut Log(&mut writes));
     assert_eq!(writes, vec![(0x0500_0010, 0x34), (0x0500_0011, 0x12)]);
 }
