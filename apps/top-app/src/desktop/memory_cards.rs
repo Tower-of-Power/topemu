@@ -53,6 +53,8 @@ pub(super) struct Cards {
     pub rows: Vec<Slot>,
     /// When to ask the console again. `None` reads everything again.
     due: Option<Duration>,
+    /// A row got other contents since the last poll: the window needs a new frame.
+    changed: bool,
     answers: (Sender<Answer>, Receiver<Answer>),
 }
 
@@ -62,6 +64,7 @@ impl Default for Cards {
             window: CardsWindow::default(),
             rows: Vec::new(),
             due: None,
+            changed: false,
             answers: channel(),
         }
     }
@@ -311,6 +314,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Place::new(game.family?, &local.save_key, title, &self.folders, config)
     }
 
+    /// The rows belong to the game that closes. The next poll builds new ones.
+    pub(super) fn drop_card_rows(&mut self) {
+        self.memory_cards.due = None;
+    }
+
     pub(super) fn toggle_memory_cards(&mut self) {
         let open = !self.memory_cards.window.is_open();
         self.memory_cards.window.set_open(open);
@@ -444,16 +452,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.memory_cards.rows.get_mut(index),
             place.slots().get(index),
         ) {
-            row.contents = match image {
+            let contents = match image {
                 Some(image) => place.contents(slot, Some(image)),
                 None => Contents::Empty,
             };
+            self.memory_cards.changed |= row.contents != contents;
+            row.contents = contents;
         }
     }
 
     /// Takes the answers of the file dialogs and keeps the window up to date.
     pub(super) fn poll_memory_cards(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = std::mem::take(&mut self.memory_cards.changed);
         while let Ok((place, index, export, answer)) = self.memory_cards.answers.1.try_recv() {
             let done = match answer {
                 Ok(None) => Ok(()),
