@@ -30,6 +30,8 @@ include!("playback_tests.rs");
 include!("data_folders_tests.rs");
 include!("sms_gg_tests.rs");
 
+#[path = "game_clock_tests.rs"]
+mod game_clock;
 #[path = "memory_cards_tests.rs"]
 mod memory_cards;
 #[path = "mld_tests.rs"]

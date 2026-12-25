@@ -597,6 +597,7 @@ pub struct Scalars {
 
     qualified: u8,
     filter: IrlFilter,
+    left_power_on_reset: bool,
 }
 /// The chip's side of a CPU or DMA bus retry. It is derived from the
 /// saved continuation, including whether the chip has accepted the grant.
@@ -689,6 +690,7 @@ pod_struct!(Scalars {
     56 => filter: IrlFilter,
     57 => ma_level: u8 => 0..16,
     58 => nmi_ready: u64,
+    59 => left_power_on_reset: bool,
 });
 impl Scalars {
     fn continuation(&self) -> (u8, u16, u16) {
@@ -924,6 +926,7 @@ impl Sh7604 {
 
                 qualified: 0,
                 filter: IrlFilter::IDLE,
+                left_power_on_reset: false,
             },
         };
         cpu.reset(false);
@@ -4001,9 +4004,10 @@ impl Sh7604 {
                         self.s.now = release;
                         self.probe_accept(bus, top_bus::InputKind::Wake);
                         self.reset(!inputs.nmi && self.config.manual_reset);
-                        if self.config.warm_restart_vectors && self.s.reset_id > 1 {
+                        if self.config.warm_restart_vectors && self.s.left_power_on_reset {
                             self.s.reset_base = 8;
                         }
+                        self.s.left_power_on_reset = true;
                         self.s
                             .filter
                             .observe(inputs.irl, self.config.irl_samples.get());
@@ -4013,6 +4017,7 @@ impl Sh7604 {
                         None,
                     ),
                     Stage::ResetPc => {
+                        self.s.left_power_on_reset = true;
                         self.access(
                             bus,
                             memory(CycleKind::Read, Size::Long, self.s.reset_base, 0),
@@ -4478,7 +4483,7 @@ impl Stateful for Sh7604 {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SH2 ";
-    const VERSION: u16 = 6;
+    const VERSION: u16 = 7;
     fn config(&self) -> &Config {
         &self.config
     }

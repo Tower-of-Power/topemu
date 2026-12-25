@@ -25,6 +25,19 @@ pub(in crate::jag) fn launch(board: &mut Board, bus: &mut Arbiter, at: u64, hook
             CycleKind::Read
         };
         let addr = slot.address & 0xff_ffff;
+        // Both memory maps keep DRAM clear of every ROM and device window, so
+        // a transfer this accepts needs no target check.
+        if let Some(result) = bus.play_dram(
+            board,
+            BLITTER,
+            kind,
+            addr,
+            slot.width,
+            slot.write.unwrap_or_default(),
+        ) {
+            hooks.work(Stage::JagBlitter, 1);
+            return Some(result);
+        }
         for address in [
             addr,
             addr.wrapping_add(u32::from(slot.width) - 1) & 0xff_ffff,
@@ -35,16 +48,6 @@ pub(in crate::jag) fn launch(board: &mut Board, bus: &mut Arbiter, at: u64, hook
             }
         }
         hooks.work(Stage::JagBlitter, 1);
-        if let Some(result) = bus.play_dram(
-            board,
-            BLITTER,
-            kind,
-            addr,
-            slot.width,
-            slot.write.unwrap_or_default(),
-        ) {
-            return Some(result);
-        }
         let req = Request {
             owner: BLITTER,
             addr,

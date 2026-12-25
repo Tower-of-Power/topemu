@@ -17,6 +17,8 @@ mod tests;
 /// ADR-0025 logical frame convention used by Game Boy savestates and movies.
 pub const GB_FRAME_CONVENTION: u8 = 3;
 
+const CLAIM_CHEATS: &str = "Cheats are machine-altering and refused under Game Boy claims.";
+
 pub use crate::debug::gb::{
     BUS as GB_BUS, GbBankedRule, HRAM as GB_HRAM, IE as GB_IE, IO as GB_IO, OAM as GB_OAM,
     PPU as GB_PPU, ROM as GB_ROM, SM83 as GB_SM83, SRAM as GB_SRAM, VRAM as GB_VRAM,
@@ -342,6 +344,9 @@ impl GbSession {
     /// launch, and a clock that the player set by hand, which only `Verify`
     /// admits (ADR-0069 I2).
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
+        }
         if self.debug.attached() {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }

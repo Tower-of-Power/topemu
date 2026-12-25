@@ -525,7 +525,6 @@ fn no_launcher_builds_a_staged_game_with_another_consoles_family() {
         ("a8.rs", &["Atari8Bit"]),
         ("channelf.rs", &["Channelf"]),
         ("coleco.rs", &["Coleco"]),
-        ("gamecom.rs", &["Gamecom"]),
         ("gb.rs", &["GameBoy", "GameBoyColor"]),
         ("gba.rs", &["GameBoyAdvance"]),
         ("intv.rs", &["Intellivision"]),
@@ -557,7 +556,7 @@ fn no_launcher_builds_a_staged_game_with_another_consoles_family() {
             continue;
         }
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-        if name == "identity_tests.rs" {
+        if name.ends_with("_tests.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();

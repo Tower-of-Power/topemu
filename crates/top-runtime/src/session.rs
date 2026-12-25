@@ -90,7 +90,7 @@ pub trait RuntimeRewind {
 }
 
 /// For a session without an integrity gate.
-const fn no_integrity_gate<T>(_: &T) -> bool {
+pub(crate) const fn no_integrity_gate<T>(_: &T) -> bool {
     false
 }
 
@@ -124,6 +124,8 @@ macro_rules! runtime_rewind {
         }
     };
 }
+pub(crate) use runtime_rewind;
+
 runtime_rewind!(
     top_session::TdoSession,
     top_session::TdoSession::integrity_mode
@@ -136,7 +138,6 @@ runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(GgPairSession, GgPairSession::integrity_mode);
 runtime_rewind!(top_session::gb_pair::GbPairSession, no_integrity_gate);
 runtime_rewind!(top_session::gb_quad::GbQuadSession, no_integrity_gate);
-runtime_rewind!(top_session::GamecomSession, no_integrity_gate);
 runtime_rewind!(top_session::OdysseySession, no_integrity_gate);
 runtime_rewind!(
     top_session::SmsSession,
@@ -2921,56 +2922,6 @@ impl RuntimeRewind for top_session::LynxSession {
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         top_session::LynxSession::rewind(self, fields)
-    }
-}
-
-impl RuntimeSession for crate::launch::gamecom::Console {
-    fn core(&mut self) -> &mut dyn CoreSession {
-        &mut self.session
-    }
-
-    fn cut(&self) -> Time {
-        self.session.cut()
-    }
-
-    fn ticks_per_second(&self) -> NonZeroU64 {
-        top_session::GamecomSession::ticks_per_second()
-    }
-
-    fn slot_ready(&self) -> bool {
-        self.session.slot_ready()
-    }
-
-    fn pause_handle(&mut self) -> Option<PauseHandle> {
-        Some(self.session.pause_handle())
-    }
-
-    fn active_lines(&self) -> Option<u32> {
-        Some(self.session.av_info().height)
-    }
-
-    fn port_one_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(&self.session, 0)
-    }
-
-    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
-        Some(top_session::GamecomSession::gun_geometry())
-    }
-
-    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        Some(self.session.retained_picture())
-    }
-
-    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(&mut self.session)
-    }
-
-    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
-        Some(self.session.saves())
-    }
-
-    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
-        self.files.take()
     }
 }
 
