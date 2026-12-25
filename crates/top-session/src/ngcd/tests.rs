@@ -1064,6 +1064,88 @@ fn a_long_way_back_takes_few_records() {
     }
 }
 
+/// ADR-0071 §5.2: without memory, cuts older than two seconds go first, three
+/// of each four, and the history stays as long as it was.
+#[test]
+fn an_old_history_gets_coarser_before_it_gets_shorter() {
+    const CUTS: usize = 200;
+    let mut session = boot(PROFILE, true);
+    let len = session.positional_len();
+    let mut random = 0x9E37_79B9_u32;
+    // The session may give up cuts, or somebody counts them.
+    for every_cut in [false, true] {
+        assert!(session.enable_rewind(64 * len));
+        let mut hashes = Vec::new();
+        for _ in 0..CUTS {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let at = session.cut();
+            pad(&mut session, at, 0, (random >> 16) as u16 & 0xfff);
+            field(&mut session, ExecutionPhase::Retained);
+            let mut capture = session.capture_rewind().unwrap().unwrap();
+            if every_cut {
+                capture = capture.keep_every_cut();
+            }
+            if let Some(result) = capture.compress() {
+                assert!(session.accept_rewind(result));
+            }
+            let state = save(&mut session, StateContext::SameInstance);
+            hashes.push((session.cut(), top_state::xxh64(0, &state)));
+        }
+        let kept = |session: &mut NgcdSession| {
+            let history = session.states.rewind.as_ref().unwrap();
+            history.cuts().map(|cut| cut.edge).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&mut session).len(), CUTS);
+        // One byte too few, again and again.
+        let shrink = |session: &mut NgcdSession| {
+            let (captures, bytes, _) = session.rewind_storage();
+            let history = session.states.rewind.as_mut().unwrap();
+            history.set_limits(bytes - 1, 600);
+            let (after, less, limited) = session.rewind_storage();
+            assert!(less < bytes);
+            (captures - after, limited)
+        };
+        if every_cut {
+            assert_eq!(shrink(&mut session), (1, true));
+            continue;
+        }
+        for groups in 1..=19 {
+            assert_eq!(shrink(&mut session), (0, false), "group {groups}");
+            assert_eq!(kept(&mut session).len(), CUTS - 3 * groups);
+            assert_eq!(session.rewind_available(), CUTS - 1);
+        }
+        // Of 199 records the newest 120 stay single, and 79 hold 19 groups.
+        let last = shrink(&mut session);
+        assert_eq!(last, (4, true), "nothing is left to join");
+        let cuts = kept(&mut session);
+        let hash_at = |edge: u64| {
+            let found = hashes.iter().find(|(cut, _)| cut.edge == edge);
+            found.unwrap().1
+        };
+        // Field by field in the newest two seconds, and then by fours. The way
+        // back also takes longer records that end at a kept cut.
+        for back in [1, 6, 113, 1, 3, 20, 41] {
+            let live = session.cut().edge;
+            session.rewind(back).unwrap();
+            let edge = session.cut().edge;
+            assert!(cuts.contains(&edge));
+            let aimed = live - back as u64 * Grid::FIELD;
+            let next = cuts.iter().filter(|&&cut| cut <= aimed).max();
+            assert_eq!(Some(&edge), next, "{back} back");
+            let state = save(&mut session, StateContext::SameInstance);
+            assert!(top_state::xxh64(0, &state) == hash_at(edge), "{back} back");
+        }
+        // A new field continues from there.
+        let left = session.rewind_available();
+        field(&mut session, ExecutionPhase::Retained);
+        let capture = session.capture_rewind().unwrap().unwrap();
+        let _ = capture
+            .compress()
+            .map(|result| session.accept_rewind(result));
+        assert_eq!(session.rewind_available(), left + 1);
+    }
+}
+
 #[test]
 fn a_smaller_limit_shortens_the_history_at_once() {
     let mut session = boot(PROFILE, true);
