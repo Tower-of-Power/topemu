@@ -369,6 +369,35 @@ impl Picture {
         }
         changed
     }
+
+    /// Replace the picture with one saved in the rewind history. Returns false
+    /// if its format or geometry does not match tightly packed XRGB8888.
+    pub(super) fn restore(&mut self, frame: &crate::HostedRewindPicture) -> bool {
+        let expected_pitch = frame.width.checked_mul(4);
+        let expected_len = usize::try_from(frame.height)
+            .ok()
+            .and_then(|height| usize::try_from(frame.width).ok()?.checked_mul(height))
+            .and_then(|pixels| pixels.checked_mul(4));
+        if frame.format != top_host_api::PixelFormat::Xrgb8888
+            || frame.width != WIDTH_PX
+            || frame.height == 0
+            || frame.height > MAX_HEIGHT_PX
+            || expected_pitch != Some(frame.pitch)
+            || expected_len != Some(frame.pixels.len())
+        {
+            return false;
+        }
+        self.width = frame.width;
+        self.height = frame.height;
+        self.pixels.clear();
+        self.pixels.extend(
+            frame
+                .pixels
+                .chunks_exact(4)
+                .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]]),
+        );
+        true
+    }
 }
 
 /// Previous output, kept as the same XRGB lanes the picture uses.
