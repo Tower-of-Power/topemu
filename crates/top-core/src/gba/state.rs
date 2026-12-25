@@ -32,10 +32,11 @@ use super::{
     board::{ARM, Board, Machine},
     cheats::Cheats,
     multiboot::GbaMultibootState,
+    rtc::GbaRtc,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 6;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 7;
 const BOARD: [u8; 4] = *b"GBAB";
 const BOARD_VERSION: u16 = 6;
 const DMA: [u8; 4] = *b"GBAD";
@@ -60,6 +61,9 @@ const MULTIBOOT_VERSION: u16 = 1;
 /// Present only on machines with the developer log ports.
 const LOG_PORTS: [u8; 4] = *b"GBAL";
 const LOG_PORTS_VERSION: u16 = 1;
+/// Present only on boards with an S-3511A cartridge clock.
+const RTC: [u8; 4] = *b"GBAK";
+const RTC_VERSION: u16 = 1;
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
@@ -103,6 +107,8 @@ pub struct Scalars {
     multiboot: Option<GbaMultibootState>,
     #[id(16)]
     log_ports: Option<LogPortsState>,
+    #[id(17)]
+    rtc: Option<GbaRtc>,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
@@ -120,7 +126,11 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 11] {
         ),
         (Sound::CHUNK, Sound::VERSION, file::layout::<SoundState>()),
         (AgbApu::CHUNK, AgbApu::VERSION, file::layout::<AgbApu>()),
-        (CART, 1, file::layout::<CartScalars>()),
+        (
+            CART,
+            <Cartridge as Stateful>::VERSION,
+            file::layout::<CartScalars>(),
+        ),
         (FIRMWARE, 1, file::layout::<Firmware>()),
         (SERIAL, 1, file::layout::<Sio>()),
         (CHEATS, CHEATS_VERSION, file::layout::<Cheats>()),
@@ -171,6 +181,12 @@ pub fn gba_log_ports_layout() -> ([u8; 4], u16, u64) {
     )
 }
 
+/// Optional S-3511A cartridge clock, present only on RTC-fitted boards.
+#[must_use]
+pub fn gba_rtc_layout() -> ([u8; 4], u16, u64) {
+    (RTC, RTC_VERSION, file::layout::<GbaRtc>())
+}
+
 #[must_use]
 pub fn layout_identity() -> [u8; 32] {
     let mut sha = Sha256::new();
@@ -219,6 +235,7 @@ impl Machine {
             sensors: self.devices.cart.sensors().copied(),
             multiboot: GbaMultibootState::of(&self.identity),
             log_ports: self.log_ports_state(),
+            rtc: self.devices.cart.rtc().copied(),
         }
     }
 }
@@ -269,18 +286,37 @@ impl Machine {
         }
         Ok(())
     }
+
+    pub(super) fn describe_rtc<W: Put>(&self, w: &mut W) {
+        if self.devices.cart.rtc().is_some() {
+            descriptor::<GbaRtc, W>(RTC, RTC_VERSION, w);
+        }
+    }
+
+    pub(super) fn rtc_wire_len(&self) -> usize {
+        self.devices.cart.rtc().map_or(0, |_| GbaRtc::WIRE_LEN)
+    }
+
+    pub(super) fn get_rtc<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        s.rtc = self.devices.cart.rtc().copied();
+        if let Some(rtc) = &mut s.rtc {
+            rtc.get(r)?;
+        }
+        Ok(())
+    }
 }
 
 impl Scalars {
     // The link composition keeps the base seat record byte-for-byte: the
-    // optional reader and sensor records follow it only on their boards. The
-    // multiboot record is fixed by each seat's identity and stays out of it,
-    // and linked machines refuse the log ports.
+    // optional reader, sensor and RTC records follow it only on their boards.
+    // The multiboot record is fixed by each seat's identity and stays out of
+    // it, and linked machines refuse the log ports.
     pub(super) const LINK_BASE_LEN: usize = Self::WIRE_LEN
         - <Option<ReaderState>>::WIRE_LEN
         - <Option<SensorState>>::WIRE_LEN
         - <Option<GbaMultibootState>>::WIRE_LEN
-        - <Option<LogPortsState>>::WIRE_LEN;
+        - <Option<LogPortsState>>::WIRE_LEN
+        - <Option<GbaRtc>>::WIRE_LEN;
 
     pub(super) fn put_link<W: Put>(&self, w: &mut W) {
         self.cpu.put(w);
@@ -297,6 +333,7 @@ impl Scalars {
         self.cheats.put(w);
         self.put_reader(w);
         self.put_sensors(w);
+        self.put_rtc(w);
     }
 
     pub(super) fn get_link<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
@@ -323,6 +360,12 @@ impl Scalars {
     fn put_sensors<W: Put>(&self, w: &mut W) {
         if let Some(sensors) = &self.sensors {
             sensors.put(w);
+        }
+    }
+
+    fn put_rtc<W: Put>(&self, w: &mut W) {
+        if let Some(rtc) = &self.rtc {
+            rtc.put(w);
         }
     }
 }
@@ -423,6 +466,7 @@ impl Stateful for Machine {
         if let Some(sensors) = &src.sensors {
             self.devices.cart.load_sensors(sensors);
         }
+        self.devices.cart.load_rtc(src.rtc);
         if let (Some(ports), Some(state)) = (&mut self.log_ports, src.log_ports) {
             ports.state = state;
             ports.discard();
@@ -457,7 +501,7 @@ impl Stateful for Machine {
         top_state::describe_instance::<AgbPpu, W>(AgbPpu::CHUNK, w);
         top_state::describe_instance::<Sound, W>(Sound::CHUNK, w);
         top_state::describe_instance::<AgbApu, W>(AgbApu::CHUNK, w);
-        descriptor::<CartScalars, W>(CART, 1, w);
+        descriptor::<CartScalars, W>(CART, <Cartridge as Stateful>::VERSION, w);
         descriptor::<Firmware, W>(FIRMWARE, 1, w);
         descriptor::<Sio, W>(SERIAL, 1, w);
         descriptor::<Cheats, W>(CHEATS, CHEATS_VERSION, w);
@@ -470,6 +514,7 @@ impl Stateful for Machine {
         }
         self.describe_reader(w);
         self.describe_sensors(w);
+        self.describe_rtc(w);
         if GbaMultibootState::of(&self.identity).is_some() {
             descriptor::<GbaMultibootState, W>(MULTIBOOT, MULTIBOOT_VERSION, w);
         }
@@ -484,7 +529,8 @@ impl Stateful for Machine {
             - <Option<ReaderState>>::WIRE_LEN
             - <Option<SensorState>>::WIRE_LEN
             - <Option<GbaMultibootState>>::WIRE_LEN
-            - <Option<LogPortsState>>::WIRE_LEN;
+            - <Option<LogPortsState>>::WIRE_LEN
+            - <Option<GbaRtc>>::WIRE_LEN;
         base + self
             .devices
             .cart
@@ -492,6 +538,7 @@ impl Stateful for Machine {
             .map_or(0, |_| VideoPakState::WIRE_LEN)
             + self.reader_wire_len()
             + self.sensors_wire_len()
+            + self.rtc_wire_len()
             + GbaMultibootState::of(&self.identity).map_or(0, |_| GbaMultibootState::WIRE_LEN)
             + self
                 .log_ports
@@ -516,6 +563,7 @@ impl Stateful for Machine {
         }
         s.put_reader(w);
         s.put_sensors(w);
+        s.put_rtc(w);
         if let Some(launch) = &s.multiboot {
             launch.put(w);
         }
@@ -542,6 +590,7 @@ impl Stateful for Machine {
         }
         self.get_reader(s, r)?;
         self.get_sensors(s, r)?;
+        self.get_rtc(s, r)?;
         s.multiboot = GbaMultibootState::of(&self.identity);
         if let Some(launch) = &mut s.multiboot {
             launch.get(r)?;
@@ -595,6 +644,9 @@ impl Stateful for Machine {
         if let Some(sensors) = &s.sensors {
             f(SENSORS, SENSORS, scalar_hash(SENSORS, SENSORS, sensors));
         }
+        if let Some(rtc) = &s.rtc {
+            f(RTC, RTC, scalar_hash(RTC, RTC, rtc));
+        }
         if let Some(launch) = &s.multiboot {
             f(
                 MULTIBOOT,
@@ -624,6 +676,7 @@ impl Stateful for Machine {
             || s.reader.is_some_and(|reader| !reader.valid())
             || s.video_pak.is_some_and(|mapper| !mapper.valid())
             || s.sensors.is_some_and(|sensors| !sensors.valid())
+            || s.rtc.is_some_and(|rtc| !rtc.valid_state())
             || s.log_ports.is_some_and(|ports| !ports.valid())
         {
             return Err(StateError::InvalidScalar);
@@ -639,6 +692,7 @@ impl Stateful for Machine {
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
         if s.reader.is_some() != self.reader_state().is_some()
             || s.sensors.is_some() != self.devices.cart.sensors().is_some()
+            || s.rtc.is_some() != self.devices.cart.rtc().is_some()
         {
             return Err(StateError::InvalidScalar);
         }
@@ -683,6 +737,7 @@ impl Stateful for Machine {
             || !s.sio.valid(b.tick)
             || !s.sound.valid_at(b.tick, cut.edge(), s.firmware.power)
             || s.cart.deadline().is_some_and(|due| due < cut)
+            || s.rtc.is_some_and(|rtc| !rtc.valid(cut))
             || s.cheats
                 .pending
                 .is_some_and(|pending| pending.at != cut.edge() || cut.edge() == u64::MAX)
@@ -721,6 +776,9 @@ impl FileMachine for Machine {
         }
         if let Some(sensors) = &mut s.sensors {
             instance(v, SENSORS, SENSORS_VERSION, sensors)?;
+        }
+        if let Some(rtc) = &mut s.rtc {
+            instance(v, RTC, RTC_VERSION, rtc)?;
         }
         if let Some(launch) = &mut s.multiboot {
             instance(v, MULTIBOOT, MULTIBOOT_VERSION, launch)?;
