@@ -302,14 +302,13 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::GameGear => Layout::GameGear,
         top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
         top_content::Family::Pcfx => Layout::PcFx,
-        top_content::Family::Tdo => Layout::Snes,
         top_content::Family::NeoGeo => Layout::NeoGeo,
         top_content::Family::Atari2600 => Layout::Atari2600,
         top_content::Family::Atari7800 => Layout::Atari7800,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
-        top_content::Family::Snes => Layout::Snes,
+        top_content::Family::Snes | top_content::Family::Tdo => Layout::Snes,
         top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
         // Borrowed. A family without a layout here declares its ports, so its
