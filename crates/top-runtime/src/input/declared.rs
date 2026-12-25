@@ -325,6 +325,14 @@ impl Calibrations {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceSetting {
+    Vibration(u8),
+    Layout(KeyLayout),
+    Typing(TypingStart),
+    Picker(Option<Control>),
+}
+
 /// The stored bindings of the declared controls and keys, the travel of the
 /// sticks that drive them, the strength of the motors in percent, and the
 /// keyboard/keypad settings of ADR-0067 §7. A control or key without a row here
@@ -333,10 +341,7 @@ impl Calibrations {
 pub struct DeclaredBindings {
     pub(super) rows: BTreeMap<String, Vec<HostSource>>,
     calibrations: Calibrations,
-    vibration: BTreeMap<String, u8>,
-    layouts: BTreeMap<String, KeyLayout>,
-    typing: BTreeMap<String, TypingStart>,
-    pickers: BTreeMap<String, Option<Control>>,
+    settings: BTreeMap<String, DeviceSetting>,
 }
 
 impl DeclaredBindings {
@@ -362,7 +367,8 @@ impl DeclaredBindings {
         if control == VIBRATION {
             let strength = value.parse().ok().filter(|&value| value <= FULL_VIBRATION);
             return strength.is_some_and(|strength| {
-                self.vibration.insert(name.to_owned(), strength);
+                self.settings
+                    .insert(name.to_owned(), DeviceSetting::Vibration(strength));
                 true
             });
         }
@@ -372,7 +378,8 @@ impl DeclaredBindings {
                 "character" => KeyLayout::Character,
                 _ => return false,
             };
-            self.layouts.insert(name.to_owned(), layout);
+            self.settings
+                .insert(name.to_owned(), DeviceSetting::Layout(layout));
             return true;
         }
         if control == TYPING {
@@ -381,14 +388,16 @@ impl DeclaredBindings {
                 "menu" => TypingStart::Menu,
                 _ => return false,
             };
-            self.typing.insert(name.to_owned(), start);
+            self.settings
+                .insert(name.to_owned(), DeviceSetting::Typing(start));
             return true;
         }
         if control == PICKER {
             let Ok(picker) = serde_json::from_str::<Option<Control>>(value) else {
                 return false;
             };
-            self.pickers.insert(name.to_owned(), picker);
+            self.settings
+                .insert(name.to_owned(), DeviceSetting::Picker(picker));
             return true;
         }
         // An action of the older settings is a number.
@@ -417,35 +426,38 @@ impl DeclaredBindings {
     /// The strength of the motors of a device, in percent.
     #[must_use]
     pub fn vibration(&self, path: DevicePath, device: &str) -> u8 {
-        self.vibration
-            .get(&row_key(path, device, VIBRATION))
-            .copied()
-            .unwrap_or(FULL_VIBRATION)
+        match self.settings.get(&row_key(path, device, VIBRATION)) {
+            Some(&DeviceSetting::Vibration(strength)) => strength,
+            _ => FULL_VIBRATION,
+        }
     }
 
     /// The layout mode of a declared keyboard (ADR-0067 §7).
     #[must_use]
     pub fn key_layout(&self, path: DevicePath, device: &str) -> KeyLayout {
-        self.layouts
-            .get(&row_key(path, device, LAYOUT))
-            .copied()
-            .unwrap_or_default()
+        match self.settings.get(&row_key(path, device, LAYOUT)) {
+            Some(&DeviceSetting::Layout(layout)) => layout,
+            _ => KeyLayout::default(),
+        }
     }
 
     /// How typing mode starts for a declared keyboard (ADR-0067 §7).
     #[must_use]
     pub fn typing_start(&self, path: DevicePath, device: &str) -> TypingStart {
-        self.typing
-            .get(&row_key(path, device, TYPING))
-            .copied()
-            .unwrap_or_default()
+        match self.settings.get(&row_key(path, device, TYPING)) {
+            Some(&DeviceSetting::Typing(start)) => start,
+            _ => TypingStart::default(),
+        }
     }
 
     /// The stored key-picker binding of a device, if overridden (`Some(None)` is
     /// explicitly unbound; `None` uses the default).
     #[must_use]
     pub fn picker(&self, path: DevicePath, device: &str) -> Option<Option<Control>> {
-        self.pickers.get(&row_key(path, device, PICKER)).copied()
+        match self.settings.get(&row_key(path, device, PICKER)) {
+            Some(&DeviceSetting::Picker(picker)) => Some(picker),
+            _ => None,
+        }
     }
 }
 
