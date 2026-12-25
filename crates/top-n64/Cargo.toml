@@ -11,6 +11,7 @@ description = "Nintendo 64 board hardware modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-bus = { path = "../top-bus" }
 top-joybus = { path = "../top-joybus" }
 top-rdp = { path = "../top-rdp" }
 top-rsp = { path = "../top-rsp" }

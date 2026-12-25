@@ -114,20 +114,25 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         thread::Builder::new()
             .name("recent save thumbnails".into())
             .spawn(move || {
+                let mut tdo = crate::launch::tdo::SlotLookup::new(&config, &folders);
                 let games: Vec<_> = owners
                     .into_iter()
                     .map(|owner| {
                         let slots = owner
                             .key
                             .and_then(|key| {
-                                save_files(
-                                    &folders,
-                                    &config,
-                                    &key,
-                                    owner.family,
-                                    owner.pbc,
-                                    owner.source.as_ref(),
-                                )
+                                if crate::launch::tdo::game_key(&key) {
+                                    tdo.save_files(&folders, &config, &key)
+                                } else {
+                                    save_files(
+                                        &folders,
+                                        &config,
+                                        &key,
+                                        owner.family,
+                                        owner.pbc,
+                                        owner.source.as_ref(),
+                                    )
+                                }
                             })
                             .map(|files| files.slots.to_vec())
                             .unwrap_or_default();

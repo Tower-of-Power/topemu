@@ -10,10 +10,8 @@ use top_bus::{
     av::{FrameSink, PcmBatch},
     pcfx_events::{PcfxBeam, PcfxEventKind, PcfxSector},
 };
-use top_huc6272::{
-    SCSI_PUMP_CLOCKS, SoundChannel,
-    scsi::{DriveOutput, SectorRead},
-};
+use top_huc6272::{SCSI_PUMP_CLOCKS, SoundChannel};
+use top_scsi_cdrom::SectorRead;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Synced};
 use top_time::{DomainId, PcfxTimebase, Time};
 use top_v810::{Beat, Bus, BusResult, Cpu, Event, ExceptionKind, Lock, Width, WordBus};
@@ -23,7 +21,7 @@ use super::{
     backup::{Backup, PcfxSaveStore},
     board::{PCFX_BIOS_SHA1, PCFX_BIOS_SIZE, PCFX_FXGA_BIOS_SHA1, PCFX_RAM_SIZE},
     bus::{BoardBus, Gates, Private, Receipt},
-    cd::Drive,
+    cd::{Drive, DriveOutput},
     debug, events,
     fxga::Fxga,
     host::{self, HOST_SLOTS},
@@ -661,7 +659,7 @@ impl PcfxMachine {
         }
         let last = start + (clocks - 1) * Q;
         self.bus.king.board_coast(self.bus.video.position(last));
-        self.bus.drive.chip.coast(u32::from(span));
+        self.bus.drive.coast(u32::from(span));
         hooks.work(Stage::PcfxKing, clocks);
         self.clock.king_at = last + Q;
         run.through = Some(last);
@@ -905,8 +903,7 @@ impl PcfxMachine {
                 .is_some_and(|obs| obs.wants_pcfx_events()))
         .then(|| self.bus.event_beam(at));
         let bus = &mut self.bus;
-        let mut target = bus.drive.bus();
-        bus.king.settle_scsi(&mut target);
+        bus.settle_scsi();
         if let Some(pair) = output.pcm {
             bus.sound.set_line(pair);
             if X::OBSERVED {
@@ -925,14 +922,18 @@ impl PcfxMachine {
         }
         let clocks = (at - bus.video.reset) / Q;
         if clocks % u64::from(SCSI_PUMP_CLOCKS) == 0 {
-            bus.king.pump_scsi_pseudo_dma(&mut target);
+            let was_active = bus.drive.audio_active();
+            let was_sector = bus.drive.audio_sector();
+            bus.king.pump_scsi_pseudo_dma(bus.drive.bus());
+            bus.drive.settle_command(was_active, was_sector);
+            bus.king.settle_scsi(bus.drive.bus());
         }
         bus.king.board_clock(bus.video.position(at), &mut |event| {
             if X::OBSERVED {
                 events::dma(run, at, beam, event);
             }
         });
-        if let Some(event) = bus.king.service_scsi_dma(&mut target)
+        if let Some(event) = bus.king.service_scsi_dma(bus.drive.bus())
             && X::OBSERVED
         {
             events::dma(run, at, beam, event);

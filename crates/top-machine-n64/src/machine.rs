@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use core::fmt;
 
 use top_bus::DevicePath;
+use top_bus::work::Workers;
 use top_joybus::Controller;
 use top_n64::ai::Ai;
 use top_n64::board::{Board, ProcessorBus, Stop};
@@ -133,6 +134,13 @@ pub struct Machine {
     pub(crate) picture: Picture,
 }
 
+/// The caller of [`Machine::run`]: observes committed parts and supplies the
+/// executor for render jobs (ADR-0068 §3.1).
+pub(crate) trait Caller {
+    fn each(&mut self, machine: &mut Machine, unit: Unit, tick: u64, parts: u64);
+    fn workers(&self) -> &dyn Workers;
+}
+
 impl Machine {
     /// Switches a console on with 32 KiB (single-bank) Controller Pak slots.
     ///
@@ -194,6 +202,7 @@ impl Machine {
             clock,
         );
         board.time.cycle = params.time().rcp_clock();
+        board.display.batch.prepare();
         let mut machine = Self {
             params,
             cpu,
@@ -427,26 +436,30 @@ impl Machine {
         (tick / cycle).saturating_add(1).saturating_mul(cycle)
     }
 
-    /// Runs the parts before `target` (crate note 1). `each` is called after
-    /// them, with the unit, the tick of the last part and the number of parts.
-    pub(crate) fn run(&mut self, target: u64, mut each: impl FnMut(&mut Self, Unit, u64, u64)) {
+    /// Runs the parts before `target` (crate note 1). `caller.each` is called
+    /// after them, with the unit, the tick of the last part and the number of
+    /// parts.
+    pub(crate) fn run(&mut self, target: u64, caller: &mut impl Caller) {
         loop {
-            self.run_processors(target, &mut each);
+            self.run_processors(target, caller);
             let (now, unit) = self.schedule.first();
             if now >= target {
                 break;
             }
             self.board.time.now = now;
             if unit == Unit::Display {
-                self.display(now);
+                self.display(now, caller.workers());
                 self.arm_rcp(now);
             } else {
                 self.schedule.set(unit, NEVER);
-                self.device(unit, now);
+                self.device(unit, now, caller.workers());
                 self.arm(now);
             }
-            each(self, unit, now, 1);
+            caller.each(self, unit, now, 1);
         }
+        // Q3.6: every run ends with settled memory so cuts, saves and hashes
+        // never see an active queue.
+        self.board.settle_display(caller.workers());
         self.sync_clock(target);
         let time = self.time();
         self.converter.advance(target, time, &mut self.picture);
@@ -455,7 +468,7 @@ impl Machine {
     /// Runs the two processors until another unit is first or `target` comes.
     /// What they do to each other and to the other units goes through a
     /// register, so nothing else is looked at between two such accesses.
-    fn run_processors(&mut self, target: u64, each: &mut impl FnMut(&mut Self, Unit, u64, u64)) {
+    fn run_processors(&mut self, target: u64, caller: &mut impl Caller) {
         let clock = self.time().cpu_clock();
         loop {
             let limit = self.schedule.first_device().min(target);
@@ -490,13 +503,13 @@ impl Machine {
                         let count = u64::from(count);
                         let next = now + count * turn;
                         self.schedule.set(Unit::Processor, next);
-                        each(self, Unit::Processor, next - clock, 2 * count);
+                        caller.each(self, Unit::Processor, next - clock, 2 * count);
                     }
                     // Less than a turn is left, in the cache.
                     while self.schedule.get(Unit::Processor) < end {
                         let now = self.schedule.get(Unit::Processor);
-                        self.processor(now);
-                        each(self, Unit::Processor, now, 1);
+                        self.processor(now, caller.workers());
+                        caller.each(self, Unit::Processor, now, 1);
                     }
                     if let Some(at) = reached {
                         self.arm_rcp(at);
@@ -510,11 +523,11 @@ impl Machine {
                         break;
                     }
                 } else {
-                    let reached = self.processor(now);
+                    let reached = self.processor(now, caller.workers());
                     if reached {
                         self.arm(now);
                     }
-                    each(self, Unit::Processor, now, 1);
+                    caller.each(self, Unit::Processor, now, 1);
                     if reached {
                         break;
                     }
@@ -564,10 +577,11 @@ impl Machine {
     }
 
     /// Runs one part of the processor. Returns whether it reached a device.
-    fn processor(&mut self, now: u64) -> bool {
+    fn processor(&mut self, now: u64, workers: &dyn Workers) -> bool {
         self.board.time.now = now;
         let mut restarted = false;
         if self.restart && self.cpu.between_instructions() {
+            self.board.settle_display(workers);
             self.restart = false;
             self.cpu.non_maskable_interrupt();
             if let Some((header, code)) = self
@@ -594,7 +608,8 @@ impl Machine {
                 restarted = true;
             }
         }
-        let mut bus = ProcessorBus::new(&mut self.board, &mut self.plugs, &self.boot_rom);
+        let mut bus = ProcessorBus::new(&mut self.board, &mut self.plugs, &self.boot_rom)
+            .with_workers(workers);
         bus.program_counter = self.cpu.registers.pc;
         let part = self.cpu.part(&mut bus);
         let (reached, write) = (bus.reached_device, bus.cartridge_write);
@@ -616,16 +631,18 @@ impl Machine {
     }
 
     /// Runs one part of a unit that waits for its work.
-    fn device(&mut self, unit: Unit, now: u64) {
+    fn device(&mut self, unit: Unit, now: u64, workers: &dyn Workers) {
         match unit {
-            Unit::Video => self.line(now),
-            Unit::Audio => self.sample(now),
+            Unit::Video => self.line(now, workers),
+            Unit::Audio => self.sample(now, workers),
             Unit::Pif => {
                 if let Some(cycles) = self.board.pif.next_event() {
                     self.restart |= self.board.pif.pass(cycles);
                 }
             }
             Unit::Serial => {
+                self.board
+                    .settle_display_if(self.board.si.dram_address, 64, workers);
                 self.sync_clock(now);
                 let plugs = &mut self.plugs;
                 self.board
@@ -633,6 +650,11 @@ impl Machine {
             }
             Unit::CartridgeWrite => self.board.pi.finish_write(),
             Unit::Cartridge => {
+                self.board.settle_display_if(
+                    self.board.pi.dram_address,
+                    self.board.pi.remaining,
+                    workers,
+                );
                 self.board.pi.block(&mut self.plugs, &mut self.board.ram);
                 if self.board.pi.remaining == 0 {
                     self.board.mi.raise(Source::Pi);
@@ -644,7 +666,7 @@ impl Machine {
                 }
             }
             Unit::SignalTransfer => {
-                self.board.transfer_signal();
+                self.board.transfer_signal_queued(workers);
             }
             Unit::Display | Unit::Signal | Unit::Processor => {
                 unreachable!("these run on their own path")
@@ -653,7 +675,7 @@ impl Machine {
     }
 
     /// Runs one part of the display processor (crate note 7).
-    fn display(&mut self, now: u64) {
+    fn display(&mut self, now: u64, workers: &dyn Workers) {
         let interface = &mut self.board.display.interface;
         if self.sync_full {
             self.sync_full = false;
@@ -667,11 +689,11 @@ impl Machine {
         let idle = (now - self.display_time) / cycle;
         self.board.display.pipeline.rasterizer.noise.pass(idle);
 
-        let clocks = self.board.line_display().or_else(|| {
+        let clocks = self.board.line_display_queued(workers).or_else(|| {
             if self.board.display.pipeline.rasterizer.hung {
                 return None;
             }
-            let (opcode, clocks) = self.board.step_display()?;
+            let (opcode, clocks) = self.board.step_display_queued(workers)?;
             let interface = &mut self.board.display.interface;
             interface.status |=
                 status::COMMAND_BUSY | status::DMA_BUSY | status::PIPE_BUSY | status::START_GCLK;
@@ -706,10 +728,14 @@ impl Machine {
     }
 
     /// The converter takes the next sample (crate note 10).
-    fn sample(&mut self, now: u64) {
+    fn sample(&mut self, now: u64, workers: &dyn Workers) {
         let time = self.time();
         self.converter.advance(now, time, &mut self.picture);
         let sample = self.converter.take_second().or_else(|| {
+            if !self.board.display.batch.is_empty() && self.board.ai.count != 0 {
+                self.board
+                    .settle_display_if(self.board.ai.address[0], 8, workers);
+            }
             let (samples, interrupt) = self.board.ai.fetch(&mut self.board.ram)?;
             self.board.mi.signal(Source::Ai, interrupt);
             Some(self.converter.hold_second(samples))
@@ -785,10 +811,19 @@ impl Machine {
     }
 
     /// The video interface starts a line (crate notes 8 and 9).
-    fn line(&mut self, now: u64) {
+    fn line(&mut self, now: u64, workers: &dyn Workers) {
         let vi = &mut self.board.vi;
         let interrupt = self.beam.next_line(vi, self.params.standard(), now);
         self.board.mi.signal(Source::Vi, interrupt);
+        if !self.board.display.batch.is_empty() {
+            let overlaps = self
+                .scan
+                .line_range(&self.board.vi)
+                .is_none_or(|(start, len)| self.board.display.batch.touches(start, len));
+            if overlaps {
+                self.board.settle_display(workers);
+            }
+        }
         let clocks = Beam::line_clocks(&self.board.vi, self.params.standard());
         self.picture.line(
             &self.beam,

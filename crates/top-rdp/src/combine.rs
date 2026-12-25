@@ -279,6 +279,14 @@ impl Selectors {
         self.color[2] == 13 || self.alpha[2] == 0
     }
 
+    /// Whether the combiner's own previous output is an input.
+    pub(crate) fn uses_combined(&self) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .any(|&index| usize::from(index) < slot::COMBINED + 4)
+    }
+
     /// Whether the noise is an input.
     pub(crate) const fn uses_noise(&self) -> bool {
         self.color[0] == 7

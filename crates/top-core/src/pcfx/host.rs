@@ -280,7 +280,7 @@ impl System<Pcfx> {
             .flatten()
             .take_while(|event| event.at <= by)
             .fold(
-                (drive.mounted, drive.chip.state().tray_open()),
+                (drive.mounted, drive.state().tray_open()),
                 |held, event| match event.decode() {
                     PcfxHostEvent::Disc(disc) => (disc, disc.is_none()),
                     _ => held,
