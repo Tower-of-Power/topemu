@@ -5,7 +5,7 @@ use top_core::{
     Play, RunOutcome as CoreOutcome, System,
     gb::{
         Gb, GbConfig, GbExt, GbQuadExt,
-        dmg07::{Dmg07Options, GbQuad, GbQuadOutput, GbQuadSeat, QUAD_DELIVERY_TICKS},
+        dmg07::{Dmg07Options, GbQuad, GbQuadOutput, GbQuadSeat},
     },
 };
 use top_host_api::{
@@ -329,31 +329,28 @@ fn occupied_audio_focus_matches_each_seats_canonical_pcm() {
 }
 
 #[test]
-fn movie_replays_cable_changes_and_controller_admissions_and_load_is_atomic() {
-    let mut linked = session(battery_seats());
-    linked.begin_movie().unwrap();
-    option(&mut linked, GB_QUAD_CABLE_KEYS[0], "disconnected");
-    pad(&mut linked, GbQuadSeat::C);
-    slice(&mut linked, ExecutionPhase::Retained);
-    option(&mut linked, GB_QUAD_CABLE_KEYS[0], "connected");
-    slice(&mut linked, ExecutionPhase::Retained);
-    let movie = linked.finish_movie().unwrap();
-    assert_eq!(movie.entries().len(), 3);
-    let expected = linked.save_bytes().unwrap();
-    let mut replay = session(battery_seats());
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    movie
-        .replay_to(&mut replay, &mut cursor, Time::gb(2 * QUAD_DELIVERY_TICKS))
-        .unwrap();
-    assert_eq!(cursor, movie.entries().len());
+fn cable_changes_and_controller_admissions_repeat_and_load_is_atomic() {
+    let play = || {
+        let mut linked = session(battery_seats());
+        option(&mut linked, GB_QUAD_CABLE_KEYS[0], "disconnected");
+        pad(&mut linked, GbQuadSeat::C);
+        slice(&mut linked, ExecutionPhase::Retained);
+        option(&mut linked, GB_QUAD_CABLE_KEYS[0], "connected");
+        slice(&mut linked, ExecutionPhase::Retained);
+        linked
+    };
+    let expected = play().save_bytes().unwrap();
+    let mut replay = play();
     assert_eq!(replay.save_bytes().unwrap(), expected);
-    assert!(replay.take_save_write(GbQuadSeat::C).is_none());
 
     let mut corrupt = expected.clone();
     corrupt[0] ^= 8;
     assert!(replay.load_bytes(StateContext::File, &corrupt).is_err());
     assert_eq!(replay.save_bytes().unwrap(), expected);
+    // A state file does not write its battery images over the saves.
+    let mut loaded = session(battery_seats());
+    loaded.load_bytes(StateContext::File, &expected).unwrap();
+    assert!(loaded.take_save_write(GbQuadSeat::C).is_none());
 }
 
 #[test]
@@ -426,7 +423,6 @@ fn a_clock_change_belongs_to_one_console_and_replays() {
     };
     let open = || session(std::array::from_fn(|port| (port % 2 == 0).then(clock_seat)));
     let mut linked = open();
-    linked.begin_movie().unwrap();
     slice(&mut linked, ExecutionPhase::Retained);
     linked.push_event(clock(2, ClockAct::Advance(60))).unwrap();
     for (port, act) in [
@@ -458,12 +454,10 @@ fn a_clock_change_belongs_to_one_console_and_replays() {
         ]
     );
     slice(&mut linked, ExecutionPhase::Retained);
-    let movie = linked.finish_movie().unwrap();
-    assert_eq!(movie.entries().len(), 1);
     let mut replay = open();
-    movie.restore_start(&mut replay).unwrap();
-    movie
-        .replay_to(&mut replay, &mut 0, Time::gb(2 * QUAD_DELIVERY_TICKS))
-        .unwrap();
+    slice(&mut replay, ExecutionPhase::Retained);
+    replay.push_event(clock(2, ClockAct::Advance(60))).unwrap();
+    slice(&mut replay, ExecutionPhase::Retained);
     assert_eq!(replay.save_bytes().unwrap(), linked.save_bytes().unwrap());
+    assert_eq!(replay.state_hash(), linked.state_hash());
 }

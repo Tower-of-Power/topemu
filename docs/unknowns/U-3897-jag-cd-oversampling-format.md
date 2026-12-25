@@ -2,7 +2,7 @@
 system: jag
 component: "CD drive audio format"
 question: "Which drive command does CD_osamp send for 2, 4 and 8 times oversampling?"
-impact: low
+impact: resolved
 impact_note: "one call of the open CD BIOS"
 filed_from: "[Open CD BIOS](../../firmware/jag-open-cd/README.md) (issue #2338)"
 ---
@@ -11,6 +11,6 @@ filed_from: "[Open CD BIOS](../../firmware/jag-open-cd/README.md) (issue #2338)"
 
 - **Question** — Which drive command does CD_osamp send for 2, 4 and 8 times oversampling?
 - **Why it matters** — A title that asks for oversampled audio gets an error from the open CD BIOS.
-- **What the references say** — The call list gives the argument, 0 to 3 for 1 to 8 times. The Butch specification says that the word `$70nn` sets the audio format and that `$7001` is audio without oversampling. It does not give the other values.
-- **How it could be settled** — Log the words that a stock CD BIOS sends for each argument.
-- **Current implementation choice** — The open CD BIOS accepts 0 and sets `err_flag` for the rest.
+- **What the references say** — `$7001`, `$7002` and `$7003` for the arguments 0, 1 and 2. The installed code of revision 4.05 sends `$7003` for 3 and above too, so 8 times is not reached (`official (vendor source)`, see the [module](../../crates/top-core/src/jag/cd_bios.rs)).
+- **How it could be settled** — Settled for revision 4.05 by the installed code.
+- **Current implementation choice** — The open CD BIOS sends the same words.

@@ -32,7 +32,7 @@
 //!   `VRNDN` when it is negative. An odd `vs` field, which here is a number
 //!   and not a register, shifts `vt` left by 16 first.
 
-use crate::{Accumulator, Vector, VectorUnit};
+use crate::{Accumulator, ELEMENTS, Vector, VectorUnit};
 
 /// Signed × signed, doubled.
 pub(crate) const fn fraction(a: u16, b: u16) -> i64 {
@@ -95,10 +95,14 @@ pub(crate) fn accumulate(
     next: impl Fn(u16, u16, i64) -> i64,
     slice: impl Fn(&Accumulator, usize) -> u16,
 ) -> Vector {
-    core::array::from_fn(|index| {
-        let previous = unit.accumulator.get(index);
-        unit.accumulator
-            .set(index, next(left[index], right[index], previous));
-        slice(&unit.accumulator, index)
-    })
+    // Step by step for all elements, which the compiler can do side by side.
+    let accumulator = &mut unit.accumulator;
+    let mut values: [i64; ELEMENTS] = core::array::from_fn(|index| accumulator.get(index));
+    for (index, value) in values.iter_mut().enumerate() {
+        *value = next(left[index], right[index], *value);
+    }
+    for (index, value) in values.into_iter().enumerate() {
+        accumulator.set(index, value);
+    }
+    core::array::from_fn(|index| slice(accumulator, index))
 }

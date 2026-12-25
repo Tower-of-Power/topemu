@@ -33,9 +33,7 @@ use top_core::{
     cartridge::a5200::{Introspect, Provenance, ResolveError, Scheme, resolve},
 };
 use top_session::{A5200_FRAME_CUT, A5200Seed, A5200Session};
-use top_workbench::{
-    BenchMovie, Console, DigestScheme, Manifest, Medium, MovieStart, ReplayLaw, SeatManifest,
-};
+use top_workbench::{BenchMovie, Console, DigestScheme, Manifest, Medium, ReplayLaw, SeatManifest};
 
 use crate::movie::{self, BadManifest, Mismatch};
 
@@ -225,42 +223,6 @@ pub fn movie_firmware_role(movie: &BenchMovie) -> Option<FirmwareRole> {
         return None;
     };
     boot_byte(console, FIRMWARE_ROLE).and_then(decode_firmware_role)
-}
-
-/// Pre-check a movie for `--verify`: the runner's check, until
-/// `top_runtime::movie` enters `IntegrityClaim::Verify` (ADR-0042 V6, #4397).
-///
-/// # Errors
-/// Refuses a movie that does not start at power-on, lacks stock firmware, or
-/// uses an uncatalogued hash-resolved cartridge.
-pub fn check_verify_movie(movie: &BenchMovie) -> Result<(), &'static str> {
-    if !matches!(movie.start, MovieStart::PowerOn { .. }) {
-        return Err("the runner's check requires a power-on movie");
-    }
-    let Manifest::Bound { seats, .. } = &movie.manifest else {
-        return Err("the runner's check requires a bound movie manifest");
-    };
-    let [row] = &seats[..] else {
-        return Err("the runner's check requires a single Atari 5200 seat");
-    };
-    let [console] = &row.consoles[..] else {
-        return Err("the runner's check requires a single Atari 5200 console");
-    };
-    let role = boot_byte(console, FIRMWARE_ROLE)
-        .and_then(decode_firmware_role)
-        .ok_or("the movie manifest is missing a valid firmware role")?;
-    if role != FirmwareRole::Stock {
-        return Err("the runner's check requires stock firmware");
-    }
-    let provenance = boot_byte(console, PROVENANCE)
-        .and_then(decode_provenance)
-        .ok_or("the movie manifest is missing a valid cartridge provenance")?;
-    let catalogued = boot_byte(console, CATALOGUED)
-        .ok_or("the movie manifest is missing its catalogued flag")?;
-    if provenance == Provenance::Hash && catalogued != 1 {
-        return Err("the runner's check requires a catalogued cartridge scheme");
-    }
-    Ok(())
 }
 
 /// Power on the console that `movie` was made on, once its manifest agrees

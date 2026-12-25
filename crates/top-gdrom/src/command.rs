@@ -9,7 +9,7 @@ use crate::packet::{
     AUDIO_ENDED, AUDIO_FAILED, AUDIO_NONE, AUDIO_PAUSED, AUDIO_PLAYING, PacketCommand, address,
     field16, field24, toc_selects_high_density,
 };
-use crate::regs::{DriveStatus, sector_number};
+use crate::regs::{DiscFormat, DriveStatus, sector_number};
 use crate::reply::{position, session, subcode_q, toc};
 use crate::sector::SECTOR_LEN;
 use crate::sense::Sense;
@@ -17,6 +17,8 @@ use crate::{FAD_OFFSET, packet::PACKET_LEN};
 
 /// The repeat count that never ends.
 const ENDLESS: u8 = 15;
+/// Length of the reply that ends the disc check.
+const CHECK_REPLY_LEN: usize = 1012;
 /// The error block starts with this byte.
 const ERROR_BLOCK: u8 = 0xF0;
 
@@ -57,7 +59,7 @@ impl GdRom {
         let sense = (self.s.sense, self.s.sense_fad);
         (self.s.sense, self.s.sense_fad) = (Sense::NONE, 0);
         let result = match command {
-            None | Some(PacketCommand::DiscCheck(_)) => Err(Sense::UNSUPPORTED),
+            None => Err(Sense::UNSUPPORTED),
             Some(PacketCommand::RequestError) => {
                 self.request_error(sense, packet[4]);
                 Ok(())
@@ -132,7 +134,17 @@ impl GdRom {
                 self.start_read(fad, field16(packet, 6).into(), packet[1], next);
             }
             PacketCommand::GetSubcode => self.subcode(packet, media, frame)?,
-            // Test unit: the drive is ready.
+            PacketCommand::CheckResult => {
+                // Quirk 17.
+                if !matches!(
+                    self.s.mechanism.format,
+                    DiscFormat::GdRom | DiscFormat::CdRomXa
+                ) {
+                    self.stop();
+                }
+                self.answer(&[0; CHECK_REPLY_LEN]);
+            }
+            // Test unit and the start of the check: the drive is ready.
             _ => self.finish(Ok(())),
         }
         Ok(())

@@ -35,7 +35,7 @@ use top_session::NEOGEO_FIXED_CLOCK;
 
 use crate::{
     config::Config,
-    input::HostSource,
+    input::{Declares, HostSource},
     launch::{gb, gba},
     ngp_desktop, save_names, snes,
     start::{FamilyStart, Medium, StartError, StartRequest},
@@ -185,6 +185,26 @@ pub trait FamilyRuntime: Sync {
     /// Says what keeps the content from starting.
     fn prepare(&self, _start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
         Err(StartError::Start(io::ErrorKind::Unsupported.into()))
+    }
+
+    /// Some of its devices have no declaration yet, and their ports keep the
+    /// controls from before (ADR-0065 §5).
+    fn keeps_older_controls(&self) -> bool {
+        false
+    }
+}
+
+impl dyn FamilyRuntime {
+    /// How the input of its games is read.
+    #[must_use]
+    pub fn declares(&self) -> Declares {
+        if self.ports().is_empty() {
+            Declares::Nothing
+        } else if self.keeps_older_controls() {
+            Declares::Mixed
+        } else {
+            Declares::Everything
+        }
     }
 }
 

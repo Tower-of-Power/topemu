@@ -209,6 +209,18 @@ fn claimed() -> LynxSession {
 }
 
 #[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    let mut session = session(TIMER_PROGRAM);
+    assert!(session.enter_verify().is_err());
+    session.gate.enter(IntegrityClaim::Verify);
+    let input = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    crate::verify::proof::only_the_movie_reaches(&mut session, VerifyHold::mint(), &input, false);
+}
+
+#[test]
 fn lynx_claim_refuses_cheats_and_debug_write() {
     let mut session = claimed();
     let patches = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
@@ -414,21 +426,35 @@ fn battery_program() -> Vec<u8> {
     code
 }
 
-#[test]
-fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
-    let image = bll(&battery_program());
+fn battery_options() -> ResolveOptions {
     let mut geometry = Geometry::EMPTY;
     geometry.banks[2] = Bank {
         kind: BankKind::PersistentRam,
         blocks: 256,
         page_size: 32,
     };
-    let options = ResolveOptions {
+    ResolveOptions {
         geometry: Some(geometry),
         eeprom: Some(Eeprom::Microwire(EepromChip::C46, EepromOrg::X16)),
         ..ResolveOptions::default()
-    };
-    let cart = resolve(&image, options).unwrap();
+    }
+}
+
+fn flush_lynx_save(session: &mut LynxSession, store: LynxSaveStore, target: &mut Vec<u8>) {
+    if let Some(write) = session.save_write(store).cloned() {
+        let mut image = session.persisted_save(store).to_vec();
+        for page in write.pages() {
+            image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+        }
+        *target = image;
+        assert!(session.acknowledge_save(store, write.id(), WriteAck::Complete));
+    }
+}
+
+#[test]
+fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
+    let image = bll(&battery_program());
+    let cart = resolve(&image, battery_options()).unwrap();
     let boot = |initial| {
         LynxSession::boot(
             &cart,
@@ -445,12 +471,7 @@ fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
         nvram: Some(&[0x33]),
     });
     let (e2p, nvram) = (LynxSaveStore::Eeprom, LynxSaveStore::Nvram);
-    assert!(
-        session
-            .save_warnings()
-            .into_iter()
-            .all(|warning| warning.is_some())
-    );
+    assert!(session.save_warnings().into_iter().all(|w| w.is_some()));
     assert!(session.configure_rewind(4 * 1024 * 1024, 8));
     field(&mut session, &mut Output::default());
     assert!(session.capture_rewind().unwrap().is_some());
@@ -469,8 +490,7 @@ fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
         [0x3c, 0xa5]
     );
     assert_eq!(session.system.lynx_nvram_bytes()[0], 0x5a);
-    assert!(session.save_write(e2p).is_none());
-    assert!(session.save_write(nvram).is_none());
+    assert!(session.save_write(e2p).is_none() && session.save_write(nvram).is_none());
     session.restore_checkpoint(&mut clean).unwrap();
     assert_eq!(session.system.lynx_eeprom_bytes().unwrap()[0], 0x22);
     assert_eq!(session.system.lynx_nvram_bytes()[0], 0x33);
@@ -490,24 +510,81 @@ fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
     assert!(!session.system.lynx_battery_dirty());
     assert_eq!(session.persisted_save(e2p)[..2], [0x3c, 0xa5]);
     assert_eq!(session.persisted_save(nvram)[0], 0x5a);
+    let mut e2p_image = session.persisted_save(e2p).to_vec();
+    let mut nvram_image = session.persisted_save(nvram).to_vec();
+
+    // Rewind stays attached, emits no notice, and writes the restored images.
     session.rewind(1).unwrap();
     assert_eq!(session.system.lynx_nvram_bytes()[0], 0x33);
+    assert!(session.take_save_notice().is_none());
+    flush_lynx_save(&mut session, e2p, &mut e2p_image);
+    flush_lynx_save(&mut session, nvram, &mut nvram_image);
+    assert_eq!((e2p_image[0], nvram_image[0]), (0x22, 0x33));
+
+    // Saving again after rewind writes the second save.
+    pad(&mut session, 1 << 8);
+    field(&mut session, &mut Output::default());
+    flush_lynx_save(&mut session, e2p, &mut e2p_image);
+    flush_lynx_save(&mut session, nvram, &mut nvram_image);
+    assert_eq!((&e2p_image[..2], nvram_image[0]), (&[0x3c, 0xa5][..], 0x5a));
+
+    // Loading a savestate file still detaches and notifies once.
     let old = session.save_bytes(StateContext::File).unwrap();
-    assert!(session.take_save_notice().is_some());
     session.load_bytes(StateContext::File, &old).unwrap();
+    assert!(session.take_save_notice().is_some());
     assert!(session.take_save_notice().is_none());
     field(&mut session, &mut Output::default());
-    assert!(session.save_write(e2p).is_none());
-    assert!(session.save_write(nvram).is_none());
+    assert!(session.save_write(e2p).is_none() && session.save_write(nvram).is_none());
     let reopened = boot(LynxInitialSaves {
-        eeprom: Some(session.persisted_save(e2p)),
-        nvram: Some(session.persisted_save(nvram)),
+        eeprom: Some(&e2p_image),
+        nvram: Some(&nvram_image),
     });
     assert_eq!(
         reopened.system.lynx_eeprom_bytes().unwrap()[..2],
         [0x3c, 0xa5]
     );
     assert_eq!(reopened.system.lynx_nvram_bytes()[0], 0x5a);
+}
+
+#[test]
+fn lynx_rewind_with_in_flight_offer_writes_restored_image_next() {
+    let image = bll(&battery_program());
+    let cart = resolve(&image, battery_options()).unwrap();
+    let mut session = LynxSession::boot(
+        &cart,
+        LynxConfig::default(),
+        None,
+        LynxInitialSaves {
+            eeprom: Some(&[0x22]),
+            nvram: Some(&[0x33]),
+        },
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let (e2p, nvram) = (LynxSaveStore::Eeprom, LynxSaveStore::Nvram);
+    assert!(session.configure_rewind(4 * 1024 * 1024, 8));
+    field(&mut session, &mut Output::default());
+    assert!(session.capture_rewind().unwrap().is_some());
+
+    pad(&mut session, 1 << 8);
+    field(&mut session, &mut Output::default());
+    let e2p_flight = session.save_write(e2p).unwrap().id();
+    let nvram_flight = session.save_write(nvram).unwrap().id();
+
+    // Rewind while the future offers are in flight, then complete them.
+    session.rewind(1).unwrap();
+    assert!(session.take_save_notice().is_none());
+    assert!(session.acknowledge_save(e2p, e2p_flight, WriteAck::Complete));
+    assert!(session.acknowledge_save(nvram, nvram_flight, WriteAck::Complete));
+
+    // Next offers replace disk with the restored images.
+    let mut e2p_image = session.persisted_save(e2p).to_vec();
+    let mut nvram_image = session.persisted_save(nvram).to_vec();
+    flush_lynx_save(&mut session, e2p, &mut e2p_image);
+    flush_lynx_save(&mut session, nvram, &mut nvram_image);
+    assert_eq!((e2p_image[0], nvram_image[0]), (0x22, 0x33));
+    assert!(session.save_write(e2p).is_none() && session.save_write(nvram).is_none());
 }
 
 #[test]
