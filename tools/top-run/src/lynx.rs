@@ -298,7 +298,8 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
 }
 
 fn play_movie(opts: &Options, image: &[u8], path: &Path) -> Result<(), String> {
-    let bytes = super::read(path)?;
+    let bytes = top_runtime::movie::read_file(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     let movie = BenchMovie::decode(&bytes).map_err(|error| format!("Lynx movie: {error:?}"))?;
     // The runner's check, until `top_runtime::movie` enters
     // `IntegrityClaim::Verify` (ADR-0042 V6, #4397).

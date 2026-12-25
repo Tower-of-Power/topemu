@@ -219,7 +219,8 @@ impl Launch {
         if self.seed.is_some() {
             return Err("The movie supplies its power-on seed.".into());
         }
-        let bytes = super::read(path)?;
+        let bytes = top_runtime::movie::read_file(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         let movie =
             BenchMovie::decode(&bytes).map_err(|error| format!("Atari 5200 movie: {error:?}"))?;
         // The runner's check, until `top_runtime::movie` enters

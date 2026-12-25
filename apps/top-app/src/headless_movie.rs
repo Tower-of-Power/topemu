@@ -10,7 +10,7 @@
 //! `--verify` is not the `Verify` claim of ADR-0005 §10: the machine runs under
 //! the profile of the movie, not always under `exact`. The user's settings and
 //! save files are not read, and none is written.
-use std::{ffi::OsString, fs, io, num::NonZeroU64, path::Path};
+use std::{ffi::OsString, io, num::NonZeroU64, path::Path};
 
 use top_content::{Family, Source};
 use top_runtime::{
@@ -18,7 +18,7 @@ use top_runtime::{
     atomic_replace,
     config::Config,
     launch::md::{MdMedia, from_movie},
-    movie::{BenchMovie, MovieCommand, MovieEvent, Outcome},
+    movie::{BenchMovie, MAX_MOVIE_TURNS, MovieCommand, MovieEvent, Outcome, read_file},
 };
 use top_session::{DebugSession, Format};
 
@@ -78,7 +78,8 @@ pub(crate) fn run(rom: &Path, args: &[OsString]) -> io::Result<()> {
             Ok(())
         }
         Job::Play { movie, verify } => {
-            let movie = BenchMovie::decode(&fs::read(movie)?).map_err(|error| {
+            let bytes = read_file(movie)?;
+            let movie = BenchMovie::decode(&bytes).map_err(|error| {
                 io::Error::other(format!("The file is not a readable movie: {error:?}"))
             })?;
             judge(&play(&bytes, movie)?, verify)
@@ -199,6 +200,14 @@ fn record(source: &Source, bytes: &[u8], fields: u32) -> io::Result<BenchMovie> 
 /// Play to the end, or to the first thing that pauses the playback.
 fn play(bytes: &[u8], movie: BenchMovie) -> io::Result<MovieEvent> {
     let turns = movie.end.saturating_sub(movie.start.turns());
+    if turns > MAX_MOVIE_TURNS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "The movie declares {turns} turns, more than the {MAX_MOVIE_TURNS} turn limit."
+            ),
+        ));
+    }
     let rom = bytes.to_vec();
     let recipe = movie.clone();
     let mut machine = Machine::start(move || {
@@ -226,6 +235,8 @@ fn play(bytes: &[u8], movie: BenchMovie) -> io::Result<MovieEvent> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::load_error::tests::synthetic_cartridge;
 
@@ -295,5 +306,47 @@ mod tests {
         let event = play(&rom, movie).unwrap();
         assert!(matches!(event, MovieEvent::Diverged(_)), "{event:?}");
         assert!(judge(&event, false).is_err());
+    }
+
+    #[test]
+    fn a_movie_past_the_turn_limit_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let [rom_path, movie_path] = ["game.md", "long.topmovie"].map(|name| dir.path().join(name));
+        let rom = synthetic_cartridge();
+        fs::write(&rom_path, &rom).unwrap();
+        let mut movie = record(&Source::file(Path::new("game.md")), &rom, 0).unwrap();
+        movie.end = MAX_MOVIE_TURNS + 1;
+        fs::write(&movie_path, movie.encode().unwrap()).unwrap();
+
+        let error = run(
+            &rom_path,
+            &args(&["--movie-in", movie_path.to_str().unwrap()]),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("turn limit"), "{error}");
+
+        let error = play(&rom, movie).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("turn limit"), "{error}");
+    }
+
+    #[test]
+    fn an_oversized_movie_file_is_refused_without_being_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let [rom_path, movie_path] = ["game.md", "huge.topmovie"].map(|name| dir.path().join(name));
+        fs::write(&rom_path, synthetic_cartridge()).unwrap();
+        let file = fs::File::create(&movie_path).unwrap();
+        file.set_len(top_runtime::movie::MAX_MOVIE_FILE_BYTES + 1)
+            .unwrap();
+        drop(file);
+
+        let error = run(
+            &rom_path,
+            &args(&["--movie-in", movie_path.to_str().unwrap()]),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("byte limit"), "{error}");
     }
 }
