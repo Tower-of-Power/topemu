@@ -33,6 +33,7 @@ use top_stic::{
 use crate::{
     Cartridge,
     output::{BoardSink, LineKind, RasterLine, Sound, line_kind},
+    voice::{Voice, VoiceScalars},
 };
 
 /// Sound chip input clocks in a machine cycle.
@@ -119,8 +120,17 @@ pub(crate) struct BoardScalars {
     pub(crate) reset_vector: bool,
 }
 
-/// The board: latch, memories, video registers, controllers, firmware and
-/// cartridge.
+/// Optional hardware attached to the cartridge pass-through bus at launch.
+#[derive(Default)]
+pub struct Units {
+    /// Cartridge plugged into the slot (or into the pass-through unit).
+    pub cartridge: Option<Cartridge>,
+    /// 2048-byte resident speech ROM, required when `BoardProfile::voice` is set.
+    pub speech_rom: Option<Box<[u8]>>,
+}
+
+/// The board: latch, memories, video registers, controllers, firmware,
+/// pass-through peripherals and cartridge.
 pub struct Board {
     profile: BoardProfile,
     timing: Timing,
@@ -134,6 +144,7 @@ pub struct Board {
     /// Closed contacts of the two hand controllers.
     pub controllers: [Contacts; 2],
     firmware: Firmware,
+    voice: Option<Voice>,
     cartridge: Option<Cartridge>,
     /// The next IAB phase answers with the reset address.
     reset_vector: bool,
@@ -145,7 +156,7 @@ pub struct Board {
 }
 
 impl Board {
-    /// Assembles a board at power-on.
+    /// Assembles a board at power-on without pass-through peripherals.
     ///
     /// # Errors
     /// Refuses a profile that cannot run yet and firmware of the wrong size.
@@ -153,6 +164,25 @@ impl Board {
         profile: BoardProfile,
         firmware: Firmware,
         cartridge: Option<Cartridge>,
+    ) -> Result<Self, LaunchError> {
+        Self::new_with_units(
+            profile,
+            firmware,
+            Units {
+                cartridge,
+                speech_rom: None,
+            },
+        )
+    }
+
+    /// Assembles a board at power-on with optional pass-through peripherals.
+    ///
+    /// # Errors
+    /// Refuses a profile that cannot run yet and firmware of the wrong size.
+    pub fn new_with_units(
+        profile: BoardProfile,
+        firmware: Firmware,
+        units: Units,
     ) -> Result<Self, LaunchError> {
         profile.check()?;
         if firmware.executive.len() != EXECUTIVE_SIZE {
@@ -170,6 +200,14 @@ impl Board {
                 FirmwareRole::ExecutiveExtension,
             ));
         }
+        let voice = if profile.voice {
+            let rom = units
+                .speech_rom
+                .ok_or(LaunchError::MissingFirmware(FirmwareRole::SpeechRom))?;
+            Some(Voice::new(rom)?)
+        } else {
+            None
+        };
         let timing = match profile.video {
             VideoStandard::Ntsc => Timing::NTSC,
             VideoStandard::Pal => Timing::PAL,
@@ -186,7 +224,8 @@ impl Board {
             mixer: Sound::COLD,
             controllers: [Contacts::RELEASED; 2],
             firmware,
-            cartridge,
+            voice,
+            cartridge: units.cartridge,
             reset_vector: true,
             picture: vec![[0; WIDTH]; HEIGHT].into_boxed_slice(),
             cycles: 0,
@@ -245,6 +284,12 @@ impl Board {
         &self.sound
     }
 
+    /// The attached Intellivoice unit, if any.
+    #[must_use]
+    pub const fn voice(&self) -> Option<&Voice> {
+        self.voice.as_ref()
+    }
+
     /// The address latch and the last bus cycle.
     pub(crate) const fn latch(&self) -> &Latch {
         &self.latch
@@ -270,7 +315,11 @@ impl Board {
             // A copy, because a read moves the select latch of the chip.
             Some(Region::Psg(offset)) => read_sound(&mut { self.sound }, self.controllers, offset),
             Some(region) => self.read_memory(region),
-            None => self.read_cartridge(address),
+            None => self
+                .voice
+                .as_ref()
+                .and_then(|voice| voice.read(address))
+                .unwrap_or_else(|| self.read_cartridge(address)),
         }
     }
 
@@ -280,6 +329,10 @@ impl Board {
     pub fn cartridge_offset(&self, address: u16) -> Option<usize> {
         if stic_decode::read(address).is_some_and(|target| target != Target::ModeStrobe)
             || self.region(address).is_some()
+            || self
+                .voice
+                .as_ref()
+                .is_some_and(|voice| voice.read(address).is_some())
         {
             return None;
         }
@@ -293,13 +346,19 @@ impl Board {
             Some(Target::Register(_) | Target::Grom(_)) => return false,
             Some(Target::ModeStrobe) | None => {}
         }
-        match self.region(address) {
-            Some(region) => matches!(region, Region::ScratchRam(_) | Region::SystemRam(_)),
-            None => self
-                .cartridge
-                .as_ref()
-                .is_some_and(|cartridge| cartridge.ram_target(address).is_some()),
+        if let Some(region) = self.region(address) {
+            return matches!(region, Region::ScratchRam(_) | Region::SystemRam(_));
         }
+        if self
+            .voice
+            .as_ref()
+            .is_some_and(|voice| voice.read(address).is_some())
+        {
+            return false;
+        }
+        self.cartridge
+            .as_ref()
+            .is_some_and(|cartridge| cartridge.ram_target(address).is_some())
     }
 
     /// Stores a word in RAM without a bus access. Other addresses keep what
@@ -365,6 +424,7 @@ impl Board {
         frame: &FrameState,
         sound: &AySnapshot,
         mixer: PsgMixer,
+        voice: Option<VoiceScalars>,
     ) -> Result<(), StateError> {
         self.sound.restore(sound)?;
         self.mixer = Sound::new(mixer);
@@ -375,6 +435,9 @@ impl Board {
         self.reset_vector = own.reset_vector;
         self.stic = *stic;
         self.frame = *frame;
+        if let (Some(unit), Some(scalars)) = (&mut self.voice, voice) {
+            unit.restore(scalars, own.cycles * NTSC_TICKS_PER_CYCLE);
+        }
         Ok(())
     }
 
@@ -428,7 +491,11 @@ impl Board {
         match self.region(address) {
             Some(Region::Psg(offset)) => read_sound(&mut self.sound, self.controllers, offset),
             Some(region) => self.read_memory(region),
-            None => self.read_cartridge(address),
+            None => self
+                .voice
+                .as_ref()
+                .and_then(|voice| voice.read(address))
+                .unwrap_or_else(|| self.read_cartridge(address)),
         }
     }
 
@@ -487,26 +554,34 @@ impl Board {
             Some(Region::SystemRam(offset)) => self.ram.write_system(offset, data),
             Some(Region::ExecutiveExtension(_) | Region::Executive(_)) | None => {}
         }
+        if let Some(voice) = &mut self.voice {
+            voice.write(address, data);
+        }
         if let Some(cartridge) = &mut self.cartridge {
             cartridge.write(address, data);
         }
     }
 
-    /// Moves the sound chip and the STIC to the start of the next machine
-    /// cycle, with the background copy when the STIC asks for it (`top-stic`
-    /// notes 1 and 4). This is step 1 of the next cycle (ADR-0050 §4). The
-    /// output of the cycle that ends goes to `output`.
+    /// Moves the sound chip, the Intellivoice and the STIC to the start of the
+    /// next machine cycle, with the background copy when the STIC asks for it
+    /// (`top-stic` notes 1 and 4). This is step 1 of the next cycle
+    /// (ADR-0050 §4). The output of the cycle that ends goes to `output`.
     fn advance(&mut self, output: &mut impl BoardSink) {
         self.end_line(output);
         self.cycles = self.cycles.wrapping_add(1);
+        let tick = self.cycles * NTSC_TICKS_PER_CYCLE;
         // The chip's outputs change on multiples of eight of its clocks and
         // on writes, so never inside a cycle.
         self.mixer.hold_until(
-            self.cycles * NTSC_TICKS_PER_CYCLE,
+            tick,
             self.sound.output().mix,
+            self.voice.as_ref().map_or(0, Voice::output_delta),
             output,
         );
         self.sound.tick_clock(SOUND_CLOCKS);
+        if let Some(voice) = &mut self.voice {
+            voice.advance_to(tick);
+        }
         match self.frame.tick(&self.timing, &mut self.stic) {
             Tick::Idle | Tick::FrameStart { .. } => {}
             Tick::DrawRow { copy } => {

@@ -65,11 +65,19 @@
 //!     interval of the 48 kHz grid that starts at power-on. The stream is
 //!     unipolar. The open interval is saved.
 //!
-//! 11. **Debugger.** Module [`debug`] has the events and the stops.
+//! 11. **Intellivoice.** Optional pass-through unit (`BoardProfile::voice`),
+//!     decoding `$0080` (SP0256-012 command/ready) and `$0081` (SPB640 64-decle
+//!     FIFO/full/reset) ahead of the cartridge on reads and in parallel with it
+//!     on writes. Its SP0256-012 produces 10 kHz samples from its 3.12 MHz
+//!     crystal; each step adds 64 units to the mixed board level before
+//!     clamping to `±32 767` (U-4306). State is saved as `IVVO` v1 at
+//!     `[6, 0, 0, 0]` and the shared `S256` v1 at `[6, 1, 0, 0]` only when
+//!     attached, keeping launches without it bit-identical.
+//! 12. **Debugger.** Module [`debug`] has the events and the stops.
 //!
 //! ## Not yet wired (explicit, not silent)
 //!
-//! - Intellivoice and ECS units (plan tickets H2, H3).
+//! - ECS unit (plan ticket H3).
 //!
 //! ## Provenance
 //!
@@ -88,13 +96,14 @@ mod machine;
 mod output;
 mod run;
 mod state;
+mod voice;
 
 #[cfg(test)]
 mod debug_tests;
 #[cfg(test)]
 mod tests;
 
-pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT};
+pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT, Units};
 pub use cartridge::Cartridge;
 pub use machine::Machine;
 pub use output::{BORDER, FIELD_LINES, FIRST_RASTER, FieldTarget, LINE_CODES};
@@ -108,6 +117,7 @@ pub use top_intv::{
     },
 };
 pub use top_stic as stic;
+pub use voice::{Voice, speech_rom_from_images};
 
 /// Revision of the machine's timing and behaviour. A change that makes an old
 /// state or movie continue differently raises it.
