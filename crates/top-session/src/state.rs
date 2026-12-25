@@ -1045,7 +1045,7 @@ use top_core::sms::{Sms, SmsExt, SmsFileTools, SmsMachine, SmsStateExt};
 
 pub(crate) struct SmsStates {
     pub(crate) scratch: Scratch<SmsMachine>,
-    pub(crate) rewind: Option<crate::sms::SmsRing>,
+    pub(crate) rewind: Option<crate::sms::SmsHistory>,
     file: Option<SmsFileTools>,
     bytes: Vec<u8>,
 }
@@ -1259,7 +1259,7 @@ use top_core::sms::{GgPair, GgPairExt, GgPairFileTools, GgPairMachine, GgPairSta
 
 pub(crate) struct PairStates {
     pub(crate) scratch: Scratch<GgPairMachine>,
-    pub(crate) rewind: Option<crate::rewind::PairRing>,
+    pub(crate) rewind: Option<crate::rewind::PairHistory>,
     cache: top_state::HashCache,
     file: Option<GgPairFileTools>,
     bytes: Vec<u8>,
