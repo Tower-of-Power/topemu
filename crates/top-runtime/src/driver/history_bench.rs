@@ -19,6 +19,15 @@ const SMALL_LIMIT: usize = 1024 * 1024;
 /// The shell takes one picture in this many, as at eight times speed.
 const PRESENT_EVERY: usize = 8;
 
+/// Fills the work RAM with changing words, so that a delta is large.
+const PROGRAM: [u8; 18] = [
+    0x41, 0xf9, 0x00, 0xff, 0x00, 0x00, // lea $ff0000,a0
+    0x72, 0x00, // moveq #0,d1
+    0x52, 0x70, 0x10, 0x00, // addq.w #1,(a0,d1.w)
+    0x06, 0x41, 0x00, 0x10, // addi.w #16,d1
+    0x60, 0xf6, // bra.s addq
+];
+
 struct Case {
     name: &'static str,
     rewind: bool,
@@ -77,18 +86,10 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
     let (_commands, inbox) = mpsc::channel();
     let (outbox, _events) = crate::events::channel();
     let (video, mut frames) = crate::video::frames();
-    // Fills the work RAM with changing words, so that a delta is large.
-    let program = [
-        0x41, 0xf9, 0x00, 0xff, 0x00, 0x00, // lea $ff0000,a0
-        0x72, 0x00, // moveq #0,d1
-        0x52, 0x70, 0x10, 0x00, // addq.w #1,(a0,d1.w)
-        0x06, 0x41, 0x00, 0x10, // addi.w #16,d1
-        0x60, 0xf6, // bra.s addq
-    ];
     let (mut driver, _pause) = setup(
         &clock,
         Ok(None),
-        |_| Ok(native_running(&program)),
+        |_| Ok(native_running(&PROGRAM)),
         Endpoints {
             input: None,
             inbox,
