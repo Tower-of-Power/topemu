@@ -24,10 +24,18 @@ impl top_host_api::EffectSink for Output {
 }
 
 fn fixture_with(config: Config, seed: A5200Seed) -> A5200Session {
+    fixture_with_program(
+        config,
+        seed,
+        &[
+            0x78, 0xa9, 0x28, 0x8d, 0x1a, 0xc0, 0xe6, 0x80, 0x4c, 0x06, 0xb0,
+        ],
+    )
+}
+
+fn fixture_with_program(config: Config, seed: A5200Seed, program: &[u8]) -> A5200Session {
     let mut image = [0; 4096];
-    image[..11].copy_from_slice(&[
-        0x78, 0xa9, 0x28, 0x8d, 0x1a, 0xc0, 0xe6, 0x80, 0x4c, 0x06, 0xb0,
-    ]);
+    image[..program.len()].copy_from_slice(program);
     let mut bios = [0; 2048];
     bios[0x7fa..].copy_from_slice(&[0, 0xb0, 0, 0xb0, 0, 0xb0]);
     A5200Session::boot(
@@ -366,6 +374,83 @@ fn presentation_is_downstream_of_native_evidence() {
         reference.retained_picture().unwrap().width,
         full.retained_picture().unwrap().width
     );
+}
+
+#[test]
+fn hiding_borders_crops_overscan_players_from_a_display_list() {
+    let mut program = vec![0x78]; // SEI
+    for (address, value) in [
+        (0x1000_u16, 0x70), // Eight blank lines
+        (0x1001, 0x4e),     // Mode E, LMS $1040
+        (0x1002, 0x40),
+        (0x1003, 0x10),
+        (0x1004, 0x41), // JVB $1000
+        (0x1005, 0x00),
+        (0x1006, 0x10),
+        (0x1040, 0x55), // First four clocks use PF0
+        (0xc000, 36),   // HPOSP0
+        (0xc001, 218),  // HPOSP1
+        (0xc00d, 0x80), // GRAFP0
+        (0xc00e, 0x80), // GRAFP1
+        (0xc012, 0x08), // COLPM0
+        (0xc013, 0x08), // COLPM1
+        (0xc016, 0x0e), // COLPF0
+        (0xc01a, 0x00), // COLBK
+        (0xd402, 0x00), // DLISTL
+        (0xd403, 0x10), // DLISTH
+        (0xd400, 0x22), // Display-list DMA and normal playfield
+    ] {
+        let [lo, hi] = address.to_le_bytes();
+        program.extend_from_slice(&[0xa9, value, 0x8d, lo, hi]); // LDA #value / STA address
+    }
+    let idle = 0xb000 + u16::try_from(program.len()).unwrap();
+    let [lo, hi] = idle.to_le_bytes();
+    program.extend_from_slice(&[0x4c, lo, hi]);
+    let mut session = fixture_with_program(Config::default(), A5200Seed::Default, &program);
+    let default = session.av_info();
+    assert_eq!((default.width, default.height), (336, 240));
+
+    field(&mut session);
+    field(&mut session);
+    let hidden = session.retained_picture().unwrap().pixels.to_vec();
+
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: A5200_CROP_KEY.into(),
+                value: "full".into(),
+            },
+        })
+        .unwrap();
+    field(&mut session);
+    let shown = session.retained_picture().unwrap();
+    assert_eq!((shown.width, shown.height), (376, 240));
+    assert_eq!(
+        default.aspect.numerator * 47,
+        default.aspect.denominator.get() * 56
+    );
+    assert_eq!(
+        shown.aspect.numerator * 3,
+        shown.aspect.denominator.get() * 4
+    );
+
+    let pixel = |x: usize, raster: usize| {
+        let at = (raster - 8) * shown.pitch as usize + (x - 34) * 8;
+        u32::from_ne_bytes(shown.pixels[at..at + 4].try_into().unwrap())
+    };
+    let palette = A5200Palette::default();
+    let player = present::colour(&palette, 0x08);
+    assert_eq!(pixel(36, 16), player);
+    assert_eq!(pixel(218, 16), player);
+    assert_eq!(pixel(48, 16), present::colour(&palette, 0x0e));
+    assert_ne!(player, 0);
+    for (hidden, shown) in hidden
+        .chunks_exact(336 * 4)
+        .zip(shown.pixels.chunks_exact(376 * 4))
+    {
+        assert_eq!(hidden, &shown[20 * 4..356 * 4]);
+    }
 }
 
 #[test]
