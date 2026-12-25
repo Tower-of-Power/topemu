@@ -99,6 +99,38 @@ fn the_boot_sequence_places_the_modules() {
     assert_eq!(ram.read_interface(ERROR), 0);
 }
 
+/// The fast way reads what single reads do, and leaves every address that is
+/// not plain to them.
+#[test]
+fn halfwords_in_a_row_read_like_single_ones() {
+    let (mut ram, _) = booted(false);
+    for address in (0x001f_ff00_u32..0x0020_0100).step_by(2) {
+        let value = (address >> 1).to_be_bytes();
+        let value = u16::from_be_bytes([value[2], value[3]]);
+        ram.write_half(address, value, value.to_be_bytes()[1] >> 2 & 3);
+    }
+    let mut halves = [(0, 0); 37];
+    for address in [0x001f_ff02, 0x001f_fff0, 0x001f_fff1, 0x0020_0008] {
+        assert!(ram.read_halves(address, &mut halves), "{address:x}");
+        for (at, half) in (address..).step_by(2).zip(halves) {
+            assert_eq!(ram.read_half(at), half, "{at:x}");
+        }
+    }
+    ram.write_interface(ERROR, 0);
+    let mut halves = [(0, 0); 4];
+    // Behind the last module, over its end, and an address out of range.
+    for address in [0x0040_0000, 0x003f_fffa, 0x0080_0000, 0x00ff_fff8] {
+        assert!(!ram.read_halves(address, &mut halves), "{address:x}");
+    }
+    // The second module goes to 4 MiB, so nothing follows the first.
+    ram.write_register(MODULE + (2 << 10) + 4, 2 << 27, 0);
+    assert!(ram.read_halves(0x001f_fff8, &mut halves));
+    assert!(!ram.read_halves(0x001f_fffa, &mut halves));
+    assert!(ram.read_halves(0x0040_0000, &mut halves));
+    assert_eq!(halves[0], ram.read_half(0x0040_0000));
+    assert_eq!(ram.read_interface(ERROR), 0);
+}
+
 #[test]
 fn a_module_that_moves_takes_its_memory_along() {
     let (mut ram, _) = booted(false);
