@@ -536,6 +536,7 @@ fn setup<S: RuntimeSession + 'static>(
         saves,
         media,
         pce_save_dir: None,
+        loaded_thumb: None,
         cheats: None,
         rewind,
         rewind_guard: CaptureGuard::default(),
@@ -645,6 +646,9 @@ struct Driver<'a> {
     /// The declared save media. A family has these or `saves`.
     media: Option<SaveMedia>,
     pce_save_dir: Option<PathBuf>,
+    /// Thumbnail of the last loaded slot, kept as a `wrap_slot` fallback until
+    /// a field runs, the timeline rewinds or resets, or another state loads.
+    loaded_thumb: Option<Vec<u8>>,
     cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
     rewind_guard: CaptureGuard,
@@ -1458,6 +1462,7 @@ impl Driver<'_> {
                     return Err(CommandError::State(StateError::Refused));
                 }
                 self.session.undo_user_load().map_err(CommandError::State)?;
+                self.loaded_thumb = None;
                 self.after_load();
             }
             Command::Rewind { fields } => {
@@ -1783,6 +1788,7 @@ impl Driver<'_> {
             input.observe_devices([ports.device(0), ports.device(1)]);
         }
         if reset {
+            self.loaded_thumb = None;
             if let Some(input) = &self.io.input {
                 input.clear_gun_pulses();
             }
@@ -2142,6 +2148,7 @@ impl Driver<'_> {
         if !self.begin_turn() {
             return;
         }
+        self.loaded_thumb = None;
         self.io.video.timing = None;
         let started =
             (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
@@ -2477,7 +2484,9 @@ impl Driver<'_> {
         let capture = native.capture_rewind();
         self.movie.note_cut(self.session.cut().edge);
         match capture {
-            Ok(Some(capture)) => worker.offer(capture),
+            Ok(Some(capture)) if self.movie.idle() => worker.offer(capture),
+            // A movie counts its cuts.
+            Ok(Some(capture)) => worker.offer(capture.keep_every_cut()),
             Ok(None) => {}
             Err(error) => self.emit(Event::RewindCaptureFailed(error)),
         }
@@ -2688,6 +2697,7 @@ impl Driver<'_> {
             .rewind_session()
             .ok_or(StateError::Unsupported)?;
         native.rewind(fields)?;
+        self.loaded_thumb = None;
         self.movie.rewound(self.session.cut().edge);
         self.follow_movie_cheats();
         let packet = restored_picture(&mut *self.session, &mut self.io.video);
@@ -2713,11 +2723,15 @@ impl Driver<'_> {
         if self.status.rewind_fields == 0 {
             return;
         }
+        let before = self.status.rewind_fields;
         if let Err(error) = self.restore_rewind(1) {
             self.set_rewinding(false);
             self.emit(Event::RewindCaptureFailed(error));
         } else {
-            let period = self.field_period * self.rewind_guard.every();
+            // An old cut can be several fields before the next one.
+            let cuts = before.saturating_sub(self.status.rewind_fields).max(1);
+            let cuts = u32::try_from(cuts).unwrap_or(u32::MAX);
+            let period = self.field_period * self.rewind_guard.every() * cuts;
             let due = self.status.deadline.unwrap_or(now).saturating_add(period);
             self.status.deadline = Some(if due > now {
                 due
@@ -3112,9 +3126,14 @@ impl SaveRam {
             Some(AuxiliarySave::LynxLink(seat, store)) => session
                 .lynx_link_save_write(seat, store)
                 .map(|(id, bytes)| (id, bytes, false)),
-            None => session
-                .save_ram_write_at(self.seat)
-                .map(|(id, bytes)| (id, bytes, false)),
+            None => {
+                if force {
+                    session.save_clock_at(self.seat);
+                }
+                session
+                    .save_ram_write_at(self.seat)
+                    .map(|(id, bytes)| (id, bytes, false))
+            }
         };
         if let Some((id, bytes, backup)) = image {
             if backup {

@@ -300,24 +300,24 @@
 //!      option for mGBA `.sav` import/export; see U-2057).
 //!
 //! 6. **Clock regression, offline advancement and malformed timestamps.**
-//!    All host wall-clock reads happen **exclusively in the host/save layer**,
-//!    never inside `top-core`:
-//!    - **Deterministic / headless mode (`host_epoch = None`):** Offline
-//!      elapsed delta is `0`; RTC registers load verbatim without advancing.
-//!    - **Normal forward elapsed time (`saved <= host_epoch`):**
+//!    The decoders here give the registers and the stamp of a footer. The
+//!    session compares the stamp with the host time `now` that it was given
+//!    (ADR-0069), and never `top-core`:
+//!    - **Fixed or typed date:** nothing passes since the save. MBC3 and `HuC3`
+//!      keep their registers, and TAMA5 takes the date.
+//!    - **Normal forward elapsed time (`saved <= now`):**
 //!      - If RTC is halted (`MBC3 DH.6 == 1` or `TAMA5 timer_en == 0`), do NOT
-//!        advance counters; re-anchor timestamp to `host_epoch`.
-//!      - Otherwise advance live counters by `delta = host_epoch - saved` in
+//!        advance counters.
+//!      - Otherwise advance live counters by `delta = now - saved` in
 //!        **O(1) arithmetic** (never an unbounded per-second/per-day loop,
 //!        preventing `DoS` on corrupt huge timestamps like `u64::MAX`!). For
 //!        MBC3, handle out-of-range starting `S`/`M`/`H` (`60..63`, `24..31`)
 //!        faithfully over the first wrap before modular day/second reduction,
 //!        setting sticky `DH.7` if total days cross 512.
-//!    - **Clock regression (`saved > host_epoch`):**
+//!    - **Clock regression (`saved > now`):**
 //!      - Never underflow or step the RTC backwards!
 //!      - Clamp offline elapsed delta to `0`, keep live/latched registers
-//!        intact, re-anchor the saved timestamp to `host_epoch`, and emit a
-//!        `ClockRegression` warning diagnostic. (Contrast `SameBoy` `Core/gb.c:1051-1055`,
+//!        intact, and emit a `ClockRegression` warning diagnostic. (Contrast `SameBoy` `Core/gb.c:1051-1055`,
 //!        which discards the RTC and sets carry `$80` on any future timestamp,
 //!        even a 1-second NTP adjustment \[1].)
 //!    - **Malformed / pre-1997 timestamps (`saved < 852_076_800`, i.e. before
@@ -327,7 +327,7 @@
 //!        (`SameBoy` `Core/gb.c:1057-1061` \[1]), preserve SRAM intact, emit a
 //!        `MalformedRtcFooter` warning, initialize RTC with carry/reset hint
 //!        (`MBC3 DH |= $80`, `HuC3 days=$FFFF/min=$FFF`, `TAMA5` default
-//!        calendar), and anchor to `host_epoch`.
+//!        calendar), and give no stamp.
 //!    - **Out-of-range register bytes in imported footers:** Mask each field
 //!      to its hardware bit width (`MBC3: S&$3F, M&$3F, H&$1F, DL&$FF, DH&$C1`),
 //!      discarding unused upper bits while preserving valid-width test values.
@@ -378,6 +378,17 @@ use sha1::{Digest, Sha1};
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use sha2::Sha256;
 use top_state::Pod;
+
+/// What a guest's write did to a cartridge with a clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockWrite {
+    /// Nothing that a save has to hold at once.
+    Nothing,
+    /// It changed saved data: memory, an alarm or a control bit.
+    Data,
+    /// It loaded the counters of the time or the date (ADR-0069 K3).
+    Date,
+}
 
 pub use facts::{
     Classification, Fact, POCKET_SONAR_ROM_BYTES, POCKET_SONAR_SHA1, classify, inventory, lookup,

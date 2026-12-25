@@ -33,23 +33,24 @@ use top_core::{
     neogeo::{
         Board, CabinetBoot, CabinetSeal, CardBoot, CardSeal, Cartridge, ControllerKind, Firmware,
         Input, NeoGeo, NeoGeoMachine, NeoGeoMemoryWrite, NeoGeoTimebase, NeoGeoWriteSpace,
-        StemMask, VIDEO_HEIGHT, VIDEO_WIDTH, board::MEMCARD_BYTES,
+        StemMask, TvStandard, VIDEO_HEIGHT, VIDEO_PAL_HEIGHT, VIDEO_WIDTH, board::MEMCARD_BYTES,
     },
     profile::{Callbacks, Hooks, SampleState, Stage},
 };
-use top_host_api::clock::ClockSource;
+use top_host_api::clock::{ClockAct, ClockSource};
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
-    DeviceFault, Diagnostic, Effect, EffectKind, EnhancementClass, EventError, ExecutionPhase,
-    FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MemoryDescriptor, MemoryMap, Message, MessageLevel, MessageTarget, MessageType, OptionCategory,
-    OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat, PortDevice, PortSet, Probe,
-    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext, StateError,
-    StateSink, StateSource, StateToken, StopReason, Time, VideoOut, VideoStandard,
+    DeviceFault, DevicePath, Diagnostic, Effect, EffectKind, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MemoryDescriptor, MemoryMap, Message, MessageLevel, MessageTarget,
+    MessageType, OptionCategory, OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    VideoStandard, controls::admit_path,
 };
 
 use crate::{
-    FrameDigests, IntegrityClaim, NeoGeoSaves, NeoGeoStart, NgcdPresentation, Pcm,
+    FrameDigests, IntegrityClaim, MovieInput, NeoGeoSaves, NeoGeoStart, NgcdPresentation, Pcm,
     debug::neo::NeoDebugger,
     neogeo_persist::{BiosChangeNotice, Confirm, Notice, Outcome},
     neogeo_saves::RtcSeed,
@@ -74,6 +75,8 @@ pub use achievements::{
 const DIMENSIONS: (u32, u32) = (VIDEO_WIDTH as u32, VIDEO_HEIGHT as u32);
 const WIDTH: u32 = DIMENSIONS.0;
 const HEIGHT: u32 = DIMENSIONS.1;
+#[allow(clippy::cast_possible_truncation)] // The PAL aperture is 320x256.
+const PAL_HEIGHT: u32 = VIDEO_PAL_HEIGHT as u32;
 const ASPECT: Ratio = ratio(4, 3);
 const PCM_RATE: Ratio = ratio(48_000, 1);
 const JOYPAD: u32 = 1;
@@ -438,7 +441,7 @@ pub struct NeoGeoMovieEntry {
     pub cut: Time,
     /// The board-grid tick the input takes effect at.
     pub at: Time,
-    pub input: Input,
+    pub input: MovieInput<Input>,
 }
 
 /// An input recording for a Neo Geo cartridge session (ADR-0021 D8/D9).
@@ -500,7 +503,12 @@ impl NeoGeoMovie {
                 core::cmp::Ordering::Less => return Err(EventError::Past),
                 core::cmp::Ordering::Greater => break,
                 core::cmp::Ordering::Equal => {
-                    session.submit_input_inner(entry.at, entry.input, false)?;
+                    match entry.input {
+                        MovieInput::Board(input) => {
+                            session.submit_input_inner(entry.at, input, false)?;
+                        }
+                        MovieInput::Clock(act) => session.change_clock(act, false)?,
+                    }
                     *cursor += 1;
                 }
             }
@@ -820,7 +828,14 @@ impl NeoGeoSession {
             debug: NeoDebugger::default(),
             prediction: None,
             run_ahead: None,
-            picture: Picture::new(),
+            picture: Picture::new(
+                WIDTH,
+                if system.neogeo_tv_standard() == TvStandard::Pal {
+                    PAL_HEIGHT
+                } else {
+                    HEIGHT
+                },
+            ),
             pcm: Pcm {
                 first: 0,
                 frames: Vec::with_capacity(crate::system::PCM),
@@ -870,6 +885,24 @@ impl NeoGeoSession {
     #[must_use]
     pub fn board(&self) -> Board {
         self.system.neogeo_board()
+    }
+
+    /// Broadcast timing standard of the running machine (`top-lspc` §9.7).
+    #[must_use]
+    pub fn tv_standard(&self) -> TvStandard {
+        self.system.neogeo_tv_standard()
+    }
+
+    /// Ticks per field for the running machine's board and timing standard.
+    #[must_use]
+    pub fn field_ticks(&self) -> u64 {
+        self.system.neogeo_field_ticks()
+    }
+
+    /// Exact reduced rational field rate `(numerator, denominator)` in fields/s.
+    #[must_use]
+    pub fn field_rate(&self) -> (u32, u32) {
+        self.system.neogeo_field_rate()
     }
 
     #[must_use]
@@ -1258,7 +1291,25 @@ impl NeoGeoSession {
         let cut = self.cut();
         self.system.submit_neogeo(at, input).map_err(event_error)?;
         if record && let Some(movie) = &mut self.movie {
-            movie.entries.push(NeoGeoMovieEntry { cut, at, input });
+            movie.entries.push(NeoGeoMovieEntry {
+                cut,
+                at,
+                input: MovieInput::Board(input),
+            });
+        }
+        Ok(())
+    }
+
+    fn change_clock(&mut self, act: ClockAct, record: bool) -> Result<(), EventError> {
+        let cut = self.cut();
+        self.system.neogeo_change_clock(act).map_err(event_error)?;
+        self.cold_boot_invalidated = true;
+        if record && let Some(movie) = &mut self.movie {
+            movie.entries.push(NeoGeoMovieEntry {
+                cut,
+                at: cut,
+                input: MovieInput::Clock(act),
+            });
         }
         Ok(())
     }
@@ -1330,8 +1381,9 @@ impl NeoGeoSession {
 
     fn advance_field(&mut self, ctl: RunControl, sink: &mut dyn AudioSink) -> RunOutcome {
         let board = self.board();
+        let tv = self.tv_standard();
         let grid = self.grid();
-        let field = grid.field();
+        let field = self.field_ticks();
         let pair = grid.output_pair();
         let cut = self.cut();
         let Some(target) = next_field(board, field, cut) else {
@@ -1393,7 +1445,7 @@ impl NeoGeoSession {
             }
             reason.field_finalized = true;
         }
-        let info = field_info(board, field, target);
+        let info = field_info(board, tv, field, target);
         let digital = self.system.neogeo_video();
         {
             let _output = self.profiling.map(|hooks| hooks.scope(Stage::NgcdOutput));
@@ -1432,11 +1484,13 @@ impl NeoGeoSession {
 
     fn predict(&mut self, depth: NonZeroU8) -> bool {
         let board = self.board();
-        let field = self.grid().field();
+        let tv = self.tv_standard();
+        let field = self.field_ticks();
+        let (width, height) = (self.picture.width, self.picture.height);
         let prediction = self.prediction.get_or_insert_with(|| {
             Box::new(Prediction {
                 slot: self.system.slot(),
-                picture: Picture::new(),
+                picture: Picture::new(width, height),
             })
         });
         if self.system.save(&mut prediction.slot).is_err() {
@@ -1456,7 +1510,7 @@ impl NeoGeoSession {
         if complete {
             prediction.picture.render(
                 self.system.neogeo_video(),
-                field_info(board, field, self.system.cut()),
+                field_info(board, tv, field, self.system.cut()),
             );
         }
         self.system
@@ -1467,7 +1521,8 @@ impl NeoGeoSession {
 
     pub(crate) fn restored_timeline(&mut self) {
         let board = self.board();
-        let field = self.grid().field();
+        let tv = self.tv_standard();
+        let field = self.field_ticks();
         self.system.neogeo_clear_hold_68000();
         self.debug.loaded();
         self.confirmable = None;
@@ -1488,7 +1543,7 @@ impl NeoGeoSession {
         if self.slot_ready() {
             self.picture.render(
                 self.system.neogeo_video(),
-                field_info(board, field, self.cut()),
+                field_info(board, tv, field, self.cut()),
             );
         }
     }
@@ -1528,12 +1583,13 @@ impl CoreSession for NeoGeoSession {
         &self.caps
     }
     fn av_info(&self) -> AvInfo {
-        let (num, den) = self.grid().field_rate();
+        let (num, den) = self.field_rate();
+        let height = self.picture.height;
         AvInfo {
-            width: WIDTH,
-            height: HEIGHT,
+            width: self.picture.width,
+            height,
             max_width: WIDTH,
-            max_height: HEIGHT,
+            max_height: height,
             aspect: ASPECT,
             fps: ratio(u64::from(num), u64::from(den)),
             sample_rate: PCM_RATE,
@@ -1694,6 +1750,16 @@ impl CoreSession for NeoGeoSession {
             }
             HostEventKind::Option { key, .. } if key == NEOGEO_CROP_304_KEY => Ok(()),
             HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, Input::Reset),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), ev.at, path)?;
+                if self.integrity_claim.is_some() {
+                    return Err(EventError::Refused);
+                }
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                self.change_clock(act, true)
+            }
             _ => Err(EventError::Unsupported),
         }
     }
@@ -1854,14 +1920,18 @@ struct Prediction {
 }
 
 struct Picture {
+    width: u32,
+    height: u32,
     pixels: Vec<[u8; 4]>,
     info: Option<FieldInfo>,
 }
 
 impl Picture {
-    fn new() -> Self {
+    fn new(width: u32, height: u32) -> Self {
         Self {
-            pixels: vec![[0; 4]; (WIDTH * HEIGHT) as usize],
+            width,
+            height,
+            pixels: vec![[0; 4]; (width * height) as usize],
             info: None,
         }
     }
@@ -1880,9 +1950,9 @@ impl Picture {
     fn frame(&self) -> Option<FrameRef<'_>> {
         Some(FrameRef {
             pixels: self.pixels.as_flattened(),
-            width: WIDTH,
-            height: HEIGHT,
-            pitch: WIDTH * 4,
+            width: self.width,
+            height: self.height,
+            pitch: self.width * 4,
             format: PixelFormat::Xrgb8888,
             aspect: ASPECT,
             field: Some(self.info.as_ref()?),
@@ -1896,7 +1966,11 @@ fn next_field(board: Board, field: u64, cut: Time) -> Option<Time> {
         .map(|edge| board_time(board, edge))
 }
 
-const fn field_info(board: Board, field: u64, end: Time) -> FieldInfo {
+const fn field_info(board: Board, tv: TvStandard, field: u64, end: Time) -> FieldInfo {
+    let standard = match tv {
+        TvStandard::Ntsc => VideoStandard::Ntsc,
+        TvStandard::Pal => VideoStandard::Pal,
+    };
     FieldInfo {
         index: end.edge / field - 1,
         start: board_time(board, end.edge - field),
@@ -1905,7 +1979,7 @@ const fn field_info(board: Board, field: u64, end: Time) -> FieldInfo {
         aligned: true,
         start_cut: None,
         complete: true,
-        standard: VideoStandard::Ntsc,
+        standard,
         aperture: Aperture::FullRaster,
     }
 }

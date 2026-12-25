@@ -186,18 +186,18 @@ impl A7800Session {
             edge: cut.edge + 1,
             ..cut
         };
-        self.submit_input(at, event).map_err(event_error)
+        self.submit_input(at, &event).map_err(event_error)
     }
 
     /// Queue input in the resolved board profile at an exclusive reference edge.
     ///
     /// # Errors
     /// Refuses a foreign or past edge, a mismatched device or a full queue.
-    pub fn submit_input(&mut self, at: Time, event: HostEventKind) -> Result<(), SubmitError> {
+    pub fn submit_input(&mut self, at: Time, event: &HostEventKind) -> Result<(), SubmitError> {
         if self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify) {
             return Err(SubmitError::Invalid);
         }
-        let input = board_input(&event)?;
+        let input = board_input(event)?;
         let accepted_at = self.cut();
         self.system.a7800_submit_input(at, input)?;
         self.input_submitted = true;
@@ -205,9 +205,6 @@ impl A7800Session {
             && let Some(debugger) = &mut self.debugger
         {
             debugger.invalidate_resume();
-        }
-        if let Some(movie) = &mut self.movie {
-            movie.record(accepted_at, at, event);
         }
         Ok(())
     }
@@ -239,54 +236,4 @@ impl PortSet for A7800Session {
                 _ => ControlError::Refused,
             })
     }
-}
-
-/// Whether every recorded input fits the jacks it meets, starting from
-/// `controllers`. An attach changes what the later samples must match.
-pub(super) fn inputs_fit<'a>(
-    mut controllers: [Controller; 2],
-    eeprom: bool,
-    events: impl IntoIterator<Item = &'a HostEventKind>,
-) -> bool {
-    events.into_iter().all(|event| match board_input(event) {
-        Ok(Input::Attach { port, controller }) => {
-            let fits = controller != Controller::AtariVox || (port == 1 && eeprom);
-            if let Some(jack) = controllers.get_mut(usize::from(port)) {
-                *jack = controller;
-            }
-            fits
-        }
-        Ok(input) => validate_device(controllers, input).is_ok(),
-        Err(_) => false,
-    })
-}
-
-fn validate_device(controllers: [Controller; 2], input: Input) -> Result<(), SubmitError> {
-    let valid = match input {
-        Input::Pad { port, .. } => matches!(
-            controllers.get(usize::from(port)),
-            Some(Controller::ProLine | Controller::Joystick | Controller::Snes2Atari)
-        ),
-        Input::Paddles { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Paddles)
-        }
-        Input::Gun { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::LightGun)
-        }
-        Input::Driving { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Driving)
-        }
-        Input::Keypad { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Keypad)
-        }
-        Input::Trackball { port, .. } => {
-            controllers.get(usize::from(port)) == Some(&Controller::Trackball)
-        }
-        Input::Mouse { port, .. } => matches!(
-            controllers.get(usize::from(port)),
-            Some(Controller::StMouse | Controller::AmigaMouse)
-        ),
-        Input::Switches { .. } | Input::Pause { .. } | Input::Attach { .. } => true,
-    };
-    valid.then_some(()).ok_or(SubmitError::Invalid)
 }

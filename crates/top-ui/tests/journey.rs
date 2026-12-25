@@ -2121,6 +2121,7 @@ mod settings {
     fn folders() -> LibraryFolders {
         LibraryFolders {
             offline: false,
+            own_titles: false,
             pictures: top_ui::settings::LibraryPictures::default(),
             folders: vec![
                 Folder {
@@ -2185,9 +2186,10 @@ mod settings {
         let page = s.picture();
         page.image(
             "game list page",
-            "85093ed4a89b7a8de10196bcf071dab516601b4638c988ed5a97907e6eafddd6",
+            "09d301e2c48c056c4c4c0746962a071cc5eb6631cc272a5c25ad839d03ac877b",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
+        let page = s.click(&page, Role::CheckBox, "Use database names");
         s.click(&page, Role::Button, "Remove /media/usb/roms");
         // The removed row's button is gone: the focus goes to "Add folder…".
         let page = s.frame([]);
@@ -2215,6 +2217,7 @@ mod settings {
             s.edits,
             [
                 SettingsEdit::Folder(FolderEdit::OnlineDatabase(false)),
+                SettingsEdit::Folder(FolderEdit::DatabaseNames(false)),
                 SettingsEdit::Folder(FolderEdit::Remove(1)),
                 SettingsEdit::Folder(FolderEdit::Browse),
                 SettingsEdit::Folder(FolderEdit::Rescan),

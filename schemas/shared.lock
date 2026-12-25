@@ -92,3 +92,5 @@
 41523630 1 7b882cf78d4fc8ee
 # NEC V30MZ with its prefetch queue (ADR-0051 §3).
 5633304d 1 fd891948cdcba7d9
+# LSPC2-A2: adds REG_TIMERSTOP ($3C000E bit 0) latch (top-lspc §9.7, issue #975).
+4c535043 2 8baae3f68348ecae

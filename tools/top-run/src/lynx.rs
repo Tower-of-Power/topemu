@@ -236,7 +236,12 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
             .map_err(|error| format!("Lynx cheats: {error:?}"))?;
     }
     let movie = if let Some((movie, path)) = &opts.load {
-        let bytes = super::read(path)?;
+        let read = if *movie {
+            super::read
+        } else {
+            super::state_file
+        };
+        let bytes = read(path)?;
         if *movie {
             let movie = LynxMovie::decode(&bytes).map_err(state_error)?;
             movie.restore_start(&mut session).map_err(state_error)?;

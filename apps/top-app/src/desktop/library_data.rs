@@ -412,8 +412,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         // attached, and the file that is attached.
         let attached = Attachment::keys(&self.config.settings);
         let hashes_changed = self.library_data.drain_hashes(&visible, |id, local| {
-            library.set_cartridge_hashes(id, local.hashes, local.has_saves);
             let settings = &self.config.settings;
+            super::names::set_local(library, settings, id, &local);
             paired_hash |= crate::pairing::Mode1::exists(settings, &local.save_key)
                 || attached.contains(&*local.save_key);
         });

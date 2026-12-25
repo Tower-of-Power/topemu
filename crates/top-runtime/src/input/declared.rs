@@ -226,6 +226,17 @@ fn row_key(path: DevicePath, device: &str, control: &str) -> String {
     format!("{device}.{place}.{control}")
 }
 
+/// The last part of the settings name of the strength of a device's motors.
+const VIBRATION: &str = "vibration";
+/// The strength that the machine asks for, in percent.
+pub const FULL_VIBRATION: u8 = 100;
+
+/// The settings name of the strength of the motors of one device.
+#[must_use]
+pub fn vibration_key(path: DevicePath, device: &str) -> String {
+    option_key(path, device, VIBRATION)
+}
+
 /// The settings name of the recorded travel of one stick. It belongs to the
 /// controller, not to a device of the machine.
 #[must_use]
@@ -266,10 +277,15 @@ impl Calibrations {
     }
 }
 
-/// The stored bindings of the declared controls, and the travel of the sticks
-/// that drive them. A control without a row here has its default bindings.
+/// The stored bindings of the declared controls, the travel of the sticks that
+/// drive them, and the strength of the motors in percent. A control without a
+/// row here has its default bindings, and a device its full strength.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeclaredBindings(BTreeMap<String, Vec<HostSource>>, Calibrations);
+pub struct DeclaredBindings(
+    BTreeMap<String, Vec<HostSource>>,
+    Calibrations,
+    BTreeMap<String, u8>,
+);
 
 impl DeclaredBindings {
     /// Take one setting. Its value is one source, a list of them, or `null`
@@ -290,9 +306,16 @@ impl DeclaredBindings {
         else {
             return false;
         };
-        // An action of the older settings is a number, and no control has the
-        // name of the strength of the motors.
-        if control == "vibration" || !control.bytes().any(|byte| byte.is_ascii_lowercase()) {
+        // No control has the name of the strength of the motors.
+        if control == VIBRATION {
+            let strength = value.parse().ok().filter(|&value| value <= FULL_VIBRATION);
+            return strength.is_some_and(|strength| {
+                self.2.insert(name.to_owned(), strength);
+                true
+            });
+        }
+        // An action of the older settings is a number.
+        if !control.bytes().any(|byte| byte.is_ascii_lowercase()) {
             return false;
         }
         let Ok(row) = serde_json::from_str(value) else {
@@ -312,6 +335,15 @@ impl DeclaredBindings {
         self.0
             .get(&row_key(path, device, control))
             .map(Vec::as_slice)
+    }
+
+    /// The strength of the motors of a device, in percent.
+    #[must_use]
+    pub fn vibration(&self, path: DevicePath, device: &str) -> u8 {
+        self.2
+            .get(&row_key(path, device, VIBRATION))
+            .copied()
+            .unwrap_or(FULL_VIBRATION)
     }
 }
 
@@ -1171,6 +1203,17 @@ impl State {
                     .find(|device| device.path == path && !device.lines.is_empty())
             })
             .and_then(Device::controller)
+    }
+
+    /// The strength that the player chose for the motors of the unit at `at`,
+    /// in percent.
+    pub(super) fn vibration(&self, at: DevicePath) -> u8 {
+        self.devices
+            .iter()
+            .find(|device| device.path == at)
+            .map_or(FULL_VIBRATION, |device| {
+                self.bindings.vibration(at, device.controls.key)
+            })
     }
 
     /// The machine moved without the player: read its positions again.

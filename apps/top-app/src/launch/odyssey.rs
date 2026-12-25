@@ -111,6 +111,7 @@ pub(crate) fn entries() -> Vec<Entry> {
         .map(|&(card, id, name, notes)| Entry {
             id,
             name,
+            names: &[],
             box_contents: Some(notes),
             content: rt::content(card),
             key: rt::card_key(card),

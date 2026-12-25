@@ -4199,3 +4199,162 @@ fn pop_n_bounce_dial_bus_mux_switches_dial_and_joystick_with_mirrored_button1() 
     );
     assert_eq!(work_byte(&sys, 0x03), !0x01);
 }
+
+fn raster_counter_cartridge() -> Cartridge {
+    let mut p = vec![0; 0x10_0000];
+    // Synthetic 68000 program: poll $3C0006 across one full field starting at V=$0100,
+    // recording min V ($100000), max V ($100002), line count ($100004),
+    // OR of bit 3 PAL flag ($100006), and done flag = 1 ($100008).
+    let code = [
+        0x46fc, 0x2700, 0x4279, 0x0010, 0x0008, 0x3039, 0x003c, 0x0006, 0xee48, 0x0c40, 0x0100,
+        0x66f2, 0x323c, 0x01ff, 0x7400, 0x7601, 0x7800, 0x7a00, 0x3c3c, 0x0100, 0x3039, 0x003c,
+        0x0006, 0x3e00, 0x0247, 0x0008, 0x8847, 0xee48, 0xb046, 0x67ec, 0x0c40, 0x0100, 0x6604,
+        0x4a45, 0x661a, 0x5243, 0x3c00, 0xb041, 0x6402, 0x3200, 0xb042, 0x6302, 0x3400, 0x0c40,
+        0x0100, 0x64cc, 0x7a01, 0x60c8, 0x33c1, 0x0010, 0x0000, 0x33c2, 0x0010, 0x0002, 0x33c3,
+        0x0010, 0x0004, 0x33c4, 0x0010, 0x0006, 0x33fc, 0x0001, 0x0010, 0x0008, 0x60fe,
+    ];
+    words(&mut p, 0x100, &code);
+    Cartridge {
+        p: p.into_boxed_slice(),
+        m1: z80_program().into_boxed_slice(),
+        ..Cartridge::default()
+    }
+}
+
+#[test]
+fn pal_and_ntsc_synthetic_program_reads_raster_counter_and_counts_lines() {
+    for (tv, expected_min, expected_lines, expected_pal_bit, expected_height, expected_rate) in [
+        (
+            TvStandard::Ntsc,
+            0x0f8_u16,
+            264_u16,
+            0_u16,
+            224,
+            (8_055_943, 135_168),
+        ),
+        (
+            TvStandard::Pal,
+            0x0c8_u16,
+            312_u16,
+            0x0008_u16,
+            256,
+            (8_055_943, 159_744),
+        ),
+    ] {
+        let mut sys = System::neogeo_boot_with_tv(
+            Board::Aes,
+            tv,
+            firmware(Board::Aes),
+            Some(raster_counter_cartridge()),
+            &CabinetBoot::default(),
+            &CardBoot::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        assert_eq!(sys.neogeo_tv_standard(), tv);
+        assert_eq!(sys.neogeo_field_rate(), expected_rate);
+        assert_eq!(sys.neogeo_video().height(), expected_height);
+
+        // Run three fields so polling always catches V=$0100 and completes a full wrap.
+        let field = sys.neogeo_field_ticks();
+        run(&mut sys, 3 * field);
+        assert_eq!(work_word(&sys, 0x08), 1, "{tv:?} loop finished");
+        assert_eq!(work_word(&sys, 0x00), expected_min, "{tv:?} min V");
+        assert_eq!(work_word(&sys, 0x02), 0x01ff, "{tv:?} max V");
+        assert_eq!(work_word(&sys, 0x04), expected_lines, "{tv:?} lines");
+        assert_eq!(work_word(&sys, 0x06), expected_pal_bit, "{tv:?} PAL bit");
+    }
+
+    // MVS has no PAL board row.
+    let err = System::neogeo_boot_with_tv(
+        Board::Mvs,
+        TvStandard::Pal,
+        firmware(Board::Mvs),
+        None,
+        &CabinetBoot::default(),
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .err()
+    .expect("PAL MVS must be rejected");
+    assert_eq!(err, BootError::VariantMismatch);
+
+    // NTSC and PAL AES identities differ so savestates cannot cross-load.
+    let ntsc = System::neogeo_boot_with_tv(
+        Board::Aes,
+        TvStandard::Ntsc,
+        firmware(Board::Aes),
+        None,
+        &CabinetBoot::default(),
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let pal = System::neogeo_boot_with_tv(
+        Board::Aes,
+        TvStandard::Pal,
+        firmware(Board::Aes),
+        None,
+        &CabinetBoot::default(),
+        &CardBoot::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_ne!(
+        ntsc.neogeo_state_identity().0,
+        pal.neogeo_state_identity().0
+    );
+}
+
+#[test]
+fn pal_timer_stop_register_survives_file_round_trip() {
+    let mut p = vec![0; 0x10_0000];
+    // Write $3C000E = 1 (enable PAL timer stop), then spin.
+    words(
+        &mut p,
+        0x100,
+        &[
+            0x46fc, 0x2700, // MOVE #$2700,SR
+            0x33fc, 0x0001, 0x003c, 0x000e, // MOVE.W #1,$3C000E.l
+            0x60fe, // BRA.S .
+        ],
+    );
+    let cart = Cartridge {
+        p: p.into_boxed_slice(),
+        m1: z80_program().into_boxed_slice(),
+        ..Cartridge::default()
+    };
+    let boot = || {
+        System::neogeo_boot_with_tv(
+            Board::Aes,
+            TvStandard::Pal,
+            firmware(Board::Aes),
+            Some(cart.clone()),
+            &CabinetBoot::default(),
+            &CardBoot::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut sys = boot();
+    let field = sys.neogeo_field_ticks();
+    run(&mut sys, field);
+    assert!(tamper(&mut sys, |m| m.memory.video.timer_stop()));
+
+    let mut scratch = sys.state_scratch();
+    let (size, _) = sys.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = sys.save_neogeo_file(&mut file, &mut scratch).unwrap();
+
+    let mut restored = boot();
+    assert!(!tamper(&mut restored, |m| m.memory.video.timer_stop()));
+    restored
+        .load_neogeo_file(
+            &file[..len],
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .unwrap();
+    assert!(tamper(&mut restored, |m| m.memory.video.timer_stop()));
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+}

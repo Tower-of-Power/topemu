@@ -611,7 +611,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         let ra_rx = game.pending_ra_save.remove(&slot);
                         let integrity = game.core.runtime.status().integrity;
                         match fs::create_dir_all(path.parent().expect("slot has a folder"))
-                            .and_then(|()| atomic_replace(&path, &bytes))
+                            .and_then(|()| top_runtime::slot::write(&path, &bytes))
                             .and_then(|()| slots::Slot::read(&path))
                         {
                             Ok(image) => {

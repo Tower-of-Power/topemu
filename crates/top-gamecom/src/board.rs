@@ -123,17 +123,43 @@ impl Bus for Memory {
             Region::Internal if index < FILE_LEN && access != Access::Register => {
                 self.register(address)
             }
-            Region::Internal if index < INTERNAL_RAM_LEN => self.ram.bytes()[index],
+            Region::Internal if index < INTERNAL_RAM_LEN => {
+                if access == Access::Opcode {
+                    self.registers.mmu.clear_boot_prefetch();
+                }
+                self.ram.bytes()[index]
+            }
             // The core cannot read video RAM; one title depends on it [11].
-            Region::Internal | Region::VideoRam => OPEN,
-            Region::InternalRom | Region::Window(_) => self
-                .registers
-                .mmu
-                .external_address(address)
-                .map_or(self.internal_rom[index % INTERNAL_ROM_LEN], |external| {
-                    self.external(external)
-                }),
-            Region::Extended => self.extended.bytes()[index % EXTENDED_RAM_LEN],
+            Region::Internal | Region::VideoRam => {
+                if access == Access::Opcode {
+                    self.registers.mmu.clear_boot_prefetch();
+                }
+                OPEN
+            }
+            // The boot-prefetch check sits inside the external-boot branch so
+            // reads while internal ROM is active do not touch it.
+            Region::InternalRom => match self.registers.mmu.external_address(address) {
+                Some(_) if access == Access::Opcode && self.registers.mmu.take_boot_prefetch() => {
+                    self.internal_rom[index % INTERNAL_ROM_LEN]
+                }
+                Some(external) => self.external(external),
+                None => self.internal_rom[index % INTERNAL_ROM_LEN],
+            },
+            Region::Window(_) => {
+                if access == Access::Opcode {
+                    self.registers.mmu.clear_boot_prefetch();
+                }
+                match self.registers.mmu.external_address(address) {
+                    Some(external) => self.external(external),
+                    None => OPEN,
+                }
+            }
+            Region::Extended => {
+                if access == Access::Opcode {
+                    self.registers.mmu.clear_boot_prefetch();
+                }
+                self.extended.bytes()[index % EXTENDED_RAM_LEN]
+            }
         }
     }
 
@@ -276,6 +302,7 @@ impl Board {
             Some(Expiry::Reset) => self.reset(),
             Some(Expiry::Interrupt) => {
                 self.leave_standby();
+                self.memory.registers.mmu.clear_boot_prefetch();
                 self.cpu
                     .interrupt(&mut self.memory, Source::Watchdog.vector());
             }
@@ -303,6 +330,7 @@ impl Board {
             .accepted(registers.ps0, registers.ps1)
         {
             memory.registers.interrupts.acknowledge(source);
+            memory.registers.mmu.clear_boot_prefetch();
             self.cpu.interrupt(memory, source.vector());
         }
         match self.cpu.step(memory) {

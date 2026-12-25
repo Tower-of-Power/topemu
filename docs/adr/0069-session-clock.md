@@ -187,6 +187,9 @@ pub fn resolve(
   | A counter without a date (MBC3) | the same as above | its saved value, `away` 0 |
   | No clock chip (Zeebo) | `now` as the base of the call | the same |
 
+  *Note, 2026-12-25 (with step 7):* of the Game Boy's clocks only TAMA5 has a date.
+  HuC3 counts days and minutes, so it is a counter like MBC3.
+
 - S4. **As shipped or set?** A clock without saved data starts as shipped if the
   machine's own software asks for the date, or if a game keeps its own offset.
   Otherwise it starts at `now`. The family's ADR says which. The five families keep
@@ -214,6 +217,9 @@ pub fn resolve(
   a `Fixed` date does the same.
   *Note, 2026-12-25 (with step 5):* the Neo Geo cabinet does the same. Its stamp was
   0 in every file before this step, because no host gave the session its time.
+  *Note, 2026-12-25 (with step 7):* the clock chips of HuC3 and TAMA5 also hold an
+  alarm and free cells. A Game Boy save keeps them in the clock part, so with a
+  `Fixed` date they stay as they were too.
 
 *Rejected: one counter in the kernel that all chips read.* Chips stop, divide,
 halt their registers and get set by the guest, each in its own way. A shared
@@ -307,6 +313,20 @@ pub enum ClockAct {
 | Netplay, not ranked | allowed as a confirmed input of both peers | allowed |
 | `Hardcore`, `Ranked` | refused | refused |
 | `Verify` | only from the sealed log | only from the sealed log |
+
+*Note, 2026-12-25 (with step 9):*
+
+- The netplay sessions (GBA, linked GBA and SNES) exchange inputs of the console
+  only. The event is not part of them until they carry host events, so the netplay
+  row holds from then on.
+- The second begins at the cut of a `Set`. The Satellaview receiver is the
+  exception: it counts from power-on, so it keeps its place inside the second, up to
+  one second off. It shows no date when its count no longer fits the calendar.
+- The sessions of the GBA own their playback and refuse a live event during it. In
+  the other families the host drives the replay, so the host must not send live
+  events then; a claim refuses them in the session, as it does for pads.
+- A new `Set` during play starts the base of K3 again, so the stamp is the host's
+  time at the change. An `Advance` leaves the base and the next stamp alone.
 
 ## 5. Decision: the save, and the line to ADR-0070
 
@@ -438,6 +458,13 @@ passes an offset of 0 and stays at UTC for new clocks. Its documentation says so
 - The Satellaview receiver takes a time of its own (`BsxClockSeed`, UTC seconds,
   also in the fingerprint). It moves with the SNES step: it takes `now`, and leaves
   the fingerprint the same way, with the constant that its default start has today.
+  *Note, 2026-12-25 (with step 6):* the date was in the identity alone, so a state
+  could not tell a machine with another start what time it is. The state now holds it
+  as a small memory block of its own, which only a machine with the receiver has. No
+  frontend starts such a machine yet, so there are no older states to keep.
+- *Note, 2026-12-25 (with step 6):* two netplay peers whose cartridge clocks start
+  differently were refused by the fingerprint. The peer identity of the SNES now
+  names the start of the clock, until N1 sends the record.
 - The option keys `gba.rtc`, `ngp.rtc` and `neogeo_rtc` stay, with the values `host`
   and `fixed` and each family's own fixed date. A family without one gets
   `<slug>.rtc` and `CivilTime::Y2000`. (`gba.clock` says whether the cartridge has a
@@ -448,6 +475,8 @@ passes an offset of 0 and stays at UTC for new clocks. Its documentation says so
 `GbRtcStart` (tag 24) and `GbRtcAdvance` (tag 25) **retire**. No session accepts
 them as live input today. Code builds them only for the start list of `GbMovie`
 (`crates/top-session/src/gb/movie.rs:92`), which has no byte format of its own.
+*Note, 2026-12-25 (with step 7):* no code builds them any more. `GbMovie` holds the
+start record.
 
 - The start list becomes the start record and later M1's keys. A change during play
   is tag 45.
@@ -533,6 +562,17 @@ the guardian first.
   11. K3's counter of date writes adds a field to the clock chunk of each of the
   five families when it moves, with the usual new chunk version. A family may
   instead use a write counter that it has, as the SNES does.
+  *Note, 2026-12-25 (with step 6):* the counter of the SNES also counted ticks and
+  writes of settings, so its file was written every second. It keeps its place in the
+  state and now counts date writes only. A changed setting makes the clock dirty
+  without counting; `HOLD`, which a game sets for each read, does neither.
+  *Note, 2026-12-25 (with step 7):* the state of a Game Boy cartridge is part of the
+  one chunk of a SNES, for the Super Game Boy, and of the state of four linked
+  consoles. A new field would have changed the layout of each state of a SNES. The
+  chunk already held the registers with which an MBC3 clock started, and nothing read
+  them. The phase of that record is the counter now, for all three clock chips, so no
+  layout and no version changes. A count that wraps is harmless, because it is only
+  compared.
 - **Determinism:** the host's time ends in one function outside the machine. The
   start is data.
 - **Speed:** none. The chips count as they do today.

@@ -585,6 +585,15 @@ fn a_motor_drives_the_controller_that_plays_its_device() {
     };
     // The pack is in the second pad, and the stronger of the two wins.
     assert_eq!(felt(&rig), [5, 70, 0, 0, 0, 0, 0, 0]);
+    // The player's strength is for one unit in one place.
+    let weaker = vibration_key(pack, PACK.key);
+    assert_eq!(weaker, "input.pack.1-1.vibration");
+    rig.rebind(&[(&weaker, "50")]);
+    assert_eq!(felt(&rig), [5, 35, 0, 0, 0, 0, 0, 0]);
+    rig.rebind(&[(&weaker, "0")]);
+    assert_eq!(felt(&rig), [5, 6, 0, 0, 0, 0, 0, 0]);
+    rig.rebind(&[]);
+    assert_eq!(felt(&rig), [5, 70, 0, 0, 0, 0, 0, 0]);
     // Behind a multitap each pad has a player. A path without a device has
     // none, also in the first port.
     let tap = |number| DevicePath {
@@ -730,7 +739,8 @@ fn other_settings_are_not_declared_rows() {
     for (key, value) in [
         ("input.md6.0.4", r#"{"Key":4}"#),
         ("input.pad_layout_version", "1"),
-        ("input.plain.0.vibration", "50"),
+        ("input.plain.0.vibration", "101"),
+        ("input.plain.0.vibration", "-1"),
         ("input.plain.0.vibration", r#"{"Key":4}"#),
         ("input.plain.0.fire", "nonsense"),
         ("input.plain.0.fire", r#"{"Later":1}"#),
