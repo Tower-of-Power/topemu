@@ -291,9 +291,8 @@ impl Launch {
         }
         let reply = machine.send(Command::Movie(MovieCommand::Stop))?;
         machine.shutdown()?;
-        let movie = match reply {
-            Reply::Movie(movie) => movie,
-            _ => return Err("No Atari 5200 recording".into()),
+        let Reply::Movie(movie) = reply else {
+            return Err("No Atari 5200 recording".into());
         };
         let bytes = movie
             .encode()
