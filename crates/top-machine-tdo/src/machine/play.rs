@@ -325,15 +325,17 @@ impl TdoMachine {
     }
 
     /// Lets the engine wait as long as ARM60 makes it wait under Exact.
+    #[inline]
     pub(super) fn yield_cel(&mut self, at: u64) {
         let period = self.bus.bus_period;
-        // Scrambled, because the engine has a rhythm of a few ticks itself.
-        #[allow(clippy::cast_possible_truncation, reason = "only mixes low bits")]
-        let mix = ((at / period) as u32).wrapping_mul(0x9E37_79B1) >> 16;
-        let idle = mix % ARM_IDLE_SLOT == 0;
         self.bus
             .madam
-            .yield_cel_to_cpu(at, ARM_CYCLE_TICKS * period, idle);
+            .yield_cel_to_cpu(at, ARM_CYCLE_TICKS * period, || {
+                // Scrambled, because the engine has a rhythm of a few ticks itself.
+                #[allow(clippy::cast_possible_truncation, reason = "only mixes low bits")]
+                let mix = ((at / period) as u32).wrapping_mul(0x9E37_79B1) >> 16;
+                mix % ARM_IDLE_SLOT == 0
+            });
     }
 
     /// Bus time of the DMA beat granted at `at`, if it is not `before`.

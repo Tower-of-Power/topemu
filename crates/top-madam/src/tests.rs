@@ -1063,7 +1063,7 @@ fn cel_waits_for_whole_cpu_cycles_in_pauses_and_after_a_burst() {
         madam.state.cel_phase = phase;
         madam.state.cel_burst_count = burst;
         madam.state.cel_ready_at = 1000 + pause;
-        madam.yield_cel_to_cpu(1000, 30, idle);
+        madam.yield_cel_to_cpu(1000, 30, || idle);
         let state = madam.state();
         (state.cel_ready_at() - 1000, state.cel_burst_count())
     };
