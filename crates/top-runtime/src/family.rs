@@ -110,6 +110,33 @@ pub trait FamilyRuntime: Sync {
     fn unit_files(&self, _decl: u8, _image: &[u8]) -> Option<UnitFiles> {
         None
     }
+
+    /// Deletes a file of [`Self::unit_files`] in the image of a unit.
+    ///
+    /// # Errors
+    /// The image does not change after one.
+    fn remove_unit_file(
+        &self,
+        _decl: u8,
+        _image: &mut [u8],
+        _file: &UnitFileId,
+    ) -> Result<(), UnitFileError> {
+        Err(UnitFileError::Unsupported)
+    }
+
+    /// Copies a file into the image of another unit of the same row.
+    ///
+    /// # Errors
+    /// The image does not change after one.
+    fn copy_unit_file(
+        &self,
+        _decl: u8,
+        _from: &[u8],
+        _file: &UnitFileId,
+        _to: &mut [u8],
+    ) -> Result<(), UnitFileError> {
+        Err(UnitFileError::Unsupported)
+    }
 }
 
 /// The entry of a family in [`FAMILIES`].
@@ -235,8 +262,30 @@ pub struct UnitFiles {
     pub free: u32,
 }
 
+/// Which file of a unit is meant. Only its family reads it. A change of the unit
+/// can make it name no file, but never another one.
+pub type UnitFileId = [u8; 32];
+
+/// Why a file of a unit is not deleted or copied. The units are as before.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnitFileError {
+    /// The kind of unit has no list of files.
+    Unsupported,
+    /// The unit does not have the file.
+    Missing,
+    /// The file or the unit is damaged.
+    Damaged,
+    /// The target has a file of this name.
+    Exists,
+    /// The target is new.
+    Unformatted,
+    /// The target does not have the room, in blocks.
+    Full { needed: u32, free: u32 },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnitFile {
+    pub id: UnitFileId,
     pub title: String,
     pub blocks: u32,
 }

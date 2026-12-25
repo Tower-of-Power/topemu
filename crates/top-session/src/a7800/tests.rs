@@ -157,6 +157,91 @@ fn a_rewind_cut_keeps_the_picture_as_packed_codes() {
 }
 
 #[test]
+fn a_non_speculative_load_clears_the_pre_load_picture() {
+    use super::debug::mutation::RIOT_RAM;
+    use top_host_api::{RegisterPoke, Rule, RuleSelector, SourceId};
+
+    let slot_thumb = |picture: Option<top_host_api::FrameRef<'_>>| {
+        let slot = crate::wrap_slot(0, [0; 32], "test", picture, &[]).unwrap();
+        let mut dir = top_state::file::Directory::new(128);
+        crate::inspect_slot(&slot, &mut dir)
+            .unwrap()
+            .thumbnail_rgb
+            .to_vec()
+    };
+
+    // Run a copy of the synthetic fixture with P0C1 set to $84 instead of $3f
+    // so its picture differs from the default live session's frame. Place it
+    // in RIOT RAM at $0480, which stays mapped both before and after INPTCTRL
+    // enables MARIA (unlike $1800 SRAM, which is open bus while MARIA is off).
+    let alt_program = [
+        0xa9, 0x02, 0x85, 0x08, // Enable MARIA.
+        0xa9, 0x07, 0x85, 0x08, // Lock MARIA and select the cartridge.
+        0xa9, 0x01, 0x8d, 0x00, 0x80, // Select cartridge bank 1.
+        0xa9, 0xc0, 0x85, 0x2c, // DPPH = $C0.
+        0xa9, 0x00, 0x85, 0x30, // DPPL = $00.
+        0xa9, 0x40, 0x85, 0x3c, // Enable DMA.
+        0xa9, 0x84, 0x85, 0x21, // P0C1 = $84 (different from default $3f).
+        0x4c, 0x29, 0xf0, // Jump to the fixture's idle loop.
+    ];
+    let mut target = fixture(|_| {});
+    let cpu = SourceId(0);
+    let debug = target.open_debugger().unwrap();
+    let entry = debug
+        .set_rule(Rule {
+            source: cpu,
+            selector: RuleSelector::Instruction { pc: 0xf000 },
+        })
+        .unwrap();
+    target.edit_memory(RIOT_RAM, 0, &alt_program).unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut target) else {
+        panic!("no stop at the first opcode");
+    };
+    assert_eq!(stop.stops[0].rule_id, entry);
+    target.clear_rule(entry).unwrap();
+    target
+        .poke_registers(&[RegisterPoke {
+            master: cpu,
+            name: "PC",
+            value: 0x0480,
+        }])
+        .unwrap();
+    run(&mut target);
+    let target_thumb = slot_thumb(target.retained_picture());
+    assert!(
+        target_thumb.iter().any(|&b| b != 0),
+        "loaded state picture must not be black"
+    );
+    let target_hash = target.state_hash();
+
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let saved = target.save_bytes(context).unwrap();
+        let mut live = fixture(|_| {});
+        run(&mut live);
+        let before_thumb = slot_thumb(live.retained_picture());
+        assert!(
+            before_thumb.iter().any(|&b| b != 0),
+            "live picture must not be black"
+        );
+        assert_ne!(before_thumb, target_thumb);
+
+        // A rejected load leaves the live picture intact.
+        assert!(live.load_bytes(context, &saved[..saved.len() - 1]).is_err());
+        assert_eq!(slot_thumb(live.retained_picture()), before_thumb);
+
+        // A non-speculative load clears the pre-load picture so a save right
+        // after the load carries no stale frame and top-runtime's loaded-slot
+        // thumbnail fallback can take effect.
+        assert!(!live.speculative);
+        live.load_bytes(context, &saved).unwrap();
+        assert_eq!(live.state_hash(), target_hash);
+        assert!(live.retained_picture().is_none());
+        assert!(live.picture.codes.is_empty());
+        assert!(slot_thumb(live.retained_picture()).iter().all(|&b| b == 0));
+    }
+}
+
+#[test]
 fn file_and_positional_refusals_are_atomic() {
     for context in [StateContext::File, StateContext::SameBinary] {
         let mut original = fixture(|_| {});

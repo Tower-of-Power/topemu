@@ -798,13 +798,18 @@ with units that go in and out during play (#4281): two games share a card, a sta
 with other cards is refused, and the runtime imports and exports the raw form.
 The desktop part of step 8 is one list of slots in two places: the Saves tab of a
 library game, and a window over the running one, where a change goes to the console
-at once (U7, U9). A file to import or export is the raw form. Not there yet: to
-delete, copy or move a single save on a card. When a state needs other cards, a
-dialog offers to change them and to load it (T3). The write-protect switch of N4
-comes with the first family of units whose card has one; the PlayStation's has none.
-The Neo Geo's card has a switch, and its own store keeps it (`neogeo_saves.rs`), but
-the card is not a unit here yet: the family has no save declaration and no slot for
-units, and its session takes the card by events of its own and not by `Insert`.
+at once (U7, U9). A file to import or export is the raw form. In the Saves tab a
+single save on a card can be deleted, copied and moved to another card. This works
+on the files of cards that no machine has: a card in a running console is refused.
+Both cards are locked until it is done, each rewrite makes a backup by B3, and a
+move writes the other card first. A family gives the lists and the changes
+(`unit_files`, `remove_unit_file`, `copy_unit_file`). When a state needs other
+cards, a dialog offers to change them and to load it (T3). The write-protect switch
+of N4 comes with the first family of units whose card has one; the PlayStation's has
+none. The Neo Geo's card has a switch, and its own store keeps it
+(`neogeo_saves.rs`), but the card is not a unit here yet: the family has no save
+declaration and no slot for units, and its session takes the card by events of its
+own and not by `Insert`.
 
 The runtime part of step 6 has the factory reset of one medium and the command of
 *Keep these saves*. The Game.com's extended RAM is the first console memory, one file
