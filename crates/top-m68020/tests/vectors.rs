@@ -24,6 +24,12 @@ mod runner;
 use format::{Group, parse_vectors};
 
 const CORE_VECTORS: &str = include_str!("vectors/core.vec");
+const ARITH_VECTORS: &str = include_str!("vectors/arith.vec");
+const BIT_BF_VECTORS: &str = include_str!("vectors/bit_bf.vec");
+const DATA_MOVE_VECTORS: &str = include_str!("vectors/data_move.vec");
+const LOGIC_VECTORS: &str = include_str!("vectors/logic.vec");
+const MULDIV_W_VECTORS: &str = include_str!("vectors/muldiv_w.vec");
+const MULDIV_L_VECTORS: &str = include_str!("vectors/muldiv_l.vec");
 
 fn core_cases(group: Group) -> Vec<format::VectorCase> {
     let cases = parse_vectors(CORE_VECTORS).expect("core.vec must parse cleanly");
@@ -31,6 +37,36 @@ fn core_cases(group: Group) -> Vec<format::VectorCase> {
         .into_iter()
         .filter(|case| case.group == group)
         .collect()
+}
+
+#[test]
+fn arith_kernel_vectors_pass() {
+    let cases = parse_vectors(ARITH_VECTORS).expect("arith.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::Arithmetic);
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn logic_shift_kernel_vectors_pass() {
+    let cases = parse_vectors(LOGIC_VECTORS).expect("logic.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::LogicShift);
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn data_move_kernel_vectors_pass() {
+    let cases = parse_vectors(DATA_MOVE_VECTORS).expect("data_move.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::DataMove);
+        runner::run_kernel_case(case);
+    }
 }
 
 #[test]
@@ -72,12 +108,42 @@ fn muldiv_kernel_vectors_pass() {
 }
 
 #[test]
+fn muldiv_word_vectors_pass() {
+    let cases = parse_vectors(MULDIV_W_VECTORS).expect("muldiv_w.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::MulDivWord);
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn muldiv_long_vectors_pass() {
+    let cases = parse_vectors(MULDIV_L_VECTORS).expect("muldiv_l.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::MulDivLong);
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
 fn bcd_and_bitfield_kernel_vectors_pass() {
     let bcd_cases = core_cases(Group::Bcd);
     let bf_cases = core_cases(Group::BitField);
     assert!(!bcd_cases.is_empty());
     assert!(!bf_cases.is_empty());
     for case in bcd_cases.iter().chain(&bf_cases) {
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn bit_instruction_vectors_pass() {
+    let cases = parse_vectors(BIT_BF_VECTORS).expect("bit_bf.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::BitField);
         runner::run_kernel_case(case);
     }
 }

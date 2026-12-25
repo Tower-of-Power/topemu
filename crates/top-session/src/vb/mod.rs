@@ -15,11 +15,11 @@ use top_core::{
     vb::{FrameTarget, LaunchError, VirtualBoy, VirtualBoyExt, machine::Machine},
 };
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase, FrameOutputs,
+    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
+    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
+    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 
@@ -30,17 +30,23 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 
+mod colour;
+mod colour_pack;
 mod debug;
+mod depth;
 mod input;
 mod present;
+mod repaint;
 mod saves;
 #[cfg(test)]
 mod tests;
 mod video_view;
 
+pub use colour_pack::{ColourPack, MAX_PACK_BYTES, PackFault, crc32};
 pub use input::{PAD, VB_PAD};
 pub use present::{
-    LIGHT_PROFILE, OPTION_KEYS, VB_3D_KEY, VB_SWAP_EYES_KEY, VB_TINT_KEY, vb_option_schema,
+    LIGHT_PROFILE, OPTION_KEYS, VB_3D_KEY, VB_AUTO_COLOUR_KEY, VB_PACKS_KEY, VB_SWAP_EYES_KEY,
+    VB_TINT_KEY, vb_option_schema,
 };
 use present::{Picture, measure};
 pub use saves::PAK_SAVE;
@@ -146,6 +152,23 @@ impl VbSession {
         &self.system
     }
 
+    /// Colour the picture with the player's pack (`.vbcp`), or with none. It
+    /// starts with the next frame that the game draws, and only the picture
+    /// changes.
+    ///
+    /// # Errors
+    /// Refuses a file that is no pack, is damaged or names another game. The
+    /// pack in use stays then.
+    pub fn use_colour_pack(&mut self, file: Option<&[u8]>) -> Result<(), PackFault> {
+        let pack = file.map(ColourPack::read).transpose()?;
+        let rom = self.system.machine().parts().pak.rom();
+        if pack.as_ref().and_then(|pack| pack.is_for(rom)) == Some(false) {
+            return Err(PackFault::OtherGame);
+        }
+        self.picture.use_pack(pack);
+        Ok(())
+    }
+
     /// Digests of the last frame, if it was complete.
     #[must_use]
     pub const fn digests(&self) -> Option<FrameDigests> {
@@ -172,7 +195,8 @@ impl VbSession {
             return Err(stopped(from, from));
         };
         let pcm = &mut self.pcm;
-        let mut writer = self.picture.begin();
+        let origins = self.picture.wants_origins();
+        let (mut writer, colours) = self.picture.begin();
         if let Some((_, pictures)) = open {
             writer.resume(pictures);
         } else {
@@ -186,6 +210,7 @@ impl VbSession {
             &frame,
             &mut self.recovery,
             &mut writer,
+            (colours, origins),
             pcm,
         );
         if self.system.cut() != frame.target {
@@ -406,11 +431,24 @@ impl CoreSession for VbSession {
             .map_err(|_| EventError::Refused)?;
         *self.recovery = self.system.slot();
         self.after_restore();
+        self.picture.power_on();
         Ok(())
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        let options = OPTION_KEYS
+            .iter()
+            .filter_map(|&key| Some((key.into(), self.value(key)?.into())))
+            .collect();
+        let mut enhancements = Vec::new();
+        if self.picture.wants_origins() {
+            enhancements.push(EnhancementClass::InformedPresentation);
+        }
+        IntegrityReport {
+            options,
+            hacks: Vec::new(),
+            enhancements,
+        }
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
@@ -423,7 +461,7 @@ impl CoreSession for VbSession {
 }
 
 impl OptionSet for VbSession {
-    /// Every option is about how the two eyes are shown.
+    /// Every option is about how the picture is shown.
     fn redraws_held_picture(&self, key: &str) -> bool {
         OPTION_KEYS.contains(&key)
     }

@@ -1084,3 +1084,201 @@ fn user_psr_access_and_load_multiple_restore() {
     assert_eq!(cpu.s.cpsr, C | 0x10);
     assert_eq!(cpu.s.r[15], 0x208);
 }
+
+/// Word RAM with the timing shape of the 3DO board: the interrupt sample and
+/// the effect of a cycle share an edge before its end.
+struct Board {
+    ram: Vec<u32>,
+    /// Completes a cycle at its request if it takes effect before the bound.
+    inline: bool,
+    until: u64,
+    in_flight: Option<CycleReq>,
+    completed: u32,
+    retired: Vec<u64>,
+}
+
+impl Board {
+    fn result(&mut self, req: &CycleReq) -> top_bus::Cycle {
+        let grant = req.request.edge + u64::from(req.seq % 3);
+        let effect = grant + 1 + u64::from(req.addr >> 2 & 3);
+        let slot = (req.addr >> 2) as usize % self.ram.len();
+        let word = self.ram[slot];
+        let fault = req.addr >> 28 == 5;
+        let write = matches!(req.kind, CycleKind::Write | CycleKind::RmwWrite);
+        top_bus::Cycle {
+            grant,
+            effect,
+            end: effect + 1,
+            sample: SampleAt::At(effect),
+            data: if write || fault { 0 } else { word },
+            status: if fault {
+                CycleStatus::BusError
+            } else {
+                CycleStatus::Ok
+            },
+        }
+    }
+
+    fn apply(&mut self, req: &CycleReq) {
+        let slot = (req.addr >> 2) as usize % self.ram.len();
+        if matches!(req.kind, CycleKind::Write | CycleKind::RmwWrite) && req.addr >> 28 != 5 {
+            self.ram[slot] = req.data;
+        }
+        self.completed += 1;
+    }
+}
+
+impl top_bus::Bus for Board {
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        let done = self.result(req);
+        if self.inline && done.effect < self.until {
+            self.apply(req);
+            return Access::Done(done);
+        }
+        self.in_flight = Some(*req);
+        Access::Granted(Timing {
+            grant: done.grant,
+            sample: done.sample,
+            effect: Some(done.effect),
+            end: Some(done.end),
+        })
+    }
+
+    fn finish(&mut self, _: MasterId, _: u32) -> Finish {
+        let req = self.in_flight.unwrap();
+        let done = self.result(&req);
+        if done.effect >= self.until {
+            return Finish::Pending;
+        }
+        self.apply(&req);
+        self.in_flight = None;
+        Finish::Done(done)
+    }
+
+    fn abandon(&mut self, _: MasterId, at: u64) -> u64 {
+        self.in_flight = None;
+        at
+    }
+
+    fn dismiss(&mut self, _: MasterId, _: u64) {}
+
+    fn granted(&self, _: MasterId, _: u32) -> bool {
+        self.in_flight.is_some()
+    }
+
+    fn until(&self) -> u64 {
+        self.until
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        u32::from(nominal)
+    }
+
+    fn instruction_retired(&mut self, at: u64) {
+        self.retired.push(at);
+    }
+}
+
+#[test]
+fn inline_cycles_match_the_phases_at_every_cut() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 24) as u32
+    };
+    // Transfers, long shifts, multiplies, swaps, branches and mode changes.
+    let shapes = [
+        0xE590_0000,
+        0xE580_0000,
+        0xE8B0_0000,
+        0xE8A0_0000,
+        0xE1A0_0110,
+        0xE000_0090,
+        0xE100_0090,
+        0xE128_F000,
+        0xEA00_0000,
+        0xE1B0_F000,
+    ];
+    let mut retired = 0;
+    let mut faults = 0;
+    let mut interrupts = 0;
+    for round in 0..200 {
+        let ram: Vec<u32> = (0..1024)
+            .map(|_| match next() % 4 {
+                0 => next(),
+                1 => 0xE000_0000 | next() & 0x03FF_FFFF,
+                _ => shapes[next() as usize % shapes.len()] | next() & 0x000F_F00F,
+            })
+            .collect();
+        let mut start = seeded(ram[0], BE);
+        for register in 0..15 {
+            start.s.r[register] = next() >> (next() % 24);
+        }
+        start.s.cpsr &= !(I | F);
+        let mut phases = Arm60::from_state(BE, *start.state());
+        let mut inline = Arm60::from_state(BE, *start.state());
+        let mut boards = [false, true].map(|inline| Board {
+            ram: ram.clone(),
+            inline,
+            until: 0,
+            in_flight: None,
+            completed: 0,
+            retired: Vec::new(),
+        });
+        let mut inputs = Arm60Inputs::default();
+        let mut edge = 0;
+        for cut in 0..120 {
+            match next() % 8 {
+                0 => {
+                    inputs.irq = Received {
+                        level: (next() & 1) as u8,
+                        since: edge + u64::from(next() % 40),
+                        edge_id: cut,
+                    };
+                }
+                1 => {
+                    inputs.fiq = Received {
+                        level: (next() & 1) as u8,
+                        since: edge + u64::from(next() % 40),
+                        edge_id: cut,
+                    };
+                }
+                2 if round % 8 == 0 => {
+                    inputs.reset = AsyncIn {
+                        level: 0,
+                        edge_id: cut,
+                        since: edge,
+                        released: Some(edge + u64::from(next() % 8)),
+                    };
+                }
+                _ => {}
+            }
+            edge += 1 + u64::from(next() % 60);
+            let limit = Limit {
+                until: edge,
+                steps: u32::MAX,
+            };
+            let [left, right] = &mut boards;
+            left.until = edge;
+            right.until = edge;
+            let stops = [
+                phases.run(left, &inputs, limit),
+                inline.run_play(right, &inputs, limit),
+            ];
+            assert_eq!(stops[0], stops[1], "round {round}, cut {cut}");
+            assert_eq!(phases.state(), inline.state(), "round {round}, cut {cut}");
+            assert_eq!(left.in_flight, right.in_flight);
+            assert_eq!(left.completed, right.completed);
+            assert_eq!(left.retired, right.retired);
+            faults += u32::from(phases.mode() == Arm60Mode::Abt32);
+            interrupts += u32::from(matches!(phases.mode(), Arm60Mode::Irq32 | Arm60Mode::Fiq32));
+        }
+        assert!(boards[0].ram == boards[1].ram, "round {round}");
+        retired += boards[0].retired.len();
+    }
+    assert!(retired > 20_000, "{retired}");
+    assert!(faults > 100, "{faults}");
+    assert!(interrupts > 100, "{interrupts}");
+}

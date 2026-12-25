@@ -6,8 +6,8 @@
 //! to, and the drive swaps between them. The console follows the region of the
 //! disc unless the player chose one.
 //!
-//! The memory cards are read when the console starts and are not written back
-//! (`top_runtime::launch::psx`, rule 4). The status of the game says so.
+//! The console starts with the memory cards that the player chose for the game
+//! (`desktop::memory_cards`).
 
 use std::{io, path::Path};
 
@@ -23,9 +23,10 @@ use top_runtime::{
     content_key,
     launch::psx::{
         ConsoleFirmware, ConsoleRegion, PsxStart, REGION_KEY, REGIONS, card_name, check_cards,
-        chosen_region, disc_region, region_label, resolve_firmware,
+        chosen_cards, chosen_region, disc_region, region_label, resolve_firmware,
     },
     mdcd::CdToc,
+    save_units::Choice,
 };
 use top_ui::{game_list::System, settings::DataFolder};
 
@@ -88,6 +89,7 @@ pub(super) struct Media {
     discs: Vec<CdToc>,
     /// The disc in the drive when the power comes on.
     initial: usize,
+    cards: [Choice; 2],
     pub titles: Vec<String>,
 }
 
@@ -105,6 +107,7 @@ impl Media {
             discs: self.discs.clone(),
             initial: self.initial,
             saves: save.parent().map(Path::to_owned),
+            cards: self.cards,
         }
         .spawn(clock, options)
         .map(GameRuntime::new)
@@ -194,13 +197,18 @@ pub(crate) fn stage(
     .map_err(|error| refuse(Problem::psx_firmware(error)))?;
     let files = save_files(folders, config, &state_stem(&key, &discs, &fingerprints));
     // An unreadable card must not close the game that runs now.
-    check_cards(files.save.parent().unwrap_or(Path::new("")))
+    let cards = chosen_cards(|name| ngcd::option(config, &key, name))
+        .and_then(|cards| {
+            check_cards(files.save.parent().unwrap_or(Path::new("")), &cards)?;
+            Ok(cards)
+        })
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let media = Media {
         region,
         firmware,
         discs,
         initial: set.initial,
+        cards,
         titles: set.titles,
     };
     Ok(staged(source, key, files, media, trace))
@@ -271,8 +279,10 @@ pub(crate) mod tests {
         // BEQ R0, R0, -1.
         bytes[..4].copy_from_slice(&0x1000_ffff_u32.to_le_bytes());
         let region = ConsoleRegion::NorthAmerica;
+        let key = content_key::psx_disc([0x33; 32]);
         let media = Media {
             region,
+            cards: chosen_cards(|name| ngcd::option(config, &key, name)).unwrap(),
             firmware: ConsoleFirmware {
                 bytes: Arc::from(bytes),
                 profile: ConsoleProfile::new(MainBoard::Pu18, region),
@@ -283,7 +293,6 @@ pub(crate) mod tests {
             initial: 0,
             titles: vec!["Disc 1".into()],
         };
-        let key = content_key::psx_disc([0x33; 32]);
         let files = save_files(folders, config, &key);
         staged(
             &Source::file("disc.cue"),

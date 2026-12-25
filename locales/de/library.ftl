@@ -29,6 +29,19 @@ library-rom-hacks-title = ROM-Hacks
 library-details-technical = Technik
 # Context: Game details sidebar, Details tab: heading over what the original package of a title of the build held, such as cards, dice and a screen sheet. Room: ~24 characters.
 library-details-box = In der Schachtel
+# Context: Game details sidebar, Details tab: heading over the names a game had in other regions, and its file name. Room: ~24 characters.
+library-details-names = Andere Namen
+# Context: Game details sidebar, Details tab, Other names: the region of one name. Room: ~14 characters.
+library-name-region = { $region ->
+       [usa] USA
+       [europe] Europa
+       [france] Frankreich
+       [brazil] Brasilien
+       [japan] Japan
+       [korea] Korea
+       [asia] Asien
+      *[world] Welt
+    }
 # Context: Systems sidebar entry under All Games that lists the games played most recently. Also its accessible name. Room: ~20 characters.
 library-recently-played = Zuletzt gespielt
 # Context: Icon-only Library toolbar button that rescans folders and clears the search and filters. Also its tooltip and accessible name.
@@ -516,3 +529,16 @@ library-cheats-help = Schalte Cheats beim Spielen über Ansicht und dann Cheats 
 library-badge-sgb-enhanced = SGB Enhanced
 # Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = Super-Game-Boy-erweitert.
+
+## Media attached to a game (ADR-0066): cartridges in other slots.
+
+# Context: Game details, Details tab: heading over one menu for each further slot of the console. Room: ~24 characters.
+library-attached = Angeschlossen
+# Context: Game details, Attached menu: the slot is empty. Room: ~24 characters.
+library-attached-nothing = Nichts
+# Context: Game details, Attached menu, last entry: opens a file dialog. Room: ~24 characters.
+library-attached-file = Datei wählen…
+# Context: Game details, help under the Attached menus. Room: two lines.
+library-attached-help = Änderungen gelten ab dem nächsten Start des Spiels.
+# Context: Game details, Attached menu: the stored setting of this slot cannot be read. Room: ~24 characters.
+library-attached-unknown = Unlesbare Einstellung

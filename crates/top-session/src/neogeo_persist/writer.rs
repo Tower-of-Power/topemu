@@ -135,6 +135,8 @@ pub struct Writer {
     flight: Option<Job>,
     last_cut: u64,
     detached: bool,
+    /// The next cabinet is written even if its memory is unchanged.
+    cabinet_touched: bool,
     notice: Option<Notice>,
     next_job: u64,
 }
@@ -152,6 +154,7 @@ impl Writer {
             flight: None,
             last_cut: 0,
             detached: false,
+            cabinet_touched: false,
             notice: None,
             next_job: 0,
         }
@@ -182,6 +185,11 @@ impl Writer {
 
     pub fn take_notice(&mut self) -> Option<Notice> {
         self.notice.take()
+    }
+
+    /// Make the cabinet dirty: the guest or the player set its calendar.
+    pub const fn touch_cabinet(&mut self) {
+        self.cabinet_touched = true;
     }
 
     /// Register a newly mounted memory card's head generation and optional
@@ -253,10 +261,12 @@ impl Writer {
         self.last_cut = cut;
         let mut dirty = false;
         if let Some(cabinet) = capture.cabinet {
-            let clean = self
-                .newest_cabinet()
-                .is_some_and(|prev| prev.same_content(&cabinet));
+            let clean = !self.cabinet_touched
+                && self
+                    .newest_cabinet()
+                    .is_some_and(|prev| prev.same_content(&cabinet));
             if !clean {
+                self.cabinet_touched = false;
                 self.queued_cabinet = Some(cabinet);
                 dirty = true;
             }

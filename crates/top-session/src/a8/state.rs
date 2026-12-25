@@ -16,7 +16,7 @@ use top_state::file::{self, Directory};
 
 use super::{A8Identity, A8Operation, A8Session};
 use crate::{
-    Capture, FrameDigests,
+    Capture, FrameDigests, RewindCapture, RewindResult,
     history::History,
     state::{file_error, positional_error},
 };
@@ -193,16 +193,31 @@ impl A8Session {
     /// # Errors
     /// Refuses to enable a rewind history during a claim or movie.
     pub fn configure_rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        self.configure_rewind_within(usize::MAX, fields)?;
+        self.forget_rewind();
+        self.remember_rewind();
+        Ok(())
+    }
+
+    /// Keep at most this many fields and bytes, and of the present history what
+    /// fits.
+    ///
+    /// # Errors
+    /// As [`Self::configure_rewind`].
+    pub fn configure_rewind_within(
+        &mut self,
+        bytes: usize,
+        fields: usize,
+    ) -> Result<(), StateError> {
         if fields != 0 {
             self.check_restore(A8Operation::Rewind)?;
         }
         if fields == 0 {
             self.staging.rewind = None;
         } else if let Some(history) = &mut self.staging.rewind {
-            history.forget();
-            history.set_limits(usize::MAX, fields);
+            history.set_limits(bytes, fields);
         } else {
-            self.staging.rewind = Some(History::new(&self.system, usize::MAX, fields));
+            self.staging.rewind = Some(History::new(&self.system, bytes, fields));
         }
         self.remember_rewind();
         Ok(())
@@ -222,6 +237,13 @@ impl A8Session {
     #[must_use]
     pub const fn positional_size(&self) -> usize {
         top_state::size_bound(self.system.state())
+    }
+
+    /// Whether the byte limit has shortened the history.
+    #[must_use]
+    pub fn rewind_memory_limited(&self) -> bool {
+        let history = self.staging.rewind.as_ref();
+        history.is_some_and(|history| history.usage().2)
     }
 
     #[must_use]
@@ -250,17 +272,36 @@ impl A8Session {
         }
     }
 
+    /// Keep the present cut, as after a load. A cut that cannot be saved leaves
+    /// the history as it is.
     pub(super) fn remember_rewind(&mut self) {
+        let _ = self.capture_rewind();
+    }
+
+    /// Keep the present cut. The host calls this after each field that it wants
+    /// in the history. A stop inside a field stores nothing.
+    ///
+    /// # Errors
+    /// Refuses an invalid checkpoint.
+    pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
         if self.staging.partial.is_some() || self.check_restore(A8Operation::Rewind).is_err() {
-            return;
+            return Ok(None);
         }
-        if let Some(history) = &mut self.staging.rewind
-            && !history.ends_at(cut)
-        {
-            // A cut that cannot be saved leaves the history as it is.
-            let _ = history.capture(&mut self.system, None);
+        let Some(history) = &mut self.staging.rewind else {
+            return Ok(None);
+        };
+        if history.ends_at(cut) {
+            // The worker still wants its bytes.
+            return Ok(history.latest_capture());
         }
+        history.capture(&mut self.system, None)
+    }
+
+    /// Accept a compressed capture only while its branch and entry are live.
+    pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
+        let history = self.staging.rewind.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     fn after_restore(&mut self) {

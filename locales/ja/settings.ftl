@@ -370,12 +370,32 @@ settings-playback-heading = 巻き戻しと早送り
 settings-rewind-enable = 巻き戻しを有効にする
 # Context: Hotkeys page, slider of the rewind history length in seconds. Room: ~16 characters.
 settings-rewind-length = 巻き戻しの長さ
-# Context: Hotkeys page, under the rewind slider. $seconds is the history length, $estimate and $budget are memory sizes in MiB. Room: one line.
-settings-rewind-estimate = { $seconds }秒分の推定RAMは約{ $estimate } MiBです。上限は{ $budget } MiBです。
+# Context: Hotkeys page, choice of the most memory that the rewind history may take. Also named inside the messages below. Room: ~16 characters.
+settings-rewind-memory = 巻き戻し用メモリ
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of MiB. Room: ~8 characters.
+settings-rewind-memory-mib = { $size } MiB
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of GiB. Room: ~8 characters.
+settings-rewind-memory-gib = { $size } GiB
+# Context: Hotkeys page, help under "Rewind memory". Room: two lines.
+settings-rewind-memory-help = 巻き戻しが使えるメモリの上限です。メモリの多いゲームで全体の長さを保つには、より多く必要です。
+# Context: Hotkeys page, about the running game. $seconds is the history length, $used and $limit are memory sizes in MiB. Room: one line.
+settings-rewind-full = このゲームの直近{ $seconds ->
+       *[other] { $seconds }
+    }秒を巻き戻し用に保存しています（{ $used } / { $limit } MiB）。
+# Context: Hotkeys page, warning about the running game: the memory holds $kept of the $seconds that were asked for. Room: two lines.
+settings-rewind-short = このゲームは{ $seconds }秒のうち直近{ $kept }秒だけ巻き戻しできます。長くするには「{ settings-rewind-memory }」を増やしてください。
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-short-largest = このゲームは{ $seconds }秒のうち直近{ $kept }秒だけ巻き戻しできます。メモリの上限に達しています。
+# Context: Hotkeys page, about the running game, when its console starts without rewind. Room: two lines.
+settings-rewind-off-by-default = この本体では、有効にするまで巻き戻しはオフです。ゲームが遅くなることがあります。
+# Context: Hotkeys page, warning about the running game: the memory does not hold one second. Room: two lines.
+settings-rewind-stopped-memory = 巻き戻しを停止しました。このゲームには「{ settings-rewind-memory }」の値より多くのメモリが必要です。値を増やすと再試行します。
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-stopped-memory-largest = 巻き戻しを停止しました。このゲームには巻き戻しで使える量より多くのメモリが必要です。
+# Context: Hotkeys page, warning about the running game: keeping the history took too much time. Room: two lines.
+settings-rewind-stopped-time = 巻き戻しを停止しました。このゲームが遅くなっていました。巻き戻しの設定を変えると再試行します。
 # Context: Hotkeys page, under the rewind slider while integrity mode is on. Room: one line.
 settings-rewind-locked = 巻き戻しは整合性モードによりロックされています。
-# Context: Hotkeys page, warning when the memory budget limits rewind. A field is half a video frame. Room: two lines.
-settings-rewind-budget-warning = RAMの上限により巻き戻しの履歴が短くなることがあります。巻き戻しは引き続き1フィールドずつ進みます。
 # Context: Hotkeys page, menu of the fast-forward speed cap. Room: ~20 characters.
 settings-fast-forward-speed = 早送りの速度
 # Context: Hotkeys page, fast-forward speed choice with no cap. Room: ~12 characters.
@@ -626,6 +646,10 @@ settings-library-scanning = 検索中…
 settings-library-rescan-scanning = 再検索、検索中
 # Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
 settings-library-online-database = オンラインのゲームデータベース
+# Context: Library page, check box: show the name from the game database for the console's region instead of the file name. Room: ~28 characters.
+settings-library-database-names = データベースの名前を使う
+# Context: Library page, tooltip of Use database names.
+settings-library-database-names-help = 選んだ本体の地域での名前を表示します。オフにするとファイルの名前を表示します。
 # Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
 settings-library-typed = またはフォルダーのパスを入力
 # Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.
@@ -735,6 +759,14 @@ controls-row-bound = { $control }を{ $row }に割り当てました。
 controls-adjust = 調整
 # Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
 controls-adjust-for = { $row }を調整
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for the device in the port. Room: ~20 characters.
+controls-vibration = 振動
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for a unit plugged into the device. $unit is the unit's name. Room: ~32 characters.
+controls-vibration-unit = 振動（{ $unit }）
+# Context: Controls tab, button beside the vibration slider: the player's controller vibrates for a moment. Room: ~12 characters.
+controls-vibration-test = テスト
+# Context: Controls tab, accessible name of "Test". $row is the name of the slider and its port. Read by screen readers only.
+controls-vibration-test-for = { $row }をテスト
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = 既定に戻す
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.

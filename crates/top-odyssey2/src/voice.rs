@@ -5,8 +5,9 @@
 //! The machine owns the ROM contents, runs the processor once per sample and
 //! mixes the result.
 //!
-//! Known gap: no machine passes a cartridge's own speech ROM yet. That needs
-//! two files for one cartridge (ADR-0066, issue #4195).
+//! Known gap: no front-end loader passes a cartridge's own speech ROM yet.
+//! That needs two files for one cartridge in `top-content` and `top-runtime`
+//! (ADR-0066, issue #4195).
 
 use top_sp0256::{RomPosition, Sp0256, SpeechMemory};
 use top_state::{Pod, StateError};
@@ -17,11 +18,18 @@ use crate::ports::p1;
 pub const VOICE_INTERNAL_LEN: usize = 0x800;
 /// Bytes of the module's serial speech ROM.
 pub const VOICE_ROM_LEN: usize = 0x4000;
-/// SHA-1 of the ROM inside the speech processor (reference \[4], from its
-/// software list).
+/// Bytes of the known cartridge serial speech ROM (issue #4195, U-4196).
+pub const CARTRIDGE_SPEECH_LEN: usize = 0x4000;
+/// Maximum bytes available to a cartridge speech ROM at `$8000..=0xffff`
+/// (U-4196).
+pub const CARTRIDGE_SPEECH_MAX_LEN: usize = 0x8000;
+/// SHA-1 of the ROM inside the speech processor (`sp0256b-019.bin`, CRC-32
+/// `4bb43724`, from reference \[4] `hash/videopac.xml`, `voice` set; not yet
+/// confirmed from an owner dump).
 pub const VOICE_INTERNAL_SHA1: &str = "49f5326ad45392dc96c89d1d4e089a20bd21e609";
-/// SHA-1 of the module's serial speech ROM (reference \[4], from its
-/// software list).
+/// SHA-1 of the module's serial speech ROM (`spr128-003.bin`, CRC-32
+/// `509367b5`, from reference \[4] `hash/videopac.xml`, `voice` set; not yet
+/// confirmed from an owner dump).
 pub const VOICE_ROM_SHA1: &str = "0f31f46bc02e9272885779a6dd7102c78b18895b";
 
 /// The crystal of the module in hertz (reference \[4], U-4196).
@@ -33,6 +41,8 @@ const RUN: u8 = 0x20;
 const INTERNAL_BASE: u16 = 0x1000;
 const MODULE_BASE: u16 = 0x4000;
 const CARTRIDGE_BASE: u16 = 0x8000;
+
+const _: () = assert!(CARTRIDGE_SPEECH_MAX_LEN == (u16::MAX - CARTRIDGE_BASE) as usize + 1);
 
 /// The module's own latches: the reset flip-flop and the counters of the
 /// serial speech ROMs.

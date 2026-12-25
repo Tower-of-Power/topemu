@@ -27,11 +27,13 @@ use top_core::gba::{
     GBA_BEHAVIOR_EPOCH, GbaConsole, GbaCut, GbaTimebase, InputError, SeatId, link::GbaLinkTopology,
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PixelFormat, PortDevice, PortSet, Probe, Ratio,
-    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, EventError, FrameOutputs, FrameRef,
+    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
+    MemoryMap, OptionCategory, OptionDef, OptionSet, PixelFormat, PortDevice, PortSet, Probe,
+    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
     StateSource, StateToken, StopReason, Time, VideoOut,
+    clock::{ClockOrigin, ClockReading},
+    controls::admit_path,
 };
 use top_session::{
     WriteAck,
@@ -42,7 +44,7 @@ use top_session::{
     },
 };
 
-use super::{ClockRecord, FIELD_EDGES, GbaLaunchParams, resolve_pak, seed_clock};
+use super::{ClockRecord, FIELD_EDGES, GbaLaunchParams, is_clock_set, resolve_pak, seed_clock};
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     io_worker::{SaveWorker, atomic_replace},
@@ -164,6 +166,7 @@ struct SeatFiles {
     battery: Option<Battery>,
     /// Where the clock record goes; `None` when nothing is stored.
     clock: Option<(PathBuf, ClockRecord)>,
+    clock_origin: Option<ClockOrigin>,
 }
 
 /// The runtime session of a linked desk.
@@ -232,9 +235,10 @@ fn boot_seat(
         }
         if pak.profile().rtc {
             let record = read_seat_file(folder, &key.rtc_filename(), &standalone.rtc_filename())?;
-            let (rtc, utc) = seed_clock(params.clock, true, &key, record.as_deref())?;
-            cold.rtc = rtc;
-            files.clock = utc.map(|utc| {
+            let clock = seed_clock(params.clock, true, &key, record.as_deref())?;
+            cold.rtc = clock.cold;
+            files.clock_origin = clock.origin;
+            files.clock = clock.keep.map(|utc| {
                 let path = folder.join(key.rtc_filename());
                 (path, ClockRecord::new(utc, GbaCut::default()))
             });
@@ -477,6 +481,21 @@ impl CoreSession for GbaLinkDesktop {
                         }
                     })
             }
+            HostEventKind::Clock { path, act } => {
+                admit_path(now.into(), ev.at, path)?;
+                let seat = u8::try_from(path.port)
+                    .ok()
+                    .filter(|&seat| path == DevicePath::port(seat.into()))
+                    .ok_or(EventError::Unsupported)?;
+                self.session.change_clock(SeatId(seat), act)?;
+                let files = self.files.get_mut(usize::from(seat));
+                if is_clock_set(&ev.kind)
+                    && let Some((_, record)) = files.and_then(|files| files.clock.as_mut())
+                {
+                    record.set(now);
+                }
+                Ok(())
+            }
             HostEventKind::Option { key, value } if key == GBA_LINK_AUDIO_FOCUS_KEY => {
                 self.focus = value
                     .parse()
@@ -612,6 +631,19 @@ impl MemoryMap for GbaLinkDesktop {
 }
 
 impl RuntimeSession for GbaLinkDesktop {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        (0u8..)
+            .zip(&self.files)
+            .filter_map(|(seat, files)| {
+                Some(ClockReading {
+                    path: DevicePath::port(seat.into()),
+                    origin: files.clock_origin,
+                    value: self.session.clock_value(SeatId(seat))?,
+                })
+            })
+            .collect()
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }
@@ -723,6 +755,7 @@ mod tests {
         },
         *,
     };
+    use top_host_api::clock::{CivilTime, ClockSource, ClockValue};
 
     /// An SRAM cartridge image with no real code.
     fn image() -> Vec<u8> {
@@ -786,6 +819,22 @@ mod tests {
                 let error = GbaLinkDesktop::open(seats, dir.path()).err().unwrap();
                 assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             }
+        });
+    }
+
+    #[test]
+    fn each_cartridge_with_a_clock_has_a_reading_at_its_port() {
+        on_large_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut seats = vec![launch(Some(image())); 2];
+            seats[1].params.overrides.rtc = Some(true);
+            let (desktop, _) = GbaLinkDesktop::open(seats, dir.path()).unwrap();
+            let [reading] = desktop.clock_readings()[..] else {
+                panic!("one cartridge has a clock")
+            };
+            assert_eq!(reading.path, DevicePath::port(1));
+            assert_eq!(reading.value, ClockValue::Date(Some(CivilTime::Y2000)));
+            assert_eq!(reading.origin.unwrap().source, ClockSource::Fixed);
         });
     }
 

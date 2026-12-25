@@ -146,7 +146,9 @@
 //! 4. MAME 0.289 software list (`gameboy.xml`, CC0-1.0), `tamaosu` (`BANDAI 020309E4-01-1` IC inventory).
 
 use top_state::{MemBlock, Pod};
-use top_time::GbTimebase;
+use top_time::{GbTimebase, civil::Civil};
+
+use super::ClockWrite;
 
 const SECOND: u64 = GbTimebase::TICKS_PER_SECOND;
 const TIMER_MASKS: [u8; 13] = [15, 7, 15, 7, 15, 3, 7, 15, 3, 15, 1, 15, 15];
@@ -237,12 +239,12 @@ impl Registers {
         }
     }
 
-    pub fn write(&mut self, ram: &mut MemBlock, addr: u16, value: u8) -> bool {
+    pub fn write(&mut self, ram: &mut MemBlock, addr: u16, value: u8) -> ClockWrite {
         let value = value & 15;
         if addr & 1 != 0 {
             self.index = value;
             self.ready |= value == 0xa;
-            return false;
+            return ClockWrite::Nothing;
         }
         match self.index {
             0 => self.rom_bank = (self.rom_bank & 16) | value,
@@ -253,12 +255,14 @@ impl Registers {
             7 => return self.execute(usize::from(((self.command & 1) << 4) | value), ram),
             _ => {}
         }
-        false
+        ClockWrite::Nothing
     }
 
-    fn execute(&mut self, addr: usize, ram: &mut MemBlock) -> bool {
+    fn execute(&mut self, addr: usize, ram: &mut MemBlock) -> ClockWrite {
         match self.command >> 1 {
-            0 if ram.get(addr) != Some(self.payload) => return ram.set(addr, self.payload),
+            0 if ram.get(addr) != Some(self.payload) && ram.set(addr, self.payload) => {
+                return ClockWrite::Data;
+            }
             1 => self.response = ram.get(addr).unwrap_or(0xff),
             2 => return self.clock.control(addr, self.payload, &mut self.response),
             4 if addr < 8 => {
@@ -272,7 +276,7 @@ impl Registers {
             }
             _ => {} // U-2061: other MCU commands are undumped.
         }
-        false
+        ClockWrite::Nothing
     }
 }
 
@@ -285,14 +289,42 @@ fn page_mask(index: usize) -> u8 {
 }
 
 impl Clock {
-    fn write(&mut self, index: usize, value: u8) -> bool {
+    /// Whether a cell counts by itself: the date and the leap year counter.
+    #[must_use]
+    pub const fn counts(index: usize) -> bool {
+        matches!(index, 0..=12 | 0x1b)
+    }
+
+    /// Set the date. The clock keeps its 12 or 24 hours, its alarm and its
+    /// memory, and it runs or stands still as before. The year has two digits.
+    pub fn set_date(&mut self, date: &Civil) {
+        self.write_decimal(0, date.second.into());
+        self.write_decimal(2, date.minute.into());
+        self.set_hour(date.hour.into());
+        self.pages[6] = date.weekday;
+        self.write_decimal(7, date.day.into());
+        self.write_decimal(9, date.month.into());
+        self.write_decimal(11, u64::from(date.year % 100));
+        self.pages[0x1b] = (date.year % 4).to_le_bytes()[0];
+        self.phase = 0;
+    }
+
+    fn write(&mut self, index: usize, value: u8) -> ClockWrite {
+        let hour = self.hour();
         let value = value & page_mask(index);
         let changed = self.pages[index] != value;
         self.pages[index] = value;
-        changed
+        // The hour cells read differently after a change of 12 or 24 hours.
+        if Self::counts(index) || self.hour() != hour {
+            ClockWrite::Date
+        } else if changed {
+            ClockWrite::Data
+        } else {
+            ClockWrite::Nothing
+        }
     }
 
-    fn control(&mut self, addr: usize, payload: u8, reply: &mut u8) -> bool {
+    fn control(&mut self, addr: usize, payload: u8, reply: &mut u8) -> ClockWrite {
         let prior = self.pages;
         match addr {
             0 => self.pages[13] &= !8,
@@ -309,7 +341,13 @@ impl Clock {
             0x11 => self.pages[13] |= 4,
             _ => {}
         }
-        self.pages != prior
+        if matches!(addr, 1 | 4 | 5) {
+            ClockWrite::Date
+        } else if self.pages == prior {
+            ClockWrite::Nothing
+        } else {
+            ClockWrite::Data
+        }
     }
 
     fn read_bcd(&self, index: usize) -> u8 {

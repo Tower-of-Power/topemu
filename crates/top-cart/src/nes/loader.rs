@@ -1042,6 +1042,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (210, 2, _) => Mirroring::OneScreenLow,
         (178, _, _) => Mirroring::Vertical,
         (177 | 227 | 242, _, _) => Mirroring::Vertical,
+        (234, _, _) => Mirroring::Vertical,
         (552, _, _) => Mirroring::Horizontal,
         (137..=139 | 141 | 150 | 243, _, _) => Mirroring::Vertical,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,

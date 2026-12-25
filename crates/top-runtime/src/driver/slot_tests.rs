@@ -72,7 +72,10 @@ fn assert_listable<S: RuntimeSession + 'static>(family: &str, session: S) {
     // The defect: this file alone is what a save used to answer.
     let listed = inspect_slot(&plain, &mut Directory::new(128)).is_ok();
     assert!(!listed, "{family} needs no envelope");
-    for file in [slot, plain] {
+    // As it is on disk when it is long.
+    let packed = crate::slot::seal_above(0, &slot).into_owned();
+    assert!(packed.starts_with(b"TOPZ"), "{family}");
+    for file in [slot, plain, packed] {
         driver.command(Command::RunField).unwrap();
         assert_ne!(driver.session.cut(), cut, "{family}");
         driver.command(Command::Load(file)).unwrap();
@@ -91,6 +94,96 @@ fn atari_2600() -> top_session::A2600Session {
 #[test]
 fn an_atari_2600_save_can_be_listed() {
     assert_listable("Atari 2600", atari_2600());
+}
+
+fn colored_atari_2600() -> top_session::A2600Session {
+    // 262-line NTSC frame with a bright non-zero COLUBK ($44) across 192 lines.
+    const PROGRAM: &[u8] = &[
+        0x78, 0xd8, 0xa2, 0xff, 0x9a, // SEI CLD LDX #$FF TXS
+        0xa9, 0x02, 0x85, 0x00, 0x85, 0x02, 0x85, 0x02, 0x85, 0x02, // VSYNC x3
+        0xa9, 0x00, 0x85, 0x00, // VSYNC off
+        0xa2, 37, 0x85, 0x02, 0xca, 0xd0, 0xfb, // 37 VBLANK lines
+        0x85, 0x01, // VBLANK off
+        0xa9, 0x44, 0x85, 0x09, // COLUBK = $44
+        0xa2, 192, 0x85, 0x02, 0xca, 0xd0, 0xfb, // 192 visible lines
+        0xa9, 0x02, 0x85, 0x01, // VBLANK on
+        0xa2, 30, 0x85, 0x02, 0xca, 0xd0, 0xfb, // 30 overscan lines
+        0x4c, 0x05, 0xf0, // JMP $F005
+    ];
+    let mut rom = vec![0xea; 4096];
+    rom[..PROGRAM.len()].copy_from_slice(PROGRAM);
+    rom[0xffc..0xffe].copy_from_slice(&0xf000u16.to_le_bytes());
+    let settings = top_session::A2600Settings::new(top_core::a2600::Config::default());
+    top_session::A2600Session::new(settings, rom.into(), None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn saving_right_after_loading_a_slot_keeps_its_picture() {
+    let clock = VirtualClock::default();
+    let mut first = driver(&clock, colored_atari_2600());
+    for _ in 0..3 {
+        first.command(Command::RunField).unwrap();
+    }
+    let shown = first.session.restored_picture().expect("shown picture");
+    let shown_slot = wrap_slot(0, [0; 32], "", Some(shown), &[]).unwrap();
+    let expected = inspect_slot(&shown_slot, &mut Directory::new(128))
+        .unwrap()
+        .thumbnail_rgb
+        .to_vec();
+    assert!(
+        expected.iter().any(|&b| b != 0),
+        "picture must not be black"
+    );
+    let slot = save(&mut first);
+
+    let mut second = driver(&clock, colored_atari_2600());
+    second.command(Command::Load(slot.clone())).unwrap();
+    // The raw load_state contract stays unchanged: no retained picture yet.
+    assert!(second.session.restored_picture().is_none());
+    let resaved = save(&mut second);
+    assert_eq!(
+        inspect_slot(&resaved, &mut Directory::new(128))
+            .unwrap()
+            .thumbnail_rgb,
+        expected.as_slice()
+    );
+    // Saving again before running a field keeps the same picture.
+    let resaved_again = save(&mut second);
+    assert_eq!(
+        inspect_slot(&resaved_again, &mut Directory::new(128))
+            .unwrap()
+            .thumbnail_rgb,
+        expected.as_slice()
+    );
+
+    // Loading a plain file drops the previous slot's thumbnail.
+    let plain = slot_file(&slot).unwrap().to_vec();
+    second.command(Command::Load(plain)).unwrap();
+    let after_plain = save(&mut second);
+    assert!(
+        inspect_slot(&after_plain, &mut Directory::new(128))
+            .unwrap()
+            .thumbnail_rgb
+            .iter()
+            .all(|&b| b == 0)
+    );
+
+    // Running a field drops the loaded slot's thumbnail.
+    second.command(Command::Load(slot.clone())).unwrap();
+    assert!(second.loaded_thumb.is_some());
+    second.command(Command::RunField).unwrap();
+    assert!(second.loaded_thumb.is_none());
+
+    // Resetting drops the loaded slot's thumbnail.
+    second.command(Command::Load(slot)).unwrap();
+    assert!(second.loaded_thumb.is_some());
+    second
+        .command(Command::Input(HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(top_host_api::ResetKind::PowerOn),
+        }))
+        .unwrap();
+    assert!(second.loaded_thumb.is_none());
 }
 
 #[test]
@@ -146,6 +239,13 @@ fn a_damaged_envelope_is_refused_and_changes_nothing() {
         slot[at] ^= 1;
         slot
     };
+    let mut packed = crate::slot::seal_above(0, &slot).into_owned();
+    *packed.last_mut().unwrap() ^= 1;
+    assert!(matches!(
+        driver.command(Command::Load(packed)),
+        Err(CommandError::Load(GuardError::Load(_)))
+    ));
+    assert_eq!(driver.session.cut(), cut);
     // The version, the label, the session's file and the checksum.
     let last = slot.len() - 1;
     let short = [9, 12, 60].map(|length| slot[..length].to_vec());

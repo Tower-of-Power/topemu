@@ -106,13 +106,15 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
-    DeviceFault, Diagnostic, Effect, EffectKind, EnhancementClass, EventError, ExecutionPhase,
-    FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, Message, MessageLevel, MessageTarget, MessageType,
-    OptionCategory, OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat, PortDevice,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut, VideoStandard,
-    clock::ClockChoice,
+    DeviceFault, DevicePath, Diagnostic, Effect, EffectKind, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, Message, MessageLevel,
+    MessageTarget, MessageType, OptionCategory, OptionDef, OptionSet, OptionValue, Parity,
+    PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+    SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource, StateToken,
+    StopReason, Time, VideoOut, VideoStandard,
+    clock::{ClockAct, ClockChoice, ClockOrigin, ClockReading, ClockValue},
+    controls::admit_path,
 };
 
 use crate::{
@@ -298,6 +300,15 @@ pub struct NgpBoot<'a> {
     pub instance: NonZeroU64,
 }
 
+/// What a recording holds at one cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovieInput<I> {
+    /// An input for the queue of the board.
+    Board(I),
+    /// The player changed the clock (ADR-0069 A5).
+    Clock(ClockAct),
+}
+
 /// One accepted input of a recording.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NgpMovieEntry {
@@ -305,7 +316,7 @@ pub struct NgpMovieEntry {
     pub cut: Time,
     /// The tick the input takes effect at.
     pub at: Time,
-    pub input: Input,
+    pub input: MovieInput<Input>,
 }
 
 /// An input recording: the File checkpoint of the start, the boot and flash
@@ -353,7 +364,10 @@ impl NgpMovie {
                 core::cmp::Ordering::Less => return Err(EventError::Past),
                 core::cmp::Ordering::Greater => break,
                 core::cmp::Ordering::Equal => {
-                    session.accept_input(entry.at, entry.input)?;
+                    match entry.input {
+                        MovieInput::Board(input) => session.accept_input(entry.at, input)?,
+                        MovieInput::Clock(act) => session.change_clock(act)?,
+                    }
                     *cursor += 1;
                 }
             }
@@ -493,6 +507,7 @@ pub struct NgpSession {
     digests: Option<FrameDigests>,
     next_index: u64,
     saves: Option<NgpSaves>,
+    clock_origin: Option<ClockOrigin>,
     anchor: u64,
     warnings: Vec<Warning>,
     confirmable: Option<Time>,
@@ -537,7 +552,7 @@ impl NgpSession {
             ClockChoice::Host(host) => host.utc,
             ClockChoice::Fixed(_) | ClockChoice::Entered(_) => 0,
         };
-        let (mut system, saves, warnings) = if let Some(loaded) = loaded {
+        let (mut system, saves, origin, warnings) = if let Some(loaded) = loaded {
             let opened = if factory {
                 open_factory(model, cartridge.as_ref(), loaded, clock)
             } else {
@@ -548,6 +563,7 @@ impl NgpSession {
                 start,
                 flash,
                 saves,
+                clock: origin,
                 warnings,
             } = opened;
             let system = if let Some(bios) = bios {
@@ -557,12 +573,10 @@ impl NgpSession {
                 System::ngp_boot_hle_saved(model, cartridge, &start, flash.as_ref(), instance)
             }
             .map_err(NgpBootError::Boot)?;
-            (system, Some(saves), warnings)
+            (system, Some(saves), origin, warnings)
         } else {
-            let start = Start {
-                rtc: boot_clock(clock, None),
-                profile: None,
-            };
+            let (rtc, origin) = boot_clock(clock, None);
+            let start = Start { rtc, profile: None };
             let system = if let Some(bios) = bios {
                 System::ngp_boot(model, bios, cartridge, &start, instance)
             } else {
@@ -570,7 +584,7 @@ impl NgpSession {
                 System::ngp_boot_hle(model, cartridge, &start, instance)
             }
             .map_err(NgpBootError::Boot)?;
-            (system, None, Vec::new())
+            (system, None, origin, Vec::new())
         };
         // Before the session captures anything, so that a cold-boot claim and
         // every state of this machine include the press.
@@ -587,6 +601,7 @@ impl NgpSession {
         }
         let mut session = Self::from_system(system);
         session.saves = saves;
+        session.clock_origin = Some(origin);
         session.anchor = anchor;
         session.warnings = warnings;
         Ok(session)
@@ -626,6 +641,7 @@ impl NgpSession {
             digests: None,
             next_index: 0,
             saves: None,
+            clock_origin: None,
             anchor: 0,
             warnings: Vec::new(),
             confirmable: None,
@@ -711,6 +727,19 @@ impl NgpSession {
         &self.identity
     }
 
+    /// The clock of the console, for the player.
+    #[must_use]
+    pub fn clock_reading(&self) -> ClockReading {
+        let calendar = self.system.ngp_rtc_view().calendar;
+        let [year, month, day, hour, minute, second, _] =
+            calendar.map(|bcd| (bcd >> 4) * 10 + (bcd & 15));
+        ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: self.clock_origin,
+            value: ClockValue::date(2000 + u16::from(year), month, day, [hour, minute, second]),
+        }
+    }
+
     /// The board the session resolved.
     #[must_use]
     pub const fn model(&self) -> Model {
@@ -781,6 +810,17 @@ impl NgpSession {
 
     fn accept_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
         self.system.submit_ngp(at, input).map_err(event_error)?;
+        self.accepted(at, MovieInput::Board(input));
+        Ok(())
+    }
+
+    fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
+        self.system.ngp_change_clock(act).map_err(event_error)?;
+        self.accepted(self.system.cut(), MovieInput::Clock(act));
+        Ok(())
+    }
+
+    fn accepted(&mut self, at: Time, input: MovieInput<Input>) {
         // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
         if let Some(movie) = &mut self.movie {
@@ -790,7 +830,6 @@ impl NgpSession {
                 input,
             });
         }
-        Ok(())
     }
 
     /// Close the console from the frontend at the next accepted cut: fence
@@ -1388,6 +1427,16 @@ impl CoreSession for NgpSession {
             }
             HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.press_power(),
             HostEventKind::Reset(ResetKind::Soft) => self.soft_reset(at),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), ev.at, path)?;
+                if self.claim.is_some() {
+                    return Err(EventError::Refused);
+                }
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                self.change_clock(act)
+            }
             _ => Err(EventError::Unsupported),
         }
     }
@@ -1399,15 +1448,12 @@ impl CoreSession for NgpSession {
     ) -> RunOutcome {
         let retained = ctl.phase == ExecutionPhase::Retained;
         if retained {
-            self.checkpoint_rewind();
+            self.open_rewind();
         }
         let result = self.advance_field(ctl, out.audio);
         let done = result == RunOutcome::FrameDone && retained;
-        if done {
-            self.checkpoint_rewind();
-            if let Some(notice) = self.take_save_notice() {
-                out.effects.stage(notice);
-            }
+        if done && let Some(notice) = self.take_save_notice() {
+            out.effects.stage(notice);
         }
         let predicted = ctl.video
             && done

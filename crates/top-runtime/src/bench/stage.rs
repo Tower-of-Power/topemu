@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The bench thread: commands, pacing, sound and publication around the turns.
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     io,
     num::NonZeroU64,
@@ -194,7 +195,7 @@ impl<'a> Stage<'a> {
             edge: 0,
             deadline: None,
             slips: 0,
-            history: History::new(options.rewind_seconds),
+            history: History::new(options.rewind_seconds, options.rewind_bytes),
             rewinding: false,
             identity: None,
         };
@@ -1062,7 +1063,7 @@ impl<'a> Stage<'a> {
             BenchCommand::Pause
             | BenchCommand::FastForward(_)
             | BenchCommand::RewindHold(false)
-            | BenchCommand::SetRewindSeconds(_)
+            | BenchCommand::SetRewind { .. }
             | BenchCommand::SetBalance(_)
             | BenchCommand::SetEarlyStarts(_)
             | BenchCommand::SetAudioBufferTarget(_)
@@ -1112,8 +1113,8 @@ impl<'a> Stage<'a> {
                 self.step_back()?;
                 return Ok(BenchReply::Done);
             }
-            BenchCommand::SetRewindSeconds(seconds) => {
-                self.history.set_seconds(seconds);
+            BenchCommand::SetRewind { seconds, bytes } => {
+                self.history.configure(seconds, bytes);
                 self.restart_history();
                 return Ok(BenchReply::Done);
             }
@@ -1403,10 +1404,6 @@ impl<'a> Stage<'a> {
                 self.controls
                     .update(index, |input| input.console_action(action));
             }
-            Command::A5200Keypad { port, keys } => {
-                self.controls
-                    .update(index, |input| input.set_a5200_keys(port, keys));
-            }
             Command::JagKeypad { port, keys } => {
                 self.controls
                     .update(index, |input| input.set_jag_keys(port, keys));
@@ -1426,10 +1423,6 @@ impl<'a> Stage<'a> {
             } => {
                 self.controls
                     .update(index, |input| input.set_control(path, control, value));
-            }
-            Command::A5200Sticks(sticks) => {
-                self.controls
-                    .update(index, |input| input.set_a5200_sticks(sticks));
             }
             Command::SetMasterVolume(volume) => self.audio.set_volume(volume),
             Command::SetAudioBufferTarget(target) => self.audio.set_buffer_target(target),
@@ -1571,6 +1564,11 @@ impl<'a> Stage<'a> {
 
     fn seat_load(&mut self, seat: SeatIndex, bytes: Vec<u8>) -> Result<(), CommandError> {
         let refused = |error| CommandError::Load(GuardError::Load(error));
+        let unpacked = match crate::slot::open(&bytes).map_err(refused)? {
+            Cow::Owned(slot) => Some(slot),
+            Cow::Borrowed(_) => None,
+        };
+        let bytes = unpacked.unwrap_or(bytes);
         // The log of the bench owns the session's file, so it is copied out of
         // its envelope once per load. The driver has no such log and borrows it.
         let file = top_session::slot_file(&bytes).map_err(refused)?;
@@ -1627,6 +1625,8 @@ impl<'a> Stage<'a> {
                 PacingMode::Timer
             };
             if let Some(machine) = machine {
+                let levels = machine.session.core().levels().unwrap_or_default();
+                port.shown.rumble = self.controls.rumble(usize::from(seat.0), levels);
                 port.publish(machine);
             }
         }
@@ -1640,6 +1640,7 @@ impl<'a> Stage<'a> {
             fast_forward: self.fast_forward,
             identity: self.identity,
             rewind,
+            rewind_span: self.history.span(),
             rewinding: self.rewinding,
             speed: self.speed,
             deadline: self.deadline,

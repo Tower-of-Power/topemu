@@ -14,6 +14,7 @@ use top_core::snes::{
 };
 use top_host_api::{
     CoreSession, DomainId, EventError, StateContext, StateError, StateSource, Time,
+    clock::{CivilTime, ClockAct},
 };
 
 use super::{
@@ -31,6 +32,7 @@ const TAG_RESET: u8 = 0x04;
 const TAG_PERIPHERAL: u8 = 0x05;
 const TAG_MOUSE: u8 = 0x06;
 const TAG_GUN: u8 = 0x07;
+const TAG_CLOCK: u8 = 0x08;
 
 /// One deterministic guest-visible SNES input event with explicit stable wire tags.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +54,8 @@ pub enum SnesInputEvent {
     },
     /// Console warm reset button.
     Reset,
+    /// The player changed the clocks (ADR-0069 A5).
+    Clock(ClockAct),
 }
 
 /// One timestamped movie entry recorded at acceptance.
@@ -485,6 +489,14 @@ fn encode_event(event: SnesInputEvent, out: &mut Vec<u8>) {
             out.extend([TAG_GUN, u8::from(secondary)]);
             encode_gun(input, out);
         }
+        SnesInputEvent::Clock(act) => {
+            let (tag, seconds) = match act {
+                ClockAct::Set(date) => (1, date.seconds()),
+                ClockAct::Advance(seconds) => (2, seconds),
+            };
+            out.extend([TAG_CLOCK, tag]);
+            out.extend(seconds.to_be_bytes());
+        }
     }
 }
 
@@ -514,6 +526,15 @@ fn decode_event(r: &mut Reader<'_>, version: u16) -> Result<SnesInputEvent, Snes
             secondary: decode_bool(r.u8()?)?,
             input: r.gun()?,
         }),
+        TAG_CLOCK if version >= 2 => {
+            let tag = r.u8()?;
+            let seconds = r.u64()?;
+            Ok(SnesInputEvent::Clock(match tag {
+                1 => ClockAct::Set(CivilTime::new(seconds).ok_or(SnesMovieError::InvalidRtc)?),
+                2 => ClockAct::Advance(seconds),
+                other => return Err(SnesMovieError::InvalidTag(other)),
+            }))
+        }
         other => Err(SnesMovieError::InvalidTag(other)),
     }
 }

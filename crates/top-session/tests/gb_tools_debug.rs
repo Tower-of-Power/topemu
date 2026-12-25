@@ -6,7 +6,8 @@
 
 use core::num::NonZeroU64;
 
-use top_core::gb::{GbConfig, GbDebugExt, GbExt, GbMemoryRegion, RtcSnapshot};
+use top_core::cartridge::gb::encode_mbc3_rtc;
+use top_core::gb::{GbConfig, GbDebugExt, GbExt, GbMemoryRegion};
 use top_host_api::{
     CdlConfig, CdlFlags, CoreSession, DebugError, ExecutionPhase, FrameOutputs, GB_CAMERA_PIXELS,
     GB_SM83_MASK, GbMapperRtcDebug, GbMapperSensorDebug, HostEvent, HostEventKind, LastWriter,
@@ -14,6 +15,7 @@ use top_host_api::{
     MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, Probe,
     ProfileAddress, RegisterPoke, RunControl, RunOutcome, Time, TraceConfig, TraceCpuMask,
     VideoOut, WorkspaceCommand, WriterOrigin,
+    clock::{CivilTime, ClockChoice},
 };
 use top_session::{
     FrameDigests, GbSession,
@@ -758,15 +760,10 @@ fn mapper_panel_gates_rom_only_and_mbc3_rtc_capabilities() {
         INSTANCE,
     )
     .unwrap();
+    let mut save = vec![0; 8192];
+    save.extend(encode_mbc3_rtc([12, 34, 5, 7, 0], [0; 5], 1_700_000_000));
     s_mbc3
-        .set_rtc_start(
-            RtcSnapshot {
-                live: [12, 34, 5, 7, 0],
-                latched: [0, 0, 0, 0, 0],
-                phase: 0,
-            },
-            None,
-        )
+        .import_save(&save, ClockChoice::Fixed(CivilTime::Y2000))
         .unwrap();
     s_mbc3.attach_debugger().unwrap();
     let before = s_mbc3.gb_mapper_view().unwrap();

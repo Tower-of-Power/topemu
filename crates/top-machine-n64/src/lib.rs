@@ -61,7 +61,7 @@
 //! # What is not written yet
 //!
 //! - A reset after a direct boot.
-//! - The cartridge clock, the 64DD, the Transfer Pak and paks with banks.
+//! - The 64DD.
 //! - Speed: the parts run one by one.
 //!
 //! # Known unknowns
@@ -98,12 +98,18 @@ pub use machine::{Boot, Launch, LaunchError, Machine, Stopped};
 pub use plugs::{CONNECTOR, Pak};
 pub use run::{HostError, N64, N64Ext};
 pub use state::{Parameters, Scalars};
-pub use top_joybus::{CONTROLLER_PAK_BYTES, Controller, button};
+pub use top_joybus::{
+    CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, CartridgeSlot, Clock, Controller,
+    ControllerPak, MAX_CONTROLLER_PAK_BANKS, MAX_CONTROLLER_PAK_BYTES, POWER_OFF, POWER_ON,
+    TransferPak, button, transfer_status,
+};
 pub use top_n64::boot::Refusal;
 pub use top_n64::cartridge::SaveKind;
 pub use top_n64::clock::Standard;
 pub use top_n64::flash::Model as FlashModel;
 pub use top_n64::pif::Cic;
+pub use top_n64::save_table;
+pub use top_time::civil::CivilTime;
 
 /// Machine tag in saved states (ADR-0059 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"N64C";
