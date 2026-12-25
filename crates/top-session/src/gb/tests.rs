@@ -386,7 +386,7 @@ fn confirmed_writer_retries_and_blocks_speculation_for_each_mounted_medium() {
         assert_eq!(retry.bytes(), interrupted.bytes());
         assert!(candidate.acknowledge_save(retry.id(), crate::WriteAck::Complete));
         let mut reopened = new();
-        reopened.import_save(retry.bytes(), FIXED).unwrap();
+        reopened.import_save(retry.bytes(), host(EPOCH)).unwrap();
         assert_eq!(
             reopened.export_save(Some(EPOCH)).unwrap().unwrap(),
             retry.bytes()
@@ -922,11 +922,13 @@ fn stamp(save: &[u8]) -> u64 {
     u64::from_le_bytes(save[save.len() - 8..].try_into().unwrap())
 }
 
-fn seconds(count: u64) -> Time {
-    Time::gb(count * NATIVE_TICKS)
+/// Run to a cut this many emulated seconds after the start.
+fn advance(session: &mut GbSession, seconds: u64) {
+    let cut = Time::gb(seconds * video::NATIVE_HZ.get());
+    while session.cut().edge < cut.edge {
+        session.advance_to(cut).unwrap();
+    }
 }
-
-const NATIVE_TICKS: u64 = 4_194_304;
 
 fn publish(session: &mut GbSession) -> Vec<u8> {
     let write = session.take_save_write().unwrap();
@@ -1013,14 +1015,14 @@ fn a_clock_is_saved_when_the_game_sets_it_and_at_the_end() {
     run(&mut session, ExecutionPhase::Retained);
     assert!(session.take_save_write().is_none());
     session.set_run_ahead(0).unwrap();
-    session.advance_to(seconds(1)).unwrap();
+    advance(&mut session, 1);
     let first = publish(&mut session);
     assert_eq!(first[8192], 30);
     assert_eq!(stamp(&first), EPOCH + 3600);
 
     // Ten seconds that took the host two: no stamp in the future. The host
     // then stands still for a minute: the stamp stays with the clock.
-    session.advance_to(seconds(10)).unwrap();
+    advance(&mut session, 10);
     assert!(session.take_save_write().is_none());
     session.set_save_epoch(Some(EPOCH + 3602));
     session.save_clock();
