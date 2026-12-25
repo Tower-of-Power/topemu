@@ -25,7 +25,7 @@ struct Cut<P> {
 /// Every so many cuts there is also one joined record that leads back over all
 /// of them, so that going back far takes few records. Longest first, and each a
 /// multiple of the next.
-const LEAPS: [usize; 2] = [128, 16];
+const LEAPS: [usize; 3] = [64, 16, 4];
 
 /// A record, with its bytes apart so that they can be packed.
 #[derive(Clone)]
@@ -186,6 +186,13 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         self.counters.picture_bytes = 0;
     }
 
+    /// Start again with a machine that was built anew. The mirror of the old
+    /// one does not fit it.
+    pub(crate) fn restart<C: Composition<Machine = S>>(&mut self, system: &System<C>) {
+        self.forget();
+        self.mirror = system.slot();
+    }
+
     /// Kept cuts, oldest first.
     pub(crate) fn cuts(&self) -> impl DoubleEndedIterator<Item = Time> {
         let older = self.steps.iter().map(|step| step.cut.at);
@@ -233,15 +240,11 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         system: &mut System<C>,
         picture: Option<Arc<P>>,
     ) -> Result<Option<RewindCapture>, StateError> {
-        let unpacked = picture.as_ref().and_then(|picture| picture.unpacked());
         let cut = Cut {
             at: system.cut(),
             picture,
             mark: Arc::default(),
         };
-        let mark = Arc::clone(&cut.mark);
-        let mut raw = Arc::default();
-        let mut leap = None;
         if let Some(older) = self.newest.take() {
             let mut record = match system.save_with_undo(&mut self.mirror) {
                 Ok(record) => record,
@@ -250,19 +253,18 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
                     return Err(positional_error(error));
                 }
             };
-            raw = Arc::new(record.take_bytes().into_boxed_slice());
+            let raw = Arc::new(record.take_bytes().into_boxed_slice());
             self.counters.captured(false, raw.len());
             let step = Step {
                 cut: older,
                 way: Way {
                     record: Arc::new(record),
-                    payload: Payload::Raw(Arc::clone(&raw)),
+                    payload: Payload::Raw(raw),
                 },
                 leaps: Vec::new(),
             };
             self.held += step.len();
             self.steps.push_back(step);
-            leap = self.leap_job();
         } else {
             system.save(&mut self.mirror).map_err(positional_error)?;
             let bytes = self.mirror.committed_pages() * PAGE;
@@ -274,14 +276,26 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             self.memory_limited = false;
         }
         if self.trim() > self.byte_limit {
-            self.forget();
-            self.mirror = system.slot();
+            self.restart(system);
             self.memory_limited = true;
             return Ok(None);
         }
-        let tag = (mark, system.cut());
-        let capture = RewindCapture::new(tag, raw, unpacked, self.counters, pack);
-        Ok(Some(capture.with_leap(leap)))
+        Ok(self.latest_capture())
+    }
+
+    /// The worker's job for the newest cut, also when a session that captures
+    /// its own fields asks for it later. `None` when its bytes are packed.
+    pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {
+        let cut = self.newest.as_ref()?;
+        let raw = match self.steps.back().map(|step| &step.way.payload) {
+            None => Arc::default(),
+            Some(Payload::Raw(raw)) => Arc::clone(raw),
+            Some(Payload::Packed(..)) => return None,
+        };
+        let picture = cut.picture.as_ref().and_then(|picture| picture.unpacked());
+        let tag = (Arc::clone(&cut.mark), cut.at);
+        let capture = RewindCapture::new(tag, raw, picture, self.counters, pack);
+        Some(capture.with_leap(self.leap_job()))
     }
 
     /// The work for the leaps that start at the newest cut, if any belong there.
@@ -393,6 +407,21 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             replaced = true;
         }
         replaced
+    }
+
+    /// Take the machine `count` kept cuts back, and return that cut's picture.
+    ///
+    /// # Errors
+    /// Refuses an unavailable cut. When a record is damaged the history ends.
+    /// The machine is unchanged in both cases.
+    pub(crate) fn rewind<C: Composition<Machine = S>>(
+        &mut self,
+        system: &mut System<C>,
+        count: usize,
+    ) -> Result<Option<Arc<P>>, StateError> {
+        let target = self.before(system.cut(), count);
+        let (_, picture) = self.back_to(system, target.ok_or(StateError::Invalid)?)?;
+        Ok(picture)
     }
 
     /// Take the machine to the newest kept cut at or before `cut`, and drop the

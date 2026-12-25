@@ -48,6 +48,7 @@ mod snes;
 mod tdo;
 #[cfg(test)]
 mod test_double;
+mod vb;
 mod ym2610;
 
 /// The registration table: calls `$then!` with one row per family or shared chip.
@@ -82,6 +83,7 @@ macro_rules! with_families {
             sms, Sms, sms_ext, sms_ext_mut, SmsProbeExt, SmsCommand;
             snes, Snes, snes_ext, snes_ext_mut, SnesProbeExt, SnesCommand;
             tdo, Tdo, tdo_ext, tdo_ext_mut, TdoProbeExt, TdoCommand;
+            vb, Vb, vb_ext, vb_ext_mut, VbProbeExt, VbCommand;
             ym2610, Ym2610, ym2610_ext, ym2610_ext_mut, Ym2610ProbeExt, Ym2610Command;
             #[cfg(test)]
             test_double, TestDouble, test_double_ext, test_double_ext_mut, TestDoubleProbeExt, TestDoubleCommand;

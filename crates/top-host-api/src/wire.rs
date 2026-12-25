@@ -462,7 +462,9 @@ tagged!(HostEventKind {
     40 PortDevice { port, device };
     41 Cheats { codes };
     42 Device { path, input };
+    43 Attach { path, device };
     44 Keys { path, down };
+    46 Insert { path, device, medium, image, protected, away };
 });
 
 tagged!(TapeKey {
