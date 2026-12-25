@@ -10,7 +10,7 @@ use crate::{
 };
 use std::cell::Cell;
 use top_cheats::{Patch, Patches, Support};
-use top_host_api::WorkspaceCommand;
+use top_host_api::{Time, WorkspaceCommand};
 
 fn game_boy() -> GbDesktop {
     let rom = synthetic_rom("REWINDTEST", 0x80, false, 0x03, 0x02);
