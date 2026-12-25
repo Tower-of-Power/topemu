@@ -5,8 +5,8 @@ use core::num::NonZeroU64;
 
 use top_state::StateError;
 
-use super::tests::tamper;
 use super::{CpuReadResult, Mirroring, Nes, NesBoard, NesBoardTrait, NesConfig};
+use super::{prelude::*, tests::tamper};
 use crate::System;
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -46,8 +46,8 @@ fn write_chr_reg(cart: &mut NesBoard, slot: u8, page: u16) {
         0xb000u16, 0xb008, 0xc000, 0xc008, 0xd000, 0xd008, 0xe000, 0xe008,
     ];
     let base = bases[usize::from(slot)];
-    let low = (page & 0x0f) as u8;
-    let high = ((page >> 4) & 0xff) as u8;
+    let low = u8::try_from(page & 0x0f).unwrap();
+    let high = u8::try_from((page >> 4) & 0xff).unwrap();
     assert_eq!(cart.write_cpu(base, low, 0), None);
     assert_eq!(cart.write_cpu(base + 4, high, 0), None);
 }
