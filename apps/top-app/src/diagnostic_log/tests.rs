@@ -119,7 +119,7 @@ fn record_synthetic_cd(
 ) -> (Vec<FrameDigests>, Vec<u8>) {
     let options = top_runtime::RuntimeOptions {
         playback: top_runtime::PlaybackConfig {
-            rewind_enabled: false,
+            rewind_enabled: Some(false),
             ..Default::default()
         },
         ..Default::default()

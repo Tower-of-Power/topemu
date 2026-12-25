@@ -193,16 +193,31 @@ impl A8Session {
     /// # Errors
     /// Refuses to enable a rewind history during a claim or movie.
     pub fn configure_rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        self.configure_rewind_within(usize::MAX, fields)?;
+        self.forget_rewind();
+        self.remember_rewind();
+        Ok(())
+    }
+
+    /// Keep at most this many fields and bytes, and of the present history what
+    /// fits.
+    ///
+    /// # Errors
+    /// As [`Self::configure_rewind`].
+    pub fn configure_rewind_within(
+        &mut self,
+        bytes: usize,
+        fields: usize,
+    ) -> Result<(), StateError> {
         if fields != 0 {
             self.check_restore(A8Operation::Rewind)?;
         }
         if fields == 0 {
             self.staging.rewind = None;
         } else if let Some(history) = &mut self.staging.rewind {
-            history.forget();
-            history.set_limits(usize::MAX, fields);
+            history.set_limits(bytes, fields);
         } else {
-            self.staging.rewind = Some(History::new(&self.system, usize::MAX, fields));
+            self.staging.rewind = Some(History::new(&self.system, bytes, fields));
         }
         self.remember_rewind();
         Ok(())
@@ -222,6 +237,13 @@ impl A8Session {
     #[must_use]
     pub const fn positional_size(&self) -> usize {
         top_state::size_bound(self.system.state())
+    }
+
+    /// Whether the byte limit has shortened the history.
+    #[must_use]
+    pub fn rewind_memory_limited(&self) -> bool {
+        let history = self.staging.rewind.as_ref();
+        history.is_some_and(|history| history.usage().2)
     }
 
     #[must_use]

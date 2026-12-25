@@ -1073,7 +1073,7 @@ fn neogeo_chunk_layouts() {
     assert_eq!(layout::<top_core::neogeo::Cabinet>(), 0x548b_3425_30f5_37e0);
     assert_eq!(
         layout::<top_core::neogeo::Upd4990a>(),
-        0xf185_1834_50f8_b4fd
+        0x9450_f7d9_f67c_fd97
     );
     neogeo_cart_device_chunk_layouts();
     // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
@@ -1192,12 +1192,12 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     assert_eq!(
         (runs[0], runs[1], mvs.2, aes.2, boot_files[0], boot_files[1]),
         (
-            (0xea83_4658_d3a9_00e7, 0x792a_28fe_213a_90b1),
-            (0xb640_0895_e01f_735d, 0xa585_301c_9e12_df14),
-            0xbf0c_2322_6f22_d948,
-            0x5be5_1d3a_3296_98d1,
-            0xf5b7_ee54_2e4b_7fb4,
-            0x7038_0e5e_42fc_1093
+            (0xea83_4658_d3a9_00e7, 0x8e8a_07e6_cef5_b1bb),
+            (0xb640_0895_e01f_735d, 0x8258_25e6_42e7_536e),
+            0xcca3_b07e_0378_bae6,
+            0xb5e4_d879_1ad1_30a5,
+            0xc935_b1b5_298d_1654,
+            0xf079_4aab_4fe3_19fc
         ),
         "GATE #1161 Neo Geo identity"
     );
@@ -1209,7 +1209,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
 /// same run is equal across Fast, Exact and Audit.
 #[test]
 fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
-    use top_core::neogeo::{Board, Cabinet, CabinetBoot, Calendar, Fit, RtcPolicy, Upd4990a};
+    use top_core::neogeo::{Board, Cabinet, CabinetBoot, Calendar, Fit, Upd4990a};
 
     let seed = Upd4990a::start(
         Calendar {
@@ -1226,7 +1226,6 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
     let boot = || CabinetBoot {
         fit: Fit::JAMMA,
         dips: 0xbf,
-        rtc_policy: RtcPolicy::Virgin,
         rtc: seed,
         backup: Some(vec![0x5a; 0x1_0000].into_boxed_slice()),
     };
