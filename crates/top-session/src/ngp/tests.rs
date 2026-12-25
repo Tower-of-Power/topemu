@@ -717,8 +717,9 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     let first_end = s.cut();
     let first_hash = s.state_hash().unwrap();
     // The field has captured itself; the worker gets those bytes.
+    // The first cut is the mirror itself, so it has none.
     let capture = s.capture_rewind().unwrap().unwrap();
-    assert!(s.accept_rewind(capture.compress().unwrap()));
+    assert!(capture.bytes().is_empty() && capture.compress().is_none());
     // A replayed field confirms nothing and takes no checkpoint, so the
     // writer holds exactly the image of the first cut. The guest RAM moves
     // between fields, so only this tail rewinds onto the confirmed timeline.
