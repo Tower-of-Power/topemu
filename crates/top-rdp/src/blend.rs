@@ -110,6 +110,16 @@ impl Selectors {
         }
     }
 
+    /// Whether P or M reads the frame buffer colour.
+    pub(crate) const fn uses_memory_color(self) -> bool {
+        self.p == 1 || self.m == 1
+    }
+
+    /// Whether B reads the stored coverage (and the depth delta shifts).
+    pub(crate) const fn uses_memory_alpha(self) -> bool {
+        self.b == 1
+    }
+
     fn color(selector: u8, inputs: &Inputs) -> [i32; 3] {
         let [r, g, b, _] = match selector {
             0 => inputs.pixel,

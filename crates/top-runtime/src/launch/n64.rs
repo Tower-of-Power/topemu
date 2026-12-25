@@ -340,7 +340,7 @@ impl N64Game {
             cards,
             fitting: cartridge.fitting,
         };
-        let mut session = N64Session::boot(boot, NonZeroU64::MIN)
+        let mut session = N64Session::boot(boot, NonZeroU64::MIN, crate::render_pool())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         for (id, why) in detached {
             session.saves().detach(id, why);

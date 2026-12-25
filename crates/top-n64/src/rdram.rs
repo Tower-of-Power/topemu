@@ -44,7 +44,7 @@
     reason = "sizes and offsets are below 8 MiB, and fields are fixed-width bit patterns"
 )]
 
-use top_rdp::{Dram, TextureSource};
+use top_rdp::{BandMemory, Dram, TextureSource};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 use crate::map::{RDRAM_BYTES, RDRAM_EXPANDED_BYTES};
@@ -615,6 +615,53 @@ impl Dram for Rdram {
         if let Some((index, _)) = self.request(address) {
             self.put(index, &[value]);
             self.set_ninth(index, hidden);
+        }
+    }
+}
+
+impl BandMemory for Rdram {
+    fn can_slice(&self, start: u32, end: u32) -> bool {
+        self.direct
+            && start <= end
+            && (end as usize) <= self.bytes.len()
+            && start & 1 == 0
+            && end & 1 == 0
+    }
+
+    fn read_band(&self, start: u32, bytes: &mut [u8], ninth: &mut [u8]) {
+        let start = start as usize;
+        bytes.copy_from_slice(&self.bytes.bytes()[start..start + bytes.len()]);
+        let raw = self.ninth.bytes();
+        for (offset, dst) in ninth.iter_mut().enumerate() {
+            let byte_idx = start + 2 * offset;
+            let shift = 6 - ((byte_idx & 7) & 6);
+            *dst = (raw[byte_idx >> 3] >> shift) & 3;
+        }
+    }
+
+    fn write_band(&mut self, start: u32, bytes: &[u8], ninth: &[u8]) {
+        let start = start as usize;
+        self.put(start, bytes);
+        let mut i = 0;
+        while i < ninth.len() && (start + 2 * i) % 8 != 0 {
+            self.set_ninths(start + 2 * i, ninth[i]);
+            i += 1;
+        }
+        while i + 4 <= ninth.len() {
+            let packed = ((ninth[i] & 3) << 6)
+                | ((ninth[i + 1] & 3) << 4)
+                | ((ninth[i + 2] & 3) << 2)
+                | (ninth[i + 3] & 3);
+            let idx = (start + 2 * i) >> 3;
+            if packed != self.ninth.bytes()[idx] {
+                let written = self.ninth.set(idx, packed);
+                debug_assert!(written, "a sliced address is inside the store");
+            }
+            i += 4;
+        }
+        while i < ninth.len() {
+            self.set_ninths(start + 2 * i, ninth[i]);
+            i += 1;
         }
     }
 }
