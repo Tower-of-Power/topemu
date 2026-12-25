@@ -99,7 +99,7 @@ impl Odyssey2Start {
 /// Checks that an attached speech ROM file fits the serial window.
 #[allow(clippy::result_large_err)] // Cold launch-error path.
 pub(crate) fn check_speech(bytes: &[u8]) -> Result<(), Problem> {
-    if bytes.is_empty() || bytes.len() > top_core::odyssey2::CARTRIDGE_SPEECH_MAX_LEN {
+    if bytes.is_empty() || bytes.len() > rt::CARTRIDGE_SPEECH_MAX_LEN {
         return Err(Problem::odyssey2_speech_size(bytes.len()));
     }
     Ok(())
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn check_speech_rejects_empty_and_oversized_files() {
         use crate::load_error::ProblemKind;
-        let max = top_core::odyssey2::CARTRIDGE_SPEECH_MAX_LEN;
+        let max = rt::CARTRIDGE_SPEECH_MAX_LEN;
         assert!(matches!(
             check_speech(&[]).unwrap_err().kind,
             ProblemKind::Odyssey2SpeechSize(0)
@@ -359,7 +359,7 @@ mod tests {
             check_speech(&vec![0; max + 1]).unwrap_err().kind,
             ProblemKind::Odyssey2SpeechSize(len) if len == max + 1
         ));
-        assert!(check_speech(&vec![0; top_core::odyssey2::CARTRIDGE_SPEECH_LEN]).is_ok());
+        assert!(check_speech(&vec![0; rt::CARTRIDGE_SPEECH_LEN]).is_ok());
     }
 
     #[test]
