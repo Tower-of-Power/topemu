@@ -4,8 +4,14 @@
 //! A disc announces itself as 32X CD with `SEGA 32X`, space padded to 16
 //! bytes, at `$100` of its first sector. The resolver also knows the retail
 //! releases that do not (`crates/top-content/src/disc/family.rs`). Any other
-//! disc starts on a Mega CD until the player sets "Disc system" in the game
-//! details. That stored choice always wins over detection.
+//! disc starts on a Mega CD.
+//!
+//! If its program then looks for a 32X, the session says so
+//! (`EffectKind::X32Sought`) and the desktop stores that answer as detected
+//! and starts the disc again (`desktop/disc/seeks_x32.rs`). The answer lies
+//! next to the player's "Disc system" choice, under another name. The order
+//! is: the player's choice, then the resolver's hint or the stored answer.
+//! Choosing "Detect automatically" also forgets the stored answer.
 use std::path::Path;
 
 use top_content::SegaDiscTargetHint;
@@ -13,6 +19,9 @@ use top_runtime::config::Config;
 use top_ui::game_list::DiscTargetChoice;
 
 const OPTION: &str = "sega_disc_target";
+/// What a run of the disc showed. Never the player's own choice.
+const DETECTED: &str = "sega_disc_detected";
+const X32_CD: &str = "32x_cd";
 
 /// Cache the automatic hint and its settings key independently. The canonical
 /// member path lets the library read a choice without hashing a full disc,
@@ -42,17 +51,34 @@ impl Member {
             .and_then(|options| options.get(OPTION))
         {
             Some(choice) if choice == "mega_cd" => DiscTargetChoice::MegaCd,
-            Some(choice) if choice == "32x_cd" => DiscTargetChoice::X32Cd,
+            Some(choice) if choice == X32_CD => DiscTargetChoice::X32Cd,
             _ => DiscTargetChoice::Auto,
         }
     }
 
     pub fn is_32x_cd(&self, config: &Config) -> bool {
         match self.choice(config) {
-            DiscTargetChoice::Auto => self.enhanced,
+            DiscTargetChoice::Auto => self.enhanced || self.detected(config),
             DiscTargetChoice::MegaCd => false,
             DiscTargetChoice::X32Cd => true,
         }
+    }
+
+    fn detected(&self, config: &Config) -> bool {
+        config
+            .game_options
+            .get(&self.key)
+            .and_then(|options| options.get(DETECTED))
+            .is_some_and(|system| system == X32_CD)
+    }
+
+    /// Store that the program of this disc looked for a 32X.
+    pub fn set_detected(&self, config: &mut Config) {
+        config
+            .game_options
+            .entry(self.key.clone())
+            .or_default()
+            .insert(DETECTED.into(), X32_CD.into());
     }
 
     pub fn pcb(&self, config: &Config) -> Option<top_session::PcbConfig> {
@@ -89,12 +115,13 @@ impl Member {
         match choice {
             DiscTargetChoice::Auto => {
                 options.remove(OPTION);
+                options.remove(DETECTED);
             }
             DiscTargetChoice::MegaCd | DiscTargetChoice::X32Cd => {
                 let value = if choice == DiscTargetChoice::MegaCd {
                     "mega_cd"
                 } else {
-                    "32x_cd"
+                    X32_CD
                 };
                 options.insert(OPTION.into(), value.into());
             }
@@ -112,6 +139,13 @@ pub(crate) fn is_playlist(path: &Path) -> bool {
 
 pub(crate) fn uses_32x_cd(members: &[Member], config: &Config) -> bool {
     members.iter().any(|disc| disc.is_32x_cd(config))
+}
+
+/// The player chose the system of a disc in this set.
+pub(crate) fn is_chosen(members: &[Member], config: &Config) -> bool {
+    members
+        .iter()
+        .any(|disc| disc.choice(config) != DiscTargetChoice::Auto)
 }
 
 /// The choice to show for a disc set. The library stores one for every
@@ -154,6 +188,25 @@ pub(crate) mod tests {
             super::choice(&[after, other], &config),
             DiscTargetChoice::Auto
         );
+    }
+
+    #[test]
+    fn a_detected_system_is_automatic_and_yields_to_the_player() {
+        let disc = Member::new(Path::new("disc.cue"), None);
+        let set = [disc.clone()];
+        let mut config = Config::default();
+        disc.set_detected(&mut config);
+        assert!(disc.is_32x_cd(&config));
+        assert!(!is_chosen(&set, &config));
+        assert_eq!(super::choice(&set, &config), DiscTargetChoice::Auto);
+
+        disc.set_choice(&mut config, DiscTargetChoice::MegaCd);
+        assert!(is_chosen(&set, &config));
+        assert!(!disc.is_32x_cd(&config));
+
+        disc.set_choice(&mut config, DiscTargetChoice::Auto);
+        assert!(!disc.is_32x_cd(&config), "automatic starts afresh");
+        assert!(config.game_options.is_empty());
     }
 
     pub(crate) fn cue(folder: &Path, title: &str, enhanced: bool) -> (PathBuf, PathBuf) {

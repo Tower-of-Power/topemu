@@ -532,11 +532,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         source: &top_content::Source,
         choice: top_ui::game_list::DiscTargetChoice,
     ) -> io::Result<()> {
+        self.edit_disc_target(source, |disc, config| disc.set_choice(config, choice))
+    }
+
+    /// Change and save what is stored about each disc of a set.
+    pub(super) fn edit_disc_target(
+        &mut self,
+        source: &top_content::Source,
+        edit: impl Fn(&crate::disc_target::Member, &mut top_runtime::config::Config),
+    ) -> io::Result<()> {
         let paths = top_runtime::mdcd::disc_set_paths(&source.path)?;
         let previous = self.config.settings.game_options.clone();
         for path in paths {
-            crate::disc_target::Member::new(&path, None)
-                .set_choice(&mut self.config.settings, choice);
+            edit(
+                &crate::disc_target::Member::new(&path, None),
+                &mut self.config.settings,
+            );
         }
         if let Err(error) = self.config.save() {
             self.config.settings.game_options = previous;

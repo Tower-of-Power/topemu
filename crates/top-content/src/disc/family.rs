@@ -67,10 +67,29 @@
 //!    field of an entry must match. A code that the Mega-CD release shares
 //!    never decides alone.
 //!
-//! Anything else stays a plain Mega-CD disc. Usual CD loaders for homebrew
-//! leave no 32X mark in the boot area, so for those the player's per-game
-//! "Disc system" choice is the answer. A stored choice always wins over both
-//! rules (`apps/top-app/src/disc_target.rs`).
+//! Anything else stays a plain Mega-CD disc here. Usual CD loaders for
+//! homebrew leave no 32X mark in the boot area. No static rule covers them:
+//! a `MARS` string elsewhere in the data track is weak evidence, and finding
+//! it means a read of the whole track at import.
+//!
+//! What the program does settles those discs (#4461). A 32X CD program must
+//! find the adapter before it can use it, so the main 68000 reads the
+//! identification at `$A130EC–$A130EF` or accesses the adapter control
+//! register at `$A15100`. Without the adapter the first address floats inside
+//! the `/TIME` select, and nothing acknowledges the second
+//! (`crates/top-md/src/decode.rs`). A Mega CD session reports the first such
+//! access once (`EffectKind::X32Sought`), and the desktop starts the disc
+//! again on the 32X CD and keeps the answer. The player's "Disc system"
+//! choice wins over all of this (`apps/top-app/src/disc_target.rs`).
+//!
+//! **Firmware survey (measured, 2026-12-25).** Retail firmware must not look
+//! for a 32X, or every disc would restart. None of 24 firmware images (20 for
+//! the Mega CD, 4 for the `LaserActive`) contains the absolute address of the
+//! identification or of the control register. The test
+//! `no_retail_firmware_looks_for_a_32x` (`apps/top-app/tests/mdcd.rs`) boots
+//! the Mega CD images given to it with no disc, an audio CD and a data disc.
+//! Its data disc is authored and has no Sega security block, so it does not
+//! show what the firmware does after it accepts a disc.
 //!
 //! **Survey (measured, high confidence for the listed images).** ID blocks
 //! read on 2026-12-23 from 60 images, 20 of them 32X CD. Source: the Redump

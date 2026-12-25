@@ -307,7 +307,8 @@ pub enum BoardSource {
     Catalogue,
     /// An Atari 2600 scheme named by the file's suffix.
     FileName,
-    /// An Atari 2600 scheme read from the image itself.
+    /// An Atari 2600 scheme or a disc's console, read from the image itself
+    /// or found by running it.
     Detected,
 }
 
