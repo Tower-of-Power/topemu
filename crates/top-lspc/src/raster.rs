@@ -69,10 +69,6 @@ impl Raster {
         }
     }
 
-    fn load(&mut self, grid: BoardGrid, at: u64) {
-        self.load_with_stop(grid, at, false);
-    }
-
     pub(crate) fn load_with_stop(&mut self, grid: BoardGrid, at: u64, timer_stop: bool) {
         let dots = if self.reload == 0 {
             WRAP_DOTS
@@ -106,7 +102,7 @@ impl Raster {
 
     /// Re-project the live timer deadline when PAL `REG_TIMERSTOP` (`$3C000E` bit 0)
     /// changes while a countdown is in flight.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn timer_stop_changed(
         &mut self,
         grid: BoardGrid,
@@ -280,6 +276,7 @@ fn advance_active_dots(grid: BoardGrid, start_dot: u64, dots: u64) -> u64 {
 }
 
 /// Counts active decrements in `[start_dot, end_dot)` under `timer_stop`.
+#[cfg(test)]
 fn remaining_active_dots(grid: BoardGrid, at: u64, expiry: u64, timer_stop: bool) -> u64 {
     let start_dot = at / grid.dot();
     let end_dot = expiry / grid.dot();
@@ -292,6 +289,7 @@ fn remaining_active_dots(grid: BoardGrid, at: u64, expiry: u64, timer_stop: bool
     active_dots_before(grid, end_dot) - active_dots_before(grid, start_dot)
 }
 
+#[cfg(test)]
 fn active_dots_before(grid: BoardGrid, dot: u64) -> u64 {
     let pause_start = grid.timer_stop_start_dot();
     let pause_end = grid.timer_stop_end_dot();

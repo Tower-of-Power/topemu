@@ -635,7 +635,7 @@ fn pal_timer_stop_pauses_48_lines_and_toggles_cleanly_mid_field() {
     // Starting at $0C8 (line 0) with 264 * 384 active dots (101,376) pauses across
     // $0D0..=$0FF (lines 8..56, 48 lines = 18,432 dots) and expires exactly one PAL field later.
     let active_field_dots = 264 * 384_u32;
-    raster.timer_high((active_field_dots >> 16) as u16);
+    raster.timer_high(u16::try_from(active_field_dots >> 16).unwrap());
     raster.timer_low_with_stop(
         grid,
         0,
