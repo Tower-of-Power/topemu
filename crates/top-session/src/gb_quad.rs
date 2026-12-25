@@ -29,7 +29,6 @@ use top_state::Scratch;
 
 use crate::{
     WriteAck,
-    gb::GbMovieEntry,
     gb_pair::{GbPairSaveWrite, gb_seat_save_filename},
     md::event_error,
     system::stopped,
@@ -694,6 +693,16 @@ impl MemoryMap for GbQuadSession {
     fn view(&self, _: usize) -> Option<&[u8]> {
         None
     }
+}
+
+/// One recorded input for [`GbQuadMovie`], with its admission cut and effect
+/// timestamp. Kept local to the quad session until it moves onto the common
+/// movie container (follow-up #4417).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbMovieEntry {
+    pub accepted_at: Time,
+    pub at: Time,
+    pub kind: HostEventKind,
 }
 
 /// Starting checkpoint and ordered admissions on the Game Boy timebase.

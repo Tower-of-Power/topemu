@@ -13,7 +13,7 @@
 //! | `boot` `profile` | [`GbProfile`] discriminant (1 byte) |
 //! | `boot` `seed` | cold-boot RAM seed (big-endian `u64`, 8 bytes) |
 //! | `boot` `boot_class` | [`BootClass`] discriminant (1 byte) |
-//! | `boot` `cart_config` | resolved `GbCartConfig` (10 bytes: mapper, BE rom_banks, BE ram_bytes, flags, cgb_flag, header_checksum) |
+//! | `boot` `cart_config` | resolved `GbCartConfig` (10 bytes: mapper, BE `rom_banks`, BE `ram_bytes`, flags, `cgb_flag`, `header_checksum`) |
 //!
 //! Sessions built via `GbSession::from_system` without boot ROM bytes for a
 //! non-handover boot return `None` from `manifest_consoles`.
@@ -232,35 +232,7 @@ pub fn from_manifest(
     let cart_config = boot_value(CART_CONFIG)
         .and_then(decode_cart_config)
         .ok_or(ReplayLaunchError::Unsupported)?;
-    let boot = match boot_class {
-        BootClass::DeterministicHandover => {
-            if !console.firmware.is_empty() {
-                return Err(ReplayLaunchError::Unsupported);
-            }
-            BootSource::DeterministicHandover
-        }
-        BootClass::Official | BootClass::Open | BootClass::TestStub => {
-            let [fw] = &console.firmware[..] else {
-                return Err(ReplayLaunchError::Unsupported);
-            };
-            if fw.role != BOOT_ROM || fw.scheme != DigestScheme::Sha256 {
-                return Err(ReplayLaunchError::Unsupported);
-            }
-            let digest: [u8; 32] = Sha256::digest(media.boot).into();
-            if digest != fw.digest || media.boot.len() as u64 != fw.size {
-                return Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(
-                    BOOT_ROM.into(),
-                )));
-            }
-            let bytes: Box<[u8]> = media.boot.into();
-            match boot_class {
-                BootClass::Official => BootSource::Official(bytes),
-                BootClass::Open => BootSource::Open(bytes),
-                BootClass::TestStub => BootSource::TestStub(bytes),
-                BootClass::DeterministicHandover => unreachable!(),
-            }
-        }
-    };
+    let boot = decode_boot_source(boot_class, &console.firmware, media.boot)?;
     let config = GbConfig {
         profile,
         seed,
@@ -286,6 +258,38 @@ pub fn from_manifest(
         .ok_or(ReplayLaunchError::Unsupported)?;
     movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
     Ok(session)
+}
+
+fn decode_boot_source(
+    boot_class: BootClass,
+    firmware: &[Medium],
+    image: &[u8],
+) -> Result<BootSource, ReplayLaunchError> {
+    let make = match boot_class {
+        BootClass::DeterministicHandover => {
+            return if firmware.is_empty() {
+                Ok(BootSource::DeterministicHandover)
+            } else {
+                Err(ReplayLaunchError::Unsupported)
+            };
+        }
+        BootClass::Official => BootSource::Official,
+        BootClass::Open => BootSource::Open,
+        BootClass::TestStub => BootSource::TestStub,
+    };
+    let [fw] = firmware else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    if fw.role != BOOT_ROM || fw.scheme != DigestScheme::Sha256 {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    let digest: [u8; 32] = Sha256::digest(image).into();
+    if digest != fw.digest || image.len() as u64 != fw.size {
+        return Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(
+            BOOT_ROM.into(),
+        )));
+    }
+    Ok(make(image.into()))
 }
 
 fn encode_cart_config(config: GbCartConfig) -> Vec<u8> {
