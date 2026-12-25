@@ -19,7 +19,7 @@
 //!
 //! [`PortSet::controls`]: top_host_api::PortSet::controls
 
-use top_host_api::{DevicePath, EventError, HostEvent, HostEventKind, Time};
+use top_host_api::{DevicePath, EventError, HostEvent, HostEventKind, Time, a8};
 
 use super::{Input, declared};
 
@@ -60,6 +60,14 @@ const fn port_of(kind: &HostEventKind) -> Option<u32> {
         | HostEventKind::JagAttach { port, .. }
         | HostEventKind::JagTapSocket { port, .. }
         | HostEventKind::JagTapKeypad { port, .. } => Some(*port),
+        HostEventKind::Atari5200(input) => Some(input.port as u32),
+        HostEventKind::Atari8Bit(input) => match input {
+            a8::Input::Paddles(a8::PaddleInput { port, .. })
+            | a8::Input::Joystick(a8::JoystickInput { port, .. })
+            | a8::Input::LightGun(a8::LightGunInput { port, .. })
+            | a8::Input::Attach { port, .. } => Some(*port as u32),
+            _ => None,
+        },
         _ => None,
     }
 }
