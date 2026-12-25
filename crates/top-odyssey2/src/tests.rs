@@ -3,8 +3,8 @@ use crate::{
     cartridge::Board,
     controls::{ExternalRam, Joysticks, Key, Keyboard, stick},
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
-    profile::{Clock, Firmware, Model, VideoStandard},
-    voice::{VOICE_INTERNAL_LEN, VoiceBoard, VoiceRoms, t0},
+    profile::{CHARACTER_ROM_SHA1, Clock, Firmware, Model, VideoStandard},
+    voice::{VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1, VOICE_ROM_SHA1, VoiceBoard, VoiceRoms, t0},
 };
 use top_sp0256::Sp0256;
 
@@ -29,8 +29,19 @@ fn models_choose_their_standard_and_firmware() {
     }
     assert_eq!(Model::OdysseyBrazil.clock(), Clock::NTSC);
     assert_eq!(Model::PhilipsC52.clock(), Clock::C52);
-    for firmware in [Firmware::Standard, Firmware::C52] {
-        assert_eq!(firmware.sha1().len(), 40);
+    let is_sha1 = |s: &str| {
+        s.len() == 40
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    for (i, firmware) in Firmware::ALL.iter().enumerate() {
+        assert!(is_sha1(firmware.sha1()), "{firmware:?}");
+        for other in &Firmware::ALL[i + 1..] {
+            assert_ne!(firmware.sha1(), other.sha1(), "{firmware:?} == {other:?}");
+        }
+    }
+    for digest in [CHARACTER_ROM_SHA1, VOICE_INTERNAL_SHA1, VOICE_ROM_SHA1] {
+        assert!(is_sha1(digest), "{digest}");
     }
 }
 

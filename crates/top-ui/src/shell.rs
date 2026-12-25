@@ -73,7 +73,9 @@ use crate::design;
 use crate::game_list::{ConsoleBoot, GameId, GameList, GameListCommand};
 use crate::motion::Motion;
 pub use audience::Audience;
-pub use compare::{CompareCommand, CompareModel, CompareSide, Controllers, LockedTime, Screen};
+pub use compare::{
+    CompareCommand, CompareModel, CompareSide, Controllers, LockedTime, Screen, SideStatus,
+};
 pub use console::{ConsoleReading, ConsoleSwitch};
 pub use palette::{
     CommandPalette, PALETTE_SHORTCUT, PaletteAction, PaletteEntry, PaletteOutcome, PaletteSection,
@@ -141,6 +143,10 @@ pub struct ShellModel<'a> {
     pub debug_modified: bool,
     pub game: Option<RunningGame<'a>>,
     pub status: ShellStatus<'a>,
+    /// While two machines run side by side ([`Shell::set_compare`]), what the
+    /// status bar of each one reads. [`Self::status`] still answers for the
+    /// commands.
+    pub sides: Option<&'a [SideStatus<'a>; 2]>,
     pub integer_scaling: bool,
     /// Fullscreen state reported by the host window.
     pub fullscreen: bool,
@@ -375,6 +381,8 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Change or copy a memory card of a library game, or of the running one.
+    MemoryCard(Option<GameId>, crate::memory_cards::Action),
     /// Choose a card file for the running e-Reader.
     ScanEreaderCard,
     ExportPcfxCard,
@@ -553,6 +561,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::AddPack(id) => ShellCommand::AddPack(id),
         GameListCommand::RemovePack(id, index) => ShellCommand::RemovePack(id, index),
         GameListCommand::GameSettings(id) => ShellCommand::OpenLibraryGameSettings(id),
+        GameListCommand::MemoryCard(id, action) => ShellCommand::MemoryCard(Some(id), action),
         GameListCommand::Reveal(id) => ShellCommand::RevealLibraryGame(id),
         GameListCommand::Launch(id) => ShellCommand::Launch(id),
         GameListCommand::RemoveFromRecents(id) => ShellCommand::RemoveFromRecents(id),
@@ -1459,13 +1468,36 @@ impl Shell {
             };
             self.toolbar(ui, &toolbar, &mut output);
         }
-        let chips = status::chips(
-            &model,
-            self.slot,
-            self.library.scan_progress(),
-            self.launching.as_ref(),
-            self.library.game_count(),
-        );
+        let chips = |model: &ShellModel<'_>| {
+            status::chips(
+                model,
+                self.slot,
+                self.library.scan_progress(),
+                self.launching.as_ref(),
+                self.library.game_count(),
+            )
+        };
+        // Two machines have a bar each, under their pictures.
+        let bars = (in_front.zip(model.sides))
+            .filter(|_| self.compare.is_some())
+            .map(|(game, sides)| {
+                sides.map(|side| {
+                    chips(&ShellModel {
+                        debug_modified: side.debug_modified,
+                        game: Some(RunningGame {
+                            paused: side.paused,
+                            ..game
+                        }),
+                        status: side.status,
+                        ..model
+                    })
+                })
+            });
+        let chips = if bars.is_some() {
+            Vec::new()
+        } else {
+            chips(&model)
+        };
         // The Player view's bar lists only exceptions: with none, the
         // picture takes its room too (F3).
         if !chips.is_empty() {
@@ -1539,14 +1571,7 @@ impl Shell {
                 }
                 output.game_rect = Some(physical_rect(ui, available));
                 if self.compare.is_some() {
-                    self.compare_view(
-                        ui,
-                        available,
-                        model.integer_scaling,
-                        true,
-                        model.audience,
-                        &mut output,
-                    );
+                    self.compare_view(ui, available, &model, true, bars, &mut output);
                 } else {
                     output.video_rect = draw_game(
                         ui,
@@ -1898,14 +1923,7 @@ impl Shell {
         output.game_only = true;
         output.game_rect = Some(physical_rect(ui, area));
         if self.compare.is_some() {
-            self.compare_view(
-                ui,
-                area,
-                model.integer_scaling,
-                false,
-                model.audience,
-                output,
-            );
+            self.compare_view(ui, area, model, false, None, output);
             output.game_rect = Some(physical_rect(ui, area));
         } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(ui, area, Some(video), model.integer_scaling, None);
@@ -1966,14 +1984,7 @@ impl Shell {
         }
 
         if self.compare.is_some() && model.game.is_some() {
-            self.compare_view(
-                ui,
-                area,
-                model.integer_scaling,
-                true,
-                model.audience,
-                output,
-            );
+            self.compare_view(ui, area, model, true, None, output);
         } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(
                 ui,

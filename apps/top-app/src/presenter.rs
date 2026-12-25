@@ -745,6 +745,19 @@ fn movie_reading(movie: top_runtime::movie::MovieStatus) -> shell::MovieReading 
     }
 }
 
+/// How the machine's own sound does, whoever hears it.
+pub(crate) fn shell_audio(status: &Status) -> shell::AudioState {
+    shell::AudioState {
+        band: match status.audio.band {
+            AudioBand::Dynamic | AudioBand::Muted => shell::AudioBand::Dynamic,
+            AudioBand::PitchChanging => shell::AudioBand::PitchChanging,
+            AudioBand::Recovering => shell::AudioBand::Recovering,
+            AudioBand::SpeedingUp => shell::AudioBand::SpeedingUp,
+        },
+        muted: status.paused || !status.audio.primed || status.audio.band == AudioBand::Muted,
+    }
+}
+
 #[allow(clippy::cast_precision_loss)] // A display reading rounded to tenths of a second.
 pub(crate) fn shell_status<'a>(
     status: &Status,
@@ -782,15 +795,7 @@ pub(crate) fn shell_status<'a>(
         }),
         video_backend: Some(backend),
         video_fallback: false,
-        audio: Some(shell::AudioState {
-            band: match status.audio.band {
-                AudioBand::Dynamic | AudioBand::Muted => shell::AudioBand::Dynamic,
-                AudioBand::PitchChanging => shell::AudioBand::PitchChanging,
-                AudioBand::Recovering => shell::AudioBand::Recovering,
-                AudioBand::SpeedingUp => shell::AudioBand::SpeedingUp,
-            },
-            muted: status.paused || !status.audio.primed || status.audio.band == AudioBand::Muted,
-        }),
+        audio: Some(shell_audio(status)),
         save_failures: status.save_failures,
         integrity: status.integrity,
         events_open: false,
@@ -800,6 +805,7 @@ pub(crate) fn shell_status<'a>(
         rewind_memory_limited: status.rewind_memory_limited,
         rewinding: status.rewinding,
         rejoining: false,
+        waiting: false,
         fast_forward: status
             .fast_forward
             .map(top_runtime::FastForwardSpeed::multiplier),
