@@ -82,7 +82,9 @@ use top_core::{
 };
 use top_host_api::{DebugError, EventError, FieldInfo, RuleId, StateError, Time};
 
-use crate::{IntegrityClaim, IntegrityGate, hosted_rewind, rewind::Ring, state::positional_error};
+use crate::{
+    IntegrityClaim, IntegrityGate, history::History, hosted_rewind, state::positional_error,
+};
 
 /// The picture of a rewind cut.
 type StoredPicture = hosted_rewind::StoredPicture<FieldInfo>;
@@ -95,7 +97,7 @@ pub struct NesSession {
     opening: Time,
     confirmed_tape_cut: Option<Time>,
     retained: NesOutput,
-    rewind: Option<Ring<StoredPicture>>,
+    rewind: Option<History<NesMachine, StoredPicture>>,
     prediction: Option<Box<state::Prediction>>,
     run_ahead: Option<NonZeroU8>,
     movie: Option<NesMovie>,
