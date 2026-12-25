@@ -183,7 +183,7 @@ impl GbSession {
         if cart.durable_snapshot().is_none() && !self.saves.has_baseline() {
             return None;
         }
-        self.export_save(0).ok().flatten()
+        self.export_save(Some(0)).ok().flatten()
     }
 
     /// Take ownership of an already powered standalone GB machine.

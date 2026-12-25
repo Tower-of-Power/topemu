@@ -45,6 +45,7 @@ impl GbSaveWrite {
 #[derive(Default)]
 pub(super) struct Saves {
     opened: bool,
+    imported: bool,
     queued: Option<GbSaveWrite>,
     flight: Option<GbSaveWrite>,
     next_id: u64,
@@ -55,7 +56,7 @@ pub(super) struct Saves {
 
 impl Saves {
     pub(super) const fn has_baseline(&self) -> bool {
-        self.baseline.is_some()
+        self.imported
     }
 
     pub(super) fn detach(&mut self) {
@@ -160,6 +161,7 @@ impl GbSession {
         self.clock = CartClock::start(&mut self.system, Some(bytes), Some(&mut report), choice)?;
         self.clock.follow(self.system.gb_cart(), self.system.cut());
         self.saves.opened = true;
+        self.saves.imported = true;
         self.rewind = None;
         Ok(report)
     }
