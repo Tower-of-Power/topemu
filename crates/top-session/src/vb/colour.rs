@@ -368,7 +368,7 @@ impl Colours {
                 return background;
             };
             let drawn = usize::from(drawn);
-            if automatic
+            if (automatic || pack.is_some())
                 && let Some(left) = left
                 && self.alone(eye, at)
                 && let Some(same) = self.depth.left_of(at, levels)
