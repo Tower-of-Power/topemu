@@ -116,6 +116,8 @@ fn next_present(
     field += 1;
     loop {
         if let Some((frame, Some(ticket))) = rig.frames.take_for_present() {
+            // The sound of the field is queued before the display moves on.
+            barrier(&rig.runtime);
             return (frame, ticket, field);
         }
         if let Ok(entered) = rig.entered.try_recv() {
@@ -1034,12 +1036,17 @@ fn a_pause_forgets_the_debt() {
     assert_eq!(rig.runtime.status().pictures.refresh.made_up, 0);
 }
 
-/// The report of issue #4284 for a device clock that is 0.3 % fast. Making up
-/// refreshes does not touch it: fill control absorbs it once it has settled.
+/// A device clock that is 0.3 % fast, issue #4284. No refresh is missed, so
+/// nothing is made up, and no device period runs dry. The queue still drains
+/// far enough for the law to follow the device now and then, so the status
+/// does report a pitch change for part of the time. That is a limit of the
+/// audio law, kept here on record and not a wish.
 #[test]
-fn a_device_clock_within_the_reach_of_fill_control_is_not_reported_for_long() {
+fn a_fast_device_clock_never_runs_dry_but_is_reported_part_of_the_time() {
     let run = play(ratio(59_901, 1000), 48_144, 3600, EMULATE, &|_| 0);
     println!("reported at {} of 3600 presents", run.reported);
+    assert_eq!(run.status.pictures.refresh.missed, 0);
     assert_eq!(run.status.pictures.refresh.made_up, 0);
     assert_eq!(run.status.audio.underruns, 0);
+    assert!((1..3600).contains(&run.reported), "{}", run.reported);
 }
