@@ -202,26 +202,30 @@ pub struct GamecomSession {
 }
 
 impl GamecomSession {
-    /// Switches a console on, with a cartridge in the first slot or with
-    /// both slots empty.
+    /// Switches a console on, with the cartridge of each slot. A slot may be
+    /// empty.
     ///
     /// # Errors
-    /// Refuses a cartridge image that no slot takes.
+    /// Refuses a cartridge image that no slot takes, and a second cartridge
+    /// for a model with one slot.
     pub fn boot(
         model: Model,
         firmware: GamecomFirmware,
-        cartridge: Option<Box<[u8]>>,
+        cartridges: [Option<Box<[u8]>>; 2],
         palette: GamecomPalette,
         instance: NonZeroU64,
     ) -> Result<Self, GamecomBootError> {
-        let cartridge = cartridge
-            .map(Cartridge::new)
-            .transpose()
-            .map_err(GamecomBootError::Cartridge)?;
+        let insert = |image: Option<Box<[u8]>>| {
+            image
+                .map(Cartridge::new)
+                .transpose()
+                .map_err(GamecomBootError::Cartridge)
+        };
+        let [first, second] = cartridges;
         let media = Media {
             internal_rom: firmware.internal,
             system_rom: firmware.system,
-            cartridges: [cartridge, None],
+            cartridges: [insert(first)?, insert(second)?],
         };
         Self::boot_media(model, media, palette, instance)
     }

@@ -755,11 +755,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 balance: saved_balance(config),
                 record: false,
                 early_starts: false,
-                rewind_seconds: if rewind.rewind_enabled {
+                rewind_seconds: if rewind.may_rewind() {
                     rewind.rewind_seconds
                 } else {
                     0
                 },
+                rewind_bytes: rewind.rewind_bytes,
             },
         )?;
         Ok(Forming { bench, audio })
@@ -985,13 +986,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The playback settings changed.
     pub(super) fn bench_playback_edit(&mut self) -> io::Result<()> {
         let playback = playback::config(&self.config.settings);
-        let seconds = if playback.rewind_enabled {
+        let seconds = if playback.may_rewind() {
             playback.rewind_seconds
         } else {
             0
         };
         if let Some(bench) = self.bench_mut() {
-            bench.send(BenchCommand::SetRewindSeconds(seconds))?;
+            let bytes = playback.rewind_bytes;
+            bench.send(BenchCommand::SetRewind { seconds, bytes })?;
         }
         Ok(())
     }

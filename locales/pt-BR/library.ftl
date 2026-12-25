@@ -529,3 +529,16 @@ library-cheats-help = Ative trapaças durante o jogo em Exibir, depois Trapaças
 library-badge-sgb-enhanced = SGB Enhanced
 # Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = Compatível com Super Game Boy.
+
+## Media attached to a game (ADR-0066): cartridges in other slots.
+
+# Context: Game details, Details tab: heading over one menu for each further slot of the console. Room: ~24 characters.
+library-attached = Conectado
+# Context: Game details, Attached menu: the slot is empty. Room: ~24 characters.
+library-attached-nothing = Nada
+# Context: Game details, Attached menu, last entry: opens a file dialog. Room: ~24 characters.
+library-attached-file = Escolher um arquivo…
+# Context: Game details, help under the Attached menus. Room: two lines.
+library-attached-help = As mudanças valem na próxima vez que o jogo iniciar.
+# Context: Game details, Attached menu: the stored setting of this slot cannot be read. Room: ~24 characters.
+library-attached-unknown = Ajuste ilegível

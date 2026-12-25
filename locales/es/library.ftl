@@ -529,3 +529,16 @@ library-cheats-help = Activa los trucos durante la partida desde Ver y luego Tru
 library-badge-sgb-enhanced = SGB Enhanced
 # Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = Mejorado para Super Game Boy.
+
+## Media attached to a game (ADR-0066): cartridges in other slots.
+
+# Context: Game details, Details tab: heading over one menu for each further slot of the console. Room: ~24 characters.
+library-attached = Conectado
+# Context: Game details, Attached menu: the slot is empty. Room: ~24 characters.
+library-attached-nothing = Nada
+# Context: Game details, Attached menu, last entry: opens a file dialog. Room: ~24 characters.
+library-attached-file = Elegir un archivo…
+# Context: Game details, help under the Attached menus. Room: two lines.
+library-attached-help = Los cambios se aplican la próxima vez que se inicie el juego.
+# Context: Game details, Attached menu: the stored setting of this slot cannot be read. Room: ~24 characters.
+library-attached-unknown = Ajuste ilegible

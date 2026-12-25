@@ -525,3 +525,16 @@ library-cheats-help = チートはプレイ中に「表示」→「チート」�
 library-badge-sgb-enhanced = SGB Enhanced
 # Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = スーパーゲームボーイ対応。
+
+## Media attached to a game (ADR-0066): cartridges in other slots.
+
+# Context: Game details, Details tab: heading over one menu for each further slot of the console. Room: ~24 characters.
+library-attached = 接続中のメディア
+# Context: Game details, Attached menu: the slot is empty. Room: ~24 characters.
+library-attached-nothing = なし
+# Context: Game details, Attached menu, last entry: opens a file dialog. Room: ~24 characters.
+library-attached-file = ファイルを選択…
+# Context: Game details, help under the Attached menus. Room: two lines.
+library-attached-help = 変更は次にゲームを起動したときに有効になります。
+# Context: Game details, Attached menu: the stored setting of this slot cannot be read. Room: ~24 characters.
+library-attached-unknown = 設定を読み取れません

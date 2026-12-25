@@ -370,12 +370,33 @@ settings-playback-heading = Rebobinar y avance rápido
 settings-rewind-enable = Activar rebobinado
 # Context: Hotkeys page, slider of the rewind history length in seconds. Room: ~16 characters.
 settings-rewind-length = Duración del rebobinado
-# Context: Hotkeys page, under the rewind slider. $seconds is the history length, $estimate and $budget are memory sizes in MiB. Room: one line.
-settings-rewind-estimate = La RAM estimada para { $seconds } s es de unos { $estimate } MiB. El presupuesto es de { $budget } MiB.
+# Context: Hotkeys page, choice of the most memory that the rewind history may take. Also named inside the messages below. Room: ~16 characters.
+settings-rewind-memory = Memoria de rebobinado
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of MiB. Room: ~8 characters.
+settings-rewind-memory-mib = { $size } MiB
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of GiB. Room: ~8 characters.
+settings-rewind-memory-gib = { $size } GiB
+# Context: Hotkeys page, help under "Rewind memory". Room: two lines.
+settings-rewind-memory-help = La memoria máxima que puede usar el rebobinado. Los juegos con mucha memoria necesitan más para conservar la duración completa.
+# Context: Hotkeys page, about the running game. $seconds is the history length, $used and $limit are memory sizes in MiB. Room: one line.
+settings-rewind-full = El rebobinado conserva { $seconds ->
+        [one] el último segundo
+       *[other] los últimos { $seconds } segundos
+    } de este juego ({ $used } de { $limit } MiB).
+# Context: Hotkeys page, warning about the running game: the memory holds $kept of the $seconds that were asked for. Room: two lines.
+settings-rewind-short = El rebobinado conserva solo los últimos { $kept } de { $seconds } segundos de este juego. Aumenta «{ settings-rewind-memory }» para conservar más.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-short-largest = El rebobinado conserva solo los últimos { $kept } de { $seconds } segundos de este juego: se alcanzó el límite de memoria.
+# Context: Hotkeys page, about the running game, when its console starts without rewind. Room: two lines.
+settings-rewind-off-by-default = El rebobinado está desactivado en esta consola hasta que lo actives: puede ralentizar el juego.
+# Context: Hotkeys page, warning about the running game: the memory does not hold one second. Room: two lines.
+settings-rewind-stopped-memory = El rebobinado se detuvo: este juego necesita más memoria de la que permite «{ settings-rewind-memory }». Auméntala para volver a intentarlo.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-stopped-memory-largest = El rebobinado se detuvo: este juego necesita más memoria de la que puede usar el rebobinado.
+# Context: Hotkeys page, warning about the running game: keeping the history took too much time. Room: two lines.
+settings-rewind-stopped-time = El rebobinado se detuvo: estaba ralentizando este juego. Cambia un ajuste del rebobinado para volver a intentarlo.
 # Context: Hotkeys page, under the rewind slider while integrity mode is on. Room: one line.
 settings-rewind-locked = El rebobinado está bloqueado por el modo de integridad.
-# Context: Hotkeys page, warning when the memory budget limits rewind. A field is half a video frame. Room: two lines.
-settings-rewind-budget-warning = El presupuesto de RAM puede acortar el historial de rebobinado. El rebobinado sigue avanzando campo a campo.
 # Context: Hotkeys page, menu of the fast-forward speed cap. Room: ~20 characters.
 settings-fast-forward-speed = Velocidad de avance rápido
 # Context: Hotkeys page, fast-forward speed choice with no cap. Room: ~12 characters.

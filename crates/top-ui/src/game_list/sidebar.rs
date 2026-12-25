@@ -11,7 +11,7 @@ use egui::{
 use top_i18n::t;
 
 use super::{
-    CartridgeHashes, Compat, DatabaseGame, Game, GameListCommand, LibraryView, NameRegion,
+    CartridgeHashes, Compat, DatabaseGame, Game, GameId, GameListCommand, LibraryView, NameRegion,
     RegionName, media,
 };
 use crate::design::{self, DARK, radius, space};
@@ -127,6 +127,8 @@ pub struct SidebarFacts {
     pub board: Option<String>,
     pub save_ram: Option<String>,
     pub slots: [Option<SidebarSlot>; 10],
+    /// The slots for memory cards that the game's console has.
+    pub memory_cards: Vec<crate::memory_cards::Slot>,
     pub variants: Vec<SidebarVariant>,
     pub refused_packs: Vec<RefusedPack>,
     /// The game is one that packs can be added to.
@@ -214,6 +216,8 @@ pub(super) struct Model<'a> {
     /// can be stored for it.
     pub can_set_backdrop: bool,
     pub versions: &'a [VersionChoice],
+    /// The library entries that a slot of the game takes, by title.
+    pub attachable: &'a [(GameId, String)],
     /// Guest diagnostics this game reported in this session (UX-A1).
     pub developer_notes: &'a [crate::shell::GuestCard],
     /// The interface's view: the Technical section starts folded in the
