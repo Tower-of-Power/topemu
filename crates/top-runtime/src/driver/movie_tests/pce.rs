@@ -5,7 +5,7 @@ use top_core::pce::{
     PceAccessories, PceBase, PceController, PceDevice, PceMapper, PcePad3Switch, PcePad6Mode,
     PceProfile, PceRegion, PceRevision, PceSaveStore, PceTurbo,
 };
-use top_session::{PCE_TURBO_I_KEY, PcePadSwitches, PceSession};
+use top_session::{PcePadSwitches, PceSession, pce::PCE_TURBO_I_KEY};
 use top_time::PceTimebase as Grid;
 
 use super::*;
