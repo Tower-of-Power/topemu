@@ -16,7 +16,7 @@ use top_session::{
 };
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
-use crate::launch::{md, odyssey};
+use crate::launch::{a5200, md, odyssey};
 
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -2348,6 +2348,18 @@ impl RuntimeSession for top_session::A5200Session {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::A5200Session::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::A5200Session::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a5200::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![a5200::console(self)])
     }
 
     fn port_one_device(&self) -> Option<u32> {

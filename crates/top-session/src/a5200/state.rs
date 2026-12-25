@@ -240,13 +240,7 @@ impl A5200Session {
     }
 
     pub(super) fn check_external_load(&self) -> Result<(), StateError> {
-        self.integrity_gate
-            .check()
-            .map_err(|_| StateError::Refused)?;
-        if self.staging.playback.is_some() || self.staging.recording.is_some() {
-            return Err(StateError::Refused);
-        }
-        Ok(())
+        self.integrity_gate.check().map_err(|_| StateError::Refused)
     }
 
     fn discard_output(&mut self, clear_freezes: bool) {
