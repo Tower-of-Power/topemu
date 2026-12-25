@@ -340,7 +340,7 @@ impl Stateful for PcfxMachine {
             .expect("validated KING continuation");
         self.bus
             .drive
-            .load_state(s.cd)
+            .load_state(&s.cd)
             .expect("validated CD continuation");
         self.bus.drive.mounted = s.board.mounted;
         self.bus.rainbow.0.load_scalars(&s.rainbow);

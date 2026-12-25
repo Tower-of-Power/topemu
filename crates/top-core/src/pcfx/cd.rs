@@ -216,7 +216,7 @@ pub struct DriveState {
 impl DriveState {
     /// # Errors
     /// Rejects inconsistent SCSI drive state or out-of-range clock accumulators.
-    pub const fn validate(self) -> Result<(), StateError> {
+    pub const fn validate(&self) -> Result<(), StateError> {
         if !self.scsi.is_valid(&PROFILE)
             || self.data_acc >= DRIVE_DEN_U16
             || self.audio_acc >= SAMPLE_PERIOD
@@ -228,7 +228,7 @@ impl DriveState {
 
     /// Whether the physical tray is open.
     #[must_use]
-    pub const fn tray_open(self) -> bool {
+    pub const fn tray_open(&self) -> bool {
         self.scsi.tray_open()
     }
 }
@@ -270,7 +270,7 @@ impl Drive {
         }
     }
 
-    pub fn load_state(&mut self, state: DriveState) -> Result<(), StateError> {
+    pub fn load_state(&mut self, state: &DriveState) -> Result<(), StateError> {
         state.validate()?;
         self.chip.load_state(state.scsi)?;
         self.data_acc = state.data_acc;
@@ -458,7 +458,7 @@ impl Drive {
                 self.chip
                     .run_jobs(drive_clocks, disc, &mut emit)
                     .inspect_err(|_| {
-                        let _ = self.load_state(prior_state);
+                        let _ = self.load_state(&prior_state);
                     })?;
             }
             self.data_acc = if self.chip.clocks_to_job().is_some() {
@@ -472,7 +472,7 @@ impl Drive {
 
         // Advance CD-DA audio at 1232 * (100 + pitch) / 60_000_000 samples per KING clock.
         let output = self.clock_audio(&mut emit).inspect_err(|_| {
-            let _ = self.load_state(prior_state);
+            let _ = self.load_state(&prior_state);
         })?;
         Ok(output)
     }
@@ -601,9 +601,9 @@ fn pcfx_vendor(unit: &mut Unit<'_>, cdb: &Cdb, list: Option<&[u8]>) -> Option<Re
             Some(pcfx_legacy_mode_select(unit, bytes))
         }
         // MODE SENSE(6): page 0 returns the 10-byte NEC vendor block.
-        (0x1A, None) if cdb[2] & 0x3F == 0 => Some(pcfx_legacy_mode_sense(unit, cdb)),
-        // START/STOP UNIT: PC-FX accepts without ejecting or spinning down.
-        (0x1B, None) => Some(match unit.ready() {
+        (0x1A, None) if cdb[2].trailing_zeros() >= 6 => Some(pcfx_legacy_mode_sense(unit, cdb)),
+        // START/STOP UNIT and NEC SET STOP-TIME: accept once ready without spindle side effects.
+        (0x1B | 0xDB, None) => Some(match unit.ready() {
             Ok(_) => Reply::Done,
             Err(sense) => Reply::Error(sense),
         }),
@@ -642,10 +642,6 @@ fn pcfx_vendor(unit: &mut Unit<'_>, cdb: &Cdb, list: Option<&[u8]>) -> Option<Re
                 Ok(()) => Reply::Done,
                 Err(sense) => Reply::Error(sense),
             },
-            Err(sense) => Reply::Error(sense),
-        }),
-        (0xDB, None) => Some(match unit.ready() {
-            Ok(_) => Reply::Done,
             Err(sense) => Reply::Error(sense),
         }),
         (0xDC, None) => Some(match unit.ready() {
@@ -1134,7 +1130,7 @@ mod tests {
         let mut state = Drive::new(Box::new([])).state();
         state.get(&mut wire.as_slice()).unwrap();
         let mut restored = Drive::new(Box::new([test_disc()]));
-        restored.load_state(state).unwrap();
+        restored.load_state(&state).unwrap();
         let _ = restored.buffer_block_mut().write(0, drive.buffer());
         assert_eq!(lines(&mut restored, ack), target(&mut drive));
         for dev in [&mut drive, &mut restored] {
@@ -1168,7 +1164,7 @@ mod tests {
         );
         assert_eq!(read, Some(SectorRead::Audio(3)));
         let mut restored = Drive::new(Box::new([test_disc()]));
-        restored.load_state(drive.state()).unwrap();
+        restored.load_state(&drive.state()).unwrap();
         let _ = restored.buffer_block_mut().write(0, drive.buffer());
         let mut symbols = Vec::new();
         for _ in 0..3500 {
