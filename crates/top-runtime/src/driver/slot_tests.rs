@@ -72,7 +72,10 @@ fn assert_listable<S: RuntimeSession + 'static>(family: &str, session: S) {
     // The defect: this file alone is what a save used to answer.
     let listed = inspect_slot(&plain, &mut Directory::new(128)).is_ok();
     assert!(!listed, "{family} needs no envelope");
-    for file in [slot, plain] {
+    // As it is on disk when it is long.
+    let packed = crate::slot::seal_above(0, &slot).into_owned();
+    assert!(packed.starts_with(b"TOPZ"), "{family}");
+    for file in [slot, plain, packed] {
         driver.command(Command::RunField).unwrap();
         assert_ne!(driver.session.cut(), cut, "{family}");
         driver.command(Command::Load(file)).unwrap();
@@ -146,6 +149,13 @@ fn a_damaged_envelope_is_refused_and_changes_nothing() {
         slot[at] ^= 1;
         slot
     };
+    let mut packed = crate::slot::seal_above(0, &slot).into_owned();
+    *packed.last_mut().unwrap() ^= 1;
+    assert!(matches!(
+        driver.command(Command::Load(packed)),
+        Err(CommandError::Load(GuardError::Load(_)))
+    ));
+    assert_eq!(driver.session.cut(), cut);
     // The version, the label, the session's file and the checksum.
     let last = slot.len() - 1;
     let short = [9, 12, 60].map(|length| slot[..length].to_vec());

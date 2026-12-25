@@ -21,7 +21,10 @@ fn a_slot_save_queued_before_a_switch_is_written() {
     app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
     release_at_hold(&mut app, gate);
     app.open(&second).unwrap();
-    assert!(app.after_hold_sent.is_none(), "the switch held the first game");
+    assert!(
+        app.after_hold_sent.is_none(),
+        "the switch held the first game"
+    );
     assert!(app.dialog.is_none());
     assert_ne!(game(&mut app).id, id, "the second game runs");
     assert!(path.exists(), "slot 1 of the first game was written");
@@ -59,7 +62,10 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
             0,
             NonZeroU64::MIN,
             ("Jaguar fixture", &Default::default()),
-            JagOptions { execution, ..JagOptions::default() },
+            JagOptions {
+                execution,
+                ..JagOptions::default()
+            },
         )
         .unwrap()
     };
@@ -92,8 +98,13 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     let later = SlotNumber::new(4).unwrap();
     let files = |config: &top_runtime::config::Config| {
         super::library_details::save_files(
-            &folders, config, &key, Some(top_content::Family::Jaguar), false,
-        ).unwrap()
+            &folders,
+            config,
+            &key,
+            Some(top_content::Family::Jaguar),
+            false,
+        )
+        .unwrap()
     };
     let write = |path: &Path, bytes: &[u8], seconds| {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -107,21 +118,29 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     };
     let latest = |config: &top_runtime::config::Config| {
         super::recent_saves::latest_save_thumbnails(&[(GameId(7), files(config).slots.to_vec())], 1)
-            .pop().unwrap().latest.unwrap().slot
+            .pop()
+            .unwrap()
+            .latest
+            .unwrap()
+            .slot
     };
 
     let exact = files(&config);
     let before = save(ExecutionProfile::Exact, "Exact checkpoint");
     write(&exact.slots[slot.index()], &before, 10);
 
-    config.options.insert(EXECUTION_PROFILE_KEY.into(), "play".into());
+    config
+        .options
+        .insert(EXECUTION_PROFILE_KEY.into(), "play".into());
     let play = files(&config);
     let play_bytes = save(ExecutionProfile::Play, "Play checkpoint");
     write(&play.slots[slot.index()], &play_bytes, 20);
     write(&play.slots[later.index()], &play_bytes, 30);
     assert_eq!(latest(&config), later);
 
-    config.options.insert(EXECUTION_PROFILE_KEY.into(), "exact".into());
+    config
+        .options
+        .insert(EXECUTION_PROFILE_KEY.into(), "exact".into());
     assert_eq!(latest(&config), slot);
     let loaded = fs::read(&files(&config).slots[slot.index()]).unwrap();
     assert_eq!(loaded, before);
@@ -143,7 +162,13 @@ fn x32cd_desktop_slot_restores_the_selected_disc() {
     assert!(game(&mut app).cd.as_ref().unwrap().x32cd);
     let slot = SlotNumber::default();
     let path = game(&mut app).slot_path(slot);
-    assert!(path.file_name().unwrap().to_str().unwrap().starts_with("32x-cd-"));
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("32x-cd-")
+    );
     command(&mut game(&mut app).core, Command::Pause);
     app.game_command(ShellCommand::CdTray(true)).unwrap();
     app.game_command(ShellCommand::CdDisc(1)).unwrap();
@@ -169,7 +194,13 @@ fn x32cd_desktop_slot_restores_the_selected_disc() {
     app.open(&playlist).unwrap();
     command(&mut game(&mut app).core, Command::Pause);
     assert!(game(&mut app).slots[slot.index()].is_some());
-    let before = game(&mut app).core.runtime.status().cd_tray.unwrap().state();
+    let before = game(&mut app)
+        .core
+        .runtime
+        .status()
+        .cd_tray
+        .unwrap()
+        .state();
     assert_eq!(before, (false, 2, 0));
     app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
     wait_for("restored 32X CD tray", || {
@@ -178,7 +209,16 @@ fn x32cd_desktop_slot_restores_the_selected_disc() {
     assert_eq!(game(&mut app).core.runtime.status().cut, saved.cut);
     assert!(!game(&mut app).core.runtime.status().slot_ready);
     command(&mut game(&mut app).core, Command::UndoLoad);
-    assert_eq!(game(&mut app).core.runtime.status().cd_tray.unwrap().state(), before);
+    assert_eq!(
+        game(&mut app)
+            .core
+            .runtime
+            .status()
+            .cd_tray
+            .unwrap()
+            .state(),
+        before
+    );
     app.close().unwrap();
 }
 
@@ -204,7 +244,13 @@ fn a_channelf_slot_is_saved_listed_and_loaded() {
     let slot = SlotNumber::default();
     assert!(game(&mut app).slots[slot.index()].is_none());
     let path = game(&mut app).slot_path(slot);
-    assert!(path.file_name().unwrap().to_str().unwrap().starts_with("channelf-"));
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("channelf-")
+    );
     for _ in 0..2 {
         command(&mut game(&mut app).core, Command::RunField);
     }
@@ -223,7 +269,10 @@ fn a_channelf_slot_is_saved_listed_and_loaded() {
 
     app.close().unwrap();
     open(&mut app);
-    assert!(game(&mut app).slots[slot.index()].is_some(), "listed from its file");
+    assert!(
+        game(&mut app).slots[slot.index()].is_some(),
+        "listed from its file"
+    );
     let listed = super::slots::Slot::read(&path).unwrap().unwrap();
     assert!(listed.latest(slot, None).is_some(), "with a picture");
     for _ in 0..4 {
@@ -380,6 +429,16 @@ fn a_plain_state_is_listed_without_a_picture_and_a_damaged_envelope_is_not() {
     assert_eq!((view.view().label, view.view().field), ("Level 2", 7));
     *slot.last_mut().unwrap() ^= 1;
     assert!(read("damaged.state", &slot).is_err());
+
+    // A long slot is packed on disk and listed the same.
+    let long = vec![0; 2 << 20];
+    let long = top_session::wrap_slot(9, [0; 32], "Level 3", None, &long).unwrap();
+    let path = scratch.0.join("long.state");
+    top_runtime::slot::write(&path, &long).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() < 1 << 20);
+    let listed = Slot::read(&path).unwrap().unwrap();
+    assert_eq!((listed.view().label, listed.view().field), ("Level 3", 9));
+    assert!(listed.latest(SlotNumber::new(1).unwrap(), None).is_some());
 }
 
 /// The recent-saves query (UX-C0) answers in the order asked, within its
@@ -446,10 +505,16 @@ fn recent_save_thumbnails_take_the_newest_readable_slot_in_request_order() {
     let many: Vec<_> = (0..40).map(|id| (GameId(id), Vec::new())).collect();
     let bounded = super::recent_saves::latest_save_thumbnails(&many, usize::MAX);
     assert_eq!(bounded.len(), MAX_RECENT_SAVES);
-    assert!(bounded.iter().all(|save| !save.valid() && save.unreadable == 0));
+    assert!(
+        bounded
+            .iter()
+            .all(|save| !save.valid() && save.unreadable == 0)
+    );
 
     // Through the desktop, unknown games answer on the worker without saves.
-    let results = app.request_recent_saves(&[GameId(77), GameId(78)], 4).unwrap();
+    let results = app
+        .request_recent_saves(&[GameId(77), GameId(78)], 4)
+        .unwrap();
     let answer = results.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(answer.len(), 2);
     assert!(answer.iter().all(|save| !save.valid()));
@@ -488,7 +553,10 @@ fn a_save_without_a_picture_is_written_after_resume() {
         app.notice.as_ref().unwrap().0,
         "Slot 2 is saved when the game resumes."
     );
-    assert_ne!(app.notice.as_ref().unwrap().0, top_ui::shell::SAVE_NEEDS_PICTURE);
+    assert_ne!(
+        app.notice.as_ref().unwrap().0,
+        top_ui::shell::SAVE_NEEDS_PICTURE
+    );
     // Still paused: nothing is written yet.
     app.refresh_game();
     barrier(&mut app);
@@ -563,7 +631,10 @@ fn a_developer_stop_inside_a_field_still_asks_for_advance_frame() {
     barrier(&mut app);
     let status = game(&mut app).core.runtime.status();
     assert!(status.paused);
-    assert!(!status.slot_ready, "an instruction step stops inside a field");
+    assert!(
+        !status.slot_ready,
+        "an instruction step stops inside a field"
+    );
     // `command` drained the runtime's own stop; deliver an equal one.
     app.event(Event::Stopped(top_host_api::StopReason {
         cut: status.cut,

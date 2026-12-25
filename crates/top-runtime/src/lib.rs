@@ -57,6 +57,7 @@ pub mod save_names;
 pub mod save_units;
 mod session;
 pub use session::Inspected;
+pub mod slot;
 pub mod snes;
 pub mod tdo;
 pub mod thread_priority;

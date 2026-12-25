@@ -240,8 +240,9 @@ impl Driver<'_> {
     /// Load a state file. During a movie it must be one that was saved on its
     /// timeline, and the movie goes on from there.
     pub(super) fn load_state(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
-        let bytes =
-            slot_file(bytes).map_err(|error| CommandError::Load(GuardError::Load(error)))?;
+        let refused = |error| CommandError::Load(GuardError::Load(error));
+        let slot = crate::slot::open(bytes).map_err(refused)?;
+        let bytes = slot_file(&slot).map_err(refused)?;
         let Some(movie) = self.movie.movie() else {
             self.load_file(bytes)?;
             self.after_load();
