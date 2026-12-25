@@ -1314,6 +1314,131 @@ fn an_odyssey_card_starts_from_the_library_and_keeps_its_states() {
     app.close().unwrap();
 }
 
+#[test]
+fn xegs_entries_follow_the_library_system_filter() {
+    use top_content::Locator;
+    use top_ui::game_list::{System, ViewMode};
+
+    let scratch = Scratch::new("library-xegs-filter");
+    let mut app = desktop_as_started(&scratch.0.join("config"), SdlInput::default());
+    let roms = scratch.0.join("cartridges");
+    fs::create_dir(&roms).unwrap();
+    write(&roms, "Loose.md", &synthetic_cartridge());
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+
+    app.shell.library.view.mode = ViewMode::Table;
+    app.shell.library.view.system = System::Atari8Bit;
+    pass(&mut app, Vec::new());
+    let mut shown: Vec<_> = app
+        .shell
+        .library
+        .visible_games()
+        .iter()
+        .filter_map(|&row| {
+            let game = app.shell.library.tv_game(row)?;
+            assert_eq!(game.catalogue_system, System::Atari8Bit);
+            assert!(game.details.built_in && game.details.file.is_none());
+            assert!(game.sha1.is_none() && game.size_bytes.is_none());
+            match app.library.locator_of(row)? {
+                Locator::BuiltIn(id) => Some(id.as_str()),
+                Locator::File(_) => None,
+            }
+        })
+        .collect();
+    shown.sort_unstable();
+    assert_eq!(shown, ["a8/basic", "a8/built-in-game"]);
+
+    app.shell.library.view.system = System::MegaDrive;
+    pass(&mut app, Vec::new());
+    for &row in app.shell.library.visible_games() {
+        assert_ne!(
+            app.shell.library.tv_game(row).unwrap().catalogue_system,
+            System::Atari8Bit
+        );
+    }
+}
+
+#[test]
+fn old_xegs_play_records_open_their_built_in_rows() {
+    use crate::launch::a8::{BASIC_ID, BUILT_IN_GAME_ID};
+    use top_content::Locator;
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-xegs-migrate");
+    let root = scratch.0.join("config");
+    fs::create_dir(&root).unwrap();
+    let meta = write(
+        &root,
+        super::library_meta::FILE,
+        br#"
+[games."Atari XEGS (built-in game)"]
+played = 1734567890
+
+[games."Atari XEGS (BASIC)"]
+added = 1734560000
+played = 1734567891
+favourite = true
+
+[builtin."a8/basic"]
+added = 1734560001
+played = 1734567892
+"#,
+    );
+    let mut app = desktop_as_started(&root, SdlInput::default());
+    let cart = write(&scratch.0, "Loose.md", &synthetic_cartridge());
+    app.open(&cart).unwrap();
+    let running = game(&mut app).id;
+
+    for (id, played, favourite) in [
+        (BUILT_IN_GAME_ID, 1_734_567_890, false),
+        (BASIC_ID, 1_734_567_892, true),
+    ] {
+        let (row, entry) = app
+            .library
+            .built_in()
+            .iter()
+            .find(|(_, entry)| entry.id == id)
+            .unwrap();
+        let row = *row;
+        let title = app.bridge.locale().t(entry.name);
+        let listed = app.shell.library.tv_game(row).unwrap();
+        assert_eq!(listed.last_played.as_ref().unwrap().unix_seconds, played);
+        assert_eq!(listed.favourite, favourite);
+        if favourite {
+            assert_eq!(listed.date_added, Some(1_734_560_000));
+        }
+
+        app.launch(row);
+        assert_eq!(
+            app.loading.as_ref().unwrap().locator(),
+            &Locator::BuiltIn(id)
+        );
+        wait_for("the XEGS firmware check", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        let failure = app.dialog.take().unwrap().failure.unwrap();
+        assert_eq!(failure.game.as_deref(), Some(title.as_str()));
+        assert_eq!(failure.problem.firmware_system, Some(System::Atari8Bit));
+        assert_eq!(game(&mut app).id, running);
+    }
+
+    let stored: toml::Value = toml::from_str(&fs::read_to_string(meta).unwrap()).unwrap();
+    let games = stored["games"].as_table().unwrap();
+    assert!(!games.contains_key("Atari XEGS (built-in game)"));
+    assert!(!games.contains_key("Atari XEGS (BASIC)"));
+    assert_eq!(
+        stored["builtin"]["a8/built-in-game"]["played"].as_integer(),
+        Some(1_734_567_890)
+    );
+    assert_eq!(
+        stored["builtin"]["a8/basic"]["favourite"].as_bool(),
+        Some(true)
+    );
+    app.close().unwrap();
+}
+
 /// SPEED and CENTER are on screen for every card. The rifle is plugged in for
 /// the two cards of its games.
 #[test]

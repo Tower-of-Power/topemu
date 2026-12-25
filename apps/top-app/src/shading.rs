@@ -996,7 +996,7 @@ impl DesktopOptions {
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
-            System::Atari8Bit => (&self.a8, Layout::Atari8Bit, None, None, false),
+            System::Atari8Bit => (&self.a8, Layout::Gamecom, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
             // The layout is borrowed, as in `input_layout`.
             _ => (&self.plain, Layout::Gamecom, None, None, false),
