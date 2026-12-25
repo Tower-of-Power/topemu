@@ -2557,17 +2557,9 @@ impl Driver<'_> {
             .rewind_activity
             .captured_since(&activity)
             .is_some();
-        let own = self
-            .session
-            .rewind_session()
-            .is_some_and(|native| native.captures_itself());
-        let full = cuts == 0 || (new || own) && cuts <= before;
+        let full = cuts == 0 || new && cuts <= before;
         if self.status.rewind_memory_limited && full && cuts < self.rewind_cuts(1) {
             return self.stop_rewind(RewindState::StoppedForMemory);
-        }
-        if own {
-            // Its capture is a part of the field and was not measured.
-            return;
         }
         match self.rewind_guard.captured(spent, self.field_period) {
             Verdict::Keep => {}
