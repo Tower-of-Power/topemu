@@ -527,6 +527,9 @@ impl NativeSession<MdCd> {
             }
         }
         if let Some(ld) = &self.staging.ld {
+            if ctl.video {
+                self.field_info = Some(info);
+            }
             if let Some(frame) = ld.frame() {
                 out.video = VideoOut::Software(frame);
             }
@@ -819,11 +822,11 @@ mod no_disc_tests {
     impl top_host_api::EffectSink for Discard {
         fn stage(&mut self, _: top_host_api::Effect) {}
     }
-    fn bios(byte: u8, status: CdBiosStatus) -> CdBios {
+    fn bios(byte: u8, status: CdBiosStatus, program: &[u8]) -> CdBios {
         let mut bytes = vec![0; top_core::CD_BIOS_LEN];
         bytes[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
         bytes[0x70..0x72].copy_from_slice(&[0xff, 0xff]);
-        bytes[0x200..0x202].copy_from_slice(&[0x60, 0xfe]);
+        bytes[0x200..0x200 + program.len()].copy_from_slice(program);
         bytes[0x1000] = byte;
         CdBios::new(
             bytes.into_boxed_slice(),
@@ -834,9 +837,8 @@ mod no_disc_tests {
         .unwrap()
     }
 
-    #[test]
-    fn l4_no_disc_is_explicit_and_l6_metadata_does_not_change_identity() {
-        let config = |bios| Mode2Config {
+    fn config(bios: CdBios) -> Mode2Config {
+        Mode2Config {
             board: top_core::Board::EARLY_NTSC,
             options: top_core::MdOptions::default(),
             bios,
@@ -844,9 +846,14 @@ mod no_disc_tests {
             drive_phase: 0,
             strict: false,
             word: WordRamProfile::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn l4_no_disc_is_explicit_and_l6_metadata_does_not_change_identity() {
+        let config = |byte, status| config(bios(byte, status, &[0x60, 0xfe]));
         let system = System::power_on_mode2(
-            config(bios(0, CdBiosStatus::Candidate)),
+            config(0, CdBiosStatus::Candidate),
             Box::default(),
             NonZeroU64::MIN,
         )
@@ -857,7 +864,7 @@ mod no_disc_tests {
         ));
         let mut first = NativeSession::new_no_disc(
             System::power_on_mode2(
-                config(bios(0, CdBiosStatus::Candidate)),
+                config(0, CdBiosStatus::Candidate),
                 Box::default(),
                 NonZeroU64::MIN,
             )
@@ -869,7 +876,7 @@ mod no_disc_tests {
         assert_eq!(media.profile, Some(top_core::CD_BOOT_NONSTRICT_PROFILE));
         let mut second = NativeSession::new_no_disc(
             System::power_on_mode2(
-                config(bios(0, CdBiosStatus::Verified)),
+                config(0, CdBiosStatus::Verified),
                 Box::default(),
                 NonZeroU64::MIN,
             )
@@ -897,16 +904,18 @@ mod no_disc_tests {
             ),
             RunOutcome::FrameDone
         );
+        let hash = first.state_hash().unwrap();
         let state = first.save_slot("no disc").unwrap();
         second.begin_swap_movie();
         second.load_slot(&state).unwrap();
+        assert_eq!(second.state_hash().unwrap(), hash);
         assert!(second.finish_swap_movie().is_none());
         second.begin_swap_movie();
         second.undo_load().unwrap();
         assert!(second.finish_swap_movie().is_none());
         let mut other = NativeSession::new_no_disc(
             System::power_on_mode2(
-                config(bios(1, CdBiosStatus::Verified)),
+                config(1, CdBiosStatus::Verified),
                 Box::default(),
                 NonZeroU64::MIN,
             )
@@ -925,25 +934,15 @@ mod no_disc_tests {
 
     /// A session whose firmware double runs `program`, then loops.
     fn running(program: &[u8]) -> NativeSession<MdCd> {
-        let mut bytes = bios(0, CdBiosStatus::Candidate).bytes().to_vec();
-        bytes[0x200..0x200 + program.len()].copy_from_slice(program);
-        bytes[0x200 + program.len()..][..2].copy_from_slice(&[0x60, 0xfe]);
-        let config = Mode2Config {
-            board: top_core::Board::EARLY_NTSC,
-            options: top_core::MdOptions::default(),
-            bios: CdBios::new(
-                bytes.into_boxed_slice(),
-                CdRegion::Usa,
-                CdModel::Model1,
-                CdBiosStatus::Candidate,
-            )
-            .unwrap(),
-            phase: 0,
-            drive_phase: 0,
-            strict: false,
-            word: WordRamProfile::default(),
-        };
-        let system = System::power_on_mode2(config, Box::default(), NonZeroU64::MIN).unwrap();
+        let mut looped = Vec::with_capacity(program.len() + 2);
+        looped.extend_from_slice(program);
+        looped.extend_from_slice(&[0x60, 0xfe]);
+        let system = System::power_on_mode2(
+            config(bios(0, CdBiosStatus::Candidate, &looped)),
+            Box::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
         NativeSession::new_no_disc(system).unwrap()
     }
 
@@ -1019,5 +1018,72 @@ mod no_disc_tests {
         let mut session = running(&program);
         let retained = top_host_api::ExecutionPhase::Retained;
         assert_eq!(sent(&mut session, retained, 4), []);
+    }
+
+    #[cfg(feature = "pac-test-fixtures")]
+    #[test]
+    fn mega_ld_user_slot_restores_state_and_includes_thumbnail() {
+        use crate::mld::{Decoder, MldSession, PictureKey};
+
+        struct NoPictures;
+        impl Decoder for NoPictures {
+            fn picture(&mut self, _: PictureKey) -> Option<&[u8]> {
+                None
+            }
+        }
+
+        // Set CRAM entry 0 (the backdrop) to red, then loop.
+        let program = [
+            0x23, 0xfc, 0xc0, 0, 0, 0, 0, 0xc0, 0, 4, // MOVE.L #$C0000000,$C00004
+            0x33, 0xfc, 0, 0x0e, 0, 0xc0, 0, 0, // MOVE.W #$000E,$C00000
+            0x60, 0xfe, // BRA.S *
+        ];
+        let config = config(bios(0, CdBiosStatus::Candidate, &program));
+        let mut session =
+            MldSession::from_authored_pac(config, NonZeroU64::MIN, vec![], None, None).unwrap();
+        assert!(!session.slot_ready());
+        let run = |session: &mut MldSession| {
+            assert_eq!(
+                session.run_frame(
+                    RunControl {
+                        video: true,
+                        audio: true,
+                        audio_never_needed: false,
+                        phase: top_host_api::ExecutionPhase::Retained,
+                    },
+                    &mut FrameOutputs {
+                        video: VideoOut::None,
+                        audio: &mut Discard,
+                        effects: &mut Discard,
+                    },
+                ),
+                RunOutcome::FrameDone,
+            );
+            let request = session.take_mld_request().unwrap();
+            assert!(session.accept_mld(request.project(&mut NoPictures)));
+        };
+        run(&mut session);
+        run(&mut session);
+        for depth in [None, Some(NonZeroU8::MIN)] {
+            session.set_run_ahead_depth(depth).unwrap();
+            run(&mut session);
+            assert!(session.slot_ready());
+            let hash = session.state_hash().unwrap();
+            let displayed = session.picture().unwrap();
+            let displayed_index = displayed.field.unwrap().index;
+            let thumbnail = crate::state::thumbnail(displayed);
+            assert!(thumbnail.iter().any(|&value| value != 0));
+            let bytes = session.save_user("Mega LD").unwrap();
+            let mut directory = crate::Directory::new(128);
+            let slot = crate::state::inspect_slot(&bytes, &mut directory).unwrap();
+            assert_eq!(slot.thumbnail_rgb, thumbnail);
+            assert_eq!(slot.field, displayed_index - u64::from(depth.is_some()));
+
+            run(&mut session);
+            assert_ne!(session.state_hash().unwrap(), hash);
+            session.load_user(&bytes).unwrap();
+            assert_eq!(session.state_hash().unwrap(), hash);
+            assert!(!session.slot_ready());
+        }
     }
 }

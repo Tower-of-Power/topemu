@@ -99,6 +99,7 @@ pub mod ea;
 pub mod exception;
 pub mod exec_bcd;
 pub mod exec_bit;
+pub mod exec_control;
 pub mod ext;
 pub mod kernel;
 pub mod pending;
