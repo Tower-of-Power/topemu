@@ -29,8 +29,8 @@
 //! 5. A frame that the debugger could stop in, and one that was drawn before
 //!    the option was on, has no origins. It is shown in the picture colour.
 //! 6. **Packs.** A pack ([`super::repaint`]) goes before the palette or the
-//!    automatic colours, which colour the rest. Its colours are meant for the light it
-//!    names, and behaviour 2 dims them against that.
+//!    automatic colours, which colour the rest. Its colours are meant for the
+//!    light it names, and behaviour 2 dims them against that.
 //! 7. **Both eyes alike.** A dot of the right eye that has no origin, or that
 //!    comes from a world or an object of the right eye alone and has no colour
 //!    in the pack, takes the colour of the dot of the left eye that shows the
