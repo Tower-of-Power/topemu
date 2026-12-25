@@ -1328,6 +1328,14 @@ impl Driver<'_> {
             Command::SetGbaCheats(program) => self.set_gba_cheats(program)?,
             Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
             Command::InsertUnit(unit) => self.insert_unit(&unit)?,
+            Command::ExportSave(id) => {
+                return self
+                    .session
+                    .saves()
+                    .and_then(|set| set.image(id))
+                    .map(|image| Reply::State(image.to_vec()))
+                    .ok_or(CommandError::State(StateError::Unsupported));
+            }
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::CapturePcfxAudioCd(enable) => self
@@ -4001,3 +4009,5 @@ mod repeat_tests;
 mod rewind_tests;
 #[cfg(test)]
 mod slot_tests;
+#[cfg(test)]
+mod unit_tests;

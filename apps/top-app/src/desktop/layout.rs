@@ -201,11 +201,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let hacks: Vec<_> =
             top_session::fired_video_hack_titles(status.map_or(0, |s| s.fired_video_hacks))
                 .collect();
-        let notice = self.notice.as_ref().map(|(message, until)| Notice {
-            reveal_screenshot: self.screenshot_file.is_some(),
-            message,
-            until: *until,
-        });
+        let now = self.clock.now().as_secs_f64();
+        let covered =
+            (self.notice.as_ref()).is_some_and(|(_, until)| until.is_finite() && *until > now);
+        let running = self.running_ids();
+        self.detached_saves.update(now, covered, running);
+        let notice = if let Some((message, until)) = self.detached_saves.shown() {
+            Some(Notice {
+                reveal_screenshot: false,
+                message,
+                until,
+            })
+        } else {
+            self.notice.as_ref().map(|(message, until)| Notice {
+                reveal_screenshot: self.screenshot_file.is_some(),
+                message,
+                until: *until,
+            })
+        };
         let backend = if self.gl_active() {
             "OpenGL"
         } else {

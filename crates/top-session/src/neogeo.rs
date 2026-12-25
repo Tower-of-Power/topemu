@@ -9,7 +9,7 @@
 //! - Savestates (`Positional` at any cut, `File` and named slots at field
 //!   cuts, private `Slot` rollbacks) staged before commit so a failed load
 //!   leaves the machine and every durable image intact.
-//! - Delta-ring rewind (`crate::rewind`) and speculative run-ahead in a private
+//! - Rewind (`crate::history`) and speculative run-ahead in a private
 //!   slot that never confirms durable writes.
 //! - Movies ([`NeoGeoMovie`]) carrying the `File` checkpoint, sealed RTC seed
 //!   (MVS), cabinet/card boot seals, and accepted timestamped [`Input`]s.

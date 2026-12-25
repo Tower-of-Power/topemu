@@ -20,6 +20,7 @@ pub use a8::{
     a8_pal_colour,
 };
 mod achievements;
+mod atari_picture;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,
     A2600_DRIVING, A2600_ELF_FAST_KEY, A2600_FAST_LOAD_KEY, A2600_FRAME_CUT, A2600_JOYSTICK,
@@ -88,7 +89,7 @@ pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
 mod float_mode;
-pub use float_mode::{FloatMode, WrongFloatMode};
+pub use float_mode::{FloatMode, WrongFloatMode, thread_float_mode_holds};
 pub mod gamecom;
 pub use gamecom::{
     GAMECOM_FIELD_TICKS, GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware,

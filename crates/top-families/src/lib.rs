@@ -61,11 +61,23 @@ pub struct FamilyDecl {
     pub key: &'static str,
     /// Name in messages, in the system picker and in a movie.
     pub label: &'static str,
+    /// ADR-0005 frame-cut convention as amended by ADR-0020, ADR-0025 and
+    /// ADR-0027.
+    pub frame_cut: u8,
+    /// Whether one file can be a game of the family, so that the system picker
+    /// offers it. A family of discs says no, as its discs are recognised, and so
+    /// does one whose titles are in the build.
+    pub single_file: bool,
 }
 
 impl FamilyDecl {
     /// The defaults, as [`SystemDecl::BASE`].
-    pub const BASE: Self = Self { key: "", label: "" };
+    pub const BASE: Self = Self {
+        key: "",
+        label: "",
+        frame_cut: 1,
+        single_file: true,
+    };
 }
 
 /// The colour of a system's badge.
@@ -193,6 +205,14 @@ impl System {
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ROWS.iter().copied().find(|row| row.info().key == key)
     }
+
+    /// The family whose own games stand in this row. The rows of
+    /// `src/listed/` and [`Self::All`] have none.
+    #[must_use]
+    pub fn family(self) -> Option<Family> {
+        let mut families = Family::ALL.iter().copied();
+        families.find(|family| family.system() == self)
+    }
 }
 
 impl Family {
@@ -226,14 +246,16 @@ impl Family {
         FAMILY_SYSTEMS[self as usize]
     }
 
-    /// ADR-0005 frame-cut convention as amended by ADR-0020, ADR-0025 and ADR-0027.
+    /// See [`FamilyDecl::frame_cut`].
     #[must_use]
     pub const fn frame_cut(self) -> u8 {
-        match self {
-            Self::Atari2600 => 2,
-            Self::GameBoy | Self::GameBoyColor | Self::Atari7800 => 3,
-            _ => 1,
-        }
+        self.decl().frame_cut
+    }
+
+    /// See [`FamilyDecl::single_file`].
+    #[must_use]
+    pub const fn single_file(self) -> bool {
+        self.decl().single_file
     }
 
     /// Either `HuCard` row: one native family, one session.

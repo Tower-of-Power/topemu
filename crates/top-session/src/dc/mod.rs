@@ -8,7 +8,8 @@
 //! clock after the end of a field, and the time it takes is not fixed.
 //!
 //! The renderer works with the floating-point unit of the host, so the machine
-//! runs under [`FloatMode`] (ADR-0068 §2.3).
+//! runs under [`FloatMode`] (ADR-0068 §2.3). The caller of
+//! [`DcSession::boot`] says who runs the render jobs (§3.1).
 //!
 //! The set of discs is that of the title. The lid of the drive opens and closes
 //! at a cut, and a disc can be changed while it is open.
@@ -17,8 +18,9 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use top_core::{
-    Play, Slot, System, av,
+    Play, Slot, System, WithWorkers, av,
     dc::{Broadcast, Cable, Dc, DcExt, LidAction, Machine, PowerOnError, Setup},
+    work::Workers,
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
@@ -93,6 +95,7 @@ pub struct DcSession {
     recovery: Box<Slot<Machine>>,
     instance: NonZeroU64,
     floats: FloatMode,
+    workers: &'static dyn Workers,
     /// Fields in a second of the usual mode for the cable.
     refresh: Ratio,
     picture: Picture,
@@ -118,12 +121,16 @@ const fn refresh(broadcast: Broadcast, cable: Cable) -> Ratio {
 
 impl DcSession {
     /// Powers a console on with a controller in the first port. The caller has
-    /// identified the boot ROM.
+    /// identified the boot ROM. `workers` draws; no byte depends on it.
     ///
     /// # Errors
     /// Refuses a ROM of another size and a thread with a changed
     /// floating-point mode.
-    pub fn boot(setup: Setup, instance: NonZeroU64) -> Result<Self, BootError> {
+    pub fn boot(
+        setup: Setup,
+        instance: NonZeroU64,
+        workers: &'static dyn Workers,
+    ) -> Result<Self, BootError> {
         let floats = FloatMode::new().map_err(BootError::FloatMode)?;
         let refresh = refresh(setup.profile.broadcast, setup.profile.cable);
         let system = Dc::power_on(setup, instance).map_err(BootError::Machine)?;
@@ -132,6 +139,7 @@ impl DcSession {
             system,
             instance,
             floats,
+            workers,
             refresh,
             picture: Picture::new(),
             screen: Screen::new(),
@@ -193,6 +201,10 @@ impl DcSession {
         pcm.complete = true;
         let mut writer = self.picture.begin();
         let (system, recovery) = (&mut self.system, &mut self.recovery);
+        let mut exec = WithWorkers {
+            exec: Play,
+            workers: self.workers,
+        };
         self.floats.run(system.cut(), || {
             let before = system.dc_fields_completed();
             while system.dc_fields_completed() == before {
@@ -201,7 +213,7 @@ impl DcSession {
                     return Err(stopped(cut, cut));
                 };
                 let outcome = system.run_dc_with_output(
-                    &mut Play,
+                    &mut exec,
                     target,
                     recovery,
                     &mut av::AvSink {

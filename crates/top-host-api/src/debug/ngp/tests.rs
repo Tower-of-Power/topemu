@@ -773,7 +773,6 @@ fn flash_chips_count_their_dirty_and_protected_blocks() {
         acknowledge: false,
         busy: NgpFlashBusy::Idle,
         deadline: None,
-        stalled: false,
         blocks: vec![
             block(0, false, true),
             block(1, true, false),

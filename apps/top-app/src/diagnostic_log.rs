@@ -380,6 +380,7 @@ impl Log {
                 self.detail(format_args!("Runtime: {change:?}"));
             }
             Event::SaveFailed(error) => self.detail(format_args!("Save failed: {error}")),
+            Event::SaveDetached(notice) => self.detail(format_args!("Save detached: {notice:?}")),
             Event::ConsoleOff(off) => self.detail(format_args!("Console off: {off:?}")),
             Event::RewindCaptureFailed(error) => {
                 self.detail(format_args!("Rewind capture failed: {error:?}"));

@@ -8,10 +8,33 @@ use top_runtime::{
 use top_session::M68K;
 use top_ui::{
     debugger::{self, View, ViewRequest},
-    shell::{SAVE_NEEDS_PICTURE, ShellCommand},
+    shell::{SAVE_NEEDS_PICTURE, Screen, ShellCommand},
 };
 
 use super::{Desktop, Dialog, Pending, say, slots};
+
+/// Whether "advance one frame" runs one field. The families listed here take
+/// the step from their debugger.
+pub(super) const fn advances_by_field(family: top_content::Family) -> bool {
+    use top_content::Family;
+
+    !matches!(
+        family,
+        Family::MegaDrive
+            | Family::MasterSystem
+            | Family::GameGear
+            | Family::Sg1000
+            | Family::Sc3000
+            | Family::NeoGeo
+            | Family::NeoGeoCd
+            | Family::NeoGeoPocket
+            | Family::NeoGeoPocketColor
+            | Family::GameBoy
+            | Family::GameBoyColor
+            | Family::Atari2600
+            | Family::Atari7800
+    )
+}
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Synchronize frame, inspector and capture lifetimes in one pump.
@@ -771,6 +794,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             Event::SaveFailed(error) => self.report(error),
+            Event::SaveDetached(notice) => self.save_detached(Screen::One, notice.detached),
             Event::MegaNetDialFailed(detail) => {
                 use std::io::Write as _;
                 let message = format!("Mega Net could not connect to {detail}");
@@ -880,28 +904,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if game.hosted.is_some()
                     || game.cd.is_some()
                     || game.linked
-                    || matches!(
-                        game.family,
-                        top_content::Family::S32x
-                            | top_content::Family::Atari5200
-                            | top_content::Family::Atari8Bit
-                            | top_content::Family::Coleco
-                            | top_content::Family::Lynx
-                            | top_content::Family::Gamecom
-                            | top_content::Family::Intellivision
-                            | top_content::Family::Psx
-                            | top_content::Family::VirtualBoy
-                            | top_content::Family::Channelf
-                            | top_content::Family::GameBoyAdvance
-                            | top_content::Family::Snes
-                            | top_content::Family::Nes
-                            | top_content::Family::Fds
-                            | top_content::Family::PcEngine
-                            | top_content::Family::SuperGrafx
-                            | top_content::Family::Jaguar
-                            | top_content::Family::Odyssey
-                            | top_content::Family::Odyssey2
-                    ) =>
+                    || advances_by_field(game.family) =>
             {
                 (Command::RunField, None)
             }
