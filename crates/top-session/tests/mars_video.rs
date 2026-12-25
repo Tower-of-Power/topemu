@@ -1120,16 +1120,16 @@ fn mars_memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
         &[(0x28, &[0x26, 0x00, 0x10, 0x00])],
     );
     let probe = session.probe().unwrap();
-    let (sdram, work_ram, sram) = (
+    let (sdram, work_ram, save_ram) = (
         probe.address_spaces()[0].0,
         probe.address_spaces()[1].0,
         probe.address_spaces()[2].0,
     );
-    assert_eq!(probe.searchable_spaces(), [sdram, work_ram, sram]);
+    assert_eq!(probe.searchable_spaces(), [sdram, work_ram, save_ram]);
     assert!(probe.editable_spaces().is_empty());
     assert_eq!(probe.memory_len(sdram), Some(0x4_0000));
     assert_eq!(probe.memory_len(work_ram), Some(0x1_0000));
-    assert!(probe.memory_len(sram).is_some_and(|len| len != 0));
+    assert!(probe.memory_len(save_ram).is_some_and(|len| len != 0));
     assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
     let request = MemorySearchRequest {
         space: sdram,
