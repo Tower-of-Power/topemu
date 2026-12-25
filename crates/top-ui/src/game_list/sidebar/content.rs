@@ -614,9 +614,44 @@ impl Panel<'_> {
                 ui.add(egui::Label::new(text::help(line)).wrap());
             }
         }
+        self.other_names(ui, model);
         self.technical(ui, model);
         self.developer_notes(ui, model);
         select_version
+    }
+
+    /// The names of the other releases, and the file that the name shown took
+    /// the place of (ADR-0066 rule N4).
+    fn other_names(&self, ui: &mut Ui, model: &Model<'_>) {
+        if model.names.is_empty() {
+            return;
+        }
+        let details = &model.game.details;
+        let mut rows: Vec<(String, &str)> = model
+            .names
+            .iter()
+            .filter(|name| Some(name.region) != model.name_region)
+            .map(|name| (name.region.label(), name.name.as_str()))
+            .collect();
+        // Inside an archive the title is the name of the member.
+        let file = details
+            .file
+            .as_deref()
+            .filter(|_| details.archive.is_none())
+            .and_then(|file| std::path::Path::new(file).file_name()?.to_str());
+        if !details.built_in {
+            rows.push((t!("library-field-file"), file.unwrap_or(model.source_title)));
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(label, name)| (label.as_str(), Some(*name)))
+            .collect();
+        ui.add_space(space::MD);
+        ui.label(text::label(t!("library-details-names")));
+        details_grid(ui, self.id.with("names grid"), &rows);
     }
 
     /// Codes, paths, hashes and the board, folded under "Technical": closed

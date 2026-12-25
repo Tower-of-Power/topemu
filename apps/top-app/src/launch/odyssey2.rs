@@ -12,7 +12,7 @@ use top_runtime::{
     },
 };
 use top_session::{Odyssey2Session, odyssey2::ODYSSEY2_SWAP_JOYSTICKS_KEY};
-use top_ui::settings::DataFolder;
+use top_ui::{game_list::NameRegion, settings::DataFolder};
 
 use super::{BoardStatus, Launch, Refusal, Staged};
 use crate::{
@@ -81,6 +81,18 @@ fn option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
         .and_then(|game| game.get(name))
         .or_else(|| config.options.get(name))
         .map(String::as_str)
+}
+
+/// The regions whose name a game shows, from the console it is set to
+/// (ADR-0066 rule N2).
+pub(crate) fn name_regions(config: &Config, key: &str) -> &'static [NameRegion] {
+    use NameRegion::{Brazil, Europe, France, Usa};
+    match rt::model(option(config, key, ODYSSEY2_MODEL_KEY)) {
+        rt::Model::Odyssey2 => &[Usa, Europe],
+        rt::Model::VideopacG7000 => &[Europe, Usa],
+        rt::Model::PhilipsC52 => &[France, Europe, Usa],
+        rt::Model::OdysseyBrazil => &[Brazil, Usa, Europe],
+    }
 }
 
 /// Whether The Voice is plugged in for every game or for one.

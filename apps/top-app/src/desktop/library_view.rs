@@ -427,6 +427,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 details: top_ui::game_list::CartridgeDetails {
                     built_in: true,
                     box_contents: entry.box_contents.map(|id| locale.t(id)),
+                    name_regions: super::names::regions(system, &self.config.settings, &entry.key),
+                    names: entry
+                        .names
+                        .iter()
+                        .map(|&(region, id)| top_ui::game_list::RegionName {
+                            region,
+                            name: locale.t(id),
+                        })
+                        .collect(),
                     ..Default::default()
                 },
                 sha1: None,
@@ -483,12 +492,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ));
         }
         self.shell.library.set_report_logs(report_names);
+        self.shell
+            .library
+            .set_database_names(super::names::enabled(&self.config.settings));
         self.shell.library.set_games(games);
         for (id, _) in self.library.listed() {
             if let Some(local) = self.library_data.local(id) {
-                self.shell
-                    .library
-                    .set_cartridge_hashes(id, local.hashes, local.has_saves);
+                super::names::set_local(&mut self.shell.library, &self.config.settings, id, &local);
             }
         }
         self.publish_library_status();
