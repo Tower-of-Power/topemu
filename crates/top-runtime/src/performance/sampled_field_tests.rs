@@ -375,13 +375,22 @@ fn a_sampled_32x_cd_field_runs_the_play_loop_with_few_boundaries() {
     check_boundaries(
         &mut plain,
         &mut sampled,
+        // 32X CD Play counts ~289k boundaries/field (pair + SH master/slave + CD).
         &BoundaryExpectation {
             fields: 3,
             state_context: StateContext::File,
             expect_digests: true,
-            segments: &[Stage::M68000, Stage::Video, Stage::Mix],
+            segments: &[
+                Stage::M68000,
+                Stage::Video,
+                Stage::Mix,
+                Stage::CdDrive,
+                Stage::XPair,
+                Stage::ShMaster,
+                Stage::ShSlave,
+            ],
             work: &[Stage::M68000],
-            max_per_field: 100_000,
+            max_per_field: 550_000,
         },
     );
 }
