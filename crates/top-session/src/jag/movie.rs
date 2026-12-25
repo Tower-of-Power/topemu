@@ -176,7 +176,7 @@ impl JagSession {
             true,
             Some(movie.start),
         )?;
-        self.history.clear();
+        self.forget_rewind();
         self.playback = Some(Playback { movie, cursor: 0 });
         Ok(())
     }
