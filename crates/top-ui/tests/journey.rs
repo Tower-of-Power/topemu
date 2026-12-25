@@ -3597,7 +3597,9 @@ fn recently_played_sits_under_all_games_and_refresh_is_an_icon() {
     let filter = state.node(Role::TextInput, "Filter").1.bounds().unwrap();
     assert!(recent.y0 >= all.y1 - 0.5, "{recent:?} under {all:?}");
     assert!(recent.x1 <= filter.x0, "in the systems sidebar");
-    let refresh = state.node(Role::Button, "Refresh library").1;
+    let refresh = state
+        .node(Role::Button, "Refresh library and clear the search")
+        .1;
     assert!(!refresh.is_disabled());
     let bounds = refresh.bounds().unwrap();
     assert!(bounds.x1 - bounds.x0 < 40., "an icon button: {bounds:?}");
@@ -3615,7 +3617,7 @@ fn library_shortcuts_keep_shared_toolbar_controls_focused() {
         (Role::TextInput, "Filter"),
         (Role::Button, "Recently played"),
         (Role::Button, "Filters"),
-        (Role::Button, "Refresh library"),
+        (Role::Button, "Refresh library and clear the search"),
     ] {
         let table = shelf.frame(vec![]).0;
         let focus = table.action(role, label, Action::Focus);
@@ -3852,7 +3854,11 @@ fn library_filters_and_chips_follow_the_keyboard_focus_order() {
     let closed = shelf.frame(vec![]).0;
     assert!(!closed.shows("Has cheats"));
 
-    let refresh = closed.action(Role::Button, "Refresh library", Action::Focus);
+    let refresh = closed.action(
+        Role::Button,
+        "Refresh library and clear the search",
+        Action::Focus,
+    );
     shelf.frame(vec![refresh]);
     let first = shelf.frame(key(Key::Tab, Modifiers::NONE).into()).0;
     assert_eq!(

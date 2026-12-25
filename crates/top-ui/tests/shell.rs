@@ -2048,7 +2048,9 @@ fn refresh_library_from_toolbar_menu_and_shortcuts() {
     let idle = ShellModel::default();
     let state = script.frame(idle, []);
     // With no folder there is nothing to rescan.
-    let refresh = state.node(Role::Button, "Refresh library").1;
+    let refresh = state
+        .node(Role::Button, "Refresh library and clear the search")
+        .1;
     assert!(refresh.is_disabled());
     assert_eq!(refresh.description(), Some("Add a library folder first."));
     script.shell.library.set_status(LibraryStatus {
@@ -2056,11 +2058,13 @@ fn refresh_library_from_toolbar_menu_and_shortcuts() {
         scanning: false,
     });
     let state = script.frame(idle, []);
-    let refresh = state.node(Role::Button, "Refresh library").1;
+    let refresh = state
+        .node(Role::Button, "Refresh library and clear the search")
+        .1;
     assert!(!refresh.is_disabled());
     assert_eq!(
         script
-            .frame(idle, [state.click("Refresh library")])
+            .frame(idle, [state.click("Refresh library and clear the search")])
             .output
             .commands,
         [ShellCommand::RefreshLibrary]
@@ -2074,7 +2078,7 @@ fn refresh_library_from_toolbar_menu_and_shortcuts() {
         .bounds()
         .unwrap();
     let refresh = state
-        .node(Role::Button, "Refresh library")
+        .node(Role::Button, "Refresh library and clear the search")
         .1
         .bounds()
         .unwrap();
@@ -2102,7 +2106,9 @@ fn refresh_library_from_toolbar_menu_and_shortcuts() {
     });
     let busy = script.press(idle, Key::F5);
     assert!(busy.output.commands.is_empty());
-    let button = busy.node(Role::Button, "Refresh library").1;
+    let button = busy
+        .node(Role::Button, "Refresh library and clear the search")
+        .1;
     assert!(button.is_disabled());
     assert_eq!(button.description(), Some("Scanning library folders."));
     script.frame(idle, [busy.click("View")]);
@@ -2390,7 +2396,7 @@ fn toolbar_and_library_controls_never_overlap_when_narrow() {
         "Recently played",
         "Filters",
         "7 games",
-        "Refresh library",
+        "Refresh library and clear the search",
     ];
     for width in [560, 480, 400, 320] {
         for scanning in [false, true] {
@@ -3237,7 +3243,7 @@ fn list_view_controls_wrap_in_a_narrow_window() {
                 "Table view",
                 "Grid view",
                 "List view",
-                "Refresh library",
+                "Refresh library and clear the search",
             ],
             width,
         );
@@ -3269,7 +3275,7 @@ fn library_controls_stay_on_one_line_at_1000_points() {
         let state = script.frame(ShellModel::default(), []);
         let filter = state.node(Role::Label, "Filter").1.bounds().unwrap();
         let refresh = state
-            .node(Role::Button, "Refresh library")
+            .node(Role::Button, "Refresh library and clear the search")
             .1
             .bounds()
             .unwrap();
@@ -3324,7 +3330,7 @@ fn library_controls_do_not_shift_while_typing_or_scanning_at_1000_points() {
         let measure = |state: &State| {
             let field = filter_node(state).1;
             let refresh = state
-                .node(Role::Button, "Refresh library")
+                .node(Role::Button, "Refresh library and clear the search")
                 .1
                 .bounds()
                 .unwrap();
@@ -5391,6 +5397,10 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         c(ShellCommand::OpenGame),
         c(ShellCommand::OpenWithLibretroCore),
         c(ShellCommand::OpenTape),
+        c(ShellCommand::LinkGameBoys),
+        c(ShellCommand::LinkAtariLynxes),
+        c(ShellCommand::LinkGameBoyAdvances),
+        c(ShellCommand::LinkGameGears(None)),
         c(ShellCommand::TogglePause),
         c(ShellCommand::Reset),
         c(ShellCommand::RewindField),

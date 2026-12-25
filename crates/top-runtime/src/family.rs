@@ -21,13 +21,16 @@ use std::{collections::BTreeSet, ptr};
 use top_content::Family;
 use top_host_api::{
     DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl, SaveId,
+    controls::ControlSpec,
     saves::{SaveForm, SaveOwner},
 };
 
-use crate::save_names;
+use crate::{input::HostSource, save_names};
 
+mod a8;
 mod channelf;
 mod coleco;
+mod gamecom;
 mod intv;
 mod n64;
 mod odyssey;
@@ -35,11 +38,14 @@ mod psx;
 mod vb;
 
 pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES};
+pub(crate) use vb::SAVES as VB_SAVES;
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
+    (Family::Atari8Bit, &a8::Atari8Bit),
     (Family::Channelf, &channelf::Channelf),
     (Family::Coleco, &coleco::ColecoVision),
+    (Family::Gamecom, &gamecom::Gamecom),
     (Family::Intellivision, &intv::Intellivision),
     (Family::N64, &n64::N64),
     (Family::Odyssey, &odyssey::Odyssey),
@@ -50,6 +56,17 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
 pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.
     fn ports(&self) -> &'static [PortDecl];
+
+    /// Defaults that a family preserves from its earlier desktop controls.
+    fn control_defaults(
+        &self,
+        _path: DevicePath,
+        _device: &DeviceControls,
+        _control: &ControlSpec,
+        _first_of_kind: bool,
+    ) -> Option<Vec<HostSource>> {
+        None
+    }
 
     /// Every save medium that its machines can have, one row for each physical
     /// part. A start answers which of them it has. The first of several rows

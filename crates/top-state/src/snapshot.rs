@@ -306,6 +306,8 @@ pub struct Slot<S: Stateful> {
     /// Bytes of the last undo record. The next one is often as long.
     record_len: usize,
     blocks: Vec<Image>,
+    /// What the slot held at the cut that [`Self::hold`] keeps.
+    held: Option<undo::Held<S>>,
     cursor: Cursor,
     identity: [u8; 16],
     behaviour_epoch: u32,
@@ -332,6 +334,7 @@ impl<S: Stateful> Slot<S> {
             wire: Vec::new(),
             record_len: 0,
             blocks,
+            held: None,
             cursor: Cursor::default(),
             identity: machine.identity,
             behaviour_epoch: machine.behaviour_epoch,
@@ -376,20 +379,19 @@ pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     slot.check(machine)?;
     machine.sys.save_scalars(&mut slot.scalars);
     slot.wire.clear();
-    let mut images = slot.blocks.iter_mut();
+    let mut held = slot.held.as_mut();
+    let mut images = slot.blocks.iter_mut().enumerate();
     machine.sys.blocks(|b| {
-        let image = images.next().expect("slot layout checked");
-        for (page, (src, dst)) in b
-            .data
-            .chunks(PAGE)
-            .zip(image.data.chunks_mut(PAGE))
-            .enumerate()
-        {
+        let (block, image) = images.next().expect("slot layout checked");
+        for (page, src) in b.data.chunks(PAGE).enumerate() {
             let back = core::mem::take(&mut image.back[page]);
             if back || changed(b, slot.cursor, machine.lineage, page) {
+                if let Some(held) = &mut held {
+                    held.keep(undo::Place { block, page }, image);
+                }
                 image.origin[page] = b.stamp[page] == 0;
                 if !image.origin[page] {
-                    dst.copy_from_slice(src);
+                    image.data[page * PAGE..][..src.len()].copy_from_slice(src);
                 }
             }
         }
@@ -1232,6 +1234,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_held_cut_keeps_its_scalars_outside_the_slot() {
+        let pointers = size_of::<(Time, Box<[Scalars]>, alloc::collections::BTreeMap<u8, u8>)>();
+        assert_eq!(size_of::<undo::Held<Machine>>(), pointers);
+    }
+
     /// A block of zeros, and one with a base image that is not zero.
     fn origin_blocks() -> [fn() -> MemBlock; 2] {
         [
@@ -1453,9 +1461,23 @@ mod tests {
                     records.push(save_with_undo(&mut live, &mut mirror).unwrap());
                     copies.push((positional_image(&live), root));
                     assert_eq!(hash_slot(&mirror).unwrap().root, root);
+                    // Recovery points between two kept cuts (M2).
+                    if round % 2 == 1 {
+                        mirror.hold();
+                        for _ in 0..round % 5 {
+                            step_machine(&mut live, &mut state);
+                            save(&mut live, &mut mirror).unwrap();
+                            let point = fresh_hash(&mut live);
+                            step_machine(&mut live, &mut state);
+                            load(&mut live, &mut mirror).unwrap();
+                            assert_eq!(fresh_hash(&mut live), point);
+                        }
+                    }
                 }
                 // The machine runs on, and then goes back further than that.
                 step_machine(&mut live, &mut state);
+                mirror.release();
+                assert_eq!(hash_slot(&mirror).unwrap().root, copies.last().unwrap().1);
                 let steps = (round * 5 % 11).min(records.len());
                 let mut taken = records.split_off(records.len() - steps);
                 copies.truncate(copies.len() - steps);

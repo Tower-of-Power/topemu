@@ -118,7 +118,7 @@ pub(crate) fn listing(text: &str) -> Result<Listing, String> {
     parse_listing(text, false)
 }
 
-pub(super) fn a7800_listing(text: &str) -> Result<Listing, String> {
+pub(crate) fn relocated_listing(text: &str) -> Result<Listing, String> {
     parse_listing(text, true)
 }
 
