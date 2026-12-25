@@ -599,6 +599,44 @@ fn uneven_fields_at_full_speed_never_move_the_band_or_drop_audio() {
     }
 }
 
+/// A 60.0988 Hz console on a 60 Hz display runs at 99.84 % for good. Fill
+/// control covers that alone.
+#[test]
+fn a_console_locked_to_a_slower_display_keeps_its_pitch() {
+    const PER_FIELD: f64 = 48_000.0 / 60.098_8;
+    const REFRESH: Duration = Duration::from_nanos(16_666_667);
+    let samples = vec![[4000, -3000]; 801];
+    for pull in PULL_SIZES {
+        let mut play = Loop::new(pull);
+        let mut produced = 0;
+        for field in 1..=60 * 60_u32 {
+            // The field is ready 7.8 ms after the refresh.
+            play.now = REFRESH * field + ms(78);
+            let mut end = produced;
+            while f64::from(end) < PER_FIELD * f64::from(field) {
+                end += 1;
+            }
+            play.pcm = pcm(
+                SOURCE_RATE,
+                &samples[..usize::try_from(end - produced).unwrap()],
+            );
+            produced = end;
+            let period = Duration::from_secs(1) * pull / RATE.get();
+            while period * (play.pulls + 1) <= play.now {
+                play.output.pull(&mut play.pull);
+                play.pulls += 1;
+            }
+            play.audio
+                .observe_speed(play.now, Some(60.0 / 60.098_8), false, &play.pcm);
+            play.audio.submit(Some(60.0 / 60.098_8), &play.pcm);
+            let status = play.audio.status();
+            assert_eq!(status.band, AudioBand::Dynamic, "{pull}, field {field}");
+        }
+        let status = play.audio.status();
+        assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}");
+    }
+}
+
 #[test]
 fn one_late_field_changes_nothing() {
     for pull in PULL_SIZES {

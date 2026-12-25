@@ -463,3 +463,201 @@ fn cartridge_clock_reads_sets_and_survives_state_round_trip() {
     assert_eq!(after.time[0], 0x01);
     assert_eq!(after.date_writes(), 1);
 }
+
+fn pak_read_frame(address: u16) -> [u8; 39] {
+    let mut frame = [0u8; 39];
+    let [high, low] = top_joybus::address_word(address).to_be_bytes();
+    frame[..5].copy_from_slice(&[3, 33, 0x02, high, low]);
+    frame[38] = 0xfe;
+    frame
+}
+
+fn pak_write_frame(address: u16, value: u8) -> [u8; 39] {
+    let mut frame = [0u8; 39];
+    let [high, low] = top_joybus::address_word(address).to_be_bytes();
+    frame[..5].copy_from_slice(&[35, 1, 0x03, high, low]);
+    frame[36] = value;
+    frame[38] = 0xfe;
+    frame
+}
+
+fn pif_frame(frame: &[u8]) -> [u8; 64] {
+    let mut ram = [0u8; 64];
+    ram[..frame.len()].copy_from_slice(frame);
+    ram[0x3f] = 1;
+    ram
+}
+
+fn si_dma(program: &mut Program, sent: u32, answer: u32) {
+    program.store(0x0480_0000, sent);
+    program.store(0x0480_0010, 0x1fc0_07c0);
+    program.wait(0x0480_0018, 3);
+    program.store(0x0480_0000, answer);
+    program.store(0x0480_0004, 0x1fc0_07c0);
+    program.wait(0x0480_0018, 3);
+}
+
+fn synthetic_gb_cart() -> (top_core::gb::cart::GbCart, Vec<u8>) {
+    use top_core::gb::cart::{GbCart, GbCartConfig, MapperKind};
+    use top_state::MemId;
+
+    // Synthetic 32 KiB Game Boy ROM-only cartridge with no copyrighted logo.
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x0100..0x0104].copy_from_slice(&[0x00, 0xc3, 0x50, 0x01]);
+    for (idx, byte) in rom[0x0104..0x0134].iter_mut().enumerate() {
+        *byte = u8::try_from(idx).unwrap_or(0) ^ 0x5a;
+    }
+    let title = b"TOPEMU TPAK";
+    rom[0x0134..0x0134 + title.len()].copy_from_slice(title);
+    rom[0x0147] = 0x00; // ROM ONLY
+    rom[0x0148] = 0x00; // 32 KiB
+    rom[0x0149] = 0x00; // no RAM
+    let mut checksum = 0u8;
+    for &byte in &rom[0x0134..=0x014c] {
+        checksum = checksum.wrapping_sub(byte).wrapping_sub(1);
+    }
+    rom[0x014d] = checksum;
+    let header_copy = rom[0x0100..0x0160].to_vec();
+    let config = GbCartConfig {
+        mapper: MapperKind::RomOnly,
+        rom_banks: 2,
+        ram_bytes: 0,
+        battery: false,
+        cgb_flag: 0,
+        header_checksum: checksum,
+        menu_at_start: false,
+    };
+    let cart = GbCart::with_config(
+        config,
+        rom.into_boxed_slice(),
+        None,
+        MemId {
+            path: [8, 1, 2, 0],
+            key: 1,
+        },
+    )
+    .unwrap();
+    (cart, header_copy)
+}
+
+#[test]
+fn transfer_pak_reads_game_boy_header() {
+    use crate::POWER_ON;
+
+    let (cart, header_copy) = synthetic_gb_cart();
+
+    // 10 Joybus frames stored in the test cartridge at 0x1000..0x1280.
+    let frames = [
+        // 0. Info (0x00) on port 0 announces the newly mounted Transfer Pak (0x03).
+        pif_frame(&[1, 3, 0x00, 0, 0, 0, 0xfe]),
+        // 1. Power on Transfer Pak (0x84 to 0x8000).
+        pif_frame(&pak_write_frame(0x8000, POWER_ON)),
+        // 2. Read power register (0x8000).
+        pif_frame(&pak_read_frame(0x8000)),
+        // 3. Enable GB access mode (0x01 to 0xB000).
+        pif_frame(&pak_write_frame(0xb000, 0x01)),
+        // 4. Read status (0x8D: resetting set).
+        pif_frame(&pak_read_frame(0xb000)),
+        // 5. Read status again (0x89: resetting cleared).
+        pif_frame(&pak_read_frame(0xb000)),
+        // 6. Select bank 0 (0x00 to 0xA000).
+        pif_frame(&pak_write_frame(0xa000, 0x00)),
+        // 7..9. Read Game Boy header across 0xC100, 0xC120, 0xC140 (GB 0x0100..0x015F).
+        pif_frame(&pak_read_frame(0xc100)),
+        pif_frame(&pak_read_frame(0xc120)),
+        pif_frame(&pak_read_frame(0xc140)),
+    ];
+
+    let mut program = Program::default();
+    let base_sent = SENT;
+    let base_answer = 0x6000u32;
+    let frame_bytes = u32::try_from(frames.len() * 64).unwrap();
+    // Copy all Joybus frames from cartridge 0x1000 into RDRAM in one PI DMA.
+    program.store(0x0460_0000, base_sent);
+    program.store(0x0460_0004, 0x1000_1000);
+    program.store(0x0460_000c, frame_bytes - 1);
+    program.wait(0x0460_0010, 3);
+    for index in 0..frames.len() {
+        let offset = u32::try_from(index * 64).unwrap();
+        si_dma(&mut program, base_sent + offset, base_answer + offset);
+    }
+    program.idle();
+
+    let mut cartridge = program.cartridge();
+    for (index, frame) in frames.iter().enumerate() {
+        let start = 0x1000 + index * 64;
+        cartridge[start..start + 64].copy_from_slice(frame);
+    }
+    let mut launch = program.launch();
+    launch.cartridge = cartridge.into();
+    let mut machine = Machine::new(launch).unwrap();
+    machine.board.ram.boot();
+
+    let connector = DevicePath {
+        port: 0,
+        sockets: [CONNECTOR, 0, 0],
+    };
+    let mut sys = N64::start(machine, NonZeroU64::MIN).unwrap();
+    sys.n64_set_controller(PORT, true).unwrap();
+    sys.n64_set_transfer_pak(connector, Some(cart)).unwrap();
+    assert!(sys.machine().has_transfer_pak(connector));
+
+    run_to(&mut sys, 40 * MILLISECOND);
+    let ram = sys.machine().board().ram.bytes();
+
+    // Info reply: controller id 0x0500, status 0x03 (PAK_INSERTED).
+    assert_eq!(ram[base_answer as usize + 3..][..3], [0x05, 0x00, 0x03]);
+    // Power register reads 0x84.
+    let power_read = &ram[base_answer as usize + 0x80 + 5..][..32];
+    assert_eq!(power_read, [POWER_ON; 32]);
+    assert_eq!(
+        ram[base_answer as usize + 0x80 + 37],
+        top_joybus::data_crc(power_read)
+    );
+    // First status read: 0x8D (present | reset_released | resetting | access_mode).
+    assert_eq!(&ram[base_answer as usize + 0x100 + 5..][..32], [0x8d; 32]);
+    // Second status read: 0x89 (resetting cleared).
+    assert_eq!(&ram[base_answer as usize + 0x140 + 5..][..32], [0x89; 32]);
+    // Header blocks match the synthetic Game Boy cartridge byte-for-byte with valid CRCs.
+    for (block, offset) in [0x1c0usize, 0x200, 0x240].into_iter().zip([0usize, 32, 64]) {
+        let data = &ram[base_answer as usize + block + 5..][..32];
+        assert_eq!(data, &header_copy[offset..offset + 32]);
+        assert_eq!(
+            ram[base_answer as usize + block + 37],
+            top_joybus::data_crc(data)
+        );
+    }
+
+    // The cartridge is inspectable while mounted and retrievable on unmount.
+    assert!(sys.machine().transfer_pak_cartridge(connector).is_some());
+    let removed = sys.n64_take_transfer_pak(connector).unwrap();
+    assert!(removed.is_some());
+    assert!(!sys.machine().has_transfer_pak(connector));
+    assert!(sys.machine().transfer_pak_cartridge(connector).is_none());
+}
+
+#[test]
+fn restore_rejects_pak_conflict_with_transfer_pak() {
+    let mut program = Program::default();
+    program.idle();
+    let connector = DevicePath {
+        port: 0,
+        sockets: [CONNECTOR, 0, 0],
+    };
+    let mut sys = N64::start(program.machine(), NonZeroU64::MIN).unwrap();
+    sys.n64_set_controller(PORT, true).unwrap();
+    sys.n64_set_pak(connector, Some(Pak::Rumble)).unwrap();
+
+    let mut scratch = sys.state_scratch();
+    let (bytes, entries) = sys.n64_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = sys.n64_save_file(&mut file, &mut scratch).unwrap();
+
+    let (cart, _) = synthetic_gb_cart();
+    sys.n64_set_transfer_pak(connector, Some(cart)).unwrap();
+    assert!(
+        sys.n64_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .is_err()
+    );
+    assert!(sys.machine().has_transfer_pak(connector));
+}

@@ -2979,14 +2979,8 @@ impl Staged {
         }
     }
 
-    /// The Atari 5200 jacks and how the host drives them, for the input
-    /// sampler of this start.
-    pub(crate) fn a5200_jacks(
-        &self,
-    ) -> Option<(
-        [top_host_api::a5200::Profile; top_runtime::input::A5200_JACKS],
-        [top_runtime::input::A5200Stick; top_runtime::input::A5200_JACKS],
-    )> {
+    /// The controllers in the Atari 5200 jacks of this start.
+    pub(crate) fn a5200_jacks(&self) -> Option<[top_host_api::a5200::Profile; a5200::JACKS]> {
         match &self.launch {
             Launch::A5200(start) => Some(start.jacks()),
             _ => None,

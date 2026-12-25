@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The dead zone and the recorded travel of a host stick.
 
+/// The controllers that have sticks and triggers here.
+pub(super) const PADS: usize = 4;
+
+/// Host sticks as `[left x, left y, right x, right y]` per controller slot,
+/// positive to the right and down.
+pub type Sticks = [[i16; 4]; PADS];
+
+/// Host triggers as `[left, right]` per controller slot, from 0 at rest to
+/// `i16::MAX`.
+pub type Triggers = [[i16; 2]; PADS];
+
+/// The dead zone used until the player changes it, in percent of travel.
+pub const STICK_DEAD_ZONE: u8 = 15;
+
 /// The travel recorded for one host stick.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StickCalibration {
@@ -77,5 +91,30 @@ impl StickCalibration {
         }
         let scale = (reach - dead) / (1.0 - dead) / reach;
         [(x * scale).clamp(-1.0, 1.0), (y * scale).clamp(-1.0, 1.0)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::float_cmp)] // The ends and the centre are exact values.
+    fn calibration_round_trips_and_rejects_a_short_travel() {
+        let calibration = StickCalibration {
+            centre: [100, -200],
+            min: [-30_000, -31_000],
+            max: [29_000, 32_000],
+        };
+        assert_eq!(
+            StickCalibration::from_setting(&calibration.to_setting()),
+            Some(calibration)
+        );
+        assert_eq!(
+            StickCalibration::from_setting("0,0,-100,-100,100,100"),
+            None
+        );
+        assert_eq!(StickCalibration::from_setting("junk"), None);
+        assert_eq!(calibration.shape([29_000, -200], 0), [1.0, 0.0]);
     }
 }

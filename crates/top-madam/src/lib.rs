@@ -1305,9 +1305,9 @@ pub use cel::{
     CEL_PACKED_TRANSPARENT_PKT_B_TICKS, CEL_PIXEL_READ_B_TICKS, CEL_PIXEL_WRITE_B_TICKS,
     CEL_TRANSPARENT_B_TICKS, CelCommitOutcome, CelCornerEngineMode, CelDraw, CelEndRecord,
     CelFbRead, CelFetchRecord, CelFetchWord, CelPacketMode, CelPhase, CelPixelCommit, CelRmwState,
-    CelSnapshot, CelTimingPolicy, FAST_CEL_CCB_FETCH_B_TICKS, FAST_CEL_PIXEL_READ_B_TICKS,
-    MAX_CEL_DELAY_B_TICKS, MAX_CEL_FETCH_WORDS, PRIV_CEL_ARITH, PRIV_CEL_RANGE, ccb_flags,
-    cel_corner_engine_mode, cel_ctl0, cel_status, decode_regctl0_width,
+    CelRun, CelSnapshot, CelTimingPolicy, CelWindow, FAST_CEL_CCB_FETCH_B_TICKS,
+    FAST_CEL_PIXEL_READ_B_TICKS, MAX_CEL_DELAY_B_TICKS, MAX_CEL_FETCH_WORDS, PRIV_CEL_ARITH,
+    PRIV_CEL_RANGE, ccb_flags, cel_corner_engine_mode, cel_ctl0, cel_status, decode_regctl0_width,
 };
 pub use matrix::{
     MATRIX_BIGNUM_NEG, MATRIX_BIGNUM_POS, MAX_MATRIX_DELAY_B_TICKS, MatrixPhase, MatrixSnapshot,
@@ -1342,6 +1342,10 @@ pub const WINDOW_SIZE: u32 = 0x800;
 pub struct Madam {
     state: MadamState,
     cel_timing: CelTimingPolicy,
+    /// Whether the CEL shape may have changed since the engine took up its
+    /// current quad. Only saves work, so no state holds it: a loaded machine
+    /// starts with `true`.
+    shape_moved: bool,
 }
 
 impl Madam {
@@ -1360,6 +1364,7 @@ impl Madam {
         Self {
             state: MadamState::power_on(revision),
             cel_timing,
+            shape_moved: false,
         }
     }
 
@@ -1394,7 +1399,11 @@ impl Madam {
         cel_timing: CelTimingPolicy,
     ) -> Result<Self, StateError> {
         state.validate()?;
-        Ok(Self { state, cel_timing })
+        Ok(Self {
+            state,
+            cel_timing,
+            shape_moved: true,
+        })
     }
 
     /// Replaces the chip state after validation.
@@ -1405,6 +1414,7 @@ impl Madam {
     pub fn load_state(&mut self, state: MadamState) -> Result<(), StateError> {
         state.validate()?;
         self.state = state;
+        self.shape_moved = true;
         Ok(())
     }
 
