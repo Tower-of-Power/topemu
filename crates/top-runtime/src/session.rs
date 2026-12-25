@@ -12,10 +12,10 @@ use top_host_api::{
     StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
 };
 use top_session::{
-    A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, MediumIdentity,
-    PauseHandle, VerifyGate, WriteAck, guarded_load, inspect_slot, wrap_slot,
+    A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, PauseHandle,
+    VerifyGate, WriteAck, guarded_load, inspect_slot, wrap_slot,
 };
-use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
+use top_workbench::{Console, ReplayLaw};
 
 use crate::{
     launch::{a2600, a5200, a7800, gb, md, odyssey},
@@ -1077,45 +1077,6 @@ impl StateSink for StateBytes {
     }
 }
 
-/// The boot value `straps` of a Mega Drive, which the options leave open when
-/// the region is automatic. The board version, then one byte per flag in
-/// the order written here. A refresh is 0, or 1 and its period and phase (big-endian) and its
-/// wait.
-fn straps(board: top_core::Board) -> Vec<u8> {
-    let top_core::Board {
-        overseas,
-        pal,
-        version,
-        tmss,
-        boot_tmss,
-        tas_work_ram_write,
-        external_refresh,
-        work_refresh,
-        reverse_priority,
-    } = board;
-    let mut out = vec![version];
-    out.extend(
-        [
-            overseas,
-            pal,
-            tmss,
-            boot_tmss,
-            tas_work_ram_write,
-            reverse_priority,
-        ]
-        .map(u8::from),
-    );
-    for refresh in [external_refresh, work_refresh] {
-        out.push(u8::from(refresh.is_some()));
-        if let Some(refresh) = refresh {
-            out.extend(refresh.period.to_be_bytes());
-            out.extend(refresh.phase.to_be_bytes());
-            out.push(refresh.wait);
-        }
-    }
-    out
-}
-
 impl RuntimeSession for DebugSession {
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
@@ -1148,37 +1109,7 @@ impl RuntimeSession for DebugSession {
     }
 
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
-        let cartridge = self.sole_cartridge()?;
-        let firmware = self.firmware();
-        let medium = |role: &str, identity: MediumIdentity| Medium {
-            role: role.into(),
-            scheme: DigestScheme::Sha256,
-            digest: identity.sha256,
-            size: identity.bytes,
-        };
-        let save = self.persisted_save();
-        let durable = (!save.is_empty()).then(|| DurableImage {
-            role: md::SAVE.into(),
-            sha256: Sha256::digest(save).into(),
-            bytes: save.to_vec(),
-        });
-        Some(vec![Console {
-            name: "md".into(),
-            media: vec![medium(md::CARTRIDGE, cartridge)],
-            firmware: [(md::TMSS, firmware.tmss), (md::SVP, firmware.svp)]
-                .into_iter()
-                .filter_map(|(role, identity)| Some(medium(role, identity?)))
-                .collect(),
-            durable: durable.into_iter().collect(),
-            boot: vec![
-                (
-                    md::BOARD.into(),
-                    self.settings().cartridge_board().key.into(),
-                ),
-                ("straps".into(), straps(self.board_straps())),
-            ],
-            ports: Vec::new(),
-        }])
+        md::console(self).map(|console| vec![console])
     }
 
     fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {

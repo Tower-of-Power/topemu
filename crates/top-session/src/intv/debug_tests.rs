@@ -4,8 +4,8 @@ use core::num::NonZeroU64;
 
 use top_core::intv::{BoardProfile, Firmware, Model, VideoStandard};
 use top_host_api::{
-    CoreSession, FrameOutputs, IntvSticWindow, PcmBatch, ResetKind, RunControl, RunOutcome,
-    VideoOut,
+    CoreSession, FrameOutputs, IntvSoundLevel, IntvSticWindow, PcmBatch, ResetKind, RunControl,
+    RunOutcome, VideoOut,
 };
 
 use super::*;
@@ -467,4 +467,74 @@ fn the_video_chip_is_shown_as_it_stands() {
     stop(&mut session);
     let later = session.intv_ext().unwrap().intv_stic().unwrap().frame;
     assert!(later.cycle > 0);
+}
+
+#[test]
+fn the_sound_chip_is_shown_in_machine_address_order() {
+    // Write tone A period = $00FE (254) via $01F0/$01F4, noise = 9 via $01F9,
+    // R7 = $38 (all three tones enabled, noise disabled, ports input) via $01F8,
+    // channel A fixed 15 via $01FB, channel B env/2 via $01FC, envelope shape
+    // $0E via $01FA, then halt.
+    let program: &[u16] = &[
+        0x02b8, 0x00fe, 0x0240, 0x01f0, // MVII #$FE, R0; MVO R0, $01F0 (R0)
+        0x02b8, 0x0000, 0x0240, 0x01f4, // MVII #$00, R0; MVO R0, $01F4 (R1)
+        0x02b8, 0x0038, 0x0240, 0x01f8, // MVII #$38, R0; MVO R0, $01F8 (R7)
+        0x02b8, 0x0009, 0x0240, 0x01f9, // MVII #$09, R0; MVO R0, $01F9 (R6)
+        0x02b8, 0x000e, 0x0240, 0x01fa, // MVII #$0E, R0; MVO R0, $01FA (R13)
+        0x02b8, 0x000f, 0x0240, 0x01fb, // MVII #$0F, R0; MVO R0, $01FB (R8)
+        0x02b8, 0x0020, 0x0240, 0x01fc, // MVII #$20, R0; MVO R0, $01FC (R9)
+        0x0000, // HLT
+    ];
+    let mut executive = vec![0; 4096];
+    executive[..program.len()].copy_from_slice(program);
+    let mut session = IntvSession::boot(
+        IntvBoot {
+            profile: BoardProfile {
+                model: Model::MasterComponent,
+                video: VideoStandard::Ntsc,
+                voice: false,
+                ecs: false,
+            },
+            firmware: Firmware {
+                executive: executive.into(),
+                grom: vec![0; 2048].into(),
+                extension: None,
+            },
+            cartridge: None,
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let cold = session.intv_ext().unwrap().intv_sound().unwrap();
+    assert_eq!(cold.main.base_address, 0x01f0);
+    assert_eq!(cold.main.channels[0].period, 4096);
+    assert_eq!((cold.main.port_a, cold.main.port_b), (0xff, 0xff));
+
+    // Run up to HLT at $101C (28 words = 14 two-word instructions) so every PSG write lands.
+    session.set_rule(breakpoint(0x101c)).unwrap();
+    stop(&mut session);
+    let view = session.intv_ext().unwrap().intv_sound().unwrap();
+    let psg = view.main;
+    assert_eq!(psg.registers[0], 0xfe);
+    assert_eq!(psg.registers[4], 0x00);
+    assert_eq!(psg.registers[8], 0x38);
+    assert_eq!(psg.registers[9], 0x09);
+    assert_eq!(psg.registers[10], 0x0e);
+    assert_eq!(psg.registers[11], 0x0f);
+    assert_eq!(psg.registers[12], 0x20);
+    assert_eq!(psg.registers[14], 0xff);
+    assert_eq!(psg.registers[15], 0xff);
+    assert_eq!(psg.channels[0].period, 254);
+    assert_eq!(psg.channels[0].pitch_millihz, 440_397);
+    assert!(psg.channels[0].tone_enabled);
+    assert!(!psg.channels[0].noise_enabled);
+    assert_eq!(psg.channels[0].level, IntvSoundLevel::Fixed(15));
+    assert_eq!(psg.channels[1].period, 4096);
+    assert_eq!(psg.channels[1].level, IntvSoundLevel::Envelope { shift: 1 });
+    assert_eq!((psg.noise_raw_period, psg.noise_period), (9, 9));
+    assert_eq!(psg.envelope_shape, 0x0e);
+    assert!(psg.envelope_rising);
+    assert!(!psg.envelope_holding);
+    // Reading has no side effects.
+    assert_eq!(session.intv_ext().unwrap().intv_sound().unwrap(), view);
 }

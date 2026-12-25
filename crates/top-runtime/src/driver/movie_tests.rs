@@ -26,6 +26,7 @@ mod gb;
 mod gb_link;
 pub(crate) mod light;
 mod lynx;
+mod md_compositions;
 mod mixed;
 mod odyssey;
 mod pce;

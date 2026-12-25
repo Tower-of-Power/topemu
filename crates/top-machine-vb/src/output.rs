@@ -216,6 +216,30 @@ impl Sound {
         Some((at / FRAME_PARTS, frame))
     }
 
+    /// Accounts `clocks` processor clocks starting at `clock`, with
+    /// [`Self::held`] held constant across the interval.
+    pub(crate) fn advance_many(
+        &mut self,
+        clock: u64,
+        clocks: u32,
+        mut emit: impl FnMut(u64, [i16; 2]),
+    ) {
+        let mut at = clock * CLOCK_PARTS;
+        let mut parts = u64::from(clocks) * CLOCK_PARTS;
+        while parts != 0 {
+            let left = FRAME_PARTS - at % FRAME_PARTS;
+            if parts < left {
+                self.fill(parts);
+                return;
+            }
+            self.fill(left);
+            let frame = self.close();
+            emit(at / FRAME_PARTS, frame);
+            at += left;
+            parts -= left;
+        }
+    }
+
     fn fill(&mut self, parts: u64) {
         let parts = u32::try_from(parts).unwrap_or(0);
         for (area, held) in self.area.iter_mut().zip(self.held) {

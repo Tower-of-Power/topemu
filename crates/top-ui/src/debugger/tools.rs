@@ -21,6 +21,7 @@ mod gba;
 mod guest_faults;
 mod huc6270;
 mod inspection;
+mod intv_sound;
 mod intv_stic;
 pub(super) mod jag;
 mod jag_metrics;
@@ -59,6 +60,8 @@ pub(super) mod tdo_audio;
 pub(super) mod tdo_portfolio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
+mod vb_hardware;
+mod vb_sound;
 mod vb_video;
 mod watch_list;
 pub(super) mod ym2610;
@@ -139,6 +142,10 @@ pub(super) enum Panel {
     Odyssey2Picture,
     /// The frame buffers, worlds, objects and registers of the Virtual Boy.
     VbVideo,
+    /// The VSU sound channels, sweep, noise and wave/modulation tables.
+    VbSound,
+    /// The Virtual Boy timer, game pad port, link port, wait control and interrupts.
+    VbHardware,
     PceAudio,
     PceCd,
     PceTiming,
@@ -182,6 +189,8 @@ pub(super) enum Panel {
     /// An Atari Jaguar viewer, registered in [`jag`].
     /// The Intellivision video chip.
     Intv(intv_stic::Page),
+    /// The Intellivision sound chip.
+    IntvSound,
     Jag(jag::Page),
 }
 
@@ -342,6 +351,8 @@ pub(super) enum Data {
         rule: Option<top_host_api::Rule>,
     },
     VbVideo(Option<Box<top_host_api::VbVideoView>>),
+    VbSound(Option<Box<top_host_api::VbSoundView>>),
+    VbHardware(Option<Box<top_host_api::VbHardwareView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
     PceTiming(Box<top_host_api::PceTimingView>),
@@ -414,6 +425,7 @@ pub(super) enum Data {
     },
     A7800Audio(Box<top_host_api::A7800AudioView>),
     Intv(Option<Box<top_host_api::IntvSticView>>),
+    IntvSound(Option<Box<top_host_api::IntvSoundView>>),
     Jag(jag::Data),
 }
 
@@ -569,6 +581,8 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.vb_ext().is_some() {
         panels.push(Panel::VbVideo);
+        panels.push(Panel::VbSound);
+        panels.push(Panel::VbHardware);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -618,6 +632,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::A7800Audio);
     }
     panels.extend(intv_stic::pages(probe).map(Panel::Intv));
+    if probe.intv_ext().is_some() {
+        panels.push(Panel::IntvSound);
+    }
     panels.extend(jag::pages(probe).map(Panel::Jag));
     panels
 }
@@ -950,6 +967,8 @@ impl Request {
                 }
             }
             Panel::VbVideo => Data::VbVideo(probe.vb_ext()?.vb_video().ok().map(Box::new)),
+            Panel::VbSound => Data::VbSound(probe.vb_ext()?.vb_sound().ok().map(Box::new)),
+            Panel::VbHardware => Data::VbHardware(probe.vb_ext()?.vb_hardware().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Gtia => Data::Gtia {
                 view: probe.gtia_view().ok().map(Box::new),
@@ -1129,6 +1148,7 @@ impl Request {
             Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
             Panel::A7800Audio => Data::A7800Audio(Box::new(probe.a7800_audio().ok()?)),
             Panel::Intv(_) => Data::Intv(probe.intv_ext()?.intv_stic().ok().map(Box::new)),
+            Panel::IntvSound => Data::IntvSound(probe.intv_ext()?.intv_sound().ok().map(Box::new)),
             Panel::Jag(page) => Data::Jag(jag::capture(probe, page, self.jag)),
         })
     }
@@ -1225,6 +1245,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::SnesAudio, None),
             (Panel::Hardware, Some(ngp::Page::Sound)),
             (Panel::Sound, None),
+            (Panel::IntvSound, None),
         ],
     };
     choices
@@ -1457,6 +1478,8 @@ impl Tools {
                 (Panel::Odyssey2Video, "debug-odyssey2-video"),
                 (Panel::Odyssey2Picture, "debug-odyssey2-picture"),
                 (Panel::VbVideo, "debug-vb-video"),
+                (Panel::VbSound, "debug-vb-sound"),
+                (Panel::VbHardware, "debug-vb-hardware"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -1466,6 +1489,13 @@ impl Tools {
                 match panel {
                     Panel::Intv(page) => {
                         ui.selectable_value(&mut self.panel, panel, page.label());
+                    }
+                    Panel::IntvSound => {
+                        ui.selectable_value(
+                            &mut self.panel,
+                            panel,
+                            top_i18n::t!("debug-intv-sound"),
+                        );
                     }
                     Panel::Jag(page) => {
                         ui.selectable_value(&mut self.panel, panel, page.label());
@@ -1839,6 +1869,11 @@ impl Tools {
                 vb_video::show(ui, view.as_deref());
                 None
             }
+            (Panel::VbSound, Data::VbSound(view)) => {
+                vb_sound::show(ui, view.as_deref());
+                None
+            }
+            (Panel::VbHardware, Data::VbHardware(view)) => vb_hardware::show(ui, view.as_deref()),
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (
@@ -1937,6 +1972,10 @@ impl Tools {
             }
             (Panel::Intv(page), Data::Intv(view)) => {
                 self.intv_stic.show(ui, page, view.as_deref());
+                None
+            }
+            (Panel::IntvSound, Data::IntvSound(view)) => {
+                intv_sound::show(ui, view.as_deref());
                 None
             }
             (Panel::Jag(page), Data::Jag(data)) => return self.jag.show(ui, page, data),
