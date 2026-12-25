@@ -62,6 +62,9 @@ pub(crate) enum ProblemKind {
     /// The console the player chose does not have this slot.
     GamecomNoSlot(&'static Slot),
     Odyssey2Firmware(top_runtime::launch::odyssey2::Odyssey2FirmwareError),
+    Odyssey2Speech(top_runtime::launch::odyssey2::SpeechRomError),
+    /// The bytes of a file no Odyssey² cartridge speech ROM can have.
+    Odyssey2SpeechSize(usize),
     IntvFirmware(top_runtime::launch::intv::FirmwareError),
     IntvCartridge(top_content::intv::ContentError),
     PsxFirmware(top_runtime::launch::psx::FirmwareError),
@@ -293,6 +296,10 @@ impl ProblemKind {
                 t!(locale => "error-gamecom-no-slot", slot = locale.t(slot.label))
             }
             Self::Odyssey2Firmware(error) => odyssey2_firmware_text(locale, error),
+            Self::Odyssey2Speech(error) => odyssey2_speech_text(locale, error),
+            Self::Odyssey2SpeechSize(size) => {
+                t!(locale => "error-odyssey2-speech-size", size = size.to_string())
+            }
             Self::IntvFirmware(error) => intv_firmware_text(locale, error),
             Self::PsxFirmware(error) => psx_firmware_text(locale, error),
             Self::PsxNoDisc => t!(locale => "error-psx-no-disc"),
@@ -549,6 +556,34 @@ fn attached_missing_text(locale: &LocaleSnapshot, media: &[(&'static Slot, Mediu
         })
         .collect();
     t!(locale => "error-attached-missing", media = media.join("\n"))
+}
+
+/// The cartridge speech ROM is named by its role, length and content, never
+/// by a file.
+fn odyssey2_speech_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::odyssey2::SpeechRomError,
+) -> String {
+    let slot = locale.t(crate::launch::odyssey2::SLOTS[0].label);
+    let bytes = error.expected_len.to_string();
+    match &error.found {
+        None => t!(
+            locale => "error-odyssey2-speech-missing",
+            slot = slot.as_str(),
+            role = error.role,
+            bytes = bytes,
+            sha1 = error.expected_sha1
+        ),
+        Some((found, sha1)) => t!(
+            locale => "error-odyssey2-speech-wrong",
+            slot = slot.as_str(),
+            role = error.role,
+            bytes = bytes,
+            sha1 = error.expected_sha1,
+            found = found.to_string(),
+            found_sha1 = sha1.as_str()
+        ),
+    }
 }
 
 /// The ROM is named by its length and content, never by a file.
@@ -1136,6 +1171,16 @@ impl Problem {
             firmware_system: Some(top_ui::game_list::System::Odyssey2),
             ..Self::typed(ProblemKind::Odyssey2Firmware(error), "", detail)
         }
+    }
+
+    pub(crate) fn odyssey2_speech(error: top_runtime::launch::odyssey2::SpeechRomError) -> Self {
+        let detail = error.to_string();
+        Self::typed(ProblemKind::Odyssey2Speech(error), "", detail)
+    }
+
+    pub(crate) fn odyssey2_speech_size(size: usize) -> Self {
+        let detail = format!("No Odyssey² cartridge speech ROM has {size} bytes.");
+        Self::typed(ProblemKind::Odyssey2SpeechSize(size), "", detail)
     }
 
     pub(crate) fn channelf_firmware(error: top_runtime::launch::channelf::FirmwareError) -> Self {
@@ -2376,6 +2421,7 @@ pub(crate) mod tests {
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
             ProblemKind::PsxNoDisc,
             ProblemKind::VbCartridge(1025),
+            ProblemKind::Odyssey2SpeechSize(1),
             ProblemKind::AttachedUnreadable(&crate::launch::gamecom::SLOTS[0]),
             ProblemKind::GamecomNoSlot(&crate::launch::gamecom::SLOTS[0]),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Empty),

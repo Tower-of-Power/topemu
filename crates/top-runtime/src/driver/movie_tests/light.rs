@@ -348,3 +348,34 @@ fn measured_light_replays_in_another_window() {
     assert_eq!(player.paused_by(), REPRODUCED);
     assert_eq!(player.driver.session.state_hash().unwrap(), *end);
 }
+
+/// A click on a panel is input like a key: the movie holds the press and its
+/// end, and a playback without a panel does the same.
+#[test]
+fn a_press_on_a_panel_replays() {
+    let clock = VirtualClock::default();
+    let idle = || Some(sweep(0, 640, 480));
+    let mut rig = rig(&clock, Lamp::new(), idle());
+    rig.record();
+    rig.run(1);
+    rig.driver
+        .command(Command::SetControl {
+            path: PORT,
+            control: "trigger",
+            value: 1,
+        })
+        .unwrap();
+    rig.run(20);
+    let end = rig.driver.session.state_hash().unwrap();
+    let movie = rig.stop();
+    let mut player = super::rig(&clock, Lamp::new(), idle());
+    player.play(&movie).unwrap();
+    assert_eq!(player.paused_by(), REPRODUCED);
+    assert_eq!(player.driver.session.state_hash().unwrap(), end);
+
+    // Without the click, the same fields end elsewhere.
+    let mut other = super::rig(&clock, Lamp::new(), idle());
+    other.record();
+    other.run(21);
+    assert_ne!(other.driver.session.state_hash().unwrap(), end);
+}

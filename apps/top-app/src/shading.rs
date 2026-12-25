@@ -1148,7 +1148,7 @@ pub(crate) fn interlace_chosen(
         Some(
             System::MegaDrive | System::MegaCd | System::S32x | System::X32Cd | System::MegaLd,
         ) => (top_session::INTERLACE_KEY, Interlace::Bob),
-        Some(System::Tdo) => (INTERLACE_TDO, Interlace::Single),
+        Some(System::Tdo) => (INTERLACE_TDO, Interlace::Weave),
         Some(System::Snes) => (INTERLACE_SNES, Interlace::Weave),
         _ => return Interlace::Single,
     };
