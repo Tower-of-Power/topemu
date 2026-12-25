@@ -102,7 +102,7 @@ pub fn files(card: &[u8; CARD_LEN]) -> impl Iterator<Item = CardFile<'_>> {
 }
 
 /// The number of blocks from the one with this directory frame on.
-fn chain(card: &[u8; CARD_LEN], mut frame: &[u8]) -> u8 {
+fn chain<'a>(card: &'a [u8; CARD_LEN], mut frame: &'a [u8]) -> u8 {
     let mut blocks = 1;
     let mut seen = 0_u16;
     while blocks < FILE_BLOCKS {
@@ -125,7 +125,15 @@ fn chain(card: &[u8; CARD_LEN], mut frame: &[u8]) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
+    use std::{boxed::Box, vec, vec::Vec};
+
     use super::*;
+
+    fn filled(byte: u8) -> Box<[u8; CARD_LEN]> {
+        vec![byte; CARD_LEN].into_boxed_slice().try_into().unwrap()
+    }
 
     fn seal(card: &mut [u8; CARD_LEN], frame: usize) {
         let frame = &mut card[frame * FRAME_LEN..][..FRAME_LEN];
@@ -144,7 +152,7 @@ mod tests {
     }
 
     fn formatted() -> Box<[u8; CARD_LEN]> {
-        let mut card = Box::new([0; CARD_LEN]);
+        let mut card = filled(0);
         card[..2].copy_from_slice(b"MC");
         seal(&mut card, 0);
         for block in 1..=15 {
@@ -161,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_new_card_and_a_formatted_one_are_told_apart() {
-        let new = [0; CARD_LEN];
+        let new = filled(0);
         assert!(!is_formatted(&new));
         assert_eq!(files(&new).count(), 0);
         let card = formatted();
@@ -224,7 +232,7 @@ mod tests {
         seal(&mut card, 9);
         assert_eq!(files(&card).count(), 3);
         // No contents make it fail.
-        assert!(files(&[0xff; CARD_LEN]).next().is_none());
-        assert_eq!(free_blocks(&[0xff; CARD_LEN]), 0);
+        assert!(files(&filled(0xff)).next().is_none());
+        assert_eq!(free_blocks(&filled(0xff)), 0);
     }
 }
