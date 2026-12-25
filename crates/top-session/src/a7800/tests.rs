@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use top_core::{
-    SubmitError,
     a7800::A7800StateExt,
     cartridge::a7800::{Controller, Region},
 };
@@ -246,7 +245,7 @@ fn a_controller_swap_applies_live_and_auto_restores() {
                 edge: original.cut().edge + 2,
                 ..original.cut()
             },
-            HostEventKind::AtariDriving {
+            &HostEventKind::AtariDriving {
                 port: 0,
                 steps: 1,
                 fire: true,
@@ -1420,7 +1419,7 @@ mod claims {
             |s| {
                 run(s);
             },
-            |s| s.submit_input(s.cut(), pad(1)).unwrap(),
+            |s| s.submit_input(s.cut(), &pad(1)).unwrap(),
             |s| {
                 let bytes = s.save_bytes(StateContext::File).unwrap();
                 s.load_bytes(StateContext::File, &bytes).unwrap();

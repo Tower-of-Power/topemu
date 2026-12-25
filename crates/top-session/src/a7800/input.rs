@@ -186,18 +186,18 @@ impl A7800Session {
             edge: cut.edge + 1,
             ..cut
         };
-        self.submit_input(at, event).map_err(event_error)
+        self.submit_input(at, &event).map_err(event_error)
     }
 
     /// Queue input in the resolved board profile at an exclusive reference edge.
     ///
     /// # Errors
     /// Refuses a foreign or past edge, a mismatched device or a full queue.
-    pub fn submit_input(&mut self, at: Time, event: HostEventKind) -> Result<(), SubmitError> {
+    pub fn submit_input(&mut self, at: Time, event: &HostEventKind) -> Result<(), SubmitError> {
         if self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify) {
             return Err(SubmitError::Invalid);
         }
-        let input = board_input(&event)?;
+        let input = board_input(event)?;
         let accepted_at = self.cut();
         self.system.a7800_submit_input(at, input)?;
         self.input_submitted = true;

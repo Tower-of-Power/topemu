@@ -703,18 +703,20 @@ fn compat_settings(
             _ => return Err(ReplayLaunchError::Unsupported),
         };
     }
-    let mut settings = A2600Settings::default();
-    settings.config.scheme = scheme;
-    settings.config.standard = match region {
-        Region::Ntsc => VideoStandard::Ntsc,
-        Region::Pal => VideoStandard::Pal,
+    let config = top_core::a2600::Config {
+        scheme,
+        standard: match region {
+            Region::Ntsc => VideoStandard::Ntsc,
+            Region::Pal => VideoStandard::Pal,
+        },
+        controllers: mapped,
+        seed,
+        left_difficulty_a: difficulty_a[0],
+        right_difficulty_a: difficulty_a[1],
+        ..top_core::a2600::Config::default()
     };
-    settings.config.controllers = mapped;
-    settings.config.seed = seed;
-    settings.config.left_difficulty_a = difficulty_a[0];
-    settings.config.right_difficulty_a = difficulty_a[1];
+    let mut settings = A2600Settings::new(config);
     settings.forced_standard = forced_standard;
-    settings.patched_rom = false;
     Ok(settings)
 }
 

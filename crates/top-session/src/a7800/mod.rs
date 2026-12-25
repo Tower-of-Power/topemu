@@ -904,7 +904,7 @@ impl CoreSession for A7800Session {
                 Err(EventError::Refused)
             }
             event => self
-                .submit_input(ev.at.unwrap_or_else(|| self.cut()), event)
+                .submit_input(ev.at.unwrap_or_else(|| self.cut()), &event)
                 .map_err(input::event_error),
         }
     }

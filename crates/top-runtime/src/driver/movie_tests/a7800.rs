@@ -289,9 +289,7 @@ fn a_changed_cheat_set_is_recorded_and_replays() {
     let mut rig = rig(&clock, dma(|_| {}), None);
     rig.record();
     rig.run(1);
-    rig.driver
-        .command(Command::SetCheats(patches.clone()))
-        .unwrap();
+    rig.driver.command(Command::SetCheats(patches)).unwrap();
     rig.run(2);
     let end = rig.driver.session.state_hash().unwrap();
     let movie = rig.stop();
