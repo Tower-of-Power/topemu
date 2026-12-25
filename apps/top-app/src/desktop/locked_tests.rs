@@ -270,7 +270,8 @@ fn status_bars(app: &mut Desktop) -> [Vec<String>; 2] {
         scale: 1.,
         focused: true,
     };
-    let (frame, _, _) = app.layout(input, false, Vec::new());
+    let (mut frame, _, _) = app.layout(input, false, Vec::new());
+    frame.textures.clear();
     let tree = frame.accessibility.expect("a tree");
     let mut bars = [Vec::new(), Vec::new()];
     for (_, node) in &tree.nodes {
