@@ -26,6 +26,72 @@ fn start(app: &mut Desktop, folder: &Path, clock: &str) {
     app.open(&path).unwrap();
 }
 
+/// Two games on one timeline share a date, and then each change of it.
+#[test]
+fn the_same_clock_reaches_both_games_and_waits_for_both() {
+    use top_ui::shell::{CompareCommand as C, Screen, SlotNumber};
+    let scratch = Scratch::new("game-clock-same");
+    let mut app = desktop(&scratch.0.join("config"));
+    start(&mut app, &scratch.0, "on");
+    let mut rom = vec![0; 0x400];
+    rom[..4].copy_from_slice(&0xeaff_fffe_u32.to_le_bytes());
+    rom[0x200] = 1;
+    let second = write(&scratch.0, "second.gba", &rom);
+    app.open_compare(&top_content::Source::file(&second));
+    let pump = |app: &mut Desktop| {
+        app.refresh_game();
+        app.refresh_compare();
+        events(app);
+    };
+    let send = |app: &mut Desktop, command| {
+        app.bench_command(command, SlotNumber::default()).unwrap();
+    };
+    let same = |app: &Desktop| {
+        let locked = app.compare_model().and_then(|model| model.locked);
+        locked.and_then(|locked| locked.same_clock)
+    };
+    let date = |app: &Desktop| match app.clocks.rows.as_deref() {
+        Some([clock]) => match clock.value {
+            ClockValue::Date(Some(date)) => date.seconds(),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    wait_for("both screens", || {
+        pump(&mut app);
+        app.compare.is_some()
+    });
+    send(&mut app, C::LockTime(true));
+    wait_for("both clocks, each on its own", || {
+        pump(&mut app);
+        same(&app) == Some(false) && !app.bench_rejoining()
+    });
+
+    let before = crate::launch::clock::host_now().unwrap().civil().seconds();
+    send(&mut app, C::SameClock(true));
+    app.toggle_clock();
+    wait_for("the time of the host", || {
+        pump(&mut app);
+        same(&app) == Some(true) && date(&app) >= before
+    });
+
+    send(&mut app, C::Wait(Screen::Two, true));
+    wait_for("screen 2 to wait", || {
+        pump(&mut app);
+        app.compare_model().unwrap().sides[1].waiting
+    });
+    app.notice = None;
+    app.change_clock(Action::Change(DevicePath::CONSOLE, ClockAct::Advance(DAY)))
+        .unwrap();
+    wait_for("the refusal", || {
+        pump(&mut app);
+        let notice = app.notice.as_ref().map(|(text, _)| text.as_str());
+        notice == Some(top_i18n::t!("shell-compare-clock-waits").as_str())
+    });
+    assert!(date(&app) < before + DAY, "nothing moved");
+    app.close().unwrap();
+}
+
 fn events(app: &mut Desktop) {
     let mut events = Vec::new();
     game(app).core.drain(&mut events);

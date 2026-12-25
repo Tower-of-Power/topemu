@@ -1,0 +1,38 @@
+family dc "Dreamcast" frame-cut=1
+firmware dc-boot 2097152
+detect game.bin auto dc | plain varied small tmr jag jag-program | dc Declaration
+detect game.bin auto dc | md vectors | refused Ambiguous { first: Dc, second: MegaDrive }
+detect game.bin auto dc | 32x | 32x Header
+detect game.bin auto dc | sms | refused Ambiguous { first: Dc, second: MasterSystem }
+detect game.bin auto dc | gg | refused Ambiguous { first: Dc, second: GameGear }
+detect game.bin auto dc | gb | refused Ambiguous { first: Dc, second: GameBoy }
+detect game.bin auto dc | gbc | refused Ambiguous { first: Dc, second: GameBoyColor }
+detect game.bin auto dc | nes unif | refused Ambiguous { first: Dc, second: Nes }
+detect game.bin auto dc | fds quick-disk | refused Ambiguous { first: Dc, second: Fds }
+detect game.bin auto dc | lynx bll | lynx Header conflict
+detect game.bin auto dc | a78 | a78 Header conflict
+detect game.bin auto dc | cart-a52 | refused Ambiguous { first: Atari5200, second: Dc }
+detect game.bin auto dc | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Dc }
+detect game.bin auto dc | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto dc | ngp | ngp Header
+detect game.bin auto dc | ngpc | ngpc Header
+detect game.bin auto dc | gamecom | gamecom Header conflict
+detect game.bin auto dc | zip | refused Foreign(Archive("ZIP"))
+detect game.bin dc - | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | dc Explicit
+detect game.bin dc - | md vectors sms gg a78 | dc Explicit conflict
+detect game.bin dc - | 32x | refused Ambiguous { first: S32x, second: Dc }
+detect game.bin dc - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin dc - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin dc - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin dc - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin dc - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin dc - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin dc dc | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | dc Explicit
+detect game.bin dc dc | md vectors sms gg a78 | dc Explicit conflict
+detect game.bin dc dc | 32x | refused Ambiguous { first: S32x, second: Dc }
+detect game.bin dc dc | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin dc dc | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin dc dc | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin dc dc | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin dc dc | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin dc dc | zip | refused Foreign(Archive("ZIP"))

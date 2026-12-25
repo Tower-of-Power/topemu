@@ -36,5 +36,8 @@ Seed distinct sentinels in every RAM, register and FIFO, set a pending swap and 
 
 4e-2c models the button as MD front-panel reset plus two local VRES latches. The corrected diagnostic profile routes the master WDT output pulse to the MD reset authority and reports the unresolved reset domain in strict inspection. SRAM and adapter retention beyond the documented hot path still need the captures above.
 
-4f initializes the FIFO length to zero in the cartridge profile. A read
-before the first MD length write reports U-0205 in strict inspection.
+4f initializes the FIFO length and the four DREQ metadata registers
+(`$A15108`–`$A1510E` / `$4008`–`$400E`) to zero in the cartridge profile. A
+read of the length register or of a metadata register before the first MD
+write to that register (or after a reset that clears the FIFO) reports U-0205
+in strict inspection without changing the returned value.

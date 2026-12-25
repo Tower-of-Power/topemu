@@ -4,5 +4,5 @@ system nintendo.vb "Nintendo - Virtual Boy" "Virtual Boy" VB d85464 catalog
 page nintendo.vb shader.nintendo.vb layout=Declared console=- controls=- enhanced-psg=false
 options nintendo.vb vb.3d=left vb.swap_eyes=off vb.tint=red vb.auto_colour=off vb.packs=on shader=off
 bios nintendo.vb
-play vb cheats=None advance=field
+play vb cheats=Some(VirtualBoy) advance=field
 sample vb a.vb 1024 00

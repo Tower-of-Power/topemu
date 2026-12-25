@@ -104,6 +104,7 @@ pub(crate) enum ListedDisc {
     Tdo,
     PcFx,
     Psx,
+    Dc,
     MegaLd,
     PceLd,
     PceCd,
@@ -414,6 +415,7 @@ fn inspect_disc(
             other = match evidence.identification {
                 DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
                 DiscIdentification::Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
+                DiscIdentification::Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
                 _ => None,
             };
         }
@@ -451,11 +453,9 @@ fn listed_disc(identification: top_content::DiscIdentification) -> Option<Listed
         Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
         Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
         Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
+        Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
         Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-        Identified(DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast)
-        | Unidentified
-        | AudioOnly
-        | Empty => None,
+        Identified(DiscFamily::Cdi | DiscFamily::Saturn) | Unidentified | AudioOnly | Empty => None,
     }
 }
 
@@ -662,7 +662,8 @@ const fn disc_system(family: DiscFamily) -> Option<System> {
         DiscFamily::PceCd => System::PcEngineCd,
         DiscFamily::PcFx => System::Pcfx,
         DiscFamily::PlayStation => System::Psx,
-        DiscFamily::Cdi | DiscFamily::Saturn | DiscFamily::Dreamcast => return None,
+        DiscFamily::Dreamcast => System::Dc,
+        DiscFamily::Cdi | DiscFamily::Saturn => return None,
     })
 }
 

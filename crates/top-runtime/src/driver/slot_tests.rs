@@ -216,6 +216,11 @@ fn a_playstation_save_can_be_listed() {
 }
 
 #[test]
+fn a_dreamcast_save_can_be_listed() {
+    assert_listable("Dreamcast", crate::launch::dc::tests::session());
+}
+
+#[test]
 fn a_save_that_the_session_can_list_itself_is_not_changed() {
     let clock = VirtualClock::default();
     let mut driver = driver(&clock, crate::tests::native(None));

@@ -30,6 +30,7 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 
+mod cheats;
 mod colour;
 mod colour_pack;
 mod debug;
@@ -88,6 +89,7 @@ pub struct VbSession {
     /// The frame that a debugger stop interrupted, and its pictures so far.
     partial: Option<(FrameTarget, [av::FieldPrefix; 2])>,
     debugger: debug::Debugger,
+    cheats: top_cheats::Patches,
     digests: Option<FrameDigests>,
     saves: SaveSet,
     devices: Vec<PortDevice>,
@@ -124,6 +126,7 @@ impl VbSession {
             },
             partial: None,
             debugger: debug::Debugger::default(),
+            cheats: top_cheats::Patches::new(),
             digests: None,
             devices: input::devices(),
             options: vb_option_schema(),
@@ -188,6 +191,9 @@ impl VbSession {
     fn run_display_frame(&mut self) -> Result<Option<StopReason>, StopReason> {
         let from = self.cut();
         let open = self.partial.take();
+        if open.is_none() {
+            self.apply_cheats();
+        }
         self.digests = None;
         let next = open.map(|(frame, _)| frame);
         let Some(frame) = next.or_else(|| self.system.vb_frame_target()) else {
@@ -441,6 +447,9 @@ impl CoreSession for VbSession {
             .filter_map(|&key| Some((key.into(), self.value(key)?.into())))
             .collect();
         let mut enhancements = Vec::new();
+        if !self.cheats.is_empty() {
+            enhancements.push(EnhancementClass::MachineAltering);
+        }
         if self.picture.wants_origins() {
             enhancements.push(EnhancementClass::InformedPresentation);
         }

@@ -101,6 +101,7 @@ pub mod exec_atomic;
 pub mod exec_bcd;
 pub mod exec_bit;
 pub mod exec_control;
+pub mod exec_sys;
 pub mod ext;
 pub mod kernel;
 pub mod pending;

@@ -16,6 +16,8 @@ This needs the m68k-elf Binutils 2.44 from `tools/build-x32-binutils.sh`. Keep t
 | `width8`, `width16` | The same program at another bus width. An emulator that ignores the width passes them too |
 | `irq` | 60 video interrupts in 60 fields, without writing `VI` or SR |
 | `irq-default` | The handler that the boot ROM left keeps the program running for 60 fields |
+| `raster` | Writes only an object list and `OLP`; a 16-bit CRY rectangle appears in NTSC and PAL |
+| `tone` | Writes only `LTXD`/`RTXD` sample pairs; checks `SCLK`, `SMODE` and `JOYSTICK` |
 | `refuse-*` | The boot ROM shows its message and never runs the cartridge |
 
 ## Result
@@ -33,4 +35,4 @@ This needs the m68k-elf Binutils 2.44 from `tools/build-x32-binutils.sh`. Keep t
 
 After a refusal all of these stay 0. The video registers cannot be read by a program; a host test has to check them.
 
-Last run: MAME 0.289 with the TopEmu open boot ROM, all pass in NTSC. `handoff`, `irq` and `irq-default` also pass with the region bit forced to PAL. A boot ROM changed to leave a wrong SSP and interrupt mask makes `handoff` report two failures. They have not run on TopEmu's core or on a console.
+Last run: MAME 0.289 with the TopEmu open boot ROM, all pass in NTSC (`handoff`, `irq` and `irq-default` also pass with the region bit forced to PAL). On TopEmu's own core, all 14 cartridges (`handoff`, `flag`, `entry`, `width8`, `width16`, `irq`, `irq-default`, `raster`, `tone`, and the five `refuse-*`) pass in Exact and Play, NTSC and PAL, including start-screen savestate restore (`crates/top-core/tests/jag_open_boot.rs`). They have not run on a console.

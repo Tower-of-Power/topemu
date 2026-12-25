@@ -47,6 +47,7 @@ mod a5200;
 mod a8;
 mod channelf;
 mod coleco;
+mod dc;
 mod gamecom;
 mod intv;
 mod n64;
@@ -64,6 +65,7 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Atari8Bit, &a8::Atari8Bit),
     (Family::Channelf, &channelf::Channelf),
     (Family::Coleco, &coleco::ColecoVision),
+    (Family::Dc, &dc::Dreamcast),
     (Family::Gamecom, &gamecom::Gamecom),
     (Family::Intellivision, &intv::Intellivision),
     (Family::N64, &n64::N64),

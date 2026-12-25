@@ -168,6 +168,12 @@ fn each_precondition_has_its_own_refusal() {
         rig.run(2);
         rig.stop()
     };
+    let zero_turns = {
+        let clock = VirtualClock::default();
+        let mut rig = rig(&clock, reader(), None);
+        rig.record();
+        rig.stop()
+    };
     let mut no_first = movie.clone();
     no_first.anchors.remove(0);
     let tainted = rewritten(&movie, all, |recorder| {
@@ -203,6 +209,10 @@ fn each_precondition_has_its_own_refusal() {
 
     for (movie, expected) in [
         (from_here, MovieRefusal::Verify(VerifyRefusal::Start)),
+        (
+            zero_turns.clone(),
+            MovieRefusal::Verify(VerifyRefusal::Empty),
+        ),
         (no_first, MovieRefusal::Verify(VerifyRefusal::FirstAnchor)),
         (tainted, MovieRefusal::Verify(VerifyRefusal::Taint)),
         (importing, MovieRefusal::Verify(VerifyRefusal::Import)),
@@ -227,6 +237,13 @@ fn each_precondition_has_its_own_refusal() {
     let mut late = rig(&clock, reader(), None);
     late.run(1);
     assert_eq!(refusal(late.verify(&movie)), MovieRefusal::NotAtPowerOn);
+
+    // Zero-turn refusal carries its named reason, and the movie still plays outside the claim.
+    assert_eq!(VerifyRefusal::Empty.to_string(), "nothing to verify");
+    let mut player = rig(&clock, reader(), None);
+    player.play(&zero_turns).unwrap();
+    assert_eq!(player.paused_by(), REPRODUCED);
+    assert_eq!((player.verification(), player.claimed()), (None, false));
 }
 
 #[test]
