@@ -823,7 +823,7 @@ fn pal_and_live_options() {
         "md_aperture=aperture should show the full raster: {aperture_size:?}"
     );
 
-    let mut select = |key: &str, value: &str| {
+    let select = |host: &mut LibretroSession, key: &str, value: &str| {
         host.push_event(HostEvent {
             at: None,
             kind: HostEventKind::Option {
@@ -833,9 +833,9 @@ fn pal_and_live_options() {
         })
         .unwrap();
     };
-    select("md_interlace", "bob");
-    select("md_aperture", "active");
-    select("md_region", "ntsc"); // Applies at the next load.
+    select(&mut host, "md_interlace", "bob");
+    select(&mut host, "md_aperture", "active");
+    select(&mut host, "md_region", "ntsc"); // Applies at the next load.
     let actual = picture(&run(&mut host, PLAY, &mut audio));
     assert_eq!((actual.width, actual.height), (1280, 448));
     let pitch = actual.pitch as usize;
@@ -843,7 +843,7 @@ fn pal_and_live_options() {
         assert_eq!(pair[..pitch], pair[pitch..]);
     }
     assert_eq!(host.av_info().fps, pal_timing);
-    select("md_aperture", "aperture");
+    select(&mut host, "md_aperture", "aperture");
     let full = picture(&run(&mut host, PLAY, &mut audio));
     assert_eq!(full.width, aperture_size.0);
     assert!(
