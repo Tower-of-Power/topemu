@@ -34,6 +34,7 @@ mod colour;
 mod colour_pack;
 mod debug;
 mod depth;
+mod hardware_view;
 mod input;
 mod present;
 mod repaint;
