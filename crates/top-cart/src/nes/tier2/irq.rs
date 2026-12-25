@@ -26,6 +26,12 @@ const MAPPER_91_EDGES: u16 = 64;
 const VRC3_ENABLE_AFTER_ACK: u8 = 1;
 const VRC3_BYTE_MODE: u8 = 4;
 
+/// Waixing `VRC4e` control bits held in [`Irq::width`] (mapper `252`).
+const VRC4_AFTER_ACK: u8 = 1;
+const VRC4_CYCLE_MODE: u8 = 4;
+const VRC4_PRESCALER_PERIOD: u16 = 341;
+const WAIXING_253_DIVIDER: u8 = 114;
+
 /// Side-effect-free peek snapshot of a Tier-2 mapper IRQ counter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tier2IrqDebug {
@@ -125,6 +131,20 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             width: VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK,
             ..Limits::M2
         },
+        252 => Limits {
+            width: VRC4_AFTER_ACK | VRC4_CYCLE_MODE,
+            low: 1,
+            divider: u8::MAX,
+            latch: 255,
+            counter: 255,
+            ..Limits::M2
+        },
+        253 => Limits {
+            divider: WAIXING_253_DIVIDER - 1,
+            latch: 255,
+            counter: 255,
+            ..Limits::M2
+        },
         _ => return None,
     })
 }
@@ -178,6 +198,8 @@ impl Irq {
             && self.counter <= limits.counter
             && (self.delay == 0 || self.has(ENABLED))
             && (!self.has(A12_HIGH) || self.low == 0)
+            && (mapper != 252
+                || (u16::from(self.low) << 8 | u16::from(self.divider)) <= VRC4_PRESCALER_PERIOD)
             && (mapper != 552 || self.flags == x1_017_flags(self.width))
     }
 
@@ -555,6 +577,8 @@ impl Irq {
                 self.counter = self.counter.wrapping_sub(1);
             }
             73 if self.has(ENABLED) => self.tick_vrc3(),
+            252 if self.has(ENABLED) => self.tick_vrc4_252(),
+            253 if self.has(ENABLED) => self.tick_waixing_253(),
             _ => {}
         }
     }
@@ -587,6 +611,78 @@ impl Irq {
             self.flags |= PENDING;
         } else {
             self.counter += 1;
+        }
+    }
+
+    pub(super) fn vrc4_latch_nibble(&mut self, value: u8, high: bool, ack: bool) {
+        let nibble = u16::from(value & 0x0f);
+        self.latch = if high {
+            (self.latch & 0x0f) | (nibble << 4)
+        } else {
+            (self.latch & 0xf0) | nibble
+        };
+        if ack {
+            self.acknowledge();
+        }
+    }
+
+    pub(super) fn vrc4_control(&mut self, value: u8, is_252: bool) {
+        self.acknowledge();
+        self.enable(value & 2 != 0);
+        if is_252 {
+            self.width = value & (VRC4_AFTER_ACK | VRC4_CYCLE_MODE);
+            if value & 2 != 0 {
+                self.counter = self.latch;
+                let [low, high] = VRC4_PRESCALER_PERIOD.to_le_bytes();
+                self.divider = low;
+                self.low = high;
+            }
+        } else {
+            self.counter = self.latch;
+            self.divider = 0;
+        }
+    }
+
+    pub(super) fn vrc4_ack(&mut self, is_252: bool) {
+        self.acknowledge();
+        if is_252 {
+            self.enable(self.width & VRC4_AFTER_ACK != 0);
+        }
+    }
+
+    fn tick_vrc4_252(&mut self) {
+        if self.width & VRC4_CYCLE_MODE == 0 {
+            let mut prescaler = u16::from_le_bytes([self.divider, self.low]);
+            if prescaler > 3 {
+                prescaler -= 3;
+                let [low, high] = prescaler.to_le_bytes();
+                self.divider = low;
+                self.low = high;
+                return;
+            }
+            prescaler += VRC4_PRESCALER_PERIOD - 3;
+            let [low, high] = prescaler.to_le_bytes();
+            self.divider = low;
+            self.low = high;
+        }
+        if self.counter == 0xff {
+            self.counter = self.latch;
+            self.flags |= PENDING;
+        } else {
+            self.counter += 1;
+        }
+    }
+
+    fn tick_waixing_253(&mut self) {
+        self.divider += 1;
+        if self.divider >= WAIXING_253_DIVIDER {
+            self.divider = 0;
+            if self.counter == 0xff {
+                self.counter = self.latch;
+                self.flags |= PENDING;
+            } else {
+                self.counter += 1;
+            }
         }
     }
 }

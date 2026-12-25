@@ -1348,6 +1348,7 @@ mod txc;
 mod unlicensed;
 mod vrc3;
 mod waixing;
+mod waixing_vrc4;
 mod x1_017;
 mod yoko;
 
@@ -1549,6 +1550,7 @@ impl Registers {
                     && self.ram_control <= u8::from(submapper == 1)
             }
             232 => simple && bank <= 3 && self.outer <= 3 && self.chr[0] == 0,
+            252 | 253 => waixing_vrc4::registers_valid(&self, mapper),
             _ => simple && self.valid_latch_board(mapper),
         }
     }
@@ -1962,6 +1964,7 @@ impl Tier2Board {
             16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 159 | 232 => {
                 [false, false, true, true]
             }
+            252 | 253 => [false, false, true, true],
             67 => [false, false, true, true],
             28 => {
                 if regs.ram_control != 0 {
@@ -2201,6 +2204,7 @@ impl Tier2Board {
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
+            252 | 253 => return self.waixing_vrc4_chr_location(slot),
             _ => usize::from(regs.chr[0]) * 8 + slot,
         };
         let ram = self.chr.is_empty()
@@ -2237,6 +2241,7 @@ impl Tier2Board {
     pub const fn chr_bank_size(&self) -> usize {
         match self.config.mapper {
             16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 154 | 159 | 207 | 210 => KIB,
+            252 | 253 => KIB,
             37 | 47 | 95 => KIB,
             112 => KIB,
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => KIB,
@@ -2336,6 +2341,7 @@ impl NesBoardTrait for Tier2Board {
             95 => self.write_namco_tengen(addr, value),
             177 | 240 | 241 => self.write_data_latch(addr, value),
             227 | 242 => self.write_address_latch(addr),
+            252 | 253 => self.write_waixing_vrc4(addr, value),
             _ => self.write_discrete(addr, value),
         }
         None
@@ -2411,8 +2417,9 @@ impl NesBoardTrait for Tier2Board {
         // Banking latches and the EEPROM retain their state.
         self.state.irq = Irq::cold();
         self.state.mmc3.reset_irq();
-        if !matches!(self.config.mapper, 83 | 264) {
-            // The Yoko boards keep their RAM in this field.
+        if !matches!(self.config.mapper, 83 | 252 | 253 | 264) {
+            // The Yoko boards keep their RAM and Waixing VRC4 clones keep
+            // high CHR nibbles in this field.
             self.state.regs.rom_timer = 0;
         }
         if self.config.mapper == 37 {

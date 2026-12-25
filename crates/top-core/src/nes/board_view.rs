@@ -364,6 +364,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (210, _) => "Namco 175/340",
         (232, 1) => "Camerica BF9096A",
         (232, _) => "Camerica BF9096",
+        (252 | 253, _) => "Waixing VRC4e",
         _ => "Tier-2",
     }
 }

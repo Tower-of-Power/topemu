@@ -170,6 +170,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         184 => (1, (16, 16, 32), (4, 32, true)),
         210 => (7, (32, 8, 512), (1, 256, true)),
         232 => (3, (64, 64, 256), (8, 0, false)),
+        252 | 253 => (1, (32, 8, 512), (1, 512, true)),
         _ => return None,
     };
     #[cfg(not(any(feature = "board-exceptions", feature = "identify")))]
@@ -205,7 +206,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 16 | 18 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 137..=139 | 141 | 150 | 152..=154 | 156 | 159 | 172 | 176..=178 | 187 | 189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 242 | 243 | 245 | 250 | 264 | 268 | 518 | 552, _) | (32, 0) | (210, 2)
+        (12 | 16 | 18 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 137..=139 | 141 | 150 | 152..=154 | 156 | 159 | 172 | 176..=178 | 187 | 189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 242 | 243 | 245 | 250 | 252 | 253 | 264 | 268 | 518 | 552, _) | (32, 0) | (210, 2)
     )
 }
 
@@ -238,6 +239,7 @@ pub(in crate::nes) const fn memory_aperture(
         (224 | 268, _) => 8 * KIB,
         (177, _) => 32 * KIB,
         (227 | 240 | 241 | 242, _) => 8 * KIB,
+        (252 | 253, _) => 8 * KIB,
         _ => return None,
     };
     Some((0x6000, 0x2000, capacity))
@@ -270,6 +272,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (191 | 194 | 245, _) => matches!(capacity, 0 | 8192),
         (177, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (227 | 240 | 241 | 242, _) => matches!(capacity, 0 | 8192),
+        (252 | 253, _) => matches!(capacity, 0 | 8192),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
     };
     if !allowed || ram.min(nvram) != 0 {
@@ -296,6 +299,7 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
         (176, 0) => matches!(ram, 0x2000 | 0x8000 | 0x2_0000 | 0x4_0000),
         (176, _) => matches!(ram, 0 | 8192),
         (191 | 194, _) => ram == 2 * KIB,
+        (252 | 253, _) => ram == 2 * KIB,
         (224 | 268, 0) => ram.is_power_of_two() && (8 * KIB..=256 * KIB).contains(&ram),
         (119, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,
