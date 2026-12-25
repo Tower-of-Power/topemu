@@ -438,6 +438,13 @@ passes an offset of 0 and stays at UTC for new clocks. Its documentation says so
 - The Satellaview receiver takes a time of its own (`BsxClockSeed`, UTC seconds,
   also in the fingerprint). It moves with the SNES step: it takes `now`, and leaves
   the fingerprint the same way, with the constant that its default start has today.
+  *Note, 2026-12-25 (with step 6):* the date was in the identity alone, so a state
+  could not tell a machine with another start what time it is. The state now holds it
+  as a small memory block of its own, which only a machine with the receiver has. No
+  frontend starts such a machine yet, so there are no older states to keep.
+- *Note, 2026-12-25 (with step 6):* two netplay peers whose cartridge clocks start
+  differently were refused by the fingerprint. The peer identity of the SNES now
+  names the start of the clock, until N1 sends the record.
 - The option keys `gba.rtc`, `ngp.rtc` and `neogeo_rtc` stay, with the values `host`
   and `fixed` and each family's own fixed date. A family without one gets
   `<slug>.rtc` and `CivilTime::Y2000`. (`gba.clock` says whether the cartridge has a
@@ -533,6 +540,10 @@ the guardian first.
   11. K3's counter of date writes adds a field to the clock chunk of each of the
   five families when it moves, with the usual new chunk version. A family may
   instead use a write counter that it has, as the SNES does.
+  *Note, 2026-12-25 (with step 6):* the counter of the SNES also counted ticks and
+  writes of settings, so its file was written every second. It keeps its place in the
+  state and now counts date writes only. A changed setting makes the clock dirty
+  without counting; `HOLD`, which a game sets for each read, does neither.
 - **Determinism:** the host's time ends in one function outside the machine. The
   start is data.
 - **Speed:** none. The chips count as they do today.

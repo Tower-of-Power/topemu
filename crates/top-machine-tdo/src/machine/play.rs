@@ -47,10 +47,10 @@ pub(crate) const TURN_TICKS: u64 = 64;
 const ARM_CYCLE_TICKS: u64 = 3;
 /// One CEL pause in this many finds ARM60 off the bus (U-1023).
 const ARM_IDLE_SLOT: u32 = 5;
-/// First behaviour epoch of the range reserved for Play.
-pub(crate) const BEHAVIOUR_EPOCH: u32 = 1000;
+/// Behaviour epoch of Play. Its reserved range starts at 1000.
+pub(crate) const BEHAVIOUR_EPOCH: u32 = 1001;
 /// Names the epoch, the schedule version and [`TURN_TICKS`].
-pub(crate) const POLICY: &[u8] = b"tdo/play-1000/schedule-1/turn-64";
+pub(crate) const POLICY: &[u8] = b"tdo/play-1001/schedule-1/turn-64";
 
 const fn turn_period(timebase: TdoTimebase) -> u64 {
     #[allow(clippy::cast_lossless, reason = "const integer widening")]

@@ -101,32 +101,49 @@
 //!    masked \[2] pp. 23 to 26.
 //! 4. **Priority.** A lower vector has a higher priority. The PS0 codes 2
 //!    to 7 let the first 7, 6, 5, 4, 3 and 2 sources through \[2] p. 24.
-//!    An enabled request ends HALT and STOP, accepted or not \[2] p. 25.
+//!    (Note: \[2] p. 11 and \[5] p. 16 repeat `111` twice in the IM table;
+//!    \[2] p. 24 gives the clean SM8521 8-level table.) An enabled request
+//!    ends HALT and STOP, accepted or not \[2] p. 25.
 //! 5. **Timers.** A timer counts main-oscillator periods through a
 //!    prescaler, at a rate that the system-clock divider does not change
 //!    \[2] p. 31. It starts again from zero when the count reaches the
-//!    limit. A write to either register clears the count \[4].
+//!    limit; the timer output toggles on each match \[2] p. 31. A write to
+//!    either register clears the count \[4]. Note: \[2] p. 22 lists `TM0C`
+//!    initial value as `****0000b` while p. 31 says `0****000b`.
 //! 6. **Clock timer.** A counter of 60 seconds from the sub oscillator,
 //!    with an interrupt each second or each time it wraps \[2] p. 31.
-//!    Stopping it clears the count and eight bits of its prescaler. It
-//!    never reads host time. The reference counts minutes in minute mode
-//!    \[4]; the data sheet's diagram is followed.
+//!    Stopping it clears the count and the upper eight bits of its 15-bit
+//!    prescaler (leaving the low seven bits running). It never reads host
+//!    time. The reference counts minutes in minute mode \[4]; the data
+//!    sheet's diagram is followed.
 //! 7. **Frame layout.** The controller scans the panel by columns: 200
 //!    lines of 40 bytes, each byte four pixels from top to bottom, high
 //!    bits first. Two pages start at `A000h` and `C000h` \[2] p. 34, \[4].
-//! 8. **Grey scale.** The panel has five levels. Pixel value 0 is the
-//!    lightest and 3 the darkest \[4]; LCC bits 5..4 choose the two
-//!    between, and bit 0 turns the scale over \[2] p. 37.
+//!    \[2] p. 34 warns software not to write VRAM directly while the
+//!    display is on outside vertical blank.
+//! 8. **Grey scale.** The panel has five levels (`White`, `Gray3`, `Gray2`,
+//!    `Gray1`, `Black`). \[2] p. 2 describes four gradations as
+//!    "interframe elimination" (U-4432). \[2] p. 37 names pixel 0 `Black`
+//!    and 3 `White`, whereas the reference \[4] makes 0 lightest and 3
+//!    darkest; this crate follows \[4] (issue #4346). LCC bits 5..4 choose
+//!    the two middle levels, and bit 0 turns the scale over \[2] p. 37.
 //! 9. **MMU.** Each of four 8 KiB windows from `2000h` shows one of 256
 //!    pages of the external bus. A write to MMU0 replaces the internal
 //!    ROM at `1000h..1FFFh` with external memory \[2] pp. 45, 46.
+//!    \[2] p. 46 notes that the next byte after writing MMU0 is prefetched
+//!    from internal ROM, so only a one-byte instruction may follow; this
+//!    crate switches immediately instead of delaying one instruction
+//!    (issue #4345).
 //! 10. **DMA.** It copies a rectangle of pixels, from video RAM, ROM or
 //!     extended RAM to video RAM, or from video RAM to extended RAM.
 //!     Each pixel value goes through a palette. Value zero is
 //!     transparent unless the overwrite bit is set \[2] pp. 35 to 40.
-//!     Lines are 64 bytes in ROM and extended RAM, and 40 or 50 in video
-//!     RAM. Offsets wrap inside the 8 KiB page or RAM and the 16 KiB ROM
-//!     page \[4].
+//!     Note: \[2] p. 40 bullet text reverses `DMPL` bit order (`Bits 7..6`
+//!     for color 0), contradicting its own bit diagram (`COL3..COL0`),
+//!     Fig. 18, and worked example (`**01****b` maps color 2 via bits
+//!     5..4); this crate follows the diagram and example. Lines are 64
+//!     bytes in ROM and extended RAM, and 40 or 50 in video RAM. Offsets
+//!     wrap inside the 8 KiB page or RAM and the 16 KiB ROM page \[4].
 //! 11. **DMA start.** A copy runs once its start bit is set and the core
 //!     is in HALT \[2] p. 37. Here it runs all at once and takes no time,
 //!     as in the reference (U-4433).
@@ -139,30 +156,46 @@
 //!     loses no time.
 //! 14. **Waves.** A channel plays 32 signed four-bit samples, the low half
 //!     of each byte first. One sample lasts the time constant less one, in
-//!     main-oscillator periods \[2] pp. 42, 43. The reference is four
-//!     times as slow \[4] (U-4440).
+//!     main-oscillator periods (\[2] p. 42 writes `Period = fCK(n-1)`)
+//!     \[2] pp. 42, 43. \[2] p. 44 requires `MOVW` writes and forbids
+//!     constants of 0 and 1. The reference is four times as slow \[4]
+//!     (U-4440).
 //! 15. **Mixer.** A sample counts 16 steps of the 8-bit D/A converter
-//!     times its level over 32, around half the range \[2] pp. 41, 43. A
-//!     wave can be written only while its channel is off \[2] p. 43.
+//!     times its level over 32, around half the range \[2] pp. 41, 43.
+//!     \[2] p. 43 states waveform registers can be read or written only
+//!     while their channel is off; this crate blocks writes when enabled
+//!     but still allows reads.
 //! 16. **D/A register.** It is heard while the output and the D/A bit are
 //!     on and the three channels off \[2] p. 41. A sound register counts
 //!     from the end of the instruction that writes it (`inferred`).
 //! 17. **Watchdog.** An 8-bit counter whose overflow resets the chip or
-//!     takes the vector `101Ch` \[2] p. 32.
+//!     takes the vector `101Ch` \[2] p. 32. (Errata on \[2] p. 32: the
+//!     header calls `WDTC` "read only", contradicting p. 22 Fig. 9-3 R/W
+//!     and its own bit descriptions; the `PRS2` diagram labels its input
+//!     `fc2` instead of `fc10`, cf. \[2] p. 19 Fig. 8.)
 //! 18. **Ports.** A data register reads the pins of its inputs and the
 //!     latch of its outputs \[2] p. 29. P37 can also carry the output of
 //!     timer 1, which is not modelled (U-4429).
 //! 19. **LCD timing.** A line takes its 40 or 50 bytes, times the
 //!     controller clock (main/2 to /16), times LCH bits 4..0 plus one. A
-//!     picture is the lines and the blank lines of LCV. With no blank
-//!     lines there is no LCD interrupt \[2] pp. 37, 38 (U-4430).
+//!     picture is the lines and the blank lines of LCV bits 3..0 (\[2]
+//!     p. 38 prose says "Bits 4 to 0" by typo; its bit diagram and
+//!     `0000B` note give four bits). With no blank lines there is no LCD
+//!     interrupt \[2] pp. 37, 38 (U-4430).
 //! 20. **UART.** Eight data bits, low bit first, at one bit for each 32
-//!     matches of timer 0. One interrupt marks the end of a frame in
-//!     either direction. The receiver holds one byte while the next comes
-//!     in \[2] pp. 47 to 50.
+//!     matches of timer 0 (\[2] p. 47 Fig. 25 draws `Timer 0 output / 16`
+//!     while the text says `/ 32`; timer output toggles on each match
+//!     \[2] p. 31, so 16 full periods equal 32 matches, corroborated by
+//!     \[5] p. 70 `TOUT2/16` at 11.0592 MHz). One interrupt marks the end
+//!     of a frame in either direction. The receiver holds one byte while
+//!     the next comes in \[2] pp. 47 to 50. (Note: \[2] p. 47..48 refers
+//!     to `P70/RXD` and `P71/TxD` by copy-paste from \[5]; the SM8521 has
+//!     dedicated `RxDB`/`TxDB` pins 50 and 51, \[2] pp. 3, 5.)
 //! 21. **STOP.** The main oscillator stops, with everything it drives.
-//!     The sub oscillator goes on. The warm-up follows the wake
-//!     \[2] p. 28.
+//!     The sub oscillator goes on; RAM, registers and I/O ports remain.
+//!     The warm-up follows the wake \[2] pp. 27, 28 Table 4 (only
+//!     external and sub-clock/operable-timer interrupts can wake STOP;
+//!     p. 28 mentions `PINT0` by copy-paste from \[5]).
 //!
 //! # Known unknowns
 //!
@@ -189,6 +222,10 @@
 //!    `src/devices/cpu/sm8500/sm8500.cpp` at commit
 //!    `43299ee947b34307404b8c726a19cefd1357d1ad`,
 //!    <https://github.com/mamedev/mame>. Behaviour read; no code taken.
+//! 5. Sharp, *SM8504/SM8506 8-Bit Single-Chip Microcomputers* data sheet,
+//!    76 pp., <https://jp.sharp/ic/datasheet/micon/pdf/sm8500.pdf>, SHA-1
+//!    `1b5948e0e4a1fcc40839332567b98bd7c2f0ab18`. Used to cross-check
+//!    shared core, UART divider and crystal notes.
 
 #![no_std]
 #![forbid(unsafe_code)]

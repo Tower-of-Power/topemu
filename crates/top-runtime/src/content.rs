@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use top_content::{CartridgeLaunch, PBC_KEY, PBC_LABEL};
-use top_content::{Family, FamilyChoice, FamilyError};
+use top_content::{DeclaredSystem, Family, FamilyChoice, FamilyError, Foreign};
 pub use top_core::OPEN_TMSS_ROM;
 pub use top_session::Territories;
 use top_session::{GgPairBootError, GgSeat};
@@ -133,6 +133,8 @@ pub const fn family_label(family: Family) -> &'static str {
 }
 
 /// Apply a persisted pre-load choice to the hints used by the desktop scanner.
+/// `declared` is what a file beside the cartridge says about it. It counts
+/// only when the cartridge does not say what it is.
 ///
 /// # Errors
 /// Returns typed ambiguity or the reason the cartridge is unsupported.
@@ -141,9 +143,20 @@ pub fn cartridge_system(
     prefix: &[u8],
     len: u64,
     choice: Option<&str>,
+    declared: Option<DeclaredSystem>,
 ) -> Result<CartridgeLaunch, FamilyError> {
-    top_content::identify_family(Some(path), prefix, len, None)?
-        .resolve_launch(family_choice(choice), choice == Some(PBC_KEY))
+    let resolve = |declared| {
+        top_content::identify_family(Some(path), prefix, len, declared)?
+            .resolve_launch(family_choice(choice), choice == Some(PBC_KEY))
+    };
+    match resolve(None) {
+        Err(
+            FamilyError::Foreign(Foreign::NotCartridge)
+            | FamilyError::Ambiguous { .. }
+            | FamilyError::AmbiguousAtari,
+        ) if declared.is_some() => resolve(declared),
+        resolved => resolved,
+    }
 }
 
 #[must_use]
