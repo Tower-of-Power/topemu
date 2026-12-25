@@ -37,6 +37,10 @@ A draft runs only `prepare`, `format, lints and locks` and
 when those checks are green. That starts a full run. Going back to a draft does
 not stop a run; the next push does.
 
+If a job of a draft fails, that last check is skipped, because it has nothing to
+add. The last check of a cancelled run does not start, so the run ends at once
+and the next run of the pull request can begin.
+
 Closing or merging a pull request cancels its run.
 
 ## Changes to text only

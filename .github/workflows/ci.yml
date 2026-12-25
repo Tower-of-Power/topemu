@@ -467,7 +467,13 @@ jobs:
   gate:
     name: ${{ github.event.pull_request.draft && 'draft, tests not run' || 'gate' }}
     needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, tests-4, tests-5, tests-6, programs]
-    if: always() && github.event.action != 'closed'
+    # Not `always()`: that also runs in a cancelled run, which then waits for a
+    # runner and keeps the newer run of the pull request waiting. A draft with a
+    # failed job has nothing to add. GitHub shows a skipped job under the text of
+    # `name`, not its value, so a skip never counts as a passed `gate`.
+    if: >-
+      ${{ !cancelled() && github.event.action != 'closed' &&
+          !(github.event.pull_request.draft && failure()) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
