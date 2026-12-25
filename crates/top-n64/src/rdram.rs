@@ -384,6 +384,17 @@ impl Rdram {
 
     /// Finds an address and reports the errors of rule 7.
     fn request(&mut self, address: u32) -> Option<(usize, bool)> {
+        // No error can come from an address inside the fitted modules.
+        const { assert!(RDRAM_EXPANDED_BYTES <= ri::OVER_RANGE as usize) };
+        if self.direct && (address as usize) < self.bytes.len() {
+            return Some((address as usize, true));
+        }
+        self.request_mapped(address)
+    }
+
+    /// The same with the places of the modules and the errors.
+    #[cold]
+    fn request_mapped(&mut self, address: u32) -> Option<(usize, bool)> {
         let found = self.find(address);
         if address >= ri::OVER_RANGE {
             self.channel.ri.report(ri::error::OVER_RANGE);
@@ -539,6 +550,12 @@ impl Ram for Rdram {
 
 impl TextureSource for Rdram {
     fn read(&mut self, address: u32) -> [u8; 8] {
+        if self.direct {
+            let from = self.bytes.bytes().get(address as usize..);
+            if let Some(bytes) = from.and_then(|bytes| bytes.first_chunk()) {
+                return *bytes;
+            }
+        }
         let mut bytes = [0; 8];
         Ram::read(self, address, &mut bytes);
         bytes

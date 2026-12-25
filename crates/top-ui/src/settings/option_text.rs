@@ -24,6 +24,7 @@
 //! | label in a context        | `option-<key>-for-<context>`           |
 //! | choice in a context       | `option-<key>-<value>-for-<context>`   |
 //! | off/on choice of any key  | `option-toggle-off`, `option-toggle-on`|
+//! | start of a clock          | `option-clock-start`, `-host`, `-fixed`|
 //! | category (tab, fold)      | `option-category-<key>`                |
 //! | any keyed row             | `<prefix>-<key>` ([`keyed`])           |
 //!
@@ -125,6 +126,16 @@ pub fn keyed(prefix: &str, key: &str, english: &str) -> String {
     lookup(&format!("{prefix}-{}", id_part(key))).unwrap_or_else(|| english.to_owned())
 }
 
+/// The key that an option has in the catalogue. The start of a clock is the same
+/// choice on every system with a clock (ADR-0069 §8), so its text is there once.
+fn text_key(option: &OptionDef) -> &str {
+    if top_host_api::clock::is_start_key(&option.key) {
+        "clock-start"
+    } else {
+        &option.key
+    }
+}
+
 /// The message id of an option's label, with its context when it has one.
 #[must_use]
 pub fn label_id(option: &str, context: Option<&str>) -> String {
@@ -167,7 +178,7 @@ fn context<'a>(
 #[must_use]
 pub fn option_label(options: Option<&dyn OptionSet>, option: &OptionDef) -> String {
     let context = context(options, &option.key, None);
-    lookup(&label_id(&option.key, context)).unwrap_or_else(|| option.label.clone())
+    lookup(&label_id(text_key(option), context)).unwrap_or_else(|| option.label.clone())
 }
 
 /// What an option does, in the interface language: its catalogued `.help`,
@@ -176,7 +187,7 @@ pub fn option_label(options: Option<&dyn OptionSet>, option: &OptionDef) -> Stri
 #[must_use]
 pub fn option_help(options: Option<&dyn OptionSet>, option: &OptionDef) -> Option<String> {
     let context = context(options, &option.key, None);
-    lookup(&format!("{}.help", label_id(&option.key, context))).or_else(|| {
+    lookup(&format!("{}.help", label_id(text_key(option), context))).or_else(|| {
         let description = option.description.trim_end();
         (!description.is_empty() && description != option.label).then(|| {
             let mut help = description.to_owned();
@@ -197,8 +208,15 @@ pub fn value_label(
     option: &OptionDef,
     value: &OptionValue,
 ) -> String {
+    // The date differs from system to system, and the schema's label has it.
+    if top_host_api::clock::is_start_key(&option.key)
+        && let Some((_, date)) = value.label.split_once('(')
+    {
+        let date = date.trim_end_matches(')');
+        return top_i18n::t!("option-clock-start-fixed", date = date);
+    }
     let context = context(options, &option.key, Some(&value.key));
-    if let Some(text) = lookup(&value_id(&option.key, &value.key, context)) {
+    if let Some(text) = lookup(&value_id(text_key(option), &value.key, context)) {
         return text;
     }
     if context.is_none() && is_off_on(option) {
@@ -310,6 +328,28 @@ mod tests {
             "option-md-region-auto-for-japan"
         );
         assert_eq!(category_id("hacks"), "option-category-hacks");
+    }
+
+    #[test]
+    fn the_fixed_start_of_a_clock_names_the_date_of_its_system() {
+        let rows = [
+            (top_session::ngp_option_schema().1, "Fixed (2000-01-01)"),
+            (top_session::neogeo_option_schema().1, "Fixed (2026-01-01)"),
+        ];
+        for (rows, fixed) in rows {
+            let row = rows
+                .iter()
+                .find(|row| top_host_api::clock::is_start_key(&row.key))
+                .unwrap();
+            let texts = with_locale(&LocaleSnapshot::source(), || {
+                let values = row.values.iter().map(|value| value_label(None, row, value));
+                std::iter::once(option_label(None, row))
+                    .chain(values)
+                    .map(|text| text.replace(['\u{2068}', '\u{2069}'], ""))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(texts, ["Clock start time", "Host time", fixed]);
+        }
     }
 
     /// Automatic names the region it gave the game, one message per region.

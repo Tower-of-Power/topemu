@@ -3383,6 +3383,63 @@ mod measured {
         }
     }
 
+    /// Verify that every H32 VDP dot and OPN2 slot in `0..at` is reported
+    /// exactly once, in order, including work rendered in `skip_empty_adapter`
+    /// and deferred audio flushed by `materialize_adapter`.
+    fn assert_dots_and_fm_counted_once(events: &[Measurement], at: u64) {
+        let mut next_dot = 0u64;
+        let mut dots = 0u64;
+        let mut next_fm = 125u64;
+        let mut fm = 0u64;
+        for event in events {
+            match event.mark {
+                Mark::Dots { count, period } => {
+                    assert_eq!(period, 30, "expected H32 dot period");
+                    assert_eq!(event.edge, next_dot, "dot gap or double count");
+                    next_dot += count * u64::from(period);
+                    dots += count;
+                }
+                Mark::Fm { count, period } => {
+                    assert_eq!(period, 126, "expected OPN2 slot period");
+                    assert_eq!(event.edge, next_fm, "FM gap or double count");
+                    next_fm += count * u64::from(period);
+                    fm += count;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(dots, at.div_ceil(30), "VDP dots over 0..{at}");
+        assert_eq!(fm, at / 126, "FM samples over 0..{at}");
+    }
+
+    #[test]
+    fn raster_floor_reports_device_cause_not_fifo() {
+        let mut rom = vec![0; 512];
+        rom[..8].copy_from_slice(&[0, 255, 255, 252, 0, 0, 1, 0]);
+        rom[256..258].copy_from_slice(&[0x60, 0xfe]);
+        let mut machine = System::<S32x>::power_on_serial(
+            Board::EARLY_NTSC,
+            rom.into_boxed_slice(),
+            Box::new([]),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut sink = MeasuredPlay::default();
+        run(&mut machine, &mut sink, 1_000);
+        assert!(sink.0.iter().any(|e| matches!(
+            e.mark,
+            Mark::X(bound)
+                if bound.edge == 780
+                    && bound.causes & crate::measurement::Bound::DEVICE != 0
+                    && bound.causes & crate::measurement::Bound::FIFO == 0
+        )));
+        assert!(sink.0.iter().all(|e| !matches!(
+            e.mark,
+            Mark::X(bound) if bound.causes & crate::measurement::Bound::FIFO != 0
+        )));
+        assert_dots_and_fm_counted_once(&sink.0, 1_000);
+    }
+
     /// The cartridge floors watch Play. Both SH-2s, the 68000, the Z80
     /// bridge and VDP DMA contend for the cartridge; the measured run must
     /// take the same scheduler paths and reach the same state.
@@ -3422,6 +3479,7 @@ mod measured {
                 assert!(bound.edge >= event.edge, "{event:?}");
             }
         }
+        assert_dots_and_fm_counted_once(&sink.0, at);
     }
 
     #[test]
@@ -3442,6 +3500,7 @@ mod measured {
         // Both directions crossed, and each MD effect was reported once.
         let hit = |path| paths.0.borrow().iter().filter(|&&p| p == path).count();
         assert_ne!(hit(SchedulerPath::X32CommShEffect), 0);
+        assert_ne!(hit(SchedulerPath::X32OwnerWindow), 0);
         let replies = sink
             .0
             .iter()
@@ -3455,6 +3514,7 @@ mod measured {
                 assert!(bound.edge >= event.edge, "{event:?}");
             }
         }
+        assert_dots_and_fm_counted_once(&sink.0, at);
     }
 }
 

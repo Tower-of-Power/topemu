@@ -11,7 +11,6 @@ pub mod channelf;
 /// `ColecoVision`: board, firmware image and controllers.
 pub mod coleco;
 pub mod dc;
-pub mod gamecom;
 pub mod gb;
 pub mod gba;
 pub mod intv;

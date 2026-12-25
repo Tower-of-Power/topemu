@@ -658,9 +658,6 @@ impl<B: GfxBackend> Runner<'_, B> {
             self.field_step_only = true;
             return Ok(());
         }
-        if resolution.payload.family == top_content::Family::Gamecom {
-            return self.open_gamecom(config.unwrap_or(&defaults), &key, &rom);
-        }
         if resolution.payload.family == top_content::Family::Intellivision {
             return self.open_intv(config.unwrap_or(&defaults), &key, &rom, &source);
         }
@@ -679,6 +676,12 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Coleco {
             let config = config.unwrap_or(&defaults);
             return self.open_session(crate::launch::coleco::headless(config, &rom)?);
+        }
+        let family = resolution.payload.family;
+        if let Some(runtime) = top_runtime::family::starting(family) {
+            let config = config.unwrap_or(&defaults);
+            let start = crate::launch::family::headless(config, &key, family, runtime, &rom)?;
+            return self.open_family(start.as_ref());
         }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
@@ -1079,21 +1082,14 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
-    fn open_gamecom(
-        &mut self,
-        config: &top_runtime::config::Config,
-        key: &str,
-        rom: &[u8],
-    ) -> io::Result<()> {
-        let session = crate::launch::gamecom::headless(config, key, rom)?;
-        self.game = Some(GameRuntime::new(Runtime::spawn_with(
-            MonotonicClock::default(),
+    fn open_family(&mut self, start: &dyn top_runtime::start::FamilyStart) -> io::Result<()> {
+        self.game = Some(GameRuntime::new(start.spawn(
+            Box::new(MonotonicClock::default()),
             None,
             RuntimeOptions {
                 audio_device: Box::new(NullAudioDevice::default()),
                 ..RuntimeOptions::default()
             },
-            move |_| Ok(session),
         )?));
         self.field_step_only = true;
         Ok(())

@@ -242,6 +242,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             board.as_ref(),
         );
         status_model.saves_detached = saves_detached;
+        status_model.clock = self.game.is_some() && self.clocks.any();
         self.presenter.neogeo_crop_304 = self
             .game
             .as_ref()
@@ -528,6 +529,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let cards = &mut self.memory_cards;
             if let Some(action) = cards.window.show(ui.ctx(), &cards.rows) {
                 output.commands.push(ShellCommand::MemoryCard(None, action));
+            }
+            let clocks = &mut self.clocks;
+            let shown = clocks.rows.as_deref().unwrap_or_default();
+            if let Some(action) = clocks.window.show(ui.ctx(), shown) {
+                output.commands.push(ShellCommand::Clock(action));
             }
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));

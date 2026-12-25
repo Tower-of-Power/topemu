@@ -385,6 +385,10 @@ pub enum ShellCommand {
     ToggleMemoryCards,
     /// Change or copy a memory card of a library game, or of the running one.
     MemoryCard(Option<GameId>, crate::memory_cards::Action),
+    /// Show or hide the clocks of the running game.
+    ToggleClock,
+    /// Change a clock of the running game.
+    Clock(crate::clock::Action),
     /// Factory reset of a memory of a library game's console.
     ResetMemory(GameId, usize),
     /// Write the saves of the running game to their files again.
@@ -2543,6 +2547,15 @@ impl Shell {
                             &t!("shell-menu-memory-cards"),
                             true,
                             ShellCommand::ToggleMemoryCards,
+                            out,
+                        );
+                    }
+                    if model.status.clock {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-clock"),
+                            true,
+                            ShellCommand::ToggleClock,
                             out,
                         );
                     }
