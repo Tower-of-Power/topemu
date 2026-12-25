@@ -75,8 +75,8 @@ pub struct DiscBadge {
 
 /// The console a Sega disc starts on. A disc announces itself as 32X CD with
 /// `SEGA 32X`, space padded to 16 bytes, at `$100` of its first sector. `Auto`
-/// follows that and the known retail releases. For any other 32X CD disc,
-/// such as most homebrew, the player chooses here.
+/// follows that, the known retail releases, and what an earlier run of the
+/// disc showed. The player's choice here always wins.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscTargetChoice {
     Auto,

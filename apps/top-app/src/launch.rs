@@ -1567,6 +1567,11 @@ fn stage_sega_disc_set(
         stage_disc_boot(config, folders, source, imported, initial, region, trace)
             .map_err(refuse)?
     };
+    staged.board.source = if crate::disc_target::is_chosen(&targets, config) {
+        BoardSource::Explicit
+    } else {
+        BoardSource::Detected
+    };
     staged.disc_targets = targets;
     Ok(staged)
 }

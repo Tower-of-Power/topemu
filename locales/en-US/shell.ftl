@@ -925,7 +925,7 @@ shell-board-source-catalogue-description = named by the cartridge catalogue
 # Context: $source of the board chip's description, lowercase. Room: one clause.
 shell-board-source-file-name-description = named by the file name
 # Context: $source of the board chip's description, lowercase. Room: one clause.
-shell-board-source-detected-description = read from the cartridge image
+shell-board-source-detected-description = read from the game image
 
 ## RetroAchievements status line pill (UX-B1). RA abbreviates RetroAchievements, a service's name.
 

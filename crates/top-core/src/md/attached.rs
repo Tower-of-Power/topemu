@@ -322,6 +322,18 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Attached<'_, SW, EW> {
             && self.expansion.boot_rom_route(route, req)
     }
 
+    /// Tell the host that the 68000 read the 32X identification with no
+    /// adapter attached. Nothing answers there, so the read still floats.
+    fn note_x32_search(&mut self, route: Route, req: &CycleReq) {
+        if matches!(route.address, 0xa1_30ec..=0xa1_30ef)
+            && req.master == super::MAIN
+            && !req.kind.is_write()
+            && let Some(out) = &mut self.chips.av.output
+        {
+            out.x32_sought = true;
+        }
+    }
+
     /// The slot, and not the expansion unit, supplies the linear ROM here.
     fn slot_supplies_rom(&self, address: u32) -> bool {
         self.expansion
@@ -529,6 +541,9 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
                 let word = self.expansion.boot_rom_word(route.address);
                 return self.slot.contend(self.chips, req, Some((word, u16::MAX)));
             }
+        }
+        if EW::PRESENT && !SW::ACTIVE {
+            self.note_x32_search(route, req);
         }
         self.slot.sample::<EW>(self.chips, hooks, route, req, at)
     }

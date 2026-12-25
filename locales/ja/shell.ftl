@@ -923,7 +923,7 @@ shell-board-source-catalogue-description = カートリッジカタログによ�
 # Context: $source of the board chip's description, lowercase. Room: one clause.
 shell-board-source-file-name-description = ファイル名による指定
 # Context: $source of the board chip's description, lowercase. Room: one clause.
-shell-board-source-detected-description = カートリッジイメージから読み取り
+shell-board-source-detected-description = ゲームイメージから読み取り
 
 ## RetroAchievements status line pill (UX-B1). RA abbreviates RetroAchievements, a service's name.
 

@@ -76,3 +76,10 @@ md-find-disc-title = Searching for the Mega CD disc
 md-find-disc-progress = { $title } · Disc image { $image } of { $images } · { $percent }%
 # Context: Notice after a moved Mega CD disc is found. $files are the paths now used.
 md-find-disc-found = Mega CD disc found: { $files }
+
+## A disc on a Mega CD whose program looks for a 32X.
+
+# Context: Notice, the disc starts again on the 32X CD, or a dialog names the missing firmware. Mega CD, 32X and 32X CD are system names. Room: one line, ~70 characters.
+md-disc-x32-detected = This disc looks for a 32X. From now on it starts on the 32X CD.
+# Context: Notice well into a game on the Mega CD. The quoted names are library-disc-system and library-disc-use-32x-cd. Room: two lines.
+md-disc-x32-late = This disc also looks for a 32X. To play it with one, choose “Use 32X CD” as its disc system in the game details.

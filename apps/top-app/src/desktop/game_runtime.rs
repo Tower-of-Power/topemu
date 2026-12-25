@@ -840,6 +840,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                 }
                 EffectKind::GbPrintedPage(_) => {}
+                EffectKind::X32Sought => self.disc_seeks_x32(effect.time),
             },
             _ => {}
         }
