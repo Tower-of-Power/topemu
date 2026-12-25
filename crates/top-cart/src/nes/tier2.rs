@@ -1337,6 +1337,7 @@ mod jaleco;
 mod latch_boards;
 mod licensed;
 mod mapper112;
+mod maxi15;
 mod mmc3_boards;
 mod mmc3_clones;
 mod mmc3_wirings;
@@ -1549,6 +1550,7 @@ impl Registers {
                     && self.ram_control <= u8::from(submapper == 1)
             }
             232 => simple && bank <= 3 && self.outer <= 3 && self.chr[0] == 0,
+            234 => simple && maxi15::registers_valid(&self),
             _ => simple && self.valid_latch_board(mapper),
         }
     }
@@ -1984,6 +1986,7 @@ impl Tier2Board {
             105 => event::prg_fixed(regs),
             73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
+            234 => [false, false, false, false],
             137..=139 | 141 | 150 | 243 => [false, false, false, false],
             77 => [false, false, false, false],
             72 => [false, false, true, true],
@@ -2201,6 +2204,7 @@ impl Tier2Board {
             13 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
+            234 => self.maxi15_chr_bank(slot),
             _ => usize::from(regs.chr[0]) * 8 + slot,
         };
         let ram = self.chr.is_empty()
@@ -2336,6 +2340,7 @@ impl NesBoardTrait for Tier2Board {
             95 => self.write_namco_tengen(addr, value),
             177 | 240 | 241 => self.write_data_latch(addr, value),
             227 | 242 => self.write_address_latch(addr),
+            234 => self.latch_maxi15(addr, value),
             _ => self.write_discrete(addr, value),
         }
         None
@@ -2429,6 +2434,9 @@ impl NesBoardTrait for Tier2Board {
         if matches!(self.config.mapper, 227 | 242) {
             self.reset_address_latch();
         }
+        if self.config.mapper == 234 {
+            self.reset_maxi15();
+        }
         self.reset_unlicensed();
         if matches!(self.config.mapper, 224 | 268) {
             self.reset_aa6023();
@@ -2441,6 +2449,16 @@ impl NesBoardTrait for Tier2Board {
 
     fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
         self.prg.get(offset).copied()
+    }
+
+    fn read_cpu(&mut self, addr: u16, open_bus: u8, _m2_cycle: u64) -> CpuReadResult {
+        let read = self.peek_cpu(addr, open_bus);
+        if self.config.mapper == 234
+            && let CpuReadResult::Driven(value) = read
+        {
+            self.latch_maxi15(addr, value);
+        }
+        read
     }
 
     fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
