@@ -7,7 +7,7 @@
 //! refused and names what is missing. The model is read when the game starts,
 //! the colours apply at once.
 
-use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
+use std::{io, num::NonZeroU64, sync::Arc};
 
 use top_content::{Family, firmware::gamecom::IMAGES};
 use top_core::gamecom::{EXTENDED_RAM_LEN, Media};
