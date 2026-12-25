@@ -768,7 +768,7 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     }
     if family == Some(Family::Jaguar) {
         game.details.no_boot_header =
-            crate::launch::jag::headerless(head, size, game.source.game_path());
+            top_content::jaguar_headerless(game.source.game_path(), head, size);
     }
     if family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, system) {
         return None;
@@ -972,6 +972,8 @@ fn scan_archive(
         );
         game.pbc = launch.is_some_and(|launch| launch.pbc);
         game.candidate = candidate;
+        game.details.no_boot_header =
+            game.family == Some(Family::Jaguar) && member.jaguar_headerless;
         game.details.xband = member
             .family
             .is_some_and(top_content::FamilyCandidates::is_xband);
@@ -2138,6 +2140,33 @@ pub(crate) mod tests {
             assert_eq!(row.games[0].title(), "Demo");
             assert_eq!(row.games[0].details.no_boot_header, marked, "{name}");
         }
+
+        // An archive holds one or both. The rows say the same there.
+        let archive = dir.path().join("Demo.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, bytes) in [("Demo.j64", &whole), ("Demo.rom", &code)] {
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        let systems = Overrides::default();
+        let rows = scan_archive(
+            &archive,
+            ArchiveFormat::Zip,
+            &AtomicBool::new(false),
+            &systems,
+        )
+        .unwrap();
+        let marks: Vec<_> = rows
+            .iter()
+            .map(|game| (game.family, game.details.no_boot_header))
+            .collect();
+        assert_eq!(
+            marks,
+            [(Some(Family::Jaguar), false), (Some(Family::Jaguar), true)]
+        );
     }
 
     /// ADR-0066 rule B4 and §3.2: the `.cfg` makes a plain image a row, and

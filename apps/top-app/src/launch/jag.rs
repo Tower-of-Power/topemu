@@ -143,18 +143,8 @@ pub(crate) fn cd_game_key(key: &str) -> bool {
 }
 
 fn media(bytes: &[u8], path: &Path) -> Media {
-    media_of(bytes, bytes.len() as u64, path)
-}
-
-fn media_of(head: &[u8], len: u64, path: &Path) -> Media {
     let extension = path.extension().and_then(|extension| extension.to_str());
-    jaguar::classify_declared(extension, head, len)
-}
-
-/// Whether a file of `len` bytes that starts with `head` is a cartridge image
-/// without its boot header.
-pub(crate) fn headerless(head: &[u8], len: u64, path: &Path) -> bool {
-    media_of(head, len, path) == Media::Headerless
+    jaguar::classify_declared(extension, bytes, bytes.len() as u64)
 }
 
 /// The upload an image starts as; `None` for a cartridge the console boots.
@@ -1900,16 +1890,6 @@ mod tests {
             program(&config, Path::new(""), "game", bytes, path).unwrap()
         };
 
-        assert!(headerless(
-            &image[..0x1000],
-            image.len() as u64,
-            Path::new("demo.rom")
-        ));
-        assert!(!headerless(
-            &whole[..0x1000],
-            whole.len() as u64,
-            Path::new("demo.rom")
-        ));
         let (cartridge, executable) = program(&whole);
         assert!(cartridge.is_some());
         assert_eq!(Program::of(executable.as_ref()), Program::Media);
@@ -1924,6 +1904,42 @@ mod tests {
         hardcore.retroachievements.enabled = true;
         hardcore.retroachievements.hardcore = true;
         assert!(cartridge_session(true, CartridgeBoard::Standard, &hardcore).is_err());
+    }
+
+    /// `TOP_JAG_BIOS_DIR` is a folder with the wave ROM and a Stubulator.
+    #[test]
+    #[ignore = "requires private media in TOP_JAG_BIOS_DIR"]
+    fn a_headerless_image_is_staged_as_a_cartridge_or_an_upload() {
+        let bios = PathBuf::from(std::env::var_os("TOP_JAG_BIOS_DIR").expect("TOP_JAG_BIOS_DIR"));
+        let wave = find(&scan(&bios), WAVE_SHA1).expect("the wave ROM");
+        let root = tempfile::tempdir().unwrap();
+        let bare = root.path().join("wave-only");
+        std::fs::create_dir(&bare).unwrap();
+        std::fs::copy(wave, bare.join("wave.rom")).unwrap();
+        let mut code = vec![0; 0x8_0000 - 0x2000];
+        code[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
+        let image = root.path().join("demo.rom");
+        std::fs::write(&image, &code).unwrap();
+
+        for (folder, carried) in [(&bare, true), (&bios, false)] {
+            let mut config = Config::default();
+            config.bios.insert(
+                "folder".into(),
+                toml::Value::String(folder.display().to_string()),
+            );
+            let staged =
+                crate::launch::stage(&config, root.path(), &image).unwrap_or_else(|refusal| {
+                    panic!("{} {}", refusal.problem.summary, refusal.problem.detail)
+                });
+            assert_eq!(staged.jag_boot_fallback(), carried);
+            assert_eq!(staged.board.full.contains(TOPEMU_ROM.1), carried);
+            let Launch::Jag(start) = &staged.launch else {
+                panic!("a Jaguar launch");
+            };
+            assert_eq!(start.launch.cartridge.is_some(), carried);
+            assert_eq!(start.launch.sideload.is_some(), !carried);
+            assert_eq!(start.boot == Some((TOPEMU_ROM.1, TOPEMU_ROM.3)), carried);
+        }
     }
 
     #[test]
