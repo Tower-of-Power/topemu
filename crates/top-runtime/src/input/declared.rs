@@ -52,6 +52,7 @@ use super::{
     A5200_DEAD_ZONE, Button, Control, HOST_BUTTONS, Input, Layout, Port, StickCalibration, Sticks,
     Triggers, apply_change,
 };
+use crate::HostPointer;
 
 pub mod edit;
 mod keys;
@@ -1271,24 +1272,26 @@ impl Input {
             }
             result = result.and(sent);
         }
-        let mut ports = self
-            .declared
-            .devices
-            .iter_mut()
-            .filter(|device| {
-                device.path.sockets[0] == 0
-                    && device.controls.controls.iter().any(|control| {
-                        matches!(control.kind, ControlKind::Pointer { index: 0, .. })
-                    })
-            })
-            .peekable();
-        if ports.peek().is_some() {
+        // There is one host pointer. The first device that takes one says how it
+        // is sampled, and a device of the same kind in another port gets it too.
+        let pointer = |device: &Device| {
+            (device.path != DevicePath::CONSOLE && device.path.sockets[0] == 0)
+                .then(|| HostPointer::of(device.path.port, device.controls))
+                .flatten()
+        };
+        if let Some(first) = self.declared.devices.iter().find_map(pointer) {
             // The host counts its samples, so it gives one per field.
             let aim = probe.map_or_else(
                 || self.provider.gun().unwrap_or_default(),
                 |probe| probe.aim,
             );
-            for device in ports {
+            for device in &mut self.declared.devices {
+                let Some(taken) = pointer(device) else {
+                    continue;
+                };
+                if (taken.role, taken.surface) != (first.role, first.surface) {
+                    continue;
+                }
                 let mut input = aim;
                 for (control, lines) in device.controls.controls.iter().zip(&mut device.lines) {
                     if matches!(control.kind, ControlKind::Pointer { index: 0, .. }) {
@@ -1298,24 +1301,12 @@ impl Input {
                 result = result.and(push(HostEvent {
                     at: Some(cut),
                     kind: HostEventKind::Gun {
-                        port: device.path.port,
+                        port: taken.port,
                         secondary: false,
                         input,
                     },
                 }));
             }
-        } else if self.contact_pointer {
-            result = result.and(push(HostEvent {
-                at: Some(cut),
-                kind: HostEventKind::Gun {
-                    port: 0,
-                    secondary: false,
-                    input: probe.map_or_else(
-                        || self.provider.gun().unwrap_or_default(),
-                        |probe| probe.aim,
-                    ),
-                },
-            }));
         }
         result
     }

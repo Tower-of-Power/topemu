@@ -504,6 +504,24 @@ fn a_mouse_moves_a_spring_that_returns() {
     assert_eq!(rig.state_now().axes[0], 128);
 }
 
+static TABLET: DeviceControls = DeviceControls {
+    key: "test-tablet",
+    controls: &[ControlSpec {
+        key: "place",
+        label: "Place",
+        kind: ControlKind::Pointer {
+            index: 0,
+            role: PointerRole::Position,
+            surface: Surface::Own {
+                width: 400,
+                height: 320,
+            },
+        },
+        hint: Hint::None,
+    }],
+    motors: &[],
+};
+
 #[test]
 fn a_pointer_still_arrives_as_a_gun_beside_the_device() {
     let aim = GunInput {
@@ -514,22 +532,26 @@ fn a_pointer_still_arrives_as_a_gun_beside_the_device() {
     };
     let second = DevicePath::port(1);
     let every: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &PLAIN), (second, &EVERY)];
-    let plain = &every[..1];
-    for (devices, contact, port) in [
-        (every, false, Some(1)),
-        (plain, true, Some(0)),
-        (plain, false, None),
+    let two: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &EVERY), (second, &EVERY)];
+    let other: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &EVERY), (second, &TABLET)];
+    for (devices, sampled, ports) in [
+        (every, 2, &[1][..]),
+        // One host pointer feeds two guns.
+        (two, 2, &[0, 1]),
+        // The units of the first mean nothing to a device of another kind, and
+        // a device that is only a pointer has no sample of its own.
+        (other, 1, &[0]),
+        (&every[..1], 1, &[]),
     ] {
         let mut rig = Rig::new(devices);
-        rig.input.observe_contact_pointer(contact);
         rig.desk.0.lock().unwrap().gun = Some(aim);
-        assert_eq!(rig.field().len(), devices.len());
+        assert_eq!(rig.field().len(), sampled);
         rig.desk.0.lock().unwrap().gun = None;
         assert_eq!(rig.field(), []);
         // Without a host pointer it is offscreen, not where it was.
-        let expected: Vec<_> = port
+        let expected: Vec<_> = [aim, GunInput::default()]
             .into_iter()
-            .flat_map(|port| [(port, aim), (port, GunInput::default())])
+            .flat_map(|input| ports.iter().map(move |&port| (port, input)))
             .collect();
         assert_eq!(rig.machine.guns, expected);
     }
