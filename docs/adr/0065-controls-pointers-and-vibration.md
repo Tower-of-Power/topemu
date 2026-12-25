@@ -809,9 +809,10 @@ Masterplay, and the ball. The keypad moved to `Keys` with it (ADR-0067, step 13)
 
 - **Movies.** `Atari5200` and `Trackball` are accepted as before, so container
   movies made with them play. A test records the same moves with both kinds of
-  event, for the CX52, the Wico and the Trak-Ball, and compares the state. The
-  motion of a `Device` sample is that of one field: the session queues its end
-  together with its start, where the older host sent a second report.
+  event, for the CX52, the Wico, the Masterplay and the Trak-Ball, and compares
+  the state. The motion of a `Device` sample is that of one field: the session
+  queues its end together with its start, where the older host sent a second
+  report.
 - **Settings.** `a5200.port<n>.input`, `.deadzone` and `.calibration` and the two
   `a52_bindings` tables are read once, when the file is opened, and become rows
   of §11 (`rt/config/a5200.rs`). An older build that opens the file afterwards
