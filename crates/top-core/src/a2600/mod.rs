@@ -1078,6 +1078,10 @@ impl A2600Ext for System<A2600> {
         self.machine().ports.devices()
     }
 
+    fn a2600_paddles(&self, jack: usize) -> Option<[(u16, bool); 2]> {
+        self.machine().ports.jacks.as_slice().get(jack)?.paddles()
+    }
+
     fn a2600_switch_pins(&self) -> u8 {
         self.machine().board.switch_pins
     }

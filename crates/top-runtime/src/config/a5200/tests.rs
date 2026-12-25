@@ -43,7 +43,7 @@ fn the_rows_that_nothing_changed_are_the_defaults_of_the_family() {
                 continue;
             };
             let plugged = [(port.path, device)];
-            let defaults = crate::input::edit::default_sources(&plugged, port.path);
+            let defaults = crate::input::edit::default_sources(&plugged, port.path, &[]);
             for (control, row) in controls.controls.iter().zip(defaults) {
                 let key = option_key(port.path, controls.key, control.key);
                 assert_eq!(rows[&key], text(&row), "{key}");

@@ -29,6 +29,8 @@ pub struct MdOutput {
     pub(in crate::md) non_backdrop: bool,
     pub(in crate::md) sram_written: bool,
     pub(in crate::md) video_hack_firings: VideoHackFirings,
+    /// The 68000 read the 32X identification and no adapter answered.
+    pub(in crate::md) x32_sought: bool,
 }
 
 // The existing expansion-source dispatch also owns MD+ audio. Silent/plain
@@ -59,6 +61,8 @@ pub(in crate::md) enum CdMixMode {
 pub(in crate::md) struct AvStage {
     pub output: Option<MdOutput>,
     pub(in crate::md) video_hack_firings: VideoHackFirings,
+    /// [`MdOutput::x32_sought`] of the last run.
+    pub(in crate::md) x32_sought: bool,
     /// The next tick of the host's sample grid.
     pub(super) pcm_next: u64,
     pub(in crate::md) pwm_events: VecDeque<Pulse>,
@@ -80,6 +84,7 @@ impl AvStage {
         Self {
             output: None,
             video_hack_firings: VideoHackFirings::default(),
+            x32_sought: false,
             pcm_next: 0,
             pwm_events: VecDeque::new(),
             cdda: None,

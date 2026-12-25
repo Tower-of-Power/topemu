@@ -30,7 +30,7 @@ pub use declared::{
     AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, SECOND_PAD_KEYS,
     calibration_key, edit, has_light_probe, option_key, stays, vibration_key,
 };
-pub(crate) use declared::{Declared, declared_devices, sees_picture};
+pub(crate) use declared::{Declared, declared_devices, older_controls, older_pairs, sees_picture};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
@@ -1387,6 +1387,8 @@ impl Input {
         bindings: Vec<Binding>,
         layout: Layout,
     ) -> Self {
+        let mut declared = declared::State::default();
+        declared.follow(&bindings);
         Self {
             provider: Host::new(provider),
             bindings,
@@ -1407,7 +1409,7 @@ impl Input {
             jaguar: jaguar::State::default(),
             a8: a8::State::default(),
             odyssey2: odyssey2::State::default(),
-            declared: declared::State::default(),
+            declared,
             declares: Declares::Nothing,
         }
     }
@@ -1423,7 +1425,7 @@ impl Input {
     }
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
-        self.bindings = bindings;
+        self.set_bindings(bindings);
         self.declared.bind(&profiles.declared);
         self.profiles = profiles;
         self.active_pads = None;
@@ -1487,6 +1489,7 @@ impl Input {
 
     /// Takes effect at the next field's sample. Held controls stay held.
     pub(crate) fn set_bindings(&mut self, bindings: Vec<Binding>) {
+        self.declared.follow(&bindings);
         self.bindings = bindings;
         self.active_pads = None;
     }

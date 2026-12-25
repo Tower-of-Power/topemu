@@ -978,7 +978,7 @@ shell-board-source-catalogue-description = vom Modulkatalog benannt
 # Context: $source of the board chip's description, lowercase. Room: one clause.
 shell-board-source-file-name-description = vom Dateinamen benannt
 # Context: $source of the board chip's description, lowercase. Room: one clause.
-shell-board-source-detected-description = aus dem Modul-Image gelesen
+shell-board-source-detected-description = aus dem Spiel-Image gelesen
 
 ## RetroAchievements status line pill (UX-B1). RA abbreviates RetroAchievements, a service's name.
 

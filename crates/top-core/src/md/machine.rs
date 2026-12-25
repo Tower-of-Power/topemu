@@ -321,6 +321,7 @@ impl MdMachine {
     ) -> Option<MdOutput> {
         let out = self.chips.av.output.take();
         self.chips.av.video_hack_firings = VideoHackFirings::default();
+        self.chips.av.x32_sought = false;
         if matches!(
             outcome,
             RunOutcome::Reached(_)
@@ -331,6 +332,7 @@ impl MdMachine {
         ) && let Some(out) = &out
         {
             self.chips.av.video_hack_firings = out.video_hack_firings;
+            self.chips.av.x32_sought = out.x32_sought;
             let mut offset = 0;
             for &(span, count) in &out.spans {
                 if let Some(palette) = &out.palette {
@@ -1304,6 +1306,19 @@ impl MdMachine {
         core::mem::take(&mut self.chips.av.video_hack_firings)
     }
 
+    /// Whether the 68000 looked for a 32X that is not there: it read the
+    /// identification in the last run, or it waits now on the adapter control
+    /// register, which nothing acknowledges.
+    pub(crate) fn take_x32_sought(&mut self) -> bool {
+        let board = &self.island.board.state;
+        let main = usize::from(super::MAIN);
+        let route = board.route(main);
+        let waits = board.transactions[main].phase() == top_bus::RecordPhase::Granted
+            && route.target == super::decode::Target::Open
+            && matches!(route.address, 0xa1_5100..=0xa1_5101);
+        core::mem::take(&mut self.chips.av.x32_sought) || waits
+    }
+
     pub(crate) fn video_hacks_at(&self) -> VideoHacks {
         self.chips.console.video_hacks.with(
             HackId::SvpClockMultiplier,
@@ -1424,6 +1439,7 @@ impl MdMachine {
         output.non_backdrop = false;
         output.sram_written = false;
         output.video_hack_firings = VideoHackFirings::default();
+        output.x32_sought = false;
         self.chips.av.output = Some(output);
     }
 
@@ -1883,6 +1899,7 @@ impl Stateful for MdMachine {
             }
             output.audio.clear();
             output.video_hack_firings = VideoHackFirings::default();
+            output.x32_sought = false;
         }
         self.chips.slot.cart_hack_firing = None;
         match &mut self.chips.slot.cart {

@@ -458,6 +458,16 @@ impl SessionSystem for System<Md> {
     }
 }
 
+/// The program's search for a 32X, on its way to the host.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum X32Search {
+    #[default]
+    None,
+    /// Seen, and not reported yet.
+    Seen,
+    Reported,
+}
+
 pub struct MdCdStaging {
     pub(crate) ld: Option<alloc::boxed::Box<crate::mld::Output>>,
     pub(crate) profiling: Option<crate::profile::Callbacks>,
@@ -469,6 +479,7 @@ pub struct MdCdStaging {
     pub(crate) recovery: Option<alloc::boxed::Box<Slot<CdMachine>>>,
     pub(crate) output: MdOutput,
     pub(crate) fired_video_hacks: u16,
+    pub(crate) x32: X32Search,
     pub(crate) media: MountedMedia,
     pub(crate) partial: Option<(FieldInterval, top_core::av::FieldPrefix)>,
     pub(crate) missing_prefix: bool,
@@ -484,6 +495,12 @@ impl MdCdStaging {
             self.fired_video_hacks = 0;
         }
         self.fired_video_hacks |= firings.hacks;
+    }
+
+    fn note_x32(&mut self, sought: bool) {
+        if sought && self.x32 == X32Search::None {
+            self.x32 = X32Search::Seen;
+        }
     }
 }
 
@@ -550,6 +567,7 @@ impl SessionSystem for System<MdCd> {
             recovery: None,
             output: MdOutput::with_capacity(DOTS, DOTS, PCM),
             fired_video_hacks: 0,
+            x32: X32Search::None,
             media: MountedMedia {
                 machine_fingerprint: self.configuration_fingerprint(),
                 fingerprint,
@@ -612,6 +630,7 @@ fn play_cd_from(
         if debug.active() {
             let result = crate::mdcd::debug::play(system, target, staging, recovery, video, audio);
             staging.note_firings(system.take_video_hack_firings());
+            staging.note_x32(system.take_x32_sought());
             return result;
         }
         debug.unobserved();
@@ -636,6 +655,7 @@ fn play_cd_from(
         (None, None) => run!(&mut Play),
     };
     staging.note_firings(system.take_video_hack_firings());
+    staging.note_x32(system.take_x32_sought());
     cd_outcome(outcome, system.cut(), target, 3)
 }
 

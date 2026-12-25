@@ -25,7 +25,7 @@ use top_runtime::{
     config::Config,
     family::{DeviceDecl, FamilyRuntime, PortDecl},
     input::{
-        Button, Control, DeclaredBindings, HostSource, InputProvider,
+        Binding, Button, Control, DeclaredBindings, HostSource, InputProvider,
         edit::{self, HostMove, MoveWatch, Way},
         has_light_probe, option_key,
     },
@@ -63,6 +63,9 @@ pub(super) struct Scope {
     running: bool,
     /// Some devices keep the controls from before, on the page from before.
     pub(super) mixed: bool,
+    /// The rows from before of a mixed page, which some defaults follow: those
+    /// for every game, and those in effect.
+    older: [Vec<Binding>; 2],
 }
 
 /// One section of the page.
@@ -449,6 +452,28 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
+    /// The scope after a change of the rows from before.
+    pub(super) fn follow_older(&self, scope: &Scope, game: Option<&str>) -> Scope {
+        let mut scope = scope.clone();
+        if let Some(family) = self.declared_family(scope.system) {
+            scope.older = self.older_rows(scope.system, family, game);
+        }
+        scope
+    }
+
+    fn older_rows(
+        &self,
+        system: System,
+        family: &dyn FamilyRuntime,
+        game: Option<&str>,
+    ) -> [Vec<Binding>; 2] {
+        if !family.keeps_older_controls() {
+            return [Vec::new(), Vec::new()];
+        }
+        let layout = self.options.resolve(system).1.layout;
+        [None, game].map(|game| self.binding_layer(layout, game))
+    }
+
     /// What the page edits, when its system declares its ports.
     pub(super) fn declared_scope(&self) -> Option<Scope> {
         let system = self.selected_settings_system()?;
@@ -467,6 +492,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             running: running.is_some(),
             game: game.map(str::to_owned),
             mixed: family.keeps_older_controls(),
+            older: self.older_rows(system, family, game),
         })
     }
 
@@ -508,6 +534,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             game: own.then(|| running.key.clone()),
             running: true,
             mixed: family.keeps_older_controls(),
+            older: self.older_rows(system, family, Some(&running.key)),
         })
     }
 
@@ -521,6 +548,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 let (config, game) = (&self.config.settings, scope.game.as_deref());
                 let ports = match scope.system {
                     System::Atari8Bit => crate::launch::a8::ports(config, game).to_vec(),
+                    System::Atari2600 => top_session::A2600_PORT_KEYS
+                        .iter()
+                        .map(|key| {
+                            self.port_setting(game, key)
+                                .and_then(top_session::a2600_controller_choice)
+                                .map_or(top_session::A2600_JOYSTICK, |kind| kind.code().into())
+                        })
+                        .collect(),
                     System::Atari5200 => crate::launch::a5200::profiles(config, game.unwrap_or(""))
                         .map(|unit| unit as u32)
                         .to_vec(),
@@ -586,13 +621,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// The default sources of a device's controls while the other ports hold
     /// theirs.
-    fn declared_defaults(sections: &[Section], section: Section) -> Vec<Vec<HostSource>> {
-        edit::default_sources(&with(sections, section), section.port.path)
+    fn declared_defaults(
+        older: &[Binding],
+        sections: &[Section],
+        section: Section,
+    ) -> Vec<Vec<HostSource>> {
+        edit::default_sources(&with(sections, section), section.port.path, older)
     }
 
-    fn line_defaults(sections: &[Section], section: Section) -> Defaults {
+    fn line_defaults(older: &[Binding], sections: &[Section], section: Section) -> Defaults {
         Defaults {
-            controls: Self::declared_defaults(sections, section),
+            controls: Self::declared_defaults(older, sections, section),
             keys: edit::default_key_sources(&with(sections, section), section.port.path),
         }
     }
@@ -605,7 +644,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     ) -> Vec<BindingRow> {
         let path = section.port.path;
         let config = &self.config.settings;
-        let defaults = Self::line_defaults(sections, section);
+        let [every, older] = &scope.older;
+        let defaults = Self::line_defaults(older, sections, section);
+        let defaults_for_every = Self::line_defaults(every, sections, section);
         let global = stored(config, None);
         let own = scope
             .game
@@ -676,8 +717,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     controller: names(now, way, |by| !at_desk(by)),
                     warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
                     overrides: overridden.then(|| {
-                        names(&defaults.sources(&global, path, *of), way, |_| true)
-                            .unwrap_or_else(|| t!("controls-binding-none"))
+                        names(&defaults_for_every.sources(&global, path, *of), way, |_| {
+                            true
+                        })
+                        .unwrap_or_else(|| t!("controls-binding-none"))
                     }),
                     pressed,
                     badge,
@@ -699,7 +742,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .iter()
             .map(|&section| {
                 let controls = section.device().controls.filter(|_| section.seat())?;
-                let defaults = Self::declared_defaults(sections, section);
+                let defaults = Self::declared_defaults(&scope.older[1], sections, section);
                 sources(&rows, section.port.path, controls, &defaults)
                     .iter()
                     .flatten()
@@ -901,7 +944,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             _ => {}
         }
         let path = section.port.path;
-        let defaults = Self::line_defaults(&self.declared_sections(scope), section);
+        let defaults =
+            Self::line_defaults(&scope.older[1], &self.declared_sections(scope), section);
         let rows = stored(&self.config.settings, scope.game.as_deref());
         let mut now = defaults.sources(&rows, path, line);
         let before = now.clone();
@@ -1111,7 +1155,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             let path = section.port.path;
             for device in 0..section.port.devices.len() {
                 let section = Section { device, ..*section };
-                let defaults = Self::line_defaults(&sections, section);
+                let defaults = Self::line_defaults(&scope.older[1], &sections, section);
                 for line in section.lines() {
                     let old = defaults.sources(&rows, path, line);
                     let mut new = old.clone();
