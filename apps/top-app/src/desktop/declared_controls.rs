@@ -62,7 +62,7 @@ pub(super) struct Scope {
     /// The game runs, so its ports hold what is plugged in now.
     running: bool,
     /// Some devices keep the controls from before, on the page from before.
-    mixed: bool,
+    pub(super) mixed: bool,
 }
 
 /// One section of the page.
