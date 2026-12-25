@@ -990,6 +990,8 @@ Suzy DMA writes (`WriterOrigin::Dma`) and admitted debug mutations.
 
 See the [Atari 5200 debugger guide](debug-atari-5200.md#find-and-hold-a-value) for the corresponding workspace controls.
 
+For the XEGS workspace controls, see the [Atari XEGS debugger guide](debug-atari-xegs.md#find-and-hold-a-value).
+
 Physical DRAM and the logical bus range `$0000..=$3FFF` address the same
 16 KiB block. Validate a whole request before writing through its page
 barrier. Refuse ranges touching ROM, BIOS, chip ports or undriven addresses.

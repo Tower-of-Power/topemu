@@ -282,19 +282,12 @@ pub struct Serial;
   `&dyn Workers`, of the run call of the families that have jobs, with one
   dynamic call for a batch. This ADR gets a dated line that says so. No other
   rule changes in either case.
-  *Still open, 2026-12-24.* Step 3 merged without a measurement. The release
-  sizes of `top-run` and `top-bench` before and after it (7db6b345d against
-  46135a408) were owed with step 6 and are still not
-  measured (§7.1). They were not a
-  condition of the merge, by decision of the guardian. The source says that no
-  existing family changes: `Exec` has one new default method that no family
-  calls, `SingleStep` forwards it, nobody names the new type `WithWorkers`, and
-  the lint refuses both uses without a row in `render_jobs`. A surprise in the
-  sizes reverts the step that caused it.
-  No family has render jobs yet either. That a family with jobs ships two copies
-  and not three stays **UNVERIFIED** until the first one, the Nintendo 64. Its
-  first pull request with a job carries the symbol sizes that prove it, as a
-  condition of the merge.
+  *Settled for existing families, 2026-12-25.* Step 3 changed no code size
+  (§7.1, "The sizes of step 3"), so the executor stays in `Exec`.
+  That a family with jobs ships two copies and not three stays **UNVERIFIED**.
+  The Dreamcast was the first with jobs and merged without the sizes; §7.1 says
+  how to measure them. The first pull request with a job in the Nintendo 64
+  carries the symbol sizes that prove it, as a condition of the merge.
 - **W3. What a job may capture.** Shared references to frozen input, and one
   exclusive reference to its own output and scratch. No observer, no sink, no
   machine, no executor, nothing from the host. A job starts no other job.
@@ -622,7 +615,7 @@ Each step is one or more small pull requests and leaves main green.
 | 5 | Dreamcast tiles as jobs over a snapshot, at crate level | §3.5 without a machine. It is the easiest split, so it tests the trait |
 | 5z | The integer fragment rule of the Zeebo, before #3876 | equal coverage before and after; the new values are numbered rules. Independent of steps 1 to 5 |
 | 6 | The pool in `top-runtime`, the two candidates measured, the bench and run-ahead on it | P1 to P3, and what a batch costs. Also the release sizes owed by step 3: equal for every existing family (W2) |
-| 7 | PlayStation: queue, settle points, bands | §3.5 with a machine, a test for each settle point of Q3 |
+| 7 | PlayStation: queue, settle points, bands. After `fix/psx-drawing-time` has merged, not beside it (§7.3) | §3.5 with a machine, a test for each settle point of Q3 |
 | 8 | Nintendo 64: line rules, queue, bands | the same, and the captures of `top-rdp`. **Merge condition** of the first pull request with a job: symbol sizes that show two shipped copies of the family and not three (W2) |
 | 9 | Saturn: VDP1 bands, VDP2 lines | the same |
 | 10 | `RenderJob`, the observer hook and the comparison tool of M4, with two software engines | the tool finds a planted difference of one bit |
@@ -679,9 +672,6 @@ without a difference; the guardian states it then.
     `top-bench` at 7db6b345d and at 46135a408, compared by section and by function
     symbol. Neither program calls the pool in step 6. The report starts with the
     families whose run functions are present in each binary.
-    *Not done, 2026-12-25.* The release slot went to other work first. The pool
-    merges without the sizes; they follow in a pull request of their own, and a
-    surprise in them still reverts the step that caused it.
 
 **The pool is `rayon` with permits** (O4). A batch calls a helper only if a thread
 of the pool is free, and holds a permit for it until the helper returns. A batch
@@ -715,10 +705,216 @@ measures the columns "In place" and "`rayon` with permits" again. The program fo
 `thread::scope` and for the first table is not kept; the fourth test holds what
 the first table shows.
 
+**The sizes of step 3** (W2). Release builds of 7db6b345d and 46135a408 with fat
+LTO, x86-64, symbols kept, 2026-12-25. These families have run functions in the
+programs:
+
+- `top-run`: Mega Drive, 32X, 32X CD, Neo Geo, Neo Geo CD, Game Boy, PC Engine,
+  Atari 2600, 5200 and 7800, XEGS, Lynx, Jaguar.
+- `top-bench`: Mega Drive, Game Boy, Game Boy Advance, NES, SNES, Neo Geo Pocket,
+  PC Engine, Atari 5200 and 7800, XEGS, Lynx, Jaguar, 3DO.
+
+The Master System family and PC-FX are in neither, so nothing is measured for
+them.
+
+| | `top-run` | `top-bench` |
+| --- | --- | --- |
+| Functions, before and after | 11,534 | 9,374 |
+| Functions with another size or address | 0 | 0 |
+| `.text`, before and after | 20,292,334 bytes | 12,304,442 bytes |
+| `.rodata`, before and after | 4,585,772 bytes | 2,727,680 bytes |
+| Bytes of `.text` that differ | 0 | 8 |
+
+Every other section has the same size too. The 8 bytes are addresses of two debug
+names that the linker stored in the other order. Beside them only the line numbers
+of panics in `exec.rs` differ, by the 106 lines that step 3 added, and the build id
+and mangled names.
+
+**The shipped copies of the Dreamcast are not measured** (W2). No program contains
+its session yet. The measurement needs a small example in `top-session` that
+builds a `DcSession` and calls `run_frame` through `dyn CoreSession`. Build it at
+the parent of 1de76fe88, where the session runs `Play`, and at 1de76fe88, where it
+runs `WithWorkers<Play>` and `boot` takes `&Serial`:
+
+```sh
+CARGO_PROFILE_RELEASE_STRIP=none cargo build --locked --release -p top-session --example dc_size
+nm -SC --size-sort target/release/examples/dc_size | grep top_machine_dc
+```
+
+The count of each run function must be the same in both. A function that exists for
+`Play` and for `WithWorkers<Play>` in the second build is the third copy that W2
+forbids. Once a program ships the session, that program is enough.
+
 **The floating-point mode of a helper** (F2, F3). A helper checks it before it
 takes jobs. If it is wrong, the helper takes none and the others draw the batch, so
 nothing wrong is computed and nothing has to stop. The thread of the caller is
 under `FloatMode` of the session.
+
+### 7.2 Would jobs help the 3DO and the Jaguar?
+
+*Note of 2026-12-25, from reading the source at 46f670139 and the measurements in
+the issues. Nothing was built or measured for it.*
+
+**No, not usefully.** Their drawing spends most of its time deciding *when* each
+pixel happens, and that part has to stay on the thread of the machine. The best
+case is about a tenth of a field for the 3DO, before any cost. For the Jaguar it is
+less than that for the parts that are measured. Neither gets a step in this
+document. The serial work already listed for each machine gives more.
+
+| | 3DO | Jaguar |
+| --- | --- | --- |
+| Fits W1 to W3 and Q1 | The pixel arithmetic does. The walk that gives the time does not | A plain blit and one line of the Object Processor do. Blits that compare do not |
+| Natural job | One CEL, or the lines of a picture at scan-out | One blitter command, or one Object Processor line |
+| Best case, of a field in `Play` | CEL 10 to 19 M and scan-out 13 to 18 M, of 327 M host instructions: 7 to 11 % | Object Processor pixels 16 M and scan-out 11 M, of 322 M: 8 %. Blitter not measured |
+| Lost to settles | Not measured. Every load and store of the ARM60 needs a range test | Not measured. The same for four masters, and each line must be ready for the next one |
+| Savestate identity, `Exact` | No change | No change |
+
+The best case assumes that helpers cost nothing and that no settle ever happens.
+
+#### 3DO
+
+**Where the time goes.** A field of a driving game in `Play` takes 327 M host
+instructions: 89 M in the CEL engine, 83 M in the ARM60, 67 M in the DSPP, 43 M in
+scan-out, the rest in other devices. In an earlier profile of the heaviest fields,
+126.3 M went to the CEL engine:
+
+| Part of the CEL engine | M | Can it leave the thread? |
+| --- | --- | --- |
+| Beat loop, bus grants, the step after each pixel | 42.8 | no, it is the time |
+| Scan of the quad and its spans | 28.5 | no, a clipped or empty position costs time |
+| Decoding and handling of the source samples | 23.6 | no, a transparent sample costs another time than a drawn one |
+| Pixel processor (PIXC) | 14.1 | yes |
+| Staging and commit of the pixel | 13.4 | in part, the address and the grant stay |
+
+The rest, 3.9 M, is in smaller functions. So 11 to 22 % of the engine can move: 10 to 19 M of the 89 M.
+
+**Why it does not split better.** Q1 can be met: no time depends on the *result* of
+a pixel. Whether a pixel first reads the frame buffer follows from the source
+sample and the registers, not from the frame buffer. But each beat holds the ARM60
+and competes with the other DMA, and a burst ends after four beats. The walk
+therefore has to visit every sample and position in order. It would then write a
+list of pixels for the job, which costs about what the job saves.
+
+A walk that charges a whole row at once would change this. It is also the
+serial improvement already planned for that engine, and it needs no thread to pay.
+If it charges each beat as today, it changes no byte. If it merges beats, it is a
+new `Play` epoch, which this document does not propose.
+
+**Unit and order.** The job would be one CEL, in list order. A band of rows does
+not work in general: a CEL is a quad that may be turned or folded, so its source
+rows are not rows of the picture and may cover each other. A CEL may take its source
+or its colour table from the picture memory, and most blend with what is there
+(Q3.5).
+
+**What reads the picture memory back.** DRAM and VRAM are one address space for the
+ARM60, the CEL engine, the SPORT copies, the display controller and the other DMA.
+It holds the CEL list, sources, colour tables and frame buffers. The ARM60 runs
+while a CEL is drawn, in turns of 64 ticks of the 25 MHz bus (`TURN_TICKS`). Each of
+its loads and stores would need a test against the queue (Q3.1, Q3.2), and so would
+each SPORT copy and each display line. **How often a program really reads the target back is
+unverified.** A counter of reads inside the target of the current CEL would show it.
+The ceiling is too low to make that counter urgent.
+
+**Scan-out** fits better. `Play` already captures the pixels and the palette of a
+line and draws it at its end, so a group of lines is a job with frozen input and
+its own output. Two things limit it:
+
+- The block version now in work is expected to remove 25 to 30 M of the 43 M. That
+  leaves 13 to 18 M, about 5 % of a field.
+- One line is then 0.05 to 0.08 M instructions. By estimate this is below the 40 us
+  of §7.1, so several lines have to wait and go out together, in order, before the
+  run call ends (Q3.6).
+
+If the 3DO is still short after its serial work, this is the one piece to look at
+again. It touches no guest memory and needs no range test.
+
+#### Jaguar
+
+**First, what a player sees today is `Exact`.** It is the default, and a field
+takes 841 to 874 M host instructions. `Exact` draws in place with `Serial`, so jobs
+give **nothing** there. `Play` exists, has to be chosen, and took 305 M a field on
+an M4: 12.7 ms against 43.2 ms. Making it the default, once it is measured in the
+application, is a product decision worth far more than any split.
+
+**Where the time of `Play` goes.** One scene takes 322 M a field, by samples: about
+5 % in the pixel loop of the Object Processor and 3 % in scan-out. About half of the
+samples are not attributed. By estimate the largest cost is some 150,000 device
+events a field, where the bus and both processors are stepped. That is time, not
+pixels, and no helper can take it.
+
+**Blitter.** `Play` runs a whole command at its launch and applies its writes
+there. The unit would be one command.
+
+- The time of a plain copy, fill or shade follows from its addresses. The time of a
+  command with bit, colour or depth compare follows from the data: a masked pixel
+  costs one clock and an unmasked one a memory transfer. Q1 sends those commands to
+  drawing in place. They include text and depth-buffered polygons.
+- The cost of a transfer depends on which DRAM row is open. The walk still has to
+  visit every slot. What is left for a job is a merge and a store of at most eight
+  bytes for each, the cheap part.
+- Order: a command may read what the last one wrote, and all share one memory.
+
+**Object Processor.** The unit would be one line. The list walk and the fetches
+take bus time and may stop inside the line: at an interrupt object, or at the end
+of the line's budget. It writes objects back to memory. These parts stay. Only the
+plotting of fetched phrases could move, and the next line shows it. That is one
+batch for each line, far below 40 us, and joining after every line forbids larger
+ones.
+
+**What reads the picture memory back.** The 68000, the GPU, the DSP, the blitter and
+the Object Processor share DRAM, and there is no separate picture memory. Many
+programs draw with the GPU itself, which reads and writes pixels as ordinary data.
+Every access of every master would need the range test, in the loops where `Play` is
+trying to spend less. The status bit and the interrupt at the end of a blit need no
+settle, because time comes first (Q1). **How often a queued target is read is
+unverified, and so is the blitter's share of a field.** The stage split of #2344
+gives the share when somebody runs it on a quiet machine.
+
+#### What it would cost, for both
+
+- **Savestate identity: nothing**, if the rules hold. The queue and the executor are
+  in no state (Q4). Pixels, times and registers are those of today, so no epoch and
+  no schema row moves.
+- **`Exact`: nothing.** It keeps `Serial` and draws at each beat (§3.2).
+- Larger turns or merged beats would make larger batches and **would** change bytes.
+  A trial with 256 instead of 64 clocks in a turn changed the picture or sound of
+  five of six Jaguar scenes.
+- In code: a queue, a range test for each master, and a test for each settle point,
+  for each machine. A third compiled copy is avoided as in W2.
+
+**What helps instead.** 3DO: charge CEL work by row, scan-out in blocks, then the
+DSPP and the ARM60, which together are larger than the CEL engine. Jaguar: decide on
+`Play` as the default, then fewer clocks stepped for the Object Processor and a
+cheaper device event.
+
+Sources: `crates/top-madam/src/cel.rs`, `crates/top-machine-tdo/src/machine/play.rs`,
+`crates/top-tom/src/blitter/{schedule,play}.rs`, `crates/top-tom/src/op/play.rs`,
+`crates/top-core/src/jag/play/`; ADR-0035; the notes of #422, #710, #2148 and #2344.
+
+### 7.3 State on 2026-12-25
+
+**Done and on main:** steps 1 to 6. The Dreamcast session takes an executor
+(#4302). No launch file passes the pool yet, so no player's machine draws on
+helpers today.
+
+**Waiting:**
+
+| Step | Waits for |
+| --- | --- |
+| 5z | the Zeebo to resume |
+| 7 | the PlayStation to resume, paused on 2026-12-25. Then **after** the branch `fix/psx-drawing-time` has merged, not beside it. It changes how long drawing takes, which Q1 builds on. It is not reviewed, its tests were never run, and it owes a row in `schemas/psx.lock` |
+| 8 | the Nintendo 64 to run a game. The merge condition of the step table stays |
+| 9 | the Saturn to resume |
+| 10 | a family with jobs that is in use, to give the tool two software engines |
+| 11, and the sizes owed in §7.1 | the Dreamcast to resume, paused on 2026-12-25 |
+| 12, 13 | step 10 |
+| 14 | step 12 without a difference for the stated time, and step 9 of ADR-0071 |
+
+Also owed: the times of §7.1 on a quiet machine and on arm64.
+
+**To start again:** read §3.2 and §3.5, then `crates/top-pvr2` for a family with
+jobs and `top_runtime::render_pool` for the pool. The first launch file to pass the
+pool should be measured against `Serial`.
 
 ## Consequences
 

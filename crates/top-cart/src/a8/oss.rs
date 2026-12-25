@@ -107,10 +107,7 @@ impl Oss {
     pub(super) const fn window(self, offset: usize) -> Option<(usize, usize)> {
         const PAGE_BYTES: usize = 0x1000;
         let page = if offset >= PAGE_BYTES {
-            match self.wiring {
-                Wiring::Oss034M | Wiring::Oss043M => 3,
-                Wiring::M091 | Wiring::Oss8 => 0,
-            }
+            self.fixed_page()
         } else if let Page::One(page) = self.lower {
             page
         } else {
@@ -119,14 +116,18 @@ impl Oss {
         Some((page, page * PAGE_BYTES + offset % PAGE_BYTES))
     }
 
+    pub(super) const fn fixed_page(self) -> usize {
+        match self.wiring {
+            Wiring::Oss034M | Wiring::Oss043M => 3,
+            Wiring::M091 | Wiring::Oss8 => 0,
+        }
+    }
+
     pub(super) fn read(self, rom: &[u8], offset: usize) -> u8 {
         const PAGE_BYTES: usize = 0x1000;
         let byte = |page| rom[page * PAGE_BYTES + offset % PAGE_BYTES];
         if offset >= PAGE_BYTES {
-            return byte(match self.wiring {
-                Wiring::Oss034M | Wiring::Oss043M => 3,
-                Wiring::M091 | Wiring::Oss8 => 0,
-            });
+            return byte(self.fixed_page());
         }
         match self.lower {
             Page::Off | Page::High => 0xff,

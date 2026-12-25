@@ -2437,7 +2437,10 @@ impl RuntimeSession for top_session::A8Session {
     fn a8_observed(&self) -> Option<crate::input::A8Observed> {
         Some(crate::input::A8Observed {
             keyboard: self.keyboard_connected(),
-            console: self.console_contacts(),
+            console: top_host_api::PortSet::device_state(self, top_host_api::DevicePath::CONSOLE)
+                .unwrap_or_default()
+                .actions,
+            boot: self.boot_console_actions(),
         })
     }
 
@@ -2446,21 +2449,7 @@ impl RuntimeSession for top_session::A8Session {
         if self.port_one_device() != gun && self.port_two_device() != gun {
             return None;
         }
-        let picture = self.retained_picture()?;
-        // The aim covers the displayable window: the whole picture, or its
-        // place inside the full raster.
-        let [beam_width, beam_height] = crate::input::A8_GUN_BEAM;
-        let shown = [u32::from(beam_width) * 2, u32::from(beam_height)];
-        let origin = if picture.width > shown[0] {
-            [68, 8]
-        } else {
-            [0, 0]
-        };
-        Some(top_host_api::GunGeometry {
-            source: [picture.width, picture.height],
-            active: [origin[0], origin[1], shown[0], shown[1]],
-            beam: crate::input::A8_GUN_BEAM,
-        })
+        self.gun_geometry()
     }
 
     fn cut(&self) -> Time {
@@ -2969,13 +2958,13 @@ impl RuntimeSession for top_session::OdysseySession {
     }
 }
 
-impl RuntimeSession for top_session::VbSession {
+impl RuntimeSession for crate::launch::vb::Console {
     fn core(&mut self) -> &mut dyn CoreSession {
-        self
+        &mut self.session
     }
 
     fn cut(&self) -> Time {
-        top_session::VbSession::cut(self)
+        self.session.cut()
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
@@ -2983,40 +2972,35 @@ impl RuntimeSession for top_session::VbSession {
     }
 
     fn state_hash(&mut self) -> Result<u64, StateError> {
-        top_session::VbSession::state_hash(self)
+        self.session.state_hash()
     }
 
     fn active_lines(&self) -> Option<u32> {
-        Some(self.av_info().height)
+        Some(self.session.av_info().height)
     }
 
     fn port_one_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 0)
+        top_host_api::PortSet::device(&self.session, 0)
     }
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        self.retained_picture()
+        self.session.retained_picture()
     }
 
     fn video_view_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        self.retained_picture()
+        self.session.retained_picture()
     }
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
-        self.digests()
+        self.session.digests()
     }
 
-    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
-        let (write, base) = self.battery_write()?;
-        Some(save_image(write, base))
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
     }
 
-    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
-        self.acknowledge_battery(id, ack);
-    }
-
-    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
-        top_session::VbSession::take_save_notice(self)
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
     }
 }
 

@@ -22,8 +22,8 @@ use top_workbench::{InputRouter, SeatIndex};
 use crate::{
     gba_sensors::GbaSensorSample,
     input::{
-        A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, Input, InputProvider,
-        Sticks, Triggers, apply_change,
+        A8Observed, A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, Input,
+        InputProvider, Sticks, Triggers, apply_change,
     },
 };
 
@@ -39,6 +39,7 @@ pub(super) struct View {
     pub(super) keys: usize,
     pub(super) console: Option<top_session::ConsoleSwitches>,
     pub(super) a7800: Option<A7800Observed>,
+    pub(super) a8: Option<A8Observed>,
     pub(super) declared: Vec<Declared>,
 }
 
@@ -239,6 +240,7 @@ impl Controls {
             input.set_keyboard_capacity(view.keys);
             input.observe_console(view.console);
             input.observe_a7800(view.a7800);
+            input.observe_a8(view.a8);
             input.observe_declared(&view.declared);
             // A light probe sees no picture here yet (ADR-0065 step 8).
             input.observe_light(|| None);
