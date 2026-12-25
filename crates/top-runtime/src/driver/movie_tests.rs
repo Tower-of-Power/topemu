@@ -27,6 +27,7 @@ pub(crate) mod light;
 mod lynx;
 mod odyssey;
 mod pce;
+mod verify;
 
 struct Rig<'a> {
     driver: Driver<'a>,
