@@ -125,7 +125,14 @@ impl Launch {
         let loaded = self
             .load
             .as_ref()
-            .map(|(movie, path)| super::read(path).map(|bytes| (*movie, bytes)))
+            .map(|(movie, path)| {
+                let read = if *movie {
+                    super::read
+                } else {
+                    super::state_file
+                };
+                read(path).map(|bytes| (*movie, bytes))
+            })
             .transpose()?;
         let movie = match &loaded {
             Some((true, bytes)) => Some(A5200Movie::decode(bytes).map_err(state_error)?),
