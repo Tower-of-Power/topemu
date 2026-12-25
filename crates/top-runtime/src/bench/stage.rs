@@ -1171,8 +1171,10 @@ impl<'a> Stage<'a> {
     fn dated(&mut self) -> usize {
         let dated = |clock: &ClockReading| matches!(clock.value, ClockValue::Date(_));
         self.seats()
-            .filter_map(|seat| self.machines.get(seat))
-            .filter(|machine| machine.session.clock_readings().iter().any(dated))
+            .filter(|&seat| {
+                let machine = self.machines.get(seat);
+                machine.is_some_and(|machine| machine.session.clock_readings().iter().any(dated))
+            })
             .count()
     }
 
