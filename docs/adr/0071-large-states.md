@@ -298,7 +298,7 @@ cut.
 | User | Needs | Gets |
 | --- | --- | --- |
 | Rewind | the newest cut | the mirror and the records |
-| Fault recovery: `System::run_until` saves a slot before each run of a composition whose drive can stop | the cut at which the run starts | the mirror. It stands there already, so no page is copied |
+| Fault recovery: `System::run_until` saves a slot before each run of a composition whose drive can stop | the cut at which the run starts | the mirror. It stands there already, so a page is copied only if the session wrote it after the capture (M2) |
 | Run-ahead of one frame | the confirmed cut | the mirror. The save copies no page. The load copies what the hidden frame wrote |
 | Anchor of ADR-0068 | an old cut with its hash | a kept cut (§6) |
 
@@ -564,7 +564,7 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 4 | `History`, used by Neo Geo CD | `top-session` | old ring and new history give equal states at every cut; the cost table before and after |
 | 5 | The other native sessions, one pull request for each family or for each group that shares a session file. `Ring`, `positional_delta` and `positional_checkpoint` go with the last | `top-session`, `top-core` | the rewind tests of each family, unchanged |
 | 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
-| 7 | Fault recovery and run-ahead use the mirror. Neo Geo CD first, then the Mega CD family; the other drives when their sessions have a history | `top-state`, `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
+| 7 | Fault recovery and run-ahead use the mirror. Neo Geo CD first, then Mega CD, 32X CD and Mega LD; the other drives when their sessions have a history | `top-state`, `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
 | 9 | Coarser steps (the joined records of H7 come with step 4), anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
 | 10 | One row of §5.5 for each large family | the family thread | the row |

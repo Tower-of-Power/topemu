@@ -95,6 +95,7 @@ impl NativeSession<MdCd> {
             history.set_limits(bytes, fields);
         } else {
             self.staging.states.rewind = Some(History::new(&self.system, bytes, fields));
+            self.staging.recovery = None;
         }
         true
     }
@@ -209,6 +210,7 @@ impl NativeSession<S32xCd> {
             history.set_limits(bytes, fields);
         } else {
             self.staging.states.rewind = Some(History::new(&self.system, bytes, fields));
+            self.staging.recovery = None;
         }
         true
     }

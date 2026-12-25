@@ -272,7 +272,11 @@ impl A8Session {
         let cut = self.cut();
         self.staging.partial = None;
         self.staging.memory.timeline_changed();
-        if let Some(inspect) = &mut self.staging.inspect {
+        let staging = &mut *self.staging;
+        if let Some(inspect) = &mut staging.inspect {
+            staging
+                .collected
+                .timeline_changed(&mut inspect.obs.collector);
             inspect.invalidate_history();
             inspect.obs.clear_history(cut);
         }

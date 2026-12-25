@@ -413,6 +413,9 @@ pub enum ShellCommand {
     VolumeDown,
     Launch(GameId),
     RemoveFromRecents(GameId),
+    LinkGameBoys,
+    LinkAtariLynxes,
+    LinkGameBoyAdvances,
     LinkGameGears(Option<GameId>),
     GgView(GgView),
     MarsView(top_host_api::S32xView),
@@ -2387,7 +2390,7 @@ impl Shell {
                             disc_items(ui, disc, (open, count, selected), out);
                         });
                     }
-                    self.gg_system_menu(ui, model, out);
+                    self.console_link_menu(ui, model, out);
                     let selected = model
                         .game
                         .is_none()
@@ -2818,20 +2821,41 @@ impl Shell {
         }
     }
 
-    fn gg_system_menu(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    fn console_link_items(&self, model: &ShellModel<'_>) -> [(String, bool, ShellCommand); 4] {
         let selected = self
             .library
             .selected_game_gear()
             .filter(|_| model.game.is_none());
-        if model.status.can_link_gg || selected.is_some() {
-            menu_item(
-                ui,
-                &t!("shell-menu-link-game-gears"),
-                true,
+        let handhelds = model.status.can_link_handhelds;
+        [
+            (t!("gb-link-menu"), handhelds, ShellCommand::LinkGameBoys),
+            (
+                t!("lynx-link-menu"),
+                handhelds,
+                ShellCommand::LinkAtariLynxes,
+            ),
+            (
+                t!("gba-link-menu"),
+                handhelds,
+                ShellCommand::LinkGameBoyAdvances,
+            ),
+            (
+                t!("shell-menu-link-game-gears"),
+                model.status.can_link_gg || selected.is_some(),
                 ShellCommand::LinkGameGears(selected),
-                out,
-            );
-        }
+            ),
+        ]
+    }
+
+    fn console_link_menu(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+        let items = self.console_link_items(model);
+        ui.add_enabled_ui(items.iter().any(|(_, enabled, _)| *enabled), |ui| {
+            ui.menu_button(t!("shell-menu-link-consoles"), |ui| {
+                for (label, enabled, command) in items {
+                    menu_item(ui, &label, enabled, command, out);
+                }
+            });
+        });
         if let Some(linked) = model.status.linked_gg {
             ui.menu_button(t!("shell-menu-audio-focus"), |ui| {
                 for (seat_b, label) in [

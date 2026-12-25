@@ -515,14 +515,6 @@ pub trait RuntimeSession {
         None
     }
 
-    /// Whether port 0 takes a contact pointer: a touch panel, read as a
-    /// [`top_host_api::HostEventKind::Gun`] in the pixels of
-    /// [`Self::software_gun_geometry`]. The host then samples one each field,
-    /// and a stroke follows the pointer.
-    fn contact_pointer(&self) -> bool {
-        false
-    }
-
     fn active_lines(&self) -> Option<u32> {
         None
     }
@@ -2445,7 +2437,10 @@ impl RuntimeSession for top_session::A8Session {
     fn a8_observed(&self) -> Option<crate::input::A8Observed> {
         Some(crate::input::A8Observed {
             keyboard: self.keyboard_connected(),
-            console: self.console_contacts(),
+            console: top_host_api::PortSet::device_state(self, top_host_api::DevicePath::CONSOLE)
+                .unwrap_or_default()
+                .actions,
+            boot: self.boot_console_actions(),
         })
     }
 
@@ -2454,21 +2449,7 @@ impl RuntimeSession for top_session::A8Session {
         if self.port_one_device() != gun && self.port_two_device() != gun {
             return None;
         }
-        let picture = self.retained_picture()?;
-        // The aim covers the displayable window: the whole picture, or its
-        // place inside the full raster.
-        let [beam_width, beam_height] = crate::input::A8_GUN_BEAM;
-        let shown = [u32::from(beam_width) * 2, u32::from(beam_height)];
-        let origin = if picture.width > shown[0] {
-            [68, 8]
-        } else {
-            [0, 0]
-        };
-        Some(top_host_api::GunGeometry {
-            source: [picture.width, picture.height],
-            active: [origin[0], origin[1], shown[0], shown[1]],
-            beam: crate::input::A8_GUN_BEAM,
-        })
+        self.gun_geometry()
     }
 
     fn cut(&self) -> Time {
@@ -2750,10 +2731,6 @@ impl RuntimeSession for top_session::GamecomSession {
 
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         Some(top_session::GamecomSession::gun_geometry())
-    }
-
-    fn contact_pointer(&self) -> bool {
-        true
     }
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {

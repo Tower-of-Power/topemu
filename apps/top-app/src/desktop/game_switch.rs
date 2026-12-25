@@ -906,6 +906,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.game = Some(running);
         self.read_watch_list();
         if tdo {
+            self.refresh_tdo_title();
             let _systems = trace.step("update_library_systems");
             self.update_library_systems();
         }

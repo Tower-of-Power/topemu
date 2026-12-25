@@ -145,11 +145,51 @@ mod corpus;
 mod stylus_tests;
 
 use top_gfx::Rect;
-use top_host_api::{GunGeometry, GunInput};
+use top_host_api::{
+    GunGeometry, GunInput,
+    controls::{PointerRole, Surface},
+};
 use top_ui::{CursorIcon, Key, PointerButton, Ui, UiEvent};
 
 /// A device that measures the light at the pointer (ADR-0065 §4.2).
 const LIGHT_PROBE: &str = "light-probe";
+/// A pointer whose button is the contact (ADR-0065 §4.1).
+const CONTACT: &str = "stylus";
+/// A device that reports where the pointer is, pressed or not.
+const POSITION: &str = "position";
+
+/// How the sampler treats a declared pointer. Its first button is the main one.
+const fn declared(role: PointerRole) -> &'static str {
+    match role {
+        PointerRole::Aim => "declared-aim",
+        PointerRole::Contact => CONTACT,
+        PointerRole::Position => POSITION,
+    }
+}
+
+/// The whole picture as the surface of a device with counts of its own.
+fn whole(size: [u16; 2]) -> GunGeometry {
+    let source = size.map(u32::from);
+    GunGeometry {
+        source,
+        active: [0, 0, source[0], source[1]],
+        beam: size,
+    }
+}
+
+/// What the pointer moves over: the picture's own units, or those of a device
+/// that has the whole picture for its surface.
+fn surface(
+    picture: Option<GunGeometry>,
+    declared: Option<Surface>,
+    light: bool,
+) -> Option<GunGeometry> {
+    match declared {
+        Some(Surface::Own { width, height }) => Some(whole([width, height])),
+        None if light => Some(top_gfx::LIGHT_SURFACE),
+        _ => picture,
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct PointerState {
@@ -206,6 +246,7 @@ impl Presentation {
         let game = app.game.as_ref();
         let config = &app.config.settings;
         let light = app.light_probe();
+        let pointer = game.and_then(|game| game.core.runtime.status().ports.pointer);
         let crosshair = game
             .and_then(|game| config.game_options.get(&game.key))
             .and_then(|options| options.get(top_session::GUN_CROSSHAIR_KEY))
@@ -224,8 +265,8 @@ impl Presentation {
             sports_pad,
             device: game.and_then(|game| {
                 let status = game.core.runtime.status();
-                if status.contact_pointer {
-                    Some("stylus".into())
+                if let Some(pointer) = pointer {
+                    Some(declared(pointer.role).into())
                 } else if light {
                     Some(LIGHT_PROBE.into())
                 } else if game.family == top_content::Family::MasterSystem {
@@ -275,12 +316,7 @@ impl Presentation {
                 }
             }),
             geometry: app.presenter.picture.as_ref().and_then(|picture| {
-                // A probe has the whole picture for its surface, not a beam.
-                if light {
-                    Some(top_gfx::LIGHT_SURFACE)
-                } else {
-                    picture.gun_geometry
-                }
+                surface(picture.gun_geometry, pointer.map(|p| p.surface), light)
             }),
             // A captured pointer reaches the Sports Pad as raw mouse motion,
             // and the picture no longer sees its button releases.
@@ -373,7 +409,7 @@ impl Presentation {
             (self.sports_pad && aim.is_some() && !self.picking)
                 .then(|| trackball(ui, image, self.presses.mouse_buttons)),
         );
-        input.set_contact_pointer(self.device.as_deref() == Some("stylus"));
+        input.set_contact_pointer(self.device.as_deref() == Some(CONTACT));
         input.set_gun(aim);
         self.crosshair = position
             .filter(|_| self.show_crosshair && self.device.as_deref().is_some_and(aims))
@@ -473,7 +509,7 @@ pub(super) fn sample(
         tapped[index] || state.owners[index] && active[index]
     });
     state.mouse_buttons = u8::from(active[0]) | u8::from(active[1]) << 1;
-    if device == "stylus" {
+    if device == CONTACT {
         state.last_aim = [None; 3];
         state.free = None;
         let down = active[0] && ui.input(|input| input.pointer.primary_down());
@@ -523,7 +559,7 @@ pub(super) fn sample(
             ],
         )
     });
-    if device != "menacer" && reload {
+    if !matches!(device, "menacer" | POSITION) && reload {
         aim.offscreen = true;
         aim.buttons |= 1;
     }
@@ -533,7 +569,7 @@ pub(super) fn sample(
 
 /// Whether the pointer aims at the picture, with a crosshair in its place.
 fn aims(device: &str) -> bool {
-    !matches!(device, "sports-pad" | "stylus")
+    !matches!(device, "sports-pad" | CONTACT | POSITION)
 }
 
 /// The contact of a stylus: where the held pointer is, or where it went down

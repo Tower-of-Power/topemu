@@ -6,15 +6,15 @@ use std::{num::NonZeroU64, sync::Arc};
 use top_core::gamecom::{Media, Model};
 use top_gfx::Rect;
 use top_host_api::{
-    AudioSink, CoreSession, Effect, EffectSink, EventError, ExecutionPhase, FrameOutputs, GunInput,
-    HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, VideoOut,
+    AudioSink, CoreSession, Effect, EffectSink, EventError, ExecutionPhase, FrameOutputs,
+    GunGeometry, GunInput, HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, VideoOut,
 };
 use top_platform_sdl::SdlInput;
 use top_runtime::input::InputProvider;
 use top_session::{GamecomMovie, GamecomPalette, GamecomSession};
 use top_ui::{Modifiers, PointerButton, UiBridge, UiEvent, UiInput};
 
-use super::{PointerState, sample};
+use super::{CONTACT, POSITION, PointerState, sample, whole};
 
 /// A window that shows the 200 × 160 panel `scale` times larger.
 struct Window {
@@ -22,6 +22,8 @@ struct Window {
     pointer: PointerState,
     reader: SdlInput,
     scale: u16,
+    device: &'static str,
+    geometry: GunGeometry,
 }
 
 impl Window {
@@ -33,6 +35,8 @@ impl Window {
             pointer: PointerState::default(),
             reader,
             scale,
+            device: CONTACT,
+            geometry: GamecomSession::gun_geometry(),
         }
     }
 
@@ -80,8 +84,8 @@ impl Window {
             |ui| {
                 let (contact, position) = sample(
                     ui,
-                    Some("stylus"),
-                    Some((image, GamecomSession::gun_geometry())),
+                    Some(self.device),
+                    Some((image, self.geometry)),
                     Some(area),
                     true,
                     &mut self.pointer,
@@ -90,7 +94,9 @@ impl Window {
                     [true; 2],
                     false,
                 );
-                assert_eq!(position, None, "a stylus has no crosshair");
+                if self.device == CONTACT {
+                    assert_eq!(position, None, "a stylus has no crosshair");
+                }
                 result = contact;
             },
         );
@@ -165,6 +171,44 @@ fn a_tap_inside_one_pump_is_seen() {
         assert_eq!(window.pump(&[Down([40, 41]), after]), touch(40, 41));
         assert_eq!(window.pump(&[Up([40, 41])]), LIFTED);
         assert_eq!(window.reader.gun(), Some(touch(40, 41)));
+    }
+}
+
+/// A tablet with counts of its own reports a hover too, and the reload key means
+/// nothing to it. The counts do not depend on the window.
+#[test]
+fn a_tablet_reports_its_own_counts_with_and_without_a_press() {
+    for scale in [2, 5] {
+        let mut window = Window::new(scale);
+        window.reader.set_contact_pointer(false);
+        window.device = POSITION;
+        window.geometry = whole([400, 320]);
+        let at = |x, y, buttons| GunInput {
+            x,
+            y,
+            offscreen: false,
+            buttons,
+        };
+        let hover = window.pump(&[Move([100, 80])]);
+        assert_eq!(hover, at(hover.x, hover.y, 0));
+        assert!((200..202).contains(&hover.x) && (160..162).contains(&hover.y));
+        let down = window.pump(&[Down([100, 80])]);
+        assert_eq!(
+            down,
+            GunInput {
+                buttons: 1,
+                ..hover
+            }
+        );
+        let moved = window.pump(&[Move([120, 80])]);
+        assert!((240..242).contains(&moved.x) && moved.buttons == 1);
+        assert_eq!(
+            window.pump(&[Up([120, 80])]),
+            GunInput {
+                buttons: 0,
+                ..moved
+            }
+        );
     }
 }
 
