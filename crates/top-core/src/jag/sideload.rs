@@ -15,6 +15,13 @@
 //!    not written. Its BSS is not cleared: the header gives a size but the
 //!    program is in ROM, so its own startup has to prepare RAM, as on a real
 //!    cartridge. The boot header area `$800000..=$801FFF` cannot be supplied.
+//!    A cartridge image without its boot header needs no upload where the
+//!    boot ROM accepts a blank header: [`Executable::cartridge`] is then
+//!    started as any cartridge. The `$FF` stands for erased ROM, as in Atari's
+//!    unencrypted test cartridges, and never for bytes of the dump. TopEmu's
+//!    own boot ROM works that way, and `firmware/jag-open/README.md` has its
+//!    rule for the bus width and the entry address (U-2833). The Stubulators
+//!    take the upload, entered at the same address on the same 32-bit bus.
 //! 3. An image that straddles a region, or overlaps the boot header, is
 //!    refused.
 //!

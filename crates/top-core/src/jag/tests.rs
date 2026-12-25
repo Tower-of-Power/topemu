@@ -2055,6 +2055,52 @@ fn the_topemu_boot_rom_starts_a_cartridge() {
 }
 
 #[test]
+#[ignore = "runs about three emulated seconds"]
+fn the_topemu_boot_rom_starts_an_image_without_its_boot_header() {
+    // Two seconds cover the 90 fields of the start screen.
+    let start = |image: &[u8]| {
+        let mut firmware = firmware(Profile::default());
+        firmware.console = Image::new(&open_boot::image());
+        firmware.console_class = Console::TopEmu;
+        let cartridge = Executable::headerless(image).unwrap().cartridge().unwrap();
+        assert!(cartridge.bytes()[..0x2000].iter().all(|&byte| byte == 0xff));
+        let mut system =
+            System::jag_power_on_cartridge(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
+        let end = 2 * 26_590_906 * system.jag_timebase().system_period().get();
+        run(&mut system, &mut Play, end);
+        assert!(!system.jag_is_sideload());
+        (
+            system.jag_dram()[0x10_0000..0x10_0010].to_vec(),
+            system.machine.sys.bus.state.memcon1,
+        )
+    };
+
+    // Stores the entry address and a long of its own image, which reads back
+    // whole only at the image's width.
+    let code = [
+        0x23, 0xc8, 0x00, 0x10, 0x00, 0x00, // MOVE.L A0,$100000
+        0x23, 0xf9, 0x00, 0x80, 0x20, 0x20, 0x00, 0x10, 0x00, 0x04, // MOVE.L $802020,$100004
+        0x40, 0xf9, 0x00, 0x10, 0x00, 0x08, // MOVE.W SR,$100008
+        0x23, 0xcf, 0x00, 0x10, 0x00, 0x0c, // MOVE.L SP,$10000c
+        0x60, 0xfe,
+    ];
+    let mut image = vec![0xff; 0x10_0000 - 0x2000];
+    image[..code.len()].copy_from_slice(&code);
+    image[0x20..0x24].copy_from_slice(&[0x58, 0x07, 0xa5, 0xc3]);
+    let (result, memcon1) = start(&image);
+    assert_eq!(memcon1, 0x1865);
+    assert_eq!(result[..4], 0x0080_2000_u32.to_be_bytes());
+    assert_eq!(result[4..8], [0x58, 0x07, 0xa5, 0xc3]);
+    assert_eq!(result[8..10], [0x20, 0x00]);
+    assert_eq!(result[12..], 0x4000_u32.to_be_bytes());
+
+    // An image with no program in it stays on the ROM's own screen.
+    let (result, memcon1) = start(&vec![0xff; 0x10_0000 - 0x2000]);
+    assert_eq!(memcon1, 0x1861);
+    assert_eq!(result, [0; 16]);
+}
+
+#[test]
 fn cpu_accepts_tom_vector_and_faults_on_unclaimed_cpu_space() {
     for level in [1, 2] {
         let mut firmware = firmware(Profile::default());

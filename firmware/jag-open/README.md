@@ -1,16 +1,30 @@
 # TopEmu open boot ROM for the Atari Jaguar
 
-An original 128 KiB console ROM that starts cartridges. TopEmu carries it and uses it only when the player selects it. The wave ROM of the DSP is still needed as a file. It cannot start discs ([#2338](https://github.com/Tower-of-Power/topemu/issues/2338)).
+An original 128 KiB console ROM that starts cartridges. TopEmu carries it and uses it when the player selects it, and for a cartridge image without its boot header when no development boot ROM is at hand ([ADR-0035](../../docs/adr/0035-atari-jaguar-family.md)). The wave ROM of the DSP is still needed as a file. It cannot start discs ([#2338](https://github.com/Tower-of-Power/topemu/issues/2338)).
 
 ## What it does
 
 1. Sets the bus, the clocks and the raster for the region of the console, and stops the GPU, the DSP, the timers and all interrupt sources.
 2. Clears DRAM, GPU RAM and DSP RAM, so that every start is the same.
-3. Reads the cartridge header at the width the cartridge asks for.
+3. Reads the cartridge header at the width the cartridge asks for. A blank header has a rule of its own, below.
 4. Shows the TopEmu tower for 1.5 seconds, unless bit 0 of the header's flags asks for a short start.
 5. Leaves the state below and jumps to the address in the header.
 
 If the entry address is odd, outside the cartridge, or points at a long of `$FFFFFFFF`, the ROM stays on a screen that says why. No message claims that a security check failed, because the ROM runs none.
+
+## A cartridge with a blank header
+
+Atari asks for `$FF` throughout `$800000–$801FFF` in an unencrypted test cartridge, and requires every program to start at `$802000` (official, *Technical Reference Manual* V10, p. 32). A cartridge image without its first 8 KiB, fitted at its own addresses, is the same thing: the area was never supplied and reads as erased ROM.
+
+When the first byte and the longs at `$800400`, `$800404` and `$800408` are all ones, read on a 32-bit bus, the ROM uses
+
+- `MEMCON1` = `$1865`: 32 bits, slowest speed;
+- entry `$802000`;
+- flags 0.
+
+Both Stubulator ROMs do the same for a program in their cartridge window: they write `$1865` and jump to `$802000` without reading a header (read in both images). A cartridge that needs another width cannot say so here (U-2833). If the long at `$802000` is `$FFFFFFFF` too, the ROM reports that there is no cartridge.
+
+Without this rule the byte `$FF` would mean a 64-bit bus and the entry would be `$FFFFFFFF`.
 
 ## State at the jump
 
@@ -45,9 +59,18 @@ firmware/jag-open/build.sh OUTPUT.bin
 
 This needs the m68k-elf Binutils 2.44 from `tools/build-x32-binutils.sh`. The script compares the image with [sha256](sha256). After a deliberate change, update that file and `crates/top-core/src/jag/open_boot.rs`, which holds the image without its padding.
 
+## Versions
+
+| Version | Change |
+|---|---|
+| 1 | first release |
+| 2 | starts a cartridge with a blank header (#4457) |
+
+The image hash is part of the machine identity, so a savestate or movie made with one version is refused under another. Cartridge saves are not affected.
+
 ## Checked
 
-In MAME 0.289, NTSC, with small project-written cartridges: 32-bit and 8-bit headers, the short start, the three refusal screens, the registers and memory at the jump, and the default handler over 60 fields (60 services). The PAL path ran on the same NTSC machine with the region bit forced: its register values and picture were checked, its real timing was not. It has not run on TopEmu's own core or on a console.
+In MAME 0.289, NTSC, with small project-written cartridges: 32-bit and 8-bit headers, the short start, the three refusal screens, the registers and memory at the jump, and the default handler over 60 fields (60 services). The PAL path ran on the same NTSC machine with the region bit forced: its register values and picture were checked, its real timing was not. That was version 1. On TopEmu's own core, host tests in `crates/top-core/src/jag/tests.rs` start a small cartridge with a 32-bit header and one with a blank header, and check that an empty image is refused. It has not run on a console.
 
 ## License
 

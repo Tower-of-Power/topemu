@@ -33,6 +33,8 @@
     .equ ROM_BUS, 0x1861          | 8-bit ROM at the slowest speed
     .equ CART,    0x800000
     .equ CART_LAST, 0xDFFFFC
+    .equ CART_CODE, CART+0x2000   | where Atari has every program start
+    .equ CART_BUS, 0x1865         | 32-bit ROM at the slowest speed
 
     .equ RESIDENT, 0x400          | DRAM home of the code between `resident` marks
     .equ STOPLIST, 0x1000
@@ -46,7 +48,7 @@
 image:
     .long STACK
     .long start
-    .ascii "TopEmu open boot ROM for Jaguar, version 1"
+    .ascii "TopEmu open boot ROM for Jaguar, version 2"
     .balign 4
 
 start:
@@ -263,8 +265,28 @@ resident:
 
 | D7 = MEMCON1 for the cartridge. Returns A5 = entry, D5 = flags and
 | D4 = 0 start, 1 nothing there, 2 no program at the entry, 3 GPU block only.
+| A header that is $FF throughout says nothing, so the 32-bit bus and the
+| standard entry address apply, and D7 changes to match.
 probe:
-    move.w  %d7,MEMCON1
+    move.w  #CART_BUS,MEMCON1
+    moveq   #-1,%d2
+    cmp.b   CART,%d2
+    bne.s   4f
+    cmp.l   CART+0x400,%d2
+    bne.s   4f
+    cmp.l   CART+0x404,%d2
+    bne.s   4f
+    cmp.l   CART+0x408,%d2
+    bne.s   4f
+    move.w  #CART_BUS,%d7
+    lea     CART_CODE,%a5
+    moveq   #0,%d5
+    moveq   #1,%d4
+    cmp.l   (%a5),%d2
+    beq.s   3f
+    moveq   #0,%d4
+    bra.s   3f
+4:  move.w  %d7,MEMCON1
     move.l  CART+0x404,%d1
     move.l  CART+0x408,%d5
     move.b  CART,%d3
@@ -367,7 +389,7 @@ raster:
 title:
     .asciz "TOPEMU"
     .asciz "OPEN BOOT ROM"
-    .asciz "VERSION 1"
+    .asciz "VERSION 2"
 nothing:
     .asciz "TOPEMU OPEN BOOT ROM"
     .asciz "NO CARTRIDGE FOUND"
