@@ -405,6 +405,10 @@ memory-cards-state-empty = Slot { $number } was saved without a card in: { $slot
 memory-cards-state-other = Slot { $number } was saved with the card “{ $card }” in: { $slot }. Put that card in, then load it again.
 # Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
 memory-cards-state-missing = Slot { $number } was saved with a card that is no longer here, in: { $slot }.
+# Context: Button below memory-cards-state-other: puts that memory card in and loads the state. Room: ~24 characters.
+memory-cards-state-put-in = Put it in and load
+# Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
+memory-cards-state-take-out = Take it out and load
 # Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
 shell-menu-keep-saves = Keep these saves
 # Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.

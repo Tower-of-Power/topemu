@@ -179,13 +179,16 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
     assert!(!none.exists());
 
     // The state needs the cards that were in the console.
-    app.notice = None;
+    let refusal = |app: &mut Desktop| {
+        wait_for("the refusal", || {
+            events(app);
+            app.dialog.is_some()
+        });
+        let dialog = app.dialog.take().unwrap();
+        (dialog.lines.concat(), dialog.card_for_state.unwrap())
+    };
     app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
-    wait_for("the refusal", || {
-        events(&mut app);
-        app.notice.is_some()
-    });
-    let message = app.notice.as_ref().unwrap().0.clone();
+    let (message, _) = refusal(&mut app);
     assert!(message.contains("“Shared card”"), "{message}");
     assert!(message.contains("Memory card slot 1"), "{message}");
     app.toggle_memory_cards();
@@ -200,5 +203,24 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
         let rows = &app.memory_cards.rows;
         rows[0].contents == listed() && rows[1].contents == Contents::Empty
     });
+
+    // The offer puts the cards of the state back, one slot after the other.
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    for name in ["Memory card slot 1", "Memory card slot 2"] {
+        let (message, offer) = refusal(&mut app);
+        assert!(message.contains(name), "{message}");
+        app.notice = None;
+        app.change_card_for_state(offer).unwrap();
+    }
+    wait_for("the state", || {
+        events(&mut app);
+        app.notice.is_some()
+    });
+    let message = app.notice.as_ref().unwrap().0.clone();
+    assert!(message.contains("Loaded"), "{message}");
+    assert!(app.dialog.is_none());
+    for name in ["unit.card@2", "unit.card@3"] {
+        assert_eq!(chosen(&app, name), None, "the shared card again");
+    }
     app.close().unwrap();
 }

@@ -799,12 +799,12 @@ with other cards is refused, and the runtime imports and exports the raw form.
 The desktop part of step 8 is one list of slots in two places: the Saves tab of a
 library game, and a window over the running one, where a change goes to the console
 at once (U7, U9). A file to import or export is the raw form. Not there yet: to
-delete, copy or move a single save on a card, and the offer of T3 to put the right
-card in. The write-protect switch of N4 comes with the first family of units whose
-card has one; the PlayStation's has none. The Neo Geo's card has a switch, and its own
-store keeps it (`neogeo_saves.rs`), but the card is not a unit here yet: the family
-has no save declaration and no slot for units, and its session takes the card by
-events of its own and not by `Insert`.
+delete, copy or move a single save on a card. When a state needs other cards, a
+dialog offers to change them and to load it (T3). The write-protect switch of N4
+comes with the first family of units whose card has one; the PlayStation's has none.
+The Neo Geo's card has a switch, and its own store keeps it (`neogeo_saves.rs`), but
+the card is not a unit here yet: the family has no save declaration and no slot for
+units, and its session takes the card by events of its own and not by `Insert`.
 
 The runtime part of step 6 has the factory reset of one medium and the command of
 *Keep these saves*. The Game.com's extended RAM is the first console memory, one file
