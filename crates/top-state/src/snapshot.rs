@@ -383,12 +383,7 @@ pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     let mut images = slot.blocks.iter_mut().enumerate();
     machine.sys.blocks(|b| {
         let (block, image) = images.next().expect("slot layout checked");
-        for (page, (src, dst)) in b
-            .data
-            .chunks(PAGE)
-            .zip(image.data.chunks_mut(PAGE))
-            .enumerate()
-        {
+        for (page, src) in b.data.chunks(PAGE).enumerate() {
             let back = core::mem::take(&mut image.back[page]);
             if back || changed(b, slot.cursor, machine.lineage, page) {
                 if let Some(held) = &mut held {
@@ -396,7 +391,7 @@ pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
                 }
                 image.origin[page] = b.stamp[page] == 0;
                 if !image.origin[page] {
-                    dst.copy_from_slice(src);
+                    image.data[page * PAGE..][..src.len()].copy_from_slice(src);
                 }
             }
         }
