@@ -13,6 +13,7 @@ mod files;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../top-families/build/files.rs");
     let source = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let directory = source.join("src/family");
     let families = stems(&directory);

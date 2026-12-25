@@ -64,6 +64,8 @@ fn link_clang_runtime() {
 /// Collect the families of `src/family/` (ADR-0064 §2.1). A family without a
 /// file there has the defaults.
 fn collect_families() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../crates/top-families/build/files.rs");
     let source = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let directory = source.join("src/family");
     let families = files::stems(&directory);
