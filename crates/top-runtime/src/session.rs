@@ -2609,12 +2609,11 @@ impl RuntimeRewind for top_session::A5200Session {
     }
 
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
-        // The session keeps its own ring.
-        Ok(None)
+        top_session::A5200Session::capture_rewind(self)
     }
 
-    fn accept_rewind(&mut self, _: top_session::RewindResult) -> bool {
-        false
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        top_session::A5200Session::accept_rewind(self, result)
     }
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
@@ -2739,11 +2738,11 @@ impl RuntimeRewind for top_session::A8Session {
     }
 
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
-        Ok(None)
+        top_session::A8Session::capture_rewind(self)
     }
 
-    fn accept_rewind(&mut self, _: top_session::RewindResult) -> bool {
-        false
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        top_session::A8Session::accept_rewind(self, result)
     }
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
