@@ -1,13 +1,35 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 7800 content, firmware and confirmed saves preflight for headless hosts.
+//! Atari 7800 content, firmware and confirmed saves preflight for headless hosts,
+//! and the row of an Atari 7800 in the manifest of a movie (ADR-0042 §2.4,
+//! "The manifest is also the recipe").
+//!
+//! | Part | Content |
+//! | --- | --- |
+//! | `media` `cartridge` | stripped payload as loaded (SHA-256); for synthetic test fixtures, the fixture id as a fingerprint of size 0 |
+//! | `media` `bupchip` | optional `BupChip` music pack identity (fingerprint) |
+//! | `firmware` `bios` | stock console BIOS image (SHA-256) when non-empty |
+//! | `firmware` `hsc_rom` | optional High Score Cartridge firmware (SHA-256) |
+//! | `durable` `battery` | initial cartridge battery RAM bytes when present and non-empty |
+//! | `durable` `hsc` | initial High Score Cartridge / XM SRAM bytes when present and non-empty |
+//! | `durable` `eeprom` | initial right-jack SaveKey / AtariVox EEPROM bytes when present and non-empty |
+//! | `boot` `region` | 1 byte: `0` NTSC, `1` PAL |
+//! | `boot` `difficulty` | 2 bytes: left then right difficulty switch at power-on (`1` = A, `0` = B) |
+//! | `boot` `seed` | 8 bytes: big-endian power-on seed (`u64`) |
+//! | `boot` `board` | 15 bytes: mapper, `$4000` window kind, RAM decode, RAM capacity (`u32` BE), RAM battery, bankset, POKEY, YM2151, IRQ flags, expansion, left controller code, right controller code |
+//! | `boot` `compat_2600` | optional ASCII id of the Atari 2600 cartridge scheme (`Scheme::id`) when running a 2600 cartridge in compatibility mode |
+//! | `boot` `forced_standard` | optional byte `1` when a compatibility-mode cartridge forced its television standard |
+//! | `boot` `fixture` | optional `dma` or `compat` marker, only for synthetic `a7800-bench` / test fixtures |
+//! | `entries` | jack options (`a7800_port_1`, `a7800_port_2`), presentation options, run-ahead, and any active RAM cheats or unlisted integrity classes |
 
+use sha2::{Digest as _, Sha256};
 use std::{
-    fs, io,
-    num::NonZeroU8,
+    fmt, fs, io,
+    num::{NonZeroU8, NonZeroU64},
     path::{Path, PathBuf},
 };
 use top_content::firmware::{Folder, Slot};
 use top_core::{
+    a2600::Scheme as A2600Scheme,
     a7800::{A7800TimingProfile, BiosRole, HscMedia, SaveMedia, cartridge_battery_key},
     cartridge::a7800::Irq,
 };
@@ -15,8 +37,13 @@ use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_session::{
     A2600Settings, A7800Session,
     a7800::{
-        Presentation, battery_filename, debug::symbols::A7800Symbols, eeprom_filename, hsc_filename,
+        A7800ManifestData, A7800ManifestSource, FRAME_CUT, Presentation, battery_filename,
+        debug::symbols::A7800Symbols, eeprom_filename, hsc_filename,
     },
+};
+use top_workbench::{
+    BenchMovie, Console as Row, DigestScheme, DurableImage, Manifest, Medium, ReplayLaw,
+    SeatManifest,
 };
 
 pub use top_core::a7800::PowerOnError;
@@ -32,11 +59,675 @@ pub use top_session::a7800::{
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     driver::{AuxiliarySave, SavePath},
+    movie::{self, BadManifest, Mismatch},
 };
 
 mod music;
 pub use music::{cartridge_music, cdf_board, needs_music};
 pub use top_core::a7800::bupchip::Music;
+
+/// Names in the manifest of an Atari 7800. They are part of the movie format.
+pub const CARTRIDGE: &str = "cartridge";
+pub const BUPCHIP: &str = "bupchip";
+pub const BIOS: &str = "bios";
+pub const HSC_ROM: &str = "hsc_rom";
+pub const BATTERY: &str = "battery";
+pub const HSC: &str = "hsc";
+pub const EEPROM: &str = "eeprom";
+pub const REGION: &str = "region";
+pub const DIFFICULTY: &str = "difficulty";
+pub const SEED: &str = "seed";
+pub const BOARD: &str = "board";
+pub const COMPAT_2600: &str = "compat_2600";
+pub const FORCED_STANDARD: &str = "forced_standard";
+pub const FIXTURE: &str = "fixture";
+
+/// The files the host found for a movie.
+#[derive(Clone, Copy, Default)]
+pub struct A7800Media<'a> {
+    /// The cartridge file (`.a78` or stripped payload, or a raw 2600 payload
+    /// in compatibility mode).
+    pub cartridge: &'a [u8],
+    /// The stock console BIOS image matching the movie's region.
+    pub bios: &'a [u8],
+    /// The High Score Cartridge firmware, when the movie names one.
+    pub hsc_rom: Option<&'a [u8]>,
+    /// The `BupChip` music data, when the movie names one.
+    pub bupchip: Option<&'a Music>,
+}
+
+#[derive(Debug)]
+pub enum ReplayLaunchError {
+    /// The row does not describe a launchable single Atari 7800 console.
+    Unsupported,
+    /// The cartridge could not be resolved against the movie's board.
+    Content(ResolveError),
+    /// The console refused to power on.
+    Launch(LaunchError),
+    /// The manifest disagrees with itself.
+    Manifest(BadManifest),
+    /// The console was built and is not the movie's.
+    Mismatch(Mismatch),
+}
+
+impl fmt::Display for ReplayLaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("the movie is not of a single Atari 7800 console"),
+            Self::Content(error) => write!(f, "Atari 7800 content: {error:?}"),
+            Self::Launch(error) => error.fmt(f),
+            Self::Manifest(error) => error.fmt(f),
+            Self::Mismatch(mismatch) => mismatch.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ReplayLaunchError {}
+
+const fn region_byte(region: Region) -> u8 {
+    match region {
+        Region::Ntsc => 0,
+        Region::Pal => 1,
+    }
+}
+
+const fn byte_region(byte: u8) -> Option<Region> {
+    match byte {
+        0 => Some(Region::Ntsc),
+        1 => Some(Region::Pal),
+        _ => None,
+    }
+}
+
+const fn controller_byte(controller: Controller) -> u8 {
+    match controller {
+        Controller::None => 0,
+        Controller::ProLine => 1,
+        Controller::LightGun => 2,
+        Controller::Paddles => 3,
+        Controller::Trackball => 4,
+        Controller::Joystick => 5,
+        Controller::Driving => 6,
+        Controller::Keypad => 7,
+        Controller::StMouse => 8,
+        Controller::AmigaMouse => 9,
+        Controller::AtariVox => 10,
+        Controller::Snes2Atari => 11,
+        Controller::Mega7800 => 12,
+    }
+}
+
+const fn byte_controller(byte: u8) -> Option<Controller> {
+    match byte {
+        0 => Some(Controller::None),
+        1 => Some(Controller::ProLine),
+        2 => Some(Controller::LightGun),
+        3 => Some(Controller::Paddles),
+        4 => Some(Controller::Trackball),
+        5 => Some(Controller::Joystick),
+        6 => Some(Controller::Driving),
+        7 => Some(Controller::Keypad),
+        8 => Some(Controller::StMouse),
+        9 => Some(Controller::AmigaMouse),
+        10 => Some(Controller::AtariVox),
+        11 => Some(Controller::Snes2Atari),
+        12 => Some(Controller::Mega7800),
+        _ => None,
+    }
+}
+
+const fn mapper_byte(mapper: Mapper) -> u8 {
+    match mapper {
+        Mapper::Linear => 0,
+        Mapper::SuperGame => 1,
+        Mapper::Absolute => 2,
+        Mapper::Activision => 3,
+        Mapper::Souper => 4,
+    }
+}
+
+const fn byte_mapper(byte: u8) -> Option<Mapper> {
+    match byte {
+        0 => Some(Mapper::Linear),
+        1 => Some(Mapper::SuperGame),
+        2 => Some(Mapper::Absolute),
+        3 => Some(Mapper::Activision),
+        4 => Some(Mapper::Souper),
+        _ => None,
+    }
+}
+
+const fn ram_decode_byte(decode: RamDecode) -> u8 {
+    match decode {
+        RamDecode::Full => 0,
+        RamDecode::HighHalf => 1,
+        RamDecode::MirrorA8 => 2,
+        RamDecode::MirrorA8Low4K => 3,
+        RamDecode::MasterSelected => 4,
+        RamDecode::LatchSelected => 5,
+        RamDecode::SouperPaged => 6,
+    }
+}
+
+const fn byte_ram_decode(byte: u8) -> Option<RamDecode> {
+    match byte {
+        0 => Some(RamDecode::Full),
+        1 => Some(RamDecode::HighHalf),
+        2 => Some(RamDecode::MirrorA8),
+        3 => Some(RamDecode::MirrorA8Low4K),
+        4 => Some(RamDecode::MasterSelected),
+        5 => Some(RamDecode::LatchSelected),
+        6 => Some(RamDecode::SouperPaged),
+        _ => None,
+    }
+}
+
+const fn pokey_byte(pokey: Pokey) -> u8 {
+    match pokey {
+        Pokey::None => 0,
+        Pokey::At0440 => 1,
+        Pokey::At0450 => 2,
+        Pokey::Dual0440And0450 => 3,
+        Pokey::At0800 => 4,
+        Pokey::At4000 => 5,
+    }
+}
+
+const fn byte_pokey(byte: u8) -> Option<Pokey> {
+    match byte {
+        0 => Some(Pokey::None),
+        1 => Some(Pokey::At0440),
+        2 => Some(Pokey::At0450),
+        3 => Some(Pokey::Dual0440And0450),
+        4 => Some(Pokey::At0800),
+        5 => Some(Pokey::At4000),
+        _ => None,
+    }
+}
+
+const fn expansion_byte(expansion: Expansion) -> u8 {
+    match expansion {
+        Expansion::None => 0,
+        Expansion::HighScore => 1,
+        Expansion::Xm => 2,
+    }
+}
+
+const fn byte_expansion(byte: u8) -> Option<Expansion> {
+    match byte {
+        0 => Some(Expansion::None),
+        1 => Some(Expansion::HighScore),
+        2 => Some(Expansion::Xm),
+        _ => None,
+    }
+}
+
+const fn flag_byte(value: bool) -> u8 {
+    if value { 1 } else { 0 }
+}
+
+const fn byte_flag(byte: u8) -> Option<bool> {
+    match byte {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+fn encode_board(board: BoardConfig) -> [u8; 15] {
+    let mut bytes = [
+        mapper_byte(board.mapper),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        flag_byte(board.bankset),
+        pokey_byte(board.pokey),
+        flag_byte(board.ym2151),
+        flag_byte(board.irq.pokey_1)
+            | (flag_byte(board.irq.pokey_2) << 1)
+            | (flag_byte(board.irq.ym2151) << 2),
+        expansion_byte(board.expansion),
+        controller_byte(board.controllers[0]),
+        controller_byte(board.controllers[1]),
+    ];
+    bytes[1] = match board.window {
+        Window::Unclaimed => 0,
+        Window::ExRom => 1,
+        Window::ExFix => 2,
+        Window::Ram(ram) => {
+            bytes[2] = ram_decode_byte(ram.decode);
+            bytes[3..7].copy_from_slice(&ram.capacity.to_be_bytes());
+            bytes[7] = flag_byte(ram.battery);
+            3
+        }
+    };
+    bytes
+}
+
+fn decode_board(bytes: &[u8], region: Region) -> Option<BoardConfig> {
+    let bytes: &[u8; 15] = bytes.try_into().ok()?;
+    let mapper = byte_mapper(bytes[0])?;
+    let window = match bytes[1] {
+        0..=2 => {
+            if bytes[2..8] != [0; 6] {
+                return None;
+            }
+            match bytes[1] {
+                0 => Window::Unclaimed,
+                1 => Window::ExRom,
+                _ => Window::ExFix,
+            }
+        }
+        3 => Window::Ram(Ram {
+            decode: byte_ram_decode(bytes[2])?,
+            capacity: u32::from_be_bytes([bytes[3], bytes[4], bytes[5], bytes[6]]),
+            battery: byte_flag(bytes[7])?,
+        }),
+        _ => return None,
+    };
+    let irq = bytes[11];
+    if irq & !0b111 != 0 {
+        return None;
+    }
+    Some(BoardConfig {
+        mapper,
+        window,
+        bankset: byte_flag(bytes[8])?,
+        pokey: byte_pokey(bytes[9])?,
+        ym2151: byte_flag(bytes[10])?,
+        irq: Irq {
+            pokey_1: irq & 1 != 0,
+            pokey_2: irq & 2 != 0,
+            ym2151: irq & 4 != 0,
+        },
+        expansion: byte_expansion(bytes[12])?,
+        controllers: [byte_controller(bytes[13])?, byte_controller(bytes[14])?],
+        region,
+    })
+}
+
+pub(crate) fn replay_law(session: &A7800Session) -> ReplayLaw {
+    ReplayLaw {
+        core: "a7800".into(),
+        profile: "exact".into(),
+        epoch: session.behaviour_epoch(),
+        schema: session.schema_digest(),
+        field_cut: FRAME_CUT,
+    }
+}
+
+pub(crate) fn console(data: &A7800ManifestData<'_>) -> Row {
+    let sha_medium = |role: &str, bytes: &[u8]| Medium {
+        role: role.into(),
+        scheme: DigestScheme::Sha256,
+        digest: Sha256::digest(bytes).into(),
+        size: bytes.len() as u64,
+    };
+    let mut media = vec![match data.source {
+        A7800ManifestSource::Fixture { id, .. } => Medium {
+            role: CARTRIDGE.into(),
+            scheme: DigestScheme::Fingerprint,
+            digest: id,
+            size: 0,
+        },
+        A7800ManifestSource::Cartridge | A7800ManifestSource::Compat2600 { .. } => {
+            sha_medium(CARTRIDGE, data.payload)
+        }
+    }];
+    if let Some((digest, size)) = data.bupchip {
+        media.push(Medium {
+            role: BUPCHIP.into(),
+            scheme: DigestScheme::Fingerprint,
+            digest,
+            size,
+        });
+    }
+    let mut firmware = Vec::new();
+    if !data.bios.is_empty() {
+        firmware.push(sha_medium(BIOS, data.bios));
+    }
+    if let Some(hsc_rom) = data.hsc_rom.filter(|bytes| !bytes.is_empty()) {
+        firmware.push(sha_medium(HSC_ROM, hsc_rom));
+    }
+    let durable = [
+        (BATTERY, data.battery),
+        (HSC, data.hsc),
+        (EEPROM, data.eeprom),
+    ]
+    .into_iter()
+    .filter_map(|(role, bytes)| {
+        let bytes = bytes.filter(|bytes| !bytes.is_empty())?;
+        Some(DurableImage {
+            role: role.into(),
+            sha256: Sha256::digest(bytes).into(),
+            bytes: bytes.to_vec(),
+        })
+    })
+    .collect();
+    let mut boot = vec![
+        (
+            REGION.into(),
+            vec![region_byte(data.config.cartridge.region)],
+        ),
+        (
+            DIFFICULTY.into(),
+            vec![
+                flag_byte(data.config.left_difficulty_a),
+                flag_byte(data.config.right_difficulty_a),
+            ],
+        ),
+        (SEED.into(), data.config.seed.to_be_bytes().to_vec()),
+        (BOARD.into(), encode_board(data.config.cartridge).to_vec()),
+    ];
+    match data.source {
+        A7800ManifestSource::Compat2600 {
+            scheme,
+            forced_standard,
+        } => {
+            boot.push((COMPAT_2600.into(), scheme.id().as_bytes().to_vec()));
+            if forced_standard {
+                boot.push((FORCED_STANDARD.into(), vec![1]));
+            }
+        }
+        A7800ManifestSource::Fixture { name, .. } => {
+            boot.push((FIXTURE.into(), name.to_vec()));
+        }
+        A7800ManifestSource::Cartridge => {}
+    }
+    Row {
+        name: "a7800".into(),
+        media,
+        firmware,
+        durable,
+        boot,
+        ports: Vec::new(),
+    }
+}
+
+/// Power on the console that `movie` was made on, once its manifest agrees
+/// with itself. See [`from_manifest`].
+///
+/// # Errors
+/// Refuses a movie without a manifest or of several machines, a damaged
+/// manifest, and whatever [`from_manifest`] refuses.
+pub fn from_movie(
+    movie: &BenchMovie,
+    media: A7800Media<'_>,
+) -> Result<A7800Session, ReplayLaunchError> {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let [row] = &seats[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    movie::check_digests(&movie.manifest).map_err(ReplayLaunchError::Manifest)?;
+    from_manifest(row, media)
+}
+
+/// Power on the console that `row` describes, using the supplied `media`
+/// images. Everything that binds comes from the manifest; the session keeps
+/// its durable memory to itself.
+///
+/// The caller has checked the row with [`movie::check_digests`].
+///
+/// # Errors
+/// Refuses a row of another shape, synthetic fixture rows, mismatched firmware
+/// or music images, content the resolver refuses, and a console that is not
+/// the movie's in the end, naming the first difference.
+pub fn from_manifest(
+    row: &SeatManifest,
+    media: A7800Media<'_>,
+) -> Result<A7800Session, ReplayLaunchError> {
+    let [console] = &row.consoles[..] else {
+        return Err(ReplayLaunchError::Unsupported);
+    };
+    let parsed = parse_manifest_boot(console)?;
+    let durable = parse_durable(console)?;
+    let hsc_rom = check_manifest_firmware(console, media)?;
+    let bupchip = check_manifest_bupchip(console, media.bupchip)?;
+
+    let mut session = if let Some(scheme) = parsed.compat_scheme {
+        if durable.battery.is_some()
+            || durable.hsc.is_some()
+            || hsc_rom.is_some()
+            || bupchip.is_some()
+        {
+            return Err(ReplayLaunchError::Unsupported);
+        }
+        let settings = compat_settings(
+            scheme,
+            parsed.region,
+            parsed.board.controllers,
+            parsed.seed,
+            parsed.difficulty_a,
+            parsed.forced_standard,
+        )?;
+        A7800Session::boot_2600_cart(
+            settings,
+            media.cartridge,
+            media.bios,
+            durable.eeprom,
+            false,
+            NonZeroU64::MIN,
+        )
+        .map_err(ReplayLaunchError::Launch)?
+    } else {
+        let resolved = resolve_with_music(
+            media.cartridge,
+            BoardChoice::Explicit(parsed.board),
+            Some(parsed.board.expansion),
+            bupchip.is_some(),
+        )
+        .map_err(ReplayLaunchError::Content)?;
+        A7800Session::boot_with_saves(
+            &resolved,
+            PowerOn {
+                seed: parsed.seed,
+                difficulty_a: parsed.difficulty_a,
+            },
+            (!media.bios.is_empty()).then_some(media.bios),
+            durable.battery,
+            SaveMedia {
+                hsc: HscMedia {
+                    rom: hsc_rom,
+                    sram: durable.hsc,
+                },
+                eeprom: durable.eeprom,
+                bupchip,
+            },
+            top_cheats::Patches::new(),
+            NonZeroU64::MIN,
+        )
+        .map_err(ReplayLaunchError::Launch)?
+    };
+    let live = movie::seat_manifest(&mut session, &row.system, &[])
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
+    Ok(session)
+}
+
+struct ManifestBoot {
+    region: Region,
+    difficulty_a: [bool; 2],
+    seed: u64,
+    board: BoardConfig,
+    compat_scheme: Option<A2600Scheme>,
+    forced_standard: bool,
+}
+
+fn parse_manifest_boot(console: &Row) -> Result<ManifestBoot, ReplayLaunchError> {
+    let boot = |key: &str| {
+        console
+            .boot
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_slice())
+    };
+    if boot(FIXTURE).is_some() {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    let region = match boot(REGION) {
+        Some(&[byte]) => byte_region(byte).ok_or(ReplayLaunchError::Unsupported)?,
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let difficulty_a = match boot(DIFFICULTY) {
+        Some(&[left, right]) => [
+            byte_flag(left).ok_or(ReplayLaunchError::Unsupported)?,
+            byte_flag(right).ok_or(ReplayLaunchError::Unsupported)?,
+        ],
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let seed = boot(SEED)
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .map(u64::from_be_bytes)
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let board = boot(BOARD)
+        .and_then(|bytes| decode_board(bytes, region))
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let compat_scheme = match boot(COMPAT_2600) {
+        None => None,
+        Some(bytes) => {
+            let id = std::str::from_utf8(bytes).map_err(|_| ReplayLaunchError::Unsupported)?;
+            Some(A2600Scheme::from_id(id).ok_or(ReplayLaunchError::Unsupported)?)
+        }
+    };
+    let forced_standard = match boot(FORCED_STANDARD) {
+        None => false,
+        Some([1]) if compat_scheme.is_some() => true,
+        Some(_) => return Err(ReplayLaunchError::Unsupported),
+    };
+    Ok(ManifestBoot {
+        region,
+        difficulty_a,
+        seed,
+        board,
+        compat_scheme,
+        forced_standard,
+    })
+}
+
+#[derive(Default)]
+struct ManifestDurable<'a> {
+    battery: Option<&'a [u8]>,
+    hsc: Option<&'a [u8]>,
+    eeprom: Option<&'a [u8]>,
+}
+
+fn parse_durable(console: &Row) -> Result<ManifestDurable<'_>, ReplayLaunchError> {
+    let mut durable = ManifestDurable::default();
+    for image in &console.durable {
+        let slot = match image.role.as_str() {
+            BATTERY => &mut durable.battery,
+            HSC => &mut durable.hsc,
+            EEPROM => &mut durable.eeprom,
+            _ => return Err(ReplayLaunchError::Unsupported),
+        };
+        if slot.is_some() {
+            return Err(ReplayLaunchError::Unsupported);
+        }
+        *slot = Some(image.bytes.as_slice());
+    }
+    Ok(durable)
+}
+
+fn check_manifest_firmware<'a>(
+    console: &Row,
+    media: A7800Media<'a>,
+) -> Result<Option<&'a [u8]>, ReplayLaunchError> {
+    let matches = |role: &str, bytes: &[u8]| {
+        let Some(expected) = console.firmware.iter().find(|medium| medium.role == role) else {
+            return Ok(());
+        };
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        if expected.scheme == DigestScheme::Sha256
+            && expected.digest == digest
+            && expected.size == bytes.len() as u64
+        {
+            Ok(())
+        } else {
+            Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(role.into())))
+        }
+    };
+    matches(BIOS, media.bios)?;
+    if console.firmware.iter().any(|medium| medium.role == HSC_ROM) {
+        let bytes = media
+            .hsc_rom
+            .ok_or_else(|| ReplayLaunchError::Mismatch(Mismatch::Firmware(HSC_ROM.into())))?;
+        matches(HSC_ROM, bytes)?;
+        Ok(Some(bytes))
+    } else {
+        Ok(None)
+    }
+}
+
+fn check_manifest_bupchip<'a>(
+    console: &Row,
+    bupchip: Option<&'a Music>,
+) -> Result<Option<&'a Music>, ReplayLaunchError> {
+    let Some(expected) = console.media.iter().find(|m| m.role == BUPCHIP) else {
+        return Ok(None);
+    };
+    let music =
+        bupchip.ok_or_else(|| ReplayLaunchError::Mismatch(Mismatch::Medium(BUPCHIP.into())))?;
+    let (digest, size) = music.identity();
+    if expected.scheme == DigestScheme::Fingerprint
+        && expected.digest == digest
+        && expected.size == size
+    {
+        Ok(Some(music))
+    } else {
+        Err(ReplayLaunchError::Mismatch(Mismatch::Medium(
+            BUPCHIP.into(),
+        )))
+    }
+}
+
+fn compat_settings(
+    scheme: A2600Scheme,
+    region: Region,
+    controllers: [Controller; 2],
+    seed: u64,
+    difficulty_a: [bool; 2],
+    forced_standard: bool,
+) -> Result<A2600Settings, ReplayLaunchError> {
+    use top_core::a2600::Controller as A26;
+    use top_core::av::VideoStandard;
+
+    let mut mapped = [A26::Disconnected; 2];
+    for (slot, controller) in mapped.iter_mut().zip(controllers) {
+        *slot = match controller {
+            Controller::None => A26::Disconnected,
+            Controller::Joystick => A26::Joystick,
+            Controller::Paddles => A26::Paddles,
+            Controller::Driving => A26::Driving,
+            Controller::Keypad => A26::Keypad,
+            Controller::Trackball => A26::Trackball,
+            Controller::StMouse => A26::AtariMouse,
+            Controller::AmigaMouse => A26::AmigaMouse,
+            Controller::AtariVox => A26::AtariVox,
+            _ => return Err(ReplayLaunchError::Unsupported),
+        };
+    }
+    let config = top_core::a2600::Config {
+        scheme,
+        standard: match region {
+            Region::Ntsc => VideoStandard::Ntsc,
+            Region::Pal => VideoStandard::Pal,
+        },
+        controllers: mapped,
+        seed,
+        left_difficulty_a: difficulty_a[0],
+        right_difficulty_a: difficulty_a[1],
+        ..top_core::a2600::Config::default()
+    };
+    let mut settings = A2600Settings::new(config);
+    settings.forced_standard = forced_standard;
+    Ok(settings)
+}
 
 #[must_use]
 pub const fn firmware_slot(region: Region) -> Slot {
@@ -974,5 +1665,222 @@ mod tests {
         assert_eq!(settings.presentation.crop, Crop::SafeTv);
         assert_eq!(settings.presentation.artifact, A7800Artifact::Reversed);
         assert_eq!(settings.run_ahead, NonZeroU8::new(2));
+    }
+
+    #[test]
+    fn board_encoding_round_trips_and_refuses_invalid_bytes() {
+        let boards = [
+            BoardConfig::default(),
+            BoardConfig {
+                mapper: Mapper::SuperGame,
+                window: Window::Ram(Ram {
+                    capacity: 32_768,
+                    decode: RamDecode::LatchSelected,
+                    battery: true,
+                }),
+                bankset: true,
+                pokey: Pokey::Dual0440And0450,
+                ym2151: true,
+                irq: Irq {
+                    pokey_1: true,
+                    pokey_2: true,
+                    ym2151: true,
+                },
+                expansion: Expansion::Xm,
+                controllers: [Controller::Snes2Atari, Controller::Mega7800],
+                region: Region::Pal,
+            },
+            BoardConfig {
+                mapper: Mapper::Souper,
+                window: Window::ExFix,
+                pokey: Pokey::At4000,
+                expansion: Expansion::HighScore,
+                controllers: [Controller::LightGun, Controller::AtariVox],
+                region: Region::Ntsc,
+                ..BoardConfig::default()
+            },
+        ];
+        for board in boards {
+            let encoded = encode_board(board);
+            assert_eq!(decode_board(&encoded, board.region), Some(board));
+        }
+        let mut bad = encode_board(BoardConfig::default());
+        assert_eq!(decode_board(&bad[..14], Region::Ntsc), None);
+        bad[1] = 4;
+        assert_eq!(decode_board(&bad, Region::Ntsc), None);
+        bad[1] = 0;
+        bad[2] = 1;
+        assert_eq!(decode_board(&bad, Region::Ntsc), None);
+        bad[2] = 0;
+        bad[11] = 0b1000;
+        assert_eq!(decode_board(&bad, Region::Ntsc), None);
+    }
+
+    #[test]
+    fn console_row_records_media_firmware_durable_and_boot_keys() {
+        let config = top_core::a7800::Config {
+            cartridge: BoardConfig {
+                mapper: Mapper::SuperGame,
+                expansion: Expansion::HighScore,
+                controllers: [Controller::ProLine, Controller::AtariVox],
+                region: Region::Pal,
+                ..BoardConfig::default()
+            },
+            seed: 0x0123_4567_89ab_cdef,
+            left_difficulty_a: true,
+            right_difficulty_a: false,
+        };
+        let music_id = ([0xaa; 32], 123);
+        let data = A7800ManifestData {
+            source: A7800ManifestSource::Cartridge,
+            config,
+            payload: b"cart",
+            bios: b"bios",
+            hsc_rom: Some(b"hscrom"),
+            battery: Some(b"bat"),
+            hsc: Some(b"sram"),
+            eeprom: Some(b"eep"),
+            bupchip: Some(music_id),
+        };
+        let row = console(&data);
+        assert_eq!(row.name, "a7800");
+        assert_eq!(row.media.len(), 2);
+        assert_eq!(row.media[0].role, CARTRIDGE);
+        assert_eq!(row.media[0].scheme, DigestScheme::Sha256);
+        assert_eq!(row.media[1].role, BUPCHIP);
+        assert_eq!(row.media[1].scheme, DigestScheme::Fingerprint);
+        assert_eq!(row.media[1].digest, music_id.0);
+        assert_eq!(row.media[1].size, music_id.1);
+        assert_eq!(
+            row.firmware
+                .iter()
+                .map(|m| m.role.as_str())
+                .collect::<Vec<_>>(),
+            vec![BIOS, HSC_ROM]
+        );
+        assert_eq!(
+            row.durable
+                .iter()
+                .map(|d| d.role.as_str())
+                .collect::<Vec<_>>(),
+            vec![BATTERY, HSC, EEPROM]
+        );
+        assert_eq!(
+            row.boot.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            vec![REGION, DIFFICULTY, SEED, BOARD]
+        );
+        assert!(row.ports.is_empty());
+
+        let compat = A7800ManifestData {
+            source: A7800ManifestSource::Compat2600 {
+                scheme: A2600Scheme::Rom4K,
+                forced_standard: true,
+            },
+            hsc_rom: None,
+            battery: None,
+            hsc: None,
+            bupchip: None,
+            ..data
+        };
+        let row = console(&compat);
+        assert_eq!(
+            row.boot.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            vec![
+                REGION,
+                DIFFICULTY,
+                SEED,
+                BOARD,
+                COMPAT_2600,
+                FORCED_STANDARD
+            ]
+        );
+    }
+
+    #[test]
+    fn from_manifest_refuses_invalid_rows_and_mismatched_images() {
+        let mut session =
+            A7800Session::dma_fixture(top_core::a7800::Config::default(), NonZeroU64::MIN).unwrap();
+        let fixture_row = movie::seat_manifest(&mut session, "a7800", &[]).unwrap();
+        assert!(matches!(
+            from_manifest(&fixture_row, A7800Media::default()),
+            Err(ReplayLaunchError::Unsupported)
+        ));
+
+        let data = A7800ManifestData {
+            source: A7800ManifestSource::Cartridge,
+            config: top_core::a7800::Config::default(),
+            payload: b"cart",
+            bios: b"bios",
+            hsc_rom: Some(b"hscrom"),
+            battery: None,
+            hsc: None,
+            eeprom: None,
+            bupchip: Some(([0x55; 32], 9)),
+        };
+        let mut row = fixture_row;
+        row.consoles = vec![console(&data)];
+        assert!(matches!(
+            from_manifest(
+                &row,
+                A7800Media {
+                    cartridge: b"cart",
+                    bios: b"wrong",
+                    hsc_rom: Some(b"hscrom"),
+                    bupchip: None,
+                }
+            ),
+            Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(role))) if role == BIOS
+        ));
+        assert!(matches!(
+            from_manifest(
+                &row,
+                A7800Media {
+                    cartridge: b"cart",
+                    bios: b"bios",
+                    hsc_rom: Some(b"wrong"),
+                    bupchip: None,
+                }
+            ),
+            Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(role))) if role == HSC_ROM
+        ));
+        assert!(matches!(
+            from_manifest(
+                &row,
+                A7800Media {
+                    cartridge: b"cart",
+                    bios: b"bios",
+                    hsc_rom: Some(b"hscrom"),
+                    bupchip: None,
+                }
+            ),
+            Err(ReplayLaunchError::Mismatch(Mismatch::Medium(role))) if role == BUPCHIP
+        ));
+        let mut dup = row.clone();
+        dup.consoles[0].durable = vec![
+            DurableImage {
+                role: BATTERY.into(),
+                sha256: Sha256::digest(b"a").into(),
+                bytes: b"a".to_vec(),
+            },
+            DurableImage {
+                role: BATTERY.into(),
+                sha256: Sha256::digest(b"b").into(),
+                bytes: b"b".to_vec(),
+            },
+        ];
+        assert!(matches!(
+            from_manifest(&dup, A7800Media::default()),
+            Err(ReplayLaunchError::Unsupported)
+        ));
+        let mut bad_compat = row;
+        bad_compat.consoles[0]
+            .boot
+            .push((COMPAT_2600.into(), b"4K".to_vec()));
+        bad_compat.consoles[0].firmware.clear();
+        bad_compat.consoles[0].media.truncate(1);
+        assert!(matches!(
+            from_manifest(&bad_compat, A7800Media::default()),
+            Err(ReplayLaunchError::Unsupported)
+        ));
     }
 }

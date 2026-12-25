@@ -156,7 +156,14 @@ impl Launch {
         let loaded = self
             .load
             .as_ref()
-            .map(|(movie, path)| super::read(path).map(|bytes| (*movie, bytes)))
+            .map(|(movie, path)| {
+                let read = if *movie {
+                    super::read
+                } else {
+                    super::state_file
+                };
+                read(path).map(|bytes| (*movie, bytes))
+            })
             .transpose()?;
         if loaded.as_ref().is_some_and(|(movie, _)| *movie) {
             return Err("Movies launch through the common movie container.".into());

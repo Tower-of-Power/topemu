@@ -416,12 +416,15 @@ fn a_seat_answers_a_save_that_can_be_listed_and_loads_it() {
     let mut directory = top_session::Directory::new(128);
     let info = top_session::inspect_slot(&slot, &mut directory).unwrap();
     assert_eq!((info.label, info.field), ("Level 2", saved[1] - 1));
-    for _ in 0..4 {
-        rig.run(BenchCommand::Step);
+    let packed = crate::slot::seal_above(0, &slot).into_owned();
+    for file in [slot, packed] {
+        for _ in 0..4 {
+            rig.run(BenchCommand::Step);
+        }
+        assert_ne!(rig.fields()[1], saved[1]);
+        player.command(Command::Load(file)).unwrap();
+        assert_eq!(rig.fields()[1], saved[1]);
     }
-    assert_ne!(rig.fields()[1], saved[1]);
-    player.command(Command::Load(slot)).unwrap();
-    assert_eq!(rig.fields()[1], saved[1]);
 }
 
 /// Keep the bench inside a read of this seat until the sender is used.

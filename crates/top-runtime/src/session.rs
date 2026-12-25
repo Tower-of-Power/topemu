@@ -17,7 +17,7 @@ use top_session::{
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
 use crate::{
-    launch::{a2600, a5200, md, odyssey},
+    launch::{a2600, a5200, a7800, md, odyssey},
     neogeo_desktop::NeoGeoDesktop,
 };
 
@@ -1654,6 +1654,15 @@ impl RuntimeSession for top_session::A7800Session {
     }
     fn ticks_per_second(&self) -> NonZeroU64 {
         NonZeroU64::new(self.ticks_per_second()).expect("Atari 7800 clock")
+    }
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::A7800Session::state_hash(self)
+    }
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a7800::replay_law(self))
+    }
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        self.manifest_data().map(|data| vec![a7800::console(&data)])
     }
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()

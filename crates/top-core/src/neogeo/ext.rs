@@ -7,8 +7,8 @@ use super::{
     CartLink, CartRamBoot, CartRamProfile, CartRamSeal, Cartridge, ControllerKind, Firmware,
     FixBank, Input, LspcControls, MemoryCard, NeoGeoBanksProtectionView, NeoGeoCpu,
     NeoGeoDebugMemory, NeoGeoFixSource, NeoGeoMachine, NeoGeoMemoryChange, NeoGeoMemoryWrite,
-    NeoGeoSystemSnapshot, NeoGeoTimebase, Peripherals, Signal, Surface, Upd4990a, VlinerIo, board,
-    slots,
+    NeoGeoSystemSnapshot, NeoGeoTimebase, Peripherals, Signal, Surface, TvStandard, Upd4990a,
+    VlinerIo, board, slots,
 };
 use crate::{
     DebugRegisterChange, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError, Exec,
@@ -131,8 +131,35 @@ pub trait NeoGeoExt: Sized {
         instance: NonZeroU64,
     ) -> Result<Self, BootError>;
 
+    /// Forwards to [`NeoGeo::boot_with_tv`](super::NeoGeo::boot_with_tv).
+    ///
+    /// # Errors
+    /// As [`NeoGeo::boot_with_tv`](super::NeoGeo::boot_with_tv).
+    #[allow(clippy::too_many_arguments)]
+    fn neogeo_boot_with_tv(
+        board: Board,
+        tv: TvStandard,
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError>;
+
     #[must_use]
     fn neogeo_board(&self) -> Board;
+
+    /// Broadcast timing standard of the LSPC (`top-lspc` §9.7).
+    #[must_use]
+    fn neogeo_tv_standard(&self) -> TvStandard;
+
+    /// Ticks per field for this board's timing standard.
+    #[must_use]
+    fn neogeo_field_ticks(&self) -> u64;
+
+    /// Exact reduced rational field rate `(numerator, denominator)` in fields/s.
+    #[must_use]
+    fn neogeo_field_rate(&self) -> (u32, u32);
 
     /// Explicit board variant when booted through [`Self::neogeo_boot_variant`].
     #[must_use]
