@@ -53,13 +53,13 @@ pub(crate) fn run_script(path: &Path, options: &[OsString]) -> io::Result<()> {
     }
 }
 
-struct Host {
+pub(crate) struct Host {
     config: Config,
     bios_dir: Option<PathBuf>,
 }
 
 impl Host {
-    fn parse(options: &[OsString]) -> io::Result<Self> {
+    pub(crate) fn parse(options: &[OsString]) -> io::Result<Self> {
         let mut host = Self {
             config: Config::default(),
             bios_dir: None,
@@ -238,15 +238,12 @@ impl Host {
             _scratch: None,
         }))
     }
-}
 
-impl Opener for Host {
-    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+    /// Open the media as the desktop would. Without a `base_dir` the saves go
+    /// to the returned folder, which must outlive the game.
+    pub(crate) fn stage(&self, request: &LoadRequest) -> Result<(Staged, Option<TempDir>)> {
         let failed = |error: io::Error| ToolError(error.to_string());
         let asked = request.system.as_deref().map(system).transpose();
-        if matches!(asked, Ok(Some(Some(System::A8)))) {
-            return self.open_a8(request);
-        }
         if !request.path.is_file() {
             return Err(ToolError(format!(
                 "There is no game at {}.",
@@ -283,7 +280,6 @@ impl Opener for Host {
                 .or_default()
                 .insert(CARTRIDGE_SYSTEM.into(), key.into());
         }
-        let refused = |refusal: launch::Refusal| ToolError(refusal.problem.summary);
         let staged = launch::stage_game_traced(
             &config,
             &Folders::legacy(root),
@@ -293,6 +289,21 @@ impl Opener for Host {
         )
         .map_err(refused)?;
         check_system(asked, &staged)?;
+        Ok((staged, scratch))
+    }
+}
+
+fn refused(refusal: launch::Refusal) -> ToolError {
+    ToolError(refusal.problem.summary)
+}
+
+impl Opener for Host {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        let asked = request.system.as_deref().map(system);
+        if matches!(asked, Some(Ok(Some(System::A8)))) {
+            return self.open_a8(request);
+        }
+        let (staged, scratch) = self.stage(request)?;
         let game = staged
             .spawn(
                 MonotonicClock::default(),

@@ -3,6 +3,7 @@
 
 mod attached;
 mod bios;
+mod census;
 mod desktop;
 mod diagnostic_log;
 mod disc_target;
@@ -42,6 +43,7 @@ use top_session::{DebugSession, Format, MdLoadError, MdSettings};
 const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH]\n       \
 topemu --mcp [--config PATH] [--bios-dir DIR]\n       \
 topemu --mcp-script FILE [--config PATH] [--bios-dir DIR]\n       \
+topemu --census MEDIA [--warmup N] [--fields N] [--system NAME] [--input FILE] [--stages] [--config PATH] [--bios-dir DIR]\n       \
 topemu --headless --script FILE\n       \
 topemu --headless-libretro CORE [ROM] [--fields N]\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
@@ -58,6 +60,7 @@ topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
 topemu --mcp [--config PATH] [--bios-dir DIR], \
 topemu --mcp-script FILE [--config PATH] [--bios-dir DIR], \
+topemu --census MEDIA [--warmup N] [--fields N] [--system NAME] [--input FILE] [--stages] [--config PATH] [--bios-dir DIR], \
 topemu --headless --script FILE, \
 topemu --headless-libretro CORE [ROM] [--fields N], \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
@@ -469,6 +472,7 @@ fn run_other_mode(args: &[OsString]) -> io::Result<()> {
             desktop::run_jaguar(launch::jag::Args::parse(rest)?)
         }
         [mode, options @ ..] if mode == "--mcp" => mcp::run(options),
+        [mode, media, options @ ..] if mode == "--census" => census::run(media, options),
         [mode, script, options @ ..] if mode == "--mcp-script" => {
             mcp::run_script(Path::new(script), options)
         }

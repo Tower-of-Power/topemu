@@ -125,6 +125,7 @@ use crate::{
     shading::DesktopOptions,
 };
 
+pub(crate) use self::controls::input_layout_or_default;
 use self::data_folders::config_directory;
 pub(crate) use self::guest::{GUEST_DIAGNOSTICS_KEY, card as guest_card, option as guest_option};
 
