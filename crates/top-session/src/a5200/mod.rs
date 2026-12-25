@@ -24,7 +24,7 @@ use crate::{
     Capture, FrameDigests, IntegrityClaim, NativeSession, SessionSystem, Surface, VerifyGate,
     VerifyHold,
     system::{SAMPLE_RATE, stopped},
-    verify::{check_fed, check_live_event, port_error},
+    verify::{check_fed, check_live_event, check_vacant, port_error},
 };
 use present::Picture;
 #[cfg(test)]
@@ -789,6 +789,7 @@ impl A5200Session {
 
 impl VerifyGate for A5200Session {
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
         self.enter_integrity_claim(IntegrityClaim::Verify, None)?;
         Ok(VerifyHold::mint())
     }

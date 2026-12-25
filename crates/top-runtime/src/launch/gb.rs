@@ -1678,7 +1678,7 @@ impl VerifyGate for GbDesktop {
     }
 
     fn feed_verified(&mut self, hold: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
-        if matches!(event.kind, HostEventKind::Option { .. }) {
+        if self.holds_verify() && matches!(event.kind, HostEventKind::Option { .. }) {
             return self.push_event(event);
         }
         self.session.feed_verified(hold, event)

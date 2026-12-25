@@ -17,9 +17,10 @@ use crate::IntegrityClaim;
 
 /// The right to feed a session under [`IntegrityClaim::Verify`].
 ///
-/// It cannot be copied or made outside this crate. A hold that outlives its
-/// claim is worth nothing: the feed also looks at the claim of the session, and
-/// a claim that ended is not entered again without a cold boot.
+/// It cannot be copied or made outside this crate, and a session gives one for
+/// each claim. The feed also looks at the claim of the session, so a hold that
+/// outlives its claim feeds that session no more. It does not name its session:
+/// a host with several under Verify keeps each hold beside its own.
 #[derive(Debug)]
 #[must_use = "without the hold nobody can feed the session or end the claim"]
 pub struct VerifyHold(());
@@ -36,7 +37,8 @@ pub trait VerifyGate {
     /// Enter the claim at an untouched cold boot.
     ///
     /// # Errors
-    /// What the session's `enter_integrity_claim` refuses.
+    /// [`DebugError::Refused`] under a claim already, and what the session's
+    /// `enter_integrity_claim` refuses.
     fn enter_verify(&mut self) -> Result<VerifyHold, DebugError>;
 
     /// Hand the machine one input record of the movie. This also takes
@@ -78,6 +80,15 @@ pub(crate) fn check_live_event(
     match kind {
         HostEventKind::Option { key, .. } if !ports.contains(&key.as_str()) => Ok(()),
         _ => check_live(claim),
+    }
+}
+
+/// One claim gives one hold.
+pub(crate) const fn check_vacant(claim: Option<IntegrityClaim>) -> Result<(), DebugError> {
+    if claim.is_some() {
+        Err(DebugError::Refused)
+    } else {
+        Ok(())
     }
 }
 
@@ -126,6 +137,7 @@ pub(crate) mod proof {
         input: &HostEventKind,
         plugs: bool,
     ) {
+        assert_eq!(session.enter_verify().unwrap_err(), DebugError::Refused);
         let before = save(session);
         assert_eq!(
             session.push_event(event(input.clone())),
