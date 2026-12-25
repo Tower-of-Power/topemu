@@ -12,7 +12,7 @@ mod a5200;
 pub use a5200::{
     A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_KEYPAD,
     A5200_PALETTE_KEY, A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity,
-    A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
+    A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
 pub mod a8;
 pub use a8::{
@@ -27,9 +27,9 @@ pub use a2600::{
     A2600_JOYSTICK_2B, A2600_KEYPAD, A2600_MEGA_DRIVE_PAD, A2600_MINDLINK, A2600_PADDLES,
     A2600_PALETTE_KEY, A2600_PHOSPHOR_KEY, A2600_PORT_KEYS, A2600_POWER_ON_KEY,
     A2600_RUN_AHEAD_KEY, A2600_STANDARD_KEY, A2600_TRACKBALL, A2600_WINDOW_KEY, A2600Facts,
-    A2600Movie, A2600Session, A2600Settings, Aspect, ConsoleSwitches, Crop, Layout, MovieEvent,
-    Persistence, Window, a2600_controller_choice, a2600_controller_value, a2600_option_schema,
-    a2600_settings, apply_a2600_rom_patches,
+    A2600Session, A2600Settings, Aspect, ConsoleSwitches, Crop, Layout, Persistence, Window,
+    a2600_controller_choice, a2600_controller_value, a2600_option_schema, a2600_settings,
+    apply_a2600_rom_patches,
 };
 pub use a2600_input::submit_a2600_input;
 pub use top_core::a2600::EEPROM_LEN as A2600_EEPROM_LEN;
@@ -248,10 +248,11 @@ pub use ngcd::{
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{
-    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_HLE_BIOS_KEY, NGP_LCD_GHOSTING_KEY,
-    NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY, NGP_RUN_AHEAD_KEY, NgpBoot,
-    NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry, NgpReplayIdentity, NgpSession,
-    ngp_achievement_guest, ngp_achievement_offset, ngp_option_schema,
+    MovieInput, NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_HLE_BIOS_KEY,
+    NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY,
+    NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry,
+    NgpReplayIdentity, NgpSession, ngp_achievement_guest, ngp_achievement_offset,
+    ngp_option_schema,
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
@@ -288,8 +289,8 @@ mod observe;
 pub mod pce;
 mod persistence;
 pub use pce::{
-    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PceMovie, PceMovieEntry,
-    PcePadSwitches, PceSession, PceViewport, pce_option_schema, pce_save_filename,
+    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PcePadSwitches, PceSession,
+    PceViewport, pce_option_schema, pce_save_filename,
 };
 mod picture_codec;
 mod rewind;
@@ -307,8 +308,8 @@ pub use snes::{
     SnesMouseInput, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
     SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
     SnesPeerIdentity, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesReplayIdentity,
-    SnesResyncReason, SnesSaveKey, SnesSession, SnesSgbBoot, SnesXbandBoot, snes_option_schema,
-    snes_pad_from_host_buttons, snes_peripheral_from_option,
+    SnesResyncReason, SnesRtcWrite, SnesSaveKey, SnesSession, SnesSgbBoot, SnesXbandBoot,
+    snes_option_schema, snes_pad_from_host_buttons, snes_peripheral_from_option,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,
@@ -323,7 +324,9 @@ pub use persistence::{
     pcfx_backup_filename,
 };
 pub use rewind::{RewindCapture, RewindCounters, RewindResult};
-pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, wrap_slot};
+pub use state::{
+    GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, slot_front, wrap_slot,
+};
 mod run_ahead;
 mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};

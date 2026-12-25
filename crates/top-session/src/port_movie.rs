@@ -27,10 +27,6 @@ impl PortMovie {
         }
     }
 
-    pub(crate) fn record(&mut self, change: PortChange) {
-        self.events.push(change);
-    }
-
     /// Restore the starting cut, including attachments and pending inputs.
     /// # Errors
     /// The File reader refuses incompatible content, machine or schema.

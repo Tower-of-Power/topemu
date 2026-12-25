@@ -293,6 +293,14 @@ impl Shell {
                 ShellCommand::NeoGeoService,
             );
         }
+        if model.status.saves_detached {
+            list.player(
+                Game,
+                t!("shell-menu-keep-saves"),
+                true,
+                ShellCommand::KeepSaves,
+            );
+        }
         if model.status.memory_cards {
             list.player(
                 Game,

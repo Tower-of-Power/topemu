@@ -614,9 +614,44 @@ impl Panel<'_> {
                 ui.add(egui::Label::new(text::help(line)).wrap());
             }
         }
+        self.other_names(ui, model);
         self.technical(ui, model);
         self.developer_notes(ui, model);
         select_version
+    }
+
+    /// The names of the other releases, and the file that the name shown took
+    /// the place of (ADR-0066 rule N4).
+    fn other_names(&self, ui: &mut Ui, model: &Model<'_>) {
+        if model.names.is_empty() {
+            return;
+        }
+        let details = &model.game.details;
+        let mut rows: Vec<(String, &str)> = model
+            .names
+            .iter()
+            .filter(|name| Some(name.region) != model.name_region)
+            .map(|name| (name.region.label(), name.name.as_str()))
+            .collect();
+        // Inside an archive the title is the name of the member.
+        let file = details
+            .file
+            .as_deref()
+            .filter(|_| details.archive.is_none())
+            .and_then(|file| std::path::Path::new(file).file_name()?.to_str());
+        if !details.built_in {
+            rows.push((t!("library-field-file"), file.unwrap_or(model.source_title)));
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(label, name)| (label.as_str(), Some(*name)))
+            .collect();
+        ui.add_space(space::MD);
+        ui.label(text::label(t!("library-details-names")));
+        details_grid(ui, self.id.with("names grid"), &rows);
     }
 
     /// Codes, paths, hashes and the board, folded under "Technical": closed
@@ -866,7 +901,12 @@ impl Panel<'_> {
             ui.label(text::help(t!("library-saves-checking")));
             return None;
         };
-        if facts.memory_cards.is_empty() {
+        let width = ui.available_width();
+        // The memory of a cartridge. A console that has its own shows a dash for it
+        // only beside a file.
+        if facts.memory_cards.is_empty()
+            && (facts.console_memories.is_empty() || facts.save_ram.is_some())
+        {
             ui.label(t!(
                 "library-saves-ram",
                 value = facts.save_ram.as_deref().unwrap_or("—")
@@ -890,6 +930,20 @@ impl Panel<'_> {
                 });
             }
         });
+        // The question of one game is not asked for the next.
+        let (reset, controls) = ui
+            .push_id(model.game.id, |ui| {
+                // The slots above can be wider than the page.
+                ui.set_max_width(width);
+                crate::console_memory::rows(ui, &facts.console_memories)
+            })
+            .inner;
+        for control in controls {
+            self.register(ui, &control, false);
+        }
+        if let Some(index) = reset {
+            return Some(GameListCommand::ResetMemory(model.game.id, index));
+        }
         if facts.memory_cards.is_empty() {
             return None;
         }

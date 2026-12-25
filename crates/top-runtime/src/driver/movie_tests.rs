@@ -18,9 +18,13 @@ use crate::{
     tests::{FIELD, VirtualClock, native_running},
 };
 
+mod a2600;
+mod a5200;
+mod a7800;
 mod attach;
 pub(crate) mod light;
 mod odyssey;
+mod pce;
 
 struct Rig<'a> {
     driver: Driver<'a>,

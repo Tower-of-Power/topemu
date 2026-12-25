@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 9, tie revision 1, Positional schema revision 1 (`NGCT`
+//! Tags, behaviour epoch 10, tie revision 1, Positional schema revision 1 (`NGCT`
 //! File chunk version 6, `NGCR` version 5, `NGMV` version 2, `NGRT` version 2,
-//! `OPNB` version 2,
+//! `LSPC` version 2, `OPNB` version 2,
 //! the others version 1):
 //!
 //! | File instance | Tag | Contents |
@@ -54,6 +54,7 @@ use top_neogeo::{
     regs::Registers,
     rtc::{Upd4990a, Upd4990aV1},
     slots::SlotDisplays,
+    variant::TvStandard,
 };
 use top_opnb::CartOpnb;
 use top_state::{
@@ -206,11 +207,7 @@ const SLOT_FILE: Schema<SlotFile> = Schema {
     version: 5,
     previous: None,
 };
-const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
-    tag: top_lspc::Lspc::CHUNK,
-    version: top_lspc::Lspc::VERSION,
-    previous: None,
-};
+const VIDEO_FILE: Schema<top_lspc::Scalars> = top_lspc::FILE_SCHEMA;
 const CHIP_FILE: Schema<CartOpnb> = Schema {
     tag: CartOpnb::CHUNK,
     version: CartOpnb::VERSION,
@@ -363,7 +360,7 @@ impl Stateful for NeoGeoMachine {
         let main_cpu = config.main_cpu();
         M68000::validate(&s.board.main, &main_cpu)?;
         Z80::validate(&s.board.sound, &config.sound_cpu())?;
-        top_lspc::Lspc::validate(&s.video, &board.lspc_grid())?;
+        top_lspc::Lspc::validate(&s.video, &board.lspc_grid_for(config.tv))?;
         let c = &s.board.controls;
         if c.regs.board != board
             || !c.displays.valid(
@@ -524,7 +521,7 @@ pub(super) fn validate_cut(
         || !c.regs.watchdog.valid_at(grid, cut.edge)
         || !c.regs.link.valid_at(cut.edge)
         || !c.rtc.valid_at(cut.edge)
-        || !s.video.valid_on(board.lspc_grid(), cut.edge)
+        || !s.video.valid_on(board.lspc_grid_for(config.tv), cut.edge)
         || !s.chip.valid_at_with(board.ym_clock(), cut.edge)
         || !s.board.mixer.valid_at(grid.output_pair(), cut.edge)
         || s.board.host[0].is_some_and(|event| event.at < cut.edge)
@@ -596,6 +593,10 @@ impl FileConfig {
         let mut ids = alloc::vec![config.board as u8, TIE_REVISION];
         if let Some(variant) = config.variant {
             ids.push(variant as u8);
+        }
+        if config.tv != TvStandard::Ntsc {
+            ids.push(b'T');
+            ids.push(config.tv as u8);
         }
         let cart_ram_profile = config.cart_ram_profile_at(0);
         let cart_ram = if cart_ram_profile == CartRamProfile::None {

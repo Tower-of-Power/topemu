@@ -14,7 +14,6 @@ const BACKUP: MemId = MemId {
     path: [7, 0, 0, 0],
     key: 1,
 };
-const SECOND: u64 = GbaTimebase::TICKS_PER_SECOND;
 const CYCLE: u64 = GbaTimebase::MASTER_CYCLE;
 const T0: GbaCut = GbaCut::new(0);
 
@@ -526,10 +525,6 @@ fn a_word_write_latches_data_before_direction() {
 
 // RTC.
 
-const SCK: u16 = 1;
-const SIO: u16 = 2;
-const CS: u16 = 4;
-
 /// 2024-02-29, a Thursday, at 13:05:09 in 24-hour mode.
 fn leap_day() -> RtcSeed {
     RtcSeed {
@@ -545,138 +540,46 @@ fn leap_day() -> RtcSeed {
     }
 }
 
-fn rtc_cart(seed: RtcSeed) -> Cartridge {
-    let mut cart = mount_with(vec![0; 0x100], RTC_BOARD, None, seed);
-    write(&mut cart, GPIO_CONTROL, 1);
-    cart
-}
-
-fn pins(cart: &mut Cartridge, at: GbaCut, value: u16) -> bool {
-    cart.rom_beat(at, beat(GPIO_DATA), RomOp::Write(value))
-        .signals
-        .game_pak_irq
-}
-
-fn select(cart: &mut Cartridge, at: GbaCut) {
-    write(cart, GPIO_DIRECTION, 7);
-    pins(cart, at, SCK);
-    pins(cart, at, SCK | CS);
-}
-
-fn clock_out(cart: &mut Cartridge, at: GbaCut, bit: bool) -> u32 {
-    let level = if bit { SIO } else { 0 };
-    pins(cart, at, CS | level);
-    u32::from(pins(cart, at, CS | level | SCK))
-}
-
-/// Send the eight command bits in the order written. Returns the IRQ count.
-fn command_bits(cart: &mut Cartridge, at: GbaCut, order: &str) -> u32 {
-    order
-        .chars()
-        .map(|bit| clock_out(cart, at, bit == '1'))
-        .sum()
-}
-
-fn send_byte(cart: &mut Cartridge, at: GbaCut, byte: u8) {
-    for bit in 0..8 {
-        clock_out(cart, at, byte >> bit & 1 != 0);
-    }
-}
-
-fn receive_bytes(cart: &mut Cartridge, at: GbaCut, count: usize) -> Vec<u8> {
-    cart.rom_beat(at, beat(GPIO_DIRECTION), RomOp::Write(5));
-    (0..count)
-        .map(|_| {
-            let mut byte = 0;
-            for bit in 0..8 {
-                pins(cart, at, CS);
-                pins(cart, at, CS | SCK);
-                let level = read_at(cart, at, GPIO_DATA);
-                byte |= u8::from(level & SIO != 0) << bit;
-            }
-            byte
-        })
-        .collect()
-}
-
-fn transfer_read(cart: &mut Cartridge, at: GbaCut, order: &str, count: usize) -> Vec<u8> {
-    select(cart, at);
-    command_bits(cart, at, order);
-    let reply = receive_bytes(cart, at, count);
-    pins(cart, at, SCK);
-    reply
-}
-
 #[test]
-fn rtc_date_time_reply_is_a_snapshot() {
-    let mut cart = rtc_cart(leap_day());
-    select(&mut cart, T0);
-    command_bits(&mut cart, T0, "01100101");
-    let first = receive_bytes(&mut cart, T0, 1);
-    assert_eq!(first, [0x24]);
-    let later = GbaCut::new(SECOND);
-    assert_eq!(
-        receive_bytes(&mut cart, later, 6),
-        [0x02, 0x29, 0x04, 0x13, 0x05, 0x09]
-    );
-    pins(&mut cart, later, SCK);
-    assert_eq!(read_at(&mut cart, later, GPIO_DATA), 0);
-    assert_eq!(
-        transfer_read(&mut cart, later, "01101101", 3),
-        [0x13, 0x05, 0x10]
-    );
-    // The same command sent in reverse bit order.
-    assert_eq!(
-        transfer_read(&mut cart, later, "10110110", 3),
-        [0x13, 0x05, 0x10]
-    );
-}
+fn rtc_gpio_exposes_pin_writes_and_samples_sio_only_on_data_reads() {
+    let mut cart = mount_with(vec![0; 0x100], RTC_BOARD, None, leap_day());
+    let mut calls = 0;
+    let rom = cart.rom_beat_with_rtc(T0, beat(0x0800_0000), RomOp::Read, || {
+        calls += 1;
+        true
+    });
+    assert_eq!(rom.signals.rtc_pins, None);
+    assert_eq!(calls, 0);
 
-#[test]
-fn rtc_control_hour_mode_and_reset() {
-    let mut cart = rtc_cart(leap_day());
-    select(&mut cart, T0);
-    command_bits(&mut cart, T0, "01101000");
-    send_byte(&mut cart, T0, 0x2a);
-    pins(&mut cart, T0, SCK);
-    assert_eq!(transfer_read(&mut cart, T0, "01101001", 1), [0x2a]);
-    assert_eq!(transfer_read(&mut cart, T0, "01101101", 1), [0x65]);
-    select(&mut cart, T0);
-    command_bits(&mut cart, T0, "01100000");
-    pins(&mut cart, T0, SCK);
-    assert_eq!(transfer_read(&mut cart, T0, "01101001", 1), [0]);
-}
+    let ctrl = cart.rom_beat_with_rtc(T0, beat(GPIO_CONTROL), RomOp::Write(1), || {
+        calls += 1;
+        true
+    });
+    assert_eq!(ctrl.signals.rtc_pins, None);
+    assert_eq!(calls, 0);
 
-#[test]
-fn rtc_irq_strobe_needs_a_complete_command() {
-    let mut cart = rtc_cart(leap_day());
-    select(&mut cart, T0);
-    let mut irqs = command_bits(&mut cart, T0, "0110011");
-    pins(&mut cart, T0, SCK);
-    select(&mut cart, T0);
-    irqs += command_bits(&mut cart, T0, "01100110");
-    pins(&mut cart, T0, SCK);
-    assert_eq!(irqs, 1);
-    assert_eq!(read(&mut cart, GPIO_DATA), 0);
-}
+    let dir = cart.rom_beat_with_rtc(T0, beat(GPIO_DIRECTION), RomOp::Write(5), || {
+        calls += 1;
+        true
+    });
+    assert_eq!(dir.signals.rtc_pins, Some(0));
+    assert_eq!(calls, 0);
 
-#[test]
-fn rtc_rolls_over_with_emulated_time_only() {
-    let seed = RtcSeed {
-        hour: 23,
-        minute: 59,
-        second: 59,
-        ..leap_day()
-    };
-    let mut cart = rtc_cart(seed);
-    let next = GbaCut::new(SECOND);
-    assert_eq!(
-        transfer_read(&mut cart, next, "01100101", 7),
-        [0x24, 0x03, 0x01, 0x05, 0x00, 0x00, 0x00]
-    );
-    cart.reset();
-    assert_eq!(cart.rtc_at(next).unwrap().day, 1);
-    assert_eq!(cart.rtc_at(GbaCut::new(SECOND - 1)).unwrap().day, 29);
+    let data = cart.rom_beat_with_rtc(T0, beat(GPIO_DATA), RomOp::Write(5), || {
+        calls += 1;
+        true
+    });
+    assert_eq!(data.signals.rtc_pins, Some(5));
+    assert_eq!(calls, 0);
+
+    let read = cart.rom_beat_with_rtc(T0, beat(GPIO_DATA), RomOp::Read, || {
+        calls += 1;
+        true
+    });
+    assert_eq!(read.data, 2);
+    assert_eq!(calls, 1);
+    assert_eq!(cart.peek_rom_with_rtc(T0, GPIO_DATA >> 1, true), 2);
+    assert_eq!(cart.peek_rom_with_rtc(T0, GPIO_DATA >> 1, false), 0);
 }
 
 #[test]
@@ -755,7 +658,6 @@ fn state_restores_a_transaction_in_flight() {
         gpio: Gpio::COLD,
         flash: Flash::COLD,
         eeprom: Eeprom::COLD,
-        rtc: Rtc::COLD,
     };
     cart.save_scalars(&mut saved);
     let rest = receive(&mut cart, T0, 61);

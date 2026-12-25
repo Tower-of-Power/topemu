@@ -30,13 +30,16 @@ fn launch(standard: Standard) -> Launch {
         cartridge: cartridge.into(),
         chip: Some(Cic::Nus6102),
         save: SaveKind::Sram,
+        clock: false,
+        clock_start: top_systems::n64::CivilTime::Y2000,
+        clock_away: None,
     }
 }
 
 #[test]
 fn n64_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"N64C");
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"N6BD", 1));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"N6BD", 2));
     assert_eq!(BEHAVIOUR_EPOCH, 1);
     let ids = [Standard::Ntsc, Standard::Pal, Standard::Mpal].map(|standard| {
         let boot = || N64::power_on(launch(standard), INSTANCE).unwrap();
@@ -67,16 +70,16 @@ fn n64_tables_identities_and_files() {
             0x4071_6356_b400_102f,
             [
                 (
-                    0x6dc4_3a20_8f5e_cc9c_71c9_e7fc_e65e_cdc1,
-                    0x3af1_b570_4929_6099
+                    0xc606_ab48_4ec7_6cc0_6802_5f14_153d_acb2,
+                    0x997c_585e_3d29_8b7d
                 ),
                 (
-                    0x0d4b_571f_a8cc_8779_bb6f_3423_2efb_c657,
-                    0x5bcd_9602_7dd0_f864
+                    0x1b6b_9743_5262_d9dd_081e_682f_8af2_12ac,
+                    0x5c28_fe49_239b_eace
                 ),
                 (
-                    0x6d86_8457_bd8f_d6ad_3693_9ec2_2e70_ecec,
-                    0x4ec4_bd0c_0f96_9eed
+                    0x7283_4375_4ed9_2168_283a_811f_12b9_9d59,
+                    0x87ec_d144_ed53_4eca
                 ),
             ]
         )

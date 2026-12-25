@@ -1107,40 +1107,52 @@ impl Machine {
     }
 
     pub(super) fn mount(config: GbaConfig, fingerprint: [u8; 16]) -> Result<Self, GbaConfigError> {
-        let (pak, multiboot) = match config.identity.content {
-            GbaContent::Cartridge(_) => (
-                Some(
-                    Cartridge::new(
-                        config.rom,
-                        CartWiring {
-                            save: config.identity.save_hardware,
-                            mirroring: config.cartridge.mirroring,
-                            gpio: config.cartridge.gpio,
-                            video_pak: config.cartridge.video_pak,
-                            tilt: config.cartridge.tilt,
-                            ereader: config.cartridge.ereader,
-                        },
-                        CartCold {
-                            save: config.cartridge.save.as_deref(),
-                            rtc: config.cartridge.rtc,
-                        },
-                        MemId {
-                            path: if config.cartridge.ereader.is_some() {
-                                super::state::READER
-                            } else {
-                                *b"GBAC"
-                            },
-                            key: 1,
-                        },
+        let (pak, rtc, multiboot) = match config.identity.content {
+            GbaContent::Cartridge(_) => {
+                let rtc = if config.cartridge.gpio.is_some_and(|gpio| gpio.rtc) {
+                    Some(
+                        super::rtc::GbaRtc::new(config.cartridge.rtc)
+                            .map_err(GbaConfigError::Cartridge)?,
                     )
-                    .map_err(GbaConfigError::Cartridge)?,
-                ),
-                None,
-            ),
-            GbaContent::NoPak => (None, None),
+                } else {
+                    None
+                };
+                (
+                    Some(
+                        Cartridge::new(
+                            config.rom,
+                            CartWiring {
+                                save: config.identity.save_hardware,
+                                mirroring: config.cartridge.mirroring,
+                                gpio: config.cartridge.gpio,
+                                video_pak: config.cartridge.video_pak,
+                                tilt: config.cartridge.tilt,
+                                ereader: config.cartridge.ereader,
+                            },
+                            CartCold {
+                                save: config.cartridge.save.as_deref(),
+                                rtc: config.cartridge.rtc,
+                            },
+                            MemId {
+                                path: if config.cartridge.ereader.is_some() {
+                                    super::state::READER
+                                } else {
+                                    *b"GBAC"
+                                },
+                                key: 1,
+                            },
+                        )
+                        .map_err(GbaConfigError::Cartridge)?,
+                    ),
+                    rtc,
+                    None,
+                )
+            }
+            GbaContent::NoPak => (None, None, None),
             // Only the direct preset holds the image; a cable receiver gets
             // it over the wire.
             GbaContent::Multiboot(_) => (
+                None,
                 None,
                 matches!(config.identity.boot, GbaBoot::DirectMultiboot { .. })
                     .then_some(config.rom),
@@ -1159,7 +1171,7 @@ impl Machine {
             bios: config.bios,
             firmware,
             multiboot,
-            devices: Devices::new(pak),
+            devices: Devices::new(pak, rtc),
             dma: Dma::COLD,
             timers: Timers::RESET,
             mutation_admitted: false,

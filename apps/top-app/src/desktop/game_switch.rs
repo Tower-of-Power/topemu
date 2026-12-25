@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use top_content::{Locator, MemberId, Source};
+use top_host_api::{SaveDecl, saves::SaveOwner};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -293,15 +294,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // time (ADR-0070 O4).
             self.close()?;
         }
-        if staged.psx_titles().is_some()
-            && self.game.as_ref().is_some_and(|game| {
-                game.cd
-                    .as_ref()
-                    .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::Psx)
-            })
+        let shares_saves = self.families.iter().any(|(family, runtime)| {
+            let shared = |decl: &SaveDecl| !matches!(decl.owner, SaveOwner::Content { .. });
+            *family == staged.family && runtime.saves().iter().any(shared)
+        });
+        if shares_saves
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.family == staged.family)
         {
-            // Every PlayStation game has the same memory cards in its slots, and
-            // a card belongs to one console at a time (ADR-0070 O4).
+            // Every game of the family has the same console memory, or the same
+            // cards in the slots, and each belongs to one console at a time
+            // (ADR-0070 O4).
             self.close()?;
         }
         let n64 = top_content::Family::N64;
