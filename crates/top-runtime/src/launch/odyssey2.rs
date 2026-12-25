@@ -422,7 +422,7 @@ fn with_speech_record(
             attach_speech(cartridge, bytes)
         }
         (None, Some(bytes)) => attach_speech(cartridge, bytes),
-        (Some(_), None) | (None, None) => Ok(cartridge),
+        (_, None) => Ok(cartridge),
     }
 }
 
