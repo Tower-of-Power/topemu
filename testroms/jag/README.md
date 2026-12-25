@@ -35,4 +35,4 @@ This needs the m68k-elf Binutils 2.44 from `tools/build-x32-binutils.sh`. Keep t
 
 After a refusal all of these stay 0. The video registers cannot be read by a program; a host test has to check them.
 
-Last run: MAME 0.289 with the TopEmu open boot ROM, all pass in NTSC. `handoff`, `irq` and `irq-default` also pass with the region bit forced to PAL. A boot ROM changed to leave a wrong SSP and interrupt mask makes `handoff` report two failures. They have not run on TopEmu's core or on a console.
+Last run: MAME 0.289 with the TopEmu open boot ROM, all pass in NTSC (`handoff`, `irq` and `irq-default` also pass with the region bit forced to PAL). On TopEmu's own core, all 14 cartridges (`handoff`, `flag`, `entry`, `width8`, `width16`, `irq`, `irq-default`, `raster`, `tone`, and the five `refuse-*`) pass in Exact and Play, NTSC and PAL, including start-screen savestate restore (`crates/top-core/tests/jag_open_boot.rs`). They have not run on a console.

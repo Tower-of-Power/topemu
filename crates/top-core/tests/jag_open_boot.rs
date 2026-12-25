@@ -9,7 +9,10 @@ use std::{
     env, fs,
     num::NonZeroU64,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span, jag::JagSample};
@@ -42,6 +45,11 @@ fn load_cartridge(dir: &Path, name: &str) -> Cartridge {
         .unwrap_or_else(|err| panic!("failed to parse {}: {err}", path.display()))
 }
 
+fn next_instance() -> NonZeroU64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NonZeroU64::new(NEXT.fetch_add(1, Ordering::Relaxed)).expect("instance counter wrapped")
+}
+
 fn power_on(
     cartridge: Cartridge,
     standard: JagStandard,
@@ -53,7 +61,7 @@ fn power_on(
         Some(cartridge),
         Arc::from([]),
         0,
-        NonZeroU64::MIN,
+        next_instance(),
         JagOptions {
             execution,
             ..Default::default()
