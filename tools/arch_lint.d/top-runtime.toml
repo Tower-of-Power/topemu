@@ -20,3 +20,6 @@ deps = [
 # top-cart/top-io/top-music are dev-dependencies of the runtime (tests and
 # fixtures); top-content/top-systems ship and are listed in deps.
 test_only_deps = ["top-cart", "top-io", "top-mmi-synth", "top-music", "top-test-pattern"]
+
+[render_jobs]
+"crates/top-runtime/src/render_pool.rs" = "is the executor with threads"

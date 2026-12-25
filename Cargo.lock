@@ -4866,6 +4866,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "perf-event",
+ "rayon",
  "roxmltree",
  "serde",
  "serde_json",
