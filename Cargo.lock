@@ -4547,6 +4547,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "top-gb-apu",
  "top-ngp",
+ "top-opnb",
  "top-sound-rig",
 ]
 

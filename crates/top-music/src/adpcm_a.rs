@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! YM2610 ADPCM-A encoder and 1 MiB PCM RAM packer for Neo Geo CD.
 //!
-//! Clean-room encoder matching the decoder modelled in
-//! `crates/top-opnb/src/adpcm.rs` (OPNB spec section 4). The decoder
-//! parameters are fixed hardware constants:
+//! Clean-room encoder matching the decoder in `top_opnb::adpcm_a`
+//! (`crates/top-opnb/src/adpcm.rs`, OPNB spec section 4). The step table,
+//! index deltas, `wrap_i12` and `decode_nibble` are re-exported from
+//! `top_opnb::adpcm_a`:
 //!
 //! - `STEPS[49]`, the step-size table indexed by a 0..=48 step index.
 //! - `INDEX_CHANGE[8] = [-1, -1, -1, -1, 2, 5, 7, 9]`, applied to the
@@ -47,15 +48,7 @@ pub const MAX_BYTES: usize = PCM_RAM_LEN;
 /// `MAX_PAGES - 1` of them; see the module-level guard note.
 pub const MAX_PAGES: usize = MAX_BYTES / PAGE_SIZE;
 
-/// Step sizes indexed by step index 0..=48 (OPNB spec section 4.2).
-pub const STEPS: [i16; 49] = [
-    16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130,
-    143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
-    876, 963, 1060, 1166, 1282, 1411, 1552,
-];
-
-/// Step-index change selected by the low three bits of a nibble.
-pub const INDEX_CHANGE: [i8; 8] = [-1, -1, -1, -1, 2, 5, 7, 9];
+pub use top_opnb::adpcm_a::{INDEX_CHANGE, STEPS, decode_nibble, wrap_i12};
 
 /// Errors returned while encoding or packing ADPCM-A samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,31 +91,6 @@ pub struct PackedPcm {
     pub bytes: Vec<u8>,
     /// Span of each packed sample, in packing order.
     pub spans: Vec<AdpcmSpan>,
-}
-
-/// Wrap an integer into the 12-bit signed range `-2048..=2047`.
-#[must_use]
-pub fn wrap_i12(value: i32) -> i16 {
-    let wrapped = value.rem_euclid(4096);
-    let signed = if wrapped >= 2048 {
-        wrapped - 4096
-    } else {
-        wrapped
-    };
-    i16::try_from(signed).unwrap_or(0)
-}
-
-/// Decode one nibble exactly as the hardware does, returning the next
-/// `(predictor, step)`. `step` is clamped to `0..=48`, only the low four
-/// bits of `nibble` are used, and the predictor wraps modulo 4096.
-#[must_use]
-pub fn decode_nibble(predictor: i16, step: i8, nibble: u8) -> (i16, i8) {
-    let step = step.clamp(0, 48);
-    let step_index = usize::try_from(step).unwrap_or(0);
-    let delta = i32::from(2 * i16::from(nibble & 7) + 1) * i32::from(STEPS[step_index]) / 8;
-    let raw = i32::from(predictor) + if nibble & 8 == 0 { delta } else { -delta };
-    let next_step = (step + INDEX_CHANGE[usize::from(nibble & 7)]).clamp(0, 48);
-    (wrap_i12(raw), next_step)
 }
 
 /// Decode packed ADPCM-A bytes (high nibble first) into 12-bit predictor
