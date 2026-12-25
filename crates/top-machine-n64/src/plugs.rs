@@ -140,7 +140,7 @@ struct TransferPort<'a> {
 impl JoybusPak for TransferPort<'_> {
     fn read(&mut self, address: u16, data: &mut [u8]) {
         if let Some(cart) = self.cart.as_mut() {
-            let mut window = GbCartWindow(*cart);
+            let mut window = GbCartWindow(cart);
             self.pak.read(address, data, Some(&mut window));
         } else {
             self.pak.read(address, data, None::<&mut GbCartWindow<'_>>);
@@ -149,7 +149,7 @@ impl JoybusPak for TransferPort<'_> {
 
     fn write(&mut self, address: u16, data: &[u8]) {
         if let Some(cart) = self.cart.as_mut() {
-            let mut window = GbCartWindow(*cart);
+            let mut window = GbCartWindow(cart);
             self.pak.write(address, data, Some(&mut window));
         } else {
             self.pak.write(address, data, None::<&mut GbCartWindow<'_>>);
