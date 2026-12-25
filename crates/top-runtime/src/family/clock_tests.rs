@@ -88,6 +88,9 @@ fn pocket(clock: ClockChoice) -> NgpDesktop {
 fn super_nintendo(clock: ClockChoice) -> io::Result<top_session::SnesSession> {
     let mut half = vec![0u8; 0x8000];
     half[..2].copy_from_slice(&[0x80, 0xfe]); // BRA to itself
+    half[0x7fc0..0x7fd5].copy_from_slice(b"TOPEMU CLOCK TEST    ");
+    half[0x7fd5..0x7fd8].copy_from_slice(&[0x20, 0, 5]); // LoROM, 32 KiB
+    half[0x7fdc..0x7fe0].copy_from_slice(&[0x55, 0xaa, 0xaa, 0x55]);
     half[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
     let mut content = resolve_snes_bytes(&half, &SnesLoadOptions::default()).unwrap();
     content.board.mapper = Mapper::SharpRtc;

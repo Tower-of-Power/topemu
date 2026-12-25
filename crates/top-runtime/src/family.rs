@@ -66,6 +66,14 @@ pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included.
     fn ports(&self) -> &'static [PortDecl];
 
+    /// Every clock that its machines can have (ADR-0069 §8). A clock that some
+    /// cartridges have as a counter and others with a date is one row with a
+    /// date. [`ClockReading`](top_host_api::clock::ClockReading) says what the
+    /// running machine has.
+    fn clocks(&self) -> &'static [ClockDecl] {
+        &[]
+    }
+
     /// Defaults that a family preserves from its earlier desktop controls.
     fn control_defaults(
         &self,
@@ -88,14 +96,6 @@ pub trait FamilyRuntime: Sync {
     /// that belong to the console: "swan", "eu-pal". `key` names the game.
     fn console(&self, _config: &Config, _key: &str) -> &'static str {
         ""
-    }
-
-    /// Every clock that its machines can have (ADR-0069 §8). A clock that some
-    /// cartridges have as a counter and others with a date is one row with a
-    /// date. [`ClockReading`](top_host_api::clock::ClockReading) says what the
-    /// running machine has.
-    fn clocks(&self) -> &'static [ClockDecl] {
-        &[]
     }
 
     /// Every place that takes a unit of [`Self::saves`], such as the slot for a
