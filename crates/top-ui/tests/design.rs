@@ -501,9 +501,9 @@ fn settings_window_opens_from_the_toolbar() {
             rewind_enabled: true,
             rewind_seconds: 10,
             maximum_seconds: 60,
-            estimated_mib: 96,
-            budget_mib: 256,
-            memory_limited: false,
+            rewind_mib: 512,
+            memory_choices: &[128, 256, 512, 1024, 2048, 4096],
+            rewind_line: top_ui::settings::RewindLine::Full { used_mib: 140 },
             fast_forward_speed: Some(4),
             rewind_controller: None,
         }),
@@ -3928,7 +3928,7 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
         NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
         NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch,
         NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField,
-        NeoProtectionFieldKind, NeoRtcDebug, NeoRtcPolicy, NeoSystemDebug, Time,
+        NeoProtectionFieldKind, NeoRtcDebug, NeoSystemDebug, Time,
     };
     let switches = [
         NeoDipSwitch {
@@ -4076,7 +4076,6 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
             ],
         }),
         rtc: is_mvs.then_some(NeoRtcDebug {
-            policy: NeoRtcPolicy::Retained,
             year: 26,
             month: 12,
             day: 19,
