@@ -298,8 +298,8 @@
 //!    `ares/sfc/cpu/dma.cpp:20,31,39`). A CPU asleep in `WAI` keeps running
 //!    idle cycles, so the lock ends there too and an NMI after the transfer
 //!    still wakes it (`consensus` \[1]\[2]). `TopEmu` keeps no idle cycles in
-//!    `WAI`. It ends the lock on the first master edge after the release, up to
-//!    five clocks before the end of that idle cycle.
+//!    `WAI`. It ends the lock on the master edge of the release itself, before
+//!    that idle cycle would have ended.
 //!
 //! ### 3.2 A-bus restrictions and WRAM↔WRAM through `$2180`
 //!
