@@ -33,23 +33,33 @@ pub(crate) type Color = [i32; 4];
 
 const ONE: i32 = 0x100;
 
-/// What the selectors can choose.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Places in [`Inputs::values`]. A colour takes four of them.
+pub(crate) mod slot {
+    pub const COMBINED: usize = 0;
+    pub const TEXEL0: usize = 4;
+    pub const TEXEL1: usize = 8;
+    pub const PRIMITIVE: usize = 12;
+    pub const SHADE: usize = 16;
+    pub const ENVIRONMENT: usize = 20;
+    pub const CENTER: usize = 24;
+    pub const SCALE: usize = 28;
+    pub const NOISE: usize = 32;
+    pub const LEVEL: usize = 33;
+    pub const PRIMITIVE_LEVEL: usize = 34;
+    pub const K4: usize = 35;
+    pub const K5: usize = 36;
+    pub const ONE: usize = 37;
+    pub const ZERO: usize = 38;
+    /// A power of two, so that a mask keeps an index inside.
+    pub const COUNT: usize = 64;
+}
+
+/// What the selectors can choose, by [`slot`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Inputs {
-    pub combined: Color,
-    pub texel0: Color,
-    pub texel1: Color,
-    pub primitive: Color,
-    pub shade: Color,
-    pub environment: Color,
-    pub center: [i32; 3],
-    pub scale: [i32; 3],
-    pub width: [i32; 3],
-    pub noise: i32,
-    pub level: i32,
-    pub primitive_level: i32,
-    pub k4: i32,
-    pub k5: i32,
+    values: [i32; slot::COUNT],
+    /// Widths of the chroma key.
+    width: [i32; 3],
 }
 
 /// Selectors of one cycle.
@@ -57,6 +67,8 @@ pub(crate) struct Inputs {
 pub(crate) struct Selectors {
     color: [u32; 4],
     alpha: [u32; 4],
+    /// The slots of A, B, C and D for each channel.
+    slots: [[u8; 4]; 4],
 }
 
 /// Output of the arithmetic of one cycle.
@@ -90,10 +102,9 @@ pub(crate) const fn clamp9(value: i32) -> i32 {
     }
 }
 
-/// Reads a nine-bit A, B or D input (rule 2).
+/// Reads a nine-bit A, B or D input (rule 2): the upper quarter is negative.
 const fn extend(value: i32) -> i32 {
-    let value = value & 0x1ff;
-    if value >= 0x180 { value - 0x200 } else { value }
+    ((value + 0x80) & 0x1ff) - 0x80
 }
 
 /// Sign-extends a nine-bit value.
@@ -118,79 +129,81 @@ impl Inputs {
         let keys = [red, green, blue];
         let convert = crate::command::convert(attributes.convert);
         let primitive = crate::command::primitive_color(attributes.prim_color);
-        Self {
-            primitive: primitive.color.map(i32::from),
-            environment: color(attributes.env_color),
-            center: keys.map(|key| i32::from(key.center)),
-            scale: keys.map(|key| i32::from(key.scale)),
+        let mut inputs = Self {
+            values: [0; slot::COUNT],
             width: keys.map(|key| i32::from(key.width)),
-            primitive_level: i32::from(primitive.lod_fraction),
-            k4: i32::from(convert[4]),
-            k5: i32::from(convert[5]),
-            ..Self::default()
+        };
+        inputs.set_color(slot::PRIMITIVE, &primitive.color.map(i32::from));
+        inputs.set_color(slot::ENVIRONMENT, &color(attributes.env_color));
+        for (channel, key) in keys.iter().enumerate() {
+            inputs.set(slot::CENTER + channel, i32::from(key.center));
+            inputs.set(slot::SCALE + channel, i32::from(key.scale));
         }
+        inputs.set(slot::PRIMITIVE_LEVEL, i32::from(primitive.lod_fraction));
+        inputs.set(slot::K4, i32::from(convert[4]));
+        inputs.set(slot::K5, i32::from(convert[5]));
+        inputs.set(slot::ONE, ONE);
+        inputs
     }
 
-    /// The six colours that most selectors share.
-    fn common(&self, selector: u32) -> Option<&Color> {
-        match selector {
-            0 => Some(&self.combined),
-            1 => Some(&self.texel0),
-            2 => Some(&self.texel1),
-            3 => Some(&self.primitive),
-            4 => Some(&self.shade),
-            5 => Some(&self.environment),
-            _ => None,
-        }
+    pub(crate) const fn set(&mut self, slot: usize, value: i32) {
+        self.values[slot % slot::COUNT] = value;
     }
 
-    fn color_a(&self, selector: u32, channel: usize) -> i32 {
-        self.common(selector).map_or_else(
-            || match selector {
-                6 => ONE,
-                7 => self.noise,
-                _ => 0,
-            },
-            |color| color[channel],
-        )
+    pub(crate) fn set_color(&mut self, slot: usize, color: &Color) {
+        self.values[slot..slot + 4].copy_from_slice(color);
     }
 
-    fn color_b(&self, selector: u32, channel: usize) -> i32 {
-        self.common(selector).map_or_else(
-            || match selector {
-                6 => self.center[channel],
-                7 => self.k4,
-                _ => 0,
-            },
-            |color| color[channel],
-        )
+    pub(crate) const fn get(&self, slot: usize) -> i32 {
+        self.values[slot % slot::COUNT]
     }
+}
 
-    fn color_c(&self, selector: u32, channel: usize) -> i32 {
-        if let Some(color) = self.common(selector) {
-            return color[channel];
-        }
-        match selector {
-            6 => self.scale[channel],
-            7..=12 => self.common(selector - 7).map_or(0, |color| color[3]),
-            13 => self.level,
-            14 => self.primitive_level,
-            15 => self.k5,
-            _ => 0,
-        }
+/// The slot of the six colours that most selectors share.
+const fn common(selector: u32) -> Option<usize> {
+    match selector {
+        0 => Some(slot::COMBINED),
+        1 => Some(slot::TEXEL0),
+        2 => Some(slot::TEXEL1),
+        3 => Some(slot::PRIMITIVE),
+        4 => Some(slot::SHADE),
+        5 => Some(slot::ENVIRONMENT),
+        _ => None,
     }
+}
 
-    fn color_d(&self, selector: u32, channel: usize) -> i32 {
-        self.common(selector)
-            .map_or(if selector == 6 { ONE } else { 0 }, |color| color[channel])
+/// Which of the inputs A, B, C and D of the colour has the selector.
+#[derive(Clone, Copy)]
+enum Input {
+    A,
+    B,
+    C,
+    D,
+}
+
+fn color_slot(input: Input, selector: u32, channel: usize) -> usize {
+    if let Some(color) = common(selector) {
+        return color + channel;
     }
+    match (input, selector) {
+        (Input::A | Input::D, 6) => slot::ONE,
+        (Input::A, 7) => slot::NOISE,
+        (Input::B, 6) => slot::CENTER + channel,
+        (Input::B, 7) => slot::K4,
+        (Input::C, 6) => slot::SCALE + channel,
+        (Input::C, 7..=12) => common(selector - 7).map_or(slot::ZERO, |color| color + 3),
+        (Input::C, 13) => slot::LEVEL,
+        (Input::C, 14) => slot::PRIMITIVE_LEVEL,
+        (Input::C, 15) => slot::K5,
+        _ => slot::ZERO,
+    }
+}
 
-    fn alpha_c(&self, selector: u32) -> i32 {
-        match selector {
-            0 => self.level,
-            6 => self.primitive_level,
-            _ => self.common(selector).map_or(0, |color| color[3]),
-        }
+fn alpha_c_slot(selector: u32) -> usize {
+    match selector {
+        0 => slot::LEVEL,
+        6 => slot::PRIMITIVE_LEVEL,
+        _ => common(selector).map_or(slot::ZERO, |color| color + 3),
     }
 }
 
@@ -229,7 +242,29 @@ impl Selectors {
             ]
         };
         let [color, alpha] = fields.map(|group| group.map(|field| combine::field(word, field)));
-        Self { color, alpha }
+        let slots = core::array::from_fn(|channel| {
+            let slots = if channel < 3 {
+                let [a, b, c, d] = color;
+                [
+                    color_slot(Input::A, a, channel),
+                    color_slot(Input::B, b, channel),
+                    color_slot(Input::C, c, channel),
+                    color_slot(Input::D, d, channel),
+                ]
+            } else {
+                let [a, b, c, d] = alpha;
+                // The alpha inputs A, B and D share the table of the colour
+                // input D.
+                let shared = |selector| color_slot(Input::D, selector, 3);
+                [shared(a), shared(b), alpha_c_slot(c), shared(d)]
+            };
+            slots.map(|slot| slot as u8)
+        });
+        Self {
+            color,
+            alpha,
+            slots,
+        }
     }
 
     /// Whether one of the texels (0 or 1) is an input.
@@ -244,34 +279,26 @@ impl Selectors {
         self.color[2] == 13 || self.alpha[2] == 0
     }
 
+    /// Whether the noise is an input.
+    pub(crate) const fn uses_noise(&self) -> bool {
+        self.color[0] == 7
+    }
+
     /// The arithmetic of one cycle.
     pub(crate) fn run(&self, inputs: &Inputs) -> Output {
-        let [a, b, c, d] = self.color;
-        let wide = core::array::from_fn(|channel| {
-            equation(
-                inputs.color_a(a, channel),
-                inputs.color_b(b, channel),
-                inputs.color_c(c, channel),
-                inputs.color_d(d, channel),
-            )
+        let [r, g, b, alpha] = self.slots.map(|slots| {
+            let [a, b, c, d] = slots.map(|slot| inputs.get(usize::from(slot)));
+            equation(a, b, c, d)
         });
-        let [a, b, c, d] = self.alpha;
-        // The alpha inputs A, B and D share the table of the colour input D.
-        let alpha = equation(
-            inputs.color_d(a, 3),
-            inputs.color_d(b, 3),
-            inputs.alpha_c(c),
-            inputs.color_d(d, 3),
-        );
         Output {
-            wide,
+            wide: [r, g, b],
             alpha: alpha >> 8,
         }
     }
 
     /// The A input of the colour, which chroma key passes on.
     fn bypass(&self, inputs: &Inputs) -> [i32; 3] {
-        core::array::from_fn(|channel| inputs.color_a(self.color[0], channel))
+        core::array::from_fn(|channel| inputs.get(usize::from(self.slots[channel][0])))
     }
 
     /// The pixel that goes to the blender, and the changed coverage.

@@ -451,6 +451,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (91, _) => "J.Y. Company JY830623C",
         (156, _) => "Daou DIS23C01",
         (518, _) => "Subor UNL-DANCE2000",
+        (519, _) => "UNL-EH8813A",
         (38, _) => "Bit Corp. PCI556",
         (41, _) => "Caltron 6-in-1",
         (107, _) => "Magicseries",

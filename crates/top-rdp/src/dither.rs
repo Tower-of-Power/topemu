@@ -41,15 +41,20 @@ pub(crate) struct Patterns {
     alpha: u32,
     /// The field bit of the scissor (rule 4).
     interlaced: bool,
+    /// The combiner or the alpha comparison uses the noise.
+    noise: bool,
 }
 
 impl Patterns {
-    pub(crate) fn of(attributes: &Attributes) -> Self {
+    /// `noise` tells whether somebody looks at the last two fields of
+    /// [`Dither`].
+    pub(crate) fn of(attributes: &Attributes, noise: bool) -> Self {
         let field = |shift: u32| (attributes.other_modes >> shift & 3) as u32;
         Self {
             color: field(mode::RGB_DITHER_SHIFT),
             alpha: field(mode::ALPHA_DITHER_SHIFT),
             interlaced: attributes.scissor & SCISSOR_FIELD != 0,
+            noise,
         }
     }
 }
@@ -61,6 +66,7 @@ impl Dither {
             color,
             alpha,
             interlaced,
+            noise: used,
         } = patterns;
         let y = y >> u32::from(interlaced);
         let cell = |pattern: [[u8; 4]; 4]| i32::from(pattern[(y & 3) as usize][(x & 3) as usize]);
@@ -77,8 +83,8 @@ impl Dither {
                 2 => noise.alpha(),
                 _ => 0,
             },
-            noise: noise.combiner(),
-            threshold: noise.threshold(),
+            noise: if used { noise.combiner() } else { 0 },
+            threshold: if used { noise.threshold() } else { 0 },
         }
     }
 }
