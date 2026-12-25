@@ -864,9 +864,6 @@ impl CoreSession for A5200Session {
         }
         self.detach_idle_observer();
         self.finish_interval(field, ctl.video);
-        if ctl.phase == ExecutionPhase::Retained {
-            self.remember_rewind();
-        }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative && self.capture.pcm.complete {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,

@@ -62,11 +62,12 @@ fn rewind_restores_machine_and_preserves_confirmed_save() {
     session.configure_rewind(1 << 20, 8).unwrap();
     session.run_frame().unwrap();
     let first = session.state_hash().unwrap();
+    session.capture_rewind_for_worker().unwrap().unwrap();
     session.run_frame().unwrap();
     let second = session.state_hash().unwrap();
-    assert_eq!(session.rewind_available(), 2);
-    // The field has captured itself; the worker gets those bytes.
+    // The host keeps the field, and the worker gets those bytes.
     let capture = session.capture_rewind_for_worker().unwrap().unwrap();
+    assert_eq!(session.rewind_available(), 2);
     if let Some(result) = capture.compress() {
         assert!(session.accept_rewind(result));
     }
