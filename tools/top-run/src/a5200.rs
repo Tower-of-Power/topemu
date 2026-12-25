@@ -116,35 +116,40 @@ impl Launch {
                 _ => return Err(USAGE.into()),
             }
         }
-        let movie_in = launch.load.as_ref().is_some_and(|(movie, _)| *movie);
-        let movie_out = launch.save.as_ref().is_some_and(|(movie, _)| *movie);
-        if launch.claim == Some(IntegrityClaim::Verify) && !movie_in {
+        launch.validate()?;
+        launch.motion.sort_by_key(|&(field, _)| field);
+        Ok(launch)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let movie_in = self.load.as_ref().is_some_and(|(movie, _)| *movie);
+        let movie_out = self.save.as_ref().is_some_and(|(movie, _)| *movie);
+        if self.claim == Some(IntegrityClaim::Verify) && !movie_in {
             return Err("--verify requires --movie-in".into());
         }
-        if launch.claim == Some(IntegrityClaim::Hardcore) && (movie_in || movie_out) {
+        if self.claim == Some(IntegrityClaim::Hardcore) && (movie_in || movie_out) {
             return Err("--hardcore cannot be combined with movie playback or recording.".into());
         }
         if movie_in && movie_out {
             return Err("--movie-in and --movie-out cannot be combined.".into());
         }
-        if movie_in && launch.save.as_ref().is_some_and(|(movie, _)| !*movie) {
+        if movie_in && self.save.as_ref().is_some_and(|(movie, _)| !*movie) {
             return Err("--movie-in and --state-out cannot be combined.".into());
         }
-        if movie_in && (launch.model.is_some() || launch.trackball || launch.scheme.is_some()) {
+        if movie_in && (self.model.is_some() || self.trackball || self.scheme.is_some()) {
             return Err(
                 "The movie manifest supplies --model, --trackball, and --cart-type.".into(),
             );
         }
-        if (movie_in || movie_out) && !launch.patches.is_empty() {
+        if (movie_in || movie_out) && !self.patches.is_empty() {
             return Err("Cheats cannot be combined with movie playback or recording.".into());
         }
-        if !launch.motion.is_empty() && (!launch.trackball || launch.claim.is_some() || movie_in) {
+        if !self.motion.is_empty() && (!self.trackball || self.claim.is_some() || movie_in) {
             return Err(
                 "--motion requires --trackball with a local, unclaimed input source.".into(),
             );
         }
-        launch.motion.sort_by_key(|&(field, _)| field);
-        Ok(launch)
+        Ok(())
     }
 
     fn start(self, image: &[u8]) -> Result<A5200Session, String> {
