@@ -1026,7 +1026,7 @@ pub(crate) fn stage(
         locator: source.clone().into(),
         key,
         files,
-        board: board_status(&resolved, &drive, notes),
+        board: board_status(&resolved, &drive, notes, board_source(config, &key)),
         svp_cartridge_boot: false,
         family: top_content::Family::NeoGeoCd,
         disc_targets: Vec::new(),
@@ -1074,7 +1074,23 @@ fn state_key_of(
     format!("ngcd-{:x}", digest.finalize())
 }
 
-fn board_status(resolved: &Resolved, drive: &NgcdOptions, mut notes: Vec<String>) -> BoardStatus {
+fn board_source(config: &Config, key: &str) -> BoardSource {
+    if option(config, key, MODEL).is_some()
+        || option(config, key, REGION).is_some()
+        || option(config, key, BIOS).is_some()
+    {
+        BoardSource::Explicit
+    } else {
+        BoardSource::Detected
+    }
+}
+
+fn board_status(
+    resolved: &Resolved,
+    drive: &NgcdOptions,
+    mut notes: Vec<String>,
+    source: BoardSource,
+) -> BoardStatus {
     let title = model_name(resolved.profile.board);
     let region = region_name(resolved.profile.region);
     let strap_override = if resolved.strap_override {
@@ -1126,7 +1142,7 @@ fn board_status(resolved: &Resolved, drive: &NgcdOptions, mut notes: Vec<String>
     BoardStatus {
         short: format!("{NAME} · {title} · {region}"),
         full,
-        source: BoardSource::Explicit,
+        source,
         sms_profile: None,
     }
 }
@@ -1173,5 +1189,28 @@ mod tests {
             key(CdSpeed::X1_25, ProtectionMode::On),
             "ngcd-b92106e17e4feeb29407648df5df62deee1fe96ade204dc51faf79fb285d46fa"
         );
+    }
+
+    #[test]
+    fn board_source_follows_explicit_machine_settings() {
+        let mut config = Config::default();
+        assert_eq!(board_source(&config, "game"), BoardSource::Detected);
+        config
+            .options
+            .insert(NGCD_SPEED_OPTION_KEY.into(), "max".into());
+        assert_eq!(board_source(&config, "game"), BoardSource::Detected);
+        for key in [MODEL, REGION, BIOS] {
+            let mut config = Config::default();
+            config.options.insert(key.into(), "value".into());
+            assert_eq!(board_source(&config, "game"), BoardSource::Explicit);
+            let mut per_game = Config::default();
+            per_game
+                .game_options
+                .entry("game".into())
+                .or_default()
+                .insert(key.into(), "value".into());
+            assert_eq!(board_source(&per_game, "game"), BoardSource::Explicit);
+            assert_eq!(board_source(&per_game, "other"), BoardSource::Detected);
+        }
     }
 }

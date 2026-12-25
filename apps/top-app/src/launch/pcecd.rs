@@ -644,6 +644,17 @@ fn firmware_problem(summary: String, detail: String) -> Problem {
     problem
 }
 
+const fn board_source(request: &Request) -> BoardSource {
+    if request.console.is_some()
+        || !matches!(request.unit, UnitChoice::Auto)
+        || !matches!(request.card, CardChoice::Auto)
+    {
+        BoardSource::Explicit
+    } else {
+        BoardSource::Detected
+    }
+}
+
 /// Everything a disc start needs from the player's settings and BIOS files.
 struct Machine {
     profile: PceProfile,
@@ -651,6 +662,7 @@ struct Machine {
     firmware: Vec<u8>,
     card_name: &'static str,
     card_sha1: [u8; 20],
+    source: BoardSource,
 }
 
 fn machine(
@@ -718,6 +730,7 @@ fn machine(
         firmware,
         card_name: dump.name,
         card_sha1: dump.sha1,
+        source: board_source(&request),
     })
 }
 
@@ -787,7 +800,7 @@ pub(crate) fn stage(
     let board = BoardStatus {
         short: unit.into(),
         full,
-        source: BoardSource::Explicit,
+        source: machine.source,
         sms_profile: None,
     };
     let files = pce::save_files(folders, config, &key);
@@ -1066,5 +1079,31 @@ mod tests {
         assert_eq!(cached_key(&entry), Some(key));
         fs::write(&entry, "pcecd-1234").unwrap();
         assert_eq!(cached_key(&entry), None);
+    }
+
+    #[test]
+    fn board_source_follows_explicit_machine_choices() {
+        assert_eq!(board_source(&AUTO), BoardSource::Detected);
+        let tagged = Request {
+            name_region: Some(PceRegion::UnitedStates),
+            games_express_disc: true,
+            ..AUTO
+        };
+        assert_eq!(board_source(&tagged), BoardSource::Detected);
+        let console = Request {
+            console: Some(PceBase::SuperGrafx),
+            ..AUTO
+        };
+        assert_eq!(board_source(&console), BoardSource::Explicit);
+        let unit = Request {
+            unit: UnitChoice::Duo,
+            ..AUTO
+        };
+        assert_eq!(board_source(&unit), BoardSource::Explicit);
+        let card = Request {
+            card: CardChoice::V2,
+            ..AUTO
+        };
+        assert_eq!(board_source(&card), BoardSource::Explicit);
     }
 }

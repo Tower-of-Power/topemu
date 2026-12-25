@@ -407,6 +407,15 @@ pub(crate) fn selected_profile(config: &Config, game: &str) -> TdoProfile {
     profile(config, game).2
 }
 
+fn board_source(config: &Config, game: &str) -> super::BoardSource {
+    let selected = option(config, game, MODEL);
+    if PROFILES.iter().any(|&(key, _, _)| Some(key) == selected) {
+        super::BoardSource::Explicit
+    } else {
+        super::BoardSource::Detected
+    }
+}
+
 fn machine(
     config: &Config,
     folder: &Path,
@@ -615,7 +624,7 @@ pub(crate) fn stage(
         board: BoardStatus {
             short: model,
             full: detail,
-            source: super::BoardSource::Explicit,
+            source: board_source(config, &key),
             sms_profile: None,
         },
         svp_cartridge_boot: false,
@@ -817,5 +826,27 @@ mod tests {
         assert_eq!(status.port_one_device, Some(257));
         assert_eq!(status.port_two_device, Some(513));
         core.runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn board_source_follows_explicit_model_choice() {
+        let mut config = Config::default();
+        assert_eq!(board_source(&config, "game"), super::BoardSource::Detected);
+        config.options.insert(FIRMWARE.into(), "folder".into());
+        assert_eq!(board_source(&config, "game"), super::BoardSource::Detected);
+        config.options.insert(MODEL.into(), "unknown".into());
+        assert_eq!(board_source(&config, "game"), super::BoardSource::Detected);
+        config
+            .options
+            .insert(MODEL.into(), "fz10-europe-anvil".into());
+        assert_eq!(board_source(&config, "game"), super::BoardSource::Explicit);
+        config.options.remove(MODEL);
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(MODEL.into(), "sanyo-try-japan".into());
+        assert_eq!(board_source(&config, "game"), super::BoardSource::Explicit);
+        assert_eq!(board_source(&config, "other"), super::BoardSource::Detected);
     }
 }
