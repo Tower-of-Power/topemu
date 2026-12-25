@@ -442,6 +442,21 @@ record size after packing, capture cost, seconds that fit in 512 MiB.
 **Pass:** capture at the 99th percentile is at most 5 % of a field, and at least
 five seconds fit. The row goes into the family's module header.
 
+**State on 2026-12-25.** No family has its row yet.
+
+| Family (§1.2) | State | Row |
+| --- | --- | --- |
+| Neo Geo CD | its session has a history | **owed on both hosts**, x86-64 and ARM64: #4428 |
+| Nintendo 64 | has a session, without a history | when the session gets one |
+| Dreamcast | has a session, without a history; work paused | when the session gets one |
+| FM Towns Marty, Saturn, Pippin | a machine crate, no session | when the session gets a history |
+| Zeebo | no machine crate; work paused | when the session gets a history |
+
+For Neo Geo CD there are two **synthetic** programs only, 700 fields each on
+x86-64 (#4254). A capture took 0.27 % of a field on average with the program that
+writes few pages and 0.67 % with the one that writes many. That is not play, and
+no 99th percentile was taken, so it does not fill the row.
+
 ### 5.6 What the desktop says
 
 One line on the settings page that holds the rewind switch, from the running
@@ -600,7 +615,7 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
 | 9a | Coarser steps (the joined records of H7 come with step 4) | `top-session` | a joined history reaches the same states |
 | 9b | Anchors. They land with the pull request that opens step 14 of ADR-0068, their first user, and §6 is the contract | `top-session` | acceptance test 11 |
-| 10 | One row of §5.5 for each large family | the family thread | the row |
+| 10 | One row of §5.5 for each large family. None is written yet; §5.5 says who owes one | the family thread | the row |
 
 The order at the start is 2, 0, 1, 3: step 2 depends on nothing and the new
 families wait for it. Step 8 needs none of the others. The ring for foreign libretro cores

@@ -3126,9 +3126,14 @@ impl SaveRam {
             Some(AuxiliarySave::LynxLink(seat, store)) => session
                 .lynx_link_save_write(seat, store)
                 .map(|(id, bytes)| (id, bytes, false)),
-            None => session
-                .save_ram_write_at(self.seat)
-                .map(|(id, bytes)| (id, bytes, false)),
+            None => {
+                if force {
+                    session.save_clock_at(self.seat);
+                }
+                session
+                    .save_ram_write_at(self.seat)
+                    .map(|(id, bytes)| (id, bytes, false))
+            }
         };
         if let Some((id, bytes, backup)) = image {
             if backup {

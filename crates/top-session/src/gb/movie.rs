@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
 use top_core::gb::GbExt;
-use top_host_api::{EventError, HostEventKind, StateContext, StateError, Time};
+use top_host_api::{EventError, HostEventKind, StateContext, StateError, Time, clock::ClockStart};
 
 use super::{GbPeripheralMovieEntry, GbSession};
 
@@ -17,21 +17,22 @@ pub struct GbMovieEntry {
 }
 
 /// Initial portable state and ordered accepted events. The checkpoint embeds
-/// the exact seed, durable data and the already consumed initial RTC inputs.
+/// the exact seed, durable data and the clock as it started.
 #[derive(Clone, Debug)]
 pub struct GbMovie {
     checkpoint: Vec<u8>,
     pub frame_convention: u8,
     pub seed: u64,
-    pub initial_rtc_events: Vec<HostEventKind>,
+    /// Where the clock of the cartridge started. The checkpoint holds the
+    /// clock itself, so playback does not apply this.
+    pub clock: Option<ClockStart>,
     pub entries: Vec<GbMovieEntry>,
     pub peripheral_entries: Vec<GbPeripheralMovieEntry>,
     pub(super) next_peripheral_order: u64,
 }
 
 impl GbMovie {
-    /// Install the movie checkpoint. The RTC events in the initial manifest
-    /// describe inputs already applied to that image.
+    /// Install the movie checkpoint.
     ///
     /// # Errors
     /// Refuses convention or seed mismatches and invalid or forbidden states.
@@ -89,25 +90,11 @@ impl GbSession {
             return Err(StateError::Invalid);
         }
         let checkpoint = self.save_bytes(StateContext::File)?;
-        let mut initial_rtc_events = Vec::new();
-        if let Some(epoch_seconds) = self.rtc.start {
-            initial_rtc_events.push(HostEventKind::GbRtcStart {
-                seat: 0,
-                epoch_seconds,
-            });
-        }
-        if let Some((elapsed_seconds, anchor_seconds)) = self.rtc.reopen {
-            initial_rtc_events.push(HostEventKind::GbRtcAdvance {
-                seat: 0,
-                elapsed_seconds,
-                anchor_seconds,
-            });
-        }
         self.movie = Some(GbMovie {
             checkpoint,
             frame_convention: GB_FRAME_CONVENTION,
             seed: self.system.gb_seed(),
-            initial_rtc_events,
+            clock: self.clock.record().cloned(),
             entries: Vec::new(),
             peripheral_entries: Vec::new(),
             next_peripheral_order: 0,

@@ -646,6 +646,10 @@ settings-library-scanning = 検索中…
 settings-library-rescan-scanning = 再検索、検索中
 # Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
 settings-library-online-database = オンラインのゲームデータベース
+# Context: Library page, check box: show the name from the game database for the console's region instead of the file name. Room: ~28 characters.
+settings-library-database-names = データベースの名前を使う
+# Context: Library page, tooltip of Use database names.
+settings-library-database-names-help = 選んだ本体の地域での名前を表示します。オフにするとファイルの名前を表示します。
 # Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
 settings-library-typed = またはフォルダーのパスを入力
 # Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.

@@ -59,12 +59,14 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass,
-    EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind,
-    IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory,
-    OptionDef, OptionSet, OptionValue, PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio,
-    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
-    StateSource, StateToken, Time, VideoOut,
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, DevicePath,
+    EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent,
+    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
+    OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch, PixelFormat, PortDevice, PortSet,
+    Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError,
+    StateSink, StateSource, StateToken, Time, VideoOut,
+    clock::{CivilTime, ClockChoice},
+    controls::admit_path,
 };
 use top_state::file::{FillProfile, LoadReport};
 
@@ -336,7 +338,7 @@ pub struct SnesSgbBoot<'a> {
     pub gb_boot: BootSource,
     pub gb_rom: Box<[u8]>,
     /// Optional durable GB save image. `boot_with_sgb*` imports with
-    /// `host_epoch: None` (deterministic); callers needing host RTC catch-up
+    /// a fixed date (deterministic); callers whose clock follows the host
     /// should pass `None` here and call [`SnesSession::import_sgb_save`].
     pub gb_save_ram: Option<&'a [u8]>,
     pub power: PowerOnPolicy,
@@ -798,9 +800,13 @@ impl SnesSession {
             .is_some_and(|id| id.gb_cart_battery);
         let mut session = Self::from_system(system, battery_backed);
         if let Some(save) = gb_save_ram {
-            session.import_sgb_save(save, None).map_err(|err| {
-                SnesBootError::Machine(BootError::Sgb(SgbBootError::Gb(GbPowerOnError::Cart(err))))
-            })?;
+            session
+                .import_sgb_save(save, ClockChoice::Fixed(CivilTime::Y2000))
+                .map_err(|err| {
+                    SnesBootError::Machine(BootError::Sgb(SgbBootError::Gb(GbPowerOnError::Cart(
+                        err,
+                    ))))
+                })?;
         }
         session.machine_altering_options = machine_altering_options;
         session.refresh_identity();
@@ -1405,9 +1411,11 @@ impl SnesSession {
     /// Submit a timestamped SNES input event.
     ///
     /// # Errors
-    /// Refuses live input under `Verify`, past/foreign timestamps, or invalid ports.
+    /// Refuses live input under `Verify`, a changed clock under any claim,
+    /// past/foreign timestamps, or invalid ports.
     pub fn submit_input(&mut self, at: Time, event: SnesInputEvent) -> Result<(), EventError> {
-        if self.claim == Some(IntegrityClaim::Verify) {
+        let clock = matches!(event, SnesInputEvent::Clock(_));
+        if self.claim == Some(IntegrityClaim::Verify) || self.claim.is_some() && clock {
             return Err(EventError::Refused);
         }
         self.apply_recorded_input(at, event)
@@ -1475,6 +1483,14 @@ impl SnesSession {
                 if !self.debug.system.snes_reset_at(reset_edge) {
                     return Err(EventError::Full);
                 }
+            }
+            SnesInputEvent::Clock(act) => {
+                admit_path(cut, Some(at), DevicePath::CONSOLE)?;
+                self.debug
+                    .system
+                    .snes_change_clock(act)
+                    .map_err(|_| EventError::Unsupported)?;
+                self.confirm_rtc();
             }
         }
         self.cold_boot_invalidated = true;
@@ -2022,6 +2038,13 @@ impl CoreSession for SnesSession {
                 )
             }
             HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, SnesInputEvent::Reset),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), ev.at, path)?;
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                self.submit_input(at, SnesInputEvent::Clock(act))
+            }
             HostEventKind::Option { key, value }
                 if key == SNES_RUN_AHEAD_KEY || (self.has_sgb() && key == "gb.run_ahead") =>
             {

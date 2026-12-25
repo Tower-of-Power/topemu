@@ -11,7 +11,7 @@ use top_state::{
         Schema, Visitor,
     },
 };
-use top_time::{DomainId, Time};
+use top_time::{DomainId, Time, civil::ClockAct};
 use top_w65c816::{Cpu, Registers};
 
 use super::{
@@ -51,7 +51,7 @@ use super::{
     },
 };
 use crate::{
-    System,
+    SubmitError, System,
     gb::{BootSource, sgb::SgbConfig},
 };
 use top_cart::snes::{
@@ -377,6 +377,14 @@ pub trait SnesExt: Sized {
     /// Snapshot the separate RTC battery payload and its flush generation.
     #[must_use]
     fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)>;
+
+    /// Change each clock of the cartridge and of a Satellaview at the present
+    /// cut (ADR-0069 A5). A Game Boy cartridge in a Super Game Boy is one.
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run, one without a clock, and a
+    /// date for a clock that has none.
+    fn snes_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError>;
 
     /// Confirm only the generation captured by a completed durable write.
     fn snes_confirm_rtc_flushed(&mut self, generation: u64);
@@ -981,6 +989,28 @@ impl SnesExt for System<Snes> {
 
     fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
         self.machine().state.misc.as_ref()?.persistence()
+    }
+
+    fn snes_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError> {
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                let chip = m.state.misc.as_mut();
+                let mut changed = chip.is_some_and(|chip| chip.change_clock(act));
+                if let Some(sgb) = &mut m.sgb
+                    && sgb.device.change_clock(act)
+                {
+                    changed = true;
+                    if let Some(scalars) = &mut m.state.sgb {
+                        scalars.device = sgb.device.scalars();
+                    }
+                }
+                if let Some(bsx) = &mut m.bsx {
+                    changed |= bsx.change_clock(act, m.state.master, m.board.pal());
+                }
+                changed.then_some(()).ok_or(SubmitError::Invalid)
+            },
+        )
     }
 
     fn snes_confirm_rtc_flushed(&mut self, generation: u64) {

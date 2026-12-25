@@ -117,7 +117,10 @@
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
 
 use top_state::Pod;
-use top_time::{GbaCut, GbaTimebase, civil::CivilTime};
+use top_time::{
+    GbaCut, GbaTimebase,
+    civil::{CivilTime, ClockAct},
+};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 /// Days in 2000 through 2099, after which the two-digit year repeats.
@@ -440,6 +443,32 @@ impl Rtc {
             ..RtcSeed::default()
         }
         .at_seconds(total, low_byte(weekday))
+    }
+
+    /// Change the calendar at a cut, as the player asked for it. The control
+    /// bits and the serial interface stay.
+    pub(super) fn change(&mut self, at: GbaCut, act: ClockAct) {
+        const CENTURY: u64 = CENTURY_DAYS * SECONDS_PER_DAY;
+        match act {
+            ClockAct::Set(date) => {
+                let seed = RtcSeed::from_civil(date);
+                let into = at.edge() % GbaTimebase::TICKS_PER_SECOND;
+                let left = (GbaTimebase::TICKS_PER_SECOND - into) / GbaTimebase::MASTER_CYCLE;
+                let [a, b, c, d, ..] = left.to_le_bytes();
+                self.phase = u32::from_le_bytes([a, b, c, d]) % MASTER_PER_SECOND;
+                // `origin` counts from power-on, so a machine that ran for
+                // longer than the date is old begins some centuries later. The
+                // calendar reads the same.
+                let ran = self.elapsed_edges(at) / GbaTimebase::TICKS_PER_SECOND;
+                let date = seed.seconds();
+                let total = date + ran.saturating_sub(date).div_ceil(CENTURY) * CENTURY;
+                self.origin = total - ran;
+                let weekday = u64::from(seed.weekday) + 7 - total / SECONDS_PER_DAY % 7;
+                self.weekday_bias = low_byte(weekday % 7);
+            }
+            // Date and weekday together repeat after seven centuries.
+            ClockAct::Advance(seconds) => self.origin += seconds % (7 * CENTURY),
+        }
     }
 
     /// Console reset releases CS. The battery calendar keeps running.

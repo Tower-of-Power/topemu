@@ -10,7 +10,7 @@ use top_bus::av::{Level, PcmBatch};
 use top_state::{
     Form, Get, MachineIdentity, MemBlock, Pod, Put, Scratch, StateError, Stateful, Synced,
 };
-use top_time::{DomainId, GbTimebase, Time};
+use top_time::{DomainId, GbTimebase, Time, civil::ClockAct};
 
 use super::{
     Gb, GbCart, GbFrameBoundary, GbInput, GbParameters, GbQuadExt, GbScalars, KEY, Machine,
@@ -540,6 +540,19 @@ impl GbQuadExt for System<GbQuad> {
             Some(board) => Some(&board.cart),
             None => None,
         }
+    }
+
+    fn gb_quad_change_clock(&mut self, seat: GbQuadSeat, act: ClockAct) -> Result<(), SubmitError> {
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.boards[seat as usize]
+                    .as_mut()
+                    .is_some_and(|board| board.cart.change_clock(act))
+                    .then_some(())
+                    .ok_or(SubmitError::Invalid)
+            },
+        )
     }
 
     fn gb_quad_confirm_saved(&mut self, seat: GbQuadSeat, generation: u64) -> bool {

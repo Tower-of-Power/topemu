@@ -35,6 +35,7 @@ use top_host_api::{
     AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
     HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, StateError, StateSink,
     StateSource, Time, VideoOut,
+    clock::{CivilTime, ClockChoice, HostInstant},
 };
 
 use top_session::{FrameDigests, SnesSession, SnesSgbBoot, WriteAck};
@@ -50,6 +51,14 @@ impl StateSink for MemSink {
 }
 
 const INSTANCE: NonZeroU64 = NonZeroU64::new(0x8200_0001).unwrap();
+const FIXED: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
+
+fn host(utc: u64) -> ClockChoice {
+    ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: 0,
+    })
+}
 const SYNTH_SGB1_ROLE: &str = "snes-sgb1-synth-accept";
 const SYNTH_SGB2_ROLE: &str = "snes-sgb2-synth-accept";
 
@@ -740,7 +749,7 @@ fn sgb1_and_sgb2_border_palettes_split_vs_unbroken_digests_and_battery_save() {
         let mut reloaded =
             boot_synth_session(Board::Ntsc3Chip213, model, &snes_prog, gb_rom.clone());
         reloaded
-            .import_sgb_save(&exported, None)
+            .import_sgb_save(&exported, FIXED)
             .expect("re-import exported plain SRAM save");
         assert_eq!(reloaded.system().snes_sgb_cart_ram().unwrap()[0], 0x5c);
 
@@ -1161,9 +1170,9 @@ fn sgb_durable_save_round_trip_mbc3_rtc_camera_and_mbc6() {
         mbc3_rom.clone(),
     );
     let report = mbc3
-        .import_sgb_save(&mbc3_save, Some(1_700_003_661))
+        .import_sgb_save(&mbc3_save, host(1_700_003_661))
         .expect("import MBC3+RTC save");
-    assert_eq!(report.anchor, Some(1_700_003_661));
+    assert_eq!(report.stamp, Some(1_700_000_000));
     mbc3.set_sgb_save_epoch(Some(1_700_003_700));
     for _ in 0..4 {
         let (outcome, _, _) = step_field(&mut mbc3, ExecutionPhase::Retained);
@@ -1174,15 +1183,26 @@ fn sgb_durable_save_round_trip_mbc3_rtc_camera_and_mbc6() {
         .expect("confirmed MBC3+RTC write");
     assert_eq!(mbc3_write.bytes().len(), 8192 + 48);
     assert_eq!(mbc3_write.bytes()[0], 0xa7);
-    let rtc = decode_mbc3_rtc(&mbc3_write.bytes()[8192..], None);
+    let rtc = decode_mbc3_rtc(&mbc3_write.bytes()[8192..]);
     assert_eq!(rtc.live[2], 1, "expected 1 hour elapsed");
     assert_eq!(rtc.live[1], 1, "expected 1 minute elapsed");
     assert!(rtc.live[0] >= 1, "expected at least 1 second elapsed");
+    // Four fields ran, and the host went on by 39 seconds.
+    assert_eq!(rtc.stamp, Some(1_700_003_661));
     assert!(mbc3.acknowledge_sgb_save(mbc3_write.id(), WriteAck::Complete));
+    for _ in 0..70 {
+        step_field(&mut mbc3, ExecutionPhase::Retained);
+    }
+    assert!(mbc3.take_sgb_save_write().is_none(), "it only ticked");
+    mbc3.save_sgb_clock();
+    let last = mbc3.take_sgb_save_write().expect("the clock at the end");
+    let later = decode_mbc3_rtc(&last.bytes()[8192..]);
+    assert_eq!(later.live[0], rtc.live[0] + 1);
+    assert_eq!(later.stamp, Some(1_700_003_662));
     let mut mbc3_reloaded =
         boot_synth_session(Board::Ntsc3Chip213, SgbModel::Sgb1, &snes_prog, mbc3_rom);
     mbc3_reloaded
-        .import_sgb_save(mbc3_write.bytes(), Some(1_700_003_700))
+        .import_sgb_save(mbc3_write.bytes(), host(1_700_003_700))
         .expect("reload MBC3+RTC durable save");
     assert_eq!(mbc3_reloaded.system().snes_sgb_cart_ram().unwrap()[0], 0xa7);
     let reloaded_rtc = mbc3_reloaded
@@ -1226,7 +1246,7 @@ fn sgb_durable_save_round_trip_mbc3_rtc_camera_and_mbc6() {
     let mut cam_reloaded =
         boot_synth_session(Board::Ntsc3Chip213, SgbModel::Sgb1, &snes_prog, cam_rom);
     cam_reloaded
-        .import_sgb_save(cam_write.bytes(), None)
+        .import_sgb_save(cam_write.bytes(), FIXED)
         .expect("reload Pocket Camera durable save");
     assert_eq!(cam_reloaded.system().snes_sgb_cart_ram().unwrap()[0], 0x3e);
 
@@ -1259,7 +1279,7 @@ fn sgb_durable_save_round_trip_mbc3_rtc_camera_and_mbc6() {
     let mut mbc6_reloaded =
         boot_synth_session(Board::Ntsc3Chip213, SgbModel::Sgb1, &snes_prog, mbc6_rom);
     mbc6_reloaded
-        .import_sgb_save(mbc6_write.bytes(), None)
+        .import_sgb_save(mbc6_write.bytes(), FIXED)
         .expect("reload MBC6 durable container");
     assert_eq!(mbc6_reloaded.system().snes_sgb_cart_ram().unwrap()[0], 0x6d);
 }

@@ -1676,3 +1676,65 @@ fn gate_p_conformance_ngp() {
         Err(DebugError::IntegrityRequiresColdBoot)
     );
 }
+
+#[test]
+fn a_clock_event_is_admitted_recorded_and_replayed() {
+    let event = |at, path, act| HostEvent {
+        at,
+        kind: HostEventKind::Clock { path, act },
+    };
+    let here = DevicePath::CONSOLE;
+    let mut a = session();
+    retained(&mut a);
+    a.begin_movie().unwrap();
+    retained(&mut a);
+    a.push_event(event(None, here, ClockAct::Set(LATER)))
+        .unwrap();
+    a.push_event(event(None, here, ClockAct::Advance(60)))
+        .unwrap();
+    assert_eq!(
+        a.system.ngp_rtc_view().calendar,
+        [0x25, 0x01, 0x02, 0x03, 0x05, 0x05, 0x14]
+    );
+    for (at, path, error) in [
+        (FIELD, here, EventError::Past),
+        (3 * FIELD, here, EventError::Refused),
+        (2 * FIELD, DevicePath::port(0), EventError::Unsupported),
+    ] {
+        assert_eq!(
+            a.push_event(event(Some(Time::ngp(at)), path, ClockAct::Advance(1))),
+            Err(error)
+        );
+    }
+    retained(&mut a);
+    let movie = a.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+
+    let mut b = session();
+    movie.restore_start(&mut b).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut b, &mut cursor).unwrap();
+        retained(&mut b);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
+
+    let mut changed = session();
+    changed
+        .push_event(event(None, here, ClockAct::Advance(1)))
+        .unwrap();
+    assert!(changed.cold_boot_invalidated);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut claimed = session();
+        claimed.claim = Some(claim);
+        assert_eq!(
+            claimed.push_event(event(None, here, ClockAct::Advance(1))),
+            Err(EventError::Refused)
+        );
+    }
+}

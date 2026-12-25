@@ -177,11 +177,7 @@ const BOARD_FILE: Schema<BoardFile> = Schema {
         Ok(())
     }),
 };
-const VIDEO_FILE: Schema<top_lspc::Scalars> = Schema {
-    tag: top_lspc::Lspc::CHUNK,
-    version: top_lspc::Lspc::VERSION,
-    previous: None,
-};
+const VIDEO_FILE: Schema<top_lspc::Scalars> = top_lspc::FILE_SCHEMA;
 
 const CHIP_FILE: Schema<Opnb> = Schema {
     tag: Opnb::CHUNK,

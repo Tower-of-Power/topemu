@@ -1167,7 +1167,7 @@ use super::super::{
     decode::system_bank,
 };
 use top_state::{MemBlock, pod_struct};
-use top_time::civil::{Civil, CivilTime};
+use top_time::civil::{Civil, CivilTime, ClockAct};
 
 const MIB: usize = 0x10_0000;
 
@@ -2212,7 +2212,15 @@ impl RtcBattery {
         self.record(chip).valid_for(chip) && self.fraction < clock_ratio(board).0
     }
 
-    /// The guest loaded the time or the date.
+    /// Set the date, at the beginning of its second.
+    fn set(&mut self, chip: RtcChipKind, date: CivilTime) {
+        let record = self.record(chip).with_date(date);
+        self.nibbles = record.nibbles;
+        self.phase = record.subsecond_ticks;
+        self.date_written();
+    }
+
+    /// The time or the date was loaded.
     fn date_written(&mut self) {
         self.dirty = true;
         self.generation = self.generation.saturating_add(1);
@@ -2506,14 +2514,19 @@ impl Rtc4513 {
             wrap: false,
             pending_tick: false,
         };
-        if !rtc.stopped() && elapsed != 0 {
-            if rtc.hold() {
-                rtc.pending_tick = true;
+        rtc.away(elapsed);
+        rtc
+    }
+
+    /// Go on by the seconds that the console was off.
+    fn away(&mut self, elapsed: u64) {
+        if !self.stopped() && elapsed != 0 {
+            if self.hold() {
+                self.pending_tick = true;
             } else {
-                rtc.advance_offline(elapsed);
+                self.advance_offline(elapsed);
             }
         }
-        rtc
     }
 
     fn valid(&self, board: Board) -> bool {
@@ -3083,6 +3096,29 @@ impl MiscScalars {
                 rtc.battery.dirty(),
             )
         })
+    }
+
+    /// Change the clock as the player asked for it. `false` without one.
+    pub fn change_clock(&mut self, act: ClockAct) -> bool {
+        match (&mut self.epson, &mut self.sharp, act) {
+            (Some(rtc), _, ClockAct::Set(date)) => {
+                rtc.pending_tick = false;
+                rtc.battery.set(RtcChipKind::EpsonRtc4513, date);
+            }
+            (Some(rtc), _, ClockAct::Advance(seconds)) => {
+                rtc.away(seconds);
+                rtc.battery.dirty = true;
+            }
+            (None, Some(rtc), ClockAct::Set(date)) => {
+                rtc.battery.set(RtcChipKind::SharpSrtc, date);
+            }
+            (None, Some(rtc), ClockAct::Advance(seconds)) => {
+                rtc.advance(seconds);
+                rtc.battery.dirty = true;
+            }
+            (None, None, _) => return false,
+        }
+        true
     }
 
     pub fn confirm(&mut self, generation: u64) {

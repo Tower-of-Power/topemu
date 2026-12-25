@@ -565,7 +565,7 @@ pub use top_ngp::rtc::{Backup, Inputs, Policy, Rtc, calendar};
 pub use top_ngp::shutdown::Shutdown;
 use top_ngp::shutdown::{Off, OffState};
 use top_state::{MachineIdentity, MemBlock, Slot, StateError, Synced};
-use top_time::{DomainId, Time};
+use top_time::{DomainId, Time, civil::ClockAct};
 use top_tlcs900::{Cpu, Stop};
 pub use top_tlcs900::{DebugPokeError, DebugRegister};
 use top_z80::Z80;
@@ -1300,6 +1300,12 @@ pub trait NgpExt: Sized {
     /// Refuses invalid, retroactive or excess events before changing the queue.
     fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError>;
 
+    /// Change the clock at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run.
+    fn ngp_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError>;
+
     /// Run the board and publish the indexed 48 kHz pairs of the retained interval.
     ///
     /// `first` is the index of the first pair on the power-on grid. Pairs of an
@@ -1507,6 +1513,18 @@ impl NgpExt for System<Ngp> {
 
     fn ngp_powered_on(&self) -> bool {
         self.machine().off.on()
+    }
+
+    fn ngp_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError> {
+        let cut = self.cut().edge;
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.rtc.change(act, cut);
+                m.mcu.pin(Source::Int0, m.rtc.line());
+                Ok(())
+            },
+        )
     }
 
     fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
