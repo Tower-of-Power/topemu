@@ -9,7 +9,7 @@
 //! | --- | --- |
 //! | ports 0 to 3 | nothing, or the controller |
 //! | socket 1 of a port | the pak in the controller. Only a Rumble Pak has something to declare: its motor |
-//! | console | the reset button, if the console started with a boot ROM |
+//! | console | the reset button |
 //!
 //! `Attach` changes a port or a connector while the machine runs. It does not
 //! plug a Controller Pak in: that has data, and `Insert` for it waits until a
