@@ -490,18 +490,47 @@ fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
     assert!(!session.system.lynx_battery_dirty());
     assert_eq!(session.persisted_save(e2p)[..2], [0x3c, 0xa5]);
     assert_eq!(session.persisted_save(nvram)[0], 0x5a);
+    let mut e2p_image = session.persisted_save(e2p).to_vec();
+    let mut nvram_image = session.persisted_save(nvram).to_vec();
+    let flush = |session: &mut LynxSession, store, target: &mut Vec<u8>| {
+        if let Some(write) = session.save_write(store).cloned() {
+            let mut image = session.persisted_save(store).to_vec();
+            for page in write.pages() {
+                image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+            }
+            *target = image;
+            assert!(session.acknowledge_save(store, write.id(), WriteAck::Complete));
+        }
+    };
+
+    // Rewind stays attached, emits no notice, and writes the restored images.
     session.rewind(1).unwrap();
     assert_eq!(session.system.lynx_nvram_bytes()[0], 0x33);
+    assert!(session.take_save_notice().is_none());
+    flush(&mut session, e2p, &mut e2p_image);
+    flush(&mut session, nvram, &mut nvram_image);
+    assert_eq!(e2p_image[0], 0x22);
+    assert_eq!(nvram_image[0], 0x33);
+
+    // Saving again after rewind writes the second save.
+    pad(&mut session, 1 << 8);
+    field(&mut session, &mut Output::default());
+    flush(&mut session, e2p, &mut e2p_image);
+    flush(&mut session, nvram, &mut nvram_image);
+    assert_eq!(e2p_image[..2], [0x3c, 0xa5]);
+    assert_eq!(nvram_image[0], 0x5a);
+
+    // Loading a savestate file still detaches and notifies once.
     let old = session.save_bytes(StateContext::File).unwrap();
-    assert!(session.take_save_notice().is_some());
     session.load_bytes(StateContext::File, &old).unwrap();
+    assert!(session.take_save_notice().is_some());
     assert!(session.take_save_notice().is_none());
     field(&mut session, &mut Output::default());
     assert!(session.save_write(e2p).is_none());
     assert!(session.save_write(nvram).is_none());
     let reopened = boot(LynxInitialSaves {
-        eeprom: Some(session.persisted_save(e2p)),
-        nvram: Some(session.persisted_save(nvram)),
+        eeprom: Some(&e2p_image),
+        nvram: Some(&nvram_image),
     });
     assert_eq!(
         reopened.system.lynx_eeprom_bytes().unwrap()[..2],

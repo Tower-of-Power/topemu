@@ -698,9 +698,12 @@ fn a_speculative_field_keeps_the_timeline_off_the_writer_until_a_restore() {
 }
 
 #[test]
-fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
+fn rewind_steps_back_exactly_and_keeps_saves_attached() {
+    use top_core::ngp::persist::ProfileBody;
+
     let game = game();
-    let (_, loaded) = empty_store(&game);
+    let (mut store, loaded) = empty_store(&game);
+    let key = cartridge_key(Some(&game)).unwrap();
     let boot = || {
         boot_with(
             Model::Ngpc,
@@ -710,6 +713,12 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
             Some(&loaded),
         )
     };
+    let read_work_byte = |store: &Store<MemFiles>, offset: usize| {
+        let loaded = store.load(Model::Ngpc as u8, key).unwrap();
+        let (body, _) = ProfileBody::open(loaded.profile.as_deref().unwrap()).unwrap();
+        body.work[offset]
+    };
+
     let mut s = boot();
     assert!(!s.enable_rewind(1024), "the state must fit the limit");
     assert!(s.enable_rewind(1 << 28));
@@ -719,9 +728,7 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     // The host keeps the field, and the worker gets those bytes.
     let capture = s.capture_rewind().unwrap().unwrap();
     assert!(s.accept_rewind(capture.compress().unwrap()));
-    // A replayed field confirms nothing and takes no checkpoint, so the
-    // writer holds exactly the image of the first cut. The guest RAM moves
-    // between fields, so only this tail rewinds onto the confirmed timeline.
+    // A replayed field confirms nothing and takes no checkpoint.
     run(&mut s, ExecutionPhase::Replay);
     let second_hash = s.state_hash().unwrap();
     assert!(s.rewind_available() >= 1);
@@ -733,12 +740,13 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     retained(&mut s);
     assert_eq!(s.state_hash().unwrap(), second_hash);
 
-    // A cheat writes RAM from the second field on: rewinding past it lands on
-    // a timeline whose RAM the writer has never held.
+    // Save -> rewind -> restored image on disk -> second save on disk ->
+    // external File load still detaches with a notice once.
     let mut d = boot();
     assert!(d.enable_rewind(1 << 28));
     retained(&mut d);
     d.capture_rewind().unwrap().unwrap();
+    let state_file = save(&mut d, StateContext::File);
     let support = d.set_cheats(top_cheats::Patches::from_patches([
         top_cheats::Patch::RamByte {
             address: 0x4010,
@@ -755,10 +763,49 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     retained(&mut d);
     d.capture_rewind().unwrap().unwrap();
     assert_eq!(d.system.ngp_memory(NgpMemory::Work)[0x10], 0x77);
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_work_byte(&store, 0x10), 0x77);
     assert!(!d.saves_mut().unwrap().detached());
+
     d.rewind(1).unwrap();
+    assert!(!d.saves_mut().unwrap().detached());
+    assert!(d.take_save_notice().is_none());
+    d.set_cheats(top_cheats::Patches::new());
+    retained(&mut d);
+    assert_eq!(d.system.ngp_memory(NgpMemory::Work)[0x10], 0x00);
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_work_byte(&store, 0x10), 0x00);
+
+    d.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x4010,
+            value: 0x88,
+        },
+    ]));
+    retained(&mut d);
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_work_byte(&store, 0x10), 0x88);
+
+    d.load_state(StateContext::File, StateSource::Bytes(&state_file))
+        .unwrap();
     assert!(d.saves_mut().unwrap().detached());
     assert!(d.take_save_notice().is_some());
+    assert!(d.take_save_notice().is_none());
+    retained(&mut d);
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Idle)
+    );
+    assert_eq!(read_work_byte(&store, 0x10), 0x88);
 }
 
 #[test]

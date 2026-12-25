@@ -17,8 +17,8 @@ pub enum Lineage {
     /// A private rollback or run-ahead restore back to a cut on this session's
     /// confirmed timeline: speculation is discarded and confirmation continues.
     Retained { cut: u64 },
-    /// An old savestate across launches, a divergent rewind, a replay, or any
-    /// state with uncertain provenance (even when bytes happen to match).
+    /// An old savestate across launches, a replay, or any state with uncertain
+    /// provenance (even when bytes happen to match).
     Foreign,
 }
 
@@ -259,6 +259,23 @@ impl Writer {
             return Confirm::Skipped(Skipped::Stale);
         }
         self.last_cut = cut;
+        self.queue_capture(capture)
+    }
+
+    /// After a rewind inside one launch, replace any queued future images with
+    /// the restored cut's images and keep the writer attached.
+    pub fn confirm_restored(&mut self, cut: u64, capture: Capture) -> Confirm {
+        if self.detached {
+            return Confirm::Skipped(Skipped::Detached);
+        }
+        self.last_cut = cut;
+        self.queued_cabinet = None;
+        self.queued_cards.clear();
+        self.queued_cart_rams.clear();
+        self.queue_capture(capture)
+    }
+
+    fn queue_capture(&mut self, capture: Capture) -> Confirm {
         let mut dirty = false;
         if let Some(cabinet) = capture.cabinet {
             let clean = !self.cabinet_touched

@@ -298,6 +298,121 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
     assert_eq!(claimed.rewind(1), Err(StateError::Refused));
 }
 
+#[test]
+fn rewind_keeps_mvs_saves_attached_and_writes_restored_and_second_save() {
+    use crate::neogeo_persist::{CabinetBody, Pumped};
+
+    let mut cart = synthetic_cartridge();
+    let mut p = cart.p.into_vec();
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x46fc, 0x2000, // MOVE #$2000,SR
+            0x13fc, 0x0000, 0x003a, 0x001d, // MOVE.B #$00,$3A001D.l (unlock backup RAM)
+            0x1039, 0x0030, 0x0000, // loop: MOVE.B $300000.l,D0 (P1 active-low)
+            0x13c0, 0x00d0, 0x0000, // MOVE.B D0,$D00000.l (save P1 byte)
+            0x13c0, 0x0030, 0x0001, // MOVE.B D0,$300001.l (kick watchdog)
+            0x60ec, // BRA.S loop
+        ],
+    );
+    cart.p = p.into_boxed_slice();
+
+    let fw = synthetic_firmware_exec(Board::Mvs);
+    let bios_sha256: [u8; 32] = Sha256::digest(fw.bios()).into();
+    let mut store = Store::new(MemFiles::default());
+    let loaded = store.load(Some(CAB_1), Some(CARD_1), &[]).unwrap();
+    let start = neogeo_open_saves(&NeoGeoOpenRequest {
+        board: Board::Mvs,
+        bios_sha256,
+        cabinet_id: Some(CAB_1),
+        card_id: Some(CARD_1),
+        loaded: &loaded,
+        clock: ClockChoice::Fixed(BASE_CAL),
+        bios_policy: BiosChangePolicy::Keep,
+        fit: Fit::JAMMA_NO_LOCKOUT,
+        dips: 0xff,
+    })
+    .unwrap();
+    let settings = ResolvedNeoGeoSettings::new(Board::Mvs, NeoGeoFirmwareClass::Stock);
+    let mut session =
+        NeoGeoSession::boot_with_saves(Board::Mvs, fw, Some(cart), start, settings).unwrap();
+    let read_backup0 = |store: &Store<MemFiles>| {
+        let loaded = store.load(Some(CAB_1), Some(CARD_1), &[]).unwrap();
+        let (body, _) = CabinetBody::open(loaded.cabinet.as_deref().unwrap()).unwrap();
+        body.backup[0]
+    };
+
+    let budget = session.positional_len() * 8;
+    assert!(session.configure_rewind(budget, 8));
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert!(session.capture_rewind().unwrap().is_some());
+    assert_eq!(
+        session.saves.as_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_backup0(&store), 0xff);
+    let mut file_bytes = BytesSink(Vec::new());
+    session
+        .save_state(StateContext::File, &mut file_bytes)
+        .unwrap();
+
+    // First in-game save (P1 button A active-low -> 0xef).
+    session
+        .submit_input(
+            session.cut(),
+            Input::Pad {
+                port: 0,
+                pressed: 0x10,
+            },
+        )
+        .unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert!(session.capture_rewind().unwrap().is_some());
+    assert_eq!(
+        session.saves.as_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_backup0(&store), 0xef);
+
+    // Rewind restores the earlier image and writes it immediately without detaching.
+    session.rewind(1).unwrap();
+    assert!(!session.saves_detached());
+    assert!(session.take_save_notice().is_none());
+    assert_eq!(
+        session.saves.as_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_backup0(&store), 0xff);
+
+    // Second in-game save (P1 button B active-low -> 0xdf) reaches disk.
+    session
+        .submit_input(
+            session.cut(),
+            Input::Pad {
+                port: 0,
+                pressed: 0x20,
+            },
+        )
+        .unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert_eq!(
+        session.saves.as_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Committed)
+    );
+    assert_eq!(read_backup0(&store), 0xdf);
+
+    // External savestate load still detaches and notifies once.
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&file_bytes.0))
+        .unwrap();
+    assert!(session.saves_detached());
+    assert!(session.take_save_notice().is_some());
+    assert!(session.take_save_notice().is_none());
+    assert!(session.save_write().is_none());
+    assert_eq!(read_backup0(&store), 0xdf);
+}
+
 /// Compared here, so that a failure does not print two whole states.
 fn holds(session: &mut NeoGeoSession, state: &[u8]) -> bool {
     image(session) == state

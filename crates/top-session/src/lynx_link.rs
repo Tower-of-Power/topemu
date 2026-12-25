@@ -316,6 +316,23 @@ impl Seat {
         }
         self.confirm_flushed(system, seat);
     }
+
+    fn confirm_restored(&mut self, system: &mut System<LynxLink>, seat: LynxSeat) {
+        if let Some(snapshot) = system.lynx_link_durable_snapshot(seat) {
+            for (save, image) in self.saves.iter_mut().zip([snapshot.eeprom, snapshot.nvram]) {
+                if let Some(image) = image {
+                    save.confirm(&image);
+                }
+            }
+            self.staged = Some(snapshot.generation);
+        } else {
+            for save in &mut self.saves {
+                save.reset_to_persisted();
+            }
+            self.staged = None;
+        }
+        self.confirm_flushed(system, seat);
+    }
 }
 
 #[derive(Default)]
@@ -893,7 +910,7 @@ impl LynxLinkSession {
     /// Refuses claims and incompatible or corrupt checkpoints.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         self.check_edit().map_err(|_| StateError::Refused)?;
-        self.restore(bytes)
+        self.restore(bytes, true)
     }
 
     /// The notice that cartridge storage is no longer written, once per session.
@@ -915,19 +932,29 @@ impl LynxLinkSession {
         Some(crate::save_notice::detached(self.cut()))
     }
 
-    /// Restore a prior checkpoint while retaining any confirmed write offers.
+    /// Restore a prior checkpoint from this launch while keeping saves attached
+    /// and aligning host save images with the restored cut.
     ///
     /// # Errors
     /// Refuses claims and incompatible or corrupt checkpoints.
     pub fn rewind(&mut self, bytes: &[u8]) -> Result<(), StateError> {
-        self.load_state(bytes)
+        self.check_edit().map_err(|_| StateError::Refused)?;
+        self.restore(bytes, false)?;
+        if !self.detached && self.active_integrity_claim() != Some(IntegrityClaim::Verify) {
+            for (seat, host) in LynxSeat::ALL.into_iter().zip(&mut self.seats) {
+                host.confirm_restored(&mut self.system, seat);
+            }
+        }
+        Ok(())
     }
 
-    fn restore(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+    fn restore(&mut self, bytes: &[u8], detach: bool) -> Result<(), StateError> {
         self.system
             .lynx_link_decode(bytes, &mut self.scratch)
             .map_err(positional_error)?;
-        self.detached = true;
+        if detach {
+            self.detached = true;
+        }
         for host in &mut self.seats {
             host.response.clear();
         }
@@ -1610,7 +1637,7 @@ mod tests {
         assert!(resumed.save_write(LynxSeat::H, NVRAM).is_none());
 
         // A speculative write never reaches the host; a retained batch remains
-        // retryable even after the guest rewinds to the original blank image.
+        // retryable even after an external state load detaches the session.
         let mut spec = launch(8, LynxSeat::F);
         spec.submit_contacts(LynxSeat::A, spec.cut(), 1, false)
             .unwrap();
@@ -1620,7 +1647,9 @@ mod tests {
         assert!(spec.save_write(LynxSeat::A, EEPROM).is_none());
         assert!(spec.save_write(LynxSeat::A, NVRAM).is_none());
         spec.run_frame(&mut sink).unwrap();
-        spec.rewind(&cold).unwrap();
+        spec.load_state(&cold).unwrap();
+        assert!(spec.take_save_notice().is_some());
+        assert!(spec.take_save_notice().is_none());
         for store in [EEPROM, NVRAM] {
             let batch = spec.save_write(LynxSeat::A, store).unwrap().clone();
             assert!(spec.acknowledge_save(LynxSeat::A, store, batch.id(), WriteAck::Incomplete));
@@ -1635,6 +1664,59 @@ mod tests {
             [0x3c, 0xa5]
         );
         assert_eq!(spec.persisted_save(LynxSeat::A, NVRAM).unwrap()[0], 0x5a);
+
+        // Rewind stays attached, writes the restored images, and keeps saving.
+        let mut rew = launch(2, LynxSeat::A);
+        let cold_pair = rew.save_state().unwrap();
+        let initial_e2p = rew.persisted_save(LynxSeat::A, EEPROM).unwrap().to_vec();
+        let initial_nvram = rew.persisted_save(LynxSeat::A, NVRAM).unwrap().to_vec();
+        let mut e2p_image = initial_e2p.clone();
+        let mut nvram_image = initial_nvram.clone();
+        let flush = |session: &mut LynxLinkSession, store, target: &mut Vec<u8>| {
+            if let Some(write) = session.save_write(LynxSeat::A, store).cloned() {
+                let mut image = session.persisted_save(LynxSeat::A, store).unwrap().to_vec();
+                for page in write.pages() {
+                    image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+                }
+                *target = image;
+                assert!(session.acknowledge_save(
+                    LynxSeat::A,
+                    store,
+                    write.id(),
+                    WriteAck::Complete
+                ));
+            }
+        };
+        rew.submit_contacts(LynxSeat::A, rew.cut(), 1, false)
+            .unwrap();
+        rew.run_frame(&mut sink).unwrap();
+        flush(&mut rew, EEPROM, &mut e2p_image);
+        flush(&mut rew, NVRAM, &mut nvram_image);
+        assert_eq!(e2p_image[..2], [0x3c, 0xa5]);
+        assert_eq!(nvram_image[0], 0x5a);
+        let saved_pair = rew.save_state().unwrap();
+
+        rew.rewind(&cold_pair).unwrap();
+        assert!(rew.take_save_notice().is_none());
+        flush(&mut rew, EEPROM, &mut e2p_image);
+        flush(&mut rew, NVRAM, &mut nvram_image);
+        assert_eq!(e2p_image, initial_e2p);
+        assert_eq!(nvram_image, initial_nvram);
+
+        rew.submit_contacts(LynxSeat::A, rew.cut(), 1, false)
+            .unwrap();
+        rew.run_frame(&mut sink).unwrap();
+        flush(&mut rew, EEPROM, &mut e2p_image);
+        flush(&mut rew, NVRAM, &mut nvram_image);
+        assert_eq!(e2p_image[..2], [0x3c, 0xa5]);
+        assert_eq!(nvram_image[0], 0x5a);
+
+        rew.load_state(&saved_pair).unwrap();
+        assert!(rew.take_save_notice().is_some());
+        assert!(rew.take_save_notice().is_none());
+        rew.run_frame(&mut sink).unwrap();
+        assert!(rew.save_write(LynxSeat::A, EEPROM).is_none());
+        assert!(rew.save_write(LynxSeat::A, NVRAM).is_none());
 
         let raw = vec![0x11; 65_536];
         let other_cart = resolve(&raw, ResolveOptions::default()).unwrap();
