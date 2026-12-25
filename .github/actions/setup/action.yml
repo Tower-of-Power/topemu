@@ -11,7 +11,7 @@ inputs:
     description: Install the pinned cargo-nextest (Linux only).
     default: "false"
   sdk:
-    description: Unpack the diagnostic assemblers and linkers (Linux only).
+    description: Unpack the assemblers and linkers of the test programs (Linux only).
     default: "false"
   toolchain:
     description: Install the toolchain that rust-toolchain.toml pins.
@@ -73,3 +73,4 @@ runs:
       run: |
         tar --zstd -xf "$RUNNER_TEMP/x32-sdk-archive/x32-sdk.tar.zst" -C "$RUNNER_TEMP"
         echo "TOP_X32_SDK=$RUNNER_TEMP/x32-sdk" >> "$GITHUB_ENV"
+        echo "TOP_RGBDS=$RUNNER_TEMP/x32-sdk/rgbds" >> "$GITHUB_ENV"
