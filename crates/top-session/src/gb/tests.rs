@@ -742,7 +742,24 @@ fn the_state_hash_covers_the_barcode_boy_only_while_it_is_attached() {
         .submit_barcode_swipe(None, 0, b"4907892052024")
         .unwrap();
     assert_eq!(machine(&mut reader), inside);
-    assert_ne!(reader.state_hash().unwrap(), before);
+    let queued = reader.state_hash().unwrap();
+    assert_ne!(queued, before);
+
+    // The card that waits comes back with a rewind, a checkpoint and a file.
+    assert!(reader.configure_rewind(16 << 20, 8));
+    assert!(reader.capture_rewind().unwrap().is_some());
+    let mut checkpoint = reader.checkpoint().unwrap();
+    let file = reader.save_bytes(StateContext::File).unwrap();
+    run(&mut reader, ExecutionPhase::Retained);
+    assert_ne!(reader.state_hash().unwrap(), queued);
+    reader.rewind(1).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
+    run(&mut reader, ExecutionPhase::Retained);
+    reader.restore_checkpoint(&mut checkpoint).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
+    run(&mut reader, ExecutionPhase::Retained);
+    reader.load_bytes(StateContext::File, &file).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
 
     reader.detach_barcode_boy().unwrap();
     assert_eq!(reader.state_hash().unwrap(), machine(&mut reader));
