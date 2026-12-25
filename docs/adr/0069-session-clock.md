@@ -322,6 +322,9 @@ pub enum ClockAct {
 - The second begins at the cut of a `Set`. The Satellaview receiver is the
   exception: it counts from power-on, so it keeps its place inside the second, up to
   one second off. It shows no date when its count no longer fits the calendar.
+- The sessions of the GBA own their playback and refuse a live event during it. In
+  the other families the host drives the replay, so the host must not send live
+  events then; a claim refuses them in the session, as it does for pads.
 - A new `Set` during play starts the base of K3 again, so the stamp is the host's
   time at the change. An `Advance` leaves the base and the next stamp alone.
 

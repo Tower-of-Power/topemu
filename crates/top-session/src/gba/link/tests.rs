@@ -274,3 +274,39 @@ fn a_clock_change_belongs_to_one_console_and_replays() {
         );
     });
 }
+
+#[test]
+fn a_movie_of_the_first_version_still_decodes() {
+    on_large_stack(|| {
+        let input = GbaInputEvent {
+            at: GbaCut::new(1_000),
+            seat: SeatId(1),
+            seq: 1,
+            input: keys(1),
+        };
+        let movie = GbaLinkMovie {
+            manifest: launch(&[1, 2]).movie_manifest(),
+            end: GbaCut::new(STARTUP),
+            events: vec![GbaLinkMovieEvent {
+                admitted_at: input.at,
+                mutation: GbaLinkMutation::Input(input),
+            }],
+        };
+        let mut bytes = movie.encode().unwrap();
+        // The last event is a cut, its tag, a cut, a seat, a sequence number
+        // and a record. The first version had no tag.
+        let tag = bytes.len() - input.input.to_record().len() - 18;
+        assert_eq!(bytes.remove(tag), 0);
+        assert_eq!(
+            GbaLinkMovie::decode(&bytes),
+            Err(GbaLinkSessionError::InvalidMovie)
+        );
+        bytes[7] = 1;
+        assert_eq!(GbaLinkMovie::decode(&bytes), Ok(movie));
+        bytes[7] = 3;
+        assert_eq!(
+            GbaLinkMovie::decode(&bytes),
+            Err(GbaLinkSessionError::IncompatibleMovie)
+        );
+    });
+}

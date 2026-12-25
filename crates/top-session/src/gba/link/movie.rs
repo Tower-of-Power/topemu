@@ -15,6 +15,8 @@ use super::{
 use crate::state::positional_error;
 
 const MAGIC: &[u8; 8] = b"GBLKMOV\x02";
+/// Its events are inputs only and have no tag.
+const MAGIC_V1: &[u8; 8] = b"GBLKMOV\x01";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GbaLinkMovieManifest {
@@ -87,7 +89,9 @@ impl GbaLinkMovie {
     /// Refuses unknown versions, malformed evidence and invalid records.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let map = |_| Error::InvalidMovie;
-        let mut reader = Reader(bytes.strip_prefix(MAGIC).ok_or(Error::IncompatibleMovie)?);
+        let tagged = bytes.starts_with(MAGIC);
+        let magic = if tagged { MAGIC } else { MAGIC_V1 };
+        let mut reader = Reader(bytes.strip_prefix(magic).ok_or(Error::IncompatibleMovie)?);
         let machine = reader.take().map_err(map)?;
         let topology = match reader.byte().map_err(map)? {
             0 => GbaLinkTopology::Crossed,
@@ -104,9 +108,15 @@ impl GbaLinkMovie {
         let end = GbaCut::new(reader.u64().map_err(map)?);
         let mut events = Vec::new();
         while !reader.0.is_empty() {
+            let admitted_at = GbaCut::new(reader.u64().map_err(map)?);
+            let tag = if tagged {
+                reader.byte().map_err(map)?
+            } else {
+                0
+            };
             events.push(GbaLinkMovieEvent {
-                admitted_at: GbaCut::new(reader.u64().map_err(map)?),
-                mutation: match reader.byte().map_err(map)? {
+                admitted_at,
+                mutation: match tag {
                     0 => GbaLinkMutation::Input(GbaInputEvent {
                         at: GbaCut::new(reader.u64().map_err(map)?),
                         seat: SeatId(reader.byte().map_err(map)?),

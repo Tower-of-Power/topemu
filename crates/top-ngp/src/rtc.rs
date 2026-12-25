@@ -42,6 +42,11 @@ pub fn calendar(date: CivilTime) -> [u8; 7] {
     ]
 }
 
+const DAY: u64 = 86_400;
+/// The calendar repeats after 100 years of two digits, 25 of them leap years.
+/// With the weekday it repeats after seven times as long.
+const CYCLE: u64 = 7 * 36_525 * DAY;
+
 /// The BOOTIO1 fixed seed is Saturday, 2000-01-01. No host clock in the board.
 pub const FIXED: [u8; 7] = [0, 1, 1, 0, 0, 0, 6];
 
@@ -229,7 +234,17 @@ impl Rtc {
     /// had run while the machine was off. The run gate, the carries and the
     /// alarm comparison are the ones of [`Self::second`]. The deadline stays.
     pub fn elapse(&mut self, mut seconds: u64) {
+        if seconds >= 3 * CYCLE {
+            // The first cycle takes any raw guest bytes into the calendar, and
+            // the second one passes every date at which the alarm can match.
+            seconds = seconds % CYCLE + 2 * CYCLE;
+        }
         while seconds > 0 && self.control & 1 != 0 {
+            if seconds >= DAY && self.quiet_day() {
+                self.day();
+                seconds -= DAY;
+                continue;
+            }
             let Some(value) = bcd(self.fields[5]).filter(|&v| v < 60) else {
                 // A raw guest byte: take the carries one second at a time.
                 self.tick();
@@ -267,17 +282,45 @@ impl Rtc {
     }
     // The seconds field has just rolled over to zero.
     fn minute(&mut self) {
-        let [year, month, day, hour, minute, _, phase] = &mut self.fields;
+        let [_, _, _, hour, minute, _, _] = &mut self.fields;
         if carry(minute, 0x59, 0) && carry(hour, 0x23, 0) {
-            *phase = (*phase & 0xf0) | (((*phase & 15) + 1) % 7);
-            let last = month_end(*month, *phase);
-            if carry(day, last, 1) && carry(month, 0x12, 1) {
-                carry(year, 0x99, 0);
-                // Bits 7..6 are not part of the leap counter. Keep them (U-1321).
-                *phase = (*phase & 0xcf) | (phase.wrapping_add(16) & 0x30);
-            }
+            self.day();
         }
         self.compare();
+    }
+    // The hour has just rolled over to zero, or a whole day has passed.
+    fn day(&mut self) {
+        let [year, month, day, _, _, _, phase] = &mut self.fields;
+        *phase = (*phase & 0xf0) | (((*phase & 15) + 1) % 7);
+        let last = month_end(*month, *phase);
+        if carry(day, last, 1) && carry(month, 0x12, 1) {
+            carry(year, 0x99, 0);
+            // Bits 7..6 are not part of the leap counter. Keep them (U-1321).
+            *phase = (*phase & 0xcf) | (phase.wrapping_add(16) & 0x30);
+        }
+    }
+    // Whether the next 24 hours change the date alone: the time of day comes
+    // back to itself and the alarm cannot match on the way.
+    fn quiet_day(&self) -> bool {
+        let within = |byte, last| bcd(byte).is_some() && byte <= last;
+        let [_, _, day, hour, minute, second, phase] = self.fields;
+        if !(within(hour, 0x23) && within(minute, 0x59) && within(second, 0x59)) {
+            return false;
+        }
+        let selected = |i: usize| (self.selected >> i) & 1 != 0;
+        if !self.armed()
+            || self.line
+            || (selected(1) && !within(self.alarm[1], 0x23))
+            || (selected(2) && !within(self.alarm[2], 0x59))
+        {
+            return true;
+        }
+        let due = |day, phase| {
+            (!selected(0) || self.alarm[0] == day) && (!selected(3) || self.alarm[3] == phase & 15)
+        };
+        let mut next = *self;
+        next.day();
+        !due(day, phase) && !due(next.fields[2], next.fields[6])
     }
     // Every selected field must equal the live one. An empty selection always
     // matches and a raw $FF is data (U-1322).
@@ -799,6 +842,51 @@ mod tests {
         stopped.write(0x90, 0);
         stopped.elapse(1_000);
         assert_eq!(stopped.calendar(), FIXED);
+    }
+
+    #[test]
+    fn whole_days_and_cycles_match_the_count_by_minutes() {
+        let starts = [
+            FIXED,
+            [0x99, 0x12, 0x30, 0x23, 0x59, 0x59, 0x16],
+            [0x24, 2, 0x27, 0x10, 0x31, 0x07, 0x42],
+            // Raw guest bytes.
+            [0x9a, 0x1f, 0x3c, 0x2b, 0x6a, 0x30, 0xff],
+        ];
+        let alarms: [&[(u8, u8)]; 7] = [
+            &[],
+            &[(0x99, 0x10), (0x9a, 0x30)],
+            &[(0x98, 0x29), (0x99, 0x10), (0x9a, 0x30)],
+            &[(0x98, 0x13), (0x9b, 5), (0x9a, 0x59)],
+            &[(0x98, 0x32)],
+            &[(0x99, 0x24)],
+            &[(0x9a, 0xff), (0x9b, 1)],
+        ];
+        for fields in starts {
+            for alarm in alarms {
+                let mut start = Rtc::new(fields);
+                arm(&mut start, alarm);
+                let (mut slow, mut minutes) = (start, 0);
+                for days in [1, 2, 31, 800] {
+                    // Seven minutes past each whole day.
+                    while minutes < days * 1_440 + 7 {
+                        slow.minute();
+                        minutes += 1;
+                    }
+                    let mut fast = start;
+                    fast.elapse(minutes * 60);
+                    assert_eq!(fast, slow, "{fields:x?} {alarm:x?} {days}");
+                }
+                // Two parts are too short to be reduced.
+                let mut parts = start;
+                parts.elapse(2 * CYCLE);
+                parts.elapse(2 * CYCLE + 12_345_678);
+                let mut whole = start;
+                whole.elapse(4 * CYCLE + 12_345_678);
+                assert_eq!(whole, parts, "{fields:x?} {alarm:x?}");
+                whole.elapse(u64::MAX);
+            }
+        }
     }
 
     #[test]
