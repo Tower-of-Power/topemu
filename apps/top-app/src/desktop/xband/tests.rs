@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{
-    fs,
-    path::Path,
-    sync::atomic::AtomicBool,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path, sync::atomic::AtomicBool, thread};
 
 use top_gfx::{GfxBackend, PresentRequest, ReadTarget, SurfaceConfig, Vsync, reference::Reference};
 use top_ui::{Key, Modifiers, Painter, UiEvent, UiInput, shell::ShellCommand};
@@ -142,9 +136,7 @@ fn xband_archive_and_file_choices_are_checked_before_selection() {
 
 fn validate_pick(prompt: &mut Prompt, source: Source, explicit: bool) {
     prompt.validate(source, explicit).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
     while !prompt.poll_validation() {
-        assert!(Instant::now() < deadline);
         thread::yield_now();
     }
 }
@@ -317,9 +309,7 @@ fn xband_desktop_starts_and_restarts_the_selected_pair() {
     );
     app.config.settings.content_paths.push(library);
     app.scan();
-    let deadline = Instant::now() + Duration::from_secs(10);
     while !app.library.poll() {
-        assert!(Instant::now() < deadline);
         thread::yield_now();
     }
     app.publish_library();

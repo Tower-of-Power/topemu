@@ -6,7 +6,7 @@ use top_host_api::{
     ControlError, GunInput, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, TrackballInput,
 };
 
-use super::super::{ControlChange, InputProvider, ProfileBindings};
+use super::super::{ControlChange, Declares, InputProvider, ProfileBindings};
 use super::*;
 
 const fn control(key: &'static str, kind: ControlKind, hint: Hint) -> ControlSpec {
@@ -828,7 +828,7 @@ fn a_mouse_in_counts_leaves_a_spring_where_it_is() {
 #[test]
 fn a_family_that_declares_sends_nothing_with_empty_ports() {
     let desk = Desk::default();
-    let mut input = Input::new(desk, Vec::new()).declares(true);
+    let mut input = Input::new(desk, Vec::new()).declares(Declares::Everything);
     let sent = input.latch(0, Time::default(), [None; 2], |event| panic!("{event:?}"));
     assert_eq!(sent, Ok(()));
 }

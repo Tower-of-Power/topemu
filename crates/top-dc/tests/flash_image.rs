@@ -2,7 +2,7 @@
 //! The generated flash ROM, read the way the homebrew system library reads the
 //! one of a console.
 
-use top_dc::flash_image::{BLOCK, SIZE, Settings, check_value, write_image};
+use top_dc::flash_image::{BLOCK, SIZE, Settings, check_value, keep_clock, write_image};
 use top_dc::profile::{ConsoleProfile, ConsoleRegion, Language};
 
 fn image(profile: ConsoleProfile, settings: Settings) -> Box<[u8; SIZE]> {
@@ -82,6 +82,100 @@ fn settings_partition() {
     assert_eq!(console[2..32], console[32..62]);
     assert_eq!(&console[14..22], b"00000000");
     assert!(block(&with[0x1_C000..], 2, 0xE0).is_none());
+}
+
+/// The time in the newest settings block.
+fn clock_set(image: &[u8; SIZE]) -> u32 {
+    let found = block(&image[0x1_C000..], 2, 5).expect("a settings block");
+    u32::from_le_bytes(found[2..6].try_into().unwrap())
+}
+
+#[test]
+fn the_settings_keep_up_with_the_clock() {
+    const DAY: u32 = 86_400;
+    let settings = Settings {
+        clock_set: 1000 * DAY,
+        mono: true,
+        manual_start: true,
+    };
+    let mut image = image(ConsoleProfile::default(), settings);
+    let first = image.clone();
+
+    // Recent enough: nothing is written.
+    for now in [1000 * DAY, 1023 * DAY - 1] {
+        keep_clock(now, &mut image);
+        assert_eq!(image, first);
+    }
+    // Too old, and a clock that went back.
+    for now in [1023 * DAY, 5000 * DAY, 4999 * DAY] {
+        keep_clock(now, &mut image);
+        assert_eq!(clock_set(&image), now);
+    }
+    let found = block(&image[0x1_C000..], 2, 5).expect("a settings block");
+    let before = block(&first[0x1_C000..], 2, 5).expect("a settings block");
+    assert_eq!(found[6..62], before[6..62]);
+    assert_eq!(found[8..10], [1, 1]);
+    // ADR-0069 S12: only the witness field and its CRC in block 2 (0x1_C080) change;
+    // the bitmap, unused space and every other block stay identical.
+    assert_eq!(image[..0x1_C082], first[..0x1_C082]);
+    assert_eq!(image[0x1_C086..0x1_C0BE], first[0x1_C086..0x1_C0BE]);
+    assert_eq!(image[0x1_C0C0..], first[0x1_C0C0..]);
+    assert!(block(&image[0x1_C000..], 2, 0).is_some());
+}
+
+/// The question that the boot ROM asks itself before the menu.
+fn date_is_asked_for(image: &[u8; SIZE], clock: u32) -> bool {
+    let set = clock_set(image);
+    clock < set || clock > set + 30 * 86_400
+}
+
+#[test]
+fn a_long_pause_needs_no_date_and_keeps_the_settings() {
+    const DAY: u32 = 86_400;
+    let settings = Settings {
+        clock_set: 1000 * DAY,
+        mono: true,
+        manual_start: false,
+    };
+    let mut image = image(ConsoleProfile::default(), settings);
+    // Bytes that this crate has no name for, as in the block of a console.
+    image[0x1_C080 + 10..0x1_C080 + 14].copy_from_slice(&[0x7D, 0x0A, 0x62, 0x61]);
+    let sum = check_value(&image[0x1_C080..0x1_C080 + 62]);
+    image[0x1_C080 + 62..0x1_C080 + 64].copy_from_slice(&sum.to_le_bytes());
+    let before: Vec<u8> = block(&image[0x1_C000..], 2, 5).unwrap().into();
+
+    let start = 1040 * DAY;
+    assert!(date_is_asked_for(&image, start));
+    keep_clock(start, &mut image);
+    assert!(!date_is_asked_for(&image, start));
+    let after = block(&image[0x1_C000..], 2, 5).unwrap();
+    assert_eq!(after[..2], before[..2]);
+    assert_eq!(after[6..62], before[6..62]);
+}
+
+#[test]
+fn a_full_settings_partition_updates_in_place_and_unreadable_stays() {
+    // Even with every slot in the settings partition marked used, in-place
+    // update succeeds without modifying the bitmap.
+    let mut full = image(ConsoleProfile::default(), Settings::default());
+    for byte in &mut full[SIZE - BLOCK..SIZE - BLOCK + 32] {
+        *byte = 0;
+    }
+    let before_bitmap = full[SIZE - BLOCK..].to_vec();
+    keep_clock(300 * 86_400, &mut full);
+    assert_eq!(clock_set(&full), 300 * 86_400);
+    assert_eq!(&full[SIZE - BLOCK..], before_bitmap.as_slice());
+
+    let mut broken = image(ConsoleProfile::default(), Settings::default());
+    broken[0x1_C080 + 62] ^= 1;
+    for mut image in [
+        broken,
+        vec![0xFF; SIZE].into_boxed_slice().try_into().unwrap(),
+    ] {
+        let before = image.clone();
+        keep_clock(300 * 100 * 86_400, &mut image);
+        assert_eq!(image, before);
+    }
 }
 
 #[test]

@@ -67,7 +67,7 @@ impl JagLaunch {
         Runtime::spawn_with(clock, None, options, move |_| self.open_with_discs(discs))
     }
 
-    fn open_with_discs(self, discs: Arc<[CdMedia]>) -> io::Result<JagRuntime> {
+    pub(crate) fn open_with_discs(self, discs: Arc<[CdMedia]>) -> io::Result<JagRuntime> {
         let mut session = match self.sideload {
             // An upload has its own constructor and never mounts discs.
             Some(sideload) => JagSession::boot_sideload(
@@ -242,11 +242,20 @@ impl BusCount {
     }
 }
 
-struct JagRuntime {
+pub(crate) struct JagRuntime {
     session: JagSession,
     stores: Vec<Store>,
     undo: Option<JagCheckpoint>,
     bus: BusCount,
+}
+
+#[cfg(test)]
+impl JagRuntime {
+    pub(crate) fn close_stores(self) {
+        for store in self.stores {
+            store.worker.close().unwrap();
+        }
+    }
 }
 
 impl RuntimeSession for JagRuntime {

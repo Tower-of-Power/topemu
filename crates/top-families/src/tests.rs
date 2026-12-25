@@ -47,8 +47,6 @@ const LISTED: &[&str] = &[
     "mega_ld",
     "pc_engine_cd",
     "pc_engine_ld",
-    "pc_fx",
-    "tdo",
     "x32_cd",
 ];
 
