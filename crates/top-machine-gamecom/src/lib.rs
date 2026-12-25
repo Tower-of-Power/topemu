@@ -38,13 +38,12 @@
 //!    layouts are in `schemas/gamecom.lock`. A cartridge is plain ROM and
 //!    the serial connector has nothing on it, so they save nothing.
 //! 8. **Power-on.** All memory starts at zero, so that a run is
-//!    reproducible.
+//!    reproducible. The extended RAM can start with what its cell kept.
 //!
 //! # Not here yet
 //!
-//! Debugger stops and bus events, and keeping the extended RAM between
-//! sessions (U-4451). The session checks the firmware digests and makes the
-//! 48 kHz sound.
+//! Debugger stops and bus events. The session checks the firmware digests,
+//! makes the 48 kHz sound and offers the extended RAM to a file (U-4451).
 //!
 //! # Known unknowns
 //!

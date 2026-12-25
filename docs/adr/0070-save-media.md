@@ -802,9 +802,16 @@ at once (U7, U9). A file to import or export is the raw form. Not there yet: to
 delete, copy or move a single save on a card, the write-protect switch, and the
 offer of T3 to put the right card in.
 
-**Next step.** Step 6, with *Keep these saves*: until it exists the message can
-only advise a saved state. Step 10b of ADR-0066 has the
-`Insert` it waited for. Step 5 belongs to the thread of the WonderSwan.
+The runtime part of step 6 has the factory reset of one medium and the command of
+*Keep these saves*. The Game.com's extended RAM is the first console memory, one file
+for each model. Its first image is `Fill(0)`, what the machine has at power-on, so
+the function for a `Generated` first image comes with the first family that needs
+one.
+
+**Next step.** The desktop part of step 6: start the Game.com with its file, and the
+two actions for the player. Until then the message can only advise a saved state.
+Step 10b of ADR-0066 has the `Insert` it waited for. Step 5 belongs to the thread of
+the WonderSwan.
 
 ## 5. Consequences
 

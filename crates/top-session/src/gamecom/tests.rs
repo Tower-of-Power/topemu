@@ -609,3 +609,46 @@ fn the_pointer_uses_picture_pixels() {
     assert_eq!(geometry.source, [WIDTH, HEIGHT]);
     assert_eq!(usize::from(geometry.beam[1]), ROWS);
 }
+
+/// A program puts one byte at `E010h`. The file, a later start and the power
+/// switch have it, and a state of another console takes it away from the file.
+#[test]
+fn the_extended_ram_is_offered_for_the_file_and_the_next_start() {
+    let writer = || {
+        program(
+            &[
+                set(2, 0xe0).as_slice(),
+                &set(3, 0x10),
+                &set(4, 0x5a),
+                // MOV @RR2, R4, then HALT and BR T back to it.
+                &[0x39, 0x22, 0xf1, 0xd8, 0xfd],
+            ]
+            .concat(),
+        )
+    };
+    let mut first = session(writer());
+    let new = file(&first);
+    assert_eq!(first.saves().offer(EXTENDED_RAM), None);
+    run(&mut first, 2);
+    let ram = first.saves().offer(EXTENDED_RAM).unwrap().image.to_vec();
+    assert_eq!((ram.len(), ram[0x10]), (0x2000, 0x5a));
+    assert_eq!(first.extended_ram(), ram);
+
+    let kept = |bytes: &[u8]| {
+        let grey = GamecomPalette::Grey;
+        let one = NonZeroU64::MIN;
+        GamecomSession::boot_kept(Model::Original, writer(), Some(bytes), grey, one)
+    };
+    let mut next = kept(&ram).unwrap();
+    run(&mut next, 2);
+    next.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(next.extended_ram(), ram);
+    assert_eq!(next.saves().offer(EXTENDED_RAM), None);
+
+    next.load_state(StateContext::File, StateSource::Bytes(&new))
+        .unwrap();
+    assert_eq!(next.extended_ram(), [0; 0x2000]);
+    assert!(next.saves().detached(EXTENDED_RAM).is_some());
+
+    assert!(kept(&ram[1..]).is_err());
+}
