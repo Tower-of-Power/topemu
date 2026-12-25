@@ -28,14 +28,15 @@ use top_i18n::t;
 use top_runtime::{
     Clock as _, Command, atomic_replace,
     config::Config,
-    family::{FamilyRuntime, UnitSlot, runtime},
+    family::{FamilyRuntime, UnitFileError, UnitSlot, runtime},
+    save_media::StoredMedium,
     save_names::{default_unit, new_unit, unit_tag},
     save_units::{self, Choice, Unit, UnitLabels, choice_key},
 };
 use top_ui::{
     game_list::GameId,
     living_room::Presentation,
-    memory_cards::{Action, CardsWindow, Contents, File, Pick, Slot},
+    memory_cards::{Action, CardsWindow, Contents, File, FileAction, FileId, Pick, Slot},
     settings::{DataFolder, option_text::keyed},
     shell::{ShellCommand, SlotNumber},
 };
@@ -252,6 +253,7 @@ impl Place {
                     .files
                     .into_iter()
                     .map(|file| File {
+                        id: file.id,
                         title: file.title,
                         blocks: file.blocks,
                     })
@@ -316,6 +318,62 @@ impl Place {
         labels.set(tag, &label)
     }
 
+    /// Deletes, copies or moves a file of the card in a slot. Both cards are
+    /// locked until it is done. A move writes the other card first, so an error
+    /// leaves the file on one of them, or on both.
+    pub(super) fn change_file(
+        &self,
+        config: &Config,
+        index: usize,
+        file: &FileId,
+        action: FileAction,
+    ) -> io::Result<()> {
+        let slot = &self.slots()[index];
+        let decl = slot.at.decl;
+        let mut card = self.open(slot, self.choice(config, slot)?)?;
+        if let FileAction::Copy(other) | FileAction::Move(other) = action {
+            let other = match other {
+                Pick::Shared => Choice::Default,
+                Pick::Card(id) => Choice::Unit(id),
+                Pick::Empty | Pick::New => return Err(io::ErrorKind::InvalidInput.into()),
+            };
+            let mut other = self.open(slot, other)?;
+            self.runtime
+                .copy_unit_file(decl, &card.bytes, file, &mut other.bytes)
+                .map_err(refused)?;
+            if matches!(action, FileAction::Move(_)) {
+                // Before the other card is written: a refusal changes neither.
+                self.runtime
+                    .remove_unit_file(decl, &mut card.bytes, file)
+                    .map_err(refused)?;
+            }
+            other.write()?;
+            if matches!(action, FileAction::Copy(_)) {
+                return Ok(());
+            }
+        } else {
+            self.runtime
+                .remove_unit_file(decl, &mut card.bytes, file)
+                .map_err(refused)?;
+        }
+        card.write()
+    }
+
+    /// Locks and reads a card that no machine has.
+    fn open(&self, slot: &UnitSlot, choice: Choice) -> io::Result<StoredMedium> {
+        let id = self.id(choice, slot).ok_or(io::ErrorKind::NotFound)?;
+        let unit = self.unit(slot, id, false)?;
+        match save_units::open_stored(&self.saves, &unit) {
+            Ok(Some(card)) => Ok(card),
+            Ok(None) => Err(refused(UnitFileError::Unformatted)),
+            Err(error) => Err(match error.kind() {
+                io::ErrorKind::ResourceBusy => io::Error::other(t!("memory-cards-busy")),
+                io::ErrorKind::InvalidData => io::Error::other(t!("memory-cards-damaged")),
+                _ => error,
+            }),
+        }
+    }
+
     /// Makes a card of the plain contents in a file.
     fn import(&self, slot: &UnitSlot, path: &Path) -> io::Result<[u8; 16]> {
         let refuse = |text| Err(io::Error::new(io::ErrorKind::InvalidData, text));
@@ -344,6 +402,19 @@ impl Place {
         self.name(slot, id, &title)?;
         Ok(id)
     }
+}
+
+/// Why a file of a card does not change, for the player.
+fn refused(error: UnitFileError) -> io::Error {
+    io::Error::other(match error {
+        UnitFileError::Missing => t!("memory-cards-file-gone"),
+        UnitFileError::Exists => t!("memory-cards-file-there"),
+        UnitFileError::Unformatted => t!("memory-cards-file-new-card"),
+        UnitFileError::Full { needed, free } => {
+            t!("memory-cards-file-full", needed = needed, free = free)
+        }
+        UnitFileError::Damaged | UnitFileError::Unsupported => t!("memory-cards-file-damaged"),
+    })
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
@@ -392,6 +463,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Action::Choose(index, pick) => return self.choose_card(&place, index, pick),
             Action::Import(index) => (index, false),
             Action::Export(index) => (index, true),
+            Action::File(index, file, change) => {
+                return self.change_card_file(&place, index, &file, change);
+            }
         };
         let Some(slot) = place.slots().get(index) else {
             return Ok(());
@@ -413,6 +487,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             top_platform_sdl::choose_firmware(window, finished)
         }
+    }
+
+    pub(super) fn change_card_file(
+        &mut self,
+        place: &Place,
+        index: usize,
+        file: &FileId,
+        action: FileAction,
+    ) -> io::Result<()> {
+        let done = place.change_file(&self.config.settings, index, file, action);
+        // Also after an error: a move can end between the two cards.
+        self.memory_cards.due = None;
+        self.invalidate_library_details();
+        done?;
+        let message = match action {
+            FileAction::Delete => t!("memory-cards-file-deleted"),
+            FileAction::Copy(_) => t!("memory-cards-file-copied"),
+            FileAction::Move(_) => t!("memory-cards-file-moved"),
+        };
+        self.notify(message, 4.);
+        Ok(())
     }
 
     pub(super) fn choose_card(

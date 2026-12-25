@@ -949,7 +949,13 @@ impl Panel<'_> {
         }
         ui.add_space(space::MD);
         ui.label(text::section(t!("memory-cards-title")));
-        let (action, controls) = crate::memory_cards::rows(ui, &facts.memory_cards);
+        // The file chosen in one game is not chosen in the next.
+        let (action, controls) = ui
+            .push_id(model.game.id, |ui| {
+                ui.set_max_width(width);
+                crate::memory_cards::rows(ui, &facts.memory_cards, true)
+            })
+            .inner;
         for control in controls {
             self.register(ui, &control, false);
         }
