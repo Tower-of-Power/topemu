@@ -2,8 +2,9 @@
 //! The thread around the law: what the host's timing may not change, and what
 //! the commands of the two handles do.
 use top_host_api::{
-    DebugError, EventError, HostEvent, HostEventKind, Rule, RuleId, RuleSelector, StateError,
-    StepUnit, Time, WorkspaceCommand,
+    DebugError, DevicePath, EventError, HostEvent, HostEventKind, Rule, RuleId, RuleSelector,
+    StateError, StepUnit, Time, WorkspaceCommand,
+    clock::{ClockAct, ClockChoice, ClockReading, ClockValue},
 };
 use top_session::{DebugSession, GuardError};
 use top_test_pattern::{SOURCE, TestPatternSession};
@@ -12,7 +13,9 @@ use super::*;
 use crate::{
     Command, CommandError, Discontinuity, Event, FrameReceiver, Reply, RewindState, Runtime,
     RuntimeOptions,
+    family::clock_tests::advance,
     input::{Button, Control, ControlChange, Input, ScriptedInput, default_bindings},
+    launch::gba::GBA_FIXED_CLOCK,
     tests::{FIELD, Scratch, ScriptedPattern, VirtualClock},
 };
 
@@ -21,6 +24,8 @@ const RIGHT: SeatIndex = SeatIndex(1);
 const START: Control = Control::Gamepad(0, Button::Start);
 /// The machine at this rate has no rewind.
 const NO_REWIND: u64 = 75;
+/// The machine at this rate has a clock that refuses every change.
+const STUBBORN_CLOCK: u64 = 90;
 /// Fields a session can run. After that it stops inside one.
 const FIELDS: usize = 2_000;
 
@@ -53,6 +58,11 @@ impl Player {
         let digests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&digests);
         let fixture_clock = clock.clone();
+        let clock_reading = (fps == STUBBORN_CLOCK).then_some(ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: None,
+            value: ClockValue::Date(None),
+        });
         let options = RuntimeOptions {
             input: Some(Input::new(ScriptedInput::default(), default_bindings())),
             bench: bench.place(format!("pattern-{fps}"), [1; 32], [2; 32]),
@@ -72,6 +82,7 @@ impl Player {
                 digests: kept,
                 cadence: None,
                 locked,
+                clock_reading,
                 ring: capture.map(|_| Vec::new()),
                 capture_cost: capture.unwrap_or_default(),
             })
@@ -1067,6 +1078,164 @@ fn slots_belong_to_one_bench() {
         other.command(BenchCommand::Load(state)),
         Err(BenchCommandError::Load(LoadError::Identity(_)))
     ));
+}
+
+/// A cartridge with a clock that starts at this date.
+fn dated(bench: &BenchRuntime, name: &str, clock: Option<ClockChoice>) -> (Runtime, FrameReceiver) {
+    let options = RuntimeOptions {
+        bench: bench.place(name.into(), [1; 32], [2; 32]),
+        ..RuntimeOptions::default()
+    };
+    Runtime::spawn_with(VirtualClock::default(), None, options, move |_| {
+        Ok(match clock {
+            Some(clock) => advance("on", clock),
+            None => advance("off", GBA_FIXED_CLOCK),
+        })
+    })
+    .unwrap()
+}
+
+fn seat_answer(seat: &Runtime, command: Command) -> Result<Reply, CommandError> {
+    seat.send(7, command).unwrap();
+    loop {
+        if let Event::Command { tag: 7, result } = seat.events().recv().unwrap() {
+            return result;
+        }
+    }
+}
+
+fn date(seat: &Runtime) -> CivilTime {
+    let Ok(Reply::Clocks(clocks)) = seat_answer(seat, Command::ReadClocks) else {
+        panic!("no clocks in the answer")
+    };
+    match clocks[..] {
+        [
+            ClockReading {
+                value: ClockValue::Date(Some(date)),
+                ..
+            },
+        ] => date,
+        _ => panic!("no date: {clocks:?}"),
+    }
+}
+
+fn civil(seconds: u64) -> CivilTime {
+    CivilTime::new(seconds).unwrap()
+}
+
+#[test]
+fn the_same_clock_gives_two_seats_one_date_and_every_later_change() {
+    const NOON: u64 = 1_709_211_600;
+    const DAY: u64 = 86_400;
+    let options = BenchOptions {
+        record: true,
+        ..BenchOptions::default()
+    };
+    let bench = BenchRuntime::start(VirtualClock::default(), options).unwrap();
+    let later = CivilTime::new(CivilTime::Y2000.seconds() + 5 * DAY).unwrap();
+    let left = dated(&bench, "left", Some(GBA_FIXED_CLOCK)).0;
+    let right = dated(&bench, "right", Some(ClockChoice::Fixed(later))).0;
+    bench.power_on(Vec::new(), both()).unwrap();
+    let rig = Rig {
+        players: Vec::new(),
+        bench,
+    };
+    let dates = || [date(&left), date(&right)];
+    let change = |seat: &Runtime, act| {
+        let kind = HostEventKind::Clock {
+            path: DevicePath::CONSOLE,
+            act,
+        };
+        seat_answer(seat, Command::Input(HostEvent { at: None, kind }))
+    };
+
+    // Off by default: each seat has its own date, and its own changes.
+    assert_eq!(rig.bench.state().same_clock, Some(false));
+    assert!(change(&right, ClockAct::Advance(DAY)).is_ok());
+    let own = [CivilTime::Y2000, civil(later.seconds() + DAY)];
+    assert_eq!(dates(), own);
+
+    // Refused while a seat is held, whichever it is. Nothing changed.
+    for seat in [LEFT, RIGHT] {
+        rig.run(BenchCommand::Hold(seat));
+        assert!(matches!(
+            rig.command(BenchCommand::SetSameClock(Some(civil(NOON)))),
+            Err(BenchCommandError::Bench(BenchError::Held(held))) if held == seat
+        ));
+        assert_eq!(rig.bench.state().same_clock, Some(false));
+        assert_eq!(dates(), own);
+        rig.run(BenchCommand::Release(seat));
+    }
+
+    let _ = rig.command(BenchCommand::TakeLog);
+    rig.run(BenchCommand::SetSameClock(Some(civil(NOON))));
+    assert_eq!(rig.bench.state().same_clock, Some(true));
+    assert_eq!(dates(), [civil(NOON); 2]);
+    // The change of one seat goes to the other.
+    assert!(change(&right, ClockAct::Advance(DAY)).is_ok());
+    assert_eq!(dates(), [civil(NOON + DAY); 2]);
+    // The log has the events of each seat, so a replay needs no bench rule.
+    let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+        panic!("no log")
+    };
+    assert_eq!(log.records().len(), 4);
+
+    rig.run(BenchCommand::Hold(RIGHT));
+    assert!(matches!(
+        change(&left, ClockAct::Set(civil(NOON))),
+        Err(CommandError::Input(EventError::Refused))
+    ));
+    assert_eq!(dates(), [civil(NOON + DAY); 2]);
+
+    // Ending it needs nobody, and changes no clock.
+    rig.run(BenchCommand::SetSameClock(None));
+    assert!(change(&left, ClockAct::Advance(DAY)).is_ok());
+    assert_eq!(dates(), [civil(NOON + 2 * DAY), civil(NOON + DAY)]);
+    drop((left, right));
+}
+
+#[test]
+fn a_refusal_of_one_clock_ends_the_sharing_and_says_whose_it_is() {
+    let time = VirtualClock::default();
+    let bench = BenchRuntime::start(time.clone(), BenchOptions::default()).unwrap();
+    let left = dated(&bench, "left", Some(GBA_FIXED_CLOCK)).0;
+    let right = Player::place(&bench, &time, STUBBORN_CLOCK, false, NO_COST, |_| {
+        Duration::ZERO
+    });
+    bench.power_on(Vec::new(), both()).unwrap();
+    let rig = Rig {
+        players: vec![right.unwrap()],
+        bench,
+    };
+    assert_eq!(rig.bench.state().same_clock, Some(false));
+    let noon = civil(1_709_211_600);
+    assert!(matches!(
+        rig.command(BenchCommand::SetSameClock(Some(noon))),
+        Err(BenchCommandError::Clock(RIGHT, _))
+    ));
+    assert_eq!(rig.bench.state().same_clock, Some(false));
+    // The one that could has the date, as the answer says.
+    assert_eq!(date(&left), noon);
+    drop(left);
+}
+
+#[test]
+fn one_clock_alone_has_nothing_to_share() {
+    let bench = BenchRuntime::start(VirtualClock::default(), BenchOptions::default()).unwrap();
+    let left = dated(&bench, "left", Some(GBA_FIXED_CLOCK)).0;
+    let right = dated(&bench, "right", None).0;
+    bench.power_on(Vec::new(), both()).unwrap();
+    let rig = Rig {
+        players: Vec::new(),
+        bench,
+    };
+    assert_eq!(rig.bench.state().same_clock, None);
+    assert!(matches!(
+        rig.command(BenchCommand::SetSameClock(Some(CivilTime::Y2000))),
+        Err(BenchCommandError::NoClocks)
+    ));
+    assert_eq!(date(&left), CivilTime::Y2000);
+    drop((left, right));
 }
 
 fn native_seat(save: Option<&[u8]>) -> FieldSeat {

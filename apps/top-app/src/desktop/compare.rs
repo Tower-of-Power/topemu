@@ -940,6 +940,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             | CompareCommand::RewindBoth
             | CompareCommand::LoadBoth
             | CompareCommand::SaveBoth
+            | CompareCommand::SameClock(_)
             | CompareCommand::Balance(_) => self.bench_command(command, slot)?,
             command => self.compare_screen_two(command, slot)?,
         }

@@ -510,6 +510,7 @@ fn compare_view_is_translated() {
         sides: [side("Port A"), waiting],
         locked: Some(top_ui::shell::LockedTime {
             balance: 40,
+            same_clock: Some(false),
             ..top_ui::shell::LockedTime::default()
         }),
         ..CompareModel::default()
