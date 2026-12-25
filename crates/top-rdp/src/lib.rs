@@ -156,5 +156,5 @@ pub use load::TextureSource;
 pub use noise::Noise;
 pub use pipeline::{PIPELINE_CHUNK, PIPELINE_VERSION, Pipeline};
 pub use primitive::Primitive;
-pub use raster::Rasterizer;
+pub use raster::{Prepared, Rasterizer};
 pub use state::{Attributes, TILES, TMEM_BYTES, Tile, Tmem};

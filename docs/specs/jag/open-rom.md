@@ -121,6 +121,7 @@ still runs there and takes lines from the fresh object.
 | Case | Action |
 |---|---|
 | Entry even, in `$800000–$DFFFFC`, and the long there is not `$FFFFFFFF` | start |
+| First byte and the longs at `$400`, `$404` and `$408` all ones | blank header: `MEMCON1` `$1865`, entry `$802000`, flags 0; then the row above decides |
 | Anything else | refusal screen, until reset |
 
 - The startup block is not evaluated and no result is reported for it. A blank or wrong block is no reason to refuse.
@@ -178,7 +179,7 @@ developer CD ROM stays refused: its header is blank.
 ### Selection
 
 - One new value beside the four in `BOOT_ROMS` of the launch module. The command line takes the same value.
-- **Never automatic.** "Automatic" still means the chosen file, then Series K, then Model M. A missing stock ROM is
+- **Never automatic**, except for a cartridge image without its boot header (ADR-0035, amended 2026-12-25). "Automatic" still means the chosen file, then Series K, then Model M. A missing stock ROM is
   reported as today. That message may offer the open ROM as something the player can choose.
 - A cartridge that fails under one ROM is never retried under another (ADR-0035).
 - The option's text says that this is TopEmu's own boot ROM, that the vendor check does not run, that some cartridges

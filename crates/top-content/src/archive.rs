@@ -12,7 +12,7 @@ use zip::{CompressionMethod, ZipReadOptions, read::Config, unstable::read::ZipIt
 
 use crate::{
     DeclaredSystem, FamilyCandidates, FamilyChoice, FamilyError, FamilyResolution, Foreign, HEAD,
-    has_rom_extension, identify, identify_family,
+    has_rom_extension, identify, identify_family, jaguar,
 };
 
 /// Cheap directory-name iteration has a separate, high sanity ceiling.
@@ -135,6 +135,7 @@ impl ArchiveFormat {
             if found {
                 members.push(Member {
                     prefix_sha256: Sha256::digest(&prefix[..prefix.len().min(HEAD)]).into(),
+                    jaguar_headerless: jaguar_headerless(id.path(), &prefix, size),
                     id,
                     size,
                     header: if legacy == Err(Foreign::S32x) {
@@ -310,12 +311,22 @@ impl MemberId {
     }
 }
 
+/// Whether a file of `size` bytes that starts with `head`, taken as a Jaguar
+/// image, is a cartridge without its boot header.
+#[must_use]
+pub fn jaguar_headerless(path: &Path, head: &[u8], size: u64) -> bool {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    jaguar::classify_declared(extension, head, size) == jaguar::Media::Headerless
+}
+
 #[derive(Debug)]
 pub struct Member {
     pub id: MemberId,
     pub size: u64,
     pub prefix_sha256: [u8; 32],
     pub header: Option<[u8; 0x200]>,
+    /// Taken as a Jaguar cartridge, the image lacks its boot header.
+    pub jaguar_headerless: bool,
     /// Family hints from a family-aware scan.
     pub family: Option<FamilyCandidates>,
 }

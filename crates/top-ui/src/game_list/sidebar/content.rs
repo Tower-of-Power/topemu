@@ -133,9 +133,8 @@ impl Panel<'_> {
                     if let Some(console) = &game.details.console_badge {
                         Chip::new(console, Tone::Accent).small().show(ui);
                     }
-                    if game.details.sgb_enhanced {
-                        let sgb = t!("library-badge-sgb-enhanced");
-                        Chip::new(&sgb, Tone::Accent).small().show(ui);
+                    if let Some(flag) = game.details.flag_badge() {
+                        Chip::new(&flag, Tone::Accent).small().show(ui);
                     }
                     if let Some(year) = game.details.year {
                         ui.label(text::help(year.to_string()));

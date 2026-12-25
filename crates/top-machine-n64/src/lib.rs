@@ -17,7 +17,9 @@
 //! 1. **Order.** Each unit has the tick of its next part. The earliest part
 //!    runs, and on a tie the order is that of ADR-0059 §4, the processor last.
 //!    A run stops before the first part at or after its target, so nothing has
-//!    happened at or after a cut.
+//!    happened at or after a cut. The two processors reach another unit only
+//!    through a register or a request, so between two of those the machine
+//!    compares nothing but their own two ticks with the first tick of the rest.
 //! 2. **Parts.** The processor makes at most one request in a part. The signal
 //!    processor runs an instruction, or a pair. The display processor reads a
 //!    command, loads a texture, or draws one line. The peripheral interface
@@ -36,8 +38,9 @@
 //!    run returns. [`Machine::stop`] tells why.
 //! 6. **Reset button.** Pressing it warns the program. The processor starts
 //!    again half a second later, when the button is up. Nothing else is reset
-//!    (`doc-verified` in `top_n64::pif`). It starts in the boot ROM, so a
-//!    console that started without one has no reset button.
+//!    (`doc-verified` in `top_n64::pif`). With a boot ROM the processor starts
+//!    in it; after a direct boot it enters the cartridge's boot code through
+//!    `top_n64::boot::warm_enter` with register 21 (`s5`) set to `1`.
 //! 7. **Display processor status.** The command and transfer bits are set from
 //!    the first command until none is left, and the pipeline bits until a full
 //!    synchronisation ends (`doc-verified` \[2]). The bit for a ready command
@@ -57,12 +60,16 @@
 //!     Everything else starts at zero or at its reset value.
 //! 12. **Media.** The bytes of the cartridge's save memory and of each
 //!     Controller Pak go in and out as plain bytes. The machine knows no file.
+//! 13. **Idle loop.** A program that waits for an interrupt in a branch to
+//!     itself changes only two registers of the processor, `Random` and
+//!     `Count`. The machine leaves those turns out up to the next part that can
+//!     end the wait, and sets the two registers to what the turns would have
+//!     left. This is no `choice`: the state is the same at every cut.
 //!
 //! # What is not written yet
 //!
-//! - A reset after a direct boot.
 //! - The 64DD.
-//! - Speed: the parts run one by one.
+//! - Speed: the parts that are not left out run one by one.
 //!
 //! # Known unknowns
 //!

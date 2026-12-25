@@ -409,6 +409,7 @@ fn rewind_replays_pending_levels_and_prediction_is_disposable() {
 
     let first = frame(&mut plain);
     let predicted = frame(&mut ahead);
+    ahead.capture_rewind().unwrap().unwrap();
     assert_eq!(first.digests, predicted.digests);
     assert_eq!(first.pcm, predicted.pcm);
     let history = [plain.machine(), ahead.machine()].map(|machine| {
@@ -432,6 +433,7 @@ fn rewind_replays_pending_levels_and_prediction_is_disposable() {
     assert_eq!(predicted.pixels, second.pixels);
     ahead.set_run_ahead(None).unwrap();
     assert_eq!(frame(&mut ahead), second);
+    ahead.capture_rewind().unwrap().unwrap();
     assert_eq!(peek(&ahead, 0x81), 0);
     assert_eq!(ahead.rewind_available(), 2);
     ahead.rewind(1).unwrap();

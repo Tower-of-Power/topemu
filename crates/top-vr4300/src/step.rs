@@ -62,6 +62,9 @@ pub const CPU_CHUNK: [u8; 4] = *b"N6CP";
 /// Version of the layout of [`Cpu`].
 pub const CPU_VERSION: u16 = 1;
 
+/// Clocks of one turn of the loop of [`Cpu::idle_turns`].
+pub const IDLE_CLOCKS: u32 = 2;
+
 /// What one step did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
@@ -278,6 +281,69 @@ impl Cpu {
             Delay::None => self.registers.pc,
             Delay::Taken | Delay::NotTaken => self.registers.pc.wrapping_sub(4),
         }
+    }
+
+    /// How many turns of a loop that does nothing can be left out with
+    /// [`Cpu::skip_idle`], if no line changes in that time. The loop is a
+    /// branch to itself with an empty delay slot, both in the instruction
+    /// cache; the processor is between the two. 0 anywhere else.
+    #[must_use]
+    pub fn idle_turns(&self) -> u32 {
+        let registers = &self.registers;
+        if registers.delay != Delay::Taken
+            || registers.branch_target != registers.pc.wrapping_sub(4)
+        {
+            return 0;
+        }
+        self.quiet_turns()
+    }
+
+    /// [`Cpu::idle_turns`] behind its first test.
+    fn quiet_turns(&self) -> u32 {
+        let (slot, start) = (self.registers.pc, self.registers.branch_target);
+        let (Some(0), Some(word)) = (self.cached_word(slot), self.cached_word(start)) else {
+            return 0;
+        };
+        // The slot changes no register, so the branch goes the same way again
+        // unless it wrote one.
+        let again =
+            branch::evaluate(&self.registers, decode(word), word, start).is_some_and(|outcome| {
+                outcome.taken && outcome.target == start && outcome.link.is_none()
+            });
+        if !again
+            || self.pending != Pending::default()
+            || self.interlock != Interlock::default()
+            || self.cp0.interrupt_pending()
+        {
+            return 0;
+        }
+        self.cp0.quiet_clocks() / IDLE_CLOCKS
+    }
+
+    /// Leaves out turns of an idle loop, no more than [`Cpu::idle_turns`].
+    /// Each has two instructions and takes [`IDLE_CLOCKS`].
+    pub fn skip_idle(&mut self, turns: u32) {
+        let clocks = turns * IDLE_CLOCKS;
+        self.cp0.skip_random(2 * turns);
+        self.cp0.advance(clocks);
+    }
+
+    /// The word at an address in a cached window, if the cache holds it.
+    fn cached_word(&self, address: u64) -> Option<u32> {
+        let Some(Segment::Direct { physical, cache }) = segment(self.cp0.status, address) else {
+            return None;
+        };
+        let cached = match cache {
+            Cache::Used => true,
+            Cache::NotUsed => false,
+            Cache::Configured => self.cp0.config & 7 != K0_UNCACHED,
+        };
+        let place = Place {
+            index: address as u32,
+            physical,
+            cached,
+        };
+        cached.then(|| self.instructions.peek(place)).flatten()
     }
 
     /// Executes one instruction, or takes the interrupt that is pending. An

@@ -118,11 +118,15 @@ impl Noise {
         }
     }
 
-    /// One RCP clock.
-    pub(crate) fn step(&mut self) {
-        for (state, register) in self.registers.iter_mut().zip(&REGISTERS) {
-            *state = register.step(*state);
-        }
+    /// One RCP clock: [`Register::step`] of the three registers, with their
+    /// few taps written out. It runs once or twice for each pixel.
+    pub(crate) const fn step(&mut self) {
+        let [a, b, c] = self.registers;
+        self.registers = [
+            a >> 1 | ((a ^ a >> 27) & 1) << 28,
+            b >> 1 | ((b ^ b >> 25) & 1) << 27,
+            c >> 1 | ((c ^ c >> 22 ^ c >> 25 ^ c >> 26) & 1) << 26,
+        ];
     }
 
     /// Lets time pass.
@@ -202,6 +206,17 @@ mod tests {
             for ((state, register), jumped) in noise.registers.iter().zip(&REGISTERS).zip(jumped) {
                 assert_eq!(register.jump(jumped, clocks), *state, "{clocks}");
             }
+        }
+    }
+
+    #[test]
+    fn a_step_uses_the_taps() {
+        let mut noise = Noise::default();
+        for _ in 0..1000 {
+            let expected: [u32; 3] =
+                core::array::from_fn(|index| REGISTERS[index].step(noise.registers[index]));
+            noise.step();
+            assert_eq!(noise.registers, expected);
         }
     }
 

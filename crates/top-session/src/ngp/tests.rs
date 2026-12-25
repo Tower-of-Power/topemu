@@ -716,7 +716,7 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     retained(&mut s);
     let first_end = s.cut();
     let first_hash = s.state_hash().unwrap();
-    // The field has captured itself; the worker gets those bytes.
+    // The host keeps the field, and the worker gets those bytes.
     let capture = s.capture_rewind().unwrap().unwrap();
     assert!(s.accept_rewind(capture.compress().unwrap()));
     // A replayed field confirms nothing and takes no checkpoint, so the
@@ -738,6 +738,7 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     let mut d = boot();
     assert!(d.enable_rewind(1 << 28));
     retained(&mut d);
+    d.capture_rewind().unwrap().unwrap();
     let support = d.set_cheats(top_cheats::Patches::from_patches([
         top_cheats::Patch::RamByte {
             address: 0x4010,
@@ -752,6 +753,7 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
         }
     );
     retained(&mut d);
+    d.capture_rewind().unwrap().unwrap();
     assert_eq!(d.system.ngp_memory(NgpMemory::Work)[0x10], 0x77);
     assert!(!d.saves_mut().unwrap().detached());
     d.rewind(1).unwrap();
