@@ -519,7 +519,7 @@ impl Put for Bytes {
     }
 }
 
-fn wire(state: State) -> Vec<u8> {
+fn wire(state: &State) -> Vec<u8> {
     let mut bytes = Bytes(Vec::new());
     state.put(&mut bytes);
     bytes.0
@@ -540,7 +540,7 @@ fn a_restored_drive_goes_on_with_the_read() {
     let bytes = host.drive.buffer().bytes();
     assert!(copy.drive.buffer_mut().write(0, bytes));
     assert_eq!(host.finish(&[], &[]), copy.finish(&[], &[]));
-    assert_eq!(wire(host.drive.state()), wire(copy.drive.state()));
+    assert_eq!(wire(&host.drive.state()), wire(&copy.drive.state()));
 
     let mut wrong = host.drive.state();
     wrong.format = 9;

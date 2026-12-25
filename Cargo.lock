@@ -3540,6 +3540,7 @@ dependencies = [
  "top-riot",
  "top-s3511a",
  "top-scsi",
+ "top-scsi-cdrom",
  "top-sdsp",
  "top-sh7604",
  "top-sm83",

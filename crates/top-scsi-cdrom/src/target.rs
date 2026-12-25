@@ -66,6 +66,15 @@ impl State {
             audio_timer: 0,
             audio_sector: 0,
             audio_end: 0,
+            q_adr1: [0; 12],
+            audio_start: 0,
+            audio_loop: false,
+            audio_mute: false,
+            audio_data: false,
+            audio_scan_step: 0,
+            audio_scan_end: 0,
+            tray_open: false,
+            vendor: [0; 4],
         }
     }
 
@@ -236,7 +245,7 @@ impl CdDrive {
         match state.message[0] {
             byte if byte & IDENTIFY != 0 => {
                 state.identified = true;
-                state.lun = byte & 7;
+                state.lun = if self.profile.check_lun { byte & 7 } else { 0 };
             }
             ABORT => return self.free(),
             BUS_DEVICE_RESET => {
@@ -271,7 +280,12 @@ impl CdDrive {
         let state = &mut self.state;
         state.rst = false;
         if state.phase() == ScsiPhase::BusFree {
-            if host.sel && host.data.is_some_and(|data| data & self.select != 0) {
+            let selected = if self.select == 0 {
+                host.sel && !host.ack
+            } else {
+                host.sel && host.data.is_some_and(|data| data & self.select != 0)
+            };
+            if selected {
                 self.free();
                 self.state.selected = true;
                 self.state.enter(ScsiPhase::Command);

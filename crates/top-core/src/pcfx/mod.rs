@@ -17,7 +17,7 @@
 //! | `HuC6272` KING | `top-huc6272`, `king` | Board ports, `ScsiBus`, `RainbowPort` |
 //! | `HuC6271` Rainbow | `top-huc6271`, `rainbow` | `RainbowPort` |
 //! | `HuC6230` `SoundBox` with its PSG | [`soundbox`], `top-hucpsg` | Board ports, ADPCM from KING |
-//! | CD drive | `cd`, `top-huc6272` target | `ScsiBus` |
+//! | CD drive | `cd`, `top-scsi-cdrom` target | `ScsiBus` |
 //! | Internal backup memory and FX-BMP card | `backup` | Backup window, card slot |
 //! | Pads and mouse | `input` | Two controller ports |
 //! | PC-FXGA card: `HuC6273` Aurora | `fxga`, `huexe`, `top-huc6273` | Bus claim, encoder lower input |
@@ -48,6 +48,10 @@ mod vdc;
 mod video;
 
 pub use backup::PcfxSaveStore;
+pub use cd::{
+    BUFFER_ID as CD_BUFFER_ID, DriveState as PcfxDriveState, DriveView, Playback,
+    SCHEMA as CD_SCHEMA, SECTOR_CLOCKS as CD_SECTOR_CLOCKS,
+};
 pub use debug::{
     CPU_EXCEPTION, FIELD_WRAP, IO, IRQ_LINES, MEMORY, PCFX_CPU_MASTER, PcfxRegisterEdit, PcfxTrace,
     PcfxTraceItem, PcfxVdc, PcfxVdcSpace, STRING_PROGRESS, VIDEO_TIMING,
@@ -66,7 +70,6 @@ pub use top_huc6271::Pixel as PcfxRainbowPixel;
 pub use top_huc6272::{
     BgPixel as PcfxKingPixel, FIRST_ACTIVE_RASTER as KING_FIRST_RASTER,
     LAST_ACTIVE_RASTER as KING_LAST_RASTER, LINE_PIXELS as KING_LINE_PIXELS,
-    scsi::{DriveView, Playback},
 };
 pub use top_huc6273::DebugPlane as AuroraDebugPlane;
 pub use top_scsi::bus::ScsiPhase;
