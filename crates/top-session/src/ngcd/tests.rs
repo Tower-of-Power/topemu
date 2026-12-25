@@ -937,7 +937,7 @@ fn history_reaches_the_saved_states() {
         }
         let live = session.cut();
         let available = session.rewind_available();
-        saved.retain(|(cut, _)| *cut < live);
+        saved.retain(|(cut, _)| cut.edge < live.edge);
         assert_eq!(available, saved.len());
         assert_eq!(session.rewind(available + 1), Err(StateError::Invalid));
         assert_eq!(session.rewind(0), Err(StateError::Invalid));

@@ -2,7 +2,7 @@
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
 
 use top_core::{
-    Composition, Md, System,
+    Md,
     sms::{GgPairExt, GgPairMachine},
 };
 use top_host_api::{StateError, Time};

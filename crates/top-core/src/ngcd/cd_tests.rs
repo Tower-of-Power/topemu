@@ -1174,7 +1174,7 @@ fn command_on_shortened_cdz_period_drains_elapsed_time_after_the_strobe() {
 
 #[test]
 fn saved_media_identity_must_match_before_a_restore_mutates_the_board() {
-    let (mut original, _) = cd_boot(Board::EarlyTop, &STOP_CPU, false);
+    let (original, _) = cd_boot(Board::EarlyTop, &STOP_CPU, false);
     let mut scratch = original.state_scratch();
     let mut file = vec![0; 9 * 1024 * 1024];
     let len = original.save_ngcd_file(&mut file, &mut scratch).unwrap();
