@@ -233,7 +233,8 @@ of the chip's registers.
   disagree, it takes the battery for dead and asks for the date. The machine brings
   that copy up to date at power-on.
   - It runs once, at power-on, from the start record. A soft reset and a loaded state
-    never run it.
+    never run it. A power cycle inside a session (A2) is a power-on: it runs again,
+    with the date that the clock kept.
   - Its only input is the date the clock itself starts at. That may differ from `now`,
     because a kept clock may be set to another date than the player's wall. No host
     time enters, so a movie replays it.

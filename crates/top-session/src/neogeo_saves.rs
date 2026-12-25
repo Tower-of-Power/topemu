@@ -371,7 +371,7 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
         cart_rams: baseline_cart_rams,
     };
     let mut writer = Writer::new(expected, baseline);
-    if matches!(req.clock, ClockChoice::Entered(_)) {
+    if active_cabinet_id.is_some() && matches!(req.clock, ClockChoice::Entered(_)) {
         writer.touch_cabinet();
     }
     Ok(NeoGeoStart {
