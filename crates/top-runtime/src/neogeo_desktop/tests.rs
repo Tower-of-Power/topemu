@@ -7,8 +7,8 @@ use sha2::{Digest as _, Sha256};
 use std::path::Path;
 use top_core::neogeo::{Board, BoardVariant, Cartridge, ControllerKind, Firmware, Fit, rtc};
 use top_host_api::{
-    AudioSink, CoreSession as _, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
-    RunOutcome, VideoOut,
+    AudioSink, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl, RunOutcome,
+    VideoOut,
     clock::{CivilTime, ClockChoice, HostInstant},
 };
 use top_session::{
@@ -152,7 +152,7 @@ fn field(desktop: &mut NeoGeoDesktop) {
 
 fn text(effect: Option<Effect>) -> String {
     match effect.map(|effect| effect.kind) {
-        Some(EffectKind::Message(message)) => message.text.to_string(),
+        Some(EffectKind::Message(message)) => message.text,
         _ => String::new(),
     }
 }
