@@ -1414,9 +1414,6 @@ impl Driver<'_> {
                 kind: HostEventKind::PortDevice { port, device },
             })?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
-            Command::A5200Keypad { port, keys } => {
-                self.update_input(|input| input.set_a5200_keys(port, keys));
-            }
             Command::JagKeypad { port, keys } => {
                 self.update_input(|input| input.set_jag_keys(port, keys));
             }
@@ -1432,9 +1429,6 @@ impl Driver<'_> {
                 value,
             } => {
                 self.update_input(|input| input.set_control(path, control, value));
-            }
-            Command::A5200Sticks(sticks) => {
-                self.update_input(|input| input.set_a5200_sticks(sticks));
             }
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),

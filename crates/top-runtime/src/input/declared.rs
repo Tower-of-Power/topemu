@@ -49,8 +49,8 @@ use top_host_api::{
 };
 
 use super::{
-    A5200_DEAD_ZONE, Button, Control, HOST_BUTTONS, Input, Layout, Port, StickCalibration, Sticks,
-    Triggers, apply_change,
+    Button, Control, HOST_BUTTONS, Input, Layout, Port, STICK_DEAD_ZONE, StickCalibration, Sticks,
+    Triggers, apply_change, calibration::PADS,
 };
 use crate::HostPointer;
 
@@ -141,15 +141,19 @@ pub struct AxisBinding {
     /// A stick turns the control instead of placing it.
     #[serde(default)]
     pub turn: bool,
-    /// For an absolute control that stays: it moves in guest counts. At a
-    /// sensitivity of 100 a mouse count is one of them, and a held direction
-    /// gives [`DIRECTION_COUNTS`] in each field.
+    /// For an absolute control: it moves in guest counts. At a sensitivity of
+    /// 100 a mouse count is one of them, and on a control that stays a held
+    /// direction gives [`DIRECTION_COUNTS`] in each field. A control with a
+    /// spring then keeps the place where the mouse left it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub counts: bool,
+    /// A stick only has the ends: past half its travel it is at one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub digital: bool,
 }
 
 const fn dead_zone() -> u8 {
-    A5200_DEAD_ZONE
+    STICK_DEAD_ZONE
 }
 
 const fn sensitivity() -> u16 {
@@ -165,6 +169,7 @@ impl Default for AxisBinding {
             sensitivity: sensitivity(),
             turn: false,
             counts: false,
+            digital: false,
         }
     }
 }
@@ -251,9 +256,6 @@ pub fn calibration_key(slot: u8, stick: Side) -> String {
 /// The recorded travel of the sticks, by controller, left then right.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Calibrations([[Option<StickCalibration>; 2]; PADS]);
-
-/// The controllers that have sticks here.
-const PADS: usize = 4;
 
 impl Calibrations {
     fn of(&self, slot: u8, stick: Side) -> StickCalibration {
@@ -784,7 +786,11 @@ impl Host<'_> {
                     Axis::X => x,
                     Axis::Y => y,
                 };
-                Reading::Lean((f64::from(value) * scale).clamp(-1.0, 1.0))
+                let mut value = f64::from(value);
+                if binding.digital {
+                    value = (value / PRESS).trunc().clamp(-1.0, 1.0);
+                }
+                Reading::Lean((value * scale).clamp(-1.0, 1.0))
             }
             AxisSource::Trigger { slot, side } => {
                 let [left, right] = self
@@ -935,7 +941,7 @@ impl Device {
         for line in self.lines.iter_mut().flatten() {
             line.last = None;
         }
-        for control in self.controls.controls {
+        for (control, lines) in self.controls.controls.iter().zip(&self.lines) {
             match control.kind {
                 ControlKind::Action {
                     bit,
@@ -956,6 +962,8 @@ impl Device {
                         self.held[slot] = fraction(state.axes[slot], low, high);
                     }
                 }
+                // The hand on the mouse did not move with the machine.
+                ControlKind::Absolute { .. } if lines.iter().any(left_by_mouse) => {}
                 ControlKind::Absolute { slot, .. } | ControlKind::Relative { slot, .. } => {
                     self.held[usize::from(slot)] = 0.0;
                 }
@@ -1004,10 +1012,11 @@ impl Device {
                 } => {
                     let slot = usize::from(slot);
                     let held = &mut self.held[slot];
+                    let range = (f64::from(high) - f64::from(low)).abs();
                     let value = match rest {
-                        Rest::Springs(_) => spring(lines, host, held),
+                        Rest::Springs(_) => spring(lines, host, held, range),
                         Rest::Stays => {
-                            stay(lines, host, held, (f64::from(high) - f64::from(low)).abs());
+                            stay(lines, host, held, range);
                             *held
                         }
                     };
@@ -1064,11 +1073,21 @@ fn action(lines: &mut [Line], host: &Host<'_>) -> (bool, bool) {
     (level, pressed)
 }
 
-/// A control with a spring: the source that pushes it furthest wins.
+/// Whether the mouse moves a control with a spring in guest counts, and leaves
+/// it where it is.
+fn left_by_mouse(line: &Line) -> bool {
+    matches!(line.source, HostSource::Axis(AxisBinding {
+        source: AxisSource::Mouse(_), counts, ..
+    }) if counts)
+}
+
+/// A control with a spring: the source that pushes it furthest wins, and of
+/// equal ones the first.
 #[allow(clippy::float_cmp)] // No motion is exactly zero.
-fn spring(lines: &[Line], host: &Host<'_>, moved: &mut f64) -> f64 {
+fn spring(lines: &[Line], host: &Host<'_>, moved: &mut f64, range: f64) -> f64 {
     let mut furthest = 0.0_f64;
     let mut motion = 0.0;
+    let remains = lines.iter().any(left_by_mouse);
     for line in lines {
         match host.read(line.source) {
             Reading::Lean(value) | Reading::Pull(value) | Reading::Held { end: value, .. } => {
@@ -1076,10 +1095,15 @@ fn spring(lines: &[Line], host: &Host<'_>, moved: &mut f64) -> f64 {
                     furthest = value;
                 }
             }
+            Reading::Motion(counts) if left_by_mouse(line) => {
+                motion += counts * MOUSE_SWEEP / range;
+            }
             Reading::Motion(counts) => motion += counts,
         }
     }
-    *moved = if motion == 0.0 {
+    *moved = if motion == 0.0 && remains {
+        *moved
+    } else if motion == 0.0 {
         // Under a thousandth no guest range shows it.
         Some(*moved * MOUSE_RETURN)
             .filter(|left| left.abs() > 0.001)
