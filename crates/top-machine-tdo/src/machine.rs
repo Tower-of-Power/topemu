@@ -38,6 +38,7 @@ use top_core::profile::{Hooks, Stage};
 use top_core::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
 
 pub(super) mod play;
+mod raster_access;
 mod system;
 
 pub(super) use system::{KEY, drive, finish_pcm, validate_target};
