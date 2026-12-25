@@ -34,6 +34,7 @@ use crate::{
 };
 
 mod movie;
+use self::movie::Source;
 
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const PCB_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(3);
@@ -1472,7 +1473,9 @@ impl Driver<'_> {
                 if self.shutdown_reported {
                     return Err(CommandError::State(StateError::Refused));
                 }
-                if self.integrity_active() {
+                // A verification may be stepped by whole fields. They are the
+                // same ones that it runs by itself.
+                if self.integrity_active() && self.movie.hold().is_none() {
                     return Err(CommandError::Debug(DebugError::Refused));
                 }
                 if !self.status.paused || self.status.rewinding {
@@ -1681,18 +1684,21 @@ impl Driver<'_> {
             .map_err(|error| match error {
                 ControlError::Invalid | ControlError::Unsupported => EventError::Unsupported,
                 ControlError::Refused => EventError::Refused,
-            })?;
+            })
+    }
+
+    fn observe_devices(&mut self) {
         if let Some(input) = &mut self.io.input {
             let ports = self.session.core().ports();
             input.observe_devices([ports.device(0), ports.device(1)]);
         }
-        Ok(())
     }
 
     fn input(&mut self, event: HostEvent) -> Result<(), CommandError> {
         let copy = self.movie.recorder().map(|_| event.clone());
         let cut = self.session.cut();
-        self.admit(event).map_err(CommandError::Input)?;
+        self.admit(event, Source::Live)
+            .map_err(CommandError::Input)?;
         if let (Some(recorder), Some(event)) = (self.movie.recorder(), copy) {
             recorder.input(SEAT, cut, event);
         }
@@ -1700,7 +1706,11 @@ impl Driver<'_> {
     }
 
     /// Hand an event to the machine and update what follows it.
-    fn admit(&mut self, event: HostEvent) -> Result<(), EventError> {
+    fn admit(&mut self, event: HostEvent, source: Source) -> Result<(), EventError> {
+        let hold = match source {
+            Source::Live => None,
+            Source::Log => self.movie.hold(),
+        };
         // These two change at the boundary where the session stands.
         let here = event.at.is_none_or(|at| at == self.session.cut());
         match &event.kind {
@@ -1708,7 +1718,22 @@ impl Driver<'_> {
                 return Err(EventError::Unsupported);
             }
             HostEventKind::PortDevice { port, device } => {
-                return self.set_port_device(*port, *device);
+                if let Some(hold) = hold {
+                    let gate = self.session.verify_gate().ok_or(EventError::Refused)?;
+                    gate.feed_verified(hold, event)?;
+                } else {
+                    self.set_port_device(*port, *device)?;
+                }
+                self.observe_devices();
+                return Ok(());
+            }
+            // None were on at the start, and the movie turns none on.
+            HostEventKind::Cheats { codes } if hold.is_some() => {
+                return if codes.is_empty() {
+                    Ok(())
+                } else {
+                    Err(EventError::Refused)
+                };
             }
             HostEventKind::Cheats { codes } => {
                 let patches = crate::movie::patches(codes).ok_or(EventError::Unsupported)?;
@@ -1749,7 +1774,14 @@ impl Driver<'_> {
             _ => false,
         };
         let before = self.session.cut();
-        self.session.core().push_event(event)?;
+        // The commands above did not change the deck.
+        match hold {
+            None => self.session.core().push_event(event)?,
+            Some(hold) => {
+                let gate = self.session.verify_gate().ok_or(EventError::Refused)?;
+                gate.feed_verified(hold, event)?;
+            }
+        }
         if unit_change {
             self.end_rewind_history();
         }
@@ -1778,9 +1810,8 @@ impl Driver<'_> {
                 capture.buttons(buttons);
             }
         }
-        if port_change && let Some(input) = &mut self.io.input {
-            let ports = self.session.core().ports();
-            input.observe_devices([ports.device(0), ports.device(1)]);
+        if port_change {
+            self.observe_devices();
         }
         if reset {
             self.loaded_thumb = None;
