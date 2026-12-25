@@ -1239,6 +1239,58 @@ fn a_sample_for_the_new_device_is_accepted_before_the_attach_has_run() {
     assert_eq!(session.device(0), Some(paddles));
 }
 
+/// The paddles of a jack take a declared sample and the older event. The
+/// session names their place at the cut, also after a state and a swap.
+#[test]
+fn the_paddles_of_a_jack_take_a_declared_sample() {
+    use top_host_api::{DeviceInput, DevicePath};
+    let path = DevicePath::port(1);
+    let send = |session: &mut A2600Session, kind| session.push_event(HostEvent { at: None, kind });
+    let sample = |axes: [i32; 2], actions| {
+        let mut input = DeviceInput {
+            actions,
+            ..DeviceInput::default()
+        };
+        input.axes[..2].copy_from_slice(&axes);
+        input
+    };
+    let device = |input| HostEventKind::Device { path, input };
+    let mut session = boot(kernel(false));
+    assert!(session.ports().controls(path).is_none());
+    assert!(send(&mut session, device(sample([1, 2], 0))).is_err());
+    let paddles = u32::from(Controller::Paddles.code());
+    session.set_device(1, paddles).unwrap();
+    assert_eq!(
+        session.ports().controls(path),
+        Some(&crate::A2600_PADDLE_PAIR)
+    );
+    let middle = sample([32_768; 2], 0);
+    assert_eq!(session.ports().device_state(path), Some(middle));
+
+    let first = sample([100, 65_535], 1 << 8);
+    send(&mut session, device(first)).unwrap();
+    assert!(send(&mut session, device(sample([-1, 0], 0))).is_err());
+    assert!(send(&mut session, device(sample([0, 65_536], 0))).is_err());
+    run(&mut session);
+    assert_eq!(session.ports().device_state(path), Some(first));
+    let older = HostEventKind::AtariPaddles {
+        port: 1,
+        resistance: [7, 8],
+        fire: [true, false],
+    };
+    send(&mut session, older).unwrap();
+    run(&mut session);
+    let second = sample([7, 8], 1);
+    assert_eq!(session.ports().device_state(path), Some(second));
+
+    let joystick = u32::from(Controller::Joystick.code());
+    session.set_device(1, joystick).unwrap();
+    assert!(session.ports().controls(path).is_none());
+    run(&mut session);
+    session.set_device(1, paddles).unwrap();
+    assert_eq!(session.ports().device_state(path), Some(middle));
+}
+
 fn ram_cheat(address: u32, value: u8) -> top_cheats::Patches {
     top_cheats::Patches::from_patches([top_cheats::Patch::RamByte { address, value }])
 }
