@@ -453,6 +453,45 @@ struct Failed {
     retry_at: Duration,
 }
 
+/// Factory reset (ADR-0070 G5): the files of one medium go to the backups, and
+/// the next start has its first image. No other medium changes. Returns whether
+/// there was a file.
+///
+/// The machine that has the medium must be off: it would write the old contents
+/// again.
+///
+/// # Errors
+/// Reports a medium that a machine has, and a file that cannot be copied. That
+/// file stays, and a second try finishes the work.
+pub fn reset(dir: &Path, files: &SaveFiles) -> io::Result<bool> {
+    let paths: Vec<PathBuf> = [&files.memory, &files.clock]
+        .into_iter()
+        .flatten()
+        .map(|name| dir.join(name))
+        .filter(|path| path.exists())
+        .collect();
+    // Without a file there is nothing to lock, and no lock file is made.
+    if paths.is_empty() {
+        return Ok(false);
+    }
+    let medium = Medium::new(dir, files)?;
+    if matches!(medium.lock, Lock::Taken) {
+        let error = io::Error::new(io::ErrorKind::ResourceBusy, "a running game has this save");
+        return Err(at_path(&paths[0], error));
+    }
+    // Both copies first, so that a memory never stays behind without its clock.
+    for path in &paths {
+        fs::read(path)
+            .and_then(|found| bram_backup::copy(path, &found))
+            .map_err(|error| at_path(path, error))?;
+    }
+    for path in &paths {
+        fs::remove_file(path).map_err(|error| at_path(path, error))?;
+    }
+    sync_dir(dir)?;
+    Ok(true)
+}
+
 /// The driver's side of the writes: when each medium goes to the disk.
 pub(crate) struct SaveMedia {
     dir: PathBuf,

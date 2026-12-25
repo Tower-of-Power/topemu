@@ -383,7 +383,8 @@ player saves, and the state from a minute ago names a card that no longer exists
 - **T5. A detached medium can be kept.** The command *Keep these saves* writes
   the working image to the file, after a backup, and attaches it again. Today a
   detached session can only lose its progress or export it. It is a host command
-  outside a claim, and it changes nothing in the machine.
+  and changes nothing in the machine, so an integrity claim does not refuse it.
+  A sealed session does (C6).
 - **T6. The cost.** The set of blocks is fixed when a machine is built (ADR-0003
   §2.3). So a family has one block for each socket that its start can fill, and
   the length of the empty ones counts too: 1 MiB for eight Dreamcast units.
@@ -801,9 +802,17 @@ at once (U7, U9). A file to import or export is the raw form. Not there yet: to
 delete, copy or move a single save on a card, the write-protect switch, and the
 offer of T3 to put the right card in.
 
-**Next step.** Step 6, with *Keep these saves*: until it exists the message can
-only advise a saved state. Step 10b of ADR-0066 has the
-`Insert` it waited for. Step 5 belongs to the thread of the WonderSwan.
+The runtime part of step 6 has the factory reset of one medium and the command of
+*Keep these saves*. The Game.com's extended RAM is the first console memory, one file
+for each model. Its first image is `Fill(0)`, what the machine has at power-on, so
+the function for a `Generated` first image comes with the first family that needs
+one. A Game.com file of a wrong size refuses the start. The offer of B4 to start
+without it is not there yet for any family.
+
+**Next step.** The desktop part of step 6: start the Game.com with its file, and the
+two actions for the player. Until then the message can only advise a saved state.
+Step 10b of ADR-0066 has the `Insert` it waited for. Step 5 belongs to the thread of
+the WonderSwan.
 
 ## 5. Consequences
 

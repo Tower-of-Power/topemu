@@ -8,7 +8,10 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
-use top_core::n64::{CONTROLLER_PAK_BYTES, FlashModel, N64Ext as _, Pak, SaveKind};
+use top_core::n64::{
+    CONTROLLER_PAK_BYTES, FlashModel, MAX_CONTROLLER_PAK_BANKS, MAX_CONTROLLER_PAK_BYTES,
+    N64Ext as _, Pak, SaveKind,
+};
 use top_host_api::{
     ControlError, DevicePath, PortSet as _, SaveDecl, SaveId,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
@@ -20,11 +23,11 @@ use super::{
 };
 use crate::save_set::{Lineage, SaveSet};
 
-pub(super) type Card = Box<[u8; CONTROLLER_PAK_BYTES]>;
+pub(super) type Card = Box<[u8]>;
 
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "the largest memory has 128 KiB"
+    reason = "the largest memory has 1,984 KiB"
 )]
 const fn length(bytes: usize) -> u32 {
     bytes as u32
@@ -74,7 +77,7 @@ pub const SAVES: [SaveDecl; 4] = [
         key: "controller-pak",
         label: "Controller Pak",
         owner: SaveOwner::Unit,
-        size: SaveSize::Fixed(length(CONTROLLER_PAK_BYTES)),
+        size: SaveSize::UpTo(length(MAX_CONTROLLER_PAK_BYTES)),
         form: SaveForm::Raw,
         clock: ClockPart::None,
         extension: "mpk",
@@ -108,11 +111,16 @@ pub const fn card_medium(port: u32) -> SaveId {
     }
 }
 
-/// A card with these contents, or a new one.
+/// A card with these contents (1 to [`MAX_CONTROLLER_PAK_BANKS`] banks of
+/// [`CONTROLLER_PAK_BYTES`]), or a new 32 KiB one.
 pub(super) fn card(contents: Option<Vec<u8>>) -> Result<Card, usize> {
     let contents = contents.unwrap_or_else(|| vec![0; CONTROLLER_PAK_BYTES]);
     let found = contents.len();
-    contents.try_into().map_err(|_| found)
+    let banks = found / CONTROLLER_PAK_BYTES;
+    if found == 0 || found % CONTROLLER_PAK_BYTES != 0 || banks > MAX_CONTROLLER_PAK_BANKS {
+        return Err(found);
+    }
+    Ok(contents.into_boxed_slice())
 }
 
 impl N64Session {

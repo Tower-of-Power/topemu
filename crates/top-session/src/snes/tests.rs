@@ -16,10 +16,10 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::snes::{
-    Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, SnesDebugExt, SnesExt,
-    SnesInputExt, SnesStateExt, StopOutcome, XBAND_SRAM_BYTES, XbandFirmwareInput,
-    XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
-    snes_xband_digest_firmware, snes_xband_synthetic_rom,
+    Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, RtcBootPolicy,
+    SnesDebugExt, SnesExt, SnesInputExt, SnesStateExt, StopOutcome, XBAND_SRAM_BYTES,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy,
+    cart::Mapper, snes_xband_digest_firmware, snes_xband_synthetic_rom,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AchievementConsole, AchievementMemory, AudioSink,
@@ -1979,4 +1979,83 @@ fn guest_fault_detectors_are_off_until_asked_for() {
     assert!(!snes.snes_faults_tracking());
     assert!(!watched.probe().unwrap().armed());
     assert!(plain.take_guest_diagnostics().is_empty());
+}
+
+/// The guest sets one digit of its S-RTC, and then only waits.
+#[test]
+fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() {
+    let mut half = vec![0u8; 0x8000];
+    let mut code = vec![0x78]; // SEI
+    for value in [14, 0, 5, 13] {
+        code.extend([0xa9, value, 0x8d, 0x01, 0x28]); // LDA #value / STA $2801
+    }
+    code.extend([0x80, 0xfe]); // BRA to itself
+    half[..code.len()].copy_from_slice(&code);
+    half[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    let rom: Box<[u8]> = half.iter().copied().cycle().take(5 << 20).collect();
+    let boot = || {
+        let rom = rom.clone();
+        boot_session(
+            Board::Ntsc3Chip213,
+            Mapper::SharpRtc,
+            rom,
+            0x2000,
+            true,
+            false,
+        )
+    };
+
+    // A session that was not told the time of its start saves no clock.
+    let mut silent = boot();
+    let _ = step_field(&mut silent, ExecutionPhase::Retained);
+    assert_eq!(silent.rtc_write(1010, true), None);
+
+    let mut session = boot();
+    session.keep_rtc(1000);
+    let mut start = session.new_slot();
+    session.save_slot(&mut start).unwrap();
+    assert_eq!(session.rtc_write(1000, false), None);
+    let _ = step_field(&mut session, ExecutionPhase::Retained);
+    let set = session.rtc_write(1010, false).unwrap();
+    assert_eq!(
+        (set.record.nibbles[0], set.stamp, set.generation),
+        (5, 1010, 1)
+    );
+    // The answer to an older write leaves this one open.
+    session.confirm_rtc_flushed(set.generation - 1);
+    assert_eq!(session.rtc_write(1010, false), Some(set));
+    session.confirm_rtc_flushed(set.generation);
+    for _ in 0..61 {
+        let _ = step_field(&mut session, ExecutionPhase::Retained);
+    }
+    // Two hours of pause. A tick alone is no reason to write.
+    assert_eq!(session.rtc_write(8210, false), None);
+    let closed = session.rtc_write(8210, true).unwrap();
+    assert_eq!((closed.record.nibbles[0], closed.stamp), (6, 1011));
+
+    // The state of another session starts the count anew.
+    let mut file = Buffer(Vec::new());
+    session.save_state(StateContext::File, &mut file).unwrap();
+    let mut other = boot();
+    other.keep_rtc(5000);
+    other
+        .load_state(StateContext::File, StateSource::Bytes(&file.0))
+        .unwrap();
+    let loaded = other.rtc_write(9000, true).unwrap();
+    assert_eq!((loaded.record.nibbles[0], loaded.stamp), (6, 9000));
+
+    // Back to before the game set its clock, and closed at once.
+    session.load_slot(&mut start).unwrap();
+    let again = session.rtc_write(8300, true).unwrap();
+    assert_eq!((again.record.nibbles[0], again.stamp), (0, 8300));
+
+    // Peers whose clocks start differently cannot play together.
+    let here = session.peer_identity(false);
+    let mut there = here.clone();
+    assert_eq!(here.compatible_with(&there), Ok(()));
+    there.rtc_boot = Some(RtcBootPolicy::FixedEpoch);
+    assert_eq!(
+        here.compatible_with(&there),
+        Err(SnesNetplayMismatch::Clock)
+    );
 }

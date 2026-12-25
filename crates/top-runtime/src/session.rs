@@ -17,7 +17,7 @@ use top_session::{
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
 use crate::{
-    launch::{a5200, md, odyssey},
+    launch::{a2600, a5200, md, odyssey},
     neogeo_desktop::NeoGeoDesktop,
 };
 
@@ -872,10 +872,10 @@ impl RuntimeSession for top_session::SnesSession {
     }
 
     fn snes_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
-        let (record, generation) = self.rtc_write(force)?;
+        let write = self.rtc_write(crate::snes::rtc_host_epoch(), force)?;
         Some((
-            generation,
-            crate::snes::rtc_image(record, crate::snes::rtc_host_epoch()),
+            write.generation,
+            crate::snes::rtc_image(write.record, write.stamp),
         ))
     }
 
@@ -918,12 +918,60 @@ pub(crate) fn listable(
     label: &str,
     file: Vec<u8>,
 ) -> Result<Vec<u8>, StateError> {
+    listable_with_thumb(session, label, file, None)
+}
+
+/// [`listable`], using a loaded slot's RGB8 thumbnail when the session has no
+/// picture of its own yet (for example, right after loading a slot).
+pub(crate) fn listable_with_thumb(
+    session: &mut dyn RuntimeSession,
+    label: &str,
+    file: Vec<u8>,
+    fallback_rgb: Option<&[u8]>,
+) -> Result<Vec<u8>, StateError> {
     if inspect_slot(&file, &mut Directory::new(128)).is_ok() {
         return Ok(file);
     }
     let field = pictured_field(session);
     let content = content_digest(session.manifest_consoles().as_deref().unwrap_or_default());
-    wrap_slot(field, content, label, session.restored_picture(), &file)
+    let pixels = match session.restored_picture() {
+        Some(picture) => return wrap_slot(field, content, label, Some(picture), &file),
+        None => fallback_rgb.and_then(thumb_xrgb),
+    };
+    let picture = pixels.as_deref().and_then(|pixels| {
+        let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+        let width = u32::try_from(width).ok()?;
+        let height = u32::try_from(height).ok()?;
+        Some(top_host_api::FrameRef {
+            pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 1,
+                denominator: NonZeroU64::MIN,
+            },
+            field: None,
+        })
+    });
+    wrap_slot(field, content, label, picture, &file)
+}
+
+/// Expand a `96 * 72 * 3` RGB8 slot thumbnail into tightly packed XRGB8888 so
+/// [`wrap_slot`] samples each pixel back unchanged.
+fn thumb_xrgb(rgb: &[u8]) -> Option<Vec<u8>> {
+    let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+    if rgb.len() != width * height * 3 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for chunk in rgb.chunks_exact(3) {
+        pixels.extend_from_slice(
+            &u32::from_be_bytes([0, chunk[0], chunk[1], chunk[2]]).to_ne_bytes(),
+        );
+    }
+    Some(pixels)
 }
 
 /// The number of the field that ended at the cut, by the machine's own clock. A
@@ -1439,7 +1487,19 @@ impl RuntimeSession for top_session::A2600Session {
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
-        None
+        Some(self.behaviour_epoch())
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        A2600Session::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a2600::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![a2600::console(self)])
     }
 
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
@@ -2820,6 +2880,56 @@ impl RuntimeSession for top_session::GamecomSession {
 
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
+    }
+}
+
+impl RuntimeSession for crate::launch::gamecom::Console {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.session
+    }
+
+    fn cut(&self) -> Time {
+        self.session.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::GamecomSession::ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.session.slot_ready()
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(self.session.pause_handle())
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.session.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 0)
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        Some(top_session::GamecomSession::gun_geometry())
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        Some(self.session.retained_picture())
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.session)
+    }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
+    }
+
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
     }
 }
 

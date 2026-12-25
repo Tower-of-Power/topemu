@@ -3241,7 +3241,8 @@ fn atari_2600_secam_console_ignores_the_tv_type_hotkey() {
 #[allow(clippy::too_many_lines)] // One fixture per screen.
 fn the_pocket_bios_settings_controls_and_refusal_screens() {
     use top_ui::settings::{
-        BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow, PortBindings,
+        BindingEdit, BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, HotkeyRow,
+        PortBindings, Vibration, VibrationEdit,
     };
 
     let (categories, rows) = top_session::ngp_option_schema();
@@ -3286,6 +3287,13 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         options: vec![],
         players: vec![],
         conflict: None,
+        vibration: vec![Vibration {
+            port: 0,
+            unit: Some("Motor pack".into()),
+            strength: 60,
+            overrides: None,
+            testable: true,
+        }],
         ports: vec![PortBindings {
             title: "Pocket pad".into(),
             device: None,
@@ -3374,6 +3382,14 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
                     "{name} is a row of the Pocket pad"
                 );
             }
+            let name = "Vibration, Motor pack on pocket pad";
+            let (_, slider) = state.node(Role::Slider, name);
+            assert_eq!(slider.numeric_value(), Some(60.));
+            let click = state.click(Role::Button, &format!("Test {name}"));
+            draw(&mut gallery, vec![click]);
+            draw(&mut gallery, vec![]);
+            let test = BindingEdit::Vibration(0, VibrationEdit::Test);
+            assert_eq!(window.take_edits(), [SettingsEdit::Binding(test)]);
         }
         if open == 0 {
             assert!(
@@ -5497,6 +5513,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         options: vec![],
         players: vec![],
         conflict: None,
+        vibration: vec![],
         ports: vec![PortBindings {
             title: "Game Boy pad".into(),
             device: None,
@@ -6643,6 +6660,7 @@ fn jaguar_bios_settings_and_controls_screens() {
             .collect(),
         players: vec![],
         conflict: None,
+        vibration: vec![],
         ports: vec![PortBindings {
             title: "Port 1".into(),
             device: None,
