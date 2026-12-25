@@ -3410,6 +3410,10 @@ impl crate::Runtime {
 }
 
 impl RuntimeSession for LinkedGbSession {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.pair.clock_readings()
+    }
+
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(&mut self.pair)
     }

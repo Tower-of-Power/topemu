@@ -755,6 +755,7 @@ mod tests {
         },
         *,
     };
+    use top_host_api::clock::{CivilTime, ClockSource, ClockValue};
 
     /// An SRAM cartridge image with no real code.
     fn image() -> Vec<u8> {
@@ -818,6 +819,22 @@ mod tests {
                 let error = GbaLinkDesktop::open(seats, dir.path()).err().unwrap();
                 assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             }
+        });
+    }
+
+    #[test]
+    fn each_cartridge_with_a_clock_has_a_reading_at_its_port() {
+        on_large_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut seats = vec![launch(Some(image())); 2];
+            seats[1].params.overrides.rtc = Some(true);
+            let (desktop, _) = GbaLinkDesktop::open(seats, dir.path()).unwrap();
+            let [reading] = desktop.clock_readings()[..] else {
+                panic!("one cartridge has a clock")
+            };
+            assert_eq!(reading.path, DevicePath::port(1));
+            assert_eq!(reading.value, ClockValue::Date(Some(CivilTime::Y2000)));
+            assert_eq!(reading.origin.unwrap().source, ClockSource::Fixed);
         });
     }
 
