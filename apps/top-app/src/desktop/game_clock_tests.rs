@@ -81,7 +81,7 @@ fn a_change_of_the_running_clock_is_one_event_and_shows_in_the_window() {
     assert!(shown(&mut app) < before + DAY);
     // A host without sound has said so before.
     let notice = app.notice.as_ref().map(|(text, _)| text.as_str());
-    assert_ne!(notice, Some(t!("clock-refused").as_str()));
+    assert_ne!(notice, Some(top_i18n::t!("clock-refused").as_str()));
     app.close().unwrap();
     assert!(!app.clocks.any() && !app.clocks.window.is_open());
 }
