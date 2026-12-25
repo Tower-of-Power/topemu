@@ -61,7 +61,7 @@ option-vb-auto-colour = Automatic colors
     .help = Colors the picture by its parts: backgrounds by distance, characters by the palette the game gives them. The console itself shows one color only.
 # Context: Virtual Boy setting, on or off: use the player's color pack file, made for the VBoyColor project, for the running game. Room: ~28 characters.
 option-vb-packs = Color pack
-    .help = Colors the game with your VBoyColor pack (.vbcp). Put the file in the Packs folder, or beside the game with the same name. Parts without a color in the pack get automatic colors.
+    .help = Colors the game with your VBoyColor pack (.vbcp). Put the file in the Packs folder, or beside the game with the same name. Parts without a color in the pack keep the color set you chose, or get automatic colors.
 # Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is not a pack of a known version; $file is the file name. The game runs without it. Room: a line.
 notice-vb-pack-unknown = Color pack { $file } not used: it is not a pack this version can read.
 # Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is too large; $file is the file name. The game runs without it. Room: a line.

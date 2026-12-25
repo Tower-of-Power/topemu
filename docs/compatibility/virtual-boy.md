@@ -58,12 +58,13 @@ none.
   name the game, which packs of recent versions do.
 - It is found when the game starts. If a pack is damaged or for another game, a
   message says so and the game runs without it.
-- Parts that the pack does not color get automatic colors.
+- Parts that the pack does not color keep the set of colors or the shades you
+  chose. With red, white or **Automatic colors** on, they get automatic colors.
 - The pack changes the picture only. Saves and save states are the same with
-  and without it. RetroAchievements hardcore mode does not accept it.
+  and without it.
 - **No pack has been seen with a game yet.** What is tested is the reading of
   the format and the choice of the colors. If a game draws a separate layer
-  for each eye, some parts of the right eye can have other colors than the left
+  for each eye, small parts of the right eye can have other colors than the left
   one.
 
 ## Known limits

@@ -64,7 +64,7 @@ option-vb-auto-colour = 自動カラー
     .help = 映像を部分ごとに色付けします。背景は距離、キャラクターはゲームが指定するパレットで色が決まります。本体が表示するのは1色だけです。
 # Context: Virtual Boy setting, on or off: use the player's color pack file, made for the VBoyColor project, for the running game. Room: ~28 characters.
 option-vb-packs = カラーパック
-    .help = お手持ちのVBoyColorパック（.vbcp）でゲームに色を付けます。ファイルはパックフォルダーに入れるか、ゲームと同じ名前で同じ場所に置いてください。パックに色がない部分は自動カラーになります。
+    .help = お手持ちのVBoyColorパック（.vbcp）でゲームに色を付けます。ファイルはパックフォルダーに入れるか、ゲームと同じ名前で同じ場所に置いてください。パックに色がない部分は、選んだ配色のまま、または自動カラーになります。
 # Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is not a pack of a known version; $file is the file name. The game runs without it. Room: a line.
 notice-vb-pack-unknown = カラーパック { $file } は使用しません：このバージョンでは読み込めないファイルです。
 # Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is too large; $file is the file name. The game runs without it. Room: a line.

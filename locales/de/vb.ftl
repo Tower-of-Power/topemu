@@ -64,7 +64,7 @@ option-vb-auto-colour = Automatische Farben
     .help = Färbt das Bild nach seinen Teilen: Hintergründe nach Entfernung, Figuren nach der Palette, die ihnen das Spiel gibt. Die Konsole selbst zeigt nur eine Farbe.
 # Context: Virtual Boy setting, on or off: use the player's color pack file, made for the VBoyColor project, for the running game. Room: ~28 characters.
 option-vb-packs = Farbpaket
-    .help = Färbt das Spiel mit deinem VBoyColor-Paket (.vbcp). Lege die Datei in den Paketordner oder mit gleichem Namen neben das Spiel. Teile ohne Farbe im Paket erhalten automatische Farben.
+    .help = Färbt das Spiel mit deinem VBoyColor-Paket (.vbcp). Lege die Datei in den Paketordner oder mit gleichem Namen neben das Spiel. Teile ohne Farbe im Paket behalten die gewählte Farbpalette oder erhalten automatische Farben.
 # Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is not a pack of a known version; $file is the file name. The game runs without it. Room: a line.
 notice-vb-pack-unknown = Farbpaket { $file } nicht verwendet: Diese Version kann die Datei nicht lesen.
 # Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is too large; $file is the file name. The game runs without it. Room: a line.
