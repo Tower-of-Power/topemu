@@ -502,7 +502,8 @@ fn straight_file_netplay_rewind_and_corrected_replay_agree() {
     // Room for the pictures too.
     assert!(rewound.enable_rewind(4 * rewound.positional_len() + (1 << 20)));
     let rewind_job = rewound.capture_rewind().unwrap().unwrap();
-    assert_eq!(rewind_job.bytes().len(), rewound.positional_len());
+    // The first cut is the mirror itself, so the worker has no bytes to pack.
+    assert!(rewind_job.bytes().is_empty());
     if let Some(packed) = rewind_job.compress() {
         assert!(rewound.accept_rewind(packed));
     }
@@ -527,7 +528,8 @@ fn straight_file_netplay_rewind_and_corrected_replay_agree() {
     let rewind_delta = rewound.capture_rewind().unwrap().unwrap();
     let shown = rewound.retained_picture().unwrap().pixels.to_vec();
     assert_eq!(rewound.rewind_available(), 1);
-    assert_ne!(rewind_delta.bytes().len(), rewound.positional_len());
+    let changed = rewind_delta.bytes().len();
+    assert!(changed != 0 && changed < rewound.positional_len());
     if let Some(packed) = rewind_delta.compress() {
         assert!(rewound.accept_rewind(packed));
     }

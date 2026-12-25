@@ -26,7 +26,7 @@ use crate::{
 };
 
 mod rewind;
-pub(crate) use rewind::SmsRing;
+pub(crate) use rewind::SmsHistory;
 
 /// Native Master System or Game Gear session.
 ///
