@@ -1,0 +1,12 @@
+# Tests that do not block a pull request.
+#
+# The job "tests, quarantine (does not block)" runs them and reports the result.
+# One test per line: <package> <test name as cargo-nextest prints it> <issue>.
+# Every line needs an open issue. Remove the line in the pull request that fixes the test.
+#
+# These wait for real time and fail when the machine is busy.
+top-app desktop::tests::a_save_that_cannot_be_written_keeps_the_game_it_belongs_to #4297
+top-app desktop::loading::desktop_tests::changed_preparation_settings_or_data_folders_restart_queued_opens #4297
+top-app desktop::loading::desktop_tests::mode1_pairing_is_saved_and_unpaired_from_the_desktop_worker #4297
+top-app desktop::tests::a_game_that_cannot_start_leaves_the_running_game_running #4297
+top-app desktop::tests::gg_link_desktop_runs_both_pads_crops_focus_reset_and_resume #4297

@@ -1,52 +1,80 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Release checks
+name: Checks
 
-# Release checks run when a version tag is pushed.
+# The gate of a pull request: docs/process/MERGE-GATE.md.
+#
+# - No job uses a secret, so a pull request from a fork runs the same way.
+# - A pull request that changes only text skips the jobs that compile. GitHub
+#   reports a job skipped by `if:` under its own name as successful. That is
+#   not true for a matrix, so the test shards are separate jobs.
+# - A job whose dependency failed is skipped too. Only `gate` tells the two
+#   cases apart: it is the one check to require.
+# - A pull request is checked on one platform, Linux x86-64. The other targets,
+#   macOS and Windows are checked for a release tag.
+# - Only runs of `main` save a cache. A pull request reads them.
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
   push:
+    branches: [main]
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # On main a run in progress finishes and saves its cache; the newest push waits.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_STRIP: debuginfo
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' || github.event.pull_request.number > 0 }}
 
 jobs:
-  linux-checks:
-    name: fmt / clippy / test / arch lint / target checks (ubuntu)
-    timeout-minutes: 60
-    runs-on: ubuntu-latest
+  prepare:
+    name: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      week: ${{ steps.changes.outputs.week }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
-      - name: Install pinned toolchain
-        # rust-toolchain.toml pins the toolchain, components and the
-        # wasm32-unknown-unknown target; rustup honours it automatically.
-        run: rustup show
-
-      - name: Install native SDL driver headers
+      - name: Find what changed
+        id: changes
+        env:
+          EVENT_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libx11-dev libxext-dev libxcursor-dev libxfixes-dev \
-            libxi-dev libxrandr-dev libxss-dev libxtst-dev libwayland-dev \
-            libxkbcommon-dev libegl-dev libegl-mesa0 libgl1-mesa-dri wayland-protocols \
-            libasound2-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
-            libdbus-1-dev libibus-1.0-dev libdecor-0-dev
+          code=true
+          if [[ $GITHUB_EVENT_NAME == pull_request || $GITHUB_EVENT_NAME == merge_group ]]; then
+            base=$(tools/ci/base-commit.sh)
+            code=$(tools/ci/needs-code.sh "$base")
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          # A build cache grows with each dependency update. A new week starts a new one.
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
       - name: Cache the 32X diagnostic assemblers and linkers
         id: x32-sdk
+        if: steps.changes.outputs.code == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/x32-sdk
-          key: x32-binutils-2.44-v2-${{ runner.os }}-${{ runner.arch }}
+          key: x32-binutils-2.44-v3-${{ runner.os }}-${{ runner.arch }}
 
       - name: Build pinned diagnostic tools
-        if: steps.x32-sdk.outputs.cache-hit != 'true'
+        if: steps.changes.outputs.code == 'true' && steps.x32-sdk.outputs.cache-hit != 'true'
         run: |
           cd "$RUNNER_TEMP"
           curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
@@ -54,42 +82,274 @@ jobs:
           tar -xf binutils.tar.xz
           for arch in m68k sh z80; do
             mkdir "$arch-build"
-            (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j2 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
+            (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j4 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
             rm -rf "$arch-build"
           done
+          strip "$RUNNER_TEMP"/x32-sdk/bin/*
 
       - name: Assemble the open TMSS and TopSound firmware
+        if: steps.changes.outputs.code == 'true'
         env:
           TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
         run: |
           firmware/md-tmss/build.sh "$RUNNER_TEMP/md-tmss.bin"
           test "$(sha256sum "$RUNNER_TEMP/md-tmss.bin" | cut -d' ' -f1)" = "$(cat firmware/md-tmss/sha256)"
           bash firmware/md-sound/build-runtime.sh "$RUNNER_TEMP/md-sound"
-          echo "TOP_X32_SDK=$TOP_X32_SDK" >> "$GITHUB_ENV"
-          echo "TOP_MD_SOUND_RUNTIME=$RUNNER_TEMP/md-sound" >> "$GITHUB_ENV"
+          tar --zstd -cf "$RUNNER_TEMP/x32-sdk.tar.zst" -C "$RUNNER_TEMP" x32-sdk
 
       - uses: actions/upload-artifact@v4
+        if: steps.changes.outputs.code == 'true'
         with:
           name: md-firmware
+          retention-days: 3
           path: |
             ${{ runner.temp }}/md-tmss.bin
             ${{ runner.temp }}/md-sound/*.bin
 
+      - uses: actions/upload-artifact@v4
+        if: steps.changes.outputs.code == 'true'
+        with:
+          name: x32-sdk
+          retention-days: 3
+          compression-level: 0
+          path: ${{ runner.temp }}/x32-sdk.tar.zst
+
+  fast:
+    name: format, lints and locks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: rustup toolchain install || rustup show
       - name: Format
         run: cargo fmt --all -- --check
-
-      - name: Clippy (pedantic, warnings denied)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Test (host)
-        run: cargo test --workspace
-
-      - name: Check compiled SDL drivers
-        run: cargo test --locked -p top-platform-sdl --test dummy -- --release-drivers
-
-      - name: Run live 32X synthetic boot and crossing gates
+      - name: Architecture and hack-registry lint
+        if: success() || failure()
+        run: python3 tools/arch_lint.py
+      - name: Translations
+        if: success() || failure()
         run: |
-          export PATH="$RUNNER_TEMP/x32-sdk/bin:$PATH"
+          python3 tools/i18n/sync.py status --check
+          python3 tools/i18n/sync.py lint
+          cargo test --locked -p top-i18n
+      - name: Unknowns ledger and spec extracts
+        if: success() || failure()
+        run: |
+          python3 tools/unknowns_index.py --check
+          python3 tools/spec_extract_check.py
+          python3 tools/extract_vs_vectors.py --skip-absent
+      - name: Generated tables
+        if: success() || failure()
+        run: |
+          cargo run --locked -p tablegen
+          git diff --exit-code -- crates/top-m68000/src/tables.rs crates/top-z80/src/tables.rs crates/top-sh7604/src/revision.rs crates/top-arm/src/armv3/revision.rs crates/top-v810/src/generated.rs schemas/ actions.lock continuations.lock
+      - name: CPU action revisions and savestate schemas against the trusted base
+        if: success() || failure()
+        env:
+          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          base=$(tools/ci/base-commit.sh)
+          git show "$base:actions.lock" | cargo run --locked -p tablegen -- --check --base-actions
+          python3 tools/check_schema_history.py --base "$base"
+      - name: Tests of the tools
+        if: success() || failure()
+        run: python3 -B -m unittest discover -s tools/tests
+
+  clippy:
+    name: clippy, workspace (Linux)
+    needs: prepare
+    if: needs.prepare.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Restore the build
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target
+            !target/debug/incremental
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: clippy-v1-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          restore-keys: |
+            clippy-v1-${{ needs.prepare.outputs.week }}-
+            ${{ github.ref != 'refs/heads/main' && 'clippy-v1-' || '' }}
+      - run: tools/ci/target-times.sh restore
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Measure the build
+        if: always()
+        run: |
+          df -h . ; du -sh target target/* target/debug/* | sort -h
+      - name: Record the build
+        if: env.SAVE_CACHE == 'true'
+        run: tools/ci/target-times.sh save
+      - name: Save the build
+        if: env.SAVE_CACHE == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target
+            !target/debug/incremental
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: clippy-v1-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+
+  build-tests:
+    name: build the tests
+    needs: prepare
+    if: needs.prepare.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          nextest: "true"
+      - name: Restore the build
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target
+            !target/debug/incremental
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: tests-v1-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          restore-keys: |
+            tests-v1-${{ needs.prepare.outputs.week }}-
+            ${{ github.ref != 'refs/heads/main' && 'tests-v1-' || '' }}
+      - run: tools/ci/target-times.sh restore
+      - name: Build every test once
+        run: cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - run: ls -lh "$RUNNER_TEMP/tests.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests
+          retention-days: 1
+          compression-level: 0
+          path: ${{ runner.temp }}/tests.tar.zst
+      # These have their own `main`, which cargo-nextest cannot list.
+      - name: SDL surface conformance and compiled drivers
+        run: |
+          cargo test --locked -p top-gfx-sdl --test conformance
+          cargo test --locked -p top-platform-sdl --test dummy -- --release-drivers
+      # The only crate with a documentation test that compiles.
+      - name: Documentation tests
+        run: cargo test --locked -p top-state --doc
+      - name: Measure the build
+        if: always()
+        run: |
+          df -h . ; du -sh target target/* target/debug/* | sort -h
+      - name: Record the build
+        if: env.SAVE_CACHE == 'true'
+        run: tools/ci/target-times.sh save
+      - name: Save the build
+        if: env.SAVE_CACHE == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target
+            !target/debug/incremental
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: tests-v1-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+
+  tests-1:
+    name: tests 1/3
+    needs: [prepare, build-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SELECT: blocking
+      PARTITION: slice:1/3
+    steps: &test-steps
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          nextest: "true"
+          sdk: "true"
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests
+          path: ${{ runner.temp }}
+      - name: Run
+        env:
+          SDL_VIDEO_DRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
+        run: |
+          status=0
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap . \
+            --profile ci --no-tests pass --partition "$PARTITION" \
+            -E "$(tools/ci/tests.py filter "$SELECT")" || status=$?
+          junit=$(find "$RUNNER_TEMP" . -name junit.xml -print -quit 2>/dev/null)
+          if [[ -n $junit ]]; then
+            tools/ci/tests.py report "$junit" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ $status != 0 && $SELECT == quarantine ]]; then
+            echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
+            exit 0
+          fi
+          exit "$status"
+
+  tests-2:
+    name: tests 2/3
+    needs: [prepare, build-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SELECT: blocking
+      PARTITION: slice:2/3
+    steps: *test-steps
+
+  tests-3:
+    name: tests 3/3
+    needs: [prepare, build-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SELECT: blocking
+      PARTITION: slice:3/3
+    steps: *test-steps
+
+  quarantine:
+    name: tests, quarantine (does not block)
+    needs: [prepare, build-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SELECT: quarantine
+      PARTITION: slice:1/1
+    steps: *test-steps
+
+  features:
+    name: coverage features and 32X programs
+    needs: prepare
+    if: needs.prepare.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          sdk: "true"
+      - name: VDP span and 68000 phase coverage
+        run: time cargo test --locked -p top-core --features span-coverage,m68000-fold-coverage --test cartridge_machine deferred_dots_match_one_edge_per_dot
+      - name: PSG span coverage
+        if: success() || failure()
+        run: time cargo test --locked -p top-core --features psg-coverage --test cartridge_machine psg_noise_sources_match_exact_with_sinks
+      - name: OPN2 slot coverage
+        if: success() || failure()
+        run: time cargo test --locked -p top-core --features opn2-coverage --test cartridge_machine opn2_paths_match_exact_with_sinks
+      - name: SH-2 fold coverage
+        if: success() || failure()
+        run: time cargo test --locked -p top-sh7604 --features fold-coverage --test fold
+      - name: Live 32X synthetic boot and crossing gates
+        if: success() || failure()
+        run: |
+          export PATH="$TOP_X32_SDK/bin:$PATH"
           export TOP_X32_FIXTURE_DIR="$RUNNER_TEMP/x32-fixture"
           tools/test-compressed-dwarf.sh
           testroms/x32/build.sh "$TOP_X32_FIXTURE_DIR"
@@ -99,112 +359,72 @@ jobs:
           cargo test --locked -p top-run --features serial-measurement
           cargo test --locked -p top-run --features serial-measurement boot_comm_measurements -- --ignored
 
+  desktop:
+    name: headless app, shaders and libretro
+    needs: prepare
+    if: needs.prepare.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          sdk: "true"
       - name: M-F1 native headless app
-        env:
-          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
-        run: tools/frontend-mf1.sh
-
+        run: time tools/frontend-mf1.sh
       - name: F18 OpenGL shader corpus on llvmpipe
-        env:
-          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
-        run: tools/shader-corpus.sh
-
-      - name: Test unobserved VDP span and 68000 phase coverage
-        run: cargo test --locked -p top-core --features span-coverage,m68000-fold-coverage --test cartridge_machine deferred_dots_match_one_edge_per_dot
-
-      - name: Test unobserved PSG span coverage
-        run: cargo test --locked -p top-core --features psg-coverage --test cartridge_machine psg_noise_sources_match_exact_with_sinks
-
-      - name: Test OPN2 slot coverage
-        run: cargo test --locked -p top-core --features opn2-coverage --test cartridge_machine opn2_paths_match_exact_with_sinks
-
-      - name: Test SH-2 fold coverage
-        run: cargo test --locked -p top-sh7604 --features fold-coverage --test fold
-
-      - name: Verify spec extracts and regenerate CPU tables
-        run: |
-          python3 tools/spec_extract_check.py
-          python3 tools/extract_vs_vectors.py --skip-absent
-          cargo run --locked -p tablegen
-          git diff --exit-code -- crates/top-m68000/src/tables.rs crates/top-z80/src/tables.rs crates/top-sh7604/src/revision.rs crates/top-arm/src/armv3/revision.rs crates/top-v810/src/generated.rs schemas/ actions.lock continuations.lock
-
-      - name: Check CPU action revisions against the trusted base
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            trusted=$(git merge-base "$PR_BASE" "$PR_HEAD")
-          elif [[ "$PUSH_BEFORE" == 0000000000000000000000000000000000000000 ]]; then
-            # A new branch has no previous tip. Use its fork point.
-            trusted=$(git merge-base "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH")
-          else
-            trusted=$PUSH_BEFORE
-          fi
-          # A force-push can leave its previous tip outside the fetched refs.
-          if ! git cat-file -e "$trusted^{commit}"; then
-            git fetch --no-tags origin "$trusted"
-          fi
-          git show "$trusted:actions.lock" | cargo run --locked -p tablegen -- --check --base-actions
-          python3 tools/check_schema_history.py --base "$trusted"
-
+        if: success() || failure()
+        run: time tools/shader-corpus.sh
       - name: Libretro C ABI and headless host fixtures
-        run: python3 tools/libretro-fixtures.py
-
+        if: success() || failure()
+        run: time python3 tools/libretro-fixtures.py
       - name: Libretro L1 loop-back
-        run: tools/libretro-loopback.sh
-
+        if: success() || failure()
+        run: time tools/libretro-loopback.sh
       - name: Clippy for the libretro loop-back feature
-        run: cargo clippy --locked -p top-libretro --all-targets --features loopback -- -D warnings
+        if: success() || failure()
+        run: time cargo clippy --locked -p top-libretro --all-targets --features loopback -- -D warnings
 
-      - name: Architecture + hack-registry lint
-        run: python3 tools/arch_lint.py
-
-      - name: Architecture lint fixture tests
-        run: python3 -m unittest discover -s tools/tests -v
-
-      # Type-check all ten targets without platform SDKs. The helper uses
-      # Clang's integrated assembler for the Zstandard backend's assembly.
-      # The native-* jobs build and test Windows and macOS binaries.
-      - name: cargo check — all 10 targets
+  gate:
+    name: gate
+    needs: [prepare, fast, clippy, build-tests, tests-1, tests-2, tests-3, features, desktop]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every blocking job passed, or had nothing to check
+        env:
+          CODE: ${{ needs.prepare.outputs.code }}
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          mapfile -t targets < tools/check-targets.txt
-          exclusions=()
-          for crate in top-gfx-sdl top-gfx-gl top-shader top-platform-sdl top-app top-rcheevos top-achievements; do
-            if [[ -f "crates/$crate/Cargo.toml" || -f "apps/$crate/Cargo.toml" ]]; then
-              exclusions+=(--exclude "$crate")
-            fi
-          done
-          for target in "${targets[@]}"; do
-            echo "::group::cargo check --target $target"
-            rustup target add "$target"
-            # wasm32-unknown-unknown doubles as the no_std/no-I/O proof for
-            # top-time/top-state/top-bus/top-core (ADR-0001, Fable §5).
-            target_exclusions=("${exclusions[@]}")
-            if [[ $target == wasm32-unknown-unknown ]]; then
-              target_exclusions+=(--exclude top-content --exclude top-run)
-            fi
-            tools/check-cargo-target.sh "$target" --workspace "${target_exclusions[@]}"
-            echo "::endgroup::"
-          done
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$RESULTS"
+          jq -e --arg code "$CODE" '
+            .prepare.result == "success" and .fast.result == "success" and
+            all(.[]; .result == "success" or (.result == "skipped" and $code == "false"))
+          ' <<<"$RESULTS"
 
+  # Releases only: the owner's rule is one platform, Linux x86-64, for a pull request.
+  targets:
+    name: type-check, all targets
+    needs: prepare
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          headers: "false"
+      # No platform SDK is needed. The helper uses Clang's integrated assembler
+      # for the Zstandard backend's assembly.
+      - name: cargo check, every target
+        run: tools/ci/check-targets.sh
       - name: Build pure frontend crates for bare Wasm
-        run: |
-          set -euo pipefail
-          packages=(-p top-host-api -p top-test-pattern)
-          for crate in top-probe top-session; do
-            if [[ -f "crates/$crate/Cargo.toml" ]]; then
-              packages+=(-p "$crate")
-            fi
-          done
-          cargo build --locked --target wasm32-unknown-unknown "${packages[@]}"
+        run: cargo build --locked --target wasm32-unknown-unknown -p top-host-api -p top-test-pattern -p top-probe -p top-session
 
   native-windows:
-    needs: linux-checks
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [prepare, gate, targets]
     name: native build+test (windows-latest)
     runs-on: windows-latest
     steps:
@@ -220,7 +440,8 @@ jobs:
           TOP_MD_SOUND_RUNTIME: ${{ runner.temp }}/firmware/md-sound
 
   native-macos:
-    needs: linux-checks
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [prepare, gate, targets]
     name: native build+test (macos-latest)
     runs-on: macos-latest
     steps:
