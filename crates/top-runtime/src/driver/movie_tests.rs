@@ -18,6 +18,7 @@ use crate::{
     tests::{FIELD, VirtualClock, native_running},
 };
 
+mod a2600;
 mod attach;
 pub(crate) mod light;
 mod lynx;

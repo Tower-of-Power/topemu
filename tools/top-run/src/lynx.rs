@@ -270,7 +270,7 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
             .map_err(|error| format!("Lynx cheats: {error:?}"))?;
     }
     if let Some((false, path)) = &opts.load {
-        let bytes = super::read(path)?;
+        let bytes = super::state_file(path)?;
         session
             .load_bytes(StateContext::File, &bytes)
             .map_err(state_error)?;
@@ -370,7 +370,7 @@ fn record_movie(opts: Options, image: &[u8], out_path: &Path) -> Result<(), Stri
         eprintln!("Lynx save import: {warning:?}");
     }
     if let Some((false, path)) = &opts.load {
-        let bytes = super::read(path)?;
+        let bytes = super::state_file(path)?;
         session
             .load_bytes(StateContext::File, &bytes)
             .map_err(state_error)?;

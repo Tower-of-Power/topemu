@@ -144,20 +144,38 @@ pub fn wrap_slot(
     picture: Option<FrameRef<'_>>,
     file: &[u8],
 ) -> Result<Vec<u8>, StateError> {
-    let length = u32::try_from(label.len()).map_err(|_| StateError::Invalid)?;
-    let picture = picture
+    let thumbnail_rgb = &picture
         .filter(|frame| frame.width != 0 && frame.height != 0)
         .map_or_else(|| vec![0; PICTURE], thumbnail);
+    let info = SlotInfo {
+        field,
+        content,
+        label,
+        thumbnail_rgb,
+    };
+    envelope(&info, file)
+}
+
+/// An envelope with what a list shows of a slot, and no file. It can stand
+/// before a slot that is packed on disk.
+/// # Errors
+/// Refuses a label too long for the format.
+pub fn slot_front(info: &SlotInfo<'_>) -> Result<Vec<u8>, StateError> {
+    envelope(info, &[])
+}
+
+fn envelope(info: &SlotInfo<'_>, file: &[u8]) -> Result<Vec<u8>, StateError> {
+    let length = u32::try_from(info.label.len()).map_err(|_| StateError::Invalid)?;
     let version = ENVELOPE_VERSION.to_be_bytes();
-    let (field, length) = (field.to_be_bytes(), length.to_be_bytes());
+    let (field, length) = (info.field.to_be_bytes(), length.to_be_bytes());
     let parts: [&[u8]; 8] = [
         ENVELOPE,
         &version,
         &field,
-        &content,
+        &info.content,
         &length,
-        label.as_bytes(),
-        &picture,
+        info.label.as_bytes(),
+        info.thumbnail_rgb,
         file,
     ];
     let size = parts.iter().map(|part| part.len()).sum::<usize>();

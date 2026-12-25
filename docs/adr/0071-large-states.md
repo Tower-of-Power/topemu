@@ -375,15 +375,22 @@ same game would behave differently for no visible reason.
 
 In this order, each only when the step before is not enough:
 
-1. **Coarser.** Records older than two seconds are joined in pairs (H7), up to
-   eight fields for each step. The newest two seconds always go back field by
-   field. This saves memory where the same pages change again and again, which is
-   what a frame buffer does.
+1. **Coarser.** In the part older than the newest 120 cuts, which are two
+   seconds or more (§5.3), the joined record of four cuts (H7) takes the place of its parts,
+   oldest first. The three cuts between go, with their pictures. The worker has
+   joined that record already, so this costs the core thread no work. A group
+   whose job was lost or late stays as it is. This saves memory where the same pages
+   change again and again, which is what a frame buffer does.
 2. **Shorter.** The oldest records go.
 3. **Off.** If the mirror and one second of records do not fit, rewind stops and
    its memory is freed.
 
-A bench does step 2 and 3 only, because its machines must keep the same cuts.
+A cut further back may then be up to three fields earlier than asked, and a held
+rewind waits for as many fields as it went back, so its speed stays the same.
+
+A bench does step 2 and 3 only, because its machines must keep the same cuts. So
+does a session with a movie, which knows its own cuts. They say it with each
+capture (`RewindCapture::keep_every_cut`).
 Anchors (§6) are not joined away and not dropped. They exist only while the
 player uses the GPU engine with authority.
 
@@ -518,34 +525,42 @@ percentile on both hosts.
 - **Z1. The File form does not change.** `docs/specs/STATE-FILE-FORMAT.md` keeps
   container version 2. An empty arena of 160 MiB is a block chunk of about 5 KiB
   (*computed*).
-- **Z2. An envelope** for user slots on disk, written by `top-runtime`:
+- **Z2. An envelope** for user slots on disk, written by `top-runtime`
+  (`crates/top-runtime/src/slot.rs`):
 
   ```
   sealed := "TOPZ" version:u16 codec:u8 zero:u8 file_len:u64 file_xxh64:u64
             front_len:u32 front frame*
-  front  := the META and THMB chunks of the file, byte for byte
+  front  := a `TOPWRAP` envelope of `top-session` with no file
   frame  := raw_len:u32 packed_len:u32 packed          raw_len is at most 1 MiB
   ```
 
   All integers are big-endian. `version` is 1 and `codec` 1 is raw deflate
-  (RFC 1951). The frames together give the File image. `packed_len == raw_len`
-  means a stored frame.
-- **Z3. The front** lets the slot list read about 21 KB and not the whole file.
-  After unpacking, it must equal the chunks inside, or the file is refused.
-- **Z4. Codec: deflate through `flate2` with `zlib-rs`.** It is already a direct
-  dependency of `top-runtime`, is Rust only, and has the licences MIT or
+  (RFC 1951). The frames together give the slot. `packed_len == raw_len` means a
+  stored frame. A slot is a File image with its own `META` and `THMB` chunks, or
+  any other file of a session inside a `TOPWRAP` envelope
+  (`crates/top-session/src/state.rs`).
+- **Z3. The front** lets the slot list read about 21 KB and not the whole file. It
+  has one form for both kinds of slot, and the function that lists a slot reads
+  it. After unpacking, its number, content hash, label and picture must equal
+  those of the slot, or the file is refused.
+- **Z4. Codec: deflate through `flate2` with `zlib-rs`.** It is already in
+  the build (`top-content`), is Rust only, and has the licences MIT or
   Apache-2.0 (`flate2`) and Zlib (`zlib-rs`). Unpacking gives the same bytes on
   every platform, because the format defines them. Packing may give other bytes in
   another version of the library, so **nothing may compare or hash packed bytes**.
-  Level 1, on a host thread, never on the core thread.
+  Level 1, on up to four host threads, which take whole frames, and never on
+  the core thread.
 - **Z5.** Movie anchors keep hashing the File image (`xxh64` in
   `driver/movie.rs`), before it is sealed and after it is opened.
 - **Z6. Who writes and who reads.** There is no constant for each family. The
-  writer seals when the File image is longer than 1 MiB, for every family, and
+  writer seals when the slot is longer than 1 MiB, for every family, and
   writes plain `TOPS` otherwise. So the Neo Geo CD gets small slots too. One
   function in `top-runtime` opens both, by the first four bytes, and every reader
-  goes through it: the load command, the slot list of the desktop, a seat of a
-  bench file, `top-run`. Name and extension of a slot do not change. Golden files
+  goes through it: the load command, the slot list of the desktop, the load of a
+  slot into a seat of a bench, `top-run`. The desktop packs a slot as it writes
+  it. A state that a script or a tool writes stays plain, and so do the images
+  inside a bench file, a movie and a recovery point. Name and extension of a slot do not change. Golden files
   are File images and do not move. A test that compares a slot compares the opened
   image. An older build cannot open a sealed slot.
 
@@ -553,9 +568,11 @@ percentile on both hosts.
   uses the same function. The one exception is the libretro core: it does not
   depend on `top-runtime`, its states come from the frontend, and they are plain
   images in both directions.
-- **Z7. Limits.** `file_len` may not be above the `size_bound` of the machine, and
-  a frame that unpacks to another length is refused, before the machine is
-  touched.
+- **Z7. Limits.** `file_len` may not be above 256 MiB. That is one limit for every
+  machine, because neither the list nor the driver knows the `size_bound` of a
+  session. The buffer grows with the frames and not with `file_len`. A frame that
+  unpacks to another length is refused. All of this comes before the machine is
+  touched, and the session still checks the image against its own bound.
 - **Z8.** Memory of a save: the File buffer has the length of the bound, and only
   the used part is touched. It is returned shrunk.
 
@@ -581,7 +598,8 @@ Each step is one pull request, except 5 and 10, and leaves main green.
 | 6 | Budget, defaults, time guard, setting, the sentence | `top-runtime`, `top-app`, `top-ui`, locales. Needs the desktop turn | tests with an injected clock and small budgets; each setting applied during play |
 | 7 | Fault recovery and run-ahead use the mirror. Neo Geo CD first, then Mega CD, 32X CD and Mega LD; the other drives when their sessions have a history | `top-state`, `top-session` | run-ahead hashes unchanged; a disc fault in a hidden frame |
 | 8 | The envelope, for every slot above 1 MiB | `top-runtime`, slot reading in `top-app`, the format document | round trip, hostile input, plain files still load, both sides of 1 MiB |
-| 9 | Coarser steps (the joined records of H7 come with step 4), anchors | `top-session` | a joined history reaches the same states; needed before step 14 of ADR-0068 |
+| 9a | Coarser steps (the joined records of H7 come with step 4) | `top-session` | a joined history reaches the same states |
+| 9b | Anchors. They land with the pull request that opens step 14 of ADR-0068, their first user, and §6 is the contract | `top-session` | acceptance test 11 |
 | 10 | One row of §5.5 for each large family | the family thread | the row |
 
 The order at the start is 2, 0, 1, 3: step 2 depends on nothing and the new
@@ -777,7 +795,7 @@ other kept cuts to go back to; what it plays is the same.
 | L1 | Is H3 cheap enough on the core thread? | for a picture yes; for a scattered heap the row of the family says it (§10.1) |
 | L2 | Does zeroed memory stay uncommitted on both desktop hosts, through `Box<[u8]>`? | Linux: yes. macOS: B6 there |
 | L3 | How many pages does a real field change on each large machine? | §5.5, each family |
-| L4 | Is joining worth its work, or is a shorter history enough? | step 9, with the first family row |
+| L4 | Is joining worth its work, or is a shorter history enough? | settled by step 9: the records are joined for H7 in any case, and using them here is free |
 | L5 | The capacity of the Zeebo's OpenGL ES arena | the Zeebo family |
 | L6 | Are 5 %, 10 %, two seconds and five seconds the right limits? They are choices | the first two family rows |
 | L7 | Is the root of `hash_slot` equal to `hash` at the same cut? | settled: yes. The tests of step 3 compare them at every cut, also after going back |
