@@ -200,6 +200,18 @@
 //!     bytes, red first, and a line of memory wraps after 2,048. The lowest
 //!     bit of the start column is ignored (`single-source (Mednafen)`).
 //!
+//! ## Time
+//!
+//! 26. **Clocks of a command.** A drawing command takes a fixed time, then a
+//!     time for each line and each pixel inside the drawing area. Flat pixels
+//!     go at two per clock; shaded or textured ones at one per clock. It is
+//!     slower where the chip first reads the pixel, which it does to mix or
+//!     to test the mask bit. The figures are those of `timing.rs`
+//!     (`single-source (DuckStation)` \[4], which calls them measured on the
+//!     later chip). Three things are left out: the misses of the texture
+//!     cache, the reads of a masked copy, and the lines that an interlaced
+//!     mode skips. The early chip gets the same figures (`choice`, U-4521).
+//!
 //! # Known unknowns
 //!
 //! - U-4520: line length.
@@ -221,6 +233,9 @@
 //!    `gpu_polygon.c`, `gpu_line.c`, `gpu_sprite.c`, `gpu_common.h` and
 //!    `gpu_uv_phase.h`. Read for behaviour. Confidence: medium, one source.
 //! 3. The same, `gpu.c:2251-2284,2539-2660` and `gpu_update.h:300-420`.
+//! 4. DuckStation:
+//!    `ref: duckstation@c5a0ba997fe9c3f2e58bf057d2f027f81c1bac32:src/core/gpu.cpp:3547-3742`.
+//!    Read for the figures of note 26. Confidence: medium, one source.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -239,6 +254,7 @@ mod gpu;
 mod pixel;
 mod raster;
 mod setup;
+mod timing;
 mod vram;
 
 pub use framing::Framing;

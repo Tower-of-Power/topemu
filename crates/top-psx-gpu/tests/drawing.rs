@@ -43,7 +43,7 @@ impl Screen {
             loop {
                 match self.gpu.step(&mut self.memory) {
                     Step::Waiting => break,
-                    Step::Taken => {}
+                    Step::Taken | Step::Worked(_) => {}
                     Step::Draw(packet) => self.gpu.draw(&packet, &mut self.memory),
                 }
             }
@@ -386,4 +386,70 @@ fn shapes_below_video_memory_wrap() {
     let mut screen = Screen::later();
     screen.send(&[0xe400_0000 | 1023 | (1023 << 10), 0x68ff_ffff, at(7, 515)]);
     assert_eq!(screen.at(7, 515 - HEIGHT), WHITE);
+}
+
+/// The clocks the last of these words gives the chip.
+fn clocks(screen: &mut Screen, words: &[u32]) -> u32 {
+    let mut clocks = 0;
+    for &word in words {
+        assert!(screen.gpu.write_port0(word));
+        loop {
+            clocks = match screen.gpu.step(&mut screen.memory) {
+                Step::Waiting => break,
+                Step::Taken => continue,
+                Step::Worked(clocks) => clocks,
+                Step::Draw(packet) => screen.gpu.drawing_clocks(&packet),
+            }
+        }
+    }
+    clocks
+}
+
+#[test]
+fn a_command_takes_time_for_its_pixels() {
+    let mut screen = Screen::later();
+    let far = 480 << 16 | 640;
+    // Half a clock for a flat pixel, and two for each line of a triangle.
+    let quad = [0x2800_00ff, 0, 640, 480 << 16, far];
+    let flat = 50 + 2 * (640 * 480 / 2 / 2 + 480 * 2);
+    assert_eq!(clocks(&mut screen, &quad), flat);
+    // Mixing reads the pixel below: three quarters, and five for a line.
+    let mixed = [0x2a00_00ff, 0, 640, 480 << 16, far];
+    let slower = 50 + 2 * (640 * 480 / 2 * 3 / 4 + 480 * 5);
+    assert_eq!(clocks(&mut screen, &mixed), slower);
+    // So does the test of the mask bit.
+    screen.send(&[0xe600_0002]);
+    assert_eq!(clocks(&mut screen, &quad), slower);
+    screen.send(&[0xe600_0000]);
+    // Shaded: a whole clock for each pixel.
+    let shaded = [0x3800_00ff, 0, 0, 640, 0, 480 << 16, 0, far];
+    assert_eq!(
+        clocks(&mut screen, &shaded),
+        335 + 2 * (640 * 480 / 2 + 480 * 2)
+    );
+    let rectangle = [0x6000_00ff, 0, far];
+    assert_eq!(clocks(&mut screen, &rectangle), 50 + 480 * (2 + 320));
+    // Three lines, eleven columns.
+    let line = [0x4000_00ff, 0, 2 << 16 | 10];
+    assert_eq!(clocks(&mut screen, &line), 60 + 11 + 3 * 4);
+    let fill = [0x0200_00ff, 0, far];
+    assert_eq!(clocks(&mut screen, &fill), 10 + 5 * 480 + 640 * 480 / 12);
+    let copy = [0x8000_0000, 0, 0, 9 << 16 | 256];
+    assert_eq!(
+        clocks(&mut screen, &copy),
+        80 + 24 * 9 * 2 + 256 * 9 * 10 / 9
+    );
+}
+
+#[test]
+fn what_lies_outside_the_drawing_area_takes_no_time_for_pixels() {
+    let mut screen = Screen::later();
+    screen.send(&[0xe300_0000 | 100, 0xe400_0000 | 9 << 10 | 109]);
+    let far = 480 << 16 | 640;
+    assert_eq!(
+        clocks(&mut screen, &[0x6000_00ff, 0, far]),
+        50 + 10 * (2 + 5)
+    );
+    assert_eq!(clocks(&mut screen, &[0x6000_00ff, 0, 1 << 16 | 50]), 52);
+    assert_eq!(clocks(&mut screen, &[0x4000_00ff, 0, 5 << 16 | 50]), 60);
 }

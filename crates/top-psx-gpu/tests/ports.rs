@@ -32,7 +32,7 @@ fn send(gpu: &mut Gpu, memory: &mut VideoMemory, words: &[u32]) -> Vec<Vec<u32>>
         loop {
             match gpu.step(memory) {
                 Step::Waiting => break,
-                Step::Taken => {}
+                Step::Taken | Step::Worked(_) => {}
                 Step::Draw(packet) => drawn.push(packet.words().to_vec()),
             }
         }

@@ -27,13 +27,13 @@ use top_time::{PsxTimebase, Time};
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
     beam::Beam,
-    board::{PART, generation, identity, timebase},
+    board::{LONGEST_DRAWING, PART, generation, identity, timebase},
     machine::Machine,
     output::Sound,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PXBD";
-const BOARD_VERSION: u16 = 2;
+const BOARD_VERSION: u16 = 3;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"PlayStation; 2 MiB RAM, 1 KiB scratchpad, 1 MiB video RAM, 512 KiB sound RAM, 512 KiB firmware, CD drive, two memory card slots";
 /// Memory starts at zero.
@@ -213,6 +213,9 @@ struct BoardScalars {
     stopped: u32,
     #[id(12)]
     next_window: u32,
+    /// Clocks left of the drawn commands.
+    #[id(13)]
+    drawing: u32,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -365,6 +368,7 @@ impl Machine {
                 beam: board.beam,
                 stopped: board.stopped,
                 next_window: board.next_window,
+                drawing: board.drawing,
             },
             cpu: *self.cpu.snapshot(),
             geometry: self.geometry.0.snapshot(),
@@ -470,6 +474,7 @@ impl Stateful for Machine {
         board.beam = s.board.beam;
         board.stopped = s.board.stopped;
         board.next_window = s.board.next_window;
+        board.drawing = s.board.drawing;
         board.controller = s.front.port;
         board.front.set_lines(s.front.lines);
         board.reset_held = s.front.reset_held;
@@ -495,6 +500,9 @@ impl Stateful for Machine {
             && s.board.window <= LONGEST_WINDOW
             && s.board.stopped < LONGEST_STOP
             && s.board.next_window <= LONGEST_WINDOW
+            && s.board.drawing <= LONGEST_DRAWING
+            // The chip is held while there is drawing time left.
+            && (s.board.drawing > 0) == s.gpu.busy()
             // The window opens when the stop ends.
             && (s.board.stopped == 0 || s.board.window == 0)
             && s.board.beam.is_valid(now, time)

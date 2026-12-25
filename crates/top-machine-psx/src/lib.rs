@@ -49,7 +49,13 @@
 //!    burst, a window of a chopped burst, a block, or a list node. While the
 //!    processor window of a chopped burst is open no channel runs
 //!    (`choice`).
-//! 9. **Drawing takes no time** (U-4521).
+//! 9. **Drawing.** A command changes video memory at once and then holds the
+//!    graphics chip for its time (`top_psx_gpu`, note 26). Until then both
+//!    ready bits and the DMA request are off, so a command list goes on only
+//!    when the chip is free. Programs rely on that: they change a list while
+//!    the chip still draws the start of it. A word that finds the queue full
+//!    lets the chip take the oldest one early, and the times add up
+//!    (`choice`, U-4521).
 //! 10. **Unused addresses** of the I/O page read zero and ignore stores
 //!     (`single-source (Mednafen)` \[2], U-4582).
 //! 11. **CD controller version.** Each main board gets one of the versions

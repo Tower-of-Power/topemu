@@ -306,6 +306,78 @@ fn a_command_list_fills_the_picture() {
     assert_eq!(ram_word(&machine, 0x100) & 8, 8);
 }
 
+/// Starts a list whose first node draws the whole screen in one colour, and
+/// goes on to a node at `0x3000`.
+fn start_screen_list(program: &mut Program) {
+    program.store(0x8000_2000, 0x0500_3000);
+    for (address, word) in
+        (0x8000_2004..)
+            .step_by(4)
+            .zip([0x2800_00ff, 0, 640, 480 << 16, 480 << 16 | 640])
+    {
+        program.store(address, word);
+    }
+    program.store(0x1f80_1810, 0xe300_0000);
+    program.store(0x1f80_1810, 0xe400_0000 | 479 << 10 | 639);
+    program.store(0x1f80_1814, 0x0400_0002);
+    program.store(0x1f80_10f0, 0x0000_0800);
+    program.store(0x1f80_10a0, 0x0000_2000);
+    program.store(0x1f80_10a8, 0x0100_0401);
+}
+
+/// Clocks of that drawing: half a clock for each pixel and more.
+const SCREEN: u64 = 640 * 480 / 2;
+/// Both ready bits and the DMA request of the chip's status.
+const READY: u32 = 1 << 28 | 1 << 26 | 1 << 25;
+
+#[test]
+fn a_list_waits_until_the_chip_has_drawn() {
+    // The second node has no link yet when the list starts. A program that
+    // writes it while the chip draws the first one is in time.
+    let mut program = Program::start();
+    start_screen_list(&mut program);
+    program.store(0x8000_3000, LIST_END);
+    let mut machine = program.run();
+    let busy = |machine: &Machine| machine.board().dma.channel(top_psx::Device::Gpu).busy();
+    assert!(busy(&machine));
+    assert_eq!(machine.board().gpu().read_status() & READY, 0);
+    let start = machine.board().clock();
+    while busy(&machine) {
+        machine.step().unwrap();
+        assert!(machine.board().clock() < start + 2 * SCREEN);
+    }
+    assert!(machine.board().clock() > start + SCREEN - 1_000);
+    let channel = machine.board().dma.channel(top_psx::Device::Gpu);
+    assert_eq!(channel.madr(), LIST_END);
+    assert_eq!(machine.board().gpu().read_status() & READY, READY);
+}
+
+#[test]
+fn words_for_a_drawing_chip_are_not_lost() {
+    let mut program = Program::start();
+    start_screen_list(&mut program);
+    program.store(0x8000_3000, LIST_END);
+    // Twenty dots of two words each, more than the queue holds.
+    for column in 0..20 {
+        program.store(0x1f80_1810, 0x6800_ff00);
+        program.store(0x1f80_1810, column);
+    }
+    let mut machine = program.run();
+    machine.run(2 * SCREEN).unwrap();
+    for column in 0..20 {
+        assert_eq!(machine.board().video_memory().get(column), 0x03e0);
+    }
+    assert!(!machine.board().gpu().busy());
+
+    // A reset of the chip ends the drawing.
+    let mut program = Program::start();
+    start_screen_list(&mut program);
+    program.store(0x1f80_1814, 0);
+    let machine = program.run();
+    assert!(!machine.board().gpu().busy());
+    assert_eq!(machine.board().drawing, 0);
+}
+
 #[test]
 fn a_list_that_leaves_ram_ends_in_a_bus_error() {
     let mut program = Program::start();

@@ -163,10 +163,7 @@ impl Board {
     fn give(&mut self, device: Device, word: u32) {
         match device {
             Device::MdecIn => self.mdec.write_data(word),
-            Device::Gpu => {
-                self.gpu.write_port0(word);
-                self.run_gpu();
-            }
+            Device::Gpu => self.write_gpu(word),
             Device::Spu => self.spu.dma_write(word, &mut self.sound_memory),
             Device::MdecOut | Device::Cdrom | Device::Expansion | Device::OrderingTable => {}
         }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video memory, the fill and the copies (crate header, notes 5 to 8).
 
+use crate::timing;
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 /// Pixels of one line of video memory.
@@ -85,8 +86,9 @@ pub(crate) fn write(memory: &mut VideoMemory, at: usize, value: u16, rule: MaskR
     memory.set(at, if rule.set { value | MASK } else { value });
 }
 
-/// Fills an area (note 5). The arguments are the three command words.
-pub(crate) fn fill(memory: &mut VideoMemory, colour: u32, corner: u32, size: u32) {
+/// Fills an area (note 5) and returns the clocks it takes. The arguments are
+/// the three command words.
+pub(crate) fn fill(memory: &mut VideoMemory, colour: u32, corner: u32, size: u32) -> u32 {
     let value = colour15(colour);
     let left = corner & 0x3f0;
     let top = corner >> 16 & 0x1ff;
@@ -97,17 +99,19 @@ pub(crate) fn fill(memory: &mut VideoMemory, colour: u32, corner: u32, size: u32
             memory.set(index(x, y), value);
         }
     }
+    timing::fill(width, height)
 }
 
-/// Copies an area inside video memory (notes 6 to 8). The arguments are
-/// the three parameter words.
-pub(crate) fn copy(memory: &mut VideoMemory, from: u32, to: u32, size: u32, rule: MaskRule) {
+/// Copies an area inside video memory (notes 6 to 8) and returns the clocks
+/// it takes. The arguments are the three parameter words.
+pub(crate) fn copy(memory: &mut VideoMemory, from: u32, to: u32, size: u32, rule: MaskRule) -> u32 {
     let mut source = Transfer::new(from, size);
     let mut target = Transfer::new(to, size);
     while let (Some(read), Some(at)) = (source.advance(), target.advance()) {
         let value = memory.get(read);
         write(memory, at, value, rule);
     }
+    timing::copy(source.width.into(), source.height.into())
 }
 
 /// An area being copied, with the position of the next pixel.

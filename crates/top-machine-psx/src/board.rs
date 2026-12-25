@@ -18,7 +18,7 @@ use top_psx::{
     translate,
 };
 use top_psx_cdc::{Area, Cdc, Controller, Identity, Loaded, SectorMemory};
-use top_psx_gpu::{Generation, Gpu, Step, VideoMemory};
+use top_psx_gpu::{Generation, Gpu, QUEUE_WORDS, Step, VideoMemory};
 use top_psx_spu::{SoundMemory, Spu};
 use top_r3000::{Bus, BusFault, Width};
 use top_state::{MemBlock, MemClass, MemId};
@@ -43,6 +43,10 @@ const INTERNAL_LOAD: u32 = 3;
 /// Extra clocks of the first word an instruction fetches, and of the next.
 const RAM_FETCH: u32 = 4;
 const RAM_FETCH_NEXT: u32 = 1;
+
+/// The most drawing time that adds up (crate note 9): about a second, more
+/// than any program that ever waits for the chip gives it.
+pub(crate) const LONGEST_DRAWING: u32 = 0x0200_0000;
 
 /// Names of the memories in the saved state (ADR-0053 §3).
 const RAM_ID: MemId = MemId {
@@ -144,6 +148,9 @@ pub struct Board {
     /// window that opens after it.
     pub(crate) stopped: u32,
     pub(crate) next_window: u32,
+    /// Clocks left of the commands the graphics chip has drawn (crate
+    /// note 9). It is held exactly while there are any.
+    pub(crate) drawing: u32,
     pub(crate) sound: Sound,
     /// Output not handed out yet. Not part of the state: the kernel run
     /// empties it after each part of a step.
@@ -265,6 +272,7 @@ impl Board {
             window: 0,
             stopped: 0,
             next_window: 0,
+            drawing: 0,
             sound: Sound::new(),
             frames: Vec::new(),
             picture: Picture::default(),
@@ -449,6 +457,7 @@ impl Board {
         self.window = 0;
         self.stopped = 0;
         self.next_window = 0;
+        self.drawing = 0;
         self.step_drive(0);
         self.sync_interrupts();
     }
@@ -511,7 +520,12 @@ impl Board {
                 .min(to_sample as u32)
                 .min(self.drive.wait(&self.cdc).unwrap_or(u32::MAX).max(1))
                 .min(self.controller.wait().unwrap_or(u32::MAX).max(1))
-                .min(self.front.wait().unwrap_or(u32::MAX).max(1));
+                .min(self.front.wait().unwrap_or(u32::MAX).max(1))
+                .min(if self.drawing > 0 {
+                    self.drawing
+                } else {
+                    u32::MAX
+                });
             self.round(round);
             left -= round;
         }
@@ -591,6 +605,7 @@ impl Board {
         }
 
         self.mdec.step(clocks);
+        self.step_drawing(clocks);
         self.window = self.window.saturating_sub(clocks);
         self.sync_interrupts();
     }
@@ -623,11 +638,45 @@ impl Board {
 
     /// Lets the graphics chip work until it waits (crate note 9).
     pub(crate) fn run_gpu(&mut self) {
-        loop {
-            match self.gpu.step(&mut self.video_memory) {
-                Step::Waiting => break,
-                Step::Taken => {}
-                Step::Draw(packet) => self.gpu.draw(&packet, &mut self.video_memory),
+        while self.step_gpu() {}
+    }
+
+    /// Lets the graphics chip take one word. A command acts at once and then
+    /// holds the chip for its time. Returns whether a word was taken.
+    fn step_gpu(&mut self) -> bool {
+        let clocks = match self.gpu.step(&mut self.video_memory) {
+            Step::Waiting => return false,
+            Step::Taken => 0,
+            Step::Worked(clocks) => clocks,
+            Step::Draw(packet) => {
+                self.gpu.draw(&packet, &mut self.video_memory);
+                self.gpu.drawing_clocks(&packet)
+            }
+        };
+        self.drawing = (self.drawing + clocks).min(LONGEST_DRAWING);
+        self.gpu.set_busy(self.drawing > 0);
+        true
+    }
+
+    /// Writes a command word. If it finds the queue full behind a command
+    /// that still takes time, the chip takes the oldest word early, so that
+    /// none is lost, and the time adds up (crate note 9).
+    pub(crate) fn write_gpu(&mut self, word: u32) {
+        if self.gpu.busy() && usize::from(self.gpu.queued()) == QUEUE_WORDS {
+            self.gpu.set_busy(false);
+            self.step_gpu();
+        }
+        self.gpu.write_port0(word);
+        self.run_gpu();
+    }
+
+    /// Lets the time of the drawn commands pass.
+    fn step_drawing(&mut self, clocks: u32) {
+        if self.drawing > 0 {
+            self.drawing = self.drawing.saturating_sub(clocks);
+            if self.drawing == 0 {
+                self.gpu.set_busy(false);
+                self.run_gpu();
             }
         }
     }
@@ -784,11 +833,13 @@ impl Board {
             }
             Region::Gpu(offset) => {
                 if offset & 4 == 0 {
-                    self.gpu.write_port0(shifted(offset));
+                    self.write_gpu(shifted(offset));
                 } else {
                     self.gpu.write_port1(shifted(offset));
+                    if !self.gpu.busy() {
+                        self.drawing = 0;
+                    }
                 }
-                self.run_gpu();
             }
             Region::Mdec(offset) => {
                 if offset & 4 == 0 {

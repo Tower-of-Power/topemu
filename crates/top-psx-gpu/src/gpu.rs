@@ -6,6 +6,7 @@ use crate::framing::{Framing, Role};
 use crate::pixel::Canvas;
 use crate::raster;
 use crate::setup::Primitive;
+use crate::timing::{self, Area};
 use crate::vram::{self, MaskRule, Transfer, VideoMemory};
 use crate::{PACKET_WORDS, QUEUE_WORDS};
 use top_state::{StateError, pod_struct};
@@ -193,6 +194,9 @@ pub enum Step {
     Waiting,
     /// One word was taken.
     Taken,
+    /// One word was taken and completed a fill or a copy inside video memory,
+    /// which takes this many clocks.
+    Worked(u32),
     /// One word was taken and completed a drawing command, which the owner
     /// has to draw before the next step ([`Gpu::draw`]).
     Draw(Packet),
@@ -250,6 +254,12 @@ impl State {
         odd_field: false,
         odd_line: false,
     };
+
+    /// Whether a command holds the chip.
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        self.busy
+    }
 }
 
 impl Default for State {
@@ -327,6 +337,12 @@ impl Gpu {
     #[must_use]
     pub const fn queued(&self) -> u8 {
         self.s.queue_count
+    }
+
+    /// Whether a command holds the chip.
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        self.s.busy
     }
 
     /// Holds or releases the chip while a command takes time.
@@ -418,6 +434,20 @@ impl Gpu {
         }
     }
 
+    /// The clocks a drawing command holds the chip (note 26).
+    #[must_use]
+    pub fn drawing_clocks(&self, packet: &Packet) -> u32 {
+        let environment = &self.s.environment;
+        let primitive = self.primitive(packet);
+        let area = Area {
+            first: environment.first_corner(),
+            last: environment.last_corner(),
+        };
+        let reads = primitive.paint.blend.is_some() || environment.mask_rule().check;
+        let command = (packet.words[0] >> 24) as u8;
+        timing::drawing(&primitive, command, &area, reads)
+    }
+
     /// Runs a command whose words are all in the packet.
     fn execute(&mut self, command: u8, memory: &mut VideoMemory) -> Step {
         let [first, second, third, fourth, ..] = self.s.packet.words;
@@ -438,8 +468,7 @@ impl Gpu {
             3 => Step::Draw(self.s.packet),
             4 => {
                 let rule = self.s.environment.mask_rule();
-                vram::copy(memory, second, third, fourth, rule);
-                Step::Taken
+                Step::Worked(vram::copy(memory, second, third, fourth, rule))
             }
             6 => {
                 self.s.download = Transfer::new(second, third);
@@ -447,7 +476,7 @@ impl Gpu {
             }
             _ => {
                 match command {
-                    0x02 => vram::fill(memory, first, second, third),
+                    0x02 => return Step::Worked(vram::fill(memory, first, second, third)),
                     0x1f => self.s.request = true,
                     _ => self.set_environment(first),
                 }
@@ -523,7 +552,8 @@ impl Gpu {
     }
 
     /// Empties the queue and drops the open command and both CPU copies.
-    /// That the copies stop too is a `choice`.
+    /// That the copies stop too, and that a command that still takes time
+    /// lets the chip go, is a `choice`.
     const fn clear_queue(&mut self) {
         self.s.queue_head = 0;
         self.s.queue_count = 0;
@@ -532,6 +562,7 @@ impl Gpu {
         self.s.packet = Packet::EMPTY;
         self.s.upload = Transfer::NONE;
         self.s.download = Transfer::NONE;
+        self.s.busy = false;
     }
 
     /// Latches a register for port 0 reads (note 10).
