@@ -317,10 +317,17 @@ impl A7800Session {
         let history = self.states.history.as_mut();
         let history = history.ok_or(StateError::Unsupported)?;
         let picture = history.rewind(&mut self.system, fields)?;
-        self.detach_divergent_battery();
         self.integrity_gate.invalidate_cold_boot();
-        self.detach_divergent_hsc();
         self.after_restore();
+        self.confirm_battery();
+        self.confirm_hsc();
+        if self
+            .system
+            .a7800_boundary()
+            .is_some_and(|b| b.reason != top_core::a7800::FrameEnd::Atari2600HandOff)
+        {
+            self.confirm_eeprom();
+        }
         // A damaged picture loses only itself: the machine state is intact.
         self.picture = picture
             .and_then(|stored| Picture::restore(&stored).ok())
