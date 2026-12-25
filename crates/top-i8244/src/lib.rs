@@ -21,7 +21,7 @@
 //! these custom parts. Two enthusiast documents \[1]\[2] describe the
 //! registers and one blog post \[3] measured the beam registers. Where they
 //! are silent the behaviour of the reference emulator MAME \[5] is the
-//! contract, compared against the second voice O2Hawk \[6]; confidence
+//! contract, compared against the second voice `O2Hawk` \[6]; confidence
 //! levels follow `docs/process/CLEAN-ROOM.md` (`consensus` when \[5] and
 //! \[6] agree, `single-source (MAME)` when they differ or only \[5] models
 //! a rule, `hw-measured` for \[3]). Everything is described here in our own
@@ -224,7 +224,7 @@
 //!    `:463-764` (objects and collisions), `:772-835` (sound), and the
 //!    driver notes in `src/mame/philips/odyssey2.cpp:54-120` and palette
 //!    at `:269-290`. Read for behaviour; no code was taken.
-//! 6. O2Hawk in BizHawk at commit
+//! 6. `O2Hawk` in `BizHawk` at commit
 //!    `b477505714cbfb0656f2022e3c904c007dbe2ab1`:
 //!    `src/BizHawk.Emulation.Cores/Consoles/Magnavox/Odyssey2/PPU.cs:5-11`
 //!    (status and IRQ notes), `:61-412` (registers, tick, blanking,
