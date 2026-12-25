@@ -276,6 +276,29 @@ fn the_channel_f_page_shows_both_controllers_and_the_panel() {
 }
 
 #[test]
+fn the_nintendo_64_page_shows_four_controllers_and_the_console() {
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("declared-n64");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::N64);
+    let page = app.controls_page();
+    let titles: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Controller port 1",
+            "Controller port 2",
+            "Controller port 3",
+            "Controller port 4",
+            "Console"
+        ]
+    );
+    for port in &page.ports[..4] {
+        assert!(port.rows.iter().all(|row| row.controller.is_some()));
+    }
+}
+
+#[test]
 fn a_declared_row_takes_a_stick_a_key_and_a_stick_button() {
     use top_host_api::controls::{Axis, Side};
     use top_runtime::input::{Button, edit::HostMove};

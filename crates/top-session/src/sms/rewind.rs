@@ -2,15 +2,15 @@
 //! Rewind history of a single Master System, Game Gear, SG-1000 or SC-3000.
 
 use alloc::sync::Arc;
-use top_core::sms::{SmsExt, SmsStateExt};
+use top_core::sms::{SmsExt, SmsMachine};
 use top_host_api::{FieldInfo, FrameRef, StateError};
 
 use crate::{
-    HostedRewindPicture, RewindCapture, RewindResult, SmsSession, hosted_rewind::StoredPicture,
-    rewind::Ring, state::positional_error,
+    HostedRewindPicture, RewindCapture, RewindResult, SmsSession, history::History,
+    hosted_rewind::StoredPicture,
 };
 
-pub(crate) type SmsRing = Ring<StoredPicture<FieldInfo>>;
+pub(crate) type SmsHistory = History<SmsMachine, StoredPicture<FieldInfo>>;
 
 impl SmsSession {
     /// Set the byte and older-cut limits. Refuses limits that cannot hold one
@@ -23,12 +23,11 @@ impl SmsSession {
             self.disable_rewind();
             return false;
         }
-        let fields = fields.min(usize::MAX - 1);
         let rewind = &mut self.staging.states.rewind;
-        if let Some(ring) = rewind {
-            ring.resize_limits(bytes, fields);
+        if let Some(history) = rewind {
+            history.set_limits(bytes, fields);
         } else {
-            *rewind = Some(Ring::new(bytes, fields));
+            *rewind = Some(History::new(&self.system, bytes, fields));
         }
         true
     }
@@ -38,8 +37,8 @@ impl SmsSession {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.staging.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.forget();
         }
     }
 
@@ -50,7 +49,7 @@ impl SmsSession {
             .states
             .rewind
             .as_ref()
-            .map_or(0, |ring| ring.available(self.cut()))
+            .map_or(0, |history| history.available(self.cut()))
     }
 
     /// Retained cuts, their bytes, and whether the byte limit has shortened
@@ -61,7 +60,7 @@ impl SmsSession {
             .states
             .rewind
             .as_ref()
-            .map_or((0, 0, false), Ring::usage)
+            .map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current field cut once, with the picture shown at it.
@@ -79,7 +78,7 @@ impl SmsSession {
                 .states
                 .rewind
                 .as_ref()
-                .is_none_or(|ring| ring.ends_at(cut))
+                .is_none_or(|history| history.ends_at(cut))
         {
             return Ok(None);
         }
@@ -95,17 +94,10 @@ impl SmsSession {
             };
             Arc::new(StoredPicture::new(Arc::new(pixels), info))
         });
-        let len = self.positional_len();
-        let states = &mut self.staging.states;
-        let Some(ring) = &mut states.rewind else {
+        let Some(history) = &mut self.staging.states.rewind else {
             return Ok(None);
         };
-        ring.capture(
-            &mut self.system,
-            &mut states.scratch,
-            (cut.edge / field_ticks, len),
-            picture,
-        )
+        history.capture(&mut self.system, picture)
     }
 
     /// Accept a compressed capture while its branch and entry are live.
@@ -114,7 +106,7 @@ impl SmsSession {
             .states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
     /// Move to an older cut and drop the newer ones. Palette locks stay, and
@@ -126,14 +118,9 @@ impl SmsSession {
         self.integrity_gate
             .check()
             .map_err(|_| StateError::Refused)?;
-        let cut = self.cut();
-        let states = &mut self.staging.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let (_, picture) = ring.restore_cut(cut, fields, |bytes| {
-            self.system
-                .sms_decode(bytes, &mut states.scratch)
-                .map_err(positional_error)
-        })?;
+        let history = self.staging.states.rewind.as_mut();
+        let history = history.ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.system, fields)?;
         self.integrity_gate.invalidate_cold_boot();
         self.port_movie = None;
         self.staging.eyes.clear();

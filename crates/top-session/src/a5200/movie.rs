@@ -394,8 +394,7 @@ impl A5200Session {
         }) {
             return Err(StateError::Invalid);
         }
-        self.staging.rewind.clear();
-        self.staging.rewind_capacity = 0;
+        self.staging.rewind = None;
         self.staging.playback = Some(Playback { movie, cursor: 0 });
         if verify {
             self.staging.memory.clear_freezes();

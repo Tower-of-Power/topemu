@@ -23,6 +23,12 @@ pub mod vb {
 pub mod channelf {
     pub use top_core::channelf::{Firmware, Image, ImageError, Model, load_cartridge};
 }
+/// The Nintendo 64 cartridge image and its header, shared by every host.
+pub mod n64 {
+    pub use top_cart::n64::{
+        DeclaredSave, Television, declared_save, in_console_order, television,
+    };
+}
 /// Atari 5200 resolver and mounted cartridge, shared by every host.
 pub mod a5200 {
     pub use top_cart::a5200::{

@@ -40,7 +40,10 @@ pub struct JagCheckpoint {
     save_policy: u8,
 }
 
-struct Journal {
+/// The queued inputs and the open field of a cut, which the machine's state
+/// does not hold.
+#[derive(Clone)]
+pub(super) struct Journal {
     events: InputQueue,
     field: Option<FieldRun>,
     save_policy: u8,
@@ -163,12 +166,6 @@ impl JagSession {
         }
     }
 
-    /// The in-memory image of this cut, in a buffer that a caller can reuse.
-    pub(super) fn write_positional(&self, bytes: &mut Vec<u8>) -> Result<(), StateError> {
-        bytes.clear();
-        self.append_positional(&self.journal_bytes()?, bytes)
-    }
-
     fn append_positional(&self, journal: &[u8], bytes: &mut Vec<u8>) -> Result<(), StateError> {
         let machine = self.system.jag_positional_len();
         bytes.reserve(journal.len() + machine + 8);
@@ -213,7 +210,7 @@ impl JagSession {
         bytes: &[u8],
     ) -> Result<(), StateError> {
         self.load_image(context, bytes, context == StateContext::Netplay, None)?;
-        self.history.clear();
+        self.forget_rewind();
         Ok(())
     }
 
@@ -283,11 +280,30 @@ impl JagSession {
                 })?;
         }
 
+        self.follow(journal, force_private);
+        Ok(())
+    }
+
+    pub(super) fn journal(&self) -> Journal {
+        Journal {
+            events: self.events.clone(),
+            field: self.field,
+            save_policy: self.save_policy(),
+        }
+    }
+
+    /// The machine is at another cut, and this is the session's part of it.
+    pub(super) fn follow(&mut self, journal: Journal, force_private: bool) {
         self.restored(journal.save_policy, force_private);
         self.events = journal.events;
         self.field = journal.field;
         self.video.invalidate_prefix();
-        Ok(())
+    }
+
+    pub(super) fn forget_rewind(&mut self) {
+        if let Some(history) = &mut self.history {
+            history.forget();
+        }
     }
 
     fn save_policy(&self) -> u8 {
@@ -419,7 +435,7 @@ impl JagSession {
         self.field = checkpoint.field;
         self.video = checkpoint.video.checkpoint();
         self.playback.clone_from(&checkpoint.playback);
-        self.history.clear();
+        self.forget_rewind();
         Ok(())
     }
 

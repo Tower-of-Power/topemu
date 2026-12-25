@@ -293,6 +293,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // a card belongs to one console at a time (ADR-0070 O4).
             self.close()?;
         }
+        let n64 = top_content::Family::N64;
+        if staged.family == n64 && self.game.as_ref().is_some_and(|game| game.family == n64) {
+            // The same holds for the Controller Paks of every Nintendo 64 game.
+            self.close()?;
+        }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
         let compare_span = staged.trace.step("compare_conflict");
