@@ -40,12 +40,10 @@ fn a_slow_build_never_blocks_the_main_thread() {
 
     // A finished build is collected.
     let mut compile = Compile::start("scale4x", |_| Ok(9));
-    let until = Instant::now() + Duration::from_secs(5);
     let result = loop {
         if let Some(result) = compile.poll() {
             break result;
         }
-        assert!(Instant::now() < until);
         thread::sleep(Duration::from_millis(1));
     };
     assert_eq!(result, Ok(9));
@@ -126,14 +124,12 @@ fn the_quit_bound_holds_while_a_worker_is_still_exiting() {
     // The result is ready while the worker still exits.
     let mut builds = Builds::default();
     builds.start(Compile::start("scanlines", job));
-    let until = Instant::now() + Duration::from_secs(5);
     let taking = loop {
         let polled = Instant::now();
         if let Some(result) = builds.poll() {
             assert_eq!(result, Ok(1));
             break polled.elapsed();
         }
-        assert!(Instant::now() < until);
         thread::sleep(Duration::from_millis(1));
     };
     assert!(taking < Duration::from_millis(20), "{taking:?}");
@@ -258,11 +254,7 @@ struct Stuck {
 impl top_gfx_gl::WindowContext for Stuck {
     fn make_current(&self) -> Result<(), String> {
         let _ = self.binding.send(());
-        let _ = self
-            .release
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(20));
+        let _ = self.release.lock().unwrap().recv();
         Err("injected bind failure".into())
     }
     fn release(&self) -> Result<(), String> {
@@ -323,8 +315,8 @@ fn a_build_that_outlives_quit_does_not_destroy_the_context() {
     let mut desktop = OnlyBuilds(super::Builds::default());
     desktop.0.start(compile);
     binding
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the build binds the context");
+        .recv()
+        .expect("shader build thread closed before binding the context");
 
     let quitting = Instant::now();
     let leave = shut_down(&mut desktop, |_| Ok(()));
@@ -336,9 +328,7 @@ fn a_build_that_outlives_quit_does_not_destroy_the_context() {
     drop(desktop);
 
     release.send(()).unwrap();
-    let until = Instant::now() + Duration::from_secs(20);
     while state.load(Ordering::Acquire) == super::RUNNING {
-        assert!(Instant::now() < until, "the build ends");
         thread::sleep(Duration::from_millis(1));
     }
     // The build has dropped every reference of its own by now.

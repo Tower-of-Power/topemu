@@ -81,9 +81,13 @@
 //!
 //! `err_flag` is valid only after a call documented to set it; any other call may change it (p. 5). The
 //! manual says 0 means no error and any other value an error (pp. 5, 8). It also tells programs to add their
-//! own timeout, because a call can wait for ever after an unhandled error (p. 5). The 4.05 release
-//! notes say the sense changed in that release without giving the values. The trace therefore shows
-//! the raw value (U-3760).
+//! own timeout, because a call can wait for ever after an unhandled error (p. 5).
+//!
+//! The installed code writes the word at `$3E00` when a call waits for the drive \[10\]. Revision 2.0
+//! writes 1 for an error reply and 0 otherwise, as the manual says. Revision 4.05, the retail one,
+//! writes **0 when the high byte of the reply is `$04` and 1 for any other reply**. That is the
+//! changed sense in the release notes \[4\]. A pause whose good reply is `$0400` therefore leaves 0 too. The
+//! trace shows the raw value, because the sense depends on the revision (U-3760).
 //!
 //! ### Order of calls
 //!
@@ -103,6 +107,8 @@
 //! | Circular buffer | no | no | yes |
 //!
 //! The interrupt code runs only while a GPU main program is running, and that program sets the stack in R31.
+//!
+//! `CD_osamp` sends `$7001`, `$7002` or `$7003` for 0, 1 and 2, and `$7003` for anything above \[10\].
 //!
 //! ### Read calls
 //!
@@ -128,6 +134,40 @@
 //! - `CD_ptr` returns one longword before the buffer when nothing has arrived. The pointer moves in
 //!   steps whose size depends on the revision (p. 11). A1 is 0 when there was no error (claim 14).
 //! - Recovery from a read error is single speed, double speed, then the read again (p. 8).
+//! - The time code is binary: the sample \[8\] passes `$010737` for 01:07:55.
+//!
+//! ### The data path in revision 4.05
+//!
+//! Read in the installed code \[10\], except where a sample or the manual is cited. The BIOS sets up
+//! the whole interrupt path. The title supplies a running GPU program and an interrupt stack in R31, and must load that program **before** the init call, which would otherwise lose its vector \[8\].
+//!
+//! 1. **Init call.** It stores A0 at `$3074`, writes a jump into the block at the GPU's vector for
+//!    interrupt 1 (`$F03010`), copies the code to A0, and sets that interrupt's enable (bit 5) in `G_FLAGS`
+//!    without changing the other bits. The byte at `$3072` records the variant: 0, 1 for `CD_initf`,
+//!    `$FF` for `CD_initm`.
+//! 2. **Data read.** `CD_read` turns off Butch's interrupts and FIFO feed, writes `$0101` to `JINTCTRL`
+//!    (external interrupt on, its latch cleared, every other source off), fills in the block, empties the
+//!    FIFO, then enables Butch's master and reply interrupts (bits 0 and 5) and sends the seek.
+//! 3. **Found reply.** The interrupt code takes the reply. If bit 10 is set, an error, it stops
+//!    there and no data follows. Otherwise it replaces the reply interrupt with the FIFO
+//!    half-full one (bit 1) and turns the FIFO feed on.
+//! 4. **Data.** Each FIFO interrupt moves 32 bytes, reading `$DFFF24` and `$DFFF28` in turn, and
+//!    advances the write position first. It ends by writing `$0101` to `JINTCTRL` again.
+//! 5. **Read error.** When `BUTCH` bit 14 is set, the current position goes to the block's
+//!    error field and the transfer continues.
+//! 6. **End.** When the position has passed the end address, the code clears Butch's master enable and still
+//!    moves that last batch. This is why data can land past A1. No reply or
+//!    flag reports the end: a title polls `CD_ptr` \[8\]. `CD_uread` only turns the FIFO feed off.
+//!
+//! The block starts with data, and code follows. `CD_ptr` returns the first and the third long.
+//!
+//! | Offset | Content |
+//! |---|---|
+//! | +0 | Address of the last long written, at first one long before the buffer |
+//! | +4 | End address, from A1 |
+//! | +8 | Position at the last read error, or 0 |
+//! | +12 | `CD_initm`: marker longs still to match, 16 at first, 0 once found |
+//! | +16 | `CD_initm`: the marker, from D1 |
 //!
 //! ### Table of contents
 //!
@@ -169,7 +209,7 @@
 //!   another call is separate, and a jump past the table is not seen.
 //! - A cartridge program on a machine with a CD unit can own `$3000`, so the raw version word is kept
 //!   with each call (U-3761).
-//! - `err_flag` is kept as the raw longword at `$3E00` (U-3760, U-3895).
+//! - `err_flag` is kept as the raw longword at `$3E00`. The flag is its high word (U-3760).
 //!
 //! ### Claims, citations and confidence
 //!
@@ -206,19 +246,18 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-3760 — Meaning of `err_flag` in each revision.
+//! - U-3760 — Meaning of `err_flag` in the revisions between 2.0 and 4.05.
 //! - U-3761 — Version format, late slots in revision 2, and how to tell that the BIOS is resident.
 //! - U-3762 — Preserved registers and undocumented waits.
 //! - U-3763 — Retail BIOS against the developer revisions.
 //! - U-3764 — VLM and audio player state.
-//! - U-3895 — Width of `err_flag`.
-//! - U-3896 — Number format of the time code in `CD_read`.
+//! - U-3898 — Details of the GPU transfer that no source states.
 //!
 //! ## References
 //!
 //! Provenance: the author of this specification read \[1\] to \[9\], which include original vendor
-//! source and one emulator's high-level replacement. The author of the code in this module read none
-//! of \[2\] to \[9\] and worked from this text.
+//! source and one emulator's high-level replacement. The author of the code in this module added the
+//! data path from \[8\] and \[10\] after writing the code.
 //!
 //! \[1\] Atari, *Jaguar CD-ROM*, 15 June 1995, scan in
 //! [`asterick/jag-docs`](https://github.com/asterick/jag-docs/tree/6feed689e189c7462edf57c77671183f2add5eb9)
@@ -239,6 +278,10 @@
 //! \[8\] Atari CD read sample, same commit as \[2\], `jaguar/cdrom/cd_samp.s`.
 //!
 //! \[9\] Controlled boot script, same commit as \[2\], `jaguar/cdboot/cdgo.db` (comment on the time code in D0).
+//!
+//! \[10\] Installed code of revisions 4.05 and 2.0, same commit as \[2\], disassembled: `jaguar/cdrom/cdbios45.tx`
+//! (`$3078`, `$3310`, `$3506`, `$3544`, `$35BE`–`$3740`, interrupt code from `$30EA` and `$3382`) and
+//! `jaguar/cdrom/cd_bios.20/CDBIOS20.TX` (`$3218`).
 
 use alloc::vec::Vec;
 

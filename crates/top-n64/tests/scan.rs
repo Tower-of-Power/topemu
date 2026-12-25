@@ -16,6 +16,8 @@ const BYTES: usize = 0x1_0000;
 /// Main memory of 64 KiB; the rest reads zero.
 struct Memory {
     halves: Vec<(u16, u8)>,
+    /// It has a fast way for halfwords in a row.
+    fast: bool,
 }
 
 impl TextureSource for Memory {
@@ -28,6 +30,15 @@ impl Dram for Memory {
     fn read_half(&mut self, address: u32) -> (u16, u8) {
         let index = address as usize / 2;
         self.halves.get(index).copied().unwrap_or_default()
+    }
+
+    fn read_halves(&mut self, address: u32, halves: &mut [(u16, u8)]) -> bool {
+        let index = address as usize / 2;
+        let found = self.halves.get(index..index + halves.len());
+        if let Some(found) = found.filter(|_| self.fast) {
+            halves.copy_from_slice(found);
+        }
+        self.fast && found.is_some()
     }
 
     fn write_half(&mut self, address: u32, value: u16, hidden: u8) {
@@ -210,7 +221,7 @@ fn matches_the_reference() {
                 (value, ninth)
             })
             .collect();
-        let mut memory = Memory { halves };
+        let mut memory = Memory { halves, fast: true };
 
         let bits = random.next();
         let (deep, mode) = (case >> 1 & 1, case >> 2 & 3);
@@ -247,8 +258,13 @@ fn matches_the_reference() {
         );
         vi.write(Register::Origin as u32, origin);
 
+        // The two ways to read a row show the same.
+        let lines = field(&mut vi, &mut memory);
+        memory.fast = false;
+        assert!(lines == field(&mut vi, &mut memory), "case {case}");
+
         let mut digest = 0xcbf2_9ce4_8422_2325_u64;
-        for dots in &field(&mut vi, &mut memory)[18..42] {
+        for dots in &lines[18..42] {
             for dot in &dots[108..268] {
                 for byte in &dot.to_be_bytes()[1..] {
                     digest = (digest ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
@@ -266,6 +282,7 @@ fn matches_the_reference() {
 fn active_area() {
     let mut memory = Memory {
         halves: vec![(0xffff, 3); BYTES / 2],
+        fast: true,
     };
     let mut vi = picture(ctrl::TYPE_16 | ctrl::AA_MODE, 160, 0x400, 0x400);
     let lines = field(&mut vi, &mut memory);
@@ -295,6 +312,7 @@ fn active_area() {
 fn an_early_replicated_line_repeats_its_first_pixels() {
     let mut memory = Memory {
         halves: vec![(0xffff, 3); BYTES / 2],
+        fast: true,
     };
     // Two dots show one pixel. 32 pixels of 32 bits, and 64 of 16 bits.
     for (depth, copy, limit) in [(ctrl::TYPE_32, 64, 64), (ctrl::TYPE_16, 128, 128)] {
@@ -315,6 +333,7 @@ fn both_fields_use_the_same_line_numbers() {
     // Pins a choice of the model, not a console result: U-5162.
     let mut memory = Memory {
         halves: vec![(0xffff, 3); BYTES / 2],
+        fast: true,
     };
     let mode = ctrl::TYPE_16 | ctrl::AA_MODE | ctrl::SERRATE;
     let mut vi = picture(mode, 160, 0x400, 0x400);
@@ -339,7 +358,7 @@ fn the_position_goes_on_when_registers_change() {
     let halves = (0..BYTES / 2)
         .map(|index| (((index / 16) as u16) << 1 | 1, 3))
         .collect();
-    let mut memory = Memory { halves };
+    let mut memory = Memory { halves, fast: true };
     let mut vi = picture(ctrl::TYPE_16 | ctrl::AA_MODE, 16, 0, 0x400);
     // A scale of zero shows the first pixel of the row on the whole line,
     // and an active area from dot 128 on avoids rule 10.
@@ -369,6 +388,7 @@ fn the_position_goes_on_when_registers_change() {
 fn gamma_dither_changes_the_lowest_bits() {
     let mut memory = Memory {
         halves: vec![(0x8421, 3); BYTES / 2],
+        fast: true,
     };
     let mode = ctrl::TYPE_16 | ctrl::AA_MODE;
     let mut vi = picture(mode | ctrl::GAMMA_DITHER, 160, 0x400, 0x400);

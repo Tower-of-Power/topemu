@@ -667,9 +667,30 @@ fn lid() {
 }
 
 #[test]
+fn the_disc_check_tells_discs_apart() {
+    let rows = [
+        (gdrom(), 1, 0x1F),
+        (mode2(true), 1, 0x1F),
+        (mode2(false), 2, 0),
+    ];
+    for (media, status, expected_byte) in rows {
+        let mut rig = Rig::ready(media);
+        assert!(rig.reply(&[0x70, 0x1F]).is_empty());
+        assert_eq!(rig.place().0, 1);
+        let reply = rig.reply(&[0x71, 0x1F]);
+        assert_eq!(reply.len(), 1012);
+        // Boot ROM record decoder: byte 1 is record length L, byte L - 1 is the decoded byte.
+        let record_len = usize::from(reply[1]);
+        assert!(record_len >= 2 && record_len <= reply.len());
+        assert_eq!(reply[record_len - 1], expected_byte);
+        assert_eq!(rig.place().0, status);
+    }
+}
+
+#[test]
 fn unknown_packets_are_refused() {
     let mut rig = Rig::ready(gdrom());
-    for code in [0x01, 0x32, 0x70, 0x71, 0xFF] {
+    for code in [0x01, 0x32, 0x72, 0xFF] {
         assert_eq!(rig.refused(&[code]), Sense::UNSUPPORTED);
     }
 }

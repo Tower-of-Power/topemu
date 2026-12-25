@@ -158,7 +158,7 @@ pub use disassemble::Instruction;
 pub use exception::{Exception, Vector};
 pub use interlock::{EXCEPTION_CLOCKS, Interlock};
 pub use state::{Delay, Registers};
-pub use step::{CPU_CHUNK, CPU_VERSION, Cpu, Part, Pending, Step};
+pub use step::{CPU_CHUNK, CPU_VERSION, Cpu, IDLE_CLOCKS, Part, Pending, Step};
 pub use tlb::{TLB_ENTRIES, Tlb, TlbEntry, TlbFault, Translation};
 
 /// Address of the first instruction after a cold reset, a soft reset or a

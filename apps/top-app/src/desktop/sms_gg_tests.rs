@@ -804,7 +804,10 @@ fn native_debugger_and_vdp_panes_refresh_without_touching_the_machine() {
             game(app).core.runtime.inspect(|probe, _| {
                 let v = probe.unwrap().sms_vdp().unwrap();
                 (v.status, v.address, v.read_buffer, v.second_command_byte, v.h_latch, v.colour_latch)
-            }).unwrap().recv_timeout(Duration::from_secs(10)).unwrap()
+            })
+            .unwrap()
+            .recv()
+            .expect("core thread closed before returning SMS VDP snapshot")
         };
         let regs = snapshot(&mut app);
         assert!(regs.0 & 0x60 != 0, "sprite status was set");

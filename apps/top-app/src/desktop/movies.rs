@@ -7,7 +7,7 @@
 //! A movie plays on the running game's cartridge, which starts again as the
 //! machine of the manifest and without the player's save file.
 use std::{
-    fs, io,
+    io,
     path::Path,
     sync::mpsc::{Receiver, TryRecvError},
     thread,
@@ -20,7 +20,9 @@ use top_runtime::{
 };
 use top_ui::settings::DataFolder;
 
-use super::{Desktop, Dialog, Pending, Running, leaving::PATIENCE};
+#[cfg(not(test))]
+use super::leaving::PATIENCE;
+use super::{Desktop, Dialog, Pending, Running};
 
 /// The movie to play, or nothing after a cancel.
 pub(super) type Choice = Receiver<io::Result<Option<Box<BenchMovie>>>>;
@@ -235,8 +237,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => return self.movie_lost(&error),
         };
         game.pending.insert(tag, Pending::MovieAtClose);
+        #[cfg(test)]
+        let limit = self.patience;
+        #[cfg(not(test))]
+        let limit = Some(PATIENCE);
         let since = Instant::now();
-        while since.elapsed() < PATIENCE {
+        while limit.is_none_or(|patience| since.elapsed() < patience) {
             let Some(game) = &self.game else { return };
             match game.core.runtime.events().try_recv() {
                 // Replies to earlier commands, such as a slot save, count too.
@@ -267,18 +273,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 }
 
 fn read_movie(path: &Path) -> io::Result<Box<BenchMovie>> {
-    BenchMovie::decode(&fs::read(path)?)
-        .map(Box::new)
-        .map_err(|error| {
-            io::Error::other(t!(
-                "shell-notice-movie-unreadable",
-                error = format!("{error:?}")
-            ))
-        })
+    let bytes = top_runtime::movie::read_file(path)?;
+    BenchMovie::decode(&bytes).map(Box::new).map_err(|error| {
+        io::Error::other(t!(
+            "shell-notice-movie-unreadable",
+            error = format!("{error:?}")
+        ))
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

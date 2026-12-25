@@ -22,7 +22,7 @@ use top_rdp::dp::status;
 use top_state::StateError;
 use top_time::civil::CivilTime;
 use top_time::{N64Standard, N64Timebase};
-use top_vr4300::{Cpu, EXCEPTION_CLOCKS, Part, Step};
+use top_vr4300::{Cpu, EXCEPTION_CLOCKS, IDLE_CLOCKS, Part, Step};
 
 use crate::output::{Beam, Converter, Picture};
 use crate::plugs::{Pak, PathError, Plugs};
@@ -428,41 +428,116 @@ impl Machine {
     }
 
     /// Runs the parts before `target` (crate note 1). `each` is called after
-    /// each of them, with its unit and tick.
-    pub(crate) fn run(&mut self, target: u64, mut each: impl FnMut(&mut Self, Unit, u64)) {
+    /// them, with the unit, the tick of the last part and the number of parts.
+    pub(crate) fn run(&mut self, target: u64, mut each: impl FnMut(&mut Self, Unit, u64, u64)) {
         loop {
+            self.run_processors(target, &mut each);
             let (now, unit) = self.schedule.first();
             if now >= target {
                 break;
             }
             self.board.time.now = now;
-            match unit {
-                Unit::Processor => {
-                    if self.processor(now) {
-                        self.arm(now);
-                    }
-                }
-                Unit::Signal => {
-                    let clocks = self.board.step_signal();
-                    let next = self.after(now, clocks);
-                    self.schedule.set(Unit::Signal, next);
-                    self.arm_rcp(now);
-                }
-                Unit::Display => {
-                    self.display(now);
-                    self.arm_rcp(now);
-                }
-                unit => {
-                    self.schedule.set(unit, NEVER);
-                    self.device(unit, now);
-                    self.arm(now);
-                }
+            if unit == Unit::Display {
+                self.display(now);
+                self.arm_rcp(now);
+            } else {
+                self.schedule.set(unit, NEVER);
+                self.device(unit, now);
+                self.arm(now);
             }
-            each(self, unit, now);
+            each(self, unit, now, 1);
         }
         self.sync_clock(target);
         let time = self.time();
         self.converter.advance(target, time, &mut self.picture);
+    }
+
+    /// Runs the two processors until another unit is first or `target` comes.
+    /// What they do to each other and to the other units goes through a
+    /// register, so nothing else is looked at between two such accesses.
+    fn run_processors(&mut self, target: u64, each: &mut impl FnMut(&mut Self, Unit, u64, u64)) {
+        let clock = self.time().cpu_clock();
+        loop {
+            let limit = self.schedule.first_device().min(target);
+            self.set_lines();
+            loop {
+                let signal = self.schedule.get(Unit::Signal);
+                let now = self.schedule.get(Unit::Processor);
+                if signal.min(now) >= limit {
+                    return;
+                }
+                let turns = if now < limit && !self.restart {
+                    self.cpu.idle_turns()
+                } else {
+                    0
+                };
+                if turns != 0 {
+                    // The processor does nothing but wait. The signal
+                    // processor runs on, and then the processor follows.
+                    let turn = u64::from(IDLE_CLOCKS) * clock;
+                    let mut end = limit.min(now.saturating_add(u64::from(turns) * turn));
+                    let mut reached = None;
+                    while self.schedule.get(Unit::Signal) < end {
+                        let at = self.schedule.get(Unit::Signal);
+                        if self.signal(at) {
+                            reached = Some(at);
+                            end = at;
+                        }
+                    }
+                    let count = u32::try_from(end.saturating_sub(now) / turn).unwrap_or(turns);
+                    if count != 0 {
+                        self.cpu.skip_idle(count);
+                        let count = u64::from(count);
+                        let next = now + count * turn;
+                        self.schedule.set(Unit::Processor, next);
+                        each(self, Unit::Processor, next - clock, 2 * count);
+                    }
+                    // Less than a turn is left, in the cache.
+                    while self.schedule.get(Unit::Processor) < end {
+                        let now = self.schedule.get(Unit::Processor);
+                        self.processor(now);
+                        each(self, Unit::Processor, now, 1);
+                    }
+                    if let Some(at) = reached {
+                        self.arm_rcp(at);
+                        break;
+                    }
+                    continue;
+                }
+                if signal <= now {
+                    if self.signal(signal) {
+                        self.arm_rcp(signal);
+                        break;
+                    }
+                } else {
+                    let reached = self.processor(now);
+                    if reached {
+                        self.arm(now);
+                    }
+                    each(self, Unit::Processor, now, 1);
+                    if reached {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shows the processor the interrupt lines as they are now.
+    fn set_lines(&mut self) {
+        self.cpu.cp0.set_line(LINE_RCP, self.board.mi.line());
+        let warning = self.board.pif.reset_warning();
+        self.cpu.cp0.set_line(LINE_RESET, warning);
+    }
+
+    /// Runs one part of the signal processor. Returns whether other units may
+    /// have work or an interrupt now.
+    fn signal(&mut self, now: u64) -> bool {
+        self.board.time.now = now;
+        let (clocks, reached) = self.board.step_signal();
+        let next = self.after(now, clocks);
+        self.schedule.set(Unit::Signal, next);
+        reached
     }
 
     /// Advances the cartridge clock to `now` in whole RCP cycles.
@@ -490,6 +565,7 @@ impl Machine {
 
     /// Runs one part of the processor. Returns whether it reached a device.
     fn processor(&mut self, now: u64) -> bool {
+        self.board.time.now = now;
         let mut restarted = false;
         if self.restart && self.cpu.between_instructions() {
             self.restart = false;
@@ -513,13 +589,11 @@ impl Machine {
                     *header,
                     code,
                 );
+                // The entry has changed the units behind the lines.
+                self.set_lines();
                 restarted = true;
             }
         }
-        self.cpu.cp0.set_line(LINE_RCP, self.board.mi.line());
-        let warning = self.board.pif.reset_warning();
-        self.cpu.cp0.set_line(LINE_RESET, warning);
-
         let mut bus = ProcessorBus::new(&mut self.board, &mut self.plugs, &self.boot_rom);
         bus.program_counter = self.cpu.registers.pc;
         let part = self.cpu.part(&mut bus);
