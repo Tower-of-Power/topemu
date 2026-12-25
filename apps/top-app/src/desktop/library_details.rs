@@ -19,6 +19,7 @@ use top_ui::{
 
 use super::{
     Desktop,
+    memory_cards::Place,
     slots::{Slot, timestamp},
 };
 use crate::folders::{Folders, GameFiles};
@@ -112,6 +113,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let family = game.family;
         let pbc = game.pbc;
         let source = game.source.clone();
+        let title = source.title();
         // A Jaguar paused behind the library still loads from its launch profile.
         let running_files = self
             .game
@@ -135,7 +137,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     },
                     SidebarData::Saves => running_files
                         .or_else(|| save_files(&folders, &config, key, family, pbc))
-                        .map_or_else(SidebarFacts::default, read_saves),
+                        .map_or_else(SidebarFacts::default, |files| SidebarFacts {
+                            memory_cards: family
+                                .and_then(|family| {
+                                    Place::new(family, key, title, &folders, &config)
+                                })
+                                .map_or_else(Vec::new, |place| place.rows(&config)),
+                            ..read_saves(files)
+                        }),
                     SidebarData::Variants => super::variants::read(
                         &config,
                         &source,

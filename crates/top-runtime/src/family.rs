@@ -33,7 +33,7 @@ mod odyssey;
 mod psx;
 mod vb;
 
-pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES};
+pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES, SLOTS as PSX_SLOTS};
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
@@ -67,6 +67,13 @@ pub trait FamilyRuntime: Sync {
     fn unit_files(&self, _decl: u8, _image: &[u8]) -> Option<UnitFiles> {
         None
     }
+}
+
+/// The entry of a family in [`FAMILIES`].
+#[must_use]
+pub fn runtime(family: Family) -> Option<&'static dyn FamilyRuntime> {
+    let (_, runtime) = FAMILIES.iter().find(|(listed, _)| *listed == family)?;
+    Some(*runtime)
 }
 
 /// One place that takes a unit (ADR-0070 §2.4).
