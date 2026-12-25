@@ -15,6 +15,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Super Nintendo / Super Famicom | [No sweep yet](snes.md) |
 | PlayStation | [No sweep yet](playstation.md) |
 | Virtual Boy | [No sweep yet](virtual-boy.md) |
+| Nintendo 64 | [No sweep yet](nintendo-64.md) |
 | Atari 2600 | [No sweep yet](atari-2600.md) |
 | Atari 5200 | [No sweep yet](atari-5200.md) |
 | Atari 7800 | [No sweep yet](atari-7800.md) |
