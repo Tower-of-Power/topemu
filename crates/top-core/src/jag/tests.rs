@@ -2019,6 +2019,17 @@ fn boot_rom_classes_keep_their_identity_numbers() {
     assert!(!super::sideload::development(Console::TopEmu));
 }
 
+/// Run until the program at the entry has written its last word at `$10000C`,
+/// for at most `quarters` of an emulated second. The ROM needs about one second
+/// to clear the memory, and one and a half more for its start screen.
+fn starts_within(system: &mut System<Jag>, quarters: u64) -> bool {
+    let quarter = 26_590_906 / 4 * system.jag_timebase().system_period().get();
+    (1..=quarters).any(|n| {
+        run(system, &mut Play, n * quarter);
+        system.jag_dram()[0x10_000c..0x10_0010] != [0; 4]
+    })
+}
+
 #[test]
 #[ignore = "runs about one emulated second"]
 fn the_topemu_boot_rom_starts_a_cartridge() {
@@ -2044,14 +2055,60 @@ fn the_topemu_boot_rom_starts_a_cartridge() {
     let mut system =
         System::jag_power_on_cartridge(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
     assert!(system.jag_uses_open_boot());
-    let second = 26_590_906 * system.jag_timebase().system_period().get();
-    run(&mut system, &mut Play, second);
+    assert!(starts_within(&mut system, 8));
 
     let result = &system.jag_dram()[0x10_0000..0x10_000e];
     assert_eq!(result[..4], 0x0080_2000_u32.to_be_bytes());
     assert_eq!(result[4..6], [0x20, 0x00]);
     assert_eq!(result[8..12], 0x4000_u32.to_be_bytes());
     assert_eq!(result[12..], [0x58, 0x07]);
+}
+
+#[test]
+#[ignore = "runs about three emulated seconds"]
+fn the_topemu_boot_rom_starts_an_image_without_its_boot_header() {
+    let start = |image: &[u8], quarters: u64| {
+        let mut firmware = firmware(Profile::default());
+        firmware.console = Image::new(&open_boot::image());
+        firmware.console_class = Console::TopEmu;
+        let cartridge = Executable::headerless(image).unwrap().cartridge().unwrap();
+        assert!(cartridge.bytes()[..0x2000].iter().all(|&byte| byte == 0xff));
+        let mut system =
+            System::jag_power_on_cartridge(firmware, Some(cartridge), 0, NonZeroU64::MIN).unwrap();
+        let started = starts_within(&mut system, quarters);
+        assert!(!system.jag_is_sideload());
+        (
+            started,
+            system.jag_dram()[0x10_0000..0x10_0010].to_vec(),
+            system.machine.sys.bus.state.memcon1,
+        )
+    };
+
+    // Stores the entry address and a long of its own image, which reads back
+    // whole only at the image's width.
+    let code = [
+        0x23, 0xc8, 0x00, 0x10, 0x00, 0x00, // MOVE.L A0,$100000
+        0x23, 0xf9, 0x00, 0x80, 0x20, 0x20, 0x00, 0x10, 0x00, 0x04, // MOVE.L $802020,$100004
+        0x40, 0xf9, 0x00, 0x10, 0x00, 0x08, // MOVE.W SR,$100008
+        0x23, 0xcf, 0x00, 0x10, 0x00, 0x0c, // MOVE.L SP,$10000c
+        0x60, 0xfe,
+    ];
+    let mut image = vec![0xff; 0x10_0000 - 0x2000];
+    image[..code.len()].copy_from_slice(&code);
+    image[0x20..0x24].copy_from_slice(&[0x58, 0x07, 0xa5, 0xc3]);
+    let (started, result, memcon1) = start(&image, 14);
+    assert!(started);
+    assert_eq!(memcon1, 0x1865);
+    assert_eq!(result[..4], 0x0080_2000_u32.to_be_bytes());
+    assert_eq!(result[4..8], [0x58, 0x07, 0xa5, 0xc3]);
+    assert_eq!(result[8..10], [0x20, 0x00]);
+    assert_eq!(result[12..], 0x4000_u32.to_be_bytes());
+
+    // An image with no program in it stays on the ROM's own screen.
+    let (started, result, memcon1) = start(&vec![0xff; 0x10_0000 - 0x2000], 6);
+    assert!(!started);
+    assert_eq!(memcon1, 0x1861);
+    assert_eq!(result, [0; 16]);
 }
 
 #[test]
