@@ -36,6 +36,7 @@ use super::{Desktop, controls::pad_control};
 use crate::library;
 
 mod panels;
+mod vibration;
 #[cfg(test)]
 pub(super) use panels::{AdjustActions, console_rows};
 pub(super) use panels::{Adjusting, console_command};
@@ -348,7 +349,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut sections: Vec<_> = scope
             .ports
             .iter()
-            .filter(|port| port.devices.iter().any(|device| device.controls.is_some()))
+            .filter(|port| {
+                // A unit with only a motor has nothing to map.
+                let mut controls = port.devices.iter().filter_map(|device| device.controls);
+                controls.any(|device| !device.controls.is_empty())
+            })
             .map(|port| Section {
                 port,
                 device: plugged(port, &status),
@@ -598,6 +603,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             card.active = shown.rows.iter().any(|row| row.pressed);
         }
         ControlsPage {
+            vibration: self.vibration_rows(scope),
             catalog,
             ports,
             players,
@@ -714,19 +720,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if rows.is_empty() {
             return;
         }
-        let config = &mut self.config.settings;
-        let options = match &scope.game {
-            Some(game) => config.game_options.entry(game.clone()).or_default(),
-            None => &mut config.options,
-        };
-        for (key, row) in rows {
+        let rows = rows.into_iter().map(|(key, row)| {
             let value = if row.is_empty() {
                 "null".into()
             } else {
                 serde_json::to_string(&row).expect("serializable sources")
             };
-            options.insert(key, value);
-        }
+            (key, value)
+        });
+        self.store_options(scope, rows);
+    }
+
+    fn store_options(&mut self, scope: &Scope, rows: impl IntoIterator<Item = (String, String)>) {
+        let config = &mut self.config.settings;
+        let options = match &scope.game {
+            Some(game) => config.game_options.entry(game.clone()).or_default(),
+            None => &mut config.options,
+        };
+        options.extend(rows);
         self.bindings_changed();
     }
 
@@ -758,6 +769,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 self.say_controls_note(note);
             }
             BindingEdit::ResolveConflict(_) => {}
+            BindingEdit::Vibration(index, edit) => self.edit_vibration(&scope, index, edit),
             BindingEdit::ResetGame => return false,
         }
         true
@@ -775,18 +787,29 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .enumerate()
             .filter(|(line, _)| row.is_none_or(|row| row == *line))
             .map(|(_, (_, control, _))| option_key(section.port.path, controls.key, control.key))
+            .chain(
+                row.is_none()
+                    .then(|| vibration::keys(scope, section))
+                    .into_iter()
+                    .flatten(),
+            )
             .collect();
+        self.forget_options(scope, &keys);
+    }
+
+    /// Drop stored settings of the page: those of its game, or for every game.
+    fn forget_options(&mut self, scope: &Scope, keys: &[String]) {
         let config = &mut self.config.settings;
         let mut changed = false;
         match &scope.game {
             None => {
-                for key in &keys {
+                for key in keys {
                     changed |= config.options.remove(key).is_some();
                 }
             }
             Some(game) => {
                 if let Some(options) = config.game_options.get_mut(game) {
-                    for key in &keys {
+                    for key in keys {
                         changed |= options.remove(key).is_some();
                     }
                     if options.is_empty() {

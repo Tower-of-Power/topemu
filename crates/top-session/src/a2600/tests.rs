@@ -583,72 +583,9 @@ fn run_ahead_predicts_without_changing_the_timeline() {
 }
 
 #[test]
-fn a_movie_replays_deterministically() {
-    let mut recorder = boot(kernel(true));
-    run(&mut recorder);
-    recorder.begin_movie().unwrap();
-    let mut expected = Vec::new();
-    for field in 0..7 {
-        let base = recorder.cut().edge;
-        match field {
-            1 => pad(&mut recorder, base + 30_000, 1 << 4).unwrap(),
-            3 => {
-                // An event without a tick is stamped at the cut.
-                recorder
-                    .push_event(HostEvent {
-                        at: None,
-                        kind: HostEventKind::Pad {
-                            port: 0,
-                            buttons: 1 << 7,
-                        },
-                    })
-                    .unwrap();
-            }
-            4 => recorder
-                .set_device(0, u32::from(Controller::Paddles.code()))
-                .unwrap(),
-            _ => {}
-        }
-        let f = run(&mut recorder);
-        expected.push((f.hash, f.digests, f.cut));
-    }
-    let movie = recorder.finish_movie().unwrap();
-    assert_eq!(movie.frame_cut, A2600_FRAME_CUT);
-    assert_eq!(movie.events.len(), 3);
-    for lead in [None, NonZeroU8::new(2)] {
-        let mut player = boot(kernel(true));
-        player.set_run_ahead(lead);
-        movie.restore_start(&mut player).unwrap();
-        let mut cursor = 0;
-        for (field, want) in expected.iter().enumerate() {
-            movie.replay_due(&mut player, &mut cursor).unwrap();
-            let f = run(&mut player);
-            assert_eq!((f.hash, f.digests, f.cut), *want, "field {field}");
-        }
-        assert_eq!(cursor, 3);
-    }
-    // A different seed or cut convention is not this recording.
-    let other = A2600Session::new(
-        A2600Settings::new(Config {
-            seed: 1,
-            ..Config::default()
-        }),
-        kernel(true),
-        None,
-        INSTANCE,
-    );
-    let mut other = other.unwrap();
-    assert_eq!(
-        movie.restore_start(&mut other),
-        Err(StateError::Incompatible)
-    );
-}
-
-#[test]
-fn controllers_swap_live_and_record_in_the_port_movie() {
+fn controllers_swap_live_and_refuse_invalid_ports() {
     let mut session = boot(kernel(false));
     run(&mut session);
-    session.begin_port_movie().unwrap();
     let before = session.state_hash().unwrap();
     let cut = session.cut();
     assert_eq!(
@@ -682,20 +619,6 @@ fn controllers_swap_live_and_record_in_the_port_movie() {
         session.set_device(1, u32::from(Controller::SaveKey.code())),
         Err(top_host_api::ControlError::Unsupported),
         "no EEPROM slot configured"
-    );
-    let movie = session.finish_port_movie().unwrap();
-    assert_eq!(movie.events.len(), 1);
-    let mut replay = boot(kernel(false));
-    movie.restore_start(&mut replay).unwrap();
-    assert_eq!(
-        replay.replay_port_change(movie.events[0]),
-        Ok(()),
-        "the recorded cut is the restored cut"
-    );
-    run(&mut replay);
-    assert_eq!(
-        replay.device(0),
-        Some(u32::from(Controller::Paddles.code()))
     );
 }
 
@@ -1128,20 +1051,6 @@ fn a_speculative_field_keeps_the_eeprom_unconfirmed_for_the_session() {
     assert_eq!(session.confirmed_eeprom().unwrap()[0x22], 0xff);
 }
 
-#[test]
-fn a_load_ends_a_recording() {
-    let mut session = boot(kernel(false));
-    run(&mut session);
-    session.begin_movie().unwrap();
-    session.begin_port_movie().unwrap();
-    let state = bytes(&mut session, StateContext::SameInstance);
-    session
-        .load_state(StateContext::SameInstance, StateSource::Bytes(&state))
-        .unwrap();
-    assert!(session.finish_movie().is_none());
-    assert!(session.finish_port_movie().is_none());
-}
-
 fn option(session: &mut A2600Session, key: &str, value: &str) -> Result<(), EventError> {
     session.push_event(HostEvent {
         at: None,
@@ -1355,18 +1264,6 @@ fn ram_cheats_write_riot_ram_at_every_field_start() {
     session.set_cheats(rom);
     assert!(session.cheats().is_empty());
     assert!(session.integrity().enhancements.is_empty());
-}
-
-#[test]
-fn a_changed_cheat_set_ends_the_recordings() {
-    let mut session = boot(kernel(false));
-    session.begin_movie().unwrap();
-    session.begin_port_movie().unwrap();
-    session.set_cheats(top_cheats::Patches::new());
-    assert!(session.movie.is_some() && session.port_movie.is_some());
-    session.set_cheats(ram_cheat(0x80, 1));
-    assert!(session.finish_movie().is_none());
-    assert!(session.finish_port_movie().is_none());
 }
 
 #[test]
@@ -2311,68 +2208,20 @@ fn the_fast_load_is_machine_altering_and_a_claim_refuses_it() {
 }
 
 #[test]
-fn a_fast_load_session_replays_and_rewinds_to_the_same_hashes() {
-    let mut recorder = fast_supercharger(true);
-    recorder.begin_movie().unwrap();
-    let mut expected = Vec::new();
-    for _ in 0..4 {
-        let field = run(&mut recorder);
-        expected.push((field.hash, field.cut));
-    }
-    // The load ran: the guest marked RIOT RAM $81 after the loader cleared it.
-    assert_eq!(recorder.system.a2600_peek(0x81), 0xa5);
-    let movie = recorder.finish_movie().unwrap();
-    let mut player = fast_supercharger(true);
-    movie.restore_start(&mut player).unwrap();
-    let mut cursor = 0;
-    for (field, want) in expected.iter().enumerate() {
-        movie.replay_due(&mut player, &mut cursor).unwrap();
-        let got = run(&mut player);
-        assert_eq!((got.hash, got.cut), *want, "field {field}");
-    }
-    // A session without the option is a different machine: it never takes the
-    // recording, and it runs the real loader, which spins in the BIOS.
-    let mut stock = fast_supercharger(false);
-    assert!(movie.restore_start(&mut stock).is_err());
-    run(&mut stock);
-    assert!((0xfdc1..=0xfdc3).contains(&stock.system.a2600_registers().pc));
-}
-
-#[test]
-fn a_supercharger_session_offers_the_deck_and_records_its_keys() {
+fn a_supercharger_session_offers_the_deck() {
     assert!(boot(jam()).media().is_none());
     let mut session = supercharger();
-    {
-        let deck = session.media().unwrap();
-        assert_eq!(
-            (deck.ejected(), deck.image_count(), deck.image_index()),
-            (false, 1, 0)
-        );
-        assert_eq!(deck.set_ejected(true), Err(ControlError::Unsupported));
-        // There is no second load to cue to.
-        assert_eq!(deck.set_image_index(1), Err(ControlError::Refused));
-        let status = deck.tape().unwrap();
-        assert_eq!((status.loads, status.length, status.rate), (1, 8, 8_000));
-        assert!(!status.playing);
-    }
-    run(&mut session);
-    session.begin_movie().unwrap();
-    session.media().unwrap().tape_key(TapeKey::Play).unwrap();
-    let recorded = run(&mut session);
-    assert!(session.media().unwrap().tape().unwrap().playing);
-    let movie = session.finish_movie().unwrap();
-    assert_eq!(movie.events.len(), 1);
+    let deck = session.media().unwrap();
     assert_eq!(
-        movie.events[0].event.kind,
-        HostEventKind::AtariTape(TapeKey::Play)
+        (deck.ejected(), deck.image_count(), deck.image_index()),
+        (false, 1, 0)
     );
-    // A replay presses the key at the same tick and ends in the same state.
-    let mut player = supercharger();
-    movie.restore_start(&mut player).unwrap();
-    let mut cursor = 0;
-    movie.replay_due(&mut player, &mut cursor).unwrap();
-    let replayed = run(&mut player);
-    assert_eq!((replayed.hash, replayed.cut), (recorded.hash, recorded.cut));
+    assert_eq!(deck.set_ejected(true), Err(ControlError::Unsupported));
+    // There is no second load to cue to.
+    assert_eq!(deck.set_image_index(1), Err(ControlError::Refused));
+    let status = deck.tape().unwrap();
+    assert_eq!((status.loads, status.length, status.rate), (1, 8, 8_000));
+    assert!(!status.playing);
 }
 
 /// `testroms/a2600/beam.s` assembled with ca65, without the fill and the vectors.
@@ -2928,13 +2777,10 @@ mod edits {
     }
 
     #[test]
-    fn an_edit_ends_a_recording_and_the_cold_boot_timeline() {
+    fn an_edit_ends_the_cold_boot_timeline() {
         let mut session = boot(caller());
-        session.begin_movie().unwrap();
-        assert!(session.movie.is_some());
         run(&mut session);
         session.edit_memory(RAM, 0, &[9]).unwrap();
-        assert!(session.movie.is_none());
         assert_eq!(
             session.enter_integrity_claim(IntegrityClaim::Hardcore),
             Err(DebugError::IntegrityRequiresColdBoot)

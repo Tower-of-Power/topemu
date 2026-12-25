@@ -17,7 +17,7 @@ use top_session::{
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
 use crate::{
-    launch::{gb, md, odyssey},
+    launch::{a2600, gb, md, odyssey},
     neogeo_desktop::NeoGeoDesktop,
 };
 
@@ -1487,7 +1487,19 @@ impl RuntimeSession for top_session::A2600Session {
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
-        None
+        Some(self.behaviour_epoch())
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        A2600Session::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a2600::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![a2600::console(self)])
     }
 
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
