@@ -158,9 +158,8 @@ fn arguments(row: &JagCdBiosRow) -> String {
             } else {
                 format!("  {}", t!("debug-jag-bios-seek"))
             };
-            // The number format of the time code is open (U-3896).
             format!(
-                "D0 ${d0:08X}  ${minutes:02X}:${seconds:02X}:${frames:02X}{seek}  \
+                "D0 ${d0:08X}  {minutes:02}:{seconds:02}:{frames:02}{seek}  \
                  A0 ${a0:08X}  A1 ${a1:08X}  D1 ${d1:08X}  D2 ${d2:08X}"
             )
         }
@@ -210,7 +209,7 @@ mod tests {
         assert_eq!(text(JagCdBiosCall::Oversample, 4), "D0 $0004");
         assert!(text(JagCdBiosCall::Spin, 5).ends_with("D1 $0002"));
         let read = text(JagCdBiosCall::Read, 0x0002_1e05);
-        assert!(read.starts_with("D0 $00021E05  $02:$1E:$05  A0 $00004000"));
+        assert!(read.starts_with("D0 $00021E05  02:30:05  A0 $00004000"));
         assert!(read.ends_with("D1 $00000002  D2 $00000003"));
     }
 }
