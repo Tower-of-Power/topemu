@@ -292,16 +292,14 @@ fn confirmed_printer_output_survives_reload_without_reprinting() {
     session
         .load_bytes(StateContext::SameInstance, &start)
         .unwrap();
-    session.begin_movie().unwrap();
-    session
-        .push_event(HostEvent {
-            at: None,
-            kind: HostEventKind::Pad {
-                port: 1,
-                buttons: 0x100,
-            },
-        })
-        .unwrap();
+    let press = || HostEvent {
+        at: None,
+        kind: HostEventKind::Pad {
+            port: 1,
+            buttons: 0x100,
+        },
+    };
+    session.push_event(press()).unwrap();
     session.set_run_ahead(true);
     for _ in 0..2 {
         run_retained(&mut session, &mut effects);
@@ -333,9 +331,12 @@ fn confirmed_printer_output_survives_reload_without_reprinting() {
     assert_eq!(&png[16..24], &[0, 0, 0, 160, 0, 0, 0, 24]);
     let end = session.cut();
     let expected = session.save_bytes().unwrap();
-    let movie = session.finish_movie().unwrap();
-    movie.restore_start(&mut session).unwrap();
-    movie.replay_to(&mut session, &mut 0, end).unwrap();
+    session.load_bytes(StateContext::File, &start).unwrap();
+    session.push_event(press()).unwrap();
+    for _ in 0..3 {
+        next(&mut session, ExecutionPhase::Retained, &mut effects);
+    }
+    assert_eq!(session.cut(), end);
     assert_eq!(session.save_bytes().unwrap(), expected);
     session.load_bytes(StateContext::File, &start).unwrap();
     for _ in 0..3 {
@@ -452,9 +453,7 @@ fn a_pair_rewind_goes_back_on_both_seats_and_repeats_the_same_play() {
 
     // One cut back, then two more.
     for (fields, index) in [(1, 4), (2, 2)] {
-        session.begin_movie().unwrap();
         session.rewind(fields).unwrap();
-        assert!(session.finish_movie().is_none());
         let (cut, state, shown) = &cuts[index];
         assert_eq!(session.cut(), *cut);
         assert_eq!(session.save_bytes().unwrap(), *state);
@@ -499,7 +498,6 @@ fn a_clock_change_belongs_to_one_console_and_replays() {
         ))
     };
     let mut session = open();
-    session.begin_movie().unwrap();
     run_retained(&mut session, &mut Effects::default());
     let date = ClockAct::Set(CivilTime::Y2000);
     session.push_event(clock(0, ClockAct::Advance(60))).unwrap();
@@ -538,13 +536,11 @@ fn a_clock_change_belongs_to_one_console_and_replays() {
         assert_eq!(session.push_event(event), Err(EventError::Unsupported));
     }
     run_retained(&mut session, &mut Effects::default());
-    let movie = session.finish_movie().unwrap();
-    assert_eq!(movie.entries().len(), 2);
     let mut replay = open();
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    movie
-        .replay_to(&mut replay, &mut cursor, session.cut())
-        .unwrap();
+    run_retained(&mut replay, &mut Effects::default());
+    replay.push_event(clock(0, ClockAct::Advance(60))).unwrap();
+    replay.push_event(clock(1, date)).unwrap();
+    run_retained(&mut replay, &mut Effects::default());
     assert_eq!(replay.save_bytes().unwrap(), session.save_bytes().unwrap());
+    assert_eq!(replay.state_hash(), session.state_hash());
 }

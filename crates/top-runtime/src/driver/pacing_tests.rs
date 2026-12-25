@@ -80,6 +80,7 @@ fn the_timer_holds_75_47_hz_with_sound_in_step() {
                     cadence: None,
                     locked: false,
                     ring: None,
+                    capture_cost: Duration::ZERO,
                 })
             },
             Endpoints {
