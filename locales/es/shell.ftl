@@ -406,6 +406,24 @@ memory-cards-state-empty = La ranura { $number } se guardó sin tarjeta en: { $s
 memory-cards-state-other = La ranura { $number } se guardó con la tarjeta «{ $card }» en: { $slot }. Pon esa tarjeta y vuelve a cargarla.
 # Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
 memory-cards-state-missing = La ranura { $number } se guardó con una tarjeta que ya no está aquí, en: { $slot }.
+# Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
+shell-menu-keep-saves = Conservar estas partidas
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.
+console-memory-new = Como nueva. Aún no hay nada guardado en ella.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: what it is. Room: two lines.
+console-memory-shared = La consola conserva esta memoria. Todos sus juegos la comparten.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, asks before it erases. Room: ~20 characters.
+console-memory-reset = Restablecer…
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: the question before the reset, above console-memory-confirm and console-memory-cancel. Room: a paragraph.
+console-memory-question = ¿Borrar lo que esta consola conserva para todos sus juegos? Se guarda una copia en las copias de seguridad. Lo guardado en cartuchos, tarjetas y estados se queda.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, erases it. Room: ~14 characters.
+console-memory-confirm = Borrar
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, leaves it as it is. Room: ~14 characters.
+console-memory-cancel = Cancelar
+# Context: Message after the memory of a console was erased. Room: one line.
+console-memory-done = La memoria de la consola está como nueva
+# Context: Message: the memory of a console cannot be erased while a game runs on it. Room: a paragraph.
+console-memory-in-use = Un juego en marcha usa esta memoria. Cierra el juego e inténtalo de nuevo.
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = Exportar FX-BMP…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.

@@ -9,6 +9,7 @@ mod cheats;
 mod compare;
 #[cfg(all(test, unix))]
 mod config_edits;
+mod console_memory;
 mod continue_flow;
 mod controls;
 mod data_folders;
@@ -872,6 +873,8 @@ enum Pending {
     /// What the running console was given for the slot with this place.
     MemoryCard(usize, top_runtime::save_units::Choice),
     MemoryCardImage(usize),
+    /// *Keep these saves* for this medium.
+    KeepSave(top_host_api::SaveId),
     /// The card that was in the slot before. The answer to the new one counts.
     MemoryCardOut,
     ExportMemoryCard(PathBuf),
@@ -2041,6 +2044,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
             ShellCommand::ToggleMemoryCards => self.toggle_memory_cards(),
+            ShellCommand::ResetMemory(id, index) => self.reset_console_memory(id, index)?,
+            ShellCommand::KeepSaves => self.keep_saves()?,
             ShellCommand::MemoryCard(id, action) => self.memory_card(id, action, window)?,
             ShellCommand::ScanEreaderCard => self.choose_ereader_card(window)?,
             ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,

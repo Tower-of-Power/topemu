@@ -866,7 +866,12 @@ impl Panel<'_> {
             ui.label(text::help(t!("library-saves-checking")));
             return None;
         };
-        if facts.memory_cards.is_empty() {
+        let width = ui.available_width();
+        // The memory of a cartridge. A console that has its own shows a dash for it
+        // only beside a file.
+        if facts.memory_cards.is_empty()
+            && (facts.console_memories.is_empty() || facts.save_ram.is_some())
+        {
             ui.label(t!(
                 "library-saves-ram",
                 value = facts.save_ram.as_deref().unwrap_or("—")
@@ -890,6 +895,20 @@ impl Panel<'_> {
                 });
             }
         });
+        // The question of one game is not asked for the next.
+        let (reset, controls) = ui
+            .push_id(model.game.id, |ui| {
+                // The slots above can be wider than the page.
+                ui.set_max_width(width);
+                crate::console_memory::rows(ui, &facts.console_memories)
+            })
+            .inner;
+        for control in controls {
+            self.register(ui, &control, false);
+        }
+        if let Some(index) = reset {
+            return Some(GameListCommand::ResetMemory(model.game.id, index));
+        }
         if facts.memory_cards.is_empty() {
             return None;
         }

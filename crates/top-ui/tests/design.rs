@@ -4935,6 +4935,35 @@ fn memory_cards_gallery() {
     saves.node(Role::Label, "Memory cards");
     saves.node(Role::Label, "Memory card slot 2");
     saves.dump("memory-cards-saves-tab");
+
+    // The memory of the console itself, which is erased after a question.
+    let memory = |saved| top_ui::console_memory::Memory {
+        label: "Console memory".into(),
+        saved,
+    };
+    gallery.shell.library.set_sidebar_facts(
+        (id, SidebarData::Saves),
+        std::sync::Arc::new(SidebarFacts {
+            console_memories: vec![memory(true), memory(false)],
+            ..SidebarFacts::default()
+        }),
+    );
+    let saves = gallery.settled(model);
+    saves.dump("console-memory");
+    gallery.frame(
+        model,
+        [saves.click(Role::Button, "Factory reset…")],
+        |_, _| {},
+    );
+    let asked = gallery.settled(model);
+    asked.dump("console-memory-question");
+    gallery.frame(model, [asked.click(Role::Button, "Cancel")], |_, _| {});
+    let saves = gallery.settled(model);
+    let again = [saves.click(Role::Button, "Factory reset…")];
+    gallery.frame(model, again, |_, _| {});
+    let asked = gallery.settled(model);
+    let erased = gallery.frame(model, [asked.click(Role::Button, "Erase")], |_, _| {});
+    assert_eq!(erased.output.commands, [ShellCommand::ResetMemory(id, 0)]);
 }
 
 #[test]

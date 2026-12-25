@@ -264,13 +264,8 @@ fn a_new_board_is_checked_against_the_save_on_disk() {
     app.close().unwrap();
 }
 
-/// A session locks a declared save (ADR-0070 O4). The same cartridge again
-/// gets the file from the console that ran it, and goes on saving to it.
-#[test]
-fn a_restart_takes_over_a_locked_save() {
-    let scratch = Scratch::new("desktop-locked-save");
-    let mut app = desktop(&scratch.0.join("config"));
-    // The program at the reset vector adds one to the first byte of the save.
+/// A cartridge that adds one to the first byte of its save at each start.
+fn counter(dir: &Path) -> PathBuf {
     let program: [u16; 8] = [
         0xbd60, 0x0600, // MOVHI 0x0600, r0, r11
         0xc0cb, 0x0000, // LD.B 0[r11], r6
@@ -282,7 +277,16 @@ fn a_restart_takes_over_a_locked_save() {
     for (pair, word) in rom[0x3f0..].as_chunks_mut::<2>().0.iter_mut().zip(program) {
         *pair = word.to_le_bytes();
     }
-    let cartridge = write(&scratch.0, "count.vb", &rom);
+    write(dir, "count.vb", &rom)
+}
+
+/// A session locks a declared save (ADR-0070 O4). The same cartridge again
+/// gets the file from the console that ran it, and goes on saving to it.
+#[test]
+fn a_restart_takes_over_a_locked_save() {
+    let scratch = Scratch::new("desktop-locked-save");
+    let mut app = desktop(&scratch.0.join("config"));
+    let cartridge = counter(&scratch.0);
     for starts in 1..=3 {
         wait_for("the start", || {
             app.open(&cartridge).unwrap();
@@ -298,6 +302,66 @@ fn a_restart_takes_over_a_locked_save() {
         });
     }
     // How soon the last console ends is not under test.
+    let _ = app.close();
+}
+
+/// A state with other saves leaves the file alone until the player keeps them
+/// (ADR-0070 T4, T5).
+#[test]
+fn keep_these_saves_writes_the_saves_of_a_loaded_state() {
+    let scratch = Scratch::new("desktop-keep-saves");
+    let mut app = desktop(&scratch.0.join("config"));
+    let cartridge = counter(&scratch.0);
+    let slot = SlotNumber::new(1).unwrap();
+    let pump = |app: &mut Desktop| {
+        let mut events = Vec::new();
+        game(app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+    };
+    let apart = |app: &Desktop| {
+        let screen = top_ui::shell::Screen::One;
+        !app.detached_saves
+            .kept_apart(screen, app.game.as_ref())
+            .is_empty()
+    };
+    for starts in 1..=2 {
+        wait_for("the start", || {
+            app.open(&cartridge).unwrap();
+            app.dialog.take().is_none()
+        });
+        let save = game(&mut app).files.save.clone();
+        wait_for("the save of this start", || {
+            pump(&mut app);
+            fs::read(&save).is_ok_and(|bytes| bytes[0] == starts)
+        });
+        if starts == 1 {
+            app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+            wait_for("the state", || {
+                pump(&mut app);
+                game(&mut app).slots[slot.index()].is_some()
+            });
+        }
+    }
+    assert!(!apart(&app));
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the notice", || {
+        pump(&mut app);
+        apart(&app)
+    });
+    let save = game(&mut app).files.save.clone();
+    assert_eq!(fs::read(&save).unwrap()[0], 2, "the file keeps its saves");
+
+    app.keep_saves().unwrap();
+    wait_for("the kept save", || {
+        pump(&mut app);
+        fs::read(&save).is_ok_and(|bytes| bytes[0] == 1)
+    });
+    wait_for("the answer", || {
+        pump(&mut app);
+        !apart(&app)
+    });
     let _ = app.close();
 }
 

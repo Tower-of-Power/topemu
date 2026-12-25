@@ -785,6 +785,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Err(error) => Err(format!("Screen 2: {error}")),
                     }
                 }
+                (Some(Pending::KeepSave(id)), result) => {
+                    self.saves_kept(Screen::Two, id, result.is_ok());
+                    return;
+                }
                 (Some(Pending::Load(slot)), Ok(_)) => {
                     Ok(format!("Screen 2: loaded slot {}", slot.get()))
                 }
@@ -808,7 +812,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             },
             Event::SaveFailed(error) => Err(format!("Screen 2: {error}")),
             Event::SaveDetached(notice) => {
-                self.save_detached(Screen::Two, notice.detached);
+                self.save_detached(Screen::Two, notice);
                 return;
             }
             _ => return,
