@@ -332,7 +332,7 @@ Notes of 2026-12-24, from step 7:
   key: the first player's pad has the same button. The player can bind one.
 - A key or button bound to `light` is the binding "Aim at a lamp".
 - An overlay is not measured: it is not in the guest's pixels.
-- On a bench a probe sees no picture until step 8.
+- On a bench a probe measures the last picture of its own seat (step 8).
 
 **4.3 Relative pointers** (a mouse, a trackball) are `Relative` slots. The
 desktop captures the host mouse while a relative control is bound to it, as
@@ -446,6 +446,16 @@ declaration, so one knob can drive two different machines. `PadMap` still acts
 on pad ids, now action bits 0 to 15. Motion adds up per seat until its turn, and
 a held seat accepts nothing, as today.
 
+Note of 2026-12-25, on step 8. `Route` and its bytes in files and movies did not
+change: a route already names a host player and a port of a seat, and a seat of
+any family gets that same form. The runtime maps the buttons, sticks and
+triggers of the player through the bindings or the declaration of the seat.
+`PadMap` moves buttons only, never a stick. The travel recorded for a stick
+stays with its controller, in whatever slot a route puts it.
+Sticks and their travel exist for the first four controllers only, as before.
+`InputRouter::events_for` makes finished pad events for a headless host whose
+seats all take pads; the desktop does not use it.
+
 ### 8. Output to the host
 
 ```rust
@@ -467,6 +477,15 @@ Level::Rumble { at: DevicePath, motor: RumbleMotor, strength: u16 }   // was `po
   interface silence it. Output is never recorded and never read by a machine.
 - V5. `Level::Led` stays. It serves the light of the PlayStation's analogue
   mode.
+
+Note of 2026-12-25, on step 5. The runtime publishes the strength by host
+controller in `Status::rumble`, and the desktop only applies it. The controller
+of a device is the first one that its bindings name; a pack has the one of the
+pad that holds it. A player without a controller feels nothing, except the first
+player of a system with an older layout: that one keeps controller 0 while
+nobody else plays with it. On a bench the router says which host player
+holds each controller slot of a seat, and a seat that waits drives none. Only the game on screen 1 vibrates, as before. The
+strength setting of §11 with its test is not in step 5.
 
 ### 9. Where this ends and #3341 begins
 
@@ -747,16 +766,12 @@ came with step 3.
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
   families; and 8, the bench. Step 1 needs none.
 
-Note of 2026-12-24, on what is next. Steps 1 to 4, 6 and 7 are done; step 7 went
-before step 6. The other steps have not started, and nothing here depends on
-their order except where the list above says so.
+Note of 2026-12-25, on what is next. Steps 1 to 8 are done, in the
+order 1 to 4, 7, 6, 5 and 8. The other steps have not started, and nothing here
+depends on their order except where the list above says so.
 
-- **Step 5 is next.** It gives a declared motor a host. The PlayStation and the
-  Nintendo 64 declare motors that need it.
-- **Step 8** lets a light probe see a picture on a bench. Until then it is dark
-  there.
-- **Step 9** also brings a unit in a socket into `Status::ports`, which holds
-  the ports and the console only.
+- **Step 9 is next.** It also brings a unit in a socket into `Status::ports`,
+  which holds the ports and the console only.
 
 ## Consequences
 

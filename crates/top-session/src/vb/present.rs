@@ -31,9 +31,18 @@ pub const VB_TINT_KEY: &str = "vb.tint";
 /// Whether the colours go by what drew each dot. They show what the console
 /// does not, so this is informed presentation.
 pub const VB_AUTO_COLOUR_KEY: &str = "vb.auto_colour";
+/// Whether a colour pack is used if the session was given one. Informed
+/// presentation too, while there is one.
+pub const VB_PACKS_KEY: &str = "vb.packs";
 
 /// Every option of this console. All of them apply at once.
-pub const OPTION_KEYS: [&str; 4] = [VB_3D_KEY, VB_SWAP_EYES_KEY, VB_TINT_KEY, VB_AUTO_COLOUR_KEY];
+pub const OPTION_KEYS: [&str; 5] = [
+    VB_3D_KEY,
+    VB_SWAP_EYES_KEY,
+    VB_TINT_KEY,
+    VB_AUTO_COLOUR_KEY,
+    VB_PACKS_KEY,
+];
 
 /// The light profile that a picture was made with.
 pub const LIGHT_PROFILE: &str = VB_LIGHT.id;
@@ -115,6 +124,8 @@ const TINTS: [Choice<Tint>; 8] = [
     ),
 ];
 const SWITCH: [Choice<bool>; 2] = [("off", "Off", false), ("on", "On", true)];
+/// The same, on by default.
+const SWITCH_ON: [Choice<bool>; 2] = [SWITCH[1], SWITCH[0]];
 /// What automatic colours fall back on for the rows of [`Colours::paint`].
 const PLAIN: Scheme = Scheme::Levels([0; 4]);
 
@@ -166,6 +177,15 @@ pub fn vb_option_schema() -> Vec<OptionDef> {
                 "Automatic colors",
                 "Color the picture by its parts: backgrounds by distance, characters by the palette the game gives them. The console shows one color only.",
                 &SWITCH,
+            )
+        },
+        OptionDef {
+            enhancement: Some(EnhancementClass::InformedPresentation),
+            ..option(
+                VB_PACKS_KEY,
+                "Color pack",
+                "Use your VBoyColor pack for this game, if you have one. Parts it does not color get automatic colors.",
+                &SWITCH_ON,
             )
         },
     ]
@@ -220,6 +240,7 @@ pub(super) struct Picture {
     order: Choice<EyeOrder>,
     tint: Choice<Tint>,
     automatic: Choice<bool>,
+    packs: Choice<bool>,
     colours: Colours,
     painted: [Vec<u32>; 2],
     shades: Shades,
@@ -238,6 +259,7 @@ impl Picture {
             order: ORDERS[0],
             tint: TINTS[0],
             automatic: SWITCH[0],
+            packs: SWITCH_ON[0],
             colours: Colours::new(),
             painted: [Vec::new(), Vec::new()],
             shades: VB_LIGHT.shades(),
@@ -259,7 +281,7 @@ impl Picture {
 
     /// Whether a run has to say what drew each dot.
     pub(super) const fn wants_origins(&self) -> bool {
-        self.automatic.2 || self.colours.has_pack()
+        self.automatic.2 || self.packs.2 && self.colours.has_pack()
     }
 
     /// Use a pack, or none.
@@ -397,6 +419,7 @@ impl Picture {
             VB_SWAP_EYES_KEY => Some(self.order.0),
             VB_TINT_KEY => Some(self.tint.0),
             VB_AUTO_COLOUR_KEY => Some(self.automatic.0),
+            VB_PACKS_KEY => Some(self.packs.0),
             _ => None,
         }
     }
@@ -409,6 +432,7 @@ impl Picture {
             VB_SWAP_EYES_KEY => choose(&mut self.order, &ORDERS, value),
             VB_TINT_KEY => choose(&mut self.tint, &TINTS, value),
             VB_AUTO_COLOUR_KEY => choose(&mut self.automatic, &SWITCH, value),
+            VB_PACKS_KEY => choose(&mut self.packs, &SWITCH_ON, value),
             _ => false,
         };
         if known && self.shown {

@@ -233,7 +233,7 @@ impl N64Session {
         self.levels.extend((0..PORTS).filter_map(|port| {
             let on = machine.motor(connector(port))?;
             Some(Level::Rumble {
-                port,
+                at: connector(port),
                 motor: RumbleMotor::Strong,
                 strength: if on { u16::MAX } else { 0 },
             })

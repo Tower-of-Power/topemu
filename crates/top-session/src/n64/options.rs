@@ -170,7 +170,7 @@ pub fn n64_option_schema() -> Vec<OptionDef> {
         option(
             N64_SAVE_KEY,
             "Cartridge save memory",
-            "Most cartridges do not say which save memory they have, and Automatic then uses none. If a game does not save, choose its memory here, for this game only.",
+            "Automatic uses the homebrew header or the verified cartridge table, and uses none for an unknown cartridge. If a game does not save, choose its memory here, for this game only.",
             &SAVE_KINDS,
             "auto",
         ),

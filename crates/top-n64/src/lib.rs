@@ -188,6 +188,7 @@ pub mod pif;
 pub mod ram;
 pub mod rdram;
 pub mod ri;
+pub mod save_table;
 pub mod scan;
 pub mod si;
 pub mod vi;

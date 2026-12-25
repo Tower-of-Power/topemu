@@ -17,7 +17,8 @@ use top_core::{
     },
 };
 use top_host_api::{
-    FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, Time,
+    DevicePath, FieldInfo, FrameLayout, FrameRef, Level, PixelFormat, PortDevice, Ratio,
+    RumbleMotor, Time,
 };
 
 pub mod cards;
@@ -468,7 +469,7 @@ impl GbaSession {
     fn set_rumble_level(&mut self, strength: Option<u16>) {
         self.levels.clear();
         self.levels.extend(strength.map(|strength| Level::Rumble {
-            port: 0,
+            at: DevicePath::port(0),
             motor: RumbleMotor::Strong,
             strength,
         }));

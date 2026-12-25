@@ -62,6 +62,19 @@ option-vb-tint-shades-amber = Tonos de ámbar
 # Context: Virtual Boy setting, on or off: the emulator colors the parts of the picture; the console itself shows one color. Room: ~28 characters.
 option-vb-auto-colour = Colores automáticos
     .help = Colorea la imagen por partes: los fondos según la distancia y los personajes según la paleta que les da el juego. La consola solo muestra un color.
+# Context: Virtual Boy setting, on or off: use the player's color pack file, made for the VBoyColor project, for the running game. Room: ~28 characters.
+option-vb-packs = Paquete de colores
+    .help = Colorea el juego con tu paquete de VBoyColor (.vbcp). Pon el archivo en la carpeta de paquetes o junto al juego, con el mismo nombre. Las partes sin color en el paquete conservan la paleta elegida o reciben colores automáticos.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is not a pack of a known version; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unknown = Paquete de colores { $file } sin usar: esta versión no puede leer ese archivo.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is too large; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-too-large = Paquete de colores { $file } sin usar: el archivo es demasiado grande.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is damaged; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-damaged = Paquete de colores { $file } sin usar: el archivo está dañado.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because it was made for another game; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-other-game = Paquete de colores { $file } sin usar: es de otro juego.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file cannot be read, and $reason says why; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unreadable = Paquete de colores { $file } sin usar: { $reason }
 
 ## The debugger.
 
