@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use top_core::{
     Slot, System,
     tdo::{PBUS_SLOTS, Tdo, TdoFileTools, TdoMachine, prelude::*},
@@ -15,11 +15,21 @@ use super::{
 };
 use crate::{
     FrameDigests, RewindCapture, RewindResult,
+    history::History,
+    hosted_rewind::SessionCut,
     state::{file_error, positional_error},
 };
 
 const STATE_MAGIC: &[u8; 8] = b"TOPTDOS\x01";
 const MANAGED_LIMIT: usize = 16;
+
+/// What the session holds at a cut beside the machine.
+pub(super) struct Host {
+    attached: [Port; PBUS_SLOTS],
+    pending: VecDeque<TdoMovieEntry>,
+}
+
+pub(super) type Timeline = History<TdoMachine, SessionCut<Host>>;
 
 pub(super) struct Tools {
     pub(super) recovery: Slot<TdoMachine>,
@@ -107,7 +117,7 @@ impl TdoSession {
             .map_err(positional_error)?;
         self.restored();
         self.portfolio_swi.clone_from(&checkpoint.portfolio_swi);
-        self.history.clear();
+        self.forget_rewind();
         self.pending.clone_from(&checkpoint.pending);
         self.attached = checkpoint.attached;
         if let Some(capture) = &checkpoint.capture {
@@ -131,21 +141,11 @@ impl TdoSession {
     /// # Panics
     /// Never panics; the output buffer is resized past `from` before slicing.
     pub fn save_bytes(&mut self, context: StateContext) -> Result<Vec<u8>, StateError> {
-        self.save_into(context, Vec::new())
-    }
-
-    /// Like [`Self::save_bytes`], in the memory of a buffer that is no longer
-    /// needed.
-    fn save_into(
-        &mut self,
-        context: StateContext,
-        mut bytes: Vec<u8>,
-    ) -> Result<Vec<u8>, StateError> {
         let form = form(context)?;
         if self.playback.is_some() {
             return Err(StateError::Refused);
         }
-        bytes.clear();
+        let mut bytes = Vec::new();
         bytes.extend_from_slice(STATE_MAGIC);
         bytes.extend_from_slice(&[form, u8::from(self.private)]);
         bytes.extend_from_slice(&self.cut().edge.to_be_bytes());
@@ -183,7 +183,7 @@ impl TdoSession {
     /// Refuses claims, incompatible identity or malformed state.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         self.load_image(context, bytes)?;
-        self.history.clear();
+        self.forget_rewind();
         Ok(())
     }
 
@@ -279,28 +279,44 @@ impl TdoSession {
         take(&mut token)
     }
 
-    /// Configure bounded rewind storage for canonical state and its picture.
+    pub(super) fn forget_rewind(&mut self) {
+        if let Some(history) = &mut self.history {
+            history.forget();
+        }
+    }
+
+    /// Configure bounded rewind storage for canonical state and its picture, and
+    /// keep the history that fits. Refuses limits that cannot hold one state.
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         if self.integrity_mode() {
             return false;
         }
-        self.rewind_enabled = self.history.configure(bytes, fields);
-        self.rewind_enabled
+        if fields == 0 || self.system.tdo_positional_len() >= bytes {
+            self.history = None;
+            return false;
+        }
+        if let Some(history) = &mut self.history {
+            history.set_limits(bytes, fields);
+        } else {
+            self.history = Some(History::new(&self.system, bytes, fields));
+        }
+        true
     }
 
     pub fn disable_rewind(&mut self) {
-        self.history.disable();
-        self.rewind_enabled = false;
+        self.history = None;
     }
 
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        self.history.available(self.cut())
+        let history = self.history.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.history.usage()
+        let history = self.history.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current field cut for rewind and offer background compression.
@@ -316,18 +332,23 @@ impl TdoSession {
         {
             return Ok(None);
         }
-        if !self.rewind_enabled {
-            return Ok(None);
-        }
-        let buffer = self.history.image_buffer();
-        let image = self.save_into(StateContext::SameBinary, buffer)?;
         let cut = self.cut();
+        let history = self.history.as_mut();
+        let Some(history) = history.filter(|history| !history.ends_at(cut)) else {
+            return Ok(None);
+        };
         let picture = self.picture.as_ref().map(|picture| picture.image.clone());
-        Ok(self.history.capture_image(cut, image, picture))
+        let host = Host {
+            attached: self.attached,
+            pending: self.pending.clone(),
+        };
+        let kept = SessionCut::new(host, picture);
+        history.capture(&mut self.system, Some(Arc::new(kept)))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.history.accept(result)
+        let history = self.history.as_mut();
+        history.is_some_and(|history| history.accept(result))
     }
 
     /// Restore a retained field and branch the history. The primary save
@@ -339,8 +360,14 @@ impl TdoSession {
         if self.integrity_mode() || self.playback.is_some() {
             return Err(StateError::Refused);
         }
-        let (_, image, picture) = self.history.rewind(self.cut(), fields)?;
-        self.load_image(StateContext::SameBinary, &image)?;
+        let history = self.history.as_mut().ok_or(StateError::Invalid)?;
+        let kept = history.rewind(&mut self.system, fields)?;
+        let kept = kept.ok_or(StateError::Invalid)?;
+        self.restored();
+        self.pending.clone_from(&kept.state.pending);
+        self.attached = kept.state.attached;
+        self.private = false;
+        let picture = kept.picture();
         self.picture = picture.map(|image| TdoPresentation { image, info: None });
         Ok(())
     }
