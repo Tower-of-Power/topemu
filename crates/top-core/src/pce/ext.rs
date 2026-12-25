@@ -18,6 +18,8 @@ use top_state::{
 };
 use top_time::Time;
 
+#[cfg(feature = "pac-test-fixtures")]
+use super::ld::NecPacRegion;
 use super::{
     Machine, PceAccessories, PceArcadeView, PceControllerView, PceCpuView, PceError, PceFileTools,
     PceHostInput, PcePeek, PceProfile, PcePsgView, PceResolvedAddress, PceSaveStore, PceSpace,
@@ -77,6 +79,21 @@ pub trait PceExt: Sized {
     /// Refuses missing or unidentified firmware, absent or invalid media,
     /// or an incompatible controller/rear-port attachment.
     fn new_pce_ld(
+        boot: LdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError>;
+
+    /// Construct a `LaserActive` NEC PAC with synthetic firmware for tests.
+    /// Retail construction via [`Self::new_pce_ld`] always requires a
+    /// recognized NEC PAC firmware digest.
+    ///
+    /// # Errors
+    /// Refuses missing firmware, invalid media, or incompatible hardware.
+    #[cfg(feature = "pac-test-fixtures")]
+    #[doc(hidden)]
+    fn new_pce_ld_authored(
+        region: NecPacRegion,
         boot: LdBoot<'_>,
         accessories: PceAccessories,
         instance: NonZeroU64,

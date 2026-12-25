@@ -20,7 +20,8 @@
 //! | `30` | Read | to host: sectors |
 //! | `31` | Read with pre-seek | to host: sectors |
 //! | `40` | Get subcode | to host: format in byte 1, 100, 14 or 24 bytes |
-//! | `70`, `71` | Disc check pair used by the boot ROM | U-5260 |
+//! | `70` | First half of the disc check of the boot ROM | none (U-5260) |
+//! | `71` | Second half | to host: 1012 bytes (U-5260) |
 //!
 //! Common fields: multi-byte values are most significant byte first.
 //! Request status, request mode and set mode carry the start offset, always
@@ -79,8 +80,10 @@ pub enum PacketCommand {
     Read2,
     /// Get subcode.
     GetSubcode,
-    /// One of the two disc check packets (U-5260).
-    DiscCheck(u8),
+    /// The packet that opens the disc check (U-5260).
+    CheckStart,
+    /// The packet that ends the disc check (U-5260).
+    CheckResult,
 }
 
 impl PacketCommand {
@@ -103,7 +106,8 @@ impl PacketCommand {
             0x30 => Self::Read,
             0x31 => Self::Read2,
             0x40 => Self::GetSubcode,
-            0x70 | 0x71 => Self::DiscCheck(byte),
+            0x70 => Self::CheckStart,
+            0x71 => Self::CheckResult,
             _ => return None,
         })
     }

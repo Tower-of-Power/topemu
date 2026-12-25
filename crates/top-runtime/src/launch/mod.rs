@@ -15,6 +15,7 @@ pub mod gb;
 pub mod gba;
 pub mod intv;
 pub mod jag;
+pub mod ld;
 pub mod lynx;
 pub mod md;
 pub mod n64;

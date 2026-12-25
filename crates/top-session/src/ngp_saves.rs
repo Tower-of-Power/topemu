@@ -360,6 +360,17 @@ impl NgpSaves {
         Confirmed::Cut(self.writer.confirm(cut, self.capture(system, utc)))
     }
 
+    /// After a rewind inside one launch, stay attached, drop any stale queued
+    /// future image, and queue the restored cut's images immediately if they
+    /// differ from the latest in-flight or durable image.
+    pub fn confirm_restored(&mut self, system: &System<Ngp>, utc: u64) -> Confirmed {
+        self.follow_clock(system, utc);
+        let cut = system.cut().edge;
+        self.writer.observe(cut, system.ngp_shutdown_marker());
+        let capture = self.capture(system, utc);
+        Confirmed::Cut(self.writer.confirm_restored(cut, capture))
+    }
+
     /// Close the console from the frontend at the next accepted cut: fence
     /// publication and press Power, with the release a fixed span later. The
     /// guest decides whether to shut down; the close budget bounds the wait.

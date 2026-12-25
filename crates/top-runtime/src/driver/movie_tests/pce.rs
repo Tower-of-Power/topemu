@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies of the PC Engine `HuCard` family on the common `TOPM` v2 container
 //! (ADR-0042 §4 step 12).
+use std::sync::Arc;
+
+use top_content::mmi::{self, MmiSet};
 use top_core::{
     CdMedia, CdSector, CdTrack,
     pce::{
         PceAccessories, PceBase, PceController, PceDevice, PceMapper, PcePad3Switch, PcePad6Mode,
         PceProfile, PceRegion, PceRevision, PceSaveStore, PceTurbo,
         cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+        ld::{LdBoot, LdBootMedia, NEC_PAC_BIOS_LEN, NecPacRegion},
     },
 };
 use top_host_api::ControlError;
-use top_session::{PcePadSwitches, PceSession, pce::PCE_TURBO_I_KEY};
+use top_session::{PcePadSwitches, PceSession, pce::PCE_TURBO_I_KEY, pce::PceLdVideo};
 use top_time::PceTimebase as Grid;
 
 use super::*;
-use crate::launch::pce::{
-    DISC, FIRMWARE, HUCARD, PceCdMedia, PceMedia, ReplayLaunchError, from_cd_movie, from_movie,
+use crate::launch::{
+    ld,
+    pce::{
+        CD_FIRMWARE_ROLE, CD_UNIT, DISC, FIRMWARE, HUCARD, LD_SIDE, LD_VIDEO, PceCdMedia,
+        PceLdMedia, PceMedia, ReplayLaunchError, from_cd_movie, from_ld_movie_authored, from_movie,
+    },
 };
 
 const VI_HOST_BIT: u16 = 1 << 11;
@@ -533,5 +541,221 @@ fn cd_tray_swaps_record_replay_and_reject_mutants() {
             },
         ),
         Err(ReplayLaunchError::Mismatch(Mismatch::Medium(role))) if role == DISC
+    ));
+}
+
+fn ld_firmware() -> Vec<u8> {
+    let mut firmware = vec![0; NEC_PAC_BIOS_LEN];
+    let program = [
+        0xa9, 0xff, // LDA #$FF
+        0x53, 0x04, // TAM #$04 (I/O)
+        0x4c, 0x04, 0xe0, // JMP $E004
+    ];
+    firmware[..program.len()].copy_from_slice(&program);
+    firmware[0x1ffe..0x2000].copy_from_slice(&0xe000u16.to_le_bytes());
+    firmware
+}
+
+fn synth_ldrom2(title: &str) -> (tempfile::TempDir, Arc<MmiSet>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nec-pac-movie.mmi");
+    let mut spec = top_mmi_synth::MmiSpec::two_side_reversed_cav_clv();
+    "LDROM2".clone_into(&mut spec.system);
+    title.clone_into(&mut spec.title);
+    top_mmi_synth::write_mmi_to_path(&path, &spec).unwrap();
+    let set = Arc::new(MmiSet::open(&path, dir.path()).unwrap());
+    (dir, set)
+}
+
+fn boot_ld_authored(
+    firmware: &[u8],
+    mmi: &Arc<MmiSet>,
+    hucard: Option<&[u8]>,
+    with_video: bool,
+) -> PceSession {
+    let video = with_video.then(|| {
+        let mmi = Arc::clone(mmi);
+        let decoder: PceLdVideo = Arc::new(move |slot, index| {
+            let side = mmi.sides().get(usize::from(slot))?;
+            Some(mmi::decode(side, index).ok()?.pixels.into())
+        });
+        decoder
+    });
+    PceSession::from_authored_ld(
+        NecPacRegion::Japan,
+        LdBoot {
+            firmware: Some(firmware),
+            hucard,
+            media: LdBootMedia::LaserDisc(ld::sides_from_mmi(mmi).into_boxed_slice()),
+        },
+        PceAccessories::default(),
+        NonZeroU64::MIN,
+        video,
+    )
+    .unwrap()
+}
+
+fn replay_ld(
+    movie: &BenchMovie,
+    media: &PceLdMedia<'_>,
+) -> (MovieEvent, SessionState, (bool, u32)) {
+    let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
+    let clock = VirtualClock::default();
+    let session = from_ld_movie_authored(NecPacRegion::Japan, &movie, media).unwrap();
+    let mut player = rig(&clock, session, None);
+    player.play(&movie).unwrap();
+    let event = player.paused_by();
+    let tray = {
+        let m = player.driver.session.core().media().unwrap();
+        (m.ejected(), m.image_index())
+    };
+    (event, session_state(&mut player), tray)
+}
+
+#[test]
+fn ld_side_swaps_record_replay_and_reject_mutants() {
+    let firmware = ld_firmware();
+    let (_dir, mmi) = synth_ldrom2("Synthetic LD-ROM² Set A");
+    let clock = VirtualClock::default();
+    let mut recorder = rig(&clock, boot_ld_authored(&firmware, &mmi, None, true), None);
+    {
+        let media = recorder.driver.session.core().media().unwrap();
+        assert!(!media.ejected());
+        assert_eq!(media.image_count(), 2);
+        assert_eq!(media.image_index(), 0);
+    }
+
+    send_tray_movie(&mut recorder);
+    let end = session_state(&mut recorder);
+    let tray = {
+        let media = recorder.driver.session.core().media().unwrap();
+        (media.ejected(), media.image_index())
+    };
+    assert_eq!(tray, (true, 2));
+    let movie = recorder.stop();
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        panic!("expected bound manifest");
+    };
+    let console = &seats[0].consoles[0];
+    assert_eq!(console.media.len(), 2);
+    assert!(console.media.iter().all(|m| m.role == LD_SIDE));
+    assert_eq!(console.media, ld::side_media_from_mmi(&mmi));
+    assert!(
+        console
+            .boot
+            .iter()
+            .any(|(k, v)| k == CD_UNIT && v == &[CdUnit::Duo as u8])
+    );
+    assert!(
+        console
+            .boot
+            .iter()
+            .any(|(k, v)| k == CD_FIRMWARE_ROLE && v == &[FirmwareRole::NecPac as u8])
+    );
+    assert!(console.boot.iter().any(|(k, v)| k == LD_VIDEO && v == &[1]));
+
+    let media = PceLdMedia {
+        firmware: &firmware,
+        mmi: Arc::clone(&mmi),
+        hucard: None,
+    };
+    assert_eq!(replay_ld(&movie, &media), (REPRODUCED, end, tray));
+
+    // Drop DiscIndex(2) at turn 4: side 1 stays selected instead of empty.
+    let dropped = rebuild_cd_movie(&movie, &[0, 1, 2, 3]);
+    let mut player = rig(
+        &clock,
+        from_ld_movie_authored(NecPacRegion::Japan, &dropped, &media).unwrap(),
+        None,
+    );
+    player.play(&dropped).unwrap();
+    match player.paused_by() {
+        MovieEvent::Diverged(divergence) => assert_eq!(divergence.at.turns, 6),
+        other => panic!("expected divergence at turn 6, got {other:?}"),
+    }
+
+    // Reorder DiscIndex(1) before DiscEjected(true) at turn 2: refused while closed.
+    let reordered = rebuild_cd_movie(&movie, &[1, 0, 2, 3, 4]);
+    let mut player = rig(
+        &clock,
+        from_ld_movie_authored(NecPacRegion::Japan, &reordered, &media).unwrap(),
+        None,
+    );
+    player.play(&reordered).unwrap();
+    assert_eq!(
+        player.paused_by(),
+        MovieEvent::Refused {
+            turn: 2,
+            error: top_host_api::EventError::Refused,
+        }
+    );
+}
+
+#[test]
+fn ld_manifest_binds_slot_hucard_video_and_firmware() {
+    let firmware = ld_firmware();
+    let (_dir, mmi) = synth_ldrom2("Synthetic LD-ROM² Set A");
+    let card = reader_rom(0);
+    let clock = VirtualClock::default();
+
+    let mut with_card = rig(
+        &clock,
+        boot_ld_authored(&firmware, &mmi, Some(&card), true),
+        None,
+    );
+    with_card.record();
+    with_card.run(2);
+    let movie = with_card.stop();
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        panic!("expected bound manifest");
+    };
+    let media_rows = &seats[0].consoles[0].media;
+    assert_eq!(media_rows.len(), 3);
+    assert_eq!(media_rows[2].role, HUCARD);
+
+    let mut other_firmware = firmware.clone();
+    other_firmware[0x10] = 0xea;
+    assert!(matches!(
+        from_ld_movie_authored(
+            NecPacRegion::Japan,
+            &movie,
+            &PceLdMedia {
+                firmware: &other_firmware,
+                mmi: Arc::clone(&mmi),
+                hucard: Some(&card),
+            },
+        ),
+        Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(role))) if role == FIRMWARE
+    ));
+    let other_card = reader_rom(0xea);
+    assert!(matches!(
+        from_ld_movie_authored(
+            NecPacRegion::Japan,
+            &movie,
+            &PceLdMedia {
+                firmware: &firmware,
+                mmi: Arc::clone(&mmi),
+                hucard: Some(&other_card),
+            },
+        ),
+        Err(ReplayLaunchError::Mismatch(Mismatch::Medium(role))) if role == HUCARD
+    ));
+
+    // A recording made without a video decoder cannot replay with an MmiSet.
+    let mut no_video = rig(&clock, boot_ld_authored(&firmware, &mmi, None, false), None);
+    no_video.record();
+    no_video.run(1);
+    let no_video_movie = no_video.stop();
+    assert!(matches!(
+        from_ld_movie_authored(
+            NecPacRegion::Japan,
+            &no_video_movie,
+            &PceLdMedia {
+                firmware: &firmware,
+                mmi,
+                hucard: None,
+            },
+        ),
+        Err(ReplayLaunchError::Mismatch(Mismatch::Boot(key))) if key == LD_VIDEO
     ));
 }
