@@ -343,7 +343,17 @@ fn a_file_that_does_not_fit_is_named_and_stays() {
         .attach(EEPROM, &files("a", false), FileSize::Exactly(4))
         .unwrap_err();
     assert_eq!(crate::save_error_path(&error), Some(path.as_path()));
-    let found = store.attach_without(EEPROM, &files("a", false)).unwrap();
+    drop(store);
+
+    // The player starts without it.
+    let mut store = SaveStore::open(SaveFolder {
+        path: dir.0.clone(),
+        leave_unfit: true,
+    })
+    .unwrap();
+    let found = store
+        .attach(EEPROM, &files("a", false), FileSize::Exactly(4))
+        .unwrap();
     assert_eq!(found.detached, Some(DetachReason::Unfit));
     assert!(found.memory.is_none());
     assert!(

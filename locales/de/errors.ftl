@@ -88,6 +88,8 @@ error-ambiguous-family = Das Modul könnte für { $first } oder { $second } sein
 error-unidentified = { -product-name } konnte dieses Modul nicht erkennen. Wenn du weißt, für welches System es ist, wähle sein Modulsystem und öffne es erneut.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = Der Batteriespeicher passt nicht zu diesem Modul. Verschiebe { $path }, um ohne ihn zu starten.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = Die Speicherdatei { $path } hat die falsche Größe für dieses Spiel, daher wurde das Spiel nicht gestartet. Ohne sie startet das Spiel ohne Speicherdaten, und die Datei bleibt, wie sie ist.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = Das 2.048 Byte große interne SVP-ROM unter { $path } konnte nicht verwendet werden. Wähle die Datei unter Einstellungen → BIOS.
 
@@ -131,7 +133,7 @@ save-detached-locked = Ein anderes laufendes Spiel benutzt diese Speicherdatei. 
 # Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
 save-detached-replaced = Ein anderes Programm hat die Speicherdatei geändert. Was du im Spiel selbst speicherst, kommt daher nicht mehr hinein. Um die jetzigen Speicherdaten in die Datei zu schreiben, wähle „Diese Speicherdaten behalten“ im Menü „Spiel“. Um die geänderte Datei zu benutzen, starte das Spiel neu.
 # Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
-save-detached-unfit = Die Speicherdatei hat die falsche Größe oder das falsche Format für dieses Spiel. Sie bleibt, wie sie war, und was du im Spiel selbst speicherst, kommt nicht mehr hinein. Speichere einen Zustand, um neuen Fortschritt zu behalten.
+save-detached-unfit = Die Speicherdatei hat die falsche Größe oder das falsche Format für dieses Spiel. Sie bleibt, wie sie war, und was du im Spiel selbst speicherst, kommt nicht hinein. Um die jetzigen Speicherdaten in die Datei zu schreiben, wähle „Diese Speicherdaten behalten“ im Menü „Spiel“. Eine Kopie der alten Datei bleibt erhalten.
 # Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
 save-keep-done = Die Speicherdaten des Spiels kommen wieder in ihre Datei
 # Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.

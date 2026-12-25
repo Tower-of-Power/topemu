@@ -349,9 +349,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             return Err(other());
         }
-        let staged = self
+        let mut staged = self
             .stage(&running.locator)
             .map_err(|refusal| refusal.problem.summary)?;
+        // It runs, so the player has left out a save that does not fit.
+        staged.leave_unfit_save();
         let same = staged.key == running.key
             && !staged.is_libretro()
             && super::game_switch::staged_disc(&staged).is_some() == running.cd.is_some()
@@ -721,7 +723,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report(error);
         }
         match self.stage(locator) {
-            Ok(staged) => {
+            Ok(mut staged) => {
+                staged.leave_unfit_save();
                 let before = self.launch_id;
                 if let Err(error) = self.switch(staged, None, None) {
                     self.report(error);

@@ -504,9 +504,19 @@ fn launch_errors_and_media_choices_answer_by_pad() {
         game: Some(GameId(2)),
         message: "The file could not be read.".into(),
         find_disc: false,
+        start_without: false,
     });
     let out = room.press(&[PadAction::Confirm]);
     assert_eq!(out.commands, [ShellCommand::Launch(GameId(2))], "Try again");
+
+    room.shell.living_room.open_recovery(Recovery::LaunchError {
+        game: Some(GameId(2)),
+        message: "The save file does not fit.".into(),
+        find_disc: false,
+        start_without: true,
+    });
+    let out = room.press(&[PadAction::Down, PadAction::Confirm]);
+    assert_eq!(out.hooks, [LivingRoomHook::StartWithout]);
 
     room.shell.living_room.open_recovery(Recovery::MediaChoice {
         title: "Which disc?".into(),
@@ -532,6 +542,7 @@ fn a_moved_disc_is_searched_for_and_cancelled_by_pad() {
         game: Some(GameId(2)),
         message: "Disc 1 could not be found.".into(),
         find_disc: true,
+        start_without: false,
     });
     let out = room.press(&[PadAction::Confirm]);
     assert_eq!(out.hooks, [LivingRoomHook::FindDisc]);
@@ -639,6 +650,7 @@ fn choosing_another_file_lists_files_and_opens_one() {
         game: None,
         message: "The file is damaged.".into(),
         find_disc: false,
+        start_without: false,
     });
     room.pass(&[]);
     room.press(&[PadAction::Confirm]);

@@ -88,6 +88,8 @@ error-ambiguous-family = O cartucho pode ser de { $first } ou de { $second }. Es
 error-unidentified = O { -product-name } não conseguiu identificar este cartucho. Se você sabe de qual sistema ele é, escolha o sistema do cartucho e abra-o de novo.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = O save de bateria não serve para este cartucho. Mova { $path } para outro lugar para iniciar sem ele.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = O arquivo de save { $path } não tem o tamanho deste jogo, então o jogo não foi iniciado. Sem ele, o jogo começa sem saves e o arquivo continua como está.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = Não foi possível usar a ROM interna do SVP de 2.048 bytes em { $path }. Escolha o arquivo em Configurações → BIOS.
 
@@ -131,7 +133,7 @@ save-detached-locked = Outro jogo em execução está usando este arquivo de sav
 # Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
 save-detached-replaced = Outro programa mudou o arquivo de save, então os saves do próprio jogo não são mais gravados nele. Para gravar no arquivo os saves de agora, escolha “Manter estes saves” no menu Jogo. Para usar o arquivo alterado, inicie o jogo de novo.
 # Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
-save-detached-unfit = O arquivo de save não tem o tamanho ou o formato deste jogo, então ele continua como estava e os saves do próprio jogo não são mais gravados nele. Salve um estado para guardar o progresso novo.
+save-detached-unfit = O arquivo de save não tem o tamanho ou o formato deste jogo, então ele continua como estava e os saves do próprio jogo não são gravados nele. Para gravar no arquivo os saves de agora, escolha “Manter estes saves” no menu Jogo. Uma cópia do arquivo antigo é guardada.
 # Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
 save-keep-done = Os saves do jogo voltaram a ser gravados no arquivo
 # Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
