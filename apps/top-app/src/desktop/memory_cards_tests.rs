@@ -252,11 +252,18 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
         (dialog.lines.concat(), dialog.card_for_state.unwrap())
     };
     app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
-    let (message, _) = refusal(&mut app);
+    let (message, offer) = refusal(&mut app);
     assert!(message.contains("“Shared card”"), "{message}");
     assert!(message.contains("Memory card slot 1"), "{message}");
     app.toggle_memory_cards();
+    // Nothing of the offer outlives the game.
+    app.memory_cards.state = Some(offer);
+    app.dialog = Some(Dialog {
+        card_for_state: Some(offer),
+        ..Dialog::plain("", Vec::new())
+    });
     app.close().unwrap();
+    assert!(app.memory_cards.state.is_none() && app.dialog.is_none());
 
     // The next start has the same cards.
     let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);
