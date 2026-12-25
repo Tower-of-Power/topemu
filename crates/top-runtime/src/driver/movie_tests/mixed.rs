@@ -56,7 +56,7 @@ fn a_movie_with_a_declared_port_and_an_older_port_replays() {
     // By field, the port of each sample and whether it is a declared one.
     let mut fields: Vec<(u64, Vec<(u32, bool)>)> = Vec::new();
     for record in movie.log.records() {
-        let Record::Input { event, .. } = record else {
+        let Record::Input { turn, event, .. } = record else {
             continue;
         };
         let sample = match event.kind {
@@ -64,10 +64,9 @@ fn a_movie_with_a_declared_port_and_an_older_port_replays() {
             HostEventKind::Pad { port, .. } => (port, false),
             _ => continue,
         };
-        let at = event.at.expect("a latched event has its cut").edge;
         match fields.last_mut() {
-            Some((last, samples)) if *last == at => samples.push(sample),
-            _ => fields.push((at, vec![sample])),
+            Some((last, samples)) if last == turn => samples.push(sample),
+            _ => fields.push((*turn, vec![sample])),
         }
     }
     let seen: Vec<_> = fields.into_iter().map(|(_, samples)| samples).collect();

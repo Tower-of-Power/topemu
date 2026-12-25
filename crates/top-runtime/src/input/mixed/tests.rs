@@ -257,6 +257,7 @@ fn a_refused_event_is_sent_again() {
     for refused in 0..2 {
         let mut rig = Rig::new();
         rig.press(Control::Gamepad(0, Button::B), true);
+        rig.press(Control::Gamepad(1, Button::B), true);
         let sent = rig.field([KNOB_ID, A2600_TRACKBALL], Some(refused));
         assert_eq!(sent.len(), refused);
         let again = rig.field([KNOB_ID, A2600_TRACKBALL], None);
