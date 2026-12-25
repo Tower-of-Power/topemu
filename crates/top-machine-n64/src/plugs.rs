@@ -6,11 +6,12 @@ use alloc::boxed::Box;
 
 use top_bus::DevicePath;
 use top_joybus::{
-    Answer, CONTROLLER_PAK_BYTES, Command, Connector, Controller, Reply, Request, RumblePak,
+    Answer, CONTROLLER_PAK_BYTES, Clock, Command, Connector, Controller, Reply, Request, RumblePak,
 };
 use top_n64::cartridge::{Chips, SaveKind, Slot};
 use top_n64::pi::CartridgeBus;
 use top_state::{MemBlock, MemClass, MemId, Pod};
+use top_time::civil::CivilTime;
 
 /// Controller ports.
 pub(crate) const PORTS: usize = 4;
@@ -85,6 +86,12 @@ pub(crate) struct Plugs {
     pub kind: SaveKind,
     pub chips: Chips,
     pub save: MemBlock,
+    pub clock_present: bool,
+    pub clock: Clock,
+    /// RCP cycles accumulated toward the next whole second of [`Self::clock`].
+    pub clock_cycles: u32,
+    /// Tick up to which [`Self::clock`] has been caught up.
+    pub clock_time: u64,
     pub controllers: [Option<Controller>; PORTS],
     pub paks: [PakState; PORTS],
     pub pak_memory: [MemBlock; PORTS],
@@ -99,7 +106,13 @@ fn with_block<T>(block: &mut MemBlock, op: impl FnOnce(&mut [u8]) -> T) -> Optio
 }
 
 impl Plugs {
-    pub(crate) fn new(rom: Box<[u8]>, kind: SaveKind) -> Self {
+    pub(crate) fn new(
+        rom: Box<[u8]>,
+        kind: SaveKind,
+        clock_present: bool,
+        clock_start: CivilTime,
+        clock_away: Option<u64>,
+    ) -> Self {
         let save = MemId {
             path: [7, 1, 0, 0],
             key: 1,
@@ -107,11 +120,22 @@ impl Plugs {
         let mut save = MemBlock::new(save, MemClass::Durable, kind.bytes());
         // An erased chip.
         let _ = with_block(&mut save, |bytes| bytes.fill(0xff));
+        let mut clock = Clock::default();
+        if clock_present {
+            clock.set_date(clock_start);
+            if let Some(away) = clock_away {
+                clock.advance(away);
+            }
+        }
         Self {
             rom,
             kind,
             chips: Chips::new(kind),
             save,
+            clock_present,
+            clock,
+            clock_cycles: 0,
+            clock_time: 0,
             controllers: [None; PORTS],
             paks: [PakState::default(); PORTS],
             pak_memory: [1, 2, 3, 4].map(|port| {
@@ -163,9 +187,15 @@ impl Plugs {
         Ok(())
     }
 
-    /// Plugs in what another console has in its controller ports. The
-    /// controllers and the Rumble Paks lose their power.
+    /// Plugs in what another console has in its controller ports and keeps the
+    /// battery-backed cartridge clock. The controllers and the Rumble Paks lose
+    /// their power.
     pub(crate) fn keep(&mut self, before: &Self) {
+        if self.clock_present && before.clock_present {
+            self.clock = before.clock;
+            self.clock_cycles = before.clock_cycles;
+            self.clock_time = 0;
+        }
         for (port, controller) in before.controllers.iter().enumerate() {
             self.controllers[port] = controller.map(|before| {
                 let mut controller = Controller {
@@ -202,12 +232,14 @@ impl Plugs {
     ) -> Answer {
         if channel == CARTRIDGE_CHANNEL {
             let (kind, chips) = (self.kind, &mut self.chips);
+            let clock = self.clock_present.then_some(&mut self.clock);
             return with_block(&mut self.save, |save| {
                 Slot {
                     rom: &[],
                     kind,
                     save,
                     chips,
+                    clock,
                 }
                 .answer(request, reply)
             })
@@ -245,6 +277,7 @@ impl Plugs {
             kind: self.kind,
             save: &mut [],
             chips: &mut self.chips,
+            clock: None,
         }
     }
 
@@ -257,6 +290,7 @@ impl Plugs {
                 kind,
                 save,
                 chips,
+                clock: None,
             })
         })
     }

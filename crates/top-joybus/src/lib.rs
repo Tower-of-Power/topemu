@@ -17,8 +17,8 @@
 //! This crate holds the command table with its lengths, the device
 //! identifiers, the frame parser and runner, the two checks of the pak
 //! commands, and the standard controller, the mouse, the Controller Pak, the
-//! Rumble Pak and the cartridge EEPROM as devices. The clock and the other
-//! devices are plan group JOY (`docs/research/n64/plan.md`).
+//! Rumble Pak, the cartridge EEPROM and the cartridge clock as devices. The
+//! other devices are plan group JOY (`docs/research/n64/plan.md`).
 //!
 //! Evidence labels: `doc-verified` means read in the cited page on
 //! 2026-12-24.
@@ -86,6 +86,7 @@
 //!
 //! - U-5166: duration of a frame and of each transfer.
 //! - U-5181: voice unit commands.
+//! - U-5199: cartridge clock edge cases.
 //!
 //! # References
 //!
@@ -116,6 +117,7 @@
 )]
 
 mod check;
+mod clock;
 mod command;
 mod controller;
 mod eeprom;
@@ -124,6 +126,7 @@ mod mouse;
 mod pak;
 
 pub use check::{NO_PAK_CRC, address_check, address_valid, address_word, data_crc};
+pub use clock::{CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, Clock};
 pub use command::{Command, EEPROM_BUSY, clock_status, controller_status, identifier};
 pub use controller::{Controller, Pak, button};
 pub use eeprom::Eeprom;
