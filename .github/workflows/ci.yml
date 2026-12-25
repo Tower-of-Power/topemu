@@ -36,13 +36,16 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_DEV_STRIP: debuginfo
+  # Unoptimized, a machine runs several times slower and overflows a test's stack.
+  # Debug assertions and overflow checks stay on.
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
   # Every test runs from one build. These features only add counters that some
   # tests read, so the build carries all of them. A cargo call with other
   # features or packages would compile the shared crates again.
   TEST_BUILD: >-
     --locked --workspace --features
     top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage
-  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' || github.event.pull_request.number > 0 }}
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
   prepare:
@@ -77,13 +80,13 @@ jobs:
           # A build cache grows with each dependency update. A new week starts a new one.
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache the 32X diagnostic assemblers and linkers
+      - name: Cache the assemblers and linkers
         id: x32-sdk
         if: steps.changes.outputs.code == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/x32-sdk
-          key: x32-binutils-2.44-v3-${{ runner.os }}-${{ runner.arch }}
+          key: x32-binutils-2.44-rgbds-1.0.4-v1-${{ runner.os }}-${{ runner.arch }}
 
       - name: Build pinned diagnostic tools
         if: steps.changes.outputs.code == 'true' && steps.x32-sdk.outputs.cache-hit != 'true'
@@ -98,6 +101,9 @@ jobs:
             rm -rf "$arch-build"
           done
           strip "$RUNNER_TEMP"/x32-sdk/bin/*
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends bison flex cmake pkg-config libpng-dev
+          "$GITHUB_WORKSPACE/tools/build-rgbds.sh" "$RUNNER_TEMP/x32-sdk/rgbds"
 
       - name: Assemble the open TMSS and TopSound firmware
         if: steps.changes.outputs.code == 'true'
@@ -229,10 +235,10 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: tests-v1-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: tests-v2-${{ needs.prepare.outputs.week }}-${{ github.sha }}
           restore-keys: |
-            tests-v1-${{ needs.prepare.outputs.week }}-
-            ${{ github.ref != 'refs/heads/main' && 'tests-v1-' || '' }}
+            tests-v2-${{ needs.prepare.outputs.week }}-
+            ${{ github.ref != 'refs/heads/main' && 'tests-v2-' || '' }}
       - run: tools/ci/target-times.sh restore
       - name: Build every test once
         run: cargo nextest archive $TEST_BUILD --archive-file "$RUNNER_TEMP/tests.tar.zst"
@@ -265,7 +271,7 @@ jobs:
             !target/debug/incremental
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
-          key: tests-v1-${{ needs.prepare.outputs.week }}-${{ github.sha }}
+          key: tests-v2-${{ needs.prepare.outputs.week }}-${{ github.sha }}
 
   tests-1:
     name: tests 1/3
