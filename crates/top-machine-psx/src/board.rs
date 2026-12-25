@@ -101,6 +101,8 @@ pub struct Board {
     pub(crate) sound_memory: SoundMemory,
     /// The contents of the two cards, zeros in an empty slot.
     pub(crate) card_memory: [CardMemory; 2],
+    /// Which card is in each slot (crate note 17). Zeros in an empty one.
+    pub(crate) card_units: [[u8; 32]; 2],
     pub(crate) memory: MemoryControl,
     pub(crate) interrupts: InterruptController,
     pub(crate) timers: Timers,
@@ -233,6 +235,7 @@ impl Board {
             video_memory: VideoMemory::new(VIDEO_ID),
             sound_memory: SoundMemory::new(SOUND_ID),
             card_memory: CARD_IDS.map(CardMemory::new),
+            card_units: [[0; 32]; 2],
             memory: MemoryControl::new(),
             interrupts: InterruptController::new(),
             timers: Timers::new(),
@@ -401,6 +404,7 @@ impl Board {
             if let (Some(_), Some(contents)) = (card, contents) {
                 board.front.set_card(slot, Some(MemoryCard::new()));
                 board.card_memory[slot].replace(contents);
+                board.card_units[slot] = self.card_units[slot];
             }
         }
         board.reset_held = self.reset_held;
