@@ -28,6 +28,13 @@ fn bytes<const N: usize>(ram: &mut Rdram, address: u32) -> [u8; N] {
     bytes
 }
 
+/// Memory with the same bytes and no errors.
+fn booted_copy(ram: &Rdram) -> Rdram {
+    let (mut copy, _) = booted(false);
+    Ram::write(&mut copy, 0, ram.bytes());
+    copy
+}
+
 #[test]
 fn the_interface_keeps_its_fields() {
     let mut ri = Ri::default();
@@ -205,6 +212,30 @@ fn long_writes_set_the_ninth_bits_of_short_ones() {
         }
         assert!(long.bytes() == short.bytes(), "{start:x}");
         assert!(long.ninth() == short.ninth(), "{start:x}");
+    }
+}
+
+/// Eight bytes at once are what single bytes are, across the end of a module
+/// and past the end of memory, where the read reports an error.
+#[test]
+fn eight_bytes_equal_single_ones() {
+    let (mut ram, _) = booted(false);
+    let end = 0x0040_0000;
+    for at in [MODULE_BYTES as u32 - 8, end - 8] {
+        Ram::write(&mut ram, at, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+    for start in [MODULE_BYTES as u32 - 4, end - 8, end - 4, end] {
+        let single: Vec<u8> = (start..start + 8)
+            .map(|at| bytes::<1>(&mut booted_copy(&ram), at)[0])
+            .collect();
+        assert_eq!(ram.read_interface(ERROR), 0);
+        assert_eq!(
+            TextureSource::read(&mut ram, start)[..],
+            single,
+            "{start:x}"
+        );
+        assert_eq!(ram.read_interface(ERROR) != 0, start + 8 > end, "{start:x}");
+        ram.write_interface(ERROR, 0);
     }
 }
 
