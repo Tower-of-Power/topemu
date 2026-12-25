@@ -14,9 +14,10 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AudioSink, CoreSession, Effect, EffectKind, EffectSink, ExecutionPhase, FrameOutputs,
-    HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, StateError, Time,
-    VideoOut,
+    AudioSink, CoreSession, DevicePath, Effect, EffectKind, EffectSink, EventError, ExecutionPhase,
+    FrameOutputs, HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext,
+    StateError, Time, VideoOut,
+    clock::{CivilTime, ClockAct, ClockValue},
 };
 use top_session::{
     WriteAck,
@@ -477,4 +478,73 @@ fn a_pair_rewind_goes_back_on_both_seats_and_repeats_the_same_play() {
     assert_eq!(session.rewind_available(), 0);
     session.disable_rewind();
     assert!(session.capture_rewind().unwrap().is_none());
+}
+
+#[test]
+fn a_clock_change_belongs_to_one_console_and_replays() {
+    use top_core::gb::CartInspect as _;
+
+    let clock = |port, act| HostEvent {
+        at: None,
+        kind: HostEventKind::Clock {
+            path: DevicePath::port(port),
+            act,
+        },
+    };
+    let code = [0x18, 0xfe];
+    let open = || {
+        GbPairSession::from_gb_pair_system(paired(
+            [seat(&code, false, 0x10, 2), seat(&code, false, 0xfd, 0)],
+            GbPairOptions::default(),
+        ))
+    };
+    let mut session = open();
+    session.begin_movie().unwrap();
+    run_retained(&mut session, &mut Effects::default());
+    let date = ClockAct::Set(CivilTime::Y2000);
+    session.push_event(clock(0, ClockAct::Advance(60))).unwrap();
+    session.push_event(clock(1, date)).unwrap();
+    let minutes = |seat| {
+        let cart = session.system().gb_pair_cart(seat);
+        cart.rtc_snapshot().map(|rtc| rtc.live[1])
+    };
+    assert_eq!(minutes(GbSeat::A), Some(1));
+    let readings = session.clock_readings();
+    let shown: Vec<_> = readings
+        .iter()
+        .map(|clock| (clock.path, clock.value))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (DevicePath::port(0), ClockValue::Counter(60)),
+            (
+                DevicePath::port(1),
+                ClockValue::Date(Some(CivilTime::Y2000))
+            ),
+        ]
+    );
+    for event in [
+        clock(0, date),
+        clock(2, date),
+        HostEvent {
+            at: None,
+            kind: HostEventKind::Clock {
+                path: DevicePath::CONSOLE,
+                act: date,
+            },
+        },
+    ] {
+        assert_eq!(session.push_event(event), Err(EventError::Unsupported));
+    }
+    run_retained(&mut session, &mut Effects::default());
+    let movie = session.finish_movie().unwrap();
+    assert_eq!(movie.entries().len(), 2);
+    let mut replay = open();
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    movie
+        .replay_to(&mut replay, &mut cursor, session.cut())
+        .unwrap();
+    assert_eq!(replay.save_bytes().unwrap(), session.save_bytes().unwrap());
 }

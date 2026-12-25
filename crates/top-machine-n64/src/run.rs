@@ -38,7 +38,7 @@ pub enum HostError {
     Path,
     /// The bytes do not have the length of the medium.
     Size,
-    /// A reset starts in the boot ROM, and the console started without one.
+    /// Unused compatibility variant; kept so callers matching it compile.
     NeedsBootRom,
     State(StateError),
 }
@@ -57,12 +57,25 @@ impl From<PathError> for HostError {
 
 impl N64 {
     /// Switches a console on at tick zero, with nothing plugged into the
-    /// controller ports.
+    /// controller ports and single-bank (32 KiB) Controller Pak slots.
     ///
     /// # Errors
     /// Returns why the console does not start with this cartridge.
     pub fn power_on(launch: Launch, instance: NonZeroU64) -> Result<System<Self>, LaunchError> {
         Self::start(Machine::new(launch)?, instance)
+    }
+
+    /// Switches a console on at tick zero with the given number of 32 KiB
+    /// banks allocated for each port's Controller Pak.
+    ///
+    /// # Errors
+    /// Returns why the console does not start with this cartridge.
+    pub fn power_on_with_pak_banks(
+        launch: Launch,
+        pak_banks: [u8; 4],
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, LaunchError> {
+        Self::start(Machine::new_with_pak_banks(launch, pak_banks)?, instance)
     }
 
     /// Switches the console off and on, with everything left plugged in.
@@ -74,7 +87,7 @@ impl N64 {
         instance: NonZeroU64,
     ) -> Result<System<Self>, LaunchError> {
         let before = system.machine();
-        let mut machine = Machine::new(before.launch())?;
+        let mut machine = Machine::new_with_pak_banks(before.launch(), before.pak_banks())?;
         machine.keep_plugs(before);
         Self::start(machine, instance)
     }
@@ -156,7 +169,9 @@ impl Machine {
 /// it is socket [`crate::CONNECTOR`].
 pub trait N64Ext {
     /// Plugs a controller into a port, or takes out what is there with its
-    /// pak.
+    /// pak. Unplugging drops any mounted Transfer Pak's Game Boy cartridge
+    /// (including RAM writes); call [`Self::n64_take_transfer_pak`] first to
+    /// keep it.
     ///
     /// # Errors
     /// Refuses a path that is not a port, and a provisional machine.
@@ -175,10 +190,36 @@ pub trait N64Ext {
     ) -> Result<(), HostError>;
 
     /// Plugs a pak into the connector of a controller, or takes it out.
+    /// Discards any mounted Transfer Pak's Game Boy cartridge (including RAM
+    /// writes); call [`Self::n64_take_transfer_pak`] first to keep it.
     ///
     /// # Errors
     /// Refuses a path without a controller, and a provisional machine.
     fn n64_set_pak(&mut self, path: DevicePath, pak: Option<Pak<'_>>) -> Result<(), HostError>;
+
+    /// Mounts a Transfer Pak (with or without a Game Boy cartridge) in the
+    /// connector of a controller. Replacing an already mounted Transfer Pak
+    /// discards its Game Boy cartridge (including RAM writes); call
+    /// [`Self::n64_take_transfer_pak`] first to keep it. Until Transfer Pak
+    /// savestate persistence is implemented, `power_cycle` also drops it.
+    ///
+    /// # Errors
+    /// Refuses a path without a controller, and a provisional machine.
+    fn n64_set_transfer_pak(
+        &mut self,
+        path: DevicePath,
+        cartridge: Option<top_core::gb::cart::GbCart>,
+    ) -> Result<(), HostError>;
+
+    /// Unmounts the Transfer Pak in the connector of a controller (if any) and
+    /// returns its Game Boy cartridge so the host can inspect or save its RAM.
+    ///
+    /// # Errors
+    /// Refuses an invalid connector path, and a provisional machine.
+    fn n64_take_transfer_pak(
+        &mut self,
+        path: DevicePath,
+    ) -> Result<Option<top_core::gb::cart::GbCart>, HostError>;
 
     /// Replaces the contents of the cartridge's save memory. Those of a run
     /// are in [`Machine::save_bytes`], and those of a Controller Pak in
@@ -191,7 +232,7 @@ pub trait N64Ext {
     /// Presses the reset button or lets it go (crate note 6).
     ///
     /// # Errors
-    /// Refuses a console without a boot ROM, and a provisional machine.
+    /// Refuses a provisional machine.
     fn n64_set_reset(&mut self, pressed: bool) -> Result<(), HostError>;
 
     /// Runs to the exclusive target and gives picture and sound to `output`
@@ -275,6 +316,23 @@ impl N64Ext for System<N64> {
             .admit(|machine| Ok(machine.set_pak(path, pak)?))
     }
 
+    fn n64_set_transfer_pak(
+        &mut self,
+        path: DevicePath,
+        cartridge: Option<top_core::gb::cart::GbCart>,
+    ) -> Result<(), HostError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.set_transfer_pak(path, cartridge)?))
+    }
+
+    fn n64_take_transfer_pak(
+        &mut self,
+        path: DevicePath,
+    ) -> Result<Option<top_core::gb::cart::GbCart>, HostError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.take_transfer_pak(path)?))
+    }
+
     fn n64_set_save(&mut self, bytes: &[u8]) -> Result<(), HostError> {
         self.access(&owner::KEY).admit(|machine| {
             if machine.set_save_bytes(bytes) {
@@ -288,9 +346,6 @@ impl N64Ext for System<N64> {
     fn n64_set_reset(&mut self, pressed: bool) -> Result<(), HostError> {
         let now = self.cut().edge;
         self.access(&owner::KEY).admit(|machine| {
-            if machine.boot_rom.is_empty() {
-                return Err(HostError::NeedsBootRom);
-            }
             machine.set_reset_button(now, pressed);
             Ok(())
         })

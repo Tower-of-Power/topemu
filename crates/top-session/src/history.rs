@@ -29,6 +29,15 @@ struct Cut<P> {
 /// multiple of the next.
 const LEAPS: [usize; 3] = [64, 16, 4];
 
+/// When memory is short, the record of so many cuts takes the place of its
+/// parts, and the cuts between go (ADR-0071 §5.2). It is the shortest leap, so
+/// the worker has joined it already.
+const COARSE: usize = LEAPS[2];
+
+/// The newest cuts stay one by one: two seconds of 60 fields each, or more if
+/// not every field is captured.
+const FINE: usize = 120;
+
 /// A record, with its bytes apart so that they can be packed.
 #[derive(Clone)]
 struct Way {
@@ -69,19 +78,21 @@ impl Way {
     }
 }
 
-/// One record in place of the `span` newest ones up to a cut.
+/// One record in place of those of the `span` newest captures up to a cut.
 pub(crate) struct Leap {
     span: usize,
+    /// Whether it may take the place of its parts for good.
+    replaces: bool,
     way: Way,
 }
 
 /// The records that make the leaps of one cut, newest first, each with the
-/// number of cuts it leads back. The worker joins them.
+/// number of captures it leads back. The worker joins them.
 pub(crate) struct LeapJob(Vec<(usize, Way)>);
 
 impl LeapJob {
     /// Shortest first. A record that does not unpack ends the work.
-    pub(crate) fn run(self) -> Vec<Leap> {
+    pub(crate) fn run(self, replaces: bool) -> Vec<Leap> {
         let mut leaps = Vec::new();
         let mut joined: Option<UndoRecord> = None;
         let mut span = 0;
@@ -97,7 +108,11 @@ impl LeapJob {
             span += len;
             if LEAPS.contains(&span) {
                 let way = Way::closed(all.clone());
-                leaps.push(Leap { span, way });
+                leaps.push(Leap {
+                    span,
+                    replaces,
+                    way,
+                });
             }
             joined = Some(all);
         }
@@ -108,6 +123,9 @@ impl LeapJob {
 /// The way back to `cut` from the cut after it.
 struct Step<P> {
     cut: Cut<P>,
+    /// The captures that it leads back. More than one when the cuts between
+    /// are gone.
+    span: usize,
     way: Way,
     /// Shortest first.
     leaps: Vec<Leap>,
@@ -120,10 +138,11 @@ impl<P: RewindPicture> Cut<P> {
 }
 
 impl<P: RewindPicture> Step<P> {
-    /// The way that leads furthest back, but not over more than `steps` cuts.
-    fn longest(&self, steps: usize) -> (usize, &Way) {
-        let leap = self.leaps.iter().rev().find(|leap| leap.span <= steps);
-        leap.map_or((1, &self.way), |leap| (leap.span, &leap.way))
+    /// The way that leads furthest back, but not over more than `captures`,
+    /// unless its shortest one does.
+    fn longest(&self, captures: usize) -> (usize, &Way) {
+        let leap = self.leaps.iter().rev().find(|leap| leap.span <= captures);
+        leap.map_or((self.span, &self.way), |leap| (leap.span, &leap.way))
     }
 
     fn len(&self) -> usize {
@@ -141,14 +160,35 @@ pub(crate) struct History<S: Stateful, P = SealedPicture> {
     newest: Option<Cut<P>>,
     /// Oldest first.
     steps: VecDeque<Step<P>>,
+    /// Captures that all the steps lead back.
+    reach: usize,
     /// Bytes of all the steps.
     held: usize,
-    /// How many steps have left at the old end. It places the leaps.
+    /// How many captures have left at the old end. It places the leaps.
     dropped: usize,
+    /// How many of the oldest steps need no other look by [`Self::coarsen`].
+    settled: usize,
     byte_limit: usize,
     field_limit: usize,
     memory_limited: bool,
     counters: RewindCounters,
+}
+
+/// The slot from which a run that stops goes back to its start (ADR-0071 §3.3).
+/// A confirmed run uses the mirror, which already holds nearly all of it. A
+/// hidden run, or one without rewind, needs a slot of its own. That one stays
+/// for the next hidden run: a new one would copy the whole machine again. The
+/// session drops it when rewind or run-ahead changes.
+pub(crate) fn recovery_point<'a, C: Composition, P: RewindPicture>(
+    history: &'a mut Option<History<C::Machine, P>>,
+    own: &'a mut Option<Box<Slot<C::Machine>>>,
+    system: &System<C>,
+    confirmed: bool,
+) -> &'a mut Slot<C::Machine> {
+    match history {
+        Some(history) if confirmed => history.recovery(),
+        _ => own.get_or_insert_with(|| Box::new(system.slot())),
+    }
 }
 
 impl<S: Stateful, P: RewindPicture> History<S, P> {
@@ -161,8 +201,10 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             mirror: system.slot(),
             newest: None,
             steps: VecDeque::new(),
+            reach: 0,
             held: 0,
             dropped: 0,
+            settled: 0,
             byte_limit,
             field_limit,
             memory_limited: false,
@@ -172,6 +214,9 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
 
     /// New limits, with the part of the history that fits them.
     pub(crate) fn set_limits(&mut self, byte_limit: usize, field_limit: usize) {
+        if byte_limit > self.byte_limit {
+            self.memory_limited = false;
+        }
         self.byte_limit = byte_limit;
         self.field_limit = field_limit;
         self.trim();
@@ -181,9 +226,12 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     /// what changed since the last one.
     pub(crate) fn forget(&mut self) {
         self.newest = None;
+        self.mirror.release();
         self.steps.clear();
+        self.reach = 0;
         self.held = 0;
         self.dropped = 0;
+        self.settled = 0;
         self.memory_limited = false;
         self.counters.picture_bytes = 0;
     }
@@ -195,6 +243,15 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         self.mirror = system.slot();
     }
 
+    /// The mirror, for saves of confirmed cuts between two captures. The newest
+    /// kept cut stays within reach (M2).
+    pub(crate) fn recovery(&mut self) -> &mut Slot<S> {
+        if self.newest.is_some() {
+            self.mirror.hold();
+        }
+        &mut self.mirror
+    }
+
     /// Kept cuts, oldest first.
     pub(crate) fn cuts(&self) -> impl DoubleEndedIterator<Item = Time> {
         let older = self.steps.iter().map(|step| step.cut.at);
@@ -204,34 +261,55 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     /// Bytes of host memory that the history takes.
     fn bytes(&self) -> usize {
         self.mirror.committed_pages() * PAGE
+            + self.mirror.held_bytes()
             + self.newest.as_ref().map_or(0, Cut::picture_len)
             + self.held
     }
 
-    /// Kept cuts, the memory they take, and whether the byte limit has
-    /// shortened the history.
+    /// The captures from the oldest kept cut to the newest, the memory they
+    /// take, and whether the byte limit has shortened the history.
     pub(crate) fn usage(&self) -> (usize, usize, bool) {
-        (self.cuts().count(), self.bytes(), self.memory_limited)
+        (self.captures(), self.bytes(), self.memory_limited)
+    }
+
+    /// The captures from the oldest kept cut to the newest, both included.
+    fn captures(&self) -> usize {
+        self.reach + usize::from(self.newest.is_some())
+    }
+
+    /// Whether no cut is kept, as after a load. Only then does a session keep
+    /// the cut at which a run starts. The host keeps the cuts of completed
+    /// fields, and one that it left out must stay out (ADR-0071 §5.3).
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.newest.is_none()
     }
 
     pub(crate) fn ends_at(&self, cut: Time) -> bool {
         self.newest.as_ref().is_some_and(|newest| newest.at == cut)
     }
 
-    /// Kept cuts before the machine's present one.
+    /// Captures before the machine's present cut.
     pub(crate) fn available(&self, live: Time) -> usize {
-        let older = self.cuts().count() - usize::from(self.ends_at(live));
+        let older = self.captures() - usize::from(self.ends_at(live));
         older.min(self.field_limit)
     }
 
-    /// The kept cut that is `count` before the present one. That is never the
-    /// present one itself.
+    /// The newest kept cut that is at least `count` captures before the present
+    /// one. That is never the present one itself.
     pub(crate) fn before(&self, live: Time, count: usize) -> Option<Time> {
         if count == 0 || count > self.available(live) {
             return None;
         }
-        let skip = usize::from(self.ends_at(live));
-        self.cuts().rev().nth(count + skip - 1)
+        let mut left = count - usize::from(!self.ends_at(live));
+        if left == 0 {
+            return self.newest.as_ref().map(|cut| cut.at);
+        }
+        let mut steps = self.steps.iter().rev();
+        let step = steps.find(|step| {
+            left = left.saturating_sub(step.span);
+            left == 0
+        })?;
+        Some(step.cut.at)
     }
 
     /// Keep the present cut. The result can be packed on another thread; the
@@ -271,6 +349,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             self.counters.captured(false, raw.len());
             let step = Step {
                 cut: older,
+                span: 1,
                 way: Way {
                     record: Arc::new(record),
                     payload: Payload::Raw(raw),
@@ -278,6 +357,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
                 leaps: Vec::new(),
             };
             self.held += step.len();
+            self.reach += 1;
             self.steps.push_back(step);
         } else {
             system.save(&mut self.mirror).map_err(positional_error)?;
@@ -286,7 +366,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         }
         self.counters.picture_bytes += cut.picture_len();
         self.newest = Some(cut);
-        if self.steps.len() >= self.field_limit {
+        if self.reach >= self.field_limit {
             self.memory_limited = false;
         }
         if self.trim() > self.byte_limit {
@@ -297,8 +377,8 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         Ok(self.latest_capture())
     }
 
-    /// The worker's job for the newest cut, also when a session that captures
-    /// its own fields asks for it later. `None` when its bytes are packed.
+    /// The worker's job for the newest cut, also when the session kept that cut
+    /// itself and the host asks for it later. `None` when its bytes are packed.
     pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {
         let cut = self.newest.as_ref()?;
         let raw = match self.steps.back().map(|step| &step.way.payload) {
@@ -335,47 +415,106 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
 
     /// The work for the leaps that start at the newest cut, if any belong there.
     fn leap_job(&self) -> Option<LeapJob> {
-        let mut end = self.steps.len();
-        let place = self.dropped + end;
+        let place = self.dropped + self.reach;
         let span = LEAPS
             .into_iter()
-            .find(|span| place % *span == 0 && *span <= end)?;
-        let mut ways = Vec::new();
-        let mut left = span;
-        while left > 0 {
-            let (len, way) = self.steps[end - 1].longest(left);
-            ways.push((len, way.clone()));
-            end -= len;
-            left -= len;
-        }
-        Some(LeapJob(ways))
+            .find(|span| place % *span == 0 && *span <= self.reach)?;
+        self.path(span).map(LeapJob)
     }
 
-    /// How many records take the machine `steps` cuts back.
-    #[cfg(test)]
-    pub(crate) fn records(&self, mut steps: usize) -> usize {
-        let mut end = self.steps.len();
-        let mut count = 0;
-        while steps > 0 {
-            let (len, _) = self.steps[end - 1].longest(steps);
-            end -= len;
-            steps -= len;
-            count += 1;
+    /// The fewest records that lead exactly so many captures back.
+    fn path(&self, mut captures: usize) -> Option<Vec<(usize, Way)>> {
+        let mut steps = self.steps.iter().rev();
+        let mut ways = Vec::new();
+        while captures > 0 {
+            let step = steps.next()?;
+            let (len, way) = step.longest(captures);
+            captures = captures.checked_sub(len)?;
+            ways.push((len, way.clone()));
+            let mut passed = step.span;
+            while passed < len {
+                passed += steps.next()?.span;
+            }
         }
-        count
+        Some(ways)
+    }
+
+    /// How many records take the machine so many captures back.
+    #[cfg(test)]
+    pub(crate) fn records(&self, captures: usize) -> usize {
+        self.path(captures).unwrap().len()
     }
 
     /// Drops what the limits have no room for and returns the bytes left.
     fn trim(&mut self) -> usize {
-        while self.steps.len() > self.field_limit {
+        while let Some(oldest) = self.steps.front()
+            && self.reach - oldest.span >= self.field_limit
+        {
             self.drop_oldest();
         }
         let mut bytes = self.bytes();
+        if bytes > self.byte_limit {
+            bytes -= self.coarsen(bytes - self.byte_limit);
+        }
         while bytes > self.byte_limit && !self.steps.is_empty() {
             bytes -= self.drop_oldest();
             self.memory_limited = true;
         }
         bytes
+    }
+
+    /// Puts joined records in the place of their parts, oldest first and none
+    /// among the newest [`FINE`] captures, until so many bytes are free or none
+    /// is left. Returns the bytes that it freed.
+    fn coarsen(&mut self, wanted: usize) -> usize {
+        let mut freed = 0;
+        let settled = self.steps.iter().take(self.settled);
+        let mut place = self.dropped + settled.map(|step| step.span).sum::<usize>();
+        let end = (self.dropped + self.reach).saturating_sub(FINE);
+        while freed < wanted && place + COARSE <= end {
+            let first = self.settled;
+            let single = |step: &Step<P>| step.span == 1;
+            let whole = place % COARSE == 0
+                && self.steps.len() >= first + COARSE
+                && self.steps.range(first..first + COARSE).all(single);
+            if whole {
+                freed += self.join(first);
+            }
+            place += self.steps[first].span;
+            self.settled += 1;
+        }
+        freed
+    }
+
+    /// Puts the joined record of [`COARSE`] single steps in their place, if the
+    /// newest of them has one. Returns the bytes that it freed.
+    fn join(&mut self, first: usize) -> usize {
+        let last = &mut self.steps[first + COARSE - 1];
+        let found = last
+            .leaps
+            .iter()
+            .position(|leap| leap.span == COARSE && leap.replaces);
+        let Some(at) = found else {
+            return 0;
+        };
+        let before = self.held;
+        self.held -= last.len();
+        let way = last.leaps.remove(at).way;
+        let leaps = core::mem::take(&mut last.leaps);
+        self.counters.picture_bytes -= last.cut.picture_len();
+        // The cuts between go. The oldest one is where the record leads. The
+        // last step that leaves here was counted above.
+        for passed in self.steps.drain(first + 1..first + COARSE).take(COARSE - 2) {
+            self.held -= passed.len();
+            self.counters.picture_bytes -= passed.cut.picture_len();
+        }
+        let step = &mut self.steps[first];
+        self.held -= step.len();
+        step.span = COARSE;
+        step.way = way;
+        step.leaps = leaps;
+        self.held += step.len();
+        before - self.held
     }
 
     fn drop_oldest(&mut self) -> usize {
@@ -384,7 +523,9 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         };
         let len = step.len();
         self.held -= len;
-        self.dropped += 1;
+        self.reach -= step.span;
+        self.dropped += step.span;
+        self.settled = self.settled.saturating_sub(1);
         self.counters.picture_bytes -= step.cut.picture_len();
         self.counters.evicted(len);
         len
@@ -406,17 +547,20 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             return false;
         };
         let (packed, picture, mut leaps) = result.into_parts();
+        let older: usize = self.steps.iter().take(index).map(|step| step.span).sum();
         let mut replaced = false;
         // The way back from this cut is in the step before it.
         if let Some(step) = index.checked_sub(1).and_then(|at| self.steps.get_mut(at)) {
             let before = step.len();
+            // A joined record is not the one that the worker packed.
             if let Some(packed) = packed
+                && step.span == 1
                 && let Payload::Raw(raw) = &step.way.payload
             {
                 step.way.payload = Payload::Packed(Arc::new(packed), raw.len());
                 replaced = true;
             }
-            leaps.retain(|leap| leap.span <= index);
+            leaps.retain(|leap| leap.span <= older && leap.span > step.span);
             if !leaps.is_empty() {
                 step.leaps = leaps;
                 replaced = true;
@@ -444,7 +588,8 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         replaced
     }
 
-    /// Take the machine `count` kept cuts back, and return that cut's picture.
+    /// Take the machine to the newest kept cut at least `count` captures back,
+    /// and return that cut's picture.
     ///
     /// # Errors
     /// Refuses an unavailable cut. When a record is damaged the history ends.
@@ -485,6 +630,8 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     fn pop_newest(&mut self) -> Result<Step<P>, StateError> {
         let step = self.steps.pop_back().ok_or(StateError::Invalid)?;
         self.held -= step.len();
+        self.reach -= step.span;
+        self.settled = self.settled.min(self.steps.len());
         Ok(step)
     }
 
@@ -497,20 +644,25 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     fn go_back<C: Composition<Machine = S>>(
         &mut self,
         system: &mut System<C>,
-        mut steps: usize,
+        kept_cuts: usize,
     ) -> Result<(Time, Option<Arc<P>>), StateError> {
-        while steps > 0 {
+        self.mirror.release();
+        let passed = self.steps.iter().rev().take(kept_cuts);
+        let mut captures: usize = passed.map(|step| step.span).sum();
+        while captures > 0 {
             let last = self.pop_newest()?;
-            let (len, way) = last.longest(steps);
+            let (len, way) = last.longest(captures);
             system
                 .undo(&mut self.mirror, &way.clone().open()?)
                 .map_err(positional_error)?;
+            let mut gone = last.span;
             self.leave_newest(last.cut);
-            for _ in 1..len {
+            while gone < len {
                 let passed = self.pop_newest()?;
+                gone += passed.span;
                 self.leave_newest(passed.cut);
             }
-            steps -= len;
+            captures = captures.checked_sub(gone).ok_or(StateError::Invalid)?;
         }
         let newest = self.newest.as_ref().ok_or(StateError::Invalid)?;
         system.load(&mut self.mirror).map_err(positional_error)?;
@@ -519,12 +671,12 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
 }
 
 /// LZ4 without a header. It stays in this process and is not a file format.
-fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
+pub(crate) fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
     let packed = lz4_flex::block::compress(raw);
     (packed.len() < raw.len()).then(|| packed.into_boxed_slice())
 }
 
-fn unpack(bytes: &[u8], len: usize) -> Result<Box<[u8]>, StateError> {
+pub(crate) fn unpack(bytes: &[u8], len: usize) -> Result<Box<[u8]>, StateError> {
     let mut raw: Vec<u8> = alloc::vec![0; len];
     match lz4_flex::block::decompress_into(bytes, &mut raw) {
         Ok(used) if used == len => Ok(raw.into_boxed_slice()),

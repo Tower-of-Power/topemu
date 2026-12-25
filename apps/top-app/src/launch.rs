@@ -52,6 +52,7 @@ pub(crate) mod libretro;
 pub(crate) mod lynx;
 pub(crate) mod mld;
 pub(crate) mod mode1;
+pub(crate) mod n64;
 mod neo_symbols;
 pub(crate) mod neogeo;
 pub(crate) mod nes;
@@ -69,6 +70,7 @@ mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
+mod unfit_save;
 pub(crate) mod vb;
 pub(crate) mod xband;
 
@@ -441,6 +443,7 @@ enum Launch {
     Intv(Box<intv::IntvStart>),
     Vb(vb::VbStart),
     Channelf(Box<channelf::ChannelfStart>),
+    N64(Box<n64::N64Start>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -451,7 +454,12 @@ enum Launch {
     Pbc(Box<PbcStart>),
     Libretro(Box<libretro::LibretroLaunch>),
     /// A family that `top_runtime::family` starts.
-    Family(Box<dyn top_runtime::start::FamilyStart>),
+    Family(Box<FamilyLaunch>),
+}
+
+struct FamilyLaunch {
+    start: Box<dyn top_runtime::start::FamilyStart>,
+    unfit: Option<unfit_save::UnfitSave>,
 }
 
 struct X32CdLaunch {
@@ -688,6 +696,7 @@ pub(crate) fn resolve(
         bytes,
         bytes.len() as u64,
         system_choice(config, key),
+        top_content::intv::declared(source, bytes.len() as u64),
     )
 }
 
@@ -961,13 +970,6 @@ pub(crate) fn stage_game_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    if source.member.is_none()
-        && let Some(basic) = a8::console_start(&source.path)
-    {
-        let mut staged = a8::stage_console(config, folders, source, basic)?;
-        staged.trace = trace.clone();
-        return Ok(staged);
-    }
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
         if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
@@ -1746,6 +1748,7 @@ pub(crate) fn stage_pce_patched(
         &bytes,
         bytes.len() as u64,
         Some(family.key()),
+        None,
     )
     .map_err(|error| {
         Refusal::new(
@@ -1951,6 +1954,9 @@ fn stage_bytes_with_key(
     }
     if resolution.family == Family::Channelf {
         return channelf::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::N64 {
+        return n64::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
@@ -2594,6 +2600,7 @@ impl Staged {
                     ExecutionProfile::Exact => "Exact",
                     ExecutionProfile::Play => "Play",
                 });
+                info.firmware.extend(jaguar.diagnostic_firmware());
             }
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
@@ -2618,8 +2625,8 @@ impl Staged {
                 info.firmware.extend(gb.diagnostic_firmwares());
             }
             Launch::Gba(gba) => info.firmware.push(gba.diagnostic_firmware()),
-            Launch::Family(start) => {
-                let facts = start.facts();
+            Launch::Family(launch) => {
+                let facts = launch.start.facts();
                 info.region = facts.model.map(str::to_owned);
                 let files = facts.firmware.into_iter();
                 info.firmware.extend(files.map(|(image, path)| {
@@ -2635,6 +2642,10 @@ impl Staged {
                 info.firmware.extend(start.diagnostic_firmware());
             }
             Launch::Channelf(start) => info.firmware.extend(start.diagnostic_firmware()),
+            Launch::N64(start) => {
+                info.region = Some(start.standard_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -2872,6 +2883,28 @@ impl Staged {
         crate::games_index::rom_sha1(bytes)
     }
 
+    /// Whether symbols or source lines were found beside the image.
+    pub(crate) fn has_symbols(&self) -> bool {
+        match &self.launch {
+            Launch::Md(md) => !md.symbols.symbols().is_empty(),
+            Launch::Gba(start) => !start.symbols.is_empty(),
+            Launch::A2600(start) => !start.symbols.is_empty(),
+            Launch::A5200(start) => !start.symbols().is_empty(),
+            Launch::A7800(start) => start.has_symbols(),
+            Launch::Ngp(start) => !start.symbols().is_empty(),
+            Launch::Ngcd(media) => !media.symbols.symbols().is_empty(),
+            Launch::Pce(start) => !start.symbols.is_empty(),
+            Launch::Pcfx(media) => media.symbols.has_symbols(),
+            _ => false,
+        }
+    }
+
+    /// Whether the cartridge is a known release, and `None` for a system
+    /// with no release catalogue.
+    pub(crate) fn catalogued_release(&self) -> Option<bool> {
+        top_content::is_catalogued_release(self.family, &self.bytes)
+    }
+
     /// Whether [`Self::rom_sha1`] names one game, so its cheats have a place.
     pub(crate) fn names_one_game(&self) -> bool {
         !matches!(&self.launch, Launch::NeoGeo(neogeo) if neogeo.cheat_program().is_none())
@@ -2944,6 +2977,11 @@ impl Staged {
         }
     }
 
+    /// The TopEmu boot ROM starts a Jaguar image that no ROM at hand can.
+    pub(crate) fn jag_boot_fallback(&self) -> bool {
+        matches!(&self.launch, Launch::Jag(start) if start.boot_fallback())
+    }
+
     pub(crate) fn a5200_bios_fallback(&self) -> bool {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
     }
@@ -2955,14 +2993,8 @@ impl Staged {
         }
     }
 
-    /// The Atari 5200 jacks and how the host drives them, for the input
-    /// sampler of this start.
-    pub(crate) fn a5200_jacks(
-        &self,
-    ) -> Option<(
-        [top_host_api::a5200::Profile; top_runtime::input::A5200_JACKS],
-        [top_runtime::input::A5200Stick; top_runtime::input::A5200_JACKS],
-    )> {
+    /// The controllers in the Atari 5200 jacks of this start.
+    pub(crate) fn a5200_jacks(&self) -> Option<[top_host_api::a5200::Profile; a5200::JACKS]> {
         match &self.launch {
             Launch::A5200(start) => Some(start.jacks()),
             _ => None,
@@ -3223,11 +3255,20 @@ impl Staged {
         }
     }
 
-    /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
+    /// Why a colour pack for a Virtual Boy game was left out.
+    pub(crate) fn vb_pack_notice(&self) -> Option<String> {
+        match &self.launch {
+            Launch::Vb(start) => start.pack_notice(),
+            _ => None,
+        }
+    }
+
+    /// Sidecar discovery diagnostics for an Atari 2600, 7800 or XEGS launch.
     pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
             Launch::A7800(a7800) => Some(&a7800.symbol_diagnostics),
+            Launch::A8(a8) => Some(a8.sidecars.diagnostics()),
             _ => None,
         }
     }
@@ -3429,7 +3470,7 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
-        if let Launch::Family(start) = &self.launch {
+        if let Launch::Family(launch) = &self.launch {
             if media.is_some() {
                 let family = self.family.label();
                 let article = if family.starts_with(['A', 'E', 'I', 'O', 'U']) {
@@ -3441,8 +3482,12 @@ impl Staged {
                     "{article} {family} cartridge cannot start with a companion disc."
                 ))));
             }
-            return start
-                .spawn(Box::new(clock), save_path, options)
+            let saves = save_path
+                .and_then(|file| Some(file.parent()?.to_owned()))
+                .map(|path| unfit_save::folder(path, launch.unfit.as_ref()));
+            return launch
+                .start
+                .spawn(Box::new(clock), saves, options)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
@@ -3479,18 +3524,30 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::N64(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Nintendo 64 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
         if let Launch::Vb(start) = &self.launch {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "A Virtual Boy cartridge cannot start with a companion disc.",
                 )));
             }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
             return start
-                .spawn(clock, save_path, options, bytes)
+                .spawn(clock, saves, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
-                    let problem = vb::refused(&error, &self.files.save, file);
+                    let problem = vb::refused(&error, file);
                     Refusal::of(self.locator.clone(), Some(self.key.clone()), problem)
                 });
         }

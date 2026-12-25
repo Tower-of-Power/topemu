@@ -32,6 +32,30 @@ option-gamecom-palette = 画面の色
 option-gamecom-palette-lcd = 実機の画面に近い色
 # Context: Game.com screen colors: plain grays without a tint. Room: ~28 characters.
 option-gamecom-palette-grey = グレー
+# Context: Name of a control of the Game.com: the direction pad, up. Room: ~28 characters.
+control-gamecom-up = 上
+# Context: Name of a control of the Game.com: the direction pad, down. Room: ~28 characters.
+control-gamecom-down = 下
+# Context: Name of a control of the Game.com: the direction pad, left. Room: ~28 characters.
+control-gamecom-left = 左
+# Context: Name of a control of the Game.com: the direction pad, right. Room: ~28 characters.
+control-gamecom-right = 右
+# Context: Name of a control of the Game.com: the A button; keep the letter. Room: ~28 characters.
+control-gamecom-a = A
+# Context: Name of a control of the Game.com: the B button; keep the letter. Room: ~28 characters.
+control-gamecom-b = B
+# Context: Name of a control of the Game.com: the C button; keep the letter. Room: ~28 characters.
+control-gamecom-c = C
+# Context: Name of a control of the Game.com: the D button; keep the letter. Room: ~28 characters.
+control-gamecom-d = D
+# Context: Name of a control of the Game.com: the key printed Menu. Room: ~28 characters.
+control-gamecom-menu = メニュー
+# Context: Name of a control of the Game.com: the key printed Pause. Room: ~28 characters.
+control-gamecom-pause = ポーズ
+# Context: Name of a control of the Game.com: the key printed Sound, which sets the volume. Room: ~28 characters.
+control-gamecom-sound = サウンド
+# Context: Name of a control of the Game.com: the key printed Power. Room: ~28 characters.
+control-gamecom-power = 電源
 
 ## Second cartridge slot.
 
@@ -39,3 +63,5 @@ option-gamecom-palette-grey = グレー
 library-slot-gamecom-second = 2つ目のカートリッジスロット
 # Context: Launch-failure reason: the game was set up with a second cartridge, but the Pocket Pro has only one slot; $slot is library-slot-gamecom-second. Room: a paragraph.
 error-gamecom-no-slot = Game.com Pocket Proのカートリッジスロットは1つだけです。ゲームのページで「{ $slot }」のカートリッジを外すか、本体にGame.comを選んでください。
+# Context: Saves tab of a Game.com game: name of the memory inside the console, with scores, the phone book and the calendar. Room: ~28 characters.
+console-memory-gamecom-extended-ram = 本体メモリー

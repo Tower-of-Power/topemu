@@ -132,6 +132,13 @@ fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
+/// The state in a file: a slot of the desktop in any of its forms, or the plain
+/// image of the session.
+fn state_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    top_runtime::slot::session_file(&read(path)?)
+        .map_err(|error| format!("{}: {error:?}", path.display()))
+}
+
 fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>> {
     let source = Source::file(path);
     let (bytes, selected) = match source.read(kind) {

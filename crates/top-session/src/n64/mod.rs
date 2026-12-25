@@ -7,12 +7,11 @@
 //!    it ran to is not one. With the picture off, fields go on.
 //! 2. **Picture.** See [`present`].
 //! 3. **Reset.** [`ResetKind::Soft`] is a short press of the button. The
-//!    processor starts again half a second later. A console that started
-//!    without a boot ROM refuses it. [`ResetKind::PowerOn`] leaves the
-//!    cartridge, its save memory, the controllers and their paks in place.
-//! 4. **Start.** A controller without a pak is in the first port.
-//! 5. **Media.** The save memory of the cartridge and the Controller Paks are
-//!    bytes here. Nothing writes them to the host yet (ADR-0070 step 4).
+//!    processor starts again half a second later, on both boot paths.
+//!    [`ResetKind::PowerOn`] leaves the cartridge, its save memory, the
+//!    controllers and their paks in place.
+//! 4. **Start.** A controller is in the first port, with a Controller Pak.
+//! 5. **Media.** See [`saves`]. The host gets them through a [`SaveSet`].
 //! 6. **Rewind** is not offered. The state holds all of main memory, 4 or
 //!    8 MiB, and no measurement allows it yet (ADR-0071 §2.2).
 
@@ -21,26 +20,32 @@ use core::{fmt, num::NonZeroU64};
 
 use top_core::{
     Play, Slot, System, av,
-    n64::{Launch, LaunchError, Machine, N64, N64Ext, Standard},
+    n64::{
+        CONTROLLER_PAK_BYTES, Launch, LaunchError, MAX_CONTROLLER_PAK_BANKS, Machine, N64, N64Ext,
+        Standard,
+    },
 };
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, DevicePath, EventError, ExecutionPhase, FrameOutputs, FrameRef,
-    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
-    MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio,
-    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
-    StateSource, StateToken, StopReason, Time, VideoOut,
+    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
+    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
+    OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+    RunOutcome, SaveId, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
+    StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 use top_time::{N64Standard, N64Timebase};
 
 use crate::{
     Capture, FrameDigests,
+    save_set::{Lineage, SaveSet},
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, stopped},
 };
 
 mod input;
+mod options;
 mod present;
+mod saves;
 #[cfg(test)]
 mod tests;
 
@@ -48,7 +53,15 @@ pub use input::{
     CONSOLE, CONTROLLER, N64_CONTROLLER, N64_CONTROLLER_PAK, N64_NO_PAK, N64_NOTHING,
     N64_RUMBLE_PAK, PORTS, RUMBLE_PAK,
 };
+pub use options::{
+    Fitting, N64_EXPANSION_PAK_KEY, N64_PORT_KEYS, N64_SAVE_KEY, N64_STANDARD_KEY, OPTION_KEYS,
+    n64_option_schema,
+};
+pub use saves::{SAVES, card_medium, cartridge_medium};
+
+use input::PortChoice;
 use present::Picture;
+use saves::Card;
 
 const MAGIC: &[u8; 8] = b"TOPEN64\x01";
 /// Lines of the longest field: the register counts 1,024 half-lines.
@@ -78,6 +91,10 @@ pub struct N64Boot {
     pub launch: Launch,
     /// The contents of the cartridge's save memory. `None` for a new one.
     pub save: Option<Vec<u8>>,
+    /// The contents of the Controller Pak of each port. `None` for a new one.
+    pub cards: [Option<Vec<u8>>; PORTS as usize],
+    /// The options that `launch` was made from, to show them.
+    pub fitting: Fitting,
 }
 
 /// Why a console does not start.
@@ -89,6 +106,11 @@ pub enum N64BootError {
         expected: usize,
         found: usize,
     },
+    /// The contents for the Controller Pak of a port have another length.
+    Card {
+        port: usize,
+        found: usize,
+    },
 }
 
 impl fmt::Display for N64BootError {
@@ -98,6 +120,11 @@ impl fmt::Display for N64BootError {
             Self::Save { expected, found } => write!(
                 f,
                 "the save has {found} bytes; the save memory of this cartridge has {expected}"
+            ),
+            Self::Card { port, found } => write!(
+                f,
+                "the Controller Pak of port {} has {found} bytes; it must be 1 to {MAX_CONTROLLER_PAK_BANKS} banks of {CONTROLLER_PAK_BYTES}",
+                port + 1
             ),
         }
     }
@@ -137,6 +164,14 @@ pub struct N64Session {
     paks: Vec<PortDevice>,
     levels: Vec<Level>,
     info: CoreInfo,
+    options: Vec<OptionDef>,
+    fitting: Fitting,
+    saves: SaveSet,
+    /// The save memory of the cartridge, if it has one.
+    cartridge_medium: Option<SaveId>,
+    /// The Controller Pak of each port. One that is plugged in is the
+    /// machine's, and this copy may be old.
+    cards: [Card; PORTS as usize],
 }
 
 impl N64Session {
@@ -145,21 +180,35 @@ impl N64Session {
     /// # Errors
     /// Returns why the console does not start.
     pub fn boot(boot: N64Boot, instance: NonZeroU64) -> Result<Self, N64BootError> {
-        let N64Boot { launch, save } = boot;
+        let N64Boot {
+            launch,
+            save,
+            cards,
+            fitting,
+        } = boot;
         let standard = launch.standard;
-        let mut system = N64::power_on(launch, instance).map_err(N64BootError::Launch)?;
+        let cartridge_medium = cartridge_medium(launch.save);
+        let mut first = Vec::with_capacity(cards.len());
+        for (port, contents) in cards.into_iter().enumerate() {
+            let card = saves::card(contents);
+            first.push(card.map_err(|found| N64BootError::Card { port, found })?);
+        }
+        let cards: [Card; PORTS as usize] = first.try_into().unwrap_or_else(|_| unreachable!());
+        let pak_banks = core::array::from_fn(|port| {
+            u8::try_from(cards[port].len() / CONTROLLER_PAK_BYTES).unwrap_or(1)
+        });
+        let mut system = N64::power_on_with_pak_banks(launch, pak_banks, instance)
+            .map_err(N64BootError::Launch)?;
         if let Some(save) = save {
             system.n64_set_save(&save).map_err(|_| N64BootError::Save {
                 expected: system.machine().save_bytes().len(),
                 found: save.len(),
             })?;
         }
-        let first = system.n64_set_controller(DevicePath::port(0), true);
-        debug_assert_eq!(first, Ok(()), "a new console has empty ports");
         let mut capture = Capture::with_capacity(LINES, 2 * LINES, LINES * LINE_CODES);
         capture.pcm.frames.reserve_exact(PCM_FRAMES);
         let dot = DOT_CLOCKS * timebase(standard).video_clock();
-        Ok(Self {
+        let mut session = Self {
             recovery: Box::new(system.slot()),
             system,
             instance,
@@ -177,7 +226,16 @@ impl N64Session {
                 systems: ["Nintendo 64".into()].into(),
                 content_types: ["z64".into(), "n64".into(), "v64".into()].into(),
             },
-        })
+            options: n64_option_schema(),
+            fitting,
+            saves: SaveSet::new(),
+            cartridge_medium,
+            cards,
+        };
+        session.saves = session.first_saves();
+        let first = session.choose(0, PortChoice::ControllerPak);
+        debug_assert_eq!(first, Ok(()), "a new console has empty ports");
+        Ok(session)
     }
 
     #[must_use]
@@ -318,10 +376,15 @@ impl N64Session {
             .n64_file_requirements(&mut scratch)
             .map_err(file_error)?;
         let mut directory = Directory::try_new(chunks).map_err(file_error)?;
+        self.collect_cards();
         self.system
             .n64_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
         self.after_restore();
+        self.saves_restored(match context {
+            StateContext::SameInstance => Lineage::Retained,
+            _ => Lineage::Foreign,
+        });
         Ok(())
     }
 
@@ -406,6 +469,8 @@ impl CoreSession for N64Session {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::Attach { path, device } => self.attach(path, device),
+            HostEventKind::Option { key, value } if self.set_option(&key, &value) => Ok(()),
             _ => Err(EventError::Unsupported),
         }
     }
@@ -421,6 +486,9 @@ impl CoreSession for N64Session {
         self.read_motors();
         if let Err(stop) = ran {
             return RunOutcome::Stopped(stop);
+        }
+        if shown {
+            self.confirm_saves();
         }
         if ctl.audio && shown && self.capture.pcm.complete {
             out.audio.push(PcmBatch {
@@ -479,20 +547,6 @@ impl CoreSession for N64Session {
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
-        None
-    }
-}
-
-impl OptionSet for N64Session {
-    fn categories(&self) -> &[OptionCategory] {
-        &[]
-    }
-
-    fn schema(&self) -> &[OptionDef] {
-        &[]
-    }
-
-    fn value(&self, _: &str) -> Option<&str> {
         None
     }
 }

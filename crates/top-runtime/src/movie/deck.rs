@@ -235,12 +235,10 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::SetAudioBufferTarget(_)
         | Command::RewindHold(false)
         | Command::Console(_)
-        | Command::A5200Keypad { .. }
         | Command::JagKeypad { .. }
         | Command::Odyssey2Keyboard(_)
         | Command::PanelKeys { .. }
         | Command::SetControl { .. }
-        | Command::A5200Sticks(_)
         | Command::SetBindings(_)
         | Command::SetSeatBindings { .. }
         | Command::ConfigureInput(..)
@@ -249,6 +247,8 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::ExportPceSave(_)
         | Command::ExportPcfxCard
         | Command::ExportSave(_)
+        | Command::ReadClocks
+        | Command::KeepSave(_)
         | Command::SetRule(_)
         | Command::ReplaceRule(..)
         | Command::ClearRule(_)

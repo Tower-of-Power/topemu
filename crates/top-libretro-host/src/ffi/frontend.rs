@@ -7,8 +7,8 @@ use std::{
 };
 
 use top_host_api::{
-    DomainId, Effect, EffectKind, EffectSink, ExecutionPhase, Level, MessageLevel, MessageTarget,
-    MessageType, RumbleMotor, SourceId, Time,
+    DevicePath, DomainId, Effect, EffectKind, EffectSink, ExecutionPhase, Level, MessageLevel,
+    MessageTarget, MessageType, RumbleMotor, SourceId, Time,
 };
 use top_libretro_abi as abi;
 
@@ -142,14 +142,15 @@ pub(super) unsafe extern "C" fn set_rumble_state(
             abi::RETRO_RUMBLE_WEAK => RumbleMotor::Weak,
             _ => return false,
         };
+        let at = DevicePath::port(port);
         let level = Level::Rumble {
-            port,
+            at,
             motor,
             strength,
         };
-        if let Some(old) = ctx.levels.iter_mut().find(|old| {
-            matches!(old, Level::Rumble { port: p, motor: m, .. } if *p == port && *m == motor)
-        }) {
+        if let Some(old) = ctx.levels.iter_mut().find(
+            |old| matches!(old, Level::Rumble { at: p, motor: m, .. } if *p == at && *m == motor),
+        ) {
             *old = level;
         } else {
             ctx.levels.push(level);

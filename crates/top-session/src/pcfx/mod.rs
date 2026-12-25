@@ -30,8 +30,8 @@ use top_host_api::{
 };
 
 use crate::{
-    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, persistence::PcfxBackups,
-    system::profiled_play, system::stopped,
+    FrameDigests, IntegrityClaim, IntegrityGate, persistence::PcfxBackups, system::profiled_play,
+    system::stopped,
 };
 
 mod backup;
@@ -155,8 +155,7 @@ pub struct PcfxSession {
     states: Box<state::Tools>,
     slots: BTreeMap<u64, PcfxCheckpoint>,
     next_slot: u64,
-    history: HostedRewindRing,
-    rewind_enabled: bool,
+    history: Option<state::Timeline>,
     recording: Option<PcfxMovie>,
     playback: Option<Playback>,
     /// The timeline advanced outside retained execution.
@@ -287,8 +286,7 @@ impl PcfxSession {
             period: NOMINAL_TICKS,
             slots: BTreeMap::new(),
             next_slot: 0,
-            history: HostedRewindRing::new(0, 0),
-            rewind_enabled: false,
+            history: None,
             recording: None,
             playback: None,
             private: false,
@@ -338,7 +336,9 @@ impl PcfxSession {
         self.instance = instance;
         *self.states = state::Tools::new(&self.system);
         self.slots.clear();
-        self.history.clear();
+        if let Some(history) = &mut self.history {
+            history.restart(&self.system);
+        }
         self.predictor = None;
         self.private = false;
         self.period = NOMINAL_TICKS;

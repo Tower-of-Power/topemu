@@ -379,8 +379,8 @@ pub mod rtc_field {
 pub const RTC_POWER_ON_CONFIGURATION: u8 = 0x82;
 /// Clock alarm register at power-on.
 pub const RTC_POWER_ON_ALARM: u16 = 0x8000;
-/// Configuration bit 7: power was lost. Cleared by a reset or by reading the
-/// configuration.
+/// Configuration bit 7: power was lost. Cleared by a reset, or at the next
+/// mid-second voltage sample after reading the configuration (U-4384).
 pub const RTC_POWER_LOST: u8 = 0x80;
 /// Configuration bit 6: 24-hour mode.
 pub const RTC_24_HOURS: u8 = 0x40;

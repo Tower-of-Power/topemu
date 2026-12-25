@@ -2,7 +2,7 @@
 //! The cartridge and its save memory, against references 21 and 22 of the
 //! crate header.
 
-use top_joybus::{Answer, Reply, Request};
+use top_joybus::{Answer, Clock, Reply, Request};
 use top_n64::cartridge::{Chips, SaveKind, Slot};
 use top_n64::flash::Model;
 use top_n64::pi::{Pi, Register};
@@ -58,6 +58,7 @@ impl Rig {
             kind: self.kind,
             save: &mut self.save,
             chips: &mut self.chips,
+            clock: None,
         };
         run(&mut self.pi, &mut self.main, &mut slot)
     }
@@ -312,4 +313,62 @@ fn eeprom() {
     assert_eq!(ask(&mut rig, &write).0, Answer::Bytes(1));
     assert_eq!(rig.finish(), 75_000);
     assert_eq!(ask(&mut rig, &[0]), (Answer::Bytes(3), 0));
+}
+
+#[test]
+fn cartridge_clock_and_eeprom_coexist_on_channel_4() {
+    let mut reply: Reply = [0; 63];
+    let mut clock = Clock::default();
+
+    // Clock alone answers 0x06..=0x08 and ignores 0x00.
+    let mut rig = Rig::new(SaveKind::None);
+    let mut slot = Slot {
+        rom: &rig.rom,
+        kind: rig.kind,
+        save: &mut rig.save,
+        chips: &mut rig.chips,
+        clock: Some(&mut clock),
+    };
+    assert_eq!(
+        slot.answer(Request::Command(&[0x00]), &mut reply),
+        Answer::NoDevice
+    );
+    assert_eq!(
+        slot.answer(Request::Command(&[0x06]), &mut reply),
+        Answer::Bytes(3)
+    );
+    assert_eq!(reply[..3], [0x00, 0x10, 0x00]);
+
+    // Clock and EEPROM together both answer their own commands.
+    let mut rig = Rig::new(SaveKind::Eeprom4k);
+    let mut slot = Slot {
+        rom: &rig.rom,
+        kind: rig.kind,
+        save: &mut rig.save,
+        chips: &mut rig.chips,
+        clock: Some(&mut clock),
+    };
+    assert_eq!(
+        slot.answer(Request::Command(&[0x00]), &mut reply),
+        Answer::Bytes(3)
+    );
+    assert_eq!(reply[..3], [0x00, 0x80, 0x00]);
+    assert_eq!(
+        slot.answer(Request::Command(&[0x06]), &mut reply),
+        Answer::Bytes(3)
+    );
+    assert_eq!(reply[..3], [0x00, 0x10, 0x00]);
+    assert_eq!(
+        slot.answer(Request::Command(&[0x07, 0x02]), &mut reply),
+        Answer::Bytes(9)
+    );
+    assert_eq!(reply[..8], [0x00, 0x00, 0x80, 0x01, 0x06, 0x01, 0x00, 0x01]);
+    assert_eq!(reply[8], 0x00);
+
+    // Without a clock, an EEPROM cartridge stays silent on 0x06.
+    let mut rig = Rig::new(SaveKind::Eeprom4k);
+    assert_eq!(
+        rig.with(|_, _, slot| slot.answer(Request::Command(&[0x06]), &mut reply)),
+        Answer::Silent
+    );
 }

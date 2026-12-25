@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MPL-2.0
+# Project-authored synthetic logic, shift, and rotate vectors (C-7, #3495).
+
+case lg_and_byte_zero
+group logic-shift
+confidence official
+note M68000PM p.4-14
+kernel and AABBCCFF 00000000 b 001F AABBCC00 0014
+
+case lg_or_word_neg
+group logic-shift
+confidence official
+note M68000PM p.4-146
+kernel or AABB0000 00008000 w 0017 AABB8000 0018
+
+case lg_eor_long_zero
+group logic-shift
+confidence official
+note M68000PM p.4-100
+kernel eor FFFFFFFF FFFFFFFF l 0003 00000000 0004
+
+case lg_not_byte_neg
+group logic-shift
+confidence official
+note M68000PM p.4-149
+kernel not 1234FF00 00000000 b 0017 1234FFFF 0018
+
+case lg_asl_word_ovf
+group logic-shift
+confidence official
+note M68000PM p.4-13
+kernel asl 00004000 01 w 0010 00008000 000A
+
+case lg_roxl_zero_copies_x
+group logic-shift
+confidence official
+note M68000PM p.4-166
+kernel roxl 00000001 00 l 0010 00000001 0011
+
+case lg_rol_zero_clears_c
+group logic-shift
+confidence official
+note M68000PM p.4-162
+kernel rol 00000001 00 l 0011 00000001 0010
+
+case lg_lsr_gt_width_clears_x
+group logic-shift
+confidence official
+note M68000PM p.4-110
+kernel lsr 000000FF 09 b 001F 00000000 0004

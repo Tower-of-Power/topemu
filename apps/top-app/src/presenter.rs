@@ -745,6 +745,19 @@ fn movie_reading(movie: top_runtime::movie::MovieStatus) -> shell::MovieReading 
     }
 }
 
+/// How the machine's own sound does, whoever hears it.
+pub(crate) fn shell_audio(status: &Status) -> shell::AudioState {
+    shell::AudioState {
+        band: match status.audio.band {
+            AudioBand::Dynamic | AudioBand::Muted => shell::AudioBand::Dynamic,
+            AudioBand::PitchChanging => shell::AudioBand::PitchChanging,
+            AudioBand::Recovering => shell::AudioBand::Recovering,
+            AudioBand::SpeedingUp => shell::AudioBand::SpeedingUp,
+        },
+        muted: status.paused || !status.audio.primed || status.audio.band == AudioBand::Muted,
+    }
+}
+
 #[allow(clippy::cast_precision_loss)] // A display reading rounded to tenths of a second.
 pub(crate) fn shell_status<'a>(
     status: &Status,
@@ -762,18 +775,22 @@ pub(crate) fn shell_status<'a>(
         sms_vdp: false,
         keypad: false,
         console_panel: false,
+        start_buttons: None,
         stick_calibration: false,
         loose_cartridge: false,
         no_disc: false,
         patched_rom: false,
         can_record_movie: false,
         movie: status.movie.map(movie_reading),
+        can_link_handhelds: false,
         can_link_gg: false,
         linked_gg: None,
         cd: None,
         mdplus: None,
         pce_saves: [false; 3],
         ereader: false,
+        memory_cards: false,
+        saves_detached: false,
         recording_seconds: None,
         speed: (!status.paused).then_some(SpeedReading {
             ratio: status.speed,
@@ -781,30 +798,17 @@ pub(crate) fn shell_status<'a>(
         }),
         video_backend: Some(backend),
         video_fallback: false,
-        audio: Some(shell::AudioState {
-            band: match status.audio.band {
-                AudioBand::Dynamic | AudioBand::Muted => shell::AudioBand::Dynamic,
-                AudioBand::PitchChanging => shell::AudioBand::PitchChanging,
-                AudioBand::Recovering => shell::AudioBand::Recovering,
-                AudioBand::SpeedingUp => shell::AudioBand::SpeedingUp,
-            },
-            muted: status.paused || !status.audio.primed || status.audio.band == AudioBand::Muted,
-        }),
+        audio: Some(shell_audio(status)),
         save_failures: status.save_failures,
         integrity: status.integrity,
         events_open: false,
         audio_enhanced: status.audio_enhanced,
         rewind_fields: status.rewind_fields,
-        rewind_seconds: status
-            .content_rate
-            .filter(|_| status.rewind_storage.0 > 0 || status.rewind_memory_limited)
-            .map(|rate| {
-                let fields = u32::try_from(status.rewind_fields).unwrap_or(u32::MAX);
-                f64::from(fields) * rate.denominator.get() as f64 / rate.numerator as f64
-            }),
+        rewind_seconds: status.rewind_seconds(),
         rewind_memory_limited: status.rewind_memory_limited,
         rewinding: status.rewinding,
         rejoining: false,
+        waiting: false,
         fast_forward: status
             .fast_forward
             .map(top_runtime::FastForwardSpeed::multiplier),

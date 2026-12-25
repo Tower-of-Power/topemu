@@ -6,9 +6,7 @@ use top_bus::{
     Apply, Class, CycleReq, CycleStatus, Event, Flow, Observer, ProbeEvent, Reservation,
     work::{Serial, Workers},
 };
-use top_state::{
-    Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced, UndoRecord,
-};
+use top_state::{HashCache, Scratch, Slot, StateError, Stateful, Synced, UndoRecord};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use crate::{
@@ -313,9 +311,20 @@ pub trait Composition: 'static {
     }
 
     /// Whether a run of this machine can end in a device stop or a [`RunFault`].
-    /// [`System::run_until`] then saves a recovery state before the run. A run
-    /// that ends with a fault without this declaration cannot go back to a cut,
-    /// and is reported as [`UNDECLARED_FAULT`].
+    /// [`System::run_until`] checks this once before the run starts (never per
+    /// instruction) and saves a recovery state when it returns `true` (or on an
+    /// audit table).
+    ///
+    /// Without a recovery mark:
+    /// - A [`RunFault`] returned from [`Self::run_interval`] cannot roll back
+    ///   to a cut; the machine stays provisional and the run returns
+    ///   [`RunOutcome::StateError`]`(`[`StateError::IncompatibleOption`]`(`[`UNDECLARED_FAULT`]`))`.
+    /// - A stop raised through [`Execution::stop_device`] is kept at its own
+    ///   cut and returns [`RunOutcome::DeviceStopped`]. Machines that cannot
+    ///   save a recovery state during `Play` rely on this: a 32X with a Pro
+    ///   cartridge accelerator returns `false` from `S32xProfile::device_can_stop`
+    ///   because `state_refusal` is `Some`, while `admits` still allows `Play`
+    ///   and `run_adapter` can still call `stop_device` on `Receiver::failed()`.
     #[doc(hidden)]
     #[must_use]
     fn device_can_stop(_machine: &Self::Machine) -> bool {
@@ -2384,6 +2393,15 @@ impl<X: Exec> Execution<'_, X> {
     }
 
     /// Record a device fault from `source` and lower the stop bound to its edge.
+    ///
+    /// In [`System::run_until`], a run with a recovery mark replays the prefix
+    /// before `at` and rolls back if an earlier stop or fault appears. A run
+    /// without a recovery mark commits `at` and returns
+    /// [`RunOutcome::DeviceStopped`] directly; this keeps live `Play` stops
+    /// working on machines that cannot save a recovery state (such as a 32X
+    /// with a Pro cartridge accelerator, where `state_refusal` is `Some` and
+    /// `device_can_stop` returns `false`, yet `run_adapter` may still call
+    /// `stop_device` on `Receiver::failed()`).
     #[inline]
     pub fn stop_device(&mut self, at: u64, source: top_bus::SourceId, error: top_bus::DeviceError) {
         self.stop_at = self.stop_at.min(at);
@@ -3334,9 +3352,15 @@ impl<C: Composition> System<C> {
 
     /// Advance to an exclusive target with the session's recovery workspace.
     ///
-    /// # Panics
-    /// A composition reporting a strict stop must support recovery and replay
-    /// its committed prefix without a second, earlier stop.
+    /// If [`Composition::run_interval`] returns a [`RunFault`] without a
+    /// recovery mark (when [`Composition::device_can_stop`] returned `false`
+    /// and the table is not an audit table), the machine stays provisional and
+    /// this returns
+    /// [`RunOutcome::StateError`]`(`[`StateError::IncompatibleOption`]`(`[`UNDECLARED_FAULT`]`))`.
+    /// A stop raised through [`Execution::stop_device`] replays to its prefix
+    /// when a recovery mark exists, or commits the stop's own cut and returns
+    /// [`RunOutcome::DeviceStopped`] when no mark exists (for machines that
+    /// cannot save a recovery state during `Play`).
     pub fn run_until<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -3461,6 +3485,20 @@ impl<C: Composition> System<C> {
         RunOutcome::Reached(target)
     }
 
+    /// Finalise a run that called [`Execution::stop_device`].
+    ///
+    /// With a recovery mark, replay rolls back to `recovery` and shrinks `cut`
+    /// until the prefix completes without an earlier stop or fault. Without a
+    /// mark, keep the stop at its own cut and return
+    /// [`RunOutcome::DeviceStopped`] rather than [`UNDECLARED_FAULT`]: a
+    /// machine that cannot save a recovery state in `Play` still needs this
+    /// path. Specifically, on a 32X with a Pro cartridge accelerator
+    /// (`orfx` / `cartfx-hur` / `live-m92`), `S32xProfile::state_refusal`
+    /// returns `Some`, `device_can_stop` returns `false`, and `admits` still
+    /// permits `Play` (`!X::STEPPED && kind == TableKind::Fast`); `run_serial`
+    /// enters `run_adapter` (`GRID == true`), which calls `exec.stop_device`
+    /// (`driver.rs:1375`, `1407`, `3447`) if `Receiver::push` overflows its
+    /// queue (`CAPACITY = 64`).
     fn retain_device_stop<X: Exec>(
         &mut self,
         run: &mut Execution<'_, X>,
@@ -3656,34 +3694,6 @@ impl<C: Composition> System<C> {
         let mut scratch = self.state_scratch();
         let cache = HashCache::new(&self.machine, &mut scratch);
         (scratch, cache)
-    }
-
-    /// Encode a Positional keyframe and return the mark for subsequent deltas.
-    ///
-    /// # Errors
-    /// Refuses a short output or a provisional cut.
-    pub fn positional_checkpoint(
-        &mut self,
-        out: &mut [u8],
-        scratch: &mut Scratch<C::Machine>,
-    ) -> Result<Pending, StateError> {
-        self.check_state_support()?;
-        top_state::positional_checkpoint(&mut self.machine, out, scratch)
-    }
-
-    /// Offer the F2 dirty pages and scalars as replacement ranges in a
-    /// Positional image. The mark is acknowledged just like a typed delta.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut.
-    pub fn positional_delta(
-        &mut self,
-        cursor: &Cursor,
-        out: &mut impl Put,
-        scratch: &mut Scratch<C::Machine>,
-    ) -> Result<Pending, StateError> {
-        self.check_state_support()?;
-        top_state::positional_delta(&mut self.machine, cursor, out, scratch)
     }
 
     pub(crate) fn check_state_support(&self) -> Result<(), StateError> {

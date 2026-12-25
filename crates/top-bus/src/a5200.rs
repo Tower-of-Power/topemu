@@ -102,6 +102,13 @@ pub enum AccessRole {
     Vector,
 }
 
+/// Why a completed write reached no writable device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IgnoredWrite {
+    ReadOnly,
+    EmptyCartridgeSlot,
+}
+
 /// Borrowed operands at a probe. Peeking never drives the bus.
 pub struct Context<P> {
     pub position: Position,
@@ -117,4 +124,6 @@ pub struct Context<P> {
     pub access_role: Option<AccessRole>,
     /// Physical backing of a completed transfer, when the board supplies one.
     pub backing: Option<CycleBacking>,
+    /// Disposition, when the board identifies an ignored write at its strobe.
+    pub ignored_write: Option<IgnoredWrite>,
 }

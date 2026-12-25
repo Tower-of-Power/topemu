@@ -827,12 +827,16 @@ every family with a runtime file, through `FamilyStart::session()`:
 - `Composition::device_can_stop` becomes a required method, without a default
   body, so that a machine that never answered the question does not compile
   (#4072, second half). The first half is on main (#4115, 737e134c5: an
-  undeclared device stop ends the run with
-  `StateError::IncompatibleOption(UNDECLARED_FAULT)`). At 0dfe5b02b there were
-  43 implementations, 34 in library code, 24 of which gain an explicit
-  `false`; count again when the step starts. It is one pull request that
-  changes every implementation, and it runs when few branches that add a
-  composition are open.
+  undeclared `RunFault` from `run_interval` ends the run with
+  `StateError::IncompatibleOption(UNDECLARED_FAULT)`; `Execution::stop_device`
+  without a recovery mark keeps the stop at its own cut and returns
+  `RunOutcome::DeviceStopped` so machines that cannot save recovery in `Play`,
+  such as a 32X with a Pro cartridge accelerator, continue to stop cleanly). At
+  0dfe5b02b there were 43 implementations, 34 in library code, 24 of which gain
+  an explicit `false`; count again when the step starts (53 implementations, 35
+  without `device_can_stop`, at 8f726a33b). It is one pull request that changes
+  every implementation, and it runs when few branches that add a composition are
+  open.
 
 **Turns.** Steps 1 to 7 and 9 all edit files that the desktop entry of a family
 edits. Each asks the architecture guardian for the turn before its last rebase,

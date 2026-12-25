@@ -88,6 +88,8 @@ error-ambiguous-family = このカートリッジは { $first } 用か { $second
 error-unidentified = { -product-name } はこのカートリッジを識別できませんでした。対応するシステムがわかる場合は、カートリッジのシステムを選んでもう一度開いてください。
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = バッテリーセーブがこのカートリッジに合いません。{ $path } を別の場所に移すと、セーブなしで起動できます。
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = セーブファイル { $path } のサイズがこのゲームに合わないため、ゲームを起動しませんでした。このファイルなしで起動すると、ゲームはセーブがない状態で始まり、ファイルは元のまま残ります。
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = { $path } にある 2,048 バイトの SVP 内蔵 ROM を使用できませんでした。「設定 → BIOS」でファイルを選んでください。
 
@@ -125,13 +127,17 @@ error-image-allocation = このファイルを読み込むためのメモリが�
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = このカートリッジのセーブデータがセーブメモリに収まらないため、ゲームを起動しませんでした。セーブなしで起動するには、このファイルを別の場所に移してください: { $path }
 # Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
-save-detached-loaded = ロードしたステートのセーブデータが異なるため、ゲーム内のセーブはセーブファイルに書き込まれなくなりました。ファイルにはロード前のセーブが残ります。新しい進行状況を残すにはステートをセーブしてください。ファイルの内容に戻すには、ゲームを起動し直してください。
+save-detached-loaded = ロードしたステートのセーブデータが異なるため、ゲーム内のセーブはセーブファイルに書き込まれなくなりました。ファイルにはロード前のセーブが残ります。今のセーブをファイルに書き込むには、「ゲーム」メニューの「このセーブを残す」を選んでください。ファイルの内容に戻すには、ゲームを起動し直してください。
 # Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
 save-detached-locked = 実行中の別のゲームがこのセーブファイルを使っているため、ゲーム内のセーブはファイルに書き込まれなくなりました。新しい進行状況を残すにはステートをセーブしてください。ファイルを使うには、別のゲームを閉じてからこのゲームを起動し直してください。
 # Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
-save-detached-replaced = 別のプログラムがセーブファイルを変更したため、ゲーム内のセーブはファイルに書き込まれなくなりました。新しい進行状況を残すにはステートをセーブしてください。変更後のファイルを使うには、ゲームを起動し直してください。
+save-detached-replaced = 別のプログラムがセーブファイルを変更したため、ゲーム内のセーブはファイルに書き込まれなくなりました。今のセーブをファイルに書き込むには、「ゲーム」メニューの「このセーブを残す」を選んでください。変更後のファイルを使うには、ゲームを起動し直してください。
 # Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
-save-detached-unfit = セーブファイルのサイズまたは形式がこのゲームに合わないため、ファイルは元のまま残り、ゲーム内のセーブは書き込まれなくなりました。新しい進行状況を残すにはステートをセーブしてください。
+save-detached-unfit = セーブファイルのサイズまたは形式がこのゲームに合わないため、ファイルは元のまま残り、ゲーム内のセーブは書き込まれません。今のセーブをファイルに書き込むには、「ゲーム」メニューの「このセーブを残す」を選んでください。元のファイルのコピーは保存されます。
+# Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
+save-keep-done = ゲームのセーブは再びファイルに書き込まれます
+# Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
+save-keep-refused = このセーブをファイルに残せませんでした。新しい進行状況を残すにはステートをセーブしてください。
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = このカートリッジは { $bytes } バイトですが、選択した基板は { $capacity } バイトまでしか扱えません。このゲームの設定でより大きな基板を選んでください。
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.

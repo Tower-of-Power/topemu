@@ -279,3 +279,99 @@ fn the_roms_of_the_voice_are_shown_only_while_a_game_has_it() {
     config.options.insert(voice, "on".into());
     assert_eq!(shown(&config, None), 2);
 }
+
+#[test]
+fn only_the_memory_of_the_chosen_console_has_to_fit() {
+    use top_session::gamecom::EXTENDED_RAM_LEN;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gamecom-extended-ram-original.sav");
+    assert!(UnfitSave::find(&file, EXTENDED_RAM_LEN).unwrap().is_none());
+    std::fs::write(&file, [0; 12]).unwrap();
+    assert!(UnfitSave::find(&file, EXTENDED_RAM_LEN).unwrap().is_some());
+    let pocket = dir.path().join("gamecom-extended-ram-pocket-pro.sav");
+    assert!(
+        UnfitSave::find(&pocket, EXTENDED_RAM_LEN)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::write(&file, [0; EXTENDED_RAM_LEN]).unwrap();
+    assert!(UnfitSave::find(&file, EXTENDED_RAM_LEN).unwrap().is_none());
+}
+
+#[test]
+fn speech_refusal_names_role_length_and_sha1_without_a_path() {
+    use top_runtime::family::odyssey2::{Odyssey2CartridgeError, SpeechRomError};
+
+    let missing = Problem::family(
+        Family::Odyssey2,
+        StartError::Content(Box::new(Odyssey2CartridgeError::Speech(SpeechRomError {
+            role: top_content::odyssey2::SPEECH_ROLE,
+            expected_len: 16_384,
+            expected_sha1: "37f33d79ffd1739d7c2f226b010a1eac28d74ca0",
+            found: None,
+        }))),
+    );
+    let text = missing.message();
+    assert!(
+        text.contains("speech")
+            && text.contains("16384 bytes")
+            && text.contains("37f33d79ffd1739d7c2f226b010a1eac28d74ca0"),
+        "{text}"
+    );
+
+    let wrong = Problem::family(
+        Family::Odyssey2,
+        StartError::Content(Box::new(Odyssey2CartridgeError::Speech(SpeechRomError {
+            role: top_content::odyssey2::SPEECH_ROLE,
+            expected_len: 16_384,
+            expected_sha1: "37f33d79ffd1739d7c2f226b010a1eac28d74ca0",
+            found: Some((16, "060423bcda89ed565177ce4c0ec5b1e57bc284ed".into())),
+        }))),
+    );
+    let text = wrong.message();
+    assert!(
+        text.contains("speech")
+            && text.contains("16384 bytes")
+            && text.contains("37f33d79ffd1739d7c2f226b010a1eac28d74ca0")
+            && text.contains("16 bytes")
+            && text.contains("060423bcda89ed565177ce4c0ec5b1e57bc284ed"),
+        "{text}"
+    );
+}
+
+#[test]
+fn library_files_follow_the_speech_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = vec![0xa1; 0x1000];
+    let speech = vec![0xb2; 0x4000];
+    let program_path = dir.path().join("cart.o2");
+    let speech_path = dir.path().join("speech.bin");
+    std::fs::write(&program_path, &program).unwrap();
+    std::fs::write(&speech_path, &speech).unwrap();
+    let source = Source::file(&program_path);
+    let key = crate::game_key(&program);
+    let folders = Folders::legacy(dir.path().to_path_buf());
+    let mut config = Config::default();
+
+    let plain = file_name(&library_files(
+        &folders,
+        &config,
+        Family::Odyssey2,
+        &key,
+        Some(&source),
+    ));
+    assert_eq!(plain, format!("odyssey2-{key}.slot1.state"));
+
+    let slot = &slots(Some(Family::Odyssey2))[0];
+    let found = read_image(slot.role, &Source::file(&speech_path)).unwrap();
+    assert!(Attachment::new(found.medium, &found.source).store(&mut config, &key));
+    let attached = file_name(&library_files(
+        &folders,
+        &config,
+        Family::Odyssey2,
+        &key,
+        Some(&source),
+    ));
+    assert_ne!(attached, plain);
+    assert!(attached.starts_with("odyssey2-set-"), "{attached}");
+}

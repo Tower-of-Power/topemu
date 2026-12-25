@@ -13,7 +13,10 @@ use top_runtime::{
 };
 use top_ui::settings::DataFolder;
 
-use super::{BoardStatus, Launch, Refusal, Staged, own_save_files, state_files};
+use super::{
+    BoardStatus, FamilyLaunch, Launch, Refusal, Staged, own_save_files, state_files,
+    unfit_save::UnfitSave,
+};
 use crate::{
     attached,
     folders::{Folders, GameFiles},
@@ -94,6 +97,14 @@ pub(super) fn stage(
         .game(config, &key, Some(&source.title()))
         .map_err(&failed)?;
 
+    let unfit = match start.expected_save().map_err(&failed)? {
+        Some((name, expected)) => {
+            let dir = folders.path(DataFolder::Saves, config);
+            UnfitSave::find(&dir.join(name), expected).map_err(&failed)?
+        }
+        None => None,
+    };
+
     let mut board = super::system_status(resolution);
     let facts = start.facts();
     let line = crate::family::of(family).medium_line(config, &key, &content);
@@ -127,7 +138,7 @@ pub(super) fn stage(
         family,
         disc_targets: Vec::new(),
         machine_key: None,
-        launch: Launch::Family(start),
+        launch: Launch::Family(Box::new(FamilyLaunch { start, unfit })),
         save_enabled: !runtime.saves().is_empty(),
         bytes,
     })

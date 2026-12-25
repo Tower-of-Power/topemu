@@ -97,6 +97,8 @@ pub mod decode;
 mod disasm;
 pub mod ea;
 pub mod exception;
+pub mod exec_bcd;
+pub mod exec_bit;
 pub mod ext;
 pub mod kernel;
 pub mod pending;

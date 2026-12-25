@@ -12,6 +12,7 @@ use top_runtime::{
     config::Config,
     start::{Content, StartError},
 };
+use top_ui::game_list::NameRegion;
 
 use crate::attached::Slot;
 
@@ -48,6 +49,12 @@ pub(crate) trait FamilyDesktop: Sync {
     /// The console of its achievement sets, if there is a map of its memory.
     fn achievements(&self) -> Option<AchievementConsole> {
         None
+    }
+
+    /// The regions whose name counts for a game, the first one first
+    /// (ADR-0066 §2.14).
+    fn name_regions(&self, _config: &Config, _key: &str) -> &'static [NameRegion] {
+        &[]
     }
 
     /// Words of the family for a failure. `None` is the error's own text.

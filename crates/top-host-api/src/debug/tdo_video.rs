@@ -227,11 +227,11 @@ impl TdoCelEntry {
         !self.is_packed() && (self.pre1 & (1 << 11)) != 0
     }
 
-    /// Decoded source bit depth (`1`, `2`, `4`, `6`, `8`, or `16`), or `0` for reserved codes.
+    /// Decoded source bit depth (`1`, `2`, `4`, `6`, `8`, or `16`), or `0` for the reserved code 7.
     #[must_use]
     pub const fn bpp_bits(&self) -> u8 {
         match self.pre0 & 0x7 {
-            1 => 1,
+            0 | 1 => 1,
             2 => 2,
             3 => 4,
             4 => 6,

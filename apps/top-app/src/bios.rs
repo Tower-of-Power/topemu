@@ -1151,6 +1151,18 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Channel F second firmware ROM",
             "Needed to run Channel F games. SL31254.",
         ),
+        Slot::N64PifNtsc => (
+            "Nintendo 64 boot ROM, NTSC",
+            "Optional for most games of Japan and North America. Some start only with it.",
+        ),
+        Slot::N64PifPal => (
+            "Nintendo 64 boot ROM, PAL",
+            "Optional for most games of Europe and Australia. Some start only with it.",
+        ),
+        Slot::N64PifMpal => (
+            "Nintendo 64 boot ROM, PAL-M",
+            "Optional for most games of Brazil. Some start only with it.",
+        ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",
             "Optional 16 KiB dump of the Game Boy Advance BIOS. The built-in open BIOS is used by default.",

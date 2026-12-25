@@ -6,11 +6,11 @@ use top_core::gba::{
     InputError, KeyMask, SensorSample, U12,
 };
 use top_host_api::{
-    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase,
-    FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
-    PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError,
-    StateSink, StateSource, StateToken, VideoOut,
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, EventError,
+    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
+    PortDevice, PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
+    StateError, StateSink, StateSource, StateToken, VideoOut, controls::admit_path,
 };
 
 use super::{ASPECT, FPS, FRAME_HEIGHT, FRAME_WIDTH, GbaSession, JOYPAD, PCM_RATE};
@@ -84,6 +84,13 @@ impl CoreSession for GbaSession {
                 tilt_y: U12::new(tilt_y).ok_or(EventError::Unsupported)?,
             })),
             HostEventKind::Reset(ResetKind::Soft) => GbaInput::Reset,
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut().into(), ev.at, path)?;
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                return self.change_clock(act);
+            }
             _ => return Err(EventError::Unsupported),
         };
         self.push_input(at, input).map_err(|error| match error {

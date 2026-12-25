@@ -9,6 +9,7 @@ mod cheats;
 mod compare;
 #[cfg(all(test, unix))]
 mod config_edits;
+mod console_memory;
 mod continue_flow;
 mod controls;
 mod data_folders;
@@ -51,8 +52,10 @@ mod loading;
 mod locked;
 mod lynx_link;
 mod mdplus;
+mod memory_cards;
 mod movies;
 mod music;
+mod names;
 mod nav_sounds;
 mod patch_file;
 mod patched_rom;
@@ -62,6 +65,7 @@ mod playback;
 mod presentation;
 mod recent_saves;
 mod redraw;
+mod rumble;
 mod screen_overlay;
 mod screenshots;
 mod seat_window;
@@ -151,6 +155,18 @@ struct Dialog {
     /// The game needs media the player attached to it: the dialog offers to
     /// choose the file and to start without it (ADR-0066 rule B7).
     attached: Option<attached::Action>,
+    /// The save file does not fit: the dialog offers to start without it
+    /// (ADR-0070 B4).
+    without_save: Option<WithoutSave>,
+    /// A state needs another memory card: the dialog offers to change it and to
+    /// load the state (ADR-0070 T3).
+    card_for_state: Option<memory_cards::CardForState>,
+}
+
+/// A start that waits for the player to leave its save file out.
+struct WithoutSave {
+    staged: Box<crate::launch::Staged>,
+    opened_whole: Option<PathBuf>,
 }
 
 /// Why a game did not start, as the launch-failure dialog words it in the
@@ -200,6 +216,10 @@ enum DialogOutcome {
     ChooseAttached(attached::Action),
     /// Empty the slots, then start.
     StartWithoutAttached(attached::Action),
+    /// Leave the save file as it is and start.
+    StartWithoutSave(WithoutSave),
+    /// Change a memory card, then load the state.
+    CardForState(memory_cards::CardForState),
 }
 
 #[derive(Clone, Copy)]
@@ -232,6 +252,8 @@ impl Dialog {
             find_disc: None,
             missing_file: None,
             attached: None,
+            without_save: None,
+            card_for_state: None,
         }
     }
 
@@ -250,6 +272,8 @@ impl Dialog {
             find_disc: None,
             missing_file: None,
             attached: None,
+            without_save: None,
+            card_for_state: None,
         }
     }
 
@@ -451,6 +475,7 @@ fn event_loop(
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
     let mut previous_overlay = false;
+    let mut window_title = String::from(env!("TOP_APP_VERSION"));
     let mut redraw_state = redraw::RedrawCoalescer::new();
     redraw_state.request_immediate();
     let mut ui_events = Vec::new();
@@ -630,6 +655,15 @@ fn event_loop(
         let (changed, ticket) = app.refresh_game();
         let changed = app.refresh_compare() || changed;
         app.sync_presenter(window);
+        let title = app
+            .game
+            .as_ref()
+            .filter(|game| game.is_tdo() && !game.no_disc)
+            .map_or(env!("TOP_APP_VERSION"), |game| game.title.as_str());
+        if title != window_title {
+            let _ = window.set_title(title);
+            title.clone_into(&mut window_title);
+        }
         app.sync_window_orientation(window, fullscreen);
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
@@ -787,6 +821,8 @@ struct Running {
     last_port_two_device: Option<u32>,
     /// The launched ROM's hash and sidecar labels for the diagnostic prompt.
     guest_rom: Option<guest::GuestRom>,
+    /// What tells the player's own build from a released game.
+    guest_image: guest::GuestImage,
     /// Active hosted libretro core state, when running a third-party core.
     hosted: Option<libretro::HostedCoreState>,
 }
@@ -855,6 +891,14 @@ enum Pending {
     ExportTdoNvram(PathBuf),
     ExportPceSave(PathBuf),
     ImportPceSave,
+    /// What the running console was given for the slot with this place.
+    MemoryCard(usize, top_runtime::save_units::Choice),
+    MemoryCardImage(usize),
+    /// *Keep these saves* for this medium.
+    KeepSave(top_host_api::SaveId),
+    /// The card that was in the slot before. The answer to the new one counts.
+    MemoryCardOut,
+    ExportMemoryCard(PathBuf),
     /// Card strips sent to the e-Reader.
     SwipeCard(usize),
     Events,
@@ -919,6 +963,7 @@ struct Desktop<I = SdlInput> {
     #[cfg(test)]
     settings_page_builds: std::cell::Cell<usize>,
     neogeo_manager: top_ui::neogeo_manager::ManagerWindow,
+    memory_cards: memory_cards::Cards,
     neogeo_manager_note: Option<String>,
     controls_layout: input::Layout,
     input_profile: Option<input::Profile>,
@@ -940,7 +985,8 @@ struct Desktop<I = SdlInput> {
     declared_adjust: Option<declared_controls::Adjusting>,
     /// The switches and knobs of the running machine.
     console_panel: top_ui::console_panel::ConsolePanel,
-    /// The families that declare their ports.
+    start_hint: declared_controls::StartHint,
+    /// The families that declare their ports and saves.
     families: &'static [(
         top_content::Family,
         &'static dyn top_runtime::family::FamilyRuntime,
@@ -1129,9 +1175,7 @@ struct Desktop<I = SdlInput> {
     soundtrack: soundtrack::Player,
     audio_config: AudioConfig,
     rewind_controller: Option<Control>,
-    rumble: (u16, u16),
-    rumble_applied: Option<(u8, u16, u16)>,
-    rumble_refresh_at: Option<Instant>,
+    motors: rumble::Motors,
     input: I,
     gun_presses: gun::PointerState,
     clock: MonotonicClock,
@@ -1256,6 +1300,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             #[cfg(test)]
             settings_page_builds: std::cell::Cell::new(0),
             neogeo_manager: top_ui::neogeo_manager::ManagerWindow::default(),
+            memory_cards: memory_cards::Cards::default(),
             neogeo_manager_note: None,
             soundtrack: soundtrack::Player::default(),
             music: music::DesktopMusic::new(
@@ -1274,6 +1319,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             move_watch: None,
             declared_adjust: None,
             console_panel: top_ui::console_panel::ConsolePanel::default(),
+            start_hint: declared_controls::StartHint::default(),
             families: top_runtime::family::FAMILIES,
             options,
             shader: None,
@@ -1376,9 +1422,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             audio: audio::DesktopAudio::new(audio),
             audio_config,
             rewind_controller,
-            rumble: (0, 0),
-            rumble_applied: None,
-            rumble_refresh_at: None,
+            motors: rumble::Motors::default(),
             input,
             gun_presses: gun::PointerState::default(),
             clock: MonotonicClock::default(),
@@ -1508,41 +1552,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// Synchronize host gamepad rumble with the running session's latest
-    /// `Level::Rumble` report. Silences motors whenever paused, unfocused, or
-    /// when a UI overlay owns input.
-    fn sync_rumble(
-        &mut self,
-        platform: &mut SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
-        focused: bool,
-    ) {
-        let active =
-            focused && !self.ui_owns_input() && self.game.as_ref().is_some_and(|g| !g.paused());
-        let (low, high) = if active { self.rumble } else { (0, 0) };
-        if low == 0 && high == 0 {
-            if self.rumble_applied.is_some() {
-                platform.stop_all_rumble();
-                self.rumble_applied = None;
-                self.rumble_refresh_at = None;
-            }
-            return;
-        }
-        let slot = self.port_zero_pad_slot();
-        let now = Instant::now();
-        let needs_refresh = self.rumble_applied != Some((slot, low, high))
-            || self.rumble_refresh_at.is_none_or(|due| now >= due);
-        if needs_refresh {
-            if let Some((old_slot, _, _)) = self.rumble_applied
-                && old_slot != slot
-            {
-                platform.set_rumble(old_slot, 0, 0, 0);
-            }
-            platform.set_rumble(slot, low, high, 500);
-            self.rumble_applied = Some((slot, low, high));
-            self.rumble_refresh_at = Some(now + Duration::from_millis(200));
-        }
-    }
-
     /// Take what the file and folder pickers returned, and incremental library results.
     /// Returns whether anything changed.
     #[allow(clippy::too_many_lines)] // Keep desktop dialog completions and their actions together.
@@ -1553,6 +1562,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_screen_two();
         changed |= self.poll_queued();
         changed |= self.poll_compare_picker();
+        changed |= self.poll_memory_cards();
         while let Ok((id, export, card, choice)) = self.bram_choices.1.try_recv() {
             if let Err(error) = choice.and_then(|path| {
                 path.map_or(Ok(()), |path| {
@@ -2033,6 +2043,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),
             ShellCommand::ToggleFavourite(id) => self.toggle_favourite(id),
             ShellCommand::RemoveFromRecents(id) => self.remove_xband_recent(id),
+            ShellCommand::LinkGameBoys => self.gb_pair.open = true,
+            ShellCommand::LinkAtariLynxes => self.lynx_link.open = true,
+            ShellCommand::LinkGameBoyAdvances => self.gba_link.open = true,
             ShellCommand::LinkGameGears(id) => self.offer_link(id),
             ShellCommand::GgSameCartridge => self.link_same_cartridge()?,
             ShellCommand::GgCancelLink => self.link_prompt = None,
@@ -2048,11 +2061,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             ShellCommand::AddLibraryFolder => self.browse_folders(window),
             ShellCommand::SetLanguage(language) => self.set_language(language),
-            ShellCommand::RefreshLibrary => self.refresh_library(),
+            ShellCommand::RefreshLibrary => self.refresh_library_from_user(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::ToggleMemoryCards => self.toggle_memory_cards(),
+            ShellCommand::ResetMemory(id, index) => self.reset_console_memory(id, index)?,
+            ShellCommand::KeepSaves => self.keep_saves()?,
+            ShellCommand::MemoryCard(id, action) => self.memory_card(id, action, window)?,
             ShellCommand::ScanEreaderCard => self.choose_ereader_card(window)?,
             ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),

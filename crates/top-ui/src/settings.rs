@@ -11,6 +11,7 @@ pub mod controls_model;
 mod library;
 mod libretro;
 pub mod option_text;
+mod vibration;
 
 use std::collections::BTreeMap;
 
@@ -33,6 +34,7 @@ pub use libretro::{
 };
 pub(crate) use libretro::{core_label, format_extensions};
 pub use option_text::ApplyTiming;
+pub use vibration::{Vibration, VibrationEdit};
 
 use crate::design::{self, Tone, size, space, text};
 use crate::game_list::System;
@@ -197,14 +199,33 @@ pub struct ShaderFilePage {
     pub error: Option<String>,
 }
 
+/// What the rewind history of the running game does (ADR-0071 §5.6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RewindLine {
+    /// No game runs, or it has nothing to say.
+    Hidden,
+    Full {
+        used_mib: usize,
+    },
+    /// The memory holds fewer seconds than the player asked for.
+    Short {
+        kept: u32,
+    },
+    OffByDefault,
+    StoppedForMemory,
+    StoppedForTime,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PlaybackPage<'a> {
     pub rewind_enabled: bool,
     pub rewind_seconds: u32,
     pub maximum_seconds: u32,
-    pub estimated_mib: usize,
-    pub budget_mib: usize,
-    pub memory_limited: bool,
+    /// The most memory of the history, one of `memory_choices`.
+    pub rewind_mib: usize,
+    /// Smallest first.
+    pub memory_choices: &'a [usize],
+    pub rewind_line: RewindLine,
     pub fast_forward_speed: Option<u32>,
     pub rewind_controller: Option<&'a str>,
 }
@@ -364,6 +385,8 @@ pub enum SettingsEdit {
     SaveDiagnosticLogs(bool),
     RewindEnabled(bool),
     RewindSeconds(u32),
+    /// In MiB.
+    RewindMemory(usize),
     FastForwardSpeed(Option<u32>),
     ChangeXbandGame,
     /// The game's cartridge board: its key and the choice's key.
@@ -2036,6 +2059,14 @@ impl OpenSettings {
                 self.controls
                     .peripheral_picker(ui, index, &page.catalog, edits);
             }
+            vibration::show(
+                ui,
+                (index, &port.title),
+                &page.vibration,
+                game,
+                &mut self.controls.vibration,
+                edits,
+            );
             if let Some(selected) = peripheral {
                 controls::how_to_use(
                     ui,
@@ -3027,6 +3058,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "md_tmss"
             | "32xcd_profile"
             | top_host_api::JAG_EXECUTION_PROFILE_KEY
+            | "tdo_execution"
             | "pbc_host"
             | "pbc_slot"
             | "pbc_pad"
@@ -3107,22 +3139,16 @@ fn playback_controls(
     if length.changed() {
         edits.push(SettingsEdit::RewindSeconds(seconds));
     }
-    if enabled {
-        ui.label(t!(
-            "settings-rewind-estimate",
-            seconds = seconds,
-            estimate = page.estimated_mib,
-            budget = page.budget_mib
-        ));
-        if integrity {
-            ui.label(t!("settings-rewind-locked"));
+    rewind_memory(ui, page, enabled, edits);
+    if let Some((text, warning)) = rewind_line(page) {
+        if warning {
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+        } else {
+            ui.label(text);
         }
-        if page.memory_limited || page.estimated_mib > page.budget_mib {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                t!("settings-rewind-budget-warning"),
-            );
-        }
+    }
+    if enabled && integrity {
+        ui.label(t!("settings-rewind-locked"));
     }
     ui.add_space(12.);
     let mut speed = page.fast_forward_speed;
@@ -3143,6 +3169,74 @@ fn playback_controls(
     if speed != page.fast_forward_speed {
         edits.push(SettingsEdit::FastForwardSpeed(speed));
     }
+}
+
+fn memory_size(mib: usize) -> String {
+    if mib < 1024 {
+        t!("settings-rewind-memory-mib", size = mib)
+    } else {
+        t!("settings-rewind-memory-gib", size = mib / 1024)
+    }
+}
+
+fn rewind_memory(
+    ui: &mut Ui,
+    page: PlaybackPage<'_>,
+    enabled: bool,
+    edits: &mut Vec<SettingsEdit>,
+) {
+    let mut memory = page.rewind_mib;
+    ui.add_enabled_ui(enabled, |ui| {
+        let choice = ComboBox::new("rewind memory", t!("settings-rewind-memory"))
+            .selected_text(memory_size(memory))
+            .show_ui(ui, |ui| {
+                for &mib in page.memory_choices {
+                    ui.selectable_value(&mut memory, mib, memory_size(mib));
+                }
+            });
+        focus_ring(ui, &choice.response);
+    });
+    ui.label(text::help(t!("settings-rewind-memory-help")));
+    if memory != page.rewind_mib {
+        edits.push(SettingsEdit::RewindMemory(memory));
+    }
+}
+
+/// The line about the running game, and whether it is a warning.
+fn rewind_line(page: PlaybackPage<'_>) -> Option<(String, bool)> {
+    let largest = page.memory_choices.last() == Some(&page.rewind_mib);
+    let seconds = page.rewind_seconds;
+    Some(match page.rewind_line {
+        RewindLine::Hidden => return None,
+        RewindLine::Full { used_mib } => {
+            let limit = page.rewind_mib;
+            let text = t!(
+                "settings-rewind-full",
+                seconds = seconds,
+                used = used_mib,
+                limit = limit
+            );
+            (text, false)
+        }
+        RewindLine::Short { kept } if largest => {
+            let text = t!(
+                "settings-rewind-short-largest",
+                kept = kept,
+                seconds = seconds
+            );
+            (text, true)
+        }
+        RewindLine::Short { kept } => {
+            let text = t!("settings-rewind-short", kept = kept, seconds = seconds);
+            (text, true)
+        }
+        RewindLine::OffByDefault => (t!("settings-rewind-off-by-default"), false),
+        RewindLine::StoppedForMemory if largest => {
+            (t!("settings-rewind-stopped-memory-largest"), true)
+        }
+        RewindLine::StoppedForMemory => (t!("settings-rewind-stopped-memory"), true),
+        RewindLine::StoppedForTime => (t!("settings-rewind-stopped-time"), true),
+    })
 }
 
 fn choice<'a>(option: &'a OptionDef, value: Option<&str>) -> Option<&'a OptionValue> {

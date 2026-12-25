@@ -19,7 +19,10 @@
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use core::fmt::Write as _;
-use top_core::cartridge::a5200::{Cartridge, Introspect, Scheme};
+use top_core::cartridge::{
+    a8,
+    a5200::{Cartridge, Introspect, Scheme},
+};
 use top_host_api::CdlFlags;
 
 use super::A5200Symbols;
@@ -159,7 +162,61 @@ pub fn export_source(
     }
     let spans = spans(cart.scheme());
     let labels = labels(cart, &spans, symbols);
-    let mut out = String::from("; Atari 5200 cartridge payload exported by TopEmu.\n");
+    Ok(render(
+        "; Atari 5200 cartridge payload exported by TopEmu.\n",
+        image,
+        flags,
+        spans,
+        &labels,
+        dialect,
+    ))
+}
+
+/// Render a mounted Atari XEGS cartridge image, in CPU byte order.
+///
+/// # Errors
+/// Returns an error when the image or coverage length differs from the scheme's geometry.
+pub fn export_a8_source(
+    scheme: a8::Scheme,
+    image: &[u8],
+    flags: &[CdlFlags],
+    dialect: Dialect,
+) -> Result<String, &'static str> {
+    let geometry = scheme.geometry();
+    if image.len() != geometry.bytes || flags.len() != image.len() {
+        return Err("image or coverage length does not match the cartridge geometry");
+    }
+    let spans = (0..geometry.banks)
+        .map(|bank| {
+            Some(Span {
+                start: bank * geometry.bank_bytes,
+                len: geometry.bank_bytes,
+                origin: scheme.rom_bank_origin(bank)?,
+                bank: u16::try_from(bank).ok()?,
+                switched: geometry.banks > 1,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or("cartridge bank has no CPU origin")?;
+    Ok(render(
+        "; Atari XEGS cartridge payload exported by TopEmu (CPU byte order).\n",
+        image,
+        flags,
+        spans,
+        &BTreeMap::new(),
+        dialect,
+    ))
+}
+
+fn render(
+    heading: &str,
+    image: &[u8],
+    flags: &[CdlFlags],
+    spans: Vec<Span>,
+    labels: &BTreeMap<usize, Vec<String>>,
+    dialect: Dialect,
+) -> String {
+    let mut out = String::from(heading);
     match dialect {
         Dialect::Ca65 => linker_config(&mut out, &spans),
         Dialect::Mads => out.push_str("        opt h-f-\n"),
@@ -179,9 +236,9 @@ pub fn export_source(
             }
             Dialect::Mads => line!(out, "        org ${:04X}", span.origin),
         }
-        render_span(&mut out, span, image, flags, &labels, dialect);
+        render_span(&mut out, span, image, flags, labels, dialect);
     }
-    Ok(out)
+    out
 }
 
 fn linker_config(out: &mut String, spans: &[Span]) {

@@ -13,7 +13,7 @@ use top_cheats::{Kind, Patch, Patches, Support, gba};
 use top_content::gba::Overrides;
 use top_host_api::CoreSession;
 
-fn driver<S: RuntimeSession + 'static>(clock: &VirtualClock, session: S) -> Driver<'_> {
+pub(super) fn driver<S: RuntimeSession + 'static>(clock: &VirtualClock, session: S) -> Driver<'_> {
     let (_commands, inbox) = mpsc::channel();
     let (outbox, _events) = crate::events::channel();
     let (video, _frames) = crate::video::frames();

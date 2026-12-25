@@ -3243,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "top-app"
-version = "0.0.40-dev"
+version = "0.0.52-dev"
 dependencies = [
  "crc32fast",
  "embed-resource",
@@ -3539,6 +3539,7 @@ dependencies = [
  "top-ppu",
  "top-psg",
  "top-riot",
+ "top-s3511a",
  "top-scsi",
  "top-sdsp",
  "top-sh7604",
@@ -3921,6 +3922,7 @@ name = "top-joybus"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3949,7 +3951,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.40-dev"
+version = "0.0.52-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
@@ -4548,6 +4550,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "top-gb-apu",
  "top-ngp",
+ "top-opnb",
  "top-sound-rig",
 ]
 
@@ -4902,6 +4905,7 @@ name = "top-s3511a"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -5399,6 +5403,7 @@ dependencies = [
 name = "top-wswan"
 version = "0.1.0"
 dependencies = [
+ "top-s3511a",
  "top-state",
 ]
 

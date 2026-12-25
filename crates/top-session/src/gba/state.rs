@@ -229,7 +229,10 @@ impl GbaSession {
     /// # Errors
     /// The cut must allow state capture.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if self.capture.field.is_some() || self.allow_external_load().is_err() {
+        if (!self.saves_detached && self.cut() != self.retained_cut)
+            || self.capture.field.is_some()
+            || self.allow_external_load().is_err()
+        {
             return Ok(None);
         }
         let cut = self.system.cut();
@@ -259,7 +262,7 @@ impl GbaSession {
         self.after_restore();
         self.clear_console();
         self.gate.invalidate_cold_boot();
-        self.saves_detached = true;
+        self.retained_cut = self.cut();
         if let Some(picture) = picture {
             self.picture.clone_from(&picture);
         }

@@ -578,6 +578,37 @@ fn the_slave_can_reset_the_board() {
 }
 
 #[test]
+fn reset_instruction_resets_on_chip_devices_and_keeps_dram() {
+    let program = Asm::default()
+        .move_word(0xbeef, 0x2000)
+        .move_byte(0xff, 0x2006)
+        .move_word(0xffff, 0x2008)
+        .move_byte(0x03, 0x8000_2045)
+        .move_word(0x1234, 0x8000_2022)
+        // Read both back before RESET so we know the writes reached the chip.
+        .copy_byte(0x8000_2045, 0x2002)
+        .words(&[0x33f9])
+        .long(0x8000_2022)
+        .long(0x2004)
+        // RESET
+        .words(&[0x4e70])
+        // Read both back after RESET.
+        .copy_byte(0x8000_2045, 0x2006)
+        .words(&[0x33f9])
+        .long(0x8000_2022)
+        .long(0x2008)
+        .spin();
+    let mut board = board(HZ50, program.rom());
+    let mut cpu = machine::Processor::power_on(machine::processor(HZ50), machine::REGISTERS, 0);
+    run(&mut board, &mut cpu, 0, 2 * LINE, &mut ());
+    assert_eq!(word(&board, 0x2000), 0xbeef);
+    assert_eq!(board.dram(Channel::One)[0x2002], 0x03);
+    assert_eq!(word(&board, 0x2004), 0x1234);
+    assert_eq!(board.dram(Channel::One)[0x2006], 0x00);
+    assert_eq!(word(&board, 0x2008), 0x0000);
+}
+
+#[test]
 fn a_bus_error_reaches_the_handler() {
     let program = Asm::default();
     let handler = program.here() + 0x100;

@@ -32,6 +32,30 @@ option-gamecom-palette = Colores de la pantalla
 option-gamecom-palette-lcd = Como la pantalla real
 # Context: Game.com screen colors: plain grays without a tint. Room: ~28 characters.
 option-gamecom-palette-grey = Gris
+# Context: Name of a control of the Game.com: the direction pad, up. Room: ~28 characters.
+control-gamecom-up = Arriba
+# Context: Name of a control of the Game.com: the direction pad, down. Room: ~28 characters.
+control-gamecom-down = Abajo
+# Context: Name of a control of the Game.com: the direction pad, left. Room: ~28 characters.
+control-gamecom-left = Izquierda
+# Context: Name of a control of the Game.com: the direction pad, right. Room: ~28 characters.
+control-gamecom-right = Derecha
+# Context: Name of a control of the Game.com: the A button; keep the letter. Room: ~28 characters.
+control-gamecom-a = A
+# Context: Name of a control of the Game.com: the B button; keep the letter. Room: ~28 characters.
+control-gamecom-b = B
+# Context: Name of a control of the Game.com: the C button; keep the letter. Room: ~28 characters.
+control-gamecom-c = C
+# Context: Name of a control of the Game.com: the D button; keep the letter. Room: ~28 characters.
+control-gamecom-d = D
+# Context: Name of a control of the Game.com: the key printed Menu. Room: ~28 characters.
+control-gamecom-menu = Menú
+# Context: Name of a control of the Game.com: the key printed Pause. Room: ~28 characters.
+control-gamecom-pause = Pausa
+# Context: Name of a control of the Game.com: the key printed Sound, which sets the volume. Room: ~28 characters.
+control-gamecom-sound = Sonido
+# Context: Name of a control of the Game.com: the key printed Power. Room: ~28 characters.
+control-gamecom-power = Encendido
 
 ## Second cartridge slot.
 
@@ -39,3 +63,5 @@ option-gamecom-palette-grey = Gris
 library-slot-gamecom-second = Segunda ranura de cartucho
 # Context: Launch-failure reason: the game was set up with a second cartridge, but the Pocket Pro has only one slot; $slot is library-slot-gamecom-second. Room: a paragraph.
 error-gamecom-no-slot = La Game.com Pocket Pro tiene una sola ranura de cartucho. Quita el cartucho de «{ $slot }» en la página del juego o elige la Game.com como consola.
+# Context: Saves tab of a Game.com game: name of the memory inside the console, with scores, the phone book and the calendar. Room: ~28 characters.
+console-memory-gamecom-extended-ram = Memoria de la consola

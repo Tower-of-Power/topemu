@@ -4,7 +4,7 @@
 
 use alloc::{string::ToString, sync::Arc};
 
-use top_core::gamecom::{ROWS, STYLUS_DOWN, Sink};
+use top_core::gamecom::{Key, ROWS, STYLUS_DOWN, Sink};
 use top_host_api::{AudioSink, Effect, EffectSink, GunInput};
 use top_state::file::Directory;
 
@@ -347,6 +347,57 @@ fn an_unknown_instruction_stops_until_a_reset() {
     );
 }
 
+/// The declared keys and the pad of an older caller hold the same keys, and
+/// a movie gets the same record from either.
+#[test]
+fn declared_keys_are_the_keys_of_the_pad() {
+    devices::CONSOLE.validate().unwrap();
+    let path = DevicePath::port(0);
+    let record = |declared: bool| {
+        let mut session = session(program(&[0xf1, 0xd8, 0xfd]));
+        session.begin_movie().unwrap();
+        for bit in 0..12 {
+            let kind = if declared {
+                let input = DeviceInput {
+                    actions: 1 << bit,
+                    ..DeviceInput::default()
+                };
+                HostEventKind::Device { path, input }
+            } else {
+                HostEventKind::Pad {
+                    port: 0,
+                    buttons: 1 << bit,
+                }
+            };
+            push(&mut session, kind).unwrap();
+            assert_eq!(session.device_state(path).unwrap().actions, 1 << bit);
+            assert_eq!(session.inputs().keys.count_ones(), 1);
+            run(&mut session, 1);
+        }
+        session.finish_movie().unwrap().encode().unwrap()
+    };
+    assert_eq!(record(true), record(false));
+
+    let mut session = session(program(&[0xf1, 0xd8, 0xfd]));
+    let unknown = DeviceInput {
+        actions: 1 << 12,
+        ..DeviceInput::default()
+    };
+    for (path, input, error) in [
+        (path, unknown, EventError::Refused),
+        (
+            DevicePath::port(1),
+            DeviceInput::default(),
+            EventError::Unsupported,
+        ),
+    ] {
+        assert_eq!(
+            push(&mut session, HostEventKind::Device { path, input }),
+            Err(error)
+        );
+    }
+}
+
 /// Note 4.
 #[test]
 fn keys_and_stylus() {
@@ -360,7 +411,6 @@ fn keys_and_stylus() {
     assert_eq!(held.pointer.buttons, STYLUS_DOWN);
     // All keys can be reached, each from its own button.
     assert_eq!(keys(u16::MAX), 0x0fff);
-    assert_eq!(PAD_KEYS.len(), 12);
     run(&mut session, 1);
     assert_eq!(session.inputs(), held);
 
@@ -558,4 +608,65 @@ fn the_pointer_uses_picture_pixels() {
     let geometry = GamecomSession::gun_geometry();
     assert_eq!(geometry.source, [WIDTH, HEIGHT]);
     assert_eq!(usize::from(geometry.beam[1]), ROWS);
+}
+
+/// A program puts one byte at `E010h`. The file, a later start and the reset
+/// button have it, and a state of another console takes it away from the file.
+#[test]
+fn the_extended_ram_is_offered_for_the_file_and_the_next_start() {
+    let writer = || {
+        program(
+            &[
+                set(2, 0xe0).as_slice(),
+                &set(3, 0x10),
+                &set(4, 0x5a),
+                // MOV @RR2, R4, then HALT and BR T back to it.
+                &[0x39, 0x22, 0xf1, 0xd8, 0xfd],
+            ]
+            .concat(),
+        )
+    };
+    let mut first = session(writer());
+    let new = file(&first);
+    assert_eq!(first.saves().offer(EXTENDED_RAM), None);
+    // The frame that writes the byte is one that may be taken back.
+    let speculative = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAINED
+    };
+    for _ in 0..2 {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Pcm::default(),
+            effects: &mut NoEffects,
+        };
+        assert_eq!(
+            first.run_frame(speculative, &mut out),
+            RunOutcome::FrameDone
+        );
+    }
+    assert_eq!(first.extended_ram()[0x10], 0x5a);
+    assert_eq!(first.saves().offer(EXTENDED_RAM), None);
+    run(&mut first, 1);
+    let ram = first.saves().offer(EXTENDED_RAM).unwrap().image.to_vec();
+    assert_eq!((ram.len(), ram[0x10]), (0x2000, 0x5a));
+    assert_eq!(first.extended_ram(), ram);
+
+    let kept = |bytes: &[u8]| {
+        let grey = GamecomPalette::Grey;
+        let one = NonZeroU64::MIN;
+        GamecomSession::boot_kept(Model::Original, writer(), Some(bytes), grey, one)
+    };
+    let mut next = kept(&ram).unwrap();
+    run(&mut next, 2);
+    next.reset(ResetKind::Soft).unwrap();
+    assert_eq!(next.extended_ram(), ram);
+    assert_eq!(next.saves().offer(EXTENDED_RAM), None);
+
+    next.load_state(StateContext::File, StateSource::Bytes(&new))
+        .unwrap();
+    assert_eq!(next.extended_ram(), [0; 0x2000]);
+    assert!(next.saves().detached(EXTENDED_RAM).is_some());
+
+    assert!(kept(&ram[1..]).is_err());
 }

@@ -15,9 +15,18 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, Time};
 use top_session::{FrameDigests, HostedRewindPicture, HostedRewindRing};
 
 /// Less than one second of this game needs.
-const SMALL_LIMIT: usize = 3 * 1024 * 1024;
+const SMALL_LIMIT: usize = 1024 * 1024;
 /// The shell takes one picture in this many, as at eight times speed.
 const PRESENT_EVERY: usize = 8;
+
+/// Fills the work RAM with changing words, so that a delta is large.
+const PROGRAM: [u8; 18] = [
+    0x41, 0xf9, 0x00, 0xff, 0x00, 0x00, // lea $ff0000,a0
+    0x72, 0x00, // moveq #0,d1
+    0x52, 0x70, 0x10, 0x00, // addq.w #1,(a0,d1.w)
+    0x06, 0x41, 0x00, 0x10, // addi.w #16,d1
+    0x60, 0xf6, // bra.s addq
+];
 
 struct Case {
     name: &'static str,
@@ -67,6 +76,7 @@ struct Outcome {
     activity: RewindActivity,
     peak_bytes: usize,
     limited: bool,
+    rewind: RewindState,
     packets: usize,
     pictures: crate::PictureActivity,
 }
@@ -76,18 +86,10 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
     let (_commands, inbox) = mpsc::channel();
     let (outbox, _events) = crate::events::channel();
     let (video, mut frames) = crate::video::frames();
-    // Fills the work RAM with changing words, so that a delta is large.
-    let program = [
-        0x41, 0xf9, 0x00, 0xff, 0x00, 0x00, // lea $ff0000,a0
-        0x72, 0x00, // moveq #0,d1
-        0x52, 0x70, 0x10, 0x00, // addq.w #1,(a0,d1.w)
-        0x06, 0x41, 0x00, 0x10, // addi.w #16,d1
-        0x60, 0xf6, // bra.s addq
-    ];
     let (mut driver, _pause) = setup(
         &clock,
         Ok(None),
-        |_| Ok(native_running(&program)),
+        |_| Ok(native_running(&PROGRAM)),
         Endpoints {
             input: None,
             inbox,
@@ -95,7 +97,7 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
             video,
             status: Arc::default(),
             playback: PlaybackConfig {
-                rewind_enabled: case.rewind,
+                rewind_enabled: Some(case.rewind),
                 rewind_seconds: seconds,
                 ..PlaybackConfig::default()
             },
@@ -166,6 +168,7 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
     out.state = super::tests::positional_bytes(driver.session.core());
     out.activity = driver.status.rewind_activity;
     out.limited = driver.status.rewind_memory_limited;
+    out.rewind = driver.status.rewind_state;
     out.pictures = driver.status.pictures;
     let accounts: Vec<_> = accounts.try_iter().collect();
     assert_eq!(accounts.len(), warm + fields);
@@ -217,13 +220,13 @@ fn a_full_history_changes_nothing_in_the_game_and_accounts_for_every_capture() {
     let [off, on, slow, small] = &outcomes;
     assert_eq!(off.activity, RewindActivity::default());
     assert_eq!(off.peak_bytes, 0);
-    for (case, outcome) in CASES.iter().zip(&outcomes).skip(1) {
+    for (case, outcome) in CASES.iter().zip(&outcomes).skip(1).take(2) {
         let name = case.name;
         assert_same_game(off, outcome, name);
         let seen = outcome.activity;
-        assert_eq!(seen.full + seen.deltas, 151, "{name}");
+        // The first cut is the mirror, and each later one a record.
+        assert_eq!((seen.full, seen.deltas), (1, 150), "{name}");
         assert_eq!(seen.jobs + seen.skipped, 151, "{name}");
-        assert!(seen.full >= 3 && seen.deltas > seen.full, "{name}: {seen}");
         assert!(seen.evicted > 0, "{name}: {seen}");
         assert!(
             seen.picture_bytes > 0 && seen.picture_bytes < seen.bytes,
@@ -234,7 +237,10 @@ fn a_full_history_changes_nothing_in_the_game_and_accounts_for_every_capture() {
         assert!(outcome.pictures.displaced > 0, "{name}");
     }
     assert!(!on.limited && !slow.limited);
-    assert!(small.limited && small.peak_bytes <= SMALL_LIMIT);
+    // The small limit holds less than one second, so rewind gives up.
+    assert_same_game(off, small, "small byte limit");
+    assert_eq!(small.rewind, RewindState::StoppedForMemory);
+    assert!(small.peak_bytes > 0 && small.peak_bytes <= SMALL_LIMIT);
     assert!(slow.activity.skipped > 0, "{}", slow.activity);
 }
 

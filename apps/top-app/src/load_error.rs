@@ -93,6 +93,8 @@ pub(crate) enum ProblemKind {
     PsxNoDisc,
     ChannelfFirmware(top_runtime::launch::channelf::FirmwareError),
     ChannelfCartridge(top_content::channelf::ImageError),
+    N64Firmware(top_runtime::launch::n64::FirmwareError),
+    N64Boot(crate::launch::n64::BootProblem),
     /// The bytes of a file no Virtual Boy cartridge can have.
     VbCartridge(usize),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
@@ -133,6 +135,11 @@ pub(crate) enum ProblemKind {
     OtherSystem(&'static str),
     /// A Jaguar extension over contents that are not for the Jaguar.
     NotJaguar,
+    /// The save file at `save` does not fit, and the start can go on without
+    /// it.
+    UnfitSave {
+        save: PathBuf,
+    },
     /// The battery save at `save` does not fit the cartridge.
     BatterySize {
         save: PathBuf,
@@ -316,6 +323,11 @@ impl ProblemKind {
             Self::ChannelfCartridge(error) => {
                 crate::launch::channelf::cartridge_text(locale, *error)
             }
+            Self::N64Firmware(error) => {
+                let image = n64_image(locale, error.slot);
+                t!(locale => "error-n64-boot-rom-unusable", image = image, detail = error.detail.as_str())
+            }
+            Self::N64Boot(problem) => crate::launch::n64::problem_text(locale, *problem),
             Self::VbCartridge(size) => {
                 t!(locale => "error-vb-cart-size", size = size.to_string())
             }
@@ -353,6 +365,9 @@ impl ProblemKind {
             Self::Needs32x => t!(locale => "error-needs-32x"),
             Self::OtherSystem(system) => t!(locale => "error-other-system", system = *system),
             Self::NotJaguar => t!(locale => "error-not-jaguar"),
+            Self::UnfitSave { save } => {
+                t!(locale => "error-unfit-save", path = path_text(save))
+            }
             Self::BatterySize { save } => {
                 t!(locale => "error-battery-size", path = path_text(save))
             }
@@ -575,6 +590,17 @@ fn channelf_firmware_text(
             detail = detail.as_str()
         ),
     }
+}
+
+/// A boot ROM of the Nintendo 64 by its slot, its size and its digest.
+pub(crate) fn n64_image(locale: &LocaleSnapshot, slot: top_runtime::firmware::Slot) -> String {
+    let label = slot_name(locale, slot);
+    t!(
+        locale => "error-n64-boot-rom-image",
+        slot = label.as_str(),
+        size = slot.size().to_string(),
+        sha1 = top_runtime::firmware::n64::sha1(slot).unwrap_or_default()
+    )
 }
 
 fn intv_firmware_text(
@@ -1072,6 +1098,25 @@ impl Problem {
         )
     }
 
+    pub(crate) fn n64_firmware(error: top_runtime::launch::n64::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::N64),
+            ..Self::typed(ProblemKind::N64Firmware(error), "", detail)
+        }
+    }
+
+    /// Only a cartridge that needs the boot ROM is a matter of firmware.
+    pub(crate) fn n64_boot(problem: crate::launch::n64::BootProblem, detail: String) -> Self {
+        let firmware = problem.needs_boot_rom();
+        Self {
+            firmware,
+            firmware_system: firmware.then_some(top_ui::game_list::System::N64),
+            ..Self::typed(ProblemKind::N64Boot(problem), "", detail)
+        }
+    }
+
     pub(crate) fn intv_firmware(error: top_runtime::launch::intv::FirmwareError) -> Self {
         let detail = error.to_string();
         Self {
@@ -1298,6 +1343,7 @@ impl Problem {
             ProblemKind::Needs32x => "needs_32x".into(),
             ProblemKind::OtherSystem(_) => "other_system".into(),
             ProblemKind::NotJaguar => "not_jaguar".into(),
+            ProblemKind::UnfitSave { .. } => "unfit_save".into(),
             ProblemKind::BatterySize { .. } => "battery_size".into(),
             ProblemKind::AmbiguousFamily { .. } => "ambiguous_family".into(),
             ProblemKind::Unidentified => "unidentified".into(),
@@ -1431,6 +1477,17 @@ pub(crate) fn battery_size(path: &Path, actual: usize, expected: usize) -> Probl
         },
         "",
         format!("Expected {expected} bytes of battery SRAM, found {actual}."),
+    )
+}
+
+/// The player can start without `path` (ADR-0070 B4).
+pub(crate) fn unfit_save(path: &Path, actual: usize, expected: usize) -> Problem {
+    Problem::typed(
+        ProblemKind::UnfitSave {
+            save: path.to_owned(),
+        },
+        "",
+        format!("Expected {expected} bytes in the save file, found {actual}."),
     )
 }
 
@@ -2274,6 +2331,12 @@ pub(crate) mod tests {
             ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
             ProblemKind::PsxNoDisc,
             ProblemKind::VbCartridge(1025),
+            ProblemKind::Family(FamilyProblem {
+                family: Family::Odyssey2,
+                error: StartError::Content(Box::new(
+                    top_runtime::family::odyssey2::SpeechSizeError(1),
+                )),
+            }),
             ProblemKind::AttachedUnreadable(&slots(Some(Family::Gamecom))[0]),
             gamecom(StartError::NoSlot {
                 role: "cartridge.2".into(),
@@ -2282,6 +2345,8 @@ pub(crate) mod tests {
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::TooLong),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Truncated),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Unsupported),
+            ProblemKind::N64Boot(crate::launch::n64::BootProblem::UnknownBootCode),
+            ProblemKind::N64Boot(crate::launch::n64::BootProblem::CartridgeSize(16)),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

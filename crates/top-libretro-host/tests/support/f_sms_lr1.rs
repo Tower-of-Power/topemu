@@ -473,7 +473,7 @@ fn lr1_extensions() {
     let mut md = super::program(0x81);
     md[0x100..0x104].fill(0); // Keep the headerless MD reset vectors.
     let sms_gg = cartridge(0x8000, None);
-    let md_width = top_host_api::CoreSession::av_info(&super::native(&md, false, false)).width;
+    let md_width = top_host_api::CoreSession::av_info(&super::native(&md, false, true)).width;
     for (name, bytes, width, ram) in [
         (c"valid.MD", &md, md_width, 65536),
         (c"valid.SmS", &sms_gg, 256, 8192),
@@ -496,7 +496,7 @@ fn lr1_header_only_buffer() {
     let mut core = Core::open(Frontend::default());
     let mut md = super::program(0x81);
     md[..8].fill(0); // Keep just the MD signature for identification.
-    let md_width = top_host_api::CoreSession::av_info(&super::native(&md, false, false)).width;
+    let md_width = top_host_api::CoreSession::av_info(&super::native(&md, false, true)).width;
     for (bytes, width) in [
         (md, md_width),
         (cartridge(0x8000, Some(4)), 256),
@@ -515,7 +515,7 @@ fn lr1_pre_load_override() {
     let bytes = cartridge(0x8000, None);
     assert_eq!(frontend(|host| host.family_registrations), 1);
     assert!(!core.load(Some(c"unknown.bin"), &bytes));
-    let md_width = top_host_api::CoreSession::av_info(&super::native(&bytes, false, false)).width;
+    let md_width = top_host_api::CoreSession::av_info(&super::native(&bytes, false, true)).width;
     for (system, width) in [(c"sms", 256), (c"gg", 160), (c"md", md_width)] {
         frontend(|host| host.family = Some(system));
         assert!(core.load(None, &bytes));
@@ -1243,7 +1243,7 @@ fn lr1_md_reload() {
     let mut core = Core::open(Frontend::default());
     let md = super::program(0x81);
     let sms_gg = cartridge(0x8000, None);
-    let mut native = super::native(&md, false, false);
+    let mut native = super::native(&md, false, true);
     let frame = super::picture(&super::run(
         &mut native,
         super::PLAY,
