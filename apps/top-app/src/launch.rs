@@ -2591,6 +2591,7 @@ impl Staged {
                     ExecutionProfile::Exact => "Exact",
                     ExecutionProfile::Play => "Play",
                 });
+                info.firmware.extend(jaguar.diagnostic_firmware());
             }
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
@@ -2961,6 +2962,11 @@ impl Staged {
             Launch::A5200(start) => Some(start.symbol_diagnostics()),
             _ => None,
         }
+    }
+
+    /// The TopEmu boot ROM starts a Jaguar image that no ROM at hand can.
+    pub(crate) fn jag_boot_fallback(&self) -> bool {
+        matches!(&self.launch, Launch::Jag(start) if start.boot_fallback())
     }
 
     pub(crate) fn a5200_bios_fallback(&self) -> bool {

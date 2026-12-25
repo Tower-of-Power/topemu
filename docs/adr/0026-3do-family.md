@@ -578,9 +578,29 @@ its start (P1) have to keep the same total time.
 
 #### Becoming the default
 
-Play becomes the desktop default only after the four checks pass and the
-race scene's p99 on the target machine is measured under 12.5 ms per field,
-through the real runtime with rewind on. Exact stays selectable for good.
+*Original text, superseded 2026-12-25:* Play becomes the desktop default only
+after the four checks pass and the race scene's p99 on the target machine is
+measured under 12.5 ms per field, through the real runtime with rewind on.
+Exact stays selectable for good.
+
+Amended 2026-12-25, under the decisions the owner delegated. Play is the
+desktop default. Exact was the only profile the desktop could start, and it
+costs about 1.6 to 1.75 times Play on the two measured scenes ([#4458]).
+
+- *Checks 1 and 3* passed before the switch ([#4265], [#2685]).
+- *Checks 2 and 4*, the checkpoint pictures and the PCM length and gaps, have
+  no documented result yet. They run after the switch.
+- *The p99 on the target machine* is replaced by the owner's own play. The
+  12.5 ms goal stays open as speed work.
+
+The default is one constant in the desktop launch code. It goes back to Exact
+if check 2 or 4 fails. Exact stays selectable for good, globally and per game,
+and the state slots of the two profiles are separate files. Hardcore, Ranked
+and Verify stay refused on Play.
+
+[#4265]: https://github.com/Tower-of-Power/topemu/pull/4265
+[#2685]: https://github.com/Tower-of-Power/topemu/pull/2685
+[#4458]: https://github.com/Tower-of-Power/topemu/issues/4458
 
 #### Order of implementation
 
