@@ -1453,6 +1453,7 @@ impl Registers {
     fn strobed_latches(self, prg: u8) -> bool {
         self.mode <= 15 && Self { mode: 0, ..self }.only_latches(prg, [15, 0])
     }
+    #[allow(clippy::too_many_lines, reason = "one arm per tier-2 board family")]
     fn valid(self, mapper: u16, submapper: u8) -> bool {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
