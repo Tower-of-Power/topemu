@@ -335,29 +335,42 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           sdk: "true"
-      - name: VDP span and 68000 phase coverage
-        run: time cargo test --locked -p top-core --features span-coverage,m68000-fold-coverage --test cartridge_machine deferred_dots_match_one_edge_per_dot
-      - name: PSG span coverage
-        if: success() || failure()
-        run: time cargo test --locked -p top-core --features psg-coverage --test cartridge_machine psg_noise_sources_match_exact_with_sinks
-      - name: OPN2 slot coverage
-        if: success() || failure()
-        run: time cargo test --locked -p top-core --features opn2-coverage --test cartridge_machine opn2_paths_match_exact_with_sinks
-      - name: SH-2 fold coverage
-        if: success() || failure()
-        run: time cargo test --locked -p top-sh7604 --features fold-coverage --test fold
-      - name: Live 32X synthetic boot and crossing gates
+          nextest: "true"
+      # One feature set per build: a second set compiles top-core and its chips again.
+      # The coverage features only add counters, so one build carries all of them.
+      - name: VDP, 68000, PSG, OPN2 and SH-2 coverage
+        run: |
+          cargo nextest run --locked --profile ci -p top-core -p top-sh7604 \
+            --features top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage \
+            --test cartridge_machine --test fold \
+            -E 'binary(=fold) or test(deferred_dots_match_one_edge_per_dot) or test(psg_noise_sources_match_exact_with_sinks) or test(opn2_paths_match_exact_with_sinks)'
+      - name: Assemble the 32X programs
         if: success() || failure()
         run: |
           export PATH="$TOP_X32_SDK/bin:$PATH"
-          export TOP_X32_FIXTURE_DIR="$RUNNER_TEMP/x32-fixture"
           tools/test-compressed-dwarf.sh
-          testroms/x32/build.sh "$TOP_X32_FIXTURE_DIR"
-          cargo test --locked -p top-core --lib boot_comm -- --ignored
-          cargo clippy --locked -p top-run --all-targets --features serial-measurement -- -D warnings
-          cargo test --locked -p top-core --features serial-measurement --lib measured -- --include-ignored
-          cargo test --locked -p top-run --features serial-measurement
-          cargo test --locked -p top-run --features serial-measurement boot_comm_measurements -- --ignored
+          testroms/x32/build.sh "$RUNNER_TEMP/x32-fixture"
+          echo "TOP_X32_FIXTURE_DIR=$RUNNER_TEMP/x32-fixture" >> "$GITHUB_ENV"
+      # The machine as it ships: no measurement feature.
+      - name: Live 32X synthetic boot and crossing gates
+        if: success() || failure()
+        run: cargo nextest run --locked --profile ci -p top-core --lib --run-ignored only -E 'test(boot_comm)'
+      # serial-measurement also changes code paths, so it stays apart from the coverage build.
+      - name: Live 32X gates with serial measurement
+        if: success() || failure()
+        run: |
+          build=(--locked --profile ci -p top-core -p top-run --features top-core/serial-measurement,top-run/serial-measurement --lib --bins --test a8 --test pce --test serial)
+          blocking=$(tools/ci/tests.py filter blocking)
+          cargo nextest run "${build[@]}" \
+            -E "(package(=top-run) or (package(=top-core) and test(measured))) and $blocking"
+          cargo nextest run "${build[@]}" --run-ignored only \
+            -E "((package(=top-run) and test(boot_comm_measurements)) or (package(=top-core) and test(measured))) and $blocking"
+          # The quarantine job has no build with this feature. This does not block.
+          cargo nextest run "${build[@]}" --no-tests pass -E "package(=top-run) and ($(tools/ci/tests.py filter quarantine))" ||
+            echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
+      - name: Clippy with serial measurement
+        if: success() || failure()
+        run: cargo clippy --locked -p top-run --all-targets --features serial-measurement -- -D warnings
 
   desktop:
     name: headless app, shaders and libretro
@@ -371,19 +384,19 @@ jobs:
         with:
           sdk: "true"
       - name: M-F1 native headless app
-        run: time tools/frontend-mf1.sh
+        run: tools/frontend-mf1.sh
       - name: F18 OpenGL shader corpus on llvmpipe
         if: success() || failure()
-        run: time tools/shader-corpus.sh
+        run: tools/shader-corpus.sh
       - name: Libretro C ABI and headless host fixtures
         if: success() || failure()
-        run: time python3 tools/libretro-fixtures.py
+        run: python3 tools/libretro-fixtures.py
       - name: Libretro L1 loop-back
         if: success() || failure()
-        run: time tools/libretro-loopback.sh
+        run: tools/libretro-loopback.sh
       - name: Clippy for the libretro loop-back feature
         if: success() || failure()
-        run: time cargo clippy --locked -p top-libretro --all-targets --features loopback -- -D warnings
+        run: cargo clippy --locked -p top-libretro --all-targets --features loopback -- -D warnings
 
   gate:
     name: gate

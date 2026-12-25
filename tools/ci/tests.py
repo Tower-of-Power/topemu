@@ -29,7 +29,8 @@ def quarantine(text):
         if not line.strip() or line.startswith("#"):
             continue
         fields = line.split()
-        if len(fields) != 3 or not re.fullmatch(r"#\d+", fields[2]):
+        # The names go into a filter expression, so nothing else may pass.
+        if not re.fullmatch(r"[\w-]+ [\w:-]+ #\d+", " ".join(fields), re.A):
             raise ValueError(f"{LIST.name}:{number}: expected <package> <test> #<issue>")
         rows.append(tuple(fields))
     if len(set(row[:2] for row in rows)) != len(rows):

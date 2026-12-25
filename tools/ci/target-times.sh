@@ -15,7 +15,7 @@ case "$1" in
             exit
         fi
         git ls-files -s | sort >"$record.now"
-        comm -12 "$record" "$record.now" | cut -f2- | tr '\n' '\0' | xargs -0 touch -h -t 200001010000
+        comm -12 "$record" "$record.now" | cut -f2- | tr '\n' '\0' | xargs -0 -r touch -h -t 200001010000
         echo "files that differ from the recorded build: $(comm -13 "$record" "$record.now" | wc -l)"
         rm "$record.now"
         ;;
