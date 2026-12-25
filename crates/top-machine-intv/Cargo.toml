@@ -18,10 +18,11 @@ top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
 top-cp1610 = { path = "../top-cp1610" }
 top-intv = { path = "../top-intv" }
+top-sp0256 = { path = "../top-sp0256" }
 top-state = { path = "../top-state" }
 top-stic = { path = "../top-stic" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-audio", "top-ay", "top-core", "top-cp1610", "top-intv", "top-stic"]
+deps = ["top-audio", "top-ay", "top-core", "top-cp1610", "top-intv", "top-sp0256", "top-stic"]

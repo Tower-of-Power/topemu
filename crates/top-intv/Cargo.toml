@@ -13,8 +13,9 @@ workspace = true
 [dependencies]
 top-cart = { path = "../top-cart", default-features = false }
 top-cp1610 = { path = "../top-cp1610" }
+top-sp0256 = { path = "../top-sp0256" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-ay", "top-cart", "top-cp1610", "top-stic"]
+deps = ["top-ay", "top-cart", "top-cp1610", "top-sp0256", "top-stic"]
