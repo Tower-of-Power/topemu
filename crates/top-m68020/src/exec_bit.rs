@@ -6,8 +6,10 @@
 //! This module sits beside the central `Cpu` loop so instruction groups
 //! compose without widening the saved state of `Cpu`. Each entry point
 //! takes the decoded instruction, the already-resolved [`Effective`]
-//! operand and the processor [`Registers`], and reads or writes memory
-//! bytes through caller-supplied closures.
+//! operand and the processor [`Registers`], and accesses memory bytes
+//! through a single callback: `access(address, None)` reads a byte and
+//! `access(address, Some(value))` writes a byte (its return value is
+//! ignored on writes).
 //!
 //! # Behaviour and quirks
 //!
@@ -90,18 +92,16 @@ pub const fn bit_op(mnemonic: Mnemonic) -> Option<BitOp> {
 /// Returns [`BitExecError`] when `mnemonic` is not a single-bit
 /// instruction, a static form lacks `static_bit`, or `target` is not
 /// valid for the instruction.
-pub fn execute_bit<R, W>(
+pub fn execute_bit<F>(
     mnemonic: Mnemonic,
     opcode: u16,
     static_bit: Option<u16>,
     target: Effective,
     registers: &mut Registers,
-    mut read_byte: R,
-    mut write_byte: W,
+    mut access: F,
 ) -> Result<(), BitExecError>
 where
-    R: FnMut(u32) -> u8,
-    W: FnMut(u32, u8),
+    F: FnMut(u32, Option<u8>) -> u8,
 {
     let op = bit_op(mnemonic).ok_or(BitExecError::WrongMnemonic)?;
     let bit_number = if opcode & 0x0100 != 0 {
@@ -121,11 +121,11 @@ where
             Ok(())
         }
         Effective::Memory(address) => {
-            let byte = read_byte(address);
+            let byte = access(address, None);
             let (updated, new_ccr) = bit::apply_memory(op, byte, bit_number, ccr);
             registers.set_ccr(new_ccr);
             if op != BitOp::Test {
-                write_byte(address, updated);
+                let _ = access(address, Some(updated));
             }
             Ok(())
         }
@@ -233,17 +233,15 @@ fn apply_field_op(
 /// Returns [`BitExecError`] when `mnemonic` is not a bit-field
 /// instruction, or `target` is not `Dn` or memory (or is memory for a
 /// read-modify-write field error).
-pub fn execute_bitfield<R, W>(
+pub fn execute_bitfield<F>(
     mnemonic: Mnemonic,
     field: BitField,
     target: Effective,
     registers: &mut Registers,
-    mut read_byte: R,
-    mut write_byte: W,
+    mut access: F,
 ) -> Result<(), BitExecError>
 where
-    R: FnMut(u32) -> u8,
-    W: FnMut(u32, u8),
+    F: FnMut(u32, Option<u8>) -> u8,
 {
     let (offset, width) = resolve_field_spec(field, registers);
     let data_reg = usize::from(field.register & 7);
@@ -268,7 +266,7 @@ where
             let mut bytes = [0u8; 5];
             for (idx, slot) in bytes.iter_mut().take(span).enumerate() {
                 let delta = u32::try_from(idx).unwrap_or(0);
-                *slot = read_byte(start_addr.wrapping_add(delta));
+                *slot = access(start_addr.wrapping_add(delta), None);
             }
             let extracted = bitfield::memory_field(&bytes[..span], start_bit, width)
                 .ok_or(BitExecError::InvalidTarget)?;
@@ -280,7 +278,7 @@ where
                         .ok_or(BitExecError::InvalidTarget)?;
                 for (idx, &byte) in replaced.iter().take(span).enumerate() {
                     let delta = u32::try_from(idx).unwrap_or(0);
-                    write_byte(start_addr.wrapping_add(delta), byte);
+                    let _ = access(start_addr.wrapping_add(delta), Some(byte));
                 }
             }
             registers.set_ccr(new_ccr);

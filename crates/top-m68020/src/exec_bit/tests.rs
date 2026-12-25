@@ -60,6 +60,10 @@ fn expected_flags(field: u32, width: u8, ccr: u16) -> u16 {
     (ccr & X) | nz
 }
 
+fn no_bus(_addr: u32, _write: Option<u8>) -> u8 {
+    panic!("unexpected bus access");
+}
+
 #[test]
 fn single_bit_instructions_execute_static_and_dynamic_forms() {
     let mut regs = Registers::reset();
@@ -75,8 +79,7 @@ fn single_bit_instructions_execute_static_and_dynamic_forms() {
         None,
         Effective::DataRegister(2),
         &mut regs,
-        |_| panic!("unexpected read"),
-        |_, _| panic!("unexpected write"),
+        no_bus,
     )
     .unwrap();
     assert_eq!(regs.d[2], 0b1000);
@@ -89,8 +92,7 @@ fn single_bit_instructions_execute_static_and_dynamic_forms() {
         Some(3),
         Effective::DataRegister(2),
         &mut regs,
-        |_| panic!("unexpected read"),
-        |_, _| panic!("unexpected write"),
+        no_bus,
     )
     .unwrap();
     assert_eq!(regs.sr & 0x1F, X | N | V | C);
@@ -103,10 +105,13 @@ fn single_bit_instructions_execute_static_and_dynamic_forms() {
         Some(3),
         Effective::Memory(2),
         &mut regs,
-        |a| mem[a as usize],
-        |a, v| {
-            wrote = true;
-            mem[a as usize] = v;
+        |a, write| match write {
+            None => mem[a as usize],
+            Some(v) => {
+                wrote = true;
+                mem[a as usize] = v;
+                0
+            }
         },
     )
     .unwrap();
@@ -121,8 +126,13 @@ fn single_bit_instructions_execute_static_and_dynamic_forms() {
         None,
         Effective::Memory(2),
         &mut regs,
-        |a| mem[a as usize],
-        |a, v| mem[a as usize] = v,
+        |a, write| match write {
+            None => mem[a as usize],
+            Some(v) => {
+                mem[a as usize] = v;
+                0
+            }
+        },
     )
     .unwrap();
     assert_eq!(mem[2], 0x00);
@@ -142,8 +152,7 @@ fn single_bit_instructions_check_immediate_and_invalid_targets() {
         None,
         Effective::Immediate(0x0008),
         &mut regs,
-        |_| panic!("unexpected read"),
-        |_, _| panic!("unexpected write"),
+        no_bus,
     )
     .unwrap();
     assert_eq!(regs.sr & 0x1F, X | N | V | C);
@@ -155,8 +164,7 @@ fn single_bit_instructions_check_immediate_and_invalid_targets() {
             None,
             Effective::DataRegister(0),
             &mut regs,
-            |_| 0,
-            |_, _| {}
+            |_, _| 0,
         ),
         Err(BitExecError::MissingBitNumber)
     );
@@ -167,8 +175,7 @@ fn single_bit_instructions_check_immediate_and_invalid_targets() {
             Some(1),
             Effective::Immediate(1),
             &mut regs,
-            |_| 0,
-            |_, _| {}
+            |_, _| 0,
         ),
         Err(BitExecError::InvalidTarget)
     );
@@ -179,8 +186,7 @@ fn single_bit_instructions_check_immediate_and_invalid_targets() {
             Some(0),
             Effective::AddressRegister(0),
             &mut regs,
-            |_| 0,
-            |_, _| {}
+            |_, _| 0,
         ),
         Err(BitExecError::InvalidTarget)
     );
@@ -212,8 +218,7 @@ fn assert_register_bitfield_case(
         field,
         Effective::DataRegister(2),
         &mut regs,
-        |_| panic!("unexpected read"),
-        |_, _| panic!("unexpected write"),
+        no_bus,
     )
     .unwrap();
     match mnemonic {
@@ -340,8 +345,13 @@ fn memory_bitfields_cover_five_byte_spans_and_negative_offsets() {
                 field,
                 Effective::Memory(u32::try_from(base).unwrap()),
                 &mut regs,
-                |addr| mem[addr as usize],
-                |addr, byte| mem[addr as usize] = byte,
+                |addr, write| match write {
+                    None => mem[addr as usize],
+                    Some(byte) => {
+                        mem[addr as usize] = byte;
+                        0
+                    }
+                },
             )
             .unwrap();
             bit_by_bit_replace_memory(&mut expected_mem, base, offset, width, inserted & mask);
@@ -361,8 +371,10 @@ fn memory_bitfields_cover_five_byte_spans_and_negative_offsets() {
                 field,
                 Effective::Memory(u32::try_from(base).unwrap()),
                 &mut regs2,
-                |addr| initial[addr as usize],
-                |_, _| panic!("unexpected write"),
+                |addr, write| {
+                    assert!(write.is_none(), "unexpected write");
+                    initial[addr as usize]
+                },
             )
             .unwrap();
             let sign = 1u32 << (u32::from(width) - 1);
@@ -391,8 +403,7 @@ fn bfins_with_aliased_registers_reads_inputs_before_writing() {
         field,
         Effective::DataRegister(0),
         &mut regs,
-        |_| panic!("unexpected read"),
-        |_, _| panic!("unexpected write"),
+        no_bus,
     )
     .unwrap();
     let expected = bit_by_bit_replace_register(0x0000_000a, 10, 10, 0x0000_000a);
@@ -417,12 +428,12 @@ fn memory_bitfield_wraps_at_u32_max_and_preserves_original_bfffo_offset() {
         field,
         Effective::Memory(0),
         &mut regs,
-        |addr| {
+        |addr, write| {
+            assert!(write.is_none(), "unexpected write");
             seen[count] = addr;
             count += 1;
             if addr == u32::MAX { 0x00 } else { 0x20 }
         },
-        |_, _| panic!("unexpected write"),
     )
     .unwrap();
     assert_eq!(count, 2);
