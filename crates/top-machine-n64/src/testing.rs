@@ -74,6 +74,27 @@ impl Program {
         self.0.extend([0x0009_001e, 0x1000_fffe, 0]);
     }
 
+    /// Waits for ever in a branch to itself in cached memory. The timer
+    /// interrupts it every 502 clocks or so.
+    pub(crate) fn wait_for_the_timer(&mut self) {
+        // The handler: MFC0 k0, Compare; ADDIU k0, k0, 251; MTC0 k0, Compare;
+        // ERET. The loop: BEQ r0, r0, to itself; NOP.
+        let handler = [0x401a_5800, 0x275a_00fb, 0x409a_5800, 0x4200_0018];
+        for (address, word) in (0x180..).step_by(4).zip(handler) {
+            self.store(address, word);
+        }
+        self.store(0x1000, 0x1000_ffff);
+        self.store(0x1004, 0);
+        // MFC0 t0, Config; ORI t0, t0, 3; MTC0 t0, Config
+        self.0.extend([0x4008_8000, 0x3508_0003, 0x4088_8000]);
+        // MFC0 t0, Count; ADDIU t0, t0, 251; MTC0 t0, Compare
+        self.0.extend([0x4008_4800, 0x2508_00fb, 0x4088_5800]);
+        self.load(T1, 0x8000_1000);
+        self.load(T0, 0x8001);
+        // MTC0 t0, Status; JR t1; NOP
+        self.0.extend([0x4088_6000, 0x0120_0008, 0]);
+    }
+
     pub(crate) fn bytes(&self) -> Vec<u8> {
         self.0.iter().flat_map(|word| word.to_be_bytes()).collect()
     }
