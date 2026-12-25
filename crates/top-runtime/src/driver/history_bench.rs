@@ -15,7 +15,7 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, Time};
 use top_session::{FrameDigests, HostedRewindPicture, HostedRewindRing};
 
 /// Less than one second of this game needs.
-const SMALL_LIMIT: usize = 3 * 1024 * 1024;
+const SMALL_LIMIT: usize = 1024 * 1024;
 /// The shell takes one picture in this many, as at eight times speed.
 const PRESENT_EVERY: usize = 8;
 
@@ -221,9 +221,9 @@ fn a_full_history_changes_nothing_in_the_game_and_accounts_for_every_capture() {
         let name = case.name;
         assert_same_game(off, outcome, name);
         let seen = outcome.activity;
-        assert_eq!(seen.full + seen.deltas, 151, "{name}");
+        // The first cut is the mirror, and each later one a record.
+        assert_eq!((seen.full, seen.deltas), (1, 150), "{name}");
         assert_eq!(seen.jobs + seen.skipped, 151, "{name}");
-        assert!(seen.full >= 3 && seen.deltas > seen.full, "{name}: {seen}");
         assert!(seen.evicted > 0, "{name}: {seen}");
         assert!(
             seen.picture_bytes > 0 && seen.picture_bytes < seen.bytes,

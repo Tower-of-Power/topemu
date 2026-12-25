@@ -103,23 +103,25 @@ impl VbStart {
         })
     }
 
+    /// `saves` is the folder of save files. Without one nothing is saved.
     pub(crate) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
-        save: Option<PathBuf>,
+        saves: Option<PathBuf>,
         options: RuntimeOptions,
         rom: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let chosen = self.options.clone();
         let colours = self.colours.clone();
-        Runtime::spawn_with(clock, save, options, move |saved| {
-            let mut session = rt::boot(rom.into(), saved, chosen)?;
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let mut console = rt::open(rom.into(), saves, chosen)?;
             if let Some(pack) = &colours.pack {
-                session
+                console
+                    .session
                     .use_colour_pack(Some(&pack.bytes))
                     .map_err(io::Error::other)?;
             }
-            Ok(session)
+            Ok(console)
         })
     }
 }

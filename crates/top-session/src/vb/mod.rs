@@ -25,6 +25,7 @@ use top_state::file::{self, Directory};
 
 use crate::{
     FrameDigests, Pcm,
+    save_set::{Lineage, SaveSet},
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, stopped},
 };
@@ -48,7 +49,7 @@ pub use present::{
     VB_TINT_KEY, vb_option_schema,
 };
 use present::{Picture, measure};
-use saves::Battery;
+pub use saves::PAK_SAVE;
 
 const MAGIC: &[u8; 8] = b"TOPVBOY\x01";
 /// Dots of one eye.
@@ -88,7 +89,7 @@ pub struct VbSession {
     partial: Option<(FrameTarget, [av::FieldPrefix; 2])>,
     debugger: debug::Debugger,
     digests: Option<FrameDigests>,
-    battery: Option<Battery>,
+    saves: SaveSet,
     devices: Vec<PortDevice>,
     options: Vec<OptionDef>,
     info: CoreInfo,
@@ -111,7 +112,7 @@ impl VbSession {
         }?;
         let ram = system.machine().parts().pak.ram();
         Ok(Self {
-            battery: ram.map(|ram| Battery::new(ram.bytes())),
+            saves: saves::set(ram.map(top_state::MemBlock::bytes)),
             recovery: Box::new(system.slot()),
             system,
             instance,
@@ -245,7 +246,6 @@ impl VbSession {
         self.partial = None;
         self.debugger.timeline_changed();
         self.digests = None;
-        self.detach_divergent_battery();
     }
 
     /// Encode the machine for a file.
@@ -290,6 +290,10 @@ impl VbSession {
             .vb_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
         self.after_restore();
+        self.restored_battery(match context {
+            StateContext::SameInstance => Lineage::Retained,
+            _ => Lineage::Foreign,
+        });
         Ok(())
     }
 

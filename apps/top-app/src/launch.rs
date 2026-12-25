@@ -52,6 +52,7 @@ pub(crate) mod libretro;
 pub(crate) mod lynx;
 pub(crate) mod mld;
 pub(crate) mod mode1;
+pub(crate) mod n64;
 mod neo_symbols;
 pub(crate) mod neogeo;
 pub(crate) mod nes;
@@ -444,6 +445,7 @@ enum Launch {
     Intv(Box<intv::IntvStart>),
     Vb(vb::VbStart),
     Channelf(Box<channelf::ChannelfStart>),
+    N64(Box<n64::N64Start>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -1948,6 +1950,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Channelf {
         return channelf::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::N64 {
+        return n64::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
@@ -2623,6 +2628,10 @@ impl Staged {
                 info.firmware.extend(start.diagnostic_firmware());
             }
             Launch::Channelf(start) => info.firmware.extend(start.diagnostic_firmware()),
+            Launch::N64(start) => {
+                info.region = Some(start.standard_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -3470,14 +3479,26 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::N64(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Nintendo 64 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
         if let Launch::Vb(start) = &self.launch {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "A Virtual Boy cartridge cannot start with a companion disc.",
                 )));
             }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
             return start
-                .spawn(clock, save_path, options, bytes)
+                .spawn(clock, saves, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);

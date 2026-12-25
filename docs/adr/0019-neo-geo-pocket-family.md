@@ -1,10 +1,20 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0019 — Neo Geo Pocket and Pocket Color as one native family
 
-- Status: accepted (2026-12-17, orchestrator under the owner's delegation; opus-5.5 review, one revision round). Note of 2026-12-24 in "RTC lifecycle": rule 2, amended by [ADR-0069](0069-session-clock.md)
+- Status: accepted (2026-12-17, orchestrator under the owner's delegation; opus-5.5 review, one revision round). Note of 2026-12-24 in "RTC lifecycle": rule 2, amended by [ADR-0069](0069-session-clock.md). Rewind policy amended 2026-12-25.
 - Date: 2026-12-17
 - Decider: orchestrator after cross-family review
 - Scope: [#325](https://github.com/Tower-of-Power/topemu/issues/325) in [M-NGP](https://github.com/Tower-of-Power/topemu/issues/350), [approved plan](https://plans.paulo.dev/p/m-ngp-neo-geo-pocket-e-pocket-color-b1adcf98) D1–D10
+
+## Amendment (2026-12-25)
+
+Remove rewind onto a divergent timeline from the detach cases in
+"One host writer", item 4. A rewind inside one launch stays on the session's own
+lineage in every family. An attached session keeps confirming battery saves
+after rewind and writes the restored image, even if the file holds a newer
+image. Foreign or uncertain savestate-file loads still detach and notify the
+player. Replay and competing sessions remain detached. See
+[ADR-0070 T4](0070-save-media.md#25-states).
 
 ## Context
 
