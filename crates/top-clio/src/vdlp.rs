@@ -62,6 +62,8 @@ use crate::regs::next_rand;
 use crate::state::INITIAL_SEED;
 use crate::vdl::{VdlCommand, VdlDmaControl, VdlHeader, VdlpError};
 
+mod block;
+
 /// Source of the tagged native RGB codes in a CLIO field.
 pub const TDO_CLIO_SOURCE_ID: SourceId = SourceId::TdoClio;
 
@@ -315,8 +317,7 @@ impl VdlpState {
     /// Renders the next `output.len()` dots of the line without an overlay,
     /// with the same result as one [`Self::render_dot`] each. `read` returns
     /// the source sample at a column of the current or previous (`true`) row.
-    /// `row_pixels` bounds the right neighbor. Each source sample is resolved
-    /// once and shared by the dots that use it.
+    /// `row_pixels` bounds the right neighbor.
     ///
     /// # Panics
     /// The run must end within the line.
@@ -339,6 +340,38 @@ impl VdlpState {
         if let Some(rgb) = flat {
             output.fill(PixelCode::rgb888(TDO_CLIO_SOURCE_ID, rgb));
             self.discard_dots(self.dot, end);
+            return;
+        }
+
+        // A block costs the same however few columns it has to show, so a short
+        // run goes dot by dot. So does a row that ends early, where a right
+        // neighbor is not the next column.
+        let slots = if self.line.double_horizontal { 2 } else { 1 };
+        if row_pixels < self.line.width || output.len() < block::WORTHWHILE * slots {
+            self.render_run(output, row_pixels, &mut read);
+            return;
+        }
+        let head = usize::from(self.dot) % slots;
+        let (head, rest) = output.split_at_mut(head);
+        let mut columns = rest.len() / slots;
+        if columns % block::COLUMNS < block::WORTHWHILE {
+            columns -= columns % block::COLUMNS;
+        }
+        let (body, tail) = rest.split_at_mut(columns * slots);
+        self.render_run(head, row_pixels, &mut read);
+        self.render_columns(body, slots, &mut read);
+        self.render_run(tail, row_pixels, &mut read);
+    }
+
+    /// [`Self::render_dots`] one dot at a time. Each source sample is resolved
+    /// once and shared by the dots that use it.
+    fn render_run(
+        &mut self,
+        output: &mut [PixelCode],
+        row_pixels: u16,
+        read: &mut impl FnMut(u16, bool) -> u16,
+    ) {
+        if output.is_empty() {
             return;
         }
         let Some(mut x) = self.source_column() else {
