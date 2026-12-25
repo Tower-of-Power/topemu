@@ -119,8 +119,8 @@ fn run_ahead_and_rewind_leave_retained_evidence_unchanged() {
 }
 
 #[test]
-fn rewind_replaces_the_battery_file_and_keeps_saving_without_a_notice() {
-    use crate::{WriteAck, persistence::test_file::BatteryFile};
+fn rewind_restores_the_battery_image_and_keeps_saving_without_a_notice() {
+    use crate::WriteAck;
 
     let program = [
         0x3e, 0x0a, 0xea, 0x00, 0x00, // Enable cartridge RAM.
@@ -131,11 +131,12 @@ fn rewind_replaces_the_battery_file_and_keeps_saving_without_a_notice() {
     let mut session = boot_program(0x13, 2, &program);
     let initial = vec![0x37; 8192];
     session.import_save(&initial, None).unwrap();
-    let battery = BatteryFile::new("gb-rewind", &initial);
-    let publish = |session: &mut GbSession| {
+    let mut battery = initial.clone();
+    let publish = |session: &mut GbSession, battery: &mut Vec<u8>| {
         let write = session.take_save_write().unwrap();
-        battery.replace(write.bytes());
-        assert!(session.acknowledge_save(write.id(), WriteAck::Complete));
+        let id = write.id();
+        *battery = write.into_bytes();
+        assert!(session.acknowledge_save(id, WriteAck::Complete));
     };
     let save_with_button = |session: &mut GbSession, buttons| {
         session
@@ -152,24 +153,24 @@ fn rewind_replaces_the_battery_file_and_keeps_saving_without_a_notice() {
     assert!(session.capture_rewind().unwrap().is_some());
     let state = session.save_bytes(StateContext::File).unwrap();
     save_with_button(&mut session, 1 << 8);
-    publish(&mut session);
-    assert_eq!(battery.read()[0], 2);
+    publish(&mut session, &mut battery);
+    assert_eq!(battery[0], 2);
 
     session.rewind(1).unwrap();
     assert!(session.take_save_notice().is_none());
-    publish(&mut session);
-    assert_eq!(battery.read(), initial);
+    publish(&mut session, &mut battery);
+    assert_eq!(battery, initial);
 
     save_with_button(&mut session, 1);
-    publish(&mut session);
-    assert_eq!(battery.read()[0], 1);
+    publish(&mut session, &mut battery);
+    assert_eq!(battery[0], 1);
 
     session.load_bytes(StateContext::File, &state).unwrap();
     assert!(session.take_save_notice().is_some());
     assert!(session.take_save_notice().is_none());
     save_with_button(&mut session, 1 << 8);
     assert!(session.take_save_write().is_none());
-    assert_eq!(battery.read()[0], 1);
+    assert_eq!(battery[0], 1);
 }
 
 #[test]
