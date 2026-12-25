@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(view.channels[0].frequency, 0x234);
         assert_eq!(view.channels[0].sample, 40);
         assert_eq!(view.channels[0].outputs, [40 * 29, 40 * 14]);
-        assert_eq!(view.output, [40 * 29 >> 4, 40 * 14 >> 4]);
+        assert_eq!(view.output, [(40 * 29) >> 4, (40 * 14) >> 4]);
         assert!(view.sweep.slow_clock);
         assert_eq!(view.sweep.interval, 1);
         assert!(view.sweep.rise);
