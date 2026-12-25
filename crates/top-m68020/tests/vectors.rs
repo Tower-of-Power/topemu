@@ -27,6 +27,7 @@ const CORE_VECTORS: &str = include_str!("vectors/core.vec");
 const ARITH_VECTORS: &str = include_str!("vectors/arith.vec");
 const BIT_BF_VECTORS: &str = include_str!("vectors/bit_bf.vec");
 const DATA_MOVE_VECTORS: &str = include_str!("vectors/data_move.vec");
+const LOGIC_VECTORS: &str = include_str!("vectors/logic.vec");
 
 fn core_cases(group: Group) -> Vec<format::VectorCase> {
     let cases = parse_vectors(CORE_VECTORS).expect("core.vec must parse cleanly");
@@ -42,6 +43,16 @@ fn arith_kernel_vectors_pass() {
     assert!(!cases.is_empty());
     for case in &cases {
         assert_eq!(case.group, Group::Arithmetic);
+        runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn logic_shift_kernel_vectors_pass() {
+    let cases = parse_vectors(LOGIC_VECTORS).expect("logic.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::LogicShift);
         runner::run_kernel_case(case);
     }
 }

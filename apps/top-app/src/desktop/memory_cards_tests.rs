@@ -5,7 +5,7 @@ use top_content::Family;
 use top_ui::memory_cards::{Contents, File, FileAction, FileId, Pick};
 
 use super::*;
-use crate::desktop::memory_cards::Place;
+use crate::desktop::memory_cards::{CardForState, Place};
 
 const CARD_LEN: usize = 0x2_0000;
 
@@ -180,6 +180,17 @@ fn a_save_is_copied_moved_and_deleted() {
     assert_eq!(contents(&app)[0], listed());
 }
 
+/// Nothing of an offer outlives its game.
+fn close_with_offer(app: &mut Desktop, offer: CardForState) {
+    app.memory_cards.state = Some(offer);
+    app.dialog = Some(Dialog {
+        card_for_state: Some(offer),
+        ..Dialog::plain("", Vec::new())
+    });
+    app.close().unwrap();
+    assert!(app.memory_cards.state.is_none() && app.dialog.is_none());
+}
+
 #[test]
 fn a_card_changes_in_the_running_game_without_a_pause() {
     let scratch = Scratch::new("memory-cards-live");
@@ -256,14 +267,7 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
     assert!(message.contains("“Shared card”"), "{message}");
     assert!(message.contains("Memory card slot 1"), "{message}");
     app.toggle_memory_cards();
-    // Nothing of the offer outlives the game.
-    app.memory_cards.state = Some(offer);
-    app.dialog = Some(Dialog {
-        card_for_state: Some(offer),
-        ..Dialog::plain("", Vec::new())
-    });
-    app.close().unwrap();
-    assert!(app.memory_cards.state.is_none() && app.dialog.is_none());
+    close_with_offer(&mut app, offer);
 
     // The next start has the same cards.
     let staged = crate::launch::psx::tests::synthetic(&app.folders, &app.config.settings);

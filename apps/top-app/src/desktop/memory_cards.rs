@@ -59,7 +59,7 @@ pub(super) struct Cards {
     /// A row got other contents since the last poll: the window needs a new frame.
     changed: bool,
     /// Load this state once the console has taken the card.
-    state: Option<CardForState>,
+    pub(super) state: Option<CardForState>,
     answers: (Sender<Answer>, Receiver<Answer>),
 }
 
