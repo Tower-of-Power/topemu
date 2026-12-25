@@ -13,7 +13,7 @@ use top_core::{
 };
 use top_host_api::{GB_CAMERA_PIXELS, HostEvent, HostEventKind, Time};
 use top_session::GbSession;
-use top_workbench::{DigestScheme, MovieEvent};
+use top_workbench::DigestScheme;
 
 use super::*;
 use crate::launch::gb::{
