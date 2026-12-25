@@ -31,7 +31,8 @@ use crate::{
     launch::gb::{
         BOOT_ROM, CARTRIDGE, GbMedia, ReplayLaunchError, SAVE,
         link::{
-            DMG07, MOBILE_MEMORY, SERIAL, from_pair_movie, from_quad_movie, holds_service_data,
+            AMBIENT_LIGHT, DMG07, INFRARED, MOBILE_MEMORY, SERIAL, from_pair_movie,
+            from_quad_movie, holds_service_data,
         },
     },
     session::linked_gb,
@@ -280,6 +281,42 @@ fn gb_pair_movie_from_here_binds_the_boot_roms() {
         from_pair_movie(&movie, [files[0], media(&roms[1])]),
         Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(role))) if role == BOOT_ROM
     ));
+}
+
+#[test]
+fn gb_pair_movie_starts_again_with_each_link() {
+    let program = rom(0, 0, 0, &exchange(INTERNAL));
+    let files = [media(&program); 2];
+    let clock = VirtualClock::default();
+    let (dark, facing) = (IrRoute::Disconnected, IrRoute::PairFacing);
+    for (value, serial, infrared, ambient_light) in [
+        (0, SerialTopology::Disconnected, dark, false),
+        (1, SerialTopology::PeerConsole, facing, false),
+        (2, SerialTopology::Printer(GbSeat::A), dark, true),
+        (3, SerialTopology::Printer(GbSeat::B), facing, true),
+    ] {
+        let options = GbPairOptions {
+            serial,
+            infrared,
+            ambient_light,
+            ..GbPairOptions::default()
+        };
+        let pair = couple([&program, &program].map(|rom| handover(rom)), options);
+        let mut recorder = rig(&clock, linked_gb(pair), None);
+        recorder.record();
+        recorder.run(2);
+        let end = state(&mut recorder);
+        let movie = recorder.stop();
+        let boot = &consoles(&movie)[0].boot;
+        for (key, value) in [
+            (SERIAL, value),
+            (INFRARED, u8::from(infrared == facing)),
+            (AMBIENT_LIGHT, u8::from(ambient_light)),
+        ] {
+            assert!(boot.contains(&(key.into(), vec![value])), "{key}");
+        }
+        assert_eq!(replay_pair(&movie, files), (REPRODUCED, end));
+    }
 }
 
 #[test]

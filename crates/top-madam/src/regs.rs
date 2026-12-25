@@ -163,7 +163,10 @@ impl Madam {
             0x0110 => self.state.cel_ctl0 = value,
             0x0120 => self.state.ppmpc = value,
             0x0130..=0x013C => self.state.regctl[((offset - 0x0130) / 4) as usize] = value,
-            0x0140..=0x015C => self.state.cel_geom[((offset - 0x0140) / 4) as usize] = value,
+            0x0140..=0x015C => {
+                self.state.cel_geom[((offset - 0x0140) / 4) as usize] = value;
+                self.shape_moved = true;
+            }
             0x0180..=0x01BC => {
                 let pair = ((offset - 0x0180) / 4) as usize;
                 let [b3, b2, b1, b0] = value.to_be_bytes();
