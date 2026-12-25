@@ -2106,7 +2106,7 @@ impl Tier2Board {
             73 => true,
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
             552 => self.x1_017_ram_enabled(addr),
-            162 | 163 | 178 | 551 => true,
+            162 | 163 | 178 | 252 | 253 | 551 => true,
             156 | 518 => true,
             177 | 227 | 240 | 241 | 242 => true,
             190 => true,

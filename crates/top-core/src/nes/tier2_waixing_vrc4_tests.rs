@@ -67,6 +67,12 @@ fn mapper_253_prg_mirroring_chr_ram_and_override() {
         assert_eq!(cart.peek_cpu(0x8000, 0), CpuReadResult::Driven(5));
         assert_eq!(cart.peek_cpu(0xa000, 0), CpuReadResult::Driven(12));
 
+        // 8 KiB PRG-RAM at $6000-$7FFF.
+        assert_eq!(cart.write_cpu(0x6000, 0x42, 0), None);
+        assert_eq!(cart.write_cpu(0x7fff, 0x99, 0), None);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x42));
+        assert_eq!(cart.peek_cpu(0x7fff, 0), CpuReadResult::Driven(0x99));
+
         // Mirroring at $9400: 0=V, 1=H, 2=1A, 3=1B.
         for (val, expected) in [
             (0, Mirroring::Vertical),
