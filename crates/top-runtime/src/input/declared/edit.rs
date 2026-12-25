@@ -22,9 +22,9 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Declared, DeclaredBindings,
-    DeviceControls, DevicePath, Host, HostSource, Probe, Reading, Rest, Side, Sticks, Triggers,
-    defaults, first_of_kind, players,
+    Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Controllers, Declared,
+    DeclaredBindings, DeviceControls, DevicePath, Host, HostSource, Probe, Reading, Rest, Side,
+    Sticks, Triggers, defaults, first_of_kind, players,
 };
 use crate::family::DeviceDecl;
 use top_host_api::{TrackballInput, controls::ControlSpec};
@@ -433,6 +433,7 @@ pub fn reading(
         mouse: TrackballInput::default(),
         probe: Probe::default(),
         calibrations: &bindings.1,
+        controllers: Controllers::default(),
     };
     let mut furthest = 0.0_f64;
     for source in row {

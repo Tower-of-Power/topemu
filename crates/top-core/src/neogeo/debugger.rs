@@ -8,8 +8,8 @@
 //! read, and the Z80 bank-select ports never move a bank.
 use super::{
     Board, Cabinet, CartRamProfile, Fetch, Fit, FixBank, Kof98OverlayState, MemoryCard, NeoGeo,
-    NeoGeoDebugExt, NeoGeoExt, NeoGeoMachine, ProtectionKind, PvcDevice, RtcPolicy, SmaVariant,
-    TABLE, TvStandard, Upd4990a, inspect, latch,
+    NeoGeoDebugExt, NeoGeoExt, NeoGeoMachine, ProtectionKind, PvcDevice, SmaVariant, TABLE,
+    TvStandard, Upd4990a, inspect, latch,
     memory::{self, SOUND_RAM, WORK},
     owner,
 };
@@ -236,7 +236,6 @@ pub struct NeoGeoSystemSnapshot {
     pub test: bool,
     pub fit: Fit,
     pub cabinet: Option<Cabinet>,
-    pub rtc_policy: RtcPolicy,
     pub rtc: Option<Upd4990a>,
     pub rtc_bits: u8,
     pub backup_view: Option<inspect::BackupRamView>,
@@ -809,7 +808,6 @@ impl NeoGeoDebugExt for System<NeoGeo> {
             test: sys.controls.regs.inputs.test,
             fit: sys.config.cabinet.fit,
             cabinet: is_mvs.then_some(sys.controls.cabinet),
-            rtc_policy: sys.config.cabinet.policy,
             rtc,
             rtc_bits,
             backup_view,

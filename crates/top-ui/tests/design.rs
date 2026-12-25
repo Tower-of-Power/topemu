@@ -3928,7 +3928,7 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
         NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
         NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch,
         NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField,
-        NeoProtectionFieldKind, NeoRtcDebug, NeoRtcPolicy, NeoSystemDebug, Time,
+        NeoProtectionFieldKind, NeoRtcDebug, NeoSystemDebug, Time,
     };
     let switches = [
         NeoDipSwitch {
@@ -4076,7 +4076,6 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
             ],
         }),
         rtc: is_mvs.then_some(NeoRtcDebug {
-            policy: NeoRtcPolicy::Retained,
             year: 26,
             month: 12,
             day: 19,
@@ -4856,6 +4855,83 @@ fn neogeo_system_menu_gallery() {
         "neogeo-system-menu-manager",
     );
     assert_eq!(manager.len(), 1, "one Memory card & cabinet item");
+}
+
+/// Every state of a memory card row, alone and in the Saves tab.
+#[test]
+fn memory_cards_gallery() {
+    use top_ui::{
+        game_list::{SidebarData, SidebarFacts, ViewMode},
+        memory_cards::{Contents, File, Pick, Slot, rows},
+    };
+
+    let file = |title: &str, blocks| File {
+        title: title.into(),
+        blocks,
+    };
+    let card = |label: &str, chosen, contents| Slot {
+        label: label.into(),
+        chosen,
+        cards: vec![([1; 16], "Alpine Rally '94".into())],
+        contents,
+    };
+    let slots = vec![
+        card(
+            "Memory card slot 1",
+            Pick::Card([1; 16]),
+            Contents::Files {
+                files: vec![
+                    file("ALPINE RALLY SEASON 1", 1),
+                    file("A title that is much longer than the row it is in", 3),
+                ],
+                used: 4,
+                free: 11,
+            },
+        ),
+        card("Memory card slot 2", Pick::Shared, Contents::New),
+    ];
+    let mut others = slots.clone();
+    others[0].chosen = Pick::Empty;
+    others[0].contents = Contents::Empty;
+    others[1].chosen = Pick::Card([2; 16]);
+    others[1].contents =
+        Contents::Refused("This card cannot be used. Its file has the wrong size.".into());
+
+    for (name, slots) in [("memory-cards", &slots), ("memory-cards-refused", &others)] {
+        let mut gallery = gallery();
+        gallery.page([], |ui| {
+            rows(ui, slots);
+        });
+        let state = gallery.see().page([], |ui| {
+            rows(ui, slots);
+        });
+        state.node(Role::Label, "Memory card slot 1");
+        state.node(Role::Button, "Import…");
+        state.dump(name);
+    }
+
+    let mut gallery = gallery();
+    gallery.shell.library.set_games(library());
+    gallery.shell.library.view.mode = ViewMode::Grid;
+    gallery.window = Some([2100, 1440]);
+    let model = ShellModel::default();
+    let title = library()[0].title.clone();
+    let id = library()[0].id;
+    let initial = gallery.frame(model, [], |_, _| {});
+    gallery.frame(model, [initial.click(Role::Button, &title)], |_, _| {});
+    let dock = gallery.settled(model);
+    gallery.frame(model, [dock.click(Role::Tab, "Saves")], |_, _| {});
+    gallery.shell.library.set_sidebar_facts(
+        (id, SidebarData::Saves),
+        std::sync::Arc::new(SidebarFacts {
+            memory_cards: slots,
+            ..SidebarFacts::default()
+        }),
+    );
+    let saves = gallery.settled(model);
+    saves.node(Role::Label, "Memory cards");
+    saves.node(Role::Label, "Memory card slot 2");
+    saves.dump("memory-cards-saves-tab");
 }
 
 #[test]

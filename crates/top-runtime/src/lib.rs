@@ -100,7 +100,7 @@ pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
-    NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
+    NEOGEO_FIXED_CLOCK, NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
     NEOGEO_MEMCARD_BYTES, NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY,
     NEOGEO_RUN_AHEAD_KEY, NES_FAMILY_TRAINER_A, NES_FAMILY_TRAINER_B, NES_FOUR_SCORE, NES_HORI_4P,
     NES_JOYPAD, NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_PAD_A, NES_POWER_PAD_B,
@@ -108,17 +108,16 @@ pub use top_session::{
     NeoGeoAvailability, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError, NeoGeoCabinetBoot,
     NeoGeoCalendar, NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoControllerKind, NeoGeoFirmware,
     NeoGeoFirmwareClass, NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError,
-    NeoGeoOpenRequest, NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin,
-    NeoGeoRtcPolicy, NeoGeoRtcSeed, NeoGeoSaves, NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a,
-    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings,
-    ResolvedNgcdSettings, SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY,
-    SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SNES_XBAND_KEYBOARD, SNES_XBAND_OFFLINE_MODEM_KEY,
-    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie,
-    SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch,
-    SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input,
-    SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, neogeo_open_saves,
-    neogeo_option_schema, nes_option_schema, ngcd_card_filename, snes_option_schema,
-    snes_pad_from_host_buttons,
+    NeoGeoOpenRequest, NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcSeed, NeoGeoSaves,
+    NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a, NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession,
+    ResolvedNeoGeoSettings, ResolvedNgcdSettings, SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD,
+    SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SNES_XBAND_KEYBOARD,
+    SNES_XBAND_OFFLINE_MODEM_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass,
+    SnesInputEvent, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
+    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
+    SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
+    SnesSession, neogeo_open_saves, neogeo_option_schema, nes_option_schema, ngcd_card_filename,
+    snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use video::{FrameReceiver, PictureActivity};
 
@@ -425,11 +424,14 @@ impl CdTrayStatus {
 }
 
 /// What the ports hold at the published cut, and the levels of the devices that
-/// declare their controls. Units in a socket are not in it.
+/// declare their controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PortStatus {
     pub devices: [Option<u32>; Self::PORTS],
     pub levels: [Option<top_host_api::controls::DeviceInput>; Self::PORTS],
+    /// What the sockets of the device in each port hold, socket 1 first. A
+    /// unit behind another unit is not here.
+    pub units: [[Option<u32>; Self::SOCKETS]; Self::PORTS],
     pub console: Option<top_host_api::controls::DeviceInput>,
     /// The declared control that the host pointer drives.
     pub pointer: Option<HostPointer>,
@@ -473,6 +475,8 @@ impl HostPointer {
 impl PortStatus {
     /// The most ports that a session is asked for.
     const PORTS: usize = 8;
+    /// The most sockets of one device.
+    const SOCKETS: usize = 8;
 
     #[must_use]
     pub fn read(ports: &dyn top_host_api::PortSet) -> Self {
@@ -489,12 +493,26 @@ impl PortStatus {
             *device = ports.device(port);
             *levels = ports.device_state(DevicePath::port(port));
         }
+        for (port, units) in (0..).zip(&mut status.units) {
+            for (socket, unit) in (1..).zip(units) {
+                *unit = ports.socket_device(DevicePath {
+                    port,
+                    sockets: [socket, 0, 0],
+                });
+            }
+        }
         status
     }
 
-    /// The device in a port of the console.
+    /// The device in a port of the console, or in a socket of that device.
     #[must_use]
     pub fn device(&self, path: top_host_api::DevicePath) -> Option<u32> {
+        if let [socket, 0, 0] = path.sockets
+            && let Some(socket) = usize::from(socket).checked_sub(1)
+        {
+            let units = self.units.get(usize::try_from(path.port).ok()?)?;
+            return *units.get(socket)?;
+        }
         *self.devices.get(Self::port(path)?)?
     }
 
@@ -529,6 +547,10 @@ pub struct Status {
     pub port_two_device: Option<u32>,
     /// Every port, and where the declared controls are.
     pub ports: PortStatus,
+    /// What the controllers of the host do for the motors of the machine at
+    /// the published cut. The levels stay while the game is paused, and the
+    /// host silences its controllers then.
+    pub rumble: input::HostRumble,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.

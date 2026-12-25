@@ -96,7 +96,7 @@ pub use top_neogeo::protection::{
     Kof98Overlay, Kof98OverlayState, MSLUGX_WORKRAM_HACK, MslugxSerial, ProCt0, ProtectionState,
     PvcDevice, PvcTrigger, SmaDevice,
 };
-pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
+pub use top_neogeo::rtc::{Calendar, Upd4990a};
 pub use top_neogeo::slots;
 pub use top_neogeo::sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use top_neogeo::variant::{
@@ -215,8 +215,6 @@ pub struct CabinetBoot {
     /// The DIP byte at boot, active low. The boot-class bits keep this value
     /// for the whole session; only freeze and free play (bits 7 and 6) change live.
     pub dips: u8,
-    /// How the frontend resolved the start time.
-    pub rtc_policy: RtcPolicy,
     /// The chip's start state: the sealed RTC seed.
     pub rtc: Upd4990a,
     /// The initial 64 KiB backup image, zeros when absent.
@@ -228,7 +226,6 @@ impl Default for CabinetBoot {
         Self {
             fit: Fit::default(),
             dips: 0xff,
-            rtc_policy: RtcPolicy::Fixed,
             rtc: Upd4990a::inert(),
             backup: None,
         }
@@ -258,7 +255,6 @@ impl CabinetBoot {
 pub struct CabinetSeal {
     pub fit: Fit,
     pub dips: u8,
-    pub rtc_policy: RtcPolicy,
     pub rtc: Upd4990a,
     /// SHA-256 of the initial backup image.
     pub backup_sha256: [u8; 32],
@@ -373,7 +369,6 @@ impl CardConfig {
 struct CabinetConfig {
     fit: Fit,
     dips: u8,
-    policy: RtcPolicy,
     seed: Upd4990a,
     backup_digest: [u8; 32],
 }
@@ -384,7 +379,6 @@ impl CabinetConfig {
         Self {
             fit: Fit::JAMMA_NO_LOCKOUT,
             dips: 0xff,
-            policy: RtcPolicy::Fixed,
             seed: Upd4990a::inert(),
             backup_digest: [0; 32],
         }
@@ -398,7 +392,6 @@ impl CabinetConfig {
             return if boot.backup.is_none()
                 && boot.dips == default.dips
                 && boot.rtc == default.rtc
-                && boot.rtc_policy == default.rtc_policy
                 && boot.fit == default.fit
             {
                 Ok(Self::none())
@@ -422,19 +415,26 @@ impl CabinetConfig {
         Ok(Self {
             fit: boot.fit,
             dips: boot.dips,
-            policy: boot.rtc_policy,
             seed: boot.rtc,
             backup_digest,
         })
     }
 
     /// The bytes that enter the identity of a machine: wiring, boot-class DIPs
-    /// and the RTC policy. The seed and the initial backup are boot inputs.
-    fn identity(&self) -> [u8; 3] {
+    /// and a constant. The seed and the initial backup are boot inputs.
+    ///
+    /// The third byte used to say how the start time was chosen. It is now 2 on
+    /// the MVS, which was a kept cabinet, and 0 on the AES, so the states of
+    /// those sessions still load (ADR-0069 §7.2). Drop it with the next
+    /// behaviour epoch.
+    fn identity(&self, board: Board) -> [u8; 3] {
         [
             self.fit.identity_byte(),
             self.dips & !mvs::DIP_LIVE_MASK,
-            self.policy as u8,
+            match board {
+                Board::Mvs => 2,
+                Board::Aes => 0,
+            },
         ]
     }
 }
@@ -1726,7 +1726,7 @@ impl NeoGeo {
         fingerprint.update(top_opnb::CartOpnb::VERSION.to_le_bytes());
         fingerprint.update(top_audio::NeoGeoMixer::VERSION.to_le_bytes());
         fingerprint.update(u8::from(slot0.is_some()).to_le_bytes());
-        fingerprint.update(cabinet_config.identity());
+        fingerprint.update(cabinet_config.identity(board));
         for digest in firmware_digest.iter().chain(&region_digests[0]) {
             fingerprint.update(digest);
         }
@@ -2035,7 +2035,6 @@ impl NeoGeoExt for System<NeoGeo> {
         (config.board == Board::Mvs).then_some(CabinetSeal {
             fit: config.cabinet.fit,
             dips: config.cabinet.dips,
-            rtc_policy: config.cabinet.policy,
             rtc: config.cabinet.seed,
             backup_sha256: config.cabinet.backup_digest,
         })

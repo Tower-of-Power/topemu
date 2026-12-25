@@ -27,6 +27,8 @@ pub enum AudioBand {
     Recovering,
     SpeedingUp,
     Muted,
+    /// Two machines run side by side and the other one has the sound.
+    OtherScreen,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +124,8 @@ pub struct ShellStatus<'a> {
     /// (`top_runtime::bench::BenchState::rejoining`). What moves, saves or
     /// loads them is dimmed.
     pub rejoining: bool,
+    /// This machine waits while the one beside it plays (ADR-0040 §2.9.1).
+    pub waiting: bool,
     /// Outer option is active, inner option is the configured cap.
     pub fast_forward: Option<Option<u32>>,
     /// The current answer from the session's debugger probe.
@@ -398,6 +402,7 @@ pub(super) fn chips(
             let count = status.save_failures;
             chip(
                 out,
+                Kind::Saves,
                 t!("shell-chip-save-failures", count = count),
                 t!("shell-chip-save-failures-description", count = count),
                 Tone::Error,
@@ -406,6 +411,7 @@ pub(super) fn chips(
         if let Some(reason) = status.shader_off {
             chip(
                 out,
+                Kind::Shader,
                 t!("shell-chip-shader-off"),
                 t!("shell-chip-shader-off-description", reason = reason),
                 Tone::Warning,
@@ -414,6 +420,7 @@ pub(super) fn chips(
         if status.audio_enhanced {
             chip(
                 out,
+                Kind::AudioMix,
                 t!("shell-chip-audio-mix"),
                 t!("shell-chip-audio-mix-description"),
                 Tone::Primary,
@@ -422,6 +429,7 @@ pub(super) fn chips(
         if status.integrity {
             chip(
                 out,
+                Kind::Integrity,
                 t!("shell-chip-integrity"),
                 t!("shell-chip-integrity-description"),
                 Tone::Primary,
@@ -432,6 +440,7 @@ pub(super) fn chips(
         if model.game.is_some() && !player {
             chip(
                 out,
+                Kind::Slot,
                 t!("shell-chip-slot", slot = slot.get()),
                 t!("shell-chip-slot-description"),
                 Tone::Quiet,
@@ -487,6 +496,7 @@ fn hosted_core_chip(hosted: HostedCoreReading<'_>) -> Chip {
         Tone::Primary
     };
     Chip {
+        kind: Kind::HostedCore,
         label,
         short,
         description,
@@ -500,6 +510,7 @@ fn achievements_chip(pill: &crate::achievements::StatusPill<'_>) -> Chip {
     let name = pill.state.pill_name();
     let short = (label != name).then_some(name);
     Chip {
+        kind: Kind::Achievements,
         label,
         short,
         description: pill.tooltip_text(),
@@ -518,12 +529,14 @@ fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>, player: bool) {
         if status.video_fallback {
             chip(
                 out,
+                Kind::Video,
                 t!("shell-chip-video-fallback", backend = backend),
                 t!("shell-chip-video-fallback-description", backend = backend),
                 Tone::Warning,
             );
         } else if !player {
             out.push(Chip {
+                kind: Kind::Video,
                 label: t!("shell-chip-video", backend = backend),
                 short: Some(backend.to_owned()),
                 description: t!("shell-chip-video-description", backend = backend),
@@ -536,6 +549,7 @@ fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>, player: bool) {
 
 fn launching_chip(launching: &super::Launching) -> Chip {
     Chip {
+        kind: Kind::Host,
         label: super::launching_label(launching),
         short: None,
         description: t!(
@@ -554,6 +568,7 @@ fn board_chip(board: &BoardReading<'_>) -> Chip {
     // its reading already says where the scheme came from.
     let scheme = board.console.is_some();
     Chip {
+        kind: Kind::Board,
         label: if converter {
             board.short.to_owned()
         } else if scheme {
@@ -588,6 +603,7 @@ fn debug_status(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     if model.debug_modified {
         chip(
             out,
+            Kind::Debugger,
             t!("shell-chip-debug-modified"),
             t!("shell-chip-debug-modified-description"),
             Tone::Warning,
@@ -596,6 +612,7 @@ fn debug_status(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     if model.status.debugger_armed {
         chip(
             out,
+            Kind::Debugger,
             t!("shell-chip-debugger-armed"),
             t!("shell-chip-debugger-armed-description"),
             Tone::Warning,
@@ -640,6 +657,7 @@ fn movie_chip(movie: MovieReading) -> Chip {
         description.push_str(&t!(note));
     }
     Chip {
+        kind: Kind::Movie,
         label,
         short: None,
         description,
@@ -668,6 +686,7 @@ fn playback(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
         };
         chip(
             out,
+            Kind::Rewind,
             t!(label, seconds = format!("{seconds:.1}")),
             if limited {
                 t!("shell-chip-rewind-limited-description")
@@ -683,6 +702,7 @@ fn playback(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     {
         chip(
             out,
+            Kind::FastForward,
             cap.map_or_else(
                 || {
                     status.speed.filter(|speed| speed.ratio > 0.0).map_or_else(
@@ -724,6 +744,7 @@ fn hacks(out: &mut Vec<Chip>, fired: &[(&str, &str)]) {
         )
     };
     out.push(Chip {
+        kind: Kind::Workarounds,
         // The emulator's approximations (HACK-00xx), never fan ROM hacks.
         short: (label != short).then_some(short),
         label,
@@ -739,12 +760,14 @@ fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>, games: usize) {
         // The Player view's idle bar counts the library instead (F3).
         (None, _) if player => chip(
             out,
+            Kind::Speed,
             t!("shell-chip-game-count", count = games),
             t!("shell-chip-idle-description"),
             Tone::Quiet,
         ),
         (None, _) => chip(
             out,
+            Kind::Speed,
             t!("shell-chip-ready"),
             t!("shell-chip-idle-description"),
             Tone::Quiet,
@@ -752,12 +775,20 @@ fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>, games: usize) {
         (Some(game), _) if game.paused => {
             chip(
                 out,
+                Kind::Speed,
                 t!("shell-chip-paused"),
                 t!("shell-chip-paused-description"),
                 Tone::Primary,
             );
         }
         _ if model.status.rewinding => {}
+        _ if model.status.waiting => chip(
+            out,
+            Kind::Speed,
+            t!("shell-compare-waiting"),
+            t!("shell-chip-waiting-description"),
+            Tone::Primary,
+        ),
         // Full speed is the healthy reading the Player view leaves out.
         (
             _,
@@ -774,6 +805,7 @@ fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>, games: usize) {
             };
             chip(
                 out,
+                Kind::Speed,
                 t!("shell-chip-speed", percent = percent.as_str()),
                 t!(said, percent = percent.as_str()),
                 tone,
@@ -782,6 +814,7 @@ fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>, games: usize) {
         _ if player => {}
         _ => chip(
             out,
+            Kind::Speed,
             t!("shell-chip-speed-measuring"),
             t!("shell-chip-speed-measuring-description"),
             Tone::Quiet,
@@ -795,6 +828,11 @@ fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool, player: bool) 
             "shell-chip-audio-muted",
             "shell-chip-audio-off-description",
             Tone::Error,
+        ),
+        (AudioBand::OtherScreen, _) => (
+            "shell-chip-audio-muted",
+            "shell-chip-audio-other-screen-description",
+            Tone::Quiet,
         ),
         (_, true) if rewinding => (
             "shell-chip-audio-muted",
@@ -833,10 +871,38 @@ fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool, player: bool) 
     if player && matches!(tone, Tone::Quiet) {
         return;
     }
-    chip(out, t!(label), t!(said), tone);
+    chip(out, Kind::Audio, t!(label), t!(said), tone);
+}
+
+/// What a chip tells, the least important first. This is the order in which
+/// chips leave a bar that is too narrow for all of them ([`row`]).
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Kind {
+    Video,
+    AudioMix,
+    Slot,
+    HostedCore,
+    Board,
+    Workarounds,
+    Achievements,
+    Integrity,
+    Media,
+    Rewind,
+    Audio,
+    Debugger,
+    Shader,
+    Movie,
+    /// What the host does beside the game: a scan or a launch.
+    Host,
+    FastForward,
+    Speed,
+    Saves,
+    /// Stands for the chips that left. It never leaves itself.
+    More,
 }
 
 pub(super) struct Chip {
+    kind: Kind,
     label: String,
     short: Option<String>,
     description: String,
@@ -845,6 +911,18 @@ pub(super) struct Chip {
 }
 
 impl Chip {
+    /// The chip with the lowest value leaves a narrow bar first. A warning
+    /// stays longer than every healthy reading, so that no degraded mode
+    /// hides behind one.
+    const fn importance(&self) -> (u8, Kind) {
+        let severity = match self.tone {
+            Tone::Quiet | Tone::Primary => 0,
+            Tone::Warning => 1,
+            Tone::Error => 2,
+        };
+        (severity, self.kind)
+    }
+
     /// What hovering the chip says. Pointer users have no screen reader to
     /// read the description, so the tooltip carries it (#218). A chip
     /// drawn with its short text also names its full label first. Nothing
@@ -880,10 +958,11 @@ fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
             }
             _ => disc.short.clone(),
         };
-        chip(out, label, &disc.detail, Tone::Primary);
+        chip(out, Kind::Media, label, &disc.detail, Tone::Primary);
         if disc.video_fault {
             chip(
                 out,
+                Kind::Media,
                 t!("shell-chip-laserdisc-video"),
                 t!("shell-chip-laserdisc-video-description"),
                 Tone::Warning,
@@ -896,12 +975,13 @@ fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
         } else {
             Tone::Primary
         };
-        chip(out, &reading.short, &reading.detail, tone);
+        chip(out, Kind::Media, &reading.short, &reading.detail, tone);
     }
 }
 
 fn scan_chip(scan: &str) -> Chip {
     Chip {
+        kind: Kind::Host,
         label: scan.into(),
         short: None,
         description: scan.into(),
@@ -910,14 +990,118 @@ fn scan_chip(scan: &str) -> Chip {
     }
 }
 
-fn chip(out: &mut Vec<Chip>, label: impl Into<String>, description: impl Into<String>, tone: Tone) {
+fn chip(
+    out: &mut Vec<Chip>,
+    kind: Kind,
+    label: impl Into<String>,
+    description: impl Into<String>,
+    tone: Tone,
+) {
     out.push(Chip {
+        kind,
         label: label.into(),
         short: None,
         description: description.into(),
         tone,
         command: None,
     });
+}
+
+/// The chips laid out for `width`. Short of room, quiet readings take their
+/// short text and then every chip loses padding. The result can still be too
+/// wide.
+fn place(ui: &Ui, chips: Vec<Chip>, width: f32) -> Vec<Placed> {
+    let mut placed: Vec<_> = chips
+        .into_iter()
+        .map(|chip| Placed::new(ui, chip))
+        .collect();
+    if needed(ui, &placed) > width {
+        // Preserve the text size, row height and all warnings. Only shorten
+        // quiet readings, keeping full names for tooltips and screen readers.
+        for item in &mut placed {
+            if let Some(text) = &item.chip.short {
+                item.laid = design::Chip::new(text, item.chip.tone.design()).layout(ui.painter());
+            }
+        }
+        if needed(ui, &placed) > width {
+            for item in &mut placed {
+                item.laid.tighten();
+            }
+        }
+    } else {
+        for item in &mut placed {
+            item.chip.short = None;
+        }
+    }
+    placed
+}
+
+/// The width of the chips side by side.
+fn needed(ui: &Ui, items: &[Placed]) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    items
+        .iter()
+        .map(|item| item.laid.size().x + gap)
+        .sum::<f32>()
+        - gap
+}
+
+/// The chips that fit in one row of `width`, for a bar that cannot grow: the
+/// bar of one of two machines. The least important chips leave first
+/// ([`Chip::importance`]). A last chip counts them, and its tooltip lists them.
+pub(super) fn row(ui: &Ui, chips: Vec<Chip>, width: f32) -> Vec<Placed> {
+    let mut placed = place(ui, chips, width);
+    // The chips that left, with their place in the bar.
+    let mut left: Vec<(usize, Chip)> = Vec::new();
+    let mut order: Vec<usize> = (0..placed.len()).collect();
+    while needed(ui, &placed) > width {
+        placed.truncate(order.len());
+        // Of equals, the one further right.
+        let Some(at) = (0..placed.len())
+            .rev()
+            .min_by_key(|&index| placed[index].chip.importance())
+        else {
+            // Not even the count fits.
+            return Vec::new();
+        };
+        left.push((order.remove(at), placed.remove(at).chip));
+        left.sort_by_key(|(index, _)| *index);
+        let mut more = Placed::new(ui, more_chip(&left));
+        more.laid.tighten();
+        placed.push(more);
+    }
+    placed
+}
+
+/// The chip that stands for those that left a narrow bar.
+fn more_chip(left: &[(usize, Chip)]) -> Chip {
+    let list: Vec<_> = left
+        .iter()
+        .map(|(_, chip)| {
+            if chip.description == chip.label {
+                chip.label.clone()
+            } else {
+                format!("{} — {}", chip.label, chip.description)
+            }
+        })
+        .collect();
+    let worst = left
+        .iter()
+        .map(|(_, chip)| chip)
+        .max_by_key(|chip| chip.importance());
+    Chip {
+        kind: Kind::More,
+        label: t!("shell-chip-more", count = left.len()),
+        short: None,
+        description: list.join("\n"),
+        tone: worst.map_or(Tone::Quiet, |chip| chip.tone),
+        command: None,
+    }
+}
+
+/// The height of a bar with one row of chips.
+pub(super) fn row_height(panel: egui::Margin) -> f32 {
+    design::size::CHIP + panel.sum().y
 }
 
 /// The chips broken into lines that fit in `width`, and the bar's height
@@ -935,38 +1119,7 @@ pub(super) fn lines(
 ) -> (Vec<Vec<Placed>>, f32) {
     let spacing = ui.spacing().item_spacing;
     let width = width - panel.sum().x;
-    let mut placed: Vec<_> = chips
-        .into_iter()
-        .map(|chip| {
-            let laid = design::Chip::new(&chip.label, chip.tone.design()).layout(ui.painter());
-            Placed { chip, laid }
-        })
-        .collect();
-    let needed = |items: &[Placed]| {
-        items
-            .iter()
-            .map(|item| item.laid.size().x + spacing.x)
-            .sum::<f32>()
-            - spacing.x
-    };
-    if needed(&placed) > width {
-        // Preserve the text size, row height and all warnings. Only shorten
-        // quiet readings, keeping full names for tooltips and screen readers.
-        for item in &mut placed {
-            if let Some(text) = &item.chip.short {
-                item.laid = design::Chip::new(text, item.chip.tone.design()).layout(ui.painter());
-            }
-        }
-        if needed(&placed) > width {
-            for item in &mut placed {
-                item.laid.tighten();
-            }
-        }
-    } else {
-        for item in &mut placed {
-            item.chip.short = None;
-        }
-    }
+    let placed = place(ui, chips, width);
     let mut lines: Vec<Vec<Placed>> = Vec::new();
     let (mut used, mut tallest) = (0_f32, 0_f32);
     for placed in placed {
@@ -992,6 +1145,13 @@ pub(super) fn lines(
 pub(super) struct Placed {
     chip: Chip,
     laid: design::LaidChip,
+}
+
+impl Placed {
+    fn new(ui: &Ui, chip: Chip) -> Self {
+        let laid = design::Chip::new(&chip.label, chip.tone.design()).layout(ui.painter());
+        Self { chip, laid }
+    }
 }
 
 pub(super) fn show(ui: &mut Ui, lines: Vec<Vec<Placed>>) -> Vec<super::ShellCommand> {
@@ -1300,6 +1460,7 @@ mod achievements_status_tests {
                 },
                 |ui| {
                     let chip_copy = Chip {
+                        kind: pill.kind,
                         label: pill.label.clone(),
                         short: pill.short.clone(),
                         description: pill.description.clone(),
@@ -1342,5 +1503,133 @@ mod achievements_status_tests {
             },
         ]);
         assert_eq!(commands, vec![super::super::ShellCommand::OpenAchievements]);
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+    use crate::shell::{Audience, GameId, RunningGame, SLOT_COUNT};
+    use egui::{Context, Pos2, RawInput, Rect};
+
+    /// Every kind of healthy reading, and one warning.
+    fn busy() -> Vec<Chip> {
+        let disc = DiscReading {
+            kind: DiscKind::MegaCd,
+            video_fault: false,
+            tray: None,
+            titles: Vec::new(),
+            short: "Disc".into(),
+            detail: "A synthetic disc".into(),
+        };
+        let slots = [None; SLOT_COUNT];
+        let model = ShellModel {
+            audience: Audience::Developer,
+            game: Some(RunningGame {
+                id: GameId(1),
+                paused: false,
+                slot_ready: true,
+                debug_stop: false,
+                slots: &slots,
+                video: None,
+            }),
+            status: ShellStatus {
+                cd: Some(&disc),
+                speed: Some(SpeedReading {
+                    ratio: 1.,
+                    band: SpeedBand::Full,
+                }),
+                rewind_seconds: Some(12.),
+                video_backend: Some("OpenGL"),
+                audio: Some(AudioState {
+                    band: AudioBand::Dynamic,
+                    muted: false,
+                }),
+                debugger_armed: true,
+                ..ShellStatus::default()
+            },
+            ..ShellModel::default()
+        };
+        chips(&model, SlotNumber::default(), None, None, 0)
+    }
+
+    fn with_ui(run: impl FnMut(&mut Ui)) {
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(2000., 200.))),
+            ..RawInput::default()
+        };
+        ctx.run_ui(input, run).textures_delta.clear();
+    }
+
+    #[test]
+    fn chips_leave_a_narrow_bar_by_a_fixed_priority() {
+        // The bar from left to right, and the order in which it empties. The
+        // warning comes last although a healthy debugger chip would not.
+        let bar = [
+            Kind::Media,
+            Kind::Speed,
+            Kind::Rewind,
+            Kind::Video,
+            Kind::Audio,
+            Kind::Debugger,
+            Kind::Slot,
+        ];
+        let leaving = [
+            Kind::Video,
+            Kind::Slot,
+            Kind::Media,
+            Kind::Rewind,
+            Kind::Audio,
+            Kind::Speed,
+            Kind::Debugger,
+        ];
+        with_ui(|ui| {
+            let kinds = |row: &[Placed]| -> Vec<Kind> {
+                row.iter().map(|placed| placed.chip.kind).collect()
+            };
+            let all = row(ui, busy(), 2000.);
+            assert_eq!(kinds(&all), bar);
+            let mut seen = vec![0];
+            for width in (0_u16..700).rev() {
+                let width = f32::from(width);
+                let placed = row(ui, busy(), width);
+                assert!(needed(ui, &placed) <= width.max(0.), "cut at {width}");
+                if placed.is_empty() {
+                    break;
+                }
+                let gone = placed
+                    .iter()
+                    .find(|placed| placed.chip.kind == Kind::More)
+                    .map_or(0, |_| bar.len() + 1 - placed.len());
+                let mut expected: Vec<_> = bar
+                    .into_iter()
+                    .filter(|kind| !leaving[..gone].contains(kind))
+                    .collect();
+                if gone > 0 {
+                    expected.push(Kind::More);
+                    let more = placed.last().expect("the count");
+                    assert_eq!(more.chip.label, format!("+{gone}"));
+                    assert_eq!(more.chip.description.lines().count(), gone);
+                }
+                assert_eq!(kinds(&placed), expected, "at {width}");
+                if seen.last() != Some(&gone) {
+                    seen.push(gone);
+                }
+            }
+            assert_eq!(seen.last(), Some(&bar.len()), "{seen:?}");
+        });
+    }
+
+    #[test]
+    fn the_count_lists_the_chips_that_left_with_what_they_say() {
+        let chips = busy();
+        let left: Vec<_> = chips.into_iter().enumerate().take(2).collect();
+        let more = more_chip(&left);
+        let list: Vec<_> = more.description.lines().collect();
+        assert_eq!(list[0], "Disc — A synthetic disc");
+        assert!(list[1].starts_with("Speed 100 % — "), "{list:?}");
+        assert_eq!(more.hover_text().as_deref(), Some(&*more.description));
     }
 }

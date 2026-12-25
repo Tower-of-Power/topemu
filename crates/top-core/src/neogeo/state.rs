@@ -2,7 +2,8 @@
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
 //! Tags, behaviour epoch 9, tie revision 1, Positional schema revision 1 (`NGCT`
-//! File chunk version 6, `NGCR` version 5, `NGMV` version 2, `OPNB` version 2,
+//! File chunk version 6, `NGCR` version 5, `NGMV` version 2, `NGRT` version 2,
+//! `OPNB` version 2,
 //! the others version 1):
 //!
 //! | File instance | Tag | Contents |
@@ -19,7 +20,7 @@
 //! | File instance | Tag | Contents |
 //! |---|---|---|
 //! | `NCMV` | `NGMV` v2 | cabinet outputs (coin counter coils, counts, lockouts) and `SlotDisplays` (active slot, LEDs, EL marquee) |
-//! | `NCRT` | `NGRT` | the uPD4990A: counter, registers, pins, modes and phases |
+//! | `NCRT` | `NGRT` v2 | the uPD4990A: counter, registers, pins, modes, phases and the count of time sets |
 //!
 //! and the 64 KiB battery RAM as the durable block `NCMV` key 1.
 //! Behaviour epoch 3 (I-NG-CARD1) adds, on both AES and MVS:
@@ -51,14 +52,14 @@ use top_neogeo::{
     peripherals::Peripherals,
     profile::Board,
     regs::Registers,
-    rtc::Upd4990a,
+    rtc::{Upd4990a, Upd4990aV1},
     slots::SlotDisplays,
     variant::TvStandard,
 };
 use top_opnb::CartOpnb;
 use top_state::{
     MemBlock, Pod, Put, Stateful,
-    file::{self, Error, FileMachine, Identity, IdentityField, PowerOn, Schema, Visitor},
+    file::{self, Error, FileMachine, Identity, IdentityField, PowerOn, Prior, Schema, Visitor},
     pod_struct,
 };
 use top_time::Time;
@@ -128,13 +129,38 @@ pod_struct!(CabinetFile {
     2 => displays: SlotDisplays,
 });
 
-/// `NGRT` v1: the calendar chip of the MVS.
+/// `NGRT` v2: the calendar chip of the MVS, with its count of time sets.
 #[derive(Clone, Copy)]
 struct RtcFile {
     chip: Upd4990a,
 }
 
 pod_struct!(RtcFile { 1 => chip: Upd4990a });
+
+/// `NGRT` v1, before the count of time sets.
+#[derive(Clone, Copy)]
+struct RtcFileV1 {
+    chip: Upd4990aV1,
+}
+
+pod_struct!(RtcFileV1 { 1 => chip: Upd4990aV1 });
+
+/// `NGRT` v1 has no count of time sets, so it starts at zero.
+fn upgrade_rtc(prior: Prior<'_>, rtc: &mut RtcFile) -> Result<(), Error> {
+    let mut old = RtcFileV1 {
+        chip: rtc.chip.into(),
+    };
+    prior.decode(
+        &Schema {
+            tag: RTC_FILE.tag,
+            version: 1,
+            previous: None,
+        },
+        &mut old,
+    )?;
+    rtc.chip = old.chip.into();
+    Ok(())
+}
 
 /// `NGMC` v1: the 2 KiB JEIDA memory-card slot of AES and MVS.
 #[derive(Clone, Copy)]
@@ -151,8 +177,8 @@ const CABINET_FILE: Schema<CabinetFile> = Schema {
 };
 const RTC_FILE: Schema<RtcFile> = Schema {
     tag: *b"NGRT",
-    version: 1,
-    previous: None,
+    version: 2,
+    previous: Some(upgrade_rtc),
 };
 const CARD_FILE: Schema<CardFile> = Schema {
     tag: *b"NGMC",
@@ -618,7 +644,7 @@ impl FileConfig {
         Self {
             ids,
             cabinet: if config.board == Board::Mvs {
-                config.cabinet.identity().to_vec()
+                config.cabinet.identity(config.board).to_vec()
             } else {
                 Vec::new()
             },
@@ -699,7 +725,8 @@ mod layout_tests {
             (*b"NGCT", 6u16, file::layout::<BoardFile>()),
             (*b"NGCR", 5, file::layout::<SlotFile>()),
             (*b"NGMV", 2, file::layout::<CabinetFile>()),
-            (*b"NGRT", 1, file::layout::<RtcFile>()),
+            (*b"NGRT", 1, file::layout::<RtcFileV1>()),
+            (*b"NGRT", 2, file::layout::<RtcFile>()),
             (*b"NGMC", 1, file::layout::<CardFile>()),
             (
                 CartOpnb::CHUNK,
