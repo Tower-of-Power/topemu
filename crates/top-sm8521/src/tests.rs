@@ -537,6 +537,11 @@ fn register_file() {
         let address = u16::from(register.address);
         assert_eq!(file.read(address), register.reset, "{}", register.name);
     }
+    // SM8521 pp. 21, 37 name register 0030h "LCC".
+    assert_eq!(
+        REGISTERS.iter().find(|r| r.address == 0x30).unwrap().name,
+        "LCC"
+    );
     let kept = |register: &Register| (0xa5 & register.kept) | (register.reset & !register.kept);
     for register in &REGISTERS {
         let address = u16::from(register.address);
