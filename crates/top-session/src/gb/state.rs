@@ -305,10 +305,11 @@ impl GbSession {
                 .gb_restore_barcode_boy(&state)
                 .map_err(positional_error)?;
         }
-        self.saves.detach();
         self.movie = None;
         self.gate.invalidate_cold_boot();
         self.restored();
+        // The restored cart compares its battery data with the last queued image.
+        self.confirm_save();
         Ok(())
     }
 }

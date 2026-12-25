@@ -312,6 +312,8 @@ still has an address. Peeking there has the chip's normal read decode.
 
 ## Atari XEGS
 
+See the [Atari XEGS debugger guide](debug-atari-xegs.md#expressions) for using these rules in the workspace.
+
 SALLY rules use the Atari 5200's register, beam and access names. Chip
 register symbols have this console's addresses, and `pia.PORTA`, `pia.PORTB`,
 `pia.PACTL` and `pia.PBCTL` join them. `peek8`, `peek16le` and `peek16be` take

@@ -13,7 +13,7 @@
 
 use alloc::vec::Vec;
 
-use top_core::n64::{CONNECTOR, HostError, N64Ext, Pak, button};
+use top_core::n64::{CONNECTOR, N64Ext, button};
 use top_host_api::{
     ControlError, DeviceControls, DeviceInput, DevicePath, EventError, Level, PortDevice, PortSet,
     RumbleMotor, Time,
@@ -35,6 +35,15 @@ pub const N64_NO_PAK: u32 = 0;
 pub const N64_CONTROLLER_PAK: u32 = 1;
 /// A pak with a motor.
 pub const N64_RUMBLE_PAK: u32 = 2;
+
+/// A port with what the controller in it holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PortChoice {
+    Nothing,
+    Controller,
+    ControllerPak,
+    RumblePak,
+}
 
 /// How far a stick goes from the centre in each direction: two thirds of what
 /// its byte can hold (`top_joybus::Controller`).
@@ -153,7 +162,7 @@ fn actions(word: u16) -> u32 {
 }
 
 /// The connector of the controller in a port.
-const fn connector(port: u32) -> DevicePath {
+pub(super) const fn connector(port: u32) -> DevicePath {
     DevicePath {
         port,
         sockets: [CONNECTOR, 0, 0],
@@ -210,16 +219,6 @@ impl N64Session {
         done.map_err(|_| EventError::Refused)
     }
 
-    /// Plugs a pak into the controller in a port, or takes it out.
-    ///
-    /// # Errors
-    /// Refuses a port without a controller.
-    pub fn set_pak(&mut self, port: u32, pak: Option<Pak<'_>>) -> Result<(), HostError> {
-        self.system.n64_set_pak(connector(port), pak)?;
-        self.read_motors();
-        Ok(())
-    }
-
     /// The contents of the Controller Pak in a port, if there is one.
     #[must_use]
     pub fn controller_pak(&self, port: u32) -> Option<&[u8]> {
@@ -262,6 +261,7 @@ impl PortSet for N64Session {
             return Err(ControlError::Invalid);
         }
         if device != before {
+            self.collect_cards();
             self.system
                 .n64_set_controller(DevicePath::port(port), device == N64_CONTROLLER)
                 .map_err(|_| ControlError::Invalid)?;

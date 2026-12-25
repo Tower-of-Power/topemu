@@ -301,3 +301,45 @@ settings-bios-detail-a8-xegs-game = La ROM de 8 KB del juego, necesaria para ini
 
 # Context: BIOS settings, detail text of an Atari XEGS firmware row. Room: one or two lines.
 settings-bios-detail-a8-xegs-combined = Una ROM de 32 KB con el sistema operativo, BASIC y el juego integrado.
+
+# Context: Guest faults button to start tracking. Room: ~24 characters.
+debug-a8-fault-start = Activar detectores
+
+# Context: Guest faults button to stop tracking. Room: ~24 characters.
+debug-a8-fault-stop = Parar detectores
+
+# Context: Guest faults button to clear findings. Room: ~24 characters.
+debug-a8-fault-clear = Borrar resultados
+
+# Context: Guest faults hint displayed while tracking is off. Room: two lines.
+debug-a8-fault-hint = Activa los detectores y ejecuta o avanza paso a paso para encontrar fallos.
+
+# Context: Guest faults status displayed while tracking is on. Room: two lines.
+debug-a8-fault-coverage = Cada regla guarda un resultado y cuenta las repeticiones. Al parar se descartan los resultados.
+
+# Context: Instruction address in hexadecimal. SALLY is the CPU name. Room: ~32 characters.
+debug-a8-fault-pc = Instrucción de SALLY { $pc }
+
+# Context: Number of times the rule fired. Room: ~32 characters.
+debug-a8-fault-count = Repeticiones: { $count }
+
+# Context: Question at the end of the copied prompt. Room: a paragraph.
+debug-a8-fault-prompt = Ayúdame a encontrar la causa de este resultado en Atari XEGS y sugiere un cambio si hace falta.
+
+# Context: Title for a write ignored by firmware ROM. Room: ~48 characters.
+debug-a8-fault-rom = Escritura ignorada por la ROM interna
+
+# Context: Description of an ignored ROM write. $value and $address are hexadecimal.
+debug-a8-fault-rom-text = SALLY escribió { $value } en { $address } mientras la ROM del firmware cubría la RAM de esa dirección. La escritura no cambió la RAM.
+
+# Context: Title for a write to cartridge control while the slot is empty. Room: ~48 characters.
+debug-a8-fault-empty-cart = Escritura en una ranura de cartucho vacía
+
+# Context: Description of a write to an empty cartridge slot. $value and $address are hexadecimal.
+debug-a8-fault-empty-cart-text = SALLY escribió { $value } en la dirección de control de cartucho { $address } sin que hubiera un cartucho insertado.
+
+# Context: Title for a CPU halted on JAM. Room: ~48 characters.
+debug-a8-fault-jam = La CPU se detuvo en un opcode JAM
+
+# Context: Description of SALLY halting. $value and $address are hexadecimal.
+debug-a8-fault-jam-text = SALLY leyó el opcode { $value } en { $address } y se detuvo hasta el reinicio.

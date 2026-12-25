@@ -674,7 +674,7 @@ fn playback_seek_skip_pause_and_file_restore_keep_native_cursor_and_mix() {
         assert_eq!(&receive(m)[..2], &[2, 0]);
     });
     let mut positional = vec![0; sys.ngcd_positional_size()];
-    sys.positional_checkpoint(&mut positional, &mut scratch)
+    sys.save_ngcd_positional(&mut positional, &mut scratch)
         .unwrap();
     for restore in [false, true] {
         if restore {
@@ -1174,13 +1174,13 @@ fn command_on_shortened_cdz_period_drains_elapsed_time_after_the_strobe() {
 
 #[test]
 fn saved_media_identity_must_match_before_a_restore_mutates_the_board() {
-    let (mut original, _) = cd_boot(Board::EarlyTop, &STOP_CPU, false);
+    let (original, _) = cd_boot(Board::EarlyTop, &STOP_CPU, false);
     let mut scratch = original.state_scratch();
     let mut file = vec![0; 9 * 1024 * 1024];
     let len = original.save_ngcd_file(&mut file, &mut scratch).unwrap();
     let mut positional = vec![0; original.ngcd_positional_size()];
     original
-        .positional_checkpoint(&mut positional, &mut scratch)
+        .save_ngcd_positional(&mut positional, &mut scratch)
         .unwrap();
 
     let (mut other, _) = cd_boot(Board::EarlyTop, &STOP_CPU, true);
@@ -1390,7 +1390,7 @@ fn inconsistent_drive_deadlines_are_refused_in_every_state_form() {
             }
         });
         sys.save(&mut slot).unwrap();
-        sys.positional_checkpoint(&mut positional, &mut scratch)
+        sys.save_ngcd_positional(&mut positional, &mut scratch)
             .unwrap();
         let len = sys.save_ngcd_file(&mut file, &mut scratch).unwrap();
         tamper(&mut sys, |m| m.controls = c);
