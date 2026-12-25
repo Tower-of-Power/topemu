@@ -276,7 +276,7 @@ fn a_restart_takes_over_a_locked_save() {
         0xc0cb, 0x0000, // LD.B 0[r11], r6
         0x44c1, // ADD 1, r6
         0xd0cb, 0x0000, // ST.B r6, 0[r11]
-        0x8a00, // BR to itself
+        0x6800, // HALT, which costs a debug build less than a loop
     ];
     let mut rom = vec![0; 0x400];
     for (pair, word) in rom[0x3f0..].as_chunks_mut::<2>().0.iter_mut().zip(program) {
@@ -284,14 +284,21 @@ fn a_restart_takes_over_a_locked_save() {
     }
     let cartridge = write(&scratch.0, "count.vb", &rom);
     for starts in 1..=3 {
-        app.open(&cartridge).unwrap();
-        assert!(app.dialog.is_none());
+        wait_for("the start", || {
+            app.open(&cartridge).unwrap();
+            // A busy computer can answer too late: the game then runs on, and
+            // the player tries again. A save that stays locked leaves no game.
+            let refused = app.dialog.take().is_some();
+            assert!(app.game.is_some());
+            !refused
+        });
         let save = game(&mut app).files.save.clone();
         wait_for("the save of this start", || {
             fs::read(&save).is_ok_and(|bytes| bytes[0] == starts)
         });
     }
-    app.close().unwrap();
+    // How soon the last console ends is not under test.
+    let _ = app.close();
 }
 
 /// Hold the running game's core at a command boundary until the

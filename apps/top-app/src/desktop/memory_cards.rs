@@ -8,23 +8,25 @@
 //!    family declares. Nothing here asks which family it is.
 //! 2. A change for the running game goes to the console at once, and the setting
 //!    of the game follows when the console took it. The game does not pause.
-//! 3. The rows show the files. A running console writes its cards to them.
+//! 3. The rows over a running game show the cards as they are in the console.
+//!    Those of the library show the files.
 
 use std::{
     fs,
     io::{self, Read as _},
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, Sender, channel},
+    time::Duration,
 };
 
 use top_content::Family;
 use top_host_api::{
-    HostEvent, HostEventKind, SaveDecl,
+    DevicePath, HostEvent, HostEventKind, SaveDecl,
     saves::{FirstImage, SaveSize},
 };
 use top_i18n::t;
 use top_runtime::{
-    Command, atomic_replace,
+    Clock as _, Command, atomic_replace,
     config::Config,
     family::{FamilyRuntime, UnitSlot, runtime},
     save_names::{default_unit, new_unit, unit_tag},
@@ -32,24 +34,39 @@ use top_runtime::{
 };
 use top_ui::{
     game_list::GameId,
-    memory_cards::{Action, Contents, File, Pick, Slot},
+    memory_cards::{Action, CardsWindow, Contents, File, Pick, Slot},
     settings::{DataFolder, option_text::keyed},
 };
 
 use super::{Desktop, Pending, input};
 use crate::folders::Folders;
 
+/// How often the window asks the console for its cards.
+const REFRESH: Duration = Duration::from_secs(1);
+
 /// The answer of a file dialog: the game, the slot, whether it is an export, and
 /// the file.
 type Answer = (Place, usize, bool, io::Result<Option<PathBuf>>);
 
 pub(super) struct Cards {
+    pub window: CardsWindow,
+    pub rows: Vec<Slot>,
+    /// When to ask the console again. `None` reads everything again.
+    due: Option<Duration>,
+    /// A row got other contents since the last poll: the window needs a new frame.
+    changed: bool,
     answers: (Sender<Answer>, Receiver<Answer>),
 }
 
 impl Default for Cards {
     fn default() -> Self {
-        Self { answers: channel() }
+        Self {
+            window: CardsWindow::default(),
+            rows: Vec::new(),
+            due: None,
+            changed: false,
+            answers: channel(),
+        }
     }
 }
 
@@ -297,6 +314,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Place::new(game.family?, &local.save_key, title, &self.folders, config)
     }
 
+    /// The rows belong to the game that closes. The next poll builds new ones.
+    pub(super) fn drop_card_rows(&mut self) {
+        self.memory_cards.due = None;
+    }
+
+    pub(super) fn toggle_memory_cards(&mut self) {
+        let open = !self.memory_cards.window.is_open();
+        self.memory_cards.window.set_open(open);
+        self.memory_cards.due = None;
+        if open {
+            self.poll_memory_cards();
+        }
+    }
+
     pub(super) fn memory_card(
         &mut self,
         id: Option<GameId>,
@@ -394,12 +425,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn save_card_choice(&mut self, place: &Place, index: usize, choice: Choice) -> io::Result<()> {
         let name = choice_key(place.decls(), &place.slots()[index]);
         self.save_mdplus_option(&place.key, &name, choice.text().as_deref())?;
+        self.memory_cards.due = None;
         self.invalidate_library_details();
         Ok(())
     }
 
     /// The running console took the card, or did not.
     pub(super) fn card_answer(&mut self, index: usize, choice: Choice, taken: bool) {
+        self.memory_cards.due = None;
         let Some(place) = self.card_place(None) else {
             return;
         };
@@ -410,9 +443,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// Takes the answers of the file dialogs.
+    /// The contents of a card in the running console. `None` for an empty slot.
+    pub(super) fn card_image(&mut self, index: usize, image: Option<&[u8]>) {
+        let Some(place) = self.card_place(None) else {
+            return;
+        };
+        if let (Some(row), Some(slot)) = (
+            self.memory_cards.rows.get_mut(index),
+            place.slots().get(index),
+        ) {
+            let contents = match image {
+                Some(image) => place.contents(slot, Some(image)),
+                None => Contents::Empty,
+            };
+            self.memory_cards.changed |= row.contents != contents;
+            row.contents = contents;
+        }
+    }
+
+    /// Takes the answers of the file dialogs and keeps the window up to date.
     pub(super) fn poll_memory_cards(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = std::mem::take(&mut self.memory_cards.changed);
         while let Ok((place, index, export, answer)) = self.memory_cards.answers.1.try_recv() {
             let done = match answer {
                 Ok(None) => Ok(()),
@@ -424,6 +475,34 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.report(error);
             }
             changed = true;
+        }
+        if !self.memory_cards.window.is_open() {
+            return changed;
+        }
+        let Some(place) = self.card_place(None) else {
+            self.memory_cards.window.set_open(false);
+            return true;
+        };
+        let now = self.clock.now();
+        if self.memory_cards.due.is_some_and(|due| now < due) {
+            return changed;
+        }
+        if self.memory_cards.due.is_none() {
+            self.memory_cards.rows = place.rows(&self.config.settings);
+            changed = true;
+        }
+        self.memory_cards.due = Some(now.saturating_add(REFRESH));
+        let Some(game) = &mut self.game else {
+            return changed;
+        };
+        let waiting = |pending: &Pending| matches!(pending, Pending::MemoryCardImage(_));
+        if game.pending.values().any(waiting) {
+            return changed;
+        }
+        for (index, slot) in place.slots().iter().enumerate() {
+            if let Ok(tag) = game.core.send(Command::ExportSave(slot.at)) {
+                game.pending.insert(tag, Pending::MemoryCardImage(index));
+            }
         }
         changed
     }
@@ -477,5 +556,50 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Ok(()) => self.notify(t!("memory-cards-exported"), 2.),
             Err(error) => self.report(error),
         }
+    }
+
+    /// Why a state does not load while other cards are in the console.
+    pub(super) fn other_card(&self, state: u8, at: DevicePath, unit: Option<[u8; 32]>) -> String {
+        let place = self.card_place(None);
+        let found = place.as_ref().and_then(|place| {
+            let index = place.slots().iter().position(|slot| slot.at.at == at)?;
+            Some((place, index))
+        });
+        let Some((place, index)) = found else {
+            return t!("memory-cards-state", number = state);
+        };
+        let slot = place.slot_name(index);
+        let Some(unit) = unit else {
+            return t!("memory-cards-state-empty", number = state, slot = slot);
+        };
+        let at = &place.slots()[index];
+        let labels = UnitLabels::open(place.labels.clone()).ok();
+        let shared = place.id(Choice::Default, at);
+        let card = if shared.is_some_and(|id| place.tag(at, id) == unit) {
+            Some(t!("memory-cards-shared"))
+        } else {
+            let cards = place.cards(labels.as_ref(), at, Choice::Default);
+            let mut cards = cards.unwrap_or_default().into_iter();
+            cards
+                .find(|&(id, _)| place.tag(at, id) == unit)
+                .map(|(_, title)| title)
+        };
+        card.map_or_else(
+            || {
+                t!(
+                    "memory-cards-state-missing",
+                    number = state,
+                    slot = slot.clone()
+                )
+            },
+            |card| {
+                t!(
+                    "memory-cards-state-other",
+                    number = state,
+                    slot = slot.clone(),
+                    card = card
+                )
+            },
+        )
     }
 }
