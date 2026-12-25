@@ -300,7 +300,7 @@ impl DiscFamily {
     /// Families with disc evidence here and no disc launch path in the hosts.
     #[must_use]
     pub const fn is_import_only(self) -> bool {
-        matches!(self, Self::Cdi | Self::Saturn | Self::Dreamcast)
+        matches!(self, Self::Cdi | Self::Saturn)
     }
 }
 
@@ -644,6 +644,36 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
         }
     }
     Ok(evidence)
+}
+
+/// Area symbols (bytes `0x30..0x38` of IP.BIN) from a Dreamcast disc's boot track.
+#[must_use]
+pub fn dreamcast_area_symbols(toc: &top_core::CdToc) -> Option<[u8; 8]> {
+    let layout = toc.layout()?;
+    let boot_tracks = layout
+        .area_toc(top_disc::Density::High)
+        .map(|area| area.first_track..=area.last_track)
+        .or_else(|| {
+            let sessions = layout.sessions();
+            let last = sessions.last().filter(|_| sessions.len() > 1)?;
+            Some(last.first_track..=last.last_track)
+        })?;
+    let track = toc
+        .tracks()
+        .iter()
+        .enumerate()
+        .find(|(index, track)| {
+            track.data && u8::try_from(index + 1).is_ok_and(|number| boot_tracks.contains(&number))
+        })?
+        .1;
+    let at = track.index_one;
+    let mut frame = Frame::default();
+    toc.read_normalized(at, &mut frame).ok()?;
+    let block = data_payload(at, &frame).ok()?;
+    if !dreamcast_boot_sector(&block) {
+        return None;
+    }
+    block[0x30..0x38].try_into().ok()
 }
 
 fn jaguar_marker(toc: &top_core::CdToc) -> Result<bool, DiscError> {

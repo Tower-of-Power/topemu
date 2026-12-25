@@ -449,6 +449,7 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(String, Vec<u8>)> {
         | Family::Pcfx
         | Family::Tdo
         | Family::Psx
+        | Family::Dc
         | Family::Atari8Bit
         | Family::Fds
         | Family::Odyssey => {

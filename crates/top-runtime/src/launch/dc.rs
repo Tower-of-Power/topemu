@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Dreamcast start for a desktop or headless host (ADR-0060): the boot ROM,
+//! the console region and video cable, the clock date and the discs.
+//!
+//! # Rules
+//!
+//! 1. All sales regions share the same 2 MiB boot ROM image; the console's
+//!    region is configured in flash. The boot ROM is a file of the player's,
+//!    known by its SHA-1 digest.
+//! 2. Unless the player chose a region, the console follows the first disc's
+//!    IP.BIN area symbols (`U`, `J`, `E`), defaulting to North America when
+//!    none matches (`choice`).
+//! 3. Render tiles execute on the shared render worker pool (ADR-0068 §7.1).
+
+use std::{
+    fmt, io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use top_content::{
+    dreamcast_area_symbols,
+    firmware::{Folder, Slot, dc},
+};
+pub use top_core::dc::{Cable, ConsoleProfile, ConsoleRegion};
+use top_core::{CdToc, dc::DiscSet};
+use top_session::DcSession;
+use top_time::civil::CivilTime;
+
+use crate::{Clock, FrameReceiver, Runtime, RuntimeOptions, render_pool};
+
+/// The settings key of the console region.
+pub const REGION_KEY: &str = "dc.region";
+/// The values of [`REGION_KEY`] and their names. The first follows the disc.
+pub const REGIONS: [(&str, &str); 4] = [
+    ("auto", "Automatic"),
+    ("japan", "Japan"),
+    ("usa", "North America"),
+    ("europe", "Europe"),
+];
+
+/// The settings key of the video cable.
+pub const CABLE_KEY: &str = "dc.cable";
+/// The values of [`CABLE_KEY`] and their names.
+pub const CABLES: [(&str, &str); 3] = [("composite", "Composite"), ("rgb", "RGB"), ("vga", "VGA")];
+
+/// The region the player chose. `None` follows the disc.
+#[must_use]
+pub fn chosen_region(value: Option<&str>) -> Option<ConsoleRegion> {
+    match value? {
+        "japan" => Some(ConsoleRegion::Japan),
+        "usa" => Some(ConsoleRegion::NorthAmerica),
+        "europe" => Some(ConsoleRegion::Europe),
+        _ => None,
+    }
+}
+
+/// The region that a disc declares in its IP.BIN area symbols (`0x30..0x38`).
+#[must_use]
+pub fn disc_region(disc: &CdToc) -> Option<ConsoleRegion> {
+    let symbols = dreamcast_area_symbols(disc)?;
+    if symbols.contains(&b'U') {
+        Some(ConsoleRegion::NorthAmerica)
+    } else if symbols.contains(&b'J') {
+        Some(ConsoleRegion::Japan)
+    } else if symbols.contains(&b'E') {
+        Some(ConsoleRegion::Europe)
+    } else {
+        None
+    }
+}
+
+/// Name of a region in the board status.
+#[must_use]
+pub const fn region_label(region: ConsoleRegion) -> &'static str {
+    match region {
+        ConsoleRegion::Japan => "Japan",
+        ConsoleRegion::NorthAmerica => "North America",
+        ConsoleRegion::Europe => "Europe",
+    }
+}
+
+/// The video cable the player chose, defaulting to composite.
+#[must_use]
+pub fn chosen_cable(value: Option<&str>) -> Cable {
+    match value {
+        Some("rgb") => Cable::Rgb,
+        Some("vga") => Cable::Vga,
+        _ => Cable::Composite,
+    }
+}
+
+/// Name of a video cable in the board status.
+#[must_use]
+pub const fn cable_label(cable: Cable) -> &'static str {
+    match cable {
+        Cable::Composite => "Composite",
+        Cable::Rgb => "RGB",
+        Cable::Vga => "VGA",
+    }
+}
+
+/// Why there is no boot ROM. The text names the image by length and digest and
+/// never by a file path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FirmwareError {
+    /// No known boot ROM image was found.
+    Missing,
+    /// The chosen file is not a known boot ROM, or cannot be read.
+    Unusable { detail: String },
+}
+
+impl fmt::Display for FirmwareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("Missing Dreamcast boot ROM")?,
+            Self::Unusable { detail } => {
+                write!(f, "Unusable Dreamcast boot ROM: {detail}")?;
+            }
+        }
+        let digests = dc::digests().join(", ");
+        write!(
+            f,
+            " {} ({} bytes, SHA-1 one of {digests})",
+            Slot::DcBoot.key(),
+            Slot::DcBoot.size()
+        )
+    }
+}
+
+impl std::error::Error for FirmwareError {}
+
+/// A verified Dreamcast boot ROM image.
+#[derive(Clone)]
+pub struct BootFirmware {
+    pub bytes: Arc<[u8]>,
+    /// Revision string such as `"1.01d"`.
+    pub revision: &'static str,
+    pub path: PathBuf,
+}
+
+/// Read the Dreamcast boot ROM: the explicitly chosen file, or else the BIOS
+/// folder's detected image.
+///
+/// # Errors
+/// Names the image that is missing, or says why the chosen file is refused.
+pub fn resolve_firmware(
+    explicit: Option<&Path>,
+    bios_dir: &Path,
+) -> Result<BootFirmware, FirmwareError> {
+    let slot = Slot::DcBoot;
+    let path = explicit
+        .map(Path::to_owned)
+        .or_else(|| {
+            let folder = Folder::scan(bios_dir).ok()?;
+            folder.detected(slot).map(|dump| dump.path.clone())
+        })
+        .ok_or(FirmwareError::Missing)?;
+    let unusable = |detail: String| FirmwareError::Unusable { detail };
+    let (bytes, dump) = slot
+        .read_identified(&path)
+        .map_err(|error| unusable(error.to_string()))?;
+    let revision = dump
+        .revision()
+        .ok_or_else(|| unusable("Not a known image.".into()))?;
+    Ok(BootFirmware {
+        bytes: bytes.into(),
+        revision,
+        path,
+    })
+}
+
+/// Everything a Dreamcast console starts with. It can start any number of times.
+#[derive(Clone)]
+pub struct DcStart {
+    pub firmware: BootFirmware,
+    pub profile: ConsoleProfile,
+    /// The discs of the game.
+    pub discs: Vec<CdToc>,
+    /// The disc in the drive when the power comes on.
+    pub initial: usize,
+    /// Initial date for the console's real-time clock and flash witness.
+    pub date: CivilTime,
+}
+
+impl DcStart {
+    /// Switch the console on.
+    ///
+    /// # Errors
+    /// Refuses too many discs, a boot ROM of another size, or an invalid
+    /// initial disc index.
+    pub fn open(&self) -> io::Result<DcSession> {
+        let discs = if self.discs.is_empty() {
+            DiscSet::default()
+        } else {
+            DiscSet::new(self.discs.clone().into())
+                .ok_or_else(|| io::Error::other("A game has at most 255 discs."))?
+        };
+        let mut session = DcSession::boot_console(
+            self.profile,
+            self.firmware.bytes.to_vec().into(),
+            discs,
+            self.date,
+            NonZeroU64::MIN,
+            render_pool(),
+        )
+        .map_err(|error| io::Error::other(format!("Dreamcast: {error}")))?;
+        if self.initial > 0 {
+            use top_host_api::MediaControl as _;
+            u32::try_from(self.initial)
+                .map_err(|_| top_host_api::ControlError::Invalid)
+                .and_then(|disc| {
+                    session.set_ejected(true)?;
+                    session.set_image_index(disc)?;
+                    session.set_ejected(false)
+                })
+                .map_err(|error| io::Error::other(format!("Dreamcast lid: {error:?}")))?;
+        }
+        Ok(session)
+    }
+
+    /// # Errors
+    /// Returns the errors of [`Self::open`] and of the runtime.
+    pub fn spawn(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let start = self.clone();
+        Runtime::spawn_with(clock, None, options, move |_| start.open())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A console with a 2 MiB boot ROM that loops in place, and no disc.
+    pub(crate) fn start() -> DcStart {
+        let mut bytes = vec![0u8; dc::LEN as usize];
+        // BRA -2; NOP (tight idle loop at reset vector 0xA000_0000).
+        bytes[0..4].copy_from_slice(&[0xFE, 0xAF, 0x09, 0x00]);
+        DcStart {
+            firmware: BootFirmware {
+                bytes: bytes.into(),
+                revision: "test",
+                path: PathBuf::new(),
+            },
+            profile: ConsoleProfile::retail(ConsoleRegion::NorthAmerica),
+            discs: Vec::new(),
+            initial: 0,
+            date: CivilTime::Y2000,
+        }
+    }
+
+    pub(crate) fn session() -> DcSession {
+        start().open().unwrap()
+    }
+
+    #[test]
+    fn a_refusal_names_the_slot_the_length_and_the_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = resolve_firmware(None, dir.path()).err().unwrap();
+        assert_eq!(error, FirmwareError::Missing);
+        let text = error.to_string();
+        assert!(
+            text.contains(Slot::DcBoot.key()) && text.contains("2097152"),
+            "{text}"
+        );
+        for sha1 in dc::digests() {
+            assert!(text.contains(sha1), "{text}");
+        }
+        let path = dir.path().join("private-name.bin");
+        std::fs::write(&path, vec![0; dc::LEN as usize]).unwrap();
+        assert_eq!(
+            resolve_firmware(None, dir.path()).err().unwrap(),
+            FirmwareError::Missing
+        );
+        let chosen = resolve_firmware(Some(&path), dir.path()).err().unwrap();
+        assert!(matches!(chosen, FirmwareError::Unusable { .. }));
+        assert!(!chosen.to_string().contains("private-name"), "{chosen}");
+    }
+
+    #[test]
+    fn region_and_cable_parsers_handle_all_choices() {
+        assert_eq!(chosen_region(None), None);
+        assert_eq!(
+            REGIONS.map(|(key, _)| chosen_region(Some(key))),
+            [
+                None,
+                Some(ConsoleRegion::Japan),
+                Some(ConsoleRegion::NorthAmerica),
+                Some(ConsoleRegion::Europe),
+            ]
+        );
+        assert_eq!(
+            CABLES.map(|(key, _)| chosen_cable(Some(key))),
+            [Cable::Composite, Cable::Rgb, Cable::Vga]
+        );
+        assert_eq!(chosen_cable(None), Cable::Composite);
+    }
+}

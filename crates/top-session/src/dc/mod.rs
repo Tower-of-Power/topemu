@@ -19,7 +19,10 @@ use core::{fmt, num::NonZeroU64};
 
 use top_core::{
     Play, Slot, System, WithWorkers, av,
-    dc::{Broadcast, Cable, Dc, DcExt, LidAction, Machine, PowerOnError, Setup},
+    dc::{
+        Broadcast, Cable, ConsoleProfile, Dc, DcExt, DiscSet, LidAction, Machine, PowerOnError,
+        Setup,
+    },
     work::Workers,
 };
 use top_host_api::{
@@ -29,8 +32,8 @@ use top_host_api::{
     PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
     StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
-use top_state::file::{self, Directory};
-use top_time::DcTimebase;
+use top_state::file::{self, Directory, FillProfile, PowerOn};
+use top_time::{DcTimebase, civil::CivilTime};
 
 use crate::{
     FloatMode, FrameDigests, Pcm, WrongFloatMode,
@@ -161,6 +164,41 @@ impl DcSession {
         // The console was just built, so nothing refuses it.
         let _ = session.set_device(0, CONTROLLER);
         Ok(session)
+    }
+
+    /// Powers a console on with zero-filled power-on memory and generated flash.
+    ///
+    /// # Errors
+    /// Refuses a ROM of another size and a thread with a changed
+    /// floating-point mode.
+    pub fn boot_console(
+        profile: ConsoleProfile,
+        boot: Box<[u8]>,
+        discs: DiscSet,
+        date: CivilTime,
+        instance: NonZeroU64,
+        workers: &'static dyn Workers,
+    ) -> Result<Self, BootError> {
+        Self::boot(
+            Setup {
+                profile,
+                boot,
+                flash: None,
+                discs,
+                date,
+                power: PowerOn {
+                    seed: 0,
+                    profile: FillProfile::Zeros,
+                },
+            },
+            instance,
+            workers,
+        )
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second() -> NonZeroU64 {
+        NonZeroU64::new(DcTimebase::TICKS_PER_SECOND).unwrap()
     }
 
     #[must_use]

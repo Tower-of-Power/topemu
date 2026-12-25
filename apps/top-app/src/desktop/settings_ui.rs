@@ -1376,6 +1376,8 @@ pub(super) fn running_system(game: &Running) -> System {
         game.family.system()
     } else if launch::psx::game_key(&game.key) {
         System::Psx
+    } else if launch::dc::game_key(&game.key) {
+        System::Dc
     } else if launch::jag::cd_game_key(&game.key) {
         System::JaguarCd
     } else if game.ngcd {

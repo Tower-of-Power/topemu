@@ -239,7 +239,7 @@ impl ShellModel<'_> {
             && self.status.cd.is_none_or(|disc| {
                 !matches!(
                     disc.kind,
-                    DiscKind::MegaLd | DiscKind::PcFx { .. } | DiscKind::Psx
+                    DiscKind::MegaLd | DiscKind::PcFx { .. } | DiscKind::Psx | DiscKind::Dc
                 )
             })
             && self.status.linked_gg.is_none()
@@ -2513,6 +2513,7 @@ impl Shell {
                                 | DiscKind::Tdo
                                 | DiscKind::PcFx { .. }
                                 | DiscKind::Psx
+                                | DiscKind::Dc
                                 | DiscKind::Fds
                         )
                     }) {
