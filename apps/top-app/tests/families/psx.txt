@@ -7,3 +7,4 @@ bios sony.psx psx-bios-japan psx-bios-usa psx-bios-europe
 bios-row psx-bios-europe "PlayStation BIOS · Europe"
 bios-row psx-bios-japan "PlayStation BIOS · Japan"
 bios-row psx-bios-usa "PlayStation BIOS · North America"
+play psx cheats=None advance=field

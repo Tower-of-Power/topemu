@@ -12,7 +12,7 @@ use top_state::{HashCache, Scratch, StateHash};
 use super::{Capture, FrameDigests, Grid, PceSaveStore, PceSession, Picture, video::StoredPicture};
 use crate::{
     RewindCapture, RewindResult,
-    rewind::Ring,
+    history::History,
     state::{file_error, positional_error},
 };
 
@@ -21,7 +21,7 @@ pub(super) struct States {
     hash: Option<HashCache>,
     file: Option<PceFileTools>,
     bytes: Vec<u8>,
-    rewind: Option<Ring<StoredPicture>>,
+    rewind: Option<History<Machine, StoredPicture>>,
     pub predicted_picture: Option<Picture>,
 }
 
@@ -207,11 +207,10 @@ impl PceSession {
             self.disable_rewind();
             return false;
         }
-        let fields = fields.min(usize::MAX - 1);
-        if let Some(ring) = &mut self.states.rewind {
-            ring.resize_limits(bytes, fields);
+        if let Some(history) = &mut self.states.rewind {
+            history.set_limits(bytes, fields);
         } else {
-            self.states.rewind = Some(Ring::new(bytes, fields));
+            self.states.rewind = Some(History::new(&self.system, bytes, fields));
         }
         true
     }
@@ -221,8 +220,8 @@ impl PceSession {
     }
 
     fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.states.rewind {
+            history.forget();
         }
     }
 
@@ -231,7 +230,7 @@ impl PceSession {
         self.states
             .rewind
             .as_ref()
-            .map_or(0, |ring| ring.available(self.cut()))
+            .map_or(0, |history| history.available(self.cut()))
     }
 
     #[must_use]
@@ -239,7 +238,7 @@ impl PceSession {
         self.states
             .rewind
             .as_ref()
-            .map_or((0, 0, false), Ring::usage)
+            .map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current field cut for rewind and optional worker compression.
@@ -251,22 +250,18 @@ impl PceSession {
             return Ok(None);
         }
         let cut = self.cut();
-        let len = self.positional_len();
-        let Some(ring) = self
+        let Some(history) = self
             .states
             .rewind
             .as_mut()
-            .filter(|ring| !ring.ends_at(cut))
+            .filter(|history| !history.ends_at(cut))
         else {
             return Ok(None);
         };
-        ring.capture(
+        let picture = self.picture.as_deref();
+        history.capture(
             &mut self.system,
-            &mut self.states.scratch,
-            (cut.edge, len),
-            self.picture
-                .as_deref()
-                .map(|picture| Arc::new(picture.store())),
+            picture.map(|picture| Arc::new(picture.store())),
         )
     }
 
@@ -274,20 +269,15 @@ impl PceSession {
         self.states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
     /// # Errors
-    /// Refuses an unavailable cut or invalid rewind image before changing history.
+    /// Refuses an unavailable cut or a damaged history.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
-        let cut = self.cut();
-        let states = &mut self.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let (_, picture) = ring.restore_cut(cut, fields, |bytes| {
-            self.system
-                .pce_decode(bytes, &mut states.scratch)
-                .map_err(positional_error)
-        })?;
+        let history = self.states.rewind.as_mut();
+        let history = history.ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.system, fields)?;
         self.restored();
         // A damaged picture loses only itself: the machine state is intact.
         self.picture = picture

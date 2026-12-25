@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Downstream presentation of the two GTIA samples per colour clock.
+//!
+//! Borders Hidden and Shown use the shared Atari TV and GTIA windows.
+//! See `crate::atari_picture` for their bounds and references.
 
 use alloc::{boxed::Box, vec::Vec};
 use top_core::av::{Field, PixelCode};
@@ -7,7 +10,10 @@ use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
 
 use super::{palette, ratio};
 
-const WIDTH: usize = 456;
+use crate::atari_picture::{RASTER_WIDTH as WIDTH, ntsc_aspect};
+
+pub use crate::atari_picture::AtariCrop as A5200Crop;
+
 const HEIGHT: usize = 262;
 const BLACK: u32 = PixelCode::SOURCE_BLANK;
 
@@ -28,14 +34,6 @@ pub enum A5200Artifact {
     Off,
     Normal,
     Reversed,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum A5200Crop {
-    /// Displayable GTIA window, excluding horizontal and vertical blanking.
-    #[default]
-    Active,
-    FullRaster,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,7 +69,7 @@ impl A5200Presentation {
             }
             A5200_CROP_KEY => {
                 self.crop = match value {
-                    "full" => A5200Crop::FullRaster,
+                    "full" => A5200Crop::Overscan,
                     _ => A5200Crop::Active,
                 };
             }
@@ -97,10 +95,7 @@ pub struct A5200Presentation {
 
 impl A5200Presentation {
     fn bounds(&self) -> (core::ops::Range<usize>, core::ops::Range<usize>) {
-        match self.crop {
-            A5200Crop::Active => (68..444, 8..248),
-            A5200Crop::FullRaster => (0..WIDTH, 0..HEIGHT),
-        }
+        self.crop.bounds(HEIGHT)
     }
 
     pub(super) fn geometry(&self) -> (u32, u32, Ratio) {
@@ -108,7 +103,7 @@ impl A5200Presentation {
         let width = u32::try_from(x.len()).unwrap_or_default();
         let height = u32::try_from(y.len()).unwrap_or_default();
         let aspect = match self.aspect {
-            A5200Aspect::Television => ratio(4, 3),
+            A5200Aspect::Television => ntsc_aspect(width, height),
             A5200Aspect::SquarePixels => ratio(u64::from(width), u64::from(height)),
         };
         (width, height, aspect)
@@ -306,7 +301,7 @@ mod option_tests {
     fn a_video_setting_changes_only_its_own_field() {
         let mut presentation = A5200Presentation::default();
         assert!(presentation.set_option(A5200_CROP_KEY, "full"));
-        assert_eq!(presentation.crop, A5200Crop::FullRaster);
+        assert_eq!(presentation.crop, A5200Crop::Overscan);
         assert_eq!(presentation.palette, A5200Presentation::default().palette);
         assert!(presentation.set_option(A5200_CROP_KEY, "active"));
         assert_eq!(presentation, A5200Presentation::default());

@@ -6,3 +6,4 @@ page sega.gg shader.sega.gg layout=GameGear console=- controls=- enhanced-psg=tr
 options sega.gg shader=off gg_dither_blending=off
 bios sega.gg top-gg.bin
 bios-row top-gg.bin "Game Gear export NTSC"
+play gg cheats=Some(MasterSystem) advance=debugger

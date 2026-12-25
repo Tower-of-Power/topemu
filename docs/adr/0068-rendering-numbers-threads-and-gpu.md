@@ -284,7 +284,8 @@ pub struct Serial;
   rule changes in either case.
   *Still open, 2026-12-24.* Step 3 merged without a measurement. The release
   sizes of `top-run` and `top-bench` before and after it (7db6b345d against
-  46135a408) are owed with step 6. They were not a
+  46135a408) were owed with step 6 and are still not
+  measured (§7.1). They were not a
   condition of the merge, by decision of the guardian. The source says that no
   existing family changes: `Exec` has one new default method that no family
   calls, `SingleStep` forwards it, nobody names the new type `WithWorkers`, and
@@ -371,7 +372,7 @@ no first machine depends on it.
   §3 proposes for island threads.
 - **P5.** The pool uses no unsafe code of ours. `std::thread::scope` for each
   batch and the `rayon` crate are the two candidates; `rayon` 1.12.0 is already
-  in the lock file through librashader. Step 6 measures both.
+  in the lock file through librashader. Step 6 measured both: `rayon`, with permits (§7.1).
 
 ### 3.5 The proof every family owes
 
@@ -634,11 +635,10 @@ Steps 5z, 7, 8 and 9 do not depend on each other. Steps 7 to 9 need step 3. Step
 12 to 14 need step 10. Step 14 does not start before 12 has run for a stated time
 without a difference; the guardian states it then.
 
-### 7.1 Next step: the plan of step 6
+### 7.1 Step 6: the plan and what came of it
 
-*2026-12-24. Steps 1 to 3 are on main (#3964, #4027, #4111). Step 6 has not
-started: it waits until work on this ADR goes on. The guardian agreed to this
-plan.*
+*Plan of 2026-12-24, agreed by the guardian. The pool is written since
+2026-12-25; the results are below the plan.*
 
 1. **Files.** New in `top-runtime`: `render_pool.rs`, its tests, and an example
    for the measurement. Edited: `lib.rs`, `Cargo.toml` and the lint rows of the
@@ -661,12 +661,10 @@ plan.*
    order (W4). Only `width` differs between hosts, and no byte follows it (W5).
 6. **Candidates.** `std::thread::scope` for each batch, and `rayon` (P5). In both
    the caller takes jobs from the same list as the helpers (P1).
-7. **The risk.** The end of a `rayon` scope should also wait for helpers that have
-   not started. If the workers are busy with another seat, this seat would wait for
-   them, against P1. This is read from its interface and **UNVERIFIED**. The
-   fourth test below decides whether `rayon` is allowed at all. The cost decides
-   only between candidates that pass. `std::thread::scope` starts threads for every
-   batch, which is its cost.
+7. **The risk.** The end of a `rayon` scope also waits for helpers that have not
+   started. If the workers are busy with another seat, this seat waits for them,
+   against P1. The fourth test below decides whether `rayon` is allowed at all.
+   The cost decides only between candidates that pass.
 8. **Tests.**
    - every job runs once, with 1, 2 and 16 jobs
    - two callers use the pool at the same time
@@ -681,6 +679,46 @@ plan.*
     `top-bench` at 7db6b345d and at 46135a408, compared by section and by function
     symbol. Neither program calls the pool in step 6. The report starts with the
     families whose run functions are present in each binary.
+    *Not done, 2026-12-25.* The release slot went to other work first. The pool
+    merges without the sizes; they follow in a pull request of their own, and a
+    surprise in them still reverts the step that caused it.
+
+**The pool is `rayon` with permits** (O4). A batch calls a helper only if a thread
+of the pool is free, and holds a permit for it until the helper returns. A batch
+that finds no free thread is drawn by its caller alone.
+
+| Another seat holds every worker; this seat's batch ends after | 3 helpers | 7 helpers |
+| --- | --- | --- |
+| `std::thread::scope` | 9 us | 4 us |
+| `rayon`, helpers called without looking | 140 ms, when the other seat lets go | 140 ms |
+| `rayon` with permits | 4 us | 12 us |
+
+Time of a whole batch in microseconds, half of the runs under it (one in ten under
+it), 7 helpers. x86-64 with 12 threads, release build, 2026-12-25. The machine
+was **not quiet**: other builds kept its load near 28.
+
+| Jobs | One job | In place | `thread::scope` | `rayon` with permits |
+| --- | --- | --- | --- | --- |
+| 2 | nothing | 1 (1) | 61 (39) | 21 (16) |
+| 8 | nothing | 2 (1) | 207 (147) | 27 (16) |
+| 2 | 20 | 40 (40) | 60 (56) | 40 (36) |
+| 4 | 20 | 82 (79) | 87 (75) | 55 (43) |
+| 8 | 20 | 168 (161) | 211 (168) | 64 (50) |
+| 2 | 100 | 210 (197) | 181 (140) | 129 (118) |
+| 8 | 100 | 850 (798) | 391 (278) | 256 (217) |
+| 8 | 1000 | 7972 (7915) | 1462 (1237) | 1420 (1097) |
+
+A split pays from about 40 us of work in a batch: two jobs of 20 us only break
+even, four gain. A batch of less is better drawn in place by the family. A quiet
+machine and arm64 are not measured. `examples/render_pool.rs` of `top-runtime`
+measures the columns "In place" and "`rayon` with permits" again. The program for
+`thread::scope` and for the first table is not kept; the fourth test holds what
+the first table shows.
+
+**The floating-point mode of a helper** (F2, F3). A helper checks it before it
+takes jobs. If it is wrong, the helper takes none and the others draw the batch, so
+nothing wrong is computed and nothing has to stop. The thread of the caller is
+under `FloatMode` of the session.
 
 ## Consequences
 
@@ -747,7 +785,7 @@ plan.*
 | O1 | Do both hosts give equal bits for the whole table of §2.4? **Yes**, 2026-12-24: x86-64 and arm64 reach the digest `0x4caebe48bbed60b2` (#3964) | settled by step 1 |
 | O2 | How much faster is the Dreamcast renderer over `H32`? | the Dreamcast family, in a measurement turn after step 4 |
 | O3 | Does a driver, audio callback or libretro host really change the mode of our threads? | step 2, by the canary in use |
-| O4 | `std::thread::scope` or `rayon`, and the smallest batch worth splitting | step 6 |
+| O4 | `std::thread::scope` or `rayon`, and the smallest batch worth splitting? **`rayon` with permits**, from about 40 us of work (§7.1) | settled by step 6, on one loaded x86-64 host |
 | O5 | Does a program rely on a write to texture memory during a Dreamcast render? | the Dreamcast family; it files the unknown |
 | O6 | The value that the first pixel of a Nintendo 64 line sees, whether the noise runs on the RCP clock from power-on, and which of its bits feed dither and alpha compare | the Nintendo 64 family, U-5140 and a new unknown |
 | O7 | Do transparent or masked pixels cost less time on a real PlayStation or Saturn? If so, Q1 sends those commands to in-order drawing, or the time walk needs their texels | U-4521 and U-4812 |

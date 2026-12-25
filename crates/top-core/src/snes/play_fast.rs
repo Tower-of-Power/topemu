@@ -973,8 +973,11 @@ impl Machine {
                         speed: bus_speed,
                         data: 0,
                     });
-                } else if self.state.cpu.dormant() == Dormant::WaitingForInterrupt {
-                    wai_observed = Some(lines);
+                } else {
+                    self.end_dormant_irq_lock();
+                    if self.state.cpu.dormant() == Dormant::WaitingForInterrupt {
+                        wai_observed = Some(lines);
+                    }
                 }
             }
             self.state.master += 1;
