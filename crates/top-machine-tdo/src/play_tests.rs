@@ -9,7 +9,10 @@
 extern crate std;
 
 use alloc::{vec, vec::Vec};
-use core::{cell::RefCell, num::NonZeroU64};
+use core::{
+    cell::{Cell, RefCell},
+    num::NonZeroU64,
+};
 
 use top_bus::av::{AudioSink, PcmBatch};
 use top_dspp::DsppObserver;
@@ -37,6 +40,20 @@ type CelStep = (u64, u64, bool);
 
 std::thread_local! {
     static CEL_STEPS: RefCell<Vec<CelStep>> = const { RefCell::new(vec![]) };
+    static EVERY_ACCESS_FLUSHES: Cell<bool> = const { Cell::new(false) };
+    static WAITED_ACCESSES: Cell<u32> = const { Cell::new(0) };
+    static DOTS_WAIT_AT_CUTS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lets a test make a state from before the rule that settles a cut.
+pub(super) fn leaves_dots_waiting() -> bool {
+    DOTS_WAIT_AT_CUTS.get()
+}
+
+/// Lets a test produce the line's dots before every register access.
+pub(super) fn counts_as_raster_access(meets: bool) -> bool {
+    WAITED_ACCESSES.set(WAITED_ACCESSES.get() + u32::from(!meets));
+    meets || EVERY_ACCESS_FLUSHES.get()
 }
 
 pub(super) fn log_cel_step(at: u64, end: u64, beat: bool) {
@@ -403,6 +420,110 @@ fn cel_waits_for_arm60_as_long_as_under_exact() {
         exact.after_transparent.abs_diff(play.after_transparent) <= 200,
         "{both}"
     );
+}
+
+/// Stops inside displayed lines, at uneven places of a line and of a turn.
+fn stops_inside_lines(line: u64) -> Vec<u64> {
+    (0..40).map(|i| 24 * line + i * (line / 13 + 101)).collect()
+}
+
+#[test]
+fn a_cut_does_not_show_how_long_dots_waited() {
+    for move_raster in [false, true] {
+        let run = |flush| {
+            EVERY_ACCESS_FLUSHES.set(flush);
+            WAITED_ACCESSES.set(0);
+            let mut sys = boot(move_raster, TdoExecutionProfile::Play);
+            let line = u64::from(sys.tdo_timebase().line());
+            let field = sys.next_tdo_field_cut().edge;
+            let mut stops = stops_inside_lines(line);
+            // The picture of the second field reads what the first one drew.
+            stops.extend([field, field + 30 * line + 1000, 2 * field + 1000]);
+            let mut output = Output::default();
+            let states: Vec<_> = stops
+                .into_iter()
+                .map(|stop| {
+                    output.run(&mut sys, stop);
+                    digest(&sys)
+                })
+                .collect();
+            EVERY_ACCESS_FLUSHES.set(false);
+            (states, output, WAITED_ACCESSES.get())
+        };
+        let (states, lazy, waited) = run(false);
+        let (flushed_states, flushed, _) = run(true);
+        assert!(waited > 1000, "{waited} accesses left the dots waiting");
+        assert_eq!(states, flushed_states, "moved: {move_raster}");
+        // Without `assert_eq!`, which would print every dot of two fields.
+        assert!(lazy.dots.0.iter().eq(&flushed.dots.0));
+        assert!(lazy.pcm.frames.iter().eq(&flushed.pcm.frames));
+    }
+}
+
+#[test]
+fn a_state_with_dots_waiting_goes_on_the_same_way() {
+    for move_raster in [false, true] {
+        let make = || boot(move_raster, TdoExecutionProfile::Play);
+        let line = u64::from(make().tdo_timebase().line());
+        let field = make().next_tdo_field_cut().edge;
+        let mut waited = 0;
+        for stop in stops_inside_lines(line).into_iter().step_by(9) {
+            // Saves at `stop`, loads into a new machine and goes on.
+            let run = |waiting| {
+                let mut sys = make();
+                let mut output = Output::default();
+                DOTS_WAIT_AT_CUTS.set(waiting);
+                output.run(&mut sys, stop);
+                DOTS_WAIT_AT_CUTS.set(false);
+                let saved = file_bytes(&sys);
+                let mut next = make();
+                let mut tools = next.tdo_file_tools().unwrap();
+                next.tdo_load_file(&saved, &mut tools).unwrap();
+                output.run(&mut next, field);
+                (saved, digest(&next), output)
+            };
+            let (old, old_end, old_output) = run(true);
+            let (new, new_end, new_output) = run(false);
+            waited += u32::from(old != new);
+            assert_eq!(old_end, new_end, "stop {stop}, moved: {move_raster}");
+            assert!(old_output.dots.0.iter().eq(&new_output.dots.0));
+            assert!(old_output.pcm.frames.iter().eq(&new_output.pcm.frames));
+        }
+        assert!(waited > 2, "{waited} states had dots waiting");
+    }
+}
+
+#[test]
+fn a_cut_leaves_the_beam_for_a_gun_that_is_not_armed_yet() {
+    // CLIO line 20, dot 390, as in the PBUS tests.
+    const BEAM: u64 = 15_990 * 21_560;
+    let gun = Some(TdoController::LightGun {
+        buttons: 1,
+        aim: Some([160, 10]),
+    });
+    let make = || {
+        let mut sys = boot(false, TdoExecutionProfile::Play);
+        assert!(sys.tdo_set_controller(0, gun));
+        let tb = sys.tdo_timebase();
+        let clock = u64::from(tb.dspp());
+        let load = BEAM - 3 * u64::from(tb.dot());
+        let start = load - top_tdo::pbus_chain::LOAD_CLOCKS * clock;
+        run_to(&mut sys, start);
+        tamper(&mut sys, |m| {
+            m.bus.pbus.exchange_word(start, clock, 0, true);
+        });
+        (sys, load, u64::from(tb.dot()), u64::from(tb.line()))
+    };
+    let (mut straight, load, dot, line) = make();
+    let end = load + 2 * line + 1000;
+    run_to(&mut straight, end);
+    assert!(straight.tdo_pbus().latched[0].gun.hit.is_some());
+    for step in 0..60 {
+        let mut split = make().0;
+        run_to(&mut split, load + step * dot);
+        run_to(&mut split, end);
+        assert_eq!(digest(&straight), digest(&split), "{step} dots after it");
+    }
 }
 
 #[test]
