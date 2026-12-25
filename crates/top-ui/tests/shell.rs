@@ -5664,8 +5664,10 @@ fn tdo_compare_and_game_only_keep_the_native_picture_area() {
 /// Two machines side by side have a status bar each, from their own facts.
 /// One machine has the one bar it always had.
 #[test]
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)] // One journey through the bars.
 fn each_of_two_machines_has_its_own_status_bar() {
     use egui::PointerButton;
+    use top_ui::achievements::{AchievementsState, StatusPill};
     use top_ui::shell::{
         CompareCommand, CompareModel, CompareSide, Screen, ShellStatus, SideStatus,
     };
@@ -5802,4 +5804,30 @@ fn each_of_two_machines_has_its_own_status_bar() {
         clicked.output.commands,
         [ShellCommand::Compare(CompareCommand::Activate(Screen::One))]
     );
+    // A chip of that bar keeps its click to itself.
+    let pill = StatusPill {
+        state: AchievementsState::Hardcore,
+        rich_presence: None,
+        detail: None,
+    };
+    let mut sides = sides;
+    sides[0].status.achievements = Some(&pill);
+    model.sides = Some(&sides);
+    let shown = script.frame(model, []);
+    let (_, node) = shown.node(Role::Button, "RA: Hardcore");
+    let bounds = node.bounds().unwrap();
+    let at = [
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    ];
+    let press = |pressed| UiEvent::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    script.frame(model, [UiEvent::PointerMoved(at)]);
+    script.frame(model, [press(true)]);
+    let clicked = script.frame(model, [press(false)]);
+    assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
 }

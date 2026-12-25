@@ -331,6 +331,19 @@ fn the_status_bar_of_each_screen_reads_its_own_game() {
     // The history of a shared timeline is one: both can go back as far.
     assert!(says(&one, "Rewind ") && says(&two, "Rewind "), "{one:?} {two:?}");
 
+    let held = super::playback::Holds {
+        rewind: true,
+        fast_forward: false,
+    };
+    app.compare_holds(held, None).unwrap();
+    wait_for("both screens to rewind", || {
+        pump_compare(&mut app);
+        app.compare_model().unwrap().sides.iter().all(|side| side.rewinding)
+    });
+    let [one, two] = status_bars(&mut app);
+    assert!(says(&one, "Rewinding ") && says(&two, "Rewinding "), "{one:?} {two:?}");
+    app.compare_holds(super::playback::Holds::default(), None).unwrap();
+
     app.close_screen_two().unwrap();
     app.close().unwrap();
 }
