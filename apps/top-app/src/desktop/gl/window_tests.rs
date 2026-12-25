@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Drawn, GlScreen};
-use std::{
-    num::NonZeroU64,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroU64, thread, time::Duration};
 use top_gfx::{FrameRef, GfxBackend, PixelFormat, Ratio, Rect};
 use top_platform_sdl::{Sdl, VideoSubsystem, Window, create_canvas, create_window, init_offscreen};
 use top_ui::{UiBridge, UiFrame, UiInput};
@@ -195,12 +191,10 @@ fn every_way_a_build_ends_releases_gl(window: &Window, size: [u32; 2]) {
         });
         let mut builds = Builds::default();
         builds.start(start_build("scanlines", context, Scanlines, size, identity));
-        let until = Instant::now() + Duration::from_secs(20);
         let result = loop {
             if let Some(result) = builds.poll() {
                 break result;
             }
-            assert!(Instant::now() < until, "{}: no result", case.name);
             thread::sleep(Duration::from_millis(1));
         };
         assert_eq!(

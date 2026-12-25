@@ -121,10 +121,10 @@ impl Core {
     ) -> (Step, u32) {
         let pc = self.registers.pc;
         let word = self.word(instructions);
-        let instruction = program.at(pc, word);
-        let step = self.execute(instruction.op, word, data, interface);
+        let op = program.at(pc, word);
+        let step = self.execute(op, word, data, interface);
         let jumps = self.registers.next_pc != (self.registers.pc + 4) & PC_MASK;
-        (step, timing.count(program, pc, &instruction, jumps))
+        (step, timing.count(program, pc, jumps))
     }
 
     /// The instruction word at the program counter.
