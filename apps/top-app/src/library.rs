@@ -1685,7 +1685,8 @@ where
                 | Layout::Lynx
                 | Layout::Gamecom
                 | Layout::Odyssey2
-                | Layout::Libretro => None,
+                | Layout::Libretro
+                | Layout::Declared => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];
