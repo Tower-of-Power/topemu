@@ -153,7 +153,9 @@
 //!     by \[6]. Read and run in the same way.
 //! 17. libdragon, commit `39d0d6096130836a65710da6730290701d060272`:
 //!     `boot/boot_trampoline.S:27-30` (registers at the end of the boot ROM)
-//!     and `boot/ipl3.c:84-90` (what registers 19 to 23 hold).
+//!     and `boot/ipl3.c:84-90,270-278,327-339,371-378` (what registers 19 to
+//!     23 hold, warm-boot RDRAM preservation, cache clearing and low-memory
+//!     boot words written by the cartridge boot code).
 //! 18. N64brew wiki, *Initial Program Load*,
 //!     <https://n64brew.dev/wiki/Initial_Program_Load>. Read 2026-12-24.
 //! 19. A disassembly of the PIF firmware with a C model,
@@ -161,7 +163,9 @@
 //!     `69dfe40baeb806271e55a3bb69733ce08b1390c3`: `cmodel.c` and, for the
 //!     challenge, `pif.sm5.asm`, linked by \[6]. Read for behaviour; no code was taken.
 //! 20. mupen64plus-core, commit `eb403312affbf1e17ad3338367e9a998b2dc90a0`:
-//!     `src/device/pif/bootrom_hle.c`. Read for behaviour; no code was taken.
+//!     `src/device/pif/bootrom_hle.c`, `src/device/pif/pif.c:161-186` and
+//!     `src/device/r4300/interrupt.c:433-464`. Read for behaviour; no code was
+//!     taken.
 //! 21. N64brew wiki, *Flash*, <https://n64brew.dev/wiki/Flash>. Read
 //!     2026-12-24.
 //! 22. ares, the commit of \[10]: `ares/n64/cartridge/flash.cpp` and

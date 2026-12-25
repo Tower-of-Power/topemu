@@ -38,7 +38,7 @@ pub enum HostError {
     Path,
     /// The bytes do not have the length of the medium.
     Size,
-    /// A reset starts in the boot ROM, and the console started without one.
+    /// Unused compatibility variant; kept so callers matching it compile.
     NeedsBootRom,
     State(StateError),
 }
@@ -104,12 +104,13 @@ impl N64 {
 fn execute<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, sink: &mut impl FrameSink) {
     let target = exec.target();
     machine.picture.wanted = sink.wants_pixels();
-    machine.run(target, |machine, unit, tick| {
-        if unit == Unit::Processor {
-            exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
+    machine.run(target, |machine, unit, tick, parts| match unit {
+        Unit::Processor => {
+            exec.count(|counters| counters.masters[usize::from(CPU)].steps += parts);
             exec.note_commit(CPU, tick);
         }
-        machine.picture.deliver(sink);
+        Unit::Video | Unit::Audio => machine.picture.deliver(sink),
+        _ => {}
     });
     machine.picture.deliver(sink);
     machine.picture.wanted = false;
@@ -232,7 +233,7 @@ pub trait N64Ext {
     /// Presses the reset button or lets it go (crate note 6).
     ///
     /// # Errors
-    /// Refuses a console without a boot ROM, and a provisional machine.
+    /// Refuses a provisional machine.
     fn n64_set_reset(&mut self, pressed: bool) -> Result<(), HostError>;
 
     /// Runs to the exclusive target and gives picture and sound to `output`
@@ -346,9 +347,6 @@ impl N64Ext for System<N64> {
     fn n64_set_reset(&mut self, pressed: bool) -> Result<(), HostError> {
         let now = self.cut().edge;
         self.access(&owner::KEY).admit(|machine| {
-            if machine.boot_rom.is_empty() {
-                return Err(HostError::NeedsBootRom);
-            }
             machine.set_reset_button(now, pressed);
             Ok(())
         })

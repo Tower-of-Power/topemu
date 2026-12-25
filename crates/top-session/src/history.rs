@@ -277,6 +277,13 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         self.reach + usize::from(self.newest.is_some())
     }
 
+    /// Whether no cut is kept, as after a load. Only then does a session keep
+    /// the cut at which a run starts. The host keeps the cuts of completed
+    /// fields, and one that it left out must stay out (ADR-0071 §5.3).
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.newest.is_none()
+    }
+
     pub(crate) fn ends_at(&self, cut: Time) -> bool {
         self.newest.as_ref().is_some_and(|newest| newest.at == cut)
     }
@@ -370,8 +377,8 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         Ok(self.latest_capture())
     }
 
-    /// The worker's job for the newest cut, also when a session that captures
-    /// its own fields asks for it later. `None` when its bytes are packed.
+    /// The worker's job for the newest cut, also when the session kept that cut
+    /// itself and the host asks for it later. `None` when its bytes are packed.
     pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {
         let cut = self.newest.as_ref()?;
         let raw = match self.steps.back().map(|step| &step.way.payload) {
