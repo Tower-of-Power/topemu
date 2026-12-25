@@ -811,14 +811,18 @@ pub(super) fn update_options(environment: Environment, session: &mut NeoGeoSessi
     crop_304_enabled(environment)
 }
 
+/// Give the session the host's time. The field that runs next confirms its
+/// images with it, so a frontend's pause must not come between.
+pub(super) fn set_time(session: &mut NeoGeoSession) {
+    session.set_save_anchor(host_unix_now());
+}
+
 /// Flush confirmed persistence jobs into the `<save_dir>/neogeo/` store.
 pub(super) fn pump_saves(
     environment: Environment,
     session: &mut NeoGeoSession,
     store: &mut PersistStore,
 ) {
-    // For the stamp of the next field.
-    session.set_save_anchor(host_unix_now());
     let result = {
         let Some(saves) = session.saves_mut() else {
             return;

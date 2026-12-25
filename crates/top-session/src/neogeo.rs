@@ -924,8 +924,15 @@ impl NeoGeoSession {
     }
 
     /// The host's time in seconds since the Unix epoch, for the stamp of the next
-    /// saves. A host that never calls this saves no clock.
+    /// saves. A host that never calls this saves no clock. Call it at the start
+    /// too, and before each field.
     pub fn set_save_anchor(&mut self, anchor: u64) {
+        if self.save_anchor == 0
+            && let Some(saves) = &mut self.saves
+        {
+            // An entered date runs beside the host's from here.
+            saves.follow_clock(&self.system, anchor);
+        }
         self.save_anchor = anchor;
     }
 

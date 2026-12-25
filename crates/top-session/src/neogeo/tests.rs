@@ -393,6 +393,17 @@ fn a_session_stamps_the_cabinet_with_the_time_of_its_host() {
 }
 
 #[test]
+fn a_pause_before_the_first_field_of_an_entered_date_is_made_up_for() {
+    let utc = 1_800_000_000;
+    let mut session = boot_mvs_with_saves(ClockChoice::Entered(BASE_CAL));
+    session.set_save_anchor(utc);
+    session.set_save_anchor(utc + 7_200);
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let saves = session.saves_mut().unwrap();
+    assert_eq!(saves.writer().newest_cabinet().unwrap().anchor, utc);
+}
+
+#[test]
 fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
     let mut recorder = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert_eq!(run_one_field(&mut recorder).0, RunOutcome::FrameDone);

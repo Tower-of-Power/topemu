@@ -20,12 +20,14 @@ const FIELD: u64 = 105_336_000;
 const KEYS: u32 = 0x0400_0130;
 
 pub(super) fn launch(instance: u64) -> GbaSession {
+    // ARM B . executes forever without guests, hardware media, or a stock BIOS.
+    launch_program(instance, &[0xeaff_fffe, 0])
+}
+
+fn launch_program(instance: u64, program: &[u32]) -> GbaSession {
     let (boot, bytes) =
         resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
-    // ARM B . executes forever without guests, hardware media, or a stock BIOS.
-    let mut rom = 0xeaff_fffeu32.to_le_bytes().to_vec();
-    rom.extend([0; 4]);
-    let rom = rom.into_boxed_slice();
+    let rom = program.iter().flat_map(|word| word.to_le_bytes()).collect();
     let pak = GbaGamePak::resolve(
         rom,
         Overrides {
@@ -115,7 +117,6 @@ fn startup_slot_file_positional_and_rewind() {
     assert_eq!(session.cut().edge(), STARTUP + FIELD);
     assert!(session.take_save_notice().is_none());
     session.rewind(1).unwrap();
-    assert!(session.take_save_notice().is_some());
     assert!(session.take_save_notice().is_none());
     assert_eq!(session.cut().edge(), STARTUP);
     assert_eq!(
@@ -136,6 +137,74 @@ fn startup_slot_file_positional_and_rewind() {
         .unwrap();
     assert_eq!(receiver.cut().edge(), STARTUP);
     drop(zero);
+}
+
+#[test]
+fn rewind_restores_the_battery_image_and_keeps_saving_without_a_notice() {
+    use crate::WriteAck;
+
+    let program = [
+        0xe59f_0014, // LDR r0, =KEYINPUT
+        0xe59f_1014, // LDR r1, =SRAM
+        0xe1d0_20b0, // poll: LDRH r2, [r0]
+        0xe202_2003, // AND r2, r2, #3
+        0xe352_0003, // CMP r2, #3
+        0x15c1_2000, // STRBNE r2, [r1]
+        0xeaff_fffa, // B poll
+        KEYS,
+        0x0e00_0000,
+    ];
+    let mut session = launch_program(1, &program);
+    let initial = session.confirmed_save().unwrap().0.to_vec();
+    let mut battery = initial.clone();
+    let mut saves = saves::GbaSaves::open(
+        saves::GbaSaveKey {
+            media_sha256: [0; 32],
+            hardware: SaveHardware::Sram32K,
+            seat: SeatId(0),
+        },
+        Some(&initial),
+    )
+    .unwrap();
+    let mut publish = |session: &GbaSession, battery: &mut Vec<u8>| {
+        saves.confirm(session.confirmed_save().unwrap().0).unwrap();
+        let (write, base) = saves.offer_with_base().unwrap();
+        let mut image = base.to_vec();
+        for page in write.pages() {
+            image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+        }
+        *battery = image;
+        let id = write.id();
+        assert!(saves.acknowledge(id, WriteAck::Complete));
+    };
+    let save_with_button = |session: &mut GbaSession, button| {
+        session.push_input(session.cut(), keys(button)).unwrap();
+        assert_eq!(run(session, false).0, RunOutcome::FrameDone);
+    };
+
+    assert!(session.configure_rewind(4 * 1024 * 1024, 4));
+    assert_eq!(run(&mut session, false).0, RunOutcome::FrameDone);
+    assert!(session.capture_rewind().unwrap().is_some());
+    let state = session.save_bytes(StateContext::File).unwrap();
+    save_with_button(&mut session, 1);
+    publish(&session, &mut battery);
+    assert_eq!(battery[0], 2);
+
+    session.rewind(1).unwrap();
+    assert!(session.take_save_notice().is_none());
+    publish(&session, &mut battery);
+    assert_eq!(battery, initial);
+
+    save_with_button(&mut session, 2);
+    publish(&session, &mut battery);
+    assert_eq!(battery[0], 1);
+
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert!(session.take_save_notice().is_some());
+    assert!(session.take_save_notice().is_none());
+    save_with_button(&mut session, 1);
+    assert!(session.confirmed_save().is_none());
+    assert_eq!(battery[0], 1);
 }
 
 #[test]

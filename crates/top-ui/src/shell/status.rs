@@ -92,6 +92,7 @@ pub struct ShellStatus<'a> {
     pub can_record_movie: bool,
     /// The movie that records or plays.
     pub movie: Option<MovieReading>,
+    pub can_link_handhelds: bool,
     pub can_link_gg: bool,
     pub mars_view: Option<top_host_api::S32xView>,
     pub linked_gg: Option<super::GgPresentation>,

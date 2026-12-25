@@ -537,7 +537,7 @@ impl Media {
     }
 }
 
-pub(crate) fn opera_title(evidence: &top_content::DiscEvidence) -> Option<String> {
+pub(crate) fn opera_volume_name(evidence: &top_content::DiscEvidence) -> Option<String> {
     evidence
         .opera
         .volume
@@ -571,9 +571,7 @@ pub(crate) fn stage(
     let mut titles = Vec::new();
     let mut detail = format!("{NAME} · {model}");
     let disc = if let Some(choice) = mounted {
-        let title = opera_title(&choice.probe.evidence).unwrap_or_else(|| source.title());
-        let _ = write!(detail, "\n{title}");
-        titles.push(title);
+        titles.push(source.title());
         if let Some(raw) = choice.probe.disc.data_track_raw_sha1() {
             let _ = write!(
                 detail,
