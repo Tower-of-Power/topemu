@@ -207,17 +207,17 @@ where
     let Effective::Memory(addr) = target else {
         return Err(RmwCheckError::InvalidTarget);
     };
-    let dc_idx = usize::from(spec.compare & 7);
-    let du_idx = usize::from(spec.update & 7);
+    let compare_idx = usize::from(spec.compare & 7);
+    let update_idx = usize::from(spec.update & 7);
     let mem_val = read_sized(addr, size, &mut access);
-    let dc = registers.d[dc_idx] & size.mask();
+    let dc = registers.d[compare_idx] & size.mask();
     let flags = cmp_flags(mem_val, dc, size, registers.sr & 0x001F);
     registers.set_ccr(flags);
     if mem_val == dc {
-        write_sized(addr, size, registers.d[du_idx], &mut access);
+        write_sized(addr, size, registers.d[update_idx], &mut access);
         Ok(true)
     } else {
-        registers.d[dc_idx] = replace_sized(registers.d[dc_idx], size, mem_val);
+        registers.d[compare_idx] = replace_sized(registers.d[compare_idx], size, mem_val);
         Ok(false)
     }
 }
@@ -243,34 +243,34 @@ where
     }
     let addr1 = read_general(registers, pair1.0);
     let addr2 = read_general(registers, pair2.0);
-    let dc1_idx = usize::from(pair1.1.compare & 7);
-    let du1_idx = usize::from(pair1.1.update & 7);
-    let dc2_idx = usize::from(pair2.1.compare & 7);
-    let du2_idx = usize::from(pair2.1.update & 7);
+    let compare1_idx = usize::from(pair1.1.compare & 7);
+    let update1_idx = usize::from(pair1.1.update & 7);
+    let compare2_idx = usize::from(pair2.1.compare & 7);
+    let update2_idx = usize::from(pair2.1.update & 7);
     let mask = size.mask();
     let ccr = registers.sr & 0x001F;
 
     let mem1 = read_sized(addr1, size, &mut access);
-    let dc1 = registers.d[dc1_idx] & mask;
+    let dc1 = registers.d[compare1_idx] & mask;
     let flags1 = cmp_flags(mem1, dc1, size, ccr);
     if mem1 != dc1 {
         let mem2 = read_sized(addr2, size, &mut access);
         registers.set_ccr(flags1);
-        registers.d[dc1_idx] = replace_sized(registers.d[dc1_idx], size, mem1);
-        registers.d[dc2_idx] = replace_sized(registers.d[dc2_idx], size, mem2);
+        registers.d[compare1_idx] = replace_sized(registers.d[compare1_idx], size, mem1);
+        registers.d[compare2_idx] = replace_sized(registers.d[compare2_idx], size, mem2);
         return Ok(false);
     }
     let mem2 = read_sized(addr2, size, &mut access);
-    let dc2 = registers.d[dc2_idx] & mask;
+    let dc2 = registers.d[compare2_idx] & mask;
     let flags2 = cmp_flags(mem2, dc2, size, ccr);
     registers.set_ccr(flags2);
     if mem2 == dc2 {
-        write_sized(addr1, size, registers.d[du1_idx], &mut access);
-        write_sized(addr2, size, registers.d[du2_idx], &mut access);
+        write_sized(addr1, size, registers.d[update1_idx], &mut access);
+        write_sized(addr2, size, registers.d[update2_idx], &mut access);
         Ok(true)
     } else {
-        registers.d[dc1_idx] = replace_sized(registers.d[dc1_idx], size, mem1);
-        registers.d[dc2_idx] = replace_sized(registers.d[dc2_idx], size, mem2);
+        registers.d[compare1_idx] = replace_sized(registers.d[compare1_idx], size, mem1);
+        registers.d[compare2_idx] = replace_sized(registers.d[compare2_idx], size, mem2);
         Ok(false)
     }
 }

@@ -179,7 +179,7 @@ fn chk2_and_cmp2_handle_signed_and_address_register_bounds() {
         },
         trap: false,
     };
-    let chk_d0 = BoundsCheck {
+    let check_d0 = BoundsCheck {
         trap: true,
         ..cmp_d0
     };
@@ -192,10 +192,11 @@ fn chk2_and_cmp2_handle_signed_and_address_register_bounds() {
     ] {
         regs.d[0] = val;
         regs.set_ccr(X);
-        let outcome = execute_chk2_cmp2(Size::Byte, chk_d0, Effective::Memory(0), &mut regs, |a| {
-            mem[a as usize]
-        })
-        .unwrap();
+        let outcome =
+            execute_chk2_cmp2(Size::Byte, check_d0, Effective::Memory(0), &mut regs, |a| {
+                mem[a as usize]
+            })
+            .unwrap();
         assert_eq!(
             outcome,
             if expected_c {
