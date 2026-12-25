@@ -63,3 +63,5 @@ control-gamecom-power = Encendido
 library-slot-gamecom-second = Segunda ranura de cartucho
 # Context: Launch-failure reason: the game was set up with a second cartridge, but the Pocket Pro has only one slot; $slot is library-slot-gamecom-second. Room: a paragraph.
 error-gamecom-no-slot = La Game.com Pocket Pro tiene una sola ranura de cartucho. Quita el cartucho de «{ $slot }» en la página del juego o elige la Game.com como consola.
+# Context: Saves tab of a Game.com game: name of the memory inside the console, with scores, the phone book and the calendar. Room: ~28 characters.
+console-memory-gamecom-extended-ram = Memoria de la consola

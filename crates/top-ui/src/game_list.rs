@@ -235,6 +235,8 @@ pub enum GameListCommand {
     GameSettings(GameId),
     /// Change or copy a card of [`SidebarFacts::memory_cards`].
     MemoryCard(GameId, crate::memory_cards::Action),
+    /// Factory reset of an entry of [`SidebarFacts::console_memories`].
+    ResetMemory(GameId, usize),
     Reveal(GameId),
     LinkGameGears(GameId),
     Launch(GameId),

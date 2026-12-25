@@ -35,3 +35,7 @@
 4742414d 1 92ee1bb53c535c9e
 # Developer log ports, an optional instance (#621).
 4742414c 1 8ce0c33404ef07c3
+# Game Pak latches without the old RTC, moved onto top-s3511a (#4359).
+47424143 2 9ff9fa02b6daf5d5
+# GBA S-3511A cartridge clock wrapper, present only on RTC boards (#4359).
+4742414b 1 32393e0705a64400

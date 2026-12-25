@@ -19,6 +19,7 @@ use top_ui::{
 
 use super::{
     Desktop,
+    console_memory::Memories,
     memory_cards::Place,
     slots::{Slot, timestamp},
 };
@@ -138,6 +139,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     SidebarData::Saves => running_files
                         .or_else(|| save_files(&folders, &config, key, family, pbc, Some(&source)))
                         .map_or_else(SidebarFacts::default, |files| SidebarFacts {
+                            console_memories: family
+                                .and_then(|family| Memories::new(family, key, &folders, &config))
+                                .map_or_else(Vec::new, |memories| memories.rows()),
                             memory_cards: family
                                 .and_then(|family| {
                                     Place::new(family, key, title, &folders, &config)

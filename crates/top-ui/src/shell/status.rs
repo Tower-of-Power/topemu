@@ -106,6 +106,8 @@ pub struct ShellStatus<'a> {
     pub ereader: bool,
     /// The running console has slots for memory cards.
     pub memory_cards: bool,
+    /// Saves of the running game no longer reach their files.
+    pub saves_detached: bool,
     pub mdplus: Option<(&'a DiscReading, bool)>,
     pub speed: Option<SpeedReading>,
     pub recording_seconds: Option<f64>,

@@ -22,3 +22,6 @@
 4e36504b 1 3848efe0cc38210f
 # Multi-bank Controller Pak state (active bank register, U-5182).
 4e36504b 2 45e1173ba220a4fd
+# Machine chunk bumped to v2 when the cartridge clock instance (N6CK) was added.
+4e364244 2 acadb1956aa12c64
+4e36434b 1 e01c86527bf1ea0d

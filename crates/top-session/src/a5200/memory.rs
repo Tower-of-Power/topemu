@@ -516,7 +516,6 @@ impl A5200Session {
 
     fn mutated(&mut self, origin: MutationOrigin, kind: EntryKind) {
         self.integrity_gate.record_outside_write();
-        self.staging.recording = None;
         self.staging.ahead = None;
         if let Some(inspect) = &mut self.staging.inspect {
             inspect.invalidate_history();

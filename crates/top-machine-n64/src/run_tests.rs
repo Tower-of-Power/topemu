@@ -8,7 +8,7 @@ use top_core::Play;
 use top_state::StateHash;
 
 use super::*;
-use crate::testing::{ANSWER, COPY, COUNTER, FRAME_BUFFER, ORANGE, Program, busy, video};
+use crate::testing::{ANSWER, COPY, COUNTER, FRAME_BUFFER, ORANGE, Program, SENT, busy, video};
 use crate::{Boot, CONNECTOR, Stopped, button};
 
 const PORT: DevicePath = DevicePath::port(0);
@@ -337,4 +337,129 @@ fn the_host_plugs_and_unplugs() {
     assert_eq!(cycled.machine().save_bytes(), [3; 512]);
     assert_eq!(system.n64_set_save(&[3; 511]), Err(HostError::Size));
     assert_eq!(system.n64_set_reset(true), Err(HostError::NeedsBootRom));
+}
+
+fn si_frame(program: &mut Program, sent: u32, answer: u32, frame: &[u8]) {
+    let mut ram = [0u8; 64];
+    ram[..frame.len()].copy_from_slice(frame);
+    ram[0x3f] = 1;
+    for (offset, chunk) in (0u32..).zip(ram.chunks_exact(4)) {
+        let word = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        program.store(sent + offset * 4, word);
+    }
+    program.store(0x0480_0000, sent);
+    program.store(0x0480_0010, 0x1fc0_07c0);
+    program.wait(0x0480_0018, 3);
+    program.store(0x0480_0000, answer);
+    program.store(0x0480_0004, 0x1fc0_07c0);
+    program.wait(0x0480_0018, 3);
+}
+
+#[test]
+fn cartridge_clock_reads_sets_and_survives_state_round_trip() {
+    use top_time::civil::{Civil, CivilTime};
+
+    let initial = CivilTime::from_civil(&Civil {
+        year: 2024,
+        month: 2,
+        day: 29,
+        weekday: 0,
+        hour: 12,
+        minute: 34,
+        second: 56,
+    })
+    .unwrap();
+    let expected_initial = [0x56, 0x34, 0x92, 0x29, 0x04, 0x02, 0x24, 0x01];
+    let guest_set = [0x00, 0x00, 0x80, 0x01, 0x03, 0x01, 0x25, 0x01]; // 2025-01-01 00:00:00
+
+    let info_addr = ANSWER;
+    let read_addr = ANSWER + 0x40;
+    let set_addr = ANSWER + 0x80;
+    let mut program = Program::default();
+    // 1. Info (0x06) on channel 4.
+    si_frame(
+        &mut program,
+        SENT,
+        info_addr,
+        &[0, 0, 0, 0, 1, 3, 0x06, 0, 0, 0, 0xfe],
+    );
+    // 2. Read block 2 (0x07) on channel 4.
+    si_frame(
+        &mut program,
+        SENT + 0x100,
+        read_addr,
+        &[
+            0, 0, 0, 0, 2, 9, 0x07, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfe,
+        ],
+    );
+    // 3. Stop clock (block 0 byte 1 = 0x04).
+    si_frame(
+        &mut program,
+        SENT + 0x200,
+        set_addr,
+        &[
+            0, 0, 0, 0, 10, 1, 0x08, 0x00, 0x00, 0x04, 0, 0, 0, 0, 0, 0, 0, 0xfe,
+        ],
+    );
+    // 4. Write new time to block 2.
+    let mut write_time = [0u8; 18];
+    write_time[..8].copy_from_slice(&[0, 0, 0, 0, 10, 1, 0x08, 0x02]);
+    write_time[8..16].copy_from_slice(&guest_set);
+    write_time[17] = 0xfe;
+    si_frame(&mut program, SENT + 0x300, set_addr + 0x40, &write_time);
+    // 5. Start clock (block 0 byte 1 = 0x00).
+    si_frame(
+        &mut program,
+        SENT + 0x400,
+        set_addr + 0x80,
+        &[
+            0, 0, 0, 0, 10, 1, 0x08, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfe,
+        ],
+    );
+    program.idle();
+
+    let make_machine = |clock_start: CivilTime| {
+        let mut launch = program.launch();
+        launch.clock = true;
+        launch.clock_start = clock_start;
+        launch.clock_away = None;
+        let mut machine = Machine::new(launch).unwrap();
+        machine.board.ram.boot();
+        machine
+    };
+
+    let mut sys = N64::start(make_machine(initial), NonZeroU64::MIN).unwrap();
+    run_to(&mut sys, 20 * MILLISECOND);
+    let ram = sys.machine().board().ram.bytes();
+    assert_eq!(ram[info_addr as usize + 7..][..3], [0x00, 0x10, 0x00]);
+    assert_eq!(ram[read_addr as usize + 8..][..8], expected_initial);
+    assert_eq!(ram[read_addr as usize + 16], 0x00);
+    assert_eq!(ram[set_addr as usize + 16], 0x80);
+    assert_eq!(ram[set_addr as usize + 0x40 + 16], 0x80);
+    assert_eq!(ram[set_addr as usize + 0x80 + 16], 0x00);
+
+    let clock = sys.machine().cartridge_clock().unwrap();
+    assert_eq!(clock.time, guest_set);
+    assert_eq!(clock.date_writes(), 1);
+    assert!(!clock.stopped());
+
+    // Save state and load into a fresh console started with a different CivilTime.
+    let mut scratch = sys.state_scratch();
+    let (bytes, entries) = sys.n64_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = sys.n64_save_file(&mut file, &mut scratch).unwrap();
+
+    let mut fresh = N64::start(make_machine(CivilTime::Y2000), NonZeroU64::MIN).unwrap();
+    fresh
+        .n64_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    let loaded_clock = fresh.machine().cartridge_clock().unwrap();
+    assert_eq!(loaded_clock.time, guest_set);
+    assert_eq!(loaded_clock.date_writes(), 1);
+
+    // Advance past 1 full second (1000 ms) and confirm the guest clock ticks.
+    run_to(&mut fresh, 1_050 * MILLISECOND);
+    let after = fresh.machine().cartridge_clock().unwrap();
+    assert_eq!(after.time[0], 0x01);
+    assert_eq!(after.date_writes(), 1);
 }

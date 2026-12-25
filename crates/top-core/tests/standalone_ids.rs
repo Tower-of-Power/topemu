@@ -1938,11 +1938,22 @@ fn gba_multiboot_identity() {
 }
 
 #[test]
+fn gba_rtc_identity() {
+    use top_core::gba::gba_rtc_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_rtc_layout();
+    assert_eq!((tag, version), (*b"GBAK", 1));
+    assert_eq!(layout, 0x3239_3e07_05a6_4400);
+    file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 6));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 7));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1956,7 +1967,7 @@ fn gba_standalone_board_identity() {
             (*b"GBAV", 2),
             (*b"GBAS", 1),
             (*b"AGBP", 1),
-            (*b"GBAC", 1),
+            (*b"GBAC", 2),
             (*b"GBAF", 1),
             (*b"GBAI", 1),
             (*b"GBAR", 2)

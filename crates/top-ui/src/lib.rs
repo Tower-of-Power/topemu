@@ -5,6 +5,7 @@ pub mod achievements;
 pub mod adjust;
 mod bridge;
 pub mod calibration;
+pub mod console_memory;
 pub mod console_panel;
 pub mod debugger;
 pub mod design;
