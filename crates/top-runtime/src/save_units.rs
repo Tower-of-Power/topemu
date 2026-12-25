@@ -13,7 +13,8 @@
 //!    [`choice_key`]. A value that cannot be read stops the start.
 
 use std::{
-    fmt, fs, io,
+    fmt, fs,
+    io::{self, Read as _},
     path::{Path, PathBuf},
 };
 
@@ -111,7 +112,7 @@ impl Choice {
             Some(text) => parse(text).map(Self::Unit).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("{text:?} names no memory card"),
+                    format!("{text:?} is no unit for a slot"),
                 )
             }),
         }
@@ -163,20 +164,24 @@ pub fn read(saves: &Path, unit: &Unit) -> io::Result<Option<Vec<u8>>> {
         .as_ref()
         .ok_or(io::ErrorKind::Unsupported)?;
     let path = saves.join(name);
-    // The length first: a file of the player's can be any.
-    match fs::metadata(&path) {
-        Ok(file) if file.len() == unit.first.len() as u64 => read_optional(&path),
-        Ok(file) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            ImportError::Size {
-                found: file.len(),
-                expected: unit.first.len() as u64,
-            },
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+    read_exactly(&path, unit.first.len() as u64).map_err(|error| at_path(&path, error))
+}
+
+fn read_exactly(path: &Path, expected: u64) -> io::Result<Option<Vec<u8>>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    // One byte more shows that it is too long, whatever its length is.
+    let mut bytes = Vec::new();
+    file.take(expected + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 == expected {
+        return Ok(Some(bytes));
     }
-    .map_err(|error| at_path(&path, error))
+    let found = fs::metadata(path)?.len();
+    let size = ImportError::Size { found, expected };
+    Err(io::Error::new(io::ErrorKind::InvalidData, size))
 }
 
 /// The ids of the units of one kind that have a file in the folder of saves, in
@@ -264,7 +269,7 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Size { found, expected } => {
-                write!(f, "the file has {found} bytes and the card has {expected}")
+                write!(f, "the file has {found} bytes and needs {expected}")
             }
             Self::Io(error) => error.fmt(f),
         }

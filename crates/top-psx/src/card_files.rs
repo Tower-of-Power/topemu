@@ -218,6 +218,11 @@ mod tests {
             ]
         );
         assert_eq!(free_blocks(&card), 9);
+        // A state of four bytes with a right checksum.
+        entry(&mut card, 9, 0x51, 0xffff, b"WIDE");
+        card[9 * FRAME_LEN + 1] = 1;
+        seal(&mut card, 9);
+        assert_eq!(files(&card).count(), 3);
         // No contents make it fail.
         assert!(files(&[0xff; CARD_LEN]).next().is_none());
         assert_eq!(free_blocks(&[0xff; CARD_LEN]), 0);

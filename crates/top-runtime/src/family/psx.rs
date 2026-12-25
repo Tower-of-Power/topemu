@@ -128,6 +128,8 @@ impl FamilyRuntime for PlayStation {
 
 #[cfg(test)]
 mod tests {
+    use top_host_api::{CoreSession as _, HostEvent, HostEventKind};
+
     use super::*;
     use crate::{
         family::{check_ports, check_saves, check_unit_slots},
@@ -140,6 +142,24 @@ mod tests {
         assert_eq!(check_ports(PORTS, &session.session), Ok(()));
         assert_eq!(check_saves("psx", SAVES), Ok(()));
         assert_eq!(check_unit_slots(SLOTS, SAVES), Ok(()));
+        // The session takes the unit that the list names.
+        let mut console = crate::launch::psx::tests::session();
+        for (unit, slot) in (1..).zip(SLOTS) {
+            let session = &mut console.session;
+            let image = session.saves().shelve(vec![0; CARD_LEN].into());
+            let mut send = |kind| session.push_event(HostEvent { at: None, kind });
+            let path = slot.at.at;
+            assert_eq!(send(HostEventKind::Attach { path, device: 0 }), Ok(()));
+            let insert = HostEventKind::Insert {
+                path,
+                device: slot.device,
+                medium: [unit; 32],
+                image,
+                protected: false,
+                away: 0,
+            };
+            assert_eq!(send(insert), Ok(()), "{}", slot.label);
+        }
         for slot in 0..2 {
             let id = top_session::psx::card_id(slot);
             assert_eq!(usize::from(id.decl), CARD);
