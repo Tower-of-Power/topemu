@@ -27,8 +27,11 @@
 //!    one. A dot without an origin takes a neutral ramp.
 //! 5. A frame that the debugger could stop in, and one that was drawn before
 //!    the option was on, has no origins. It is shown in the picture colour.
+//! 6. **Packs.** A pack ([`super::repaint`]) goes before the palette or the
+//!    automatic colours, which colour the rest. Its colours are meant for the light it
+//!    names, and behaviour 2 dims them against that.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::array;
 
 use top_core::vb::{
@@ -39,7 +42,7 @@ use top_core::vb::{
     },
 };
 
-use super::{HEIGHT, WIDTH};
+use super::{HEIGHT, WIDTH, colour_pack::ColourPack, repaint::Repaint};
 use crate::video::stereo::light::Shades;
 
 const DOTS: usize = WIDTH as usize;
@@ -134,6 +137,7 @@ pub(super) struct Colours {
     /// Worlds that have drawn a background since power-on, a bit each.
     seen: u32,
     extents: [Extent; WORLDS],
+    pack: Option<Box<Repaint>>,
 }
 
 impl Colours {
@@ -152,7 +156,21 @@ impl Colours {
             full: 0,
             seen: 0,
             extents: [Extent::default(); WORLDS],
+            pack: None,
         }
+    }
+
+    /// Use a pack from the next drawing pass on.
+    pub(super) fn use_pack(&mut self, pack: Option<ColourPack>) {
+        self.pack = pack.map(|pack| Box::new(Repaint::new(pack)));
+        // The pack has not seen the characters of these.
+        for drawn in &mut self.drawn {
+            drawn.whole = false;
+        }
+    }
+
+    pub(super) const fn has_pack(&self) -> bool {
+        self.pack.is_some()
     }
 
     /// Forget what was learned about the game.
@@ -163,6 +181,9 @@ impl Colours {
         self.extents = [Extent::default(); WORLDS];
         for drawn in &mut self.drawn {
             drawn.whole = false;
+        }
+        if let Some(pack) = &mut self.pack {
+            pack.power_on();
         }
     }
 
@@ -185,20 +206,30 @@ impl Colours {
             .all(|lit| lit.ready && self.drawn[lit.pair].whole)
     }
 
-    /// The origin of a dot on the display, if it still holds (behaviour 4)
-    /// and an opaque pixel drew it.
-    fn origin(&self, right: usize, at: usize) -> Option<(Origin, Placed)> {
+    /// The origin of a dot on the display, if it still holds (behaviour 4).
+    fn held(&self, right: usize, at: usize) -> Option<Origin> {
         let lit = &self.lit[right];
         let origin = self.drawn[lit.pair].eyes[right][at];
-        let holds = origin.level() == lit.levels[at] && origin.value() != 0;
-        holds.then_some(origin).zip(origin.placed())
+        (origin.level() == lit.levels[at]).then_some(origin)
     }
 
-    /// Learn from a finished frame which worlds the game uses and how large
-    /// they are.
+    /// The same, if an opaque pixel drew the dot.
+    fn origin(&self, right: usize, at: usize) -> Option<(Origin, Placed)> {
+        let origin = self.held(right, at)?;
+        let placed = origin.placed()?;
+        (origin.value() != 0).then_some((origin, placed))
+    }
+
+    /// Learn from a finished frame which worlds the game uses, how large they
+    /// are, and what the pack looks for.
     pub(super) fn survey(&mut self) {
         if !self.traced() {
             return;
+        }
+        if let Some(mut pack) = self.pack.take() {
+            let pairs = self.lit.each_ref().map(|lit| lit.pair);
+            pack.mark(pairs, |right, at| self.origin(right, at));
+            self.pack = Some(pack);
         }
         let mut bounds = [None::<[usize; 4]>; WORLDS];
         for right in 0..2 {
@@ -248,7 +279,8 @@ impl Colours {
         })
     }
 
-    /// Colour one eye. With `automatic`, by origin where there is one.
+    /// Colour one eye. With `automatic`, by origin where there is one, and
+    /// first of all by the pack if there is one.
     pub(super) fn paint(
         &self,
         right: bool,
@@ -265,7 +297,10 @@ impl Colours {
         } else {
             scheme.background()
         };
-        let full = u32::from(shades.of(self.full.into())).max(1);
+        let pack = self.pack.as_deref().filter(|_| self.traced());
+        let full = pack.map_or(self.full.into(), Repaint::reference);
+        let full = u32::from(shades.of(full)).max(1);
+        let mut painted = pack.map(|pack| pack.eye(right, lit.pair));
         let fades: Vec<u32> = lit
             .light
             .iter()
@@ -275,6 +310,14 @@ impl Colours {
         pixels.extend(lit.levels.iter().enumerate().map(|(at, &level)| {
             let column = at % DOTS;
             let light = lit.light[column][usize::from(level)];
+            // Level 0 has no light of its own and hides nothing.
+            if (level == 0 || light != 0)
+                && let Some(eye_paint) = &mut painted
+                && let Some(origin) = self.held(eye, at)
+                && let Some(colour) = eye_paint.colour(at, origin, |at| self.held(eye, at))
+            {
+                return mix(background, colour, fades[column]);
+            }
             let Some(drawn) = level.checked_sub(1).filter(|_| light != 0) else {
                 return background;
             };
@@ -335,8 +378,12 @@ pub(super) struct Origins<'a>(pub &'a mut Colours);
 impl Tap for Origins<'_> {
     const ORIGINS: bool = true;
 
-    fn pass(&mut self, pair: u8, _: &Vip) {
-        self.0.drawn[usize::from(pair & 1)].whole = true;
+    fn pass(&mut self, pair: u8, vip: &Vip) {
+        let pair = usize::from(pair & 1);
+        self.0.drawn[pair].whole = true;
+        if let Some(pack) = &mut self.0.pack {
+            pack.pass(pair, vip);
+        }
     }
 
     fn origins(&mut self, pair: u8, right: bool, block: u8, rows: &OriginBlock) {
