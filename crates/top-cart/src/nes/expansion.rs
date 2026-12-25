@@ -596,5 +596,5 @@
 //! # Provenance
 //!
 //! Stage 1 researcher `gpt-6.2-sol`, issue #740, epic #353. Zero vendor-source
-//! exposure. Hand off this spec and qualified test evidence to an independent
-//! Stage 2 implementer who does not consult the reference emulator source.
+//! exposure. Stage 2 implements from this spec and qualified test evidence. Its
+//! author may read the reference emulator source but copies nothing from it.

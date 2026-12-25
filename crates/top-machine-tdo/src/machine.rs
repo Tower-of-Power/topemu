@@ -38,12 +38,13 @@ use top_core::profile::{Hooks, Stage};
 use top_core::{Composition, Exec, Execution, Resource, ResourceTable, TableKind};
 
 pub(super) mod play;
+mod raster_access;
 mod system;
 
 pub(super) use system::{KEY, drive, finish_pcm, validate_target};
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-18/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 18;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-19/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 19;
 
 /// Behaviour epoch that states of a machine with `profile` carry.
 pub(super) const fn behaviour_epoch(profile: TdoExecutionProfile) -> u32 {
@@ -500,12 +501,13 @@ impl TdoMachine {
         }
     }
 
+    /// Returns whether the tick had FIFO activity.
     fn step_dspp_tick<D: super::debug::Tap>(
         &mut self,
         audws_falling: bool,
         debug: &mut D,
         hooks: impl Hooks,
-    ) {
+    ) -> bool {
         let _dspp = enter_dspp(hooks, &self.bus.dspp, 1);
         if D::ENABLED {
             debug.dspp_tick(self.bus.audio.dspp_next_tick);
@@ -520,12 +522,23 @@ impl TdoMachine {
             let rising = self.bus.dspp.fifo_errors() & !previous_errors;
             faults::fifo_faults(debug, self.bus.audio.dspp_next_tick, rising);
         }
+        let fifo_activity = events.fifo_activity;
         self.apply_dspp_events(events);
         self.bus.audio.dspp_next_tick = self
             .bus
             .audio
             .dspp_next_tick
             .saturating_add(self.bus.dspp_period);
+        fifo_activity
+    }
+
+    /// Shows the host the DSPP after ticks of its own.
+    fn show_dspp(&mut self, fifo_activity: bool) {
+        if fifo_activity {
+            self.bus.sync_dspp_to_clio();
+        } else {
+            self.bus.sync_dspp_run_to_clio();
+        }
     }
 
     fn apply_dspp_events(&mut self, events: top_dspp::TickEvents) {
@@ -552,12 +565,13 @@ impl TdoMachine {
         hooks: impl Hooks,
     ) {
         let mut stepped = false;
+        let mut fifo_activity = false;
         while self.bus.audio.dspp_next_tick < limit {
-            self.step_dspp_tick(false, debug, hooks);
+            fifo_activity |= self.step_dspp_tick(false, debug, hooks);
             stepped = true;
         }
         if stepped {
-            self.bus.sync_dspp_to_clio();
+            self.show_dspp(fifo_activity);
         }
     }
 
@@ -572,7 +586,7 @@ impl TdoMachine {
         let x25m_due = at == self.bus.audio.dspp_next_tick;
         if x25m_due {
             let audws_edge = audws_due && self.bus.clio.audout_enabled();
-            self.step_dspp_tick(audws_edge, debug, hooks);
+            let fifo_activity = self.step_dspp_tick(audws_edge, debug, hooks);
             if audws_due {
                 let sample = if self.bus.clio.audout_enabled() {
                     self.bus.dspp.peek_pcm()
@@ -582,7 +596,7 @@ impl TdoMachine {
                 let dac_period = self.bus.current_dac_period();
                 self.bus.audio.push_dac_sample(at, dac_period, sample);
             }
-            self.bus.sync_dspp_to_clio();
+            self.show_dspp(fifo_activity);
         } else if audws_due {
             if self.bus.clio.audout_enabled() {
                 if let Some(frame) = self.bus.dspp.audws_falling_edge() {
@@ -602,7 +616,7 @@ impl TdoMachine {
             };
             let dac_period = self.bus.current_dac_period();
             self.bus.audio.push_dac_sample(at, dac_period, sample);
-            self.bus.sync_dspp_to_clio();
+            self.show_dspp(false);
         }
     }
 
@@ -691,6 +705,7 @@ impl TdoMachine {
 
     /// Advance the PBUS wire, commit held PBUS, CLIO audio, or MADAM CEL DMA beats, and
     /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > MADAM CEL > fresh ARM60).
+    #[allow(clippy::too_many_lines)]
     fn service_dma<B: Exec, D: Tap, const PLAY: bool>(
         &mut self,
         run: &mut Execution<'_, B>,
@@ -843,7 +858,7 @@ impl TdoMachine {
         if self.bus.madam.state().cel_effect() != Some(at) {
             return;
         }
-        let hooks = run.exec.hooks();
+        let hooks = run.policy().hooks();
         let _cel = hooks.scope(Stage::TdoCel);
         hooks.work(Stage::TdoCel, 1);
         let mut fetch_words = [CelFetchWord { addr: 0, data: 0 }; MAX_CEL_FETCH_WORDS];
@@ -920,7 +935,7 @@ impl TdoMachine {
     }
 
     fn service_cel_internal<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
-        let _cel = enter(run.exec.hooks(), Stage::TdoCel, || {
+        let _cel = enter(run.policy().hooks(), Stage::TdoCel, || {
             let madam = self.bus.madam.state();
             matches!(madam.cel_phase(), CelPhase::SetupWait | CelPhase::EndCcb)
                 && at >= madam.cel_ready_at()
@@ -937,7 +952,7 @@ impl TdoMachine {
         if !self.bus.madam.cel_active() {
             return;
         }
-        let _cel = enter(run.exec.hooks(), Stage::TdoCel, || {
+        let _cel = enter(run.policy().hooks(), Stage::TdoCel, || {
             let madam = self.bus.madam.state();
             matches!(madam.cel_phase(), CelPhase::FetchCcb | CelPhase::ScanPixel)
                 && at >= madam.cel_ready_at()
@@ -1182,7 +1197,7 @@ impl TdoMachine {
             if events.pcsc {
                 self.bus.madam.on_pcsc();
                 if events.watchdog_reset {
-                    self.catch_up_dspp_before(at, debug, run.exec.hooks());
+                    self.catch_up_dspp_before(at, debug, run.policy().hooks());
                     self.apply_reset_at(at, true);
                 } else {
                     if events.field_end {
@@ -1406,7 +1421,7 @@ impl TdoMachine {
             if next >= horizon {
                 // Sync partial B-clock timer and DSPP counts strictly before the horizon.
                 self.advance_clio_timers_to(horizon, false);
-                self.catch_up_dspp_before(horizon, debug, run.exec.hooks());
+                self.catch_up_dspp_before(horizon, debug, run.policy().hooks());
                 return horizon;
             }
             let at = next.max(cursor);
@@ -1471,10 +1486,13 @@ impl TdoMachine {
                 false,
             );
             let at = if batch_arm {
-                self.run_play_window(run, debug, end)
+                let dspp_end = self.dspp_window_end::<X, D>(end, horizon);
+                self.run_play_window(run, debug, end, dspp_end)
             } else {
                 let end = end.min(self.next_arm_tick().unwrap_or(end).max(cursor));
-                self.run_dspp_window(end, run.exec.hooks()).unwrap_or(end)
+                let dspp_end = self.dspp_window_end::<X, D>(end, horizon);
+                self.run_dspp_window(dspp_end, run.policy().hooks())
+                    .unwrap_or(end)
             };
             if at >= horizon {
                 break;
@@ -1496,7 +1514,7 @@ impl TdoMachine {
             self.flush_scanline_before(horizon, video, &mut codes);
         }
         self.advance_clio_timers_to(horizon, false);
-        self.catch_up_dspp_before(horizon, debug, run.exec.hooks());
+        self.catch_up_dspp_before(horizon, debug, run.policy().hooks());
         horizon
     }
 
@@ -1606,20 +1624,25 @@ impl TdoMachine {
         run: &mut Execution<'_, X>,
         debug: &mut D,
         end: u64,
+        dspp_end: u64,
     ) -> u64 {
         // One mark for the window. The DSPP opens its own inside it.
-        let hooks = run.exec.hooks();
+        let hooks = run.policy().hooks();
         let _arm = hooks.scope(Stage::TdoArm);
         let inputs = self.arm_inputs();
         let dspp_start = self.bus.audio.dspp_next_tick;
         let mut issued = false;
+        let mut fifo_activity = false;
         let mut at = end;
         let mut arm_at = self.arm.now();
         loop {
-            // The DSPP issue phase precedes a tied CPU phase. The next
-            // device deadline itself is reserved for the full edge path.
-            let limit = arm_at.saturating_add(1).min(end);
+            // The DSPP issue phase precedes a tied CPU phase. The CPU phase
+            // of the next device deadline is reserved for the full edge path.
+            let limit = if arm_at < end { arm_at + 1 } else { dspp_end };
             if let Some(event_at) = self.advance_play_dspp(limit, &mut issued, hooks) {
+                // Only the last tick of a run can have FIFO activity, and it
+                // ends the run with an event.
+                fifo_activity = true;
                 at = event_at;
                 break;
             }
@@ -1634,21 +1657,41 @@ impl TdoMachine {
             }
             arm_at = next_arm;
         }
-        self.sync_dspp_window(dspp_start, issued);
+        self.sync_dspp_window(dspp_start, issued, fifo_activity);
         at
+    }
+
+    /// Tick up to which the DSPP may run before the devices are served at
+    /// `end`. Nothing served there ahead of the DSPP can touch it, so its own
+    /// tick at `end` joins the run, except beside an AUDWS edge or a reset. A
+    /// watchdog reset comes at a field end, so its whole field counts. A
+    /// listener is told of the signals of an edge in their order.
+    pub(super) fn dspp_window_end<X: Exec, D: super::debug::Tap>(
+        &self,
+        end: u64,
+        horizon: u64,
+    ) -> u64 {
+        let board = &self.bus.board;
+        let apart = X::OBSERVED
+            || D::ENABLED
+            || end >= horizon
+            || end == self.bus.audio.next_dac_tick
+            || board.pending_soft_reset && board.soft_reset_at <= end
+            || self.bus.clio.watchdog_due();
+        if apart { end } else { end + 1 }
     }
 
     fn run_dspp_window(&mut self, limit: u64, hooks: impl Hooks) -> Option<u64> {
         let start = self.bus.audio.dspp_next_tick;
         let mut issued = false;
         let event = self.advance_play_dspp(limit, &mut issued, hooks);
-        self.sync_dspp_window(start, issued);
+        self.sync_dspp_window(start, issued, event.is_some());
         event
     }
 
-    fn sync_dspp_window(&mut self, start: u64, issued: bool) {
+    fn sync_dspp_window(&mut self, start: u64, issued: bool, fifo_activity: bool) {
         if issued {
-            self.bus.sync_dspp_to_clio();
+            self.show_dspp(fifo_activity);
         } else if self.bus.audio.dspp_next_tick != start {
             self.bus.clio.sync_dspp_noise(self.bus.dspp.noise());
         }
@@ -1695,7 +1738,7 @@ impl TdoMachine {
             self.bus.pcm.record(frame);
         }
         if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
-            self.catch_up_dspp_before(at, debug, run.exec.hooks());
+            self.catch_up_dspp_before(at, debug, run.policy().hooks());
             self.apply_reset_at(at, false);
         }
         self.service_tray(at);
@@ -1729,7 +1772,7 @@ impl TdoMachine {
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
-        self.advance_dspp_and_audws(at, debug, run.exec.hooks());
+        self.advance_dspp_and_audws(at, debug, run.policy().hooks());
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
@@ -1787,7 +1830,7 @@ impl TdoMachine {
         debug: &mut D,
     ) {
         if self.next_arm_tick().is_some_and(|edge| edge <= at) {
-            let _arm = run.exec.hooks().scope(Stage::TdoArm);
+            let _arm = run.policy().hooks().scope(Stage::TdoArm);
             let inputs = self.arm_inputs();
             let _ = self.arm_phase::<X, D, FULL>(run, at, debug, &inputs);
         }
@@ -1997,8 +2040,18 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
         let end = grant.saturating_add(duration);
         let effect = end.saturating_sub(self.bus.bus_period).max(grant);
 
+        // Nothing can come between a local cycle of this turn and its effect.
+        let whole = MODE == TURN
+            && !Self::OBSERVED
+            && !(D::FAULTS || D::RAM_WRITES)
+            && effect < self.horizon
+            && matches!(
+                req.kind,
+                CycleKind::Read | CycleKind::Write | CycleKind::Fetch
+            )
+            && TdoBus::is_turn_local(req.kind, req.addr);
         self.bus.board.last_cycle_internal = false;
-        self.bus.board.in_flight_active = true;
+        self.bus.board.in_flight_active = !whole;
         self.bus.board.in_flight_seq = req.seq;
         self.bus.board.in_flight_kind = req.kind as u8;
         self.bus.board.in_flight_size = req.size as u8;
@@ -2012,6 +2065,25 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
         self.run
             .count(|c| c.masters[usize::from(ARM_MASTER_ID)].cycles += 1);
 
+        if whole {
+            let (data, status, _) = self.bus.apply_cpu_transfer(CpuTransfer {
+                kind: req.kind,
+                size: req.size,
+                addr: req.addr,
+                data: req.data,
+                privileged: meta.privileged,
+                effect_tick: effect,
+                cycle_end: end,
+            });
+            return Access::Done(Cycle {
+                grant,
+                sample: SampleAt::At(effect),
+                effect,
+                end,
+                data,
+                status,
+            });
+        }
         Access::Granted(Timing {
             grant,
             sample: SampleAt::At(effect),
@@ -2020,6 +2092,7 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn finish(&mut self, _master: MasterId, seq: u32) -> Finish {
         let b = self.bus.board;
         let Some((kind, size)) = self.due_cycle(seq) else {
@@ -2200,7 +2273,7 @@ impl<X: Exec, D: super::debug::Tap, const MODE: u8> Bus for TdoArmBus<'_, '_, X,
     }
 
     fn instruction_retired(&mut self, _: u64) {
-        self.run.exec.hooks().work(Stage::TdoArm, 1);
+        self.run.policy().hooks().work(Stage::TdoArm, 1);
     }
 
     fn boundary(&mut self, master: MasterId, at: u64, handler: Option<u32>, commit: u64) {
@@ -2687,14 +2760,7 @@ mod arbitration_tests {
             top_state::xxh64(seed, POLICY)
         });
         assert_eq!(TABLE.fingerprint(), legacy.fingerprint());
-        assert_eq!(
-            AUDIT_TABLE.fingerprint(),
-            ResourceTable {
-                audit: true,
-                ..legacy
-            }
-            .fingerprint()
-        );
+        assert_eq!(AUDIT_TABLE.fingerprint(), legacy.with_audit().fingerprint());
         assert!(TABLE.closed(7));
         assert_eq!(ARM_MASTER_ID, 0);
         assert_eq!(MADAM_SPORT_MASTER_ID, 3);

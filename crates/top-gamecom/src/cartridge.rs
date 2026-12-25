@@ -7,11 +7,58 @@ use alloc::boxed::Box;
 pub const ADDRESS_LINES: u32 = 21;
 /// The largest ROM a slot can address.
 pub const MAX_ROM_LEN: usize = 1 << ADDRESS_LINES;
-/// Where one flash-cartridge author saw the system look for the header
-/// \[7]. The author calls it a guess. The header fields, the icon and the
-/// check the firmware makes are U-4450; nothing in this crate reads a
-/// header yet.
-pub const HEADER_OFFSET_OBSERVED: usize = 0x4_0000;
+/// The one accepted length that is no power of two: 1.75 MiB \[11].
+pub const PARTIAL_ROM_LEN: usize = 0x1c_0000;
+/// Where a ROM of [`PARTIAL_ROM_LEN`] starts \[11]. The bank registers
+/// select the system ROM for the addresses below it.
+pub const PARTIAL_ROM_START: usize = MAX_ROM_LEN - PARTIAL_ROM_LEN;
+/// The cartridge address of the header (crate header, quirk 12).
+pub const HEADER_ADDRESS: usize = 0x4_0000;
+/// The length of the header in bytes.
+pub const HEADER_LEN: usize = 32;
+/// The mark at byte 5 of a header.
+pub const HEADER_MARK: [u8; 9] = *b"TigerDMGC";
+
+/// The fields of a cartridge header (crate header, quirk 12).
+///
+/// The hardware does not use it: the firmware reads it through the banked
+/// windows. It is here for a program that lists or checks cartridges.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct Header {
+    /// The address the firmware calls, in a banked window.
+    pub entry: u16,
+    /// The 16 KiB bank of the ROM that holds the icon.
+    pub icon_bank: u8,
+    /// The left column of the 64 x 64 icon in that bank's picture.
+    pub icon_x: u8,
+    /// The top row of the icon.
+    pub icon_y: u8,
+    /// The title, nine characters.
+    pub title: [u8; 9],
+    /// The number that tells one program from another.
+    pub id: u16,
+}
+
+impl Header {
+    /// Read the fields, or `None` without the mark. The other fixed bytes
+    /// are not checked: which of them the firmware needs is U-4450.
+    #[must_use]
+    pub fn parse(bytes: &[u8; HEADER_LEN]) -> Option<Self> {
+        if bytes[5..14] != HEADER_MARK {
+            return None;
+        }
+        let mut title = [0; 9];
+        title.copy_from_slice(&bytes[17..26]);
+        Some(Self {
+            entry: u16::from_be_bytes([bytes[2], bytes[3]]),
+            icon_bank: bytes[14],
+            icon_x: bytes[15],
+            icon_y: bytes[16],
+            title,
+            id: u16::from_be_bytes([bytes[26], bytes[27]]),
+        })
+    }
+}
 
 /// Why a ROM image is refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -20,7 +67,7 @@ pub enum CartridgeError {
     Empty,
     /// The image is larger than the slot can address.
     TooLarge(usize),
-    /// The length is not a power of two, so the wiring of the upper
+    /// The length is neither a power of two nor [`PARTIAL_ROM_LEN`], so the wiring of the upper
     /// address lines cannot be derived from it.
     NotPowerOfTwo(usize),
 }
@@ -29,15 +76,14 @@ pub enum CartridgeError {
 #[derive(Clone, Debug)]
 pub struct Cartridge {
     rom: Box<[u8]>,
-    mask: usize,
 }
 
 impl Cartridge {
     /// Wrap a ROM image.
     ///
     /// # Errors
-    /// Refuses an empty image, one above 2 MiB and a length that is not a
-    /// power of two.
+    /// Refuses an empty image, one above 2 MiB and a length that is
+    /// neither a power of two nor [`PARTIAL_ROM_LEN`].
     pub fn new(rom: Box<[u8]>) -> Result<Self, CartridgeError> {
         let len = rom.len();
         if len == 0 {
@@ -46,10 +92,16 @@ impl Cartridge {
         if len > MAX_ROM_LEN {
             return Err(CartridgeError::TooLarge(len));
         }
-        if !len.is_power_of_two() {
+        if !len.is_power_of_two() && len != PARTIAL_ROM_LEN {
             return Err(CartridgeError::NotPowerOfTwo(len));
         }
-        Ok(Self { rom, mask: len - 1 })
+        Ok(Self { rom })
+    }
+
+    /// The ROM image.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
     }
 
     /// The length of the ROM in bytes.
@@ -64,12 +116,30 @@ impl Cartridge {
         self.rom.is_empty()
     }
 
+    /// The header, or `None` when the ROM has no marked header at
+    /// [`HEADER_ADDRESS`]. A ROM of 256 KiB or less repeats, so its first
+    /// bytes answer there.
+    #[must_use]
+    pub fn header(&self) -> Option<Header> {
+        Header::parse(&core::array::from_fn(|offset| {
+            self.read(HEADER_ADDRESS + offset)
+        }))
+    }
+
     /// The byte at a cartridge address.
     ///
     /// A ROM smaller than the address space leaves its upper address
-    /// lines unconnected, so its content repeats \[7].
+    /// lines unconnected, so its content repeats \[7]. Below a ROM of
+    /// [`PARTIAL_ROM_LEN`] nothing answers; `FFh` is `inferred`.
     #[must_use]
     pub fn read(&self, address: usize) -> u8 {
-        self.rom[address & self.mask]
+        let address = address % MAX_ROM_LEN;
+        if self.rom.len() == PARTIAL_ROM_LEN {
+            address
+                .checked_sub(PARTIAL_ROM_START)
+                .map_or(0xff, |offset| self.rom[offset])
+        } else {
+            self.rom[address % self.rom.len()]
+        }
     }
 }

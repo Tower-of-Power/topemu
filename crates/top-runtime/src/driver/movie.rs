@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Recording and playing a movie in the driver of a single game (ADR-0042
 //! §2.10). A turn is a complete field.
+use top_session::{GuardError, slot_file, xxh64};
 use top_workbench::{
     ANCHOR_INTERVAL, BenchFile, BenchIdentity, BenchMovie, Cue, InputRouter, LAW_REVISION,
     Manifest, Mark, MovieStart, PlacedSeat, Player, Position, Record, Recorder, Route, SeatClock,
     SeatImage, SeatManifest, SeatState,
 };
 
-use super::*;
+use super::{Cheats, Command, CommandError, Driver, Event, HostEvent, Reply, StateError};
 use crate::movie::{
-    self, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, check_digests,
+    self, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, Turn, check_digests,
 };
 
 /// A cue of the player that the driver carries out before the turn.
@@ -41,12 +42,12 @@ impl Driver<'_> {
             self.go_live();
         }
         match (&self.movie.deck, door) {
-            (Deck::Idle, _) => Ok(()),
-            (Deck::Recording(_), Door::Event) if self.movie.turn_open => {
+            (Deck::Idle, _) | (_, Door::Back) => Ok(()),
+            (Deck::Recording(_), Door::Event) if self.movie.turn_open() => {
                 Err(MovieRefusal::InsideField)
             }
             (Deck::Recording(_), Door::Event | Door::Write) => {
-                if !self.movie.turn_open {
+                if !self.movie.turn_open() {
                     self.anchor_if_due();
                 }
                 Ok(())
@@ -81,7 +82,7 @@ impl Driver<'_> {
         };
         let refusals = [
             (!self.movie.idle(), MovieRefusal::Active),
-            (self.movie.turn_open, MovieRefusal::InsideField),
+            (self.movie.turn_open(), MovieRefusal::InsideField),
             (self.meganet.is_some(), MovieRefusal::OutsideLine),
             (cheats, MovieRefusal::Cheats),
             // The flag stays, so a later write could not be seen.
@@ -151,6 +152,8 @@ impl Driver<'_> {
             Recorder::new(manifest, start, ANCHOR_INTERVAL).map_err(MovieRefusal::Defect)?;
         recorder.anchor(marks, None).map_err(MovieRefusal::Defect)?;
         self.movie.begin(Deck::Recording(Box::new(recorder)));
+        // What ran before the movie is out of its reach.
+        self.configure_rewind();
         Ok(())
     }
 
@@ -177,7 +180,7 @@ impl Driver<'_> {
             Deck::Idle => Err(MovieRefusal::Idle),
             Deck::Recording(recorder) => {
                 // Inside a field there is no state of a position to hash.
-                let marks = if self.movie.turn_open {
+                let marks = if self.movie.turn_open() {
                     None
                 } else {
                     self.marks().ok()
@@ -230,7 +233,105 @@ impl Driver<'_> {
             ended: false,
             diverged: None,
         })));
+        self.configure_rewind();
         Ok(())
+    }
+
+    /// Load a state file. During a movie it must be one that was saved on its
+    /// timeline, and the movie goes on from there.
+    pub(super) fn load_state(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
+        let refused = |error| CommandError::Load(GuardError::Load(error));
+        let slot = crate::slot::open(bytes).map_err(refused)?;
+        let bytes = slot_file(&slot).map_err(refused)?;
+        let thumb = top_session::inspect_slot(&slot, &mut top_session::Directory::new(128))
+            .ok()
+            .map(|info| info.thumbnail_rgb.to_vec());
+        let Some(movie) = self.movie.movie() else {
+            self.load_file(bytes)?;
+            self.loaded_thumb = thumb;
+            self.after_load();
+            return Ok(());
+        };
+        // Known before the machine is touched.
+        let file = Some(xxh64(0, bytes));
+        let anchor = movie.anchors.iter().rev().find(|a| a.saved == file);
+        let Some(anchor) = anchor.cloned() else {
+            return Err(MovieRefusal::OffTimeline.into());
+        };
+        if self.movie.turn_open() {
+            return Err(MovieRefusal::InsideField.into());
+        }
+        let before = crate::session::checkpoint(&mut *self.session).map_err(MovieRefusal::Hash)?;
+        self.load_file(bytes)?;
+        self.after_load();
+        let same = self.marks().is_ok_and(|live| {
+            let place = |mark: &Mark| (mark.edge, mark.state);
+            let expected = anchor.seats.iter().map(|mark| mark.as_ref().map(place));
+            expected.eq(live.iter().map(|mark| mark.as_ref().map(place)))
+        });
+        if !same || !self.movie.move_to(anchor.at) {
+            crate::session::restore(&mut *self.session, &before).map_err(CommandError::Load)?;
+            self.loaded_thumb = None;
+            self.after_load();
+            self.configure_rewind();
+            return Err(MovieRefusal::OffTimeline.into());
+        }
+        self.follow_movie_cheats();
+        // The history before the load is of another stretch of the timeline.
+        self.configure_rewind();
+        self.loaded_thumb = thumb;
+        Ok(())
+    }
+
+    /// After going back: the cheats are those of the place in the log. The
+    /// state does not hold them. An equal set is not sent again, because that
+    /// clears the rewind history of some sessions.
+    pub(super) fn follow_movie_cheats(&mut self) {
+        let Some(patches) = self.movie.cheats() else {
+            return;
+        };
+        let same = match &self.cheats {
+            None => patches.is_empty(),
+            Some(Cheats::Patches(live)) => *live == patches,
+            // No movie holds such a list, and none starts with one.
+            Some(Cheats::Gba(_)) => true,
+        };
+        if !same {
+            self.session.set_cheats(patches.clone());
+            self.cheats = Some(Cheats::Patches(patches));
+        }
+    }
+
+    fn load_file(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
+        if self.pce_save_dir.is_some() {
+            self.load_pce_file(bytes)
+        } else {
+            self.session.load_user(bytes).map_err(CommandError::Load)
+        }
+    }
+
+    /// Save a state. A recording remembers the session's file, so that it can go
+    /// back to it. The label and picture around the file are not part of that.
+    pub(super) fn save_state(&mut self, label: &str) -> Result<Reply, CommandError> {
+        let marks = if self.movie.recorder().is_some() && !self.movie.turn_open() {
+            self.marks().ok()
+        } else {
+            None
+        };
+        let bytes = self.session.save_user(label).map_err(CommandError::State)?;
+        if let (Some(marks), Some(recorder)) = (marks, self.movie.recorder())
+            && let Err(error) = recorder.anchor(marks, Some(xxh64(0, &bytes)))
+        {
+            crate::diagnostic_log(&format!("movie anchor: {error:?}"));
+        }
+        crate::session::listable_with_thumb(
+            &mut *self.session,
+            label,
+            bytes,
+            self.loaded_thumb.as_deref(),
+        )
+        .map(Reply::State)
+        .map_err(CommandError::State)
     }
 
     /// Whether the machine is the movie's (V1). True if it is, but for the law,
@@ -275,7 +376,7 @@ impl Driver<'_> {
         let Deck::Playing(playback) = &self.movie.deck else {
             return Err(MovieRefusal::Idle);
         };
-        if self.movie.turn_open {
+        if self.movie.turn_open() {
             return Err(MovieRefusal::InsideField);
         }
         if playback.unchecked {
@@ -299,6 +400,7 @@ impl Driver<'_> {
         let recorder =
             Recorder::resume(movie, at, ANCHOR_INTERVAL).map_err(MovieRefusal::Defect)?;
         self.movie.begin(Deck::Recording(Box::new(recorder)));
+        self.configure_rewind();
         Ok(())
     }
 
@@ -344,7 +446,8 @@ impl Driver<'_> {
     /// Before a field runs: write the anchor that is due, or feed the machine
     /// the records of this turn. False if the playback paused here instead.
     pub(super) fn begin_turn(&mut self) -> bool {
-        if self.movie.idle() || self.movie.turn_open {
+        self.movie.resume();
+        if self.movie.idle() || self.movie.turn_open() {
             return true;
         }
         if self.movie.ended() {
@@ -406,9 +509,9 @@ impl Driver<'_> {
     /// After a run: whether the field is complete, which ends the turn.
     pub(super) fn end_turn(&mut self, complete: bool) {
         self.movie.fresh = false;
-        self.movie.turn_open = !complete;
-        if complete && let Some(recorder) = self.movie.recorder() {
-            recorder.end_turn();
+        self.movie.turn = if complete { Turn::Complete } else { Turn::Open };
+        if complete {
+            self.movie.end_turn();
         }
     }
 }

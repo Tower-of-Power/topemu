@@ -854,6 +854,47 @@ fn an_edit_stops_a_pending_step_and_changes_what_runs() {
 }
 
 #[test]
+fn a_freeze_arms_the_probe_and_a_search_does_not() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,
+        MemorySearchSignedness, MemorySearchWidth,
+    };
+
+    let mut session = session();
+    let mut pcm = Audio::default();
+    assert!(!session.probe().unwrap().armed());
+    let request = MemorySearchRequest {
+        space: PROGRAM_RAM,
+        address: 0x10_0000,
+        len: 32,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Little,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    session
+        .probe()
+        .unwrap()
+        .memory_search_start(request)
+        .unwrap();
+    assert!(session.probe().unwrap().memory_search_page(0, 1).is_ok());
+    assert!(!session.probe().unwrap().armed());
+
+    let id = session
+        .probe()
+        .unwrap()
+        .add_freeze(PROGRAM_RAM, 0x10_0000, 1)
+        .unwrap();
+    assert!(session.probe().unwrap().armed());
+    debug_field(&mut session, &mut pcm);
+    assert!(session.probe().unwrap().armed());
+    session.probe().unwrap().remove_freeze(id).unwrap();
+    assert!(!session.probe().unwrap().armed());
+}
+
+#[test]
 fn freezes_hold_bytes_at_field_ends_and_memory_search_feeds_them() {
     let mut session = session();
     let mut pcm = Audio::default();
@@ -1995,6 +2036,21 @@ fn ym2610_panel_mute_and_solo_leave_canonical_pcm_and_digests_unchanged() {
     assert_eq!(view.adpcm_a.master_level, 0x3f);
     assert_eq!(view.adpcm_a.voices[0].start_addr, 0);
     assert_eq!(view.adpcm_a.voices[0].end_addr, 0xff);
+}
+
+#[test]
+fn a_held_68000_arms_the_probe_until_it_is_released() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    assert!(!session.probe().unwrap().armed());
+    let probe = session.probe().unwrap();
+    probe.ym2610_set_hold_68000(true).unwrap();
+    assert!(probe.armed());
+    debug_field(&mut session, &mut pcm);
+    let probe = session.probe().unwrap();
+    assert!(probe.armed());
+    probe.ym2610_set_hold_68000(false).unwrap();
+    assert!(!probe.armed());
 }
 
 #[test]

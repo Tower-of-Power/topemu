@@ -67,7 +67,7 @@ in machine identity. These are identification fingerprints. [Board] note 8,
 | `jag-console-boot` | Stubulator '93 / developer | 131,072 | `8377ff6c6527721e2e7f8458314d782925ce4590` | `e60277bb` |
 | `jag-console-boot` | Stubulator '94 / developer | 131,072 | `4f87982b6e16072e58a5653a3f763c8b4b3bffcc` | `8d15dbc6` |
 | `jag-console-boot` | User-supplied open boot ROM (budboot class), optional explicit replacement on `cart` | 131,072 | No stock hash. Bind the exact user file's SHA-256 at explicit selection. | — |
-| `jag-console-boot` | TopEmu open boot ROM, built from `firmware/jag-open` and carried by TopEmu | 131,072 | `da184f5dd04f80267bfd50eb1fb211ca04159bdd` | — |
+| `jag-console-boot` | TopEmu open boot ROM, built from `firmware/jag-open` and carried by TopEmu | 131,072 | `3b40a1dd29970ca56a07356a2a0dc11f2e0eab3a` | — |
 | `jag-cd-expansion` | Retail CD BIOS | 262,144 | `73883e7a6e9b132452436f7ab1aeaeb0776428e5` | `687068d5` |
 | `jag-cd-expansion` | Developer CD BIOS | 262,144 | `d61b7b5912118f114ef00cf44966a5ef62e455a5` | `55a0669c` |
 | `jag-jerry-wave` | Jerry's internal read-only wave ROM | 4,096 | `58117e11fd6478c521fbd3fdbe157f39567552f0` | `7a25ee5b` |
@@ -84,10 +84,23 @@ slice. Track actual firmware and hardware pairings under U-2864.
 
 The TopEmu open boot ROM (amended 2026-12-23) needs no file. It is an
 explicit choice on `cart` with its own console class and image hash in the
-machine identity. Automatic selection never picks it, a cartridge that
+machine identity. Automatic selection never picks it, with the one
+exception below. A cartridge that
 fails under one ROM is never retried under another, and `cd` refuses it.
 It takes no sideloads. Its integrity claims have their own refusal, so
 qualifying a stock row later does not admit it. The wave ROM stays required.
+
+The exception (amended 2026-12-25, #4457) is a cartridge image without its
+boot header, the first 8 KiB. No stock retail ROM can start it, because the
+block they check is missing, and it is the common catalogue format of
+retail cartridges. Choose its boot ROM before power-on in this order: the
+game's own setting, if that ROM can start the image; a development boot ROM
+that is at hand, which takes it as a sideload; otherwise the TopEmu open
+boot ROM, which starts it as a cartridge whose header area is erased. This
+replaces a refusal, never a stock ROM that could have run. The launch
+status and the log name the ROM. Hardcore mode refuses these images under
+every ROM. An executable has no such fallback: it needs the ready point of
+a development ROM.
 
 Reject missing, mismatched and ambiguous required files before reset.
 Include profile, role, requested image, expected length and accepted
@@ -320,6 +333,9 @@ the timed work entered from Play.
   cause: the video event, a peripheral deadline, a bus or blitter
   deadline, or a processor that ended its budget early. Every edge runs
   one whole board step.
+- Batch stops count each GPU and DSP batch by why it returned to the
+  board: its clock limit, code outside quiet memory, the core's own
+  control registers, a local device, the shared bus, or an interrupt.
 
 `--blitter-fallback-stats` prints just the blitter counters. The totals
 live outside savestates and persist through restore. A restore clears
@@ -473,7 +489,7 @@ corresponding serializers land, with identity goldens in
 | `JJRY` / `[4]` | Timer and UART state, JINTCTRL/DINT delivery, SSI shift/holding registers, pins, divider, word clock ownership and next edge. Wave backing stays external. |
 | `JPRT` / `[5]`, `JCRT` / `[6]` | Port topology, input/row latch, rotary/mouse armed state and queues. Cart/timing selection and Microwire command/write-enable/busy state. Cart EEPROM memory key 16. |
 | `JBUT` / `[7]`, `JDRV` / `[7,1]` | CD board selection, Butch command/reply handshake, FIFO and subcode, IRQs, serial route, tray, media generation, staged sector and pending drives/seek deadlines. Drive memory key 16 for staged sector data. |
-| `JSKB` / `[6,1]` | Only with a Skunkboard: mode, reset latch, bank, controller address, flash command step, lock and running operation. Memory keys 16 and 17 for its flash, saved as changes against the image, and its controller RAM. |
+| `JSKB` / `[6,1]` | Only with a Skunkboard: mode, reset latch, bank, controller address, flash command step, lock and running operation. Version 2 adds the poll of a connected computer, present only when the launch declares one. Memory keys 16 and 17 for its flash, saved as changes against the image, and its controller RAM. |
 | `JGDV` / `[6,2]` | Only with a GameDrive: page banks, write enable, link and handshake lines, packet position, running exchange and the stand-in GDBIOS port. Memory key 16 for its 16 MiB, saved as changes against the image. |
 | `JNVM` / `[7,2]` | Separate CD EEPROM and optional Memory Track flash command, page/sector staging, busy/poll and pending completion. Memory keys 16 and 17 for CD EEPROM and Memory Track flash. |
 | `JAUD` / `[8]` | Resampler, partial interval coverage, held pair, accumulators and next canonical index. |

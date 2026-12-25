@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# Debugger panels (ADR-0013/0014) read probe listings/symbols; the Music mode
+# module edits the top-music model (ADR-0018 D1).
+[crates.top-ui]
+deps = ["top-cheats", "top-families", "top-gfx", "top-host-api", "top-i18n", "top-music", "top-probe"]
+test_only_deps = ["top-session", "top-systems", "top-test-pattern"]

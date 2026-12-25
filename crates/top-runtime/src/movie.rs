@@ -6,13 +6,11 @@ mod deck;
 use std::fmt;
 
 use sha2::{Digest as _, Sha256};
-use top_host_api::{
-    EnhancementClass,
-    wire::{Entry, EntryKind},
-};
+use top_host_api::{entry_binds, wire::Entry};
+pub use top_workbench::{BenchMovie, Divergence, FileError, Outcome};
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatManifest};
 
-pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, door};
+pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, door, patches};
 pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus};
 
 use crate::{RuntimeSession, session::Inspected};
@@ -215,22 +213,10 @@ fn first_difference<'a, T: PartialEq>(movie: &'a [T], live: &'a [T]) -> Option<&
     movie.get(at).or_else(|| live.get(at))
 }
 
-/// Whether an entry of this class changes the guest and so binds a replay.
-#[must_use]
-pub const fn binds(class: EnhancementClass) -> bool {
-    matches!(
-        class,
-        EnhancementClass::Content
-            | EnhancementClass::Configuration
-            | EnhancementClass::MachineAltering
-    )
-}
-
-/// A content patch is not compared: its result is a medium, which is.
 fn compare_entries(movie: &[Entry], live: &[Entry]) -> Result<(), Mismatch> {
     let missing = |from: &[Entry], other: &[Entry]| {
         from.iter()
-            .filter(|entry| binds(entry.class) && entry.kind != EntryKind::ContentPatch)
+            .filter(|entry| entry_binds(entry))
             .find(|entry| !other.contains(entry))
             .map(|entry| entry.id.clone())
     };
@@ -279,12 +265,102 @@ mod tests {
                 movie
                     .entries
                     .iter()
-                    .find(|entry| binds(entry.class))
+                    .find(|entry| entry_binds(entry))
                     .unwrap()
                     .id
                     .clone()
             ))
         );
+    }
+
+    /// ADR-0069 M2.
+    #[test]
+    fn two_dates_are_one_seat_of_a_bench_and_two_starts_of_a_movie() {
+        use top_host_api::clock::{CivilTime, ClockSource, ClockStart};
+        let seat = |now, away| {
+            let start = ClockStart {
+                source: ClockSource::Host,
+                now: CivilTime::new(now).unwrap(),
+                away: vec![("cartridge".into(), away)],
+            };
+            let mut seat = row();
+            seat.consoles[0].boot.extend(start.to_boot());
+            seat
+        };
+        let first = seat(1_000, 0);
+        for (other, key) in [
+            (seat(90_000, 0), "clock.start"),
+            (seat(1_000, 5), "clock.away.cartridge"),
+        ] {
+            assert_eq!(seat_identity(&first), seat_identity(&other));
+            let mismatch = Mismatch::Boot(key.into());
+            assert_eq!(compare(&first, &other), Err(mismatch));
+        }
+        // The option binds in a movie too.
+        let mut fixed = seat(1_000, 0);
+        fixed.entries.push(Entry {
+            id: "gba.rtc".into(),
+            ..first
+                .entries
+                .iter()
+                .find(|e| entry_binds(e))
+                .unwrap()
+                .clone()
+        });
+        assert_eq!(seat_identity(&first), seat_identity(&fixed));
+        let mismatch = Mismatch::Entry("gba.rtc".into());
+        assert_eq!(compare(&first, &fixed), Err(mismatch));
+        // A console without a clock has the identity that it had.
+        assert_eq!(seat_identity(&first), seat_identity(&row()));
+    }
+
+    /// `ContentId::digest` has its own vectors (ADR-0066 K3) and does not
+    /// follow this format. If a new container version changes the encoding,
+    /// this test goes and the vectors stay.
+    #[test]
+    fn a_content_list_is_encoded_like_the_media_of_a_movie() {
+        use top_content::{ContentId, MediumId, MediumScheme, Profile};
+        let rows = [
+            ("cartridge", MediumScheme::Sha256, [1; 32], 5),
+            ("disc", MediumScheme::Fingerprint, [2; 32], 1 << 40),
+        ];
+        let profile = Profile::from_key("sega.mcd").unwrap();
+        let content = ContentId {
+            profile,
+            media: rows
+                .map(|(role, scheme, digest, size)| MediumId {
+                    role: role.into(),
+                    scheme,
+                    digest,
+                    size,
+                })
+                .into(),
+        };
+        let mut seat = row();
+        seat.consoles = vec![top_workbench::Console {
+            media: rows
+                .map(|(role, scheme, digest, size)| top_workbench::Medium {
+                    role: role.into(),
+                    scheme: match scheme {
+                        MediumScheme::Sha256 => top_workbench::DigestScheme::Sha256,
+                        MediumScheme::Fingerprint => top_workbench::DigestScheme::Fingerprint,
+                    },
+                    digest,
+                    size,
+                })
+                .into(),
+            ..top_workbench::Console::default()
+        }];
+        let movie = seat.media_bytes();
+        // The movie adds the length of an empty firmware list.
+        let media = movie.strip_suffix(&[0; 8]).unwrap();
+        let key = profile.key();
+        let mut sha = Sha256::new();
+        sha.update(b"topemu/content/v1\0");
+        sha.update((key.len() as u64).to_be_bytes());
+        sha.update(key);
+        sha.update(media);
+        assert_eq!(content.digest(), <[u8; 32]>::from(sha.finalize()));
     }
 
     #[test]
@@ -294,23 +370,34 @@ mod tests {
         let entry = live
             .entries
             .iter_mut()
-            .find(|entry| !binds(entry.class))
+            .find(|entry| !entry_binds(entry))
             .unwrap();
         entry.value = "another".into();
         assert_eq!(compare(&movie, &live), Ok(()));
     }
 
+    /// ADR-0043 §6.2: how a side got the image does not matter.
     #[test]
-    fn a_patched_image_and_its_result_are_the_same_medium() {
-        let movie = SeatManifest {
-            entries: vec![top_host_api::patch_entry(0, vec![[1; 32], [2; 32]])],
-            ..row()
+    fn an_overlay_and_a_patched_file_with_one_result_are_the_same_seat() {
+        let patched = |index, value: &str, digests| Entry {
+            value: value.into(),
+            ..top_host_api::patch_entry(index, digests)
         };
-        let live = SeatManifest {
-            entries: Vec::new(),
-            ..row()
+        let seat = |content: &[Entry]| {
+            seat_manifest(&mut crate::tests::native(None), "md", content).unwrap()
         };
-        assert_eq!(compare(&movie, &live), Ok(()));
-        assert_eq!(compare(&live, &movie), Ok(()));
+        let result: [u8; 32] = row().consoles[0].media[0].digest;
+        let overlay = seat(&[
+            patched(0, "first.pack 1.0", vec![[1; 32], [2; 32], [3; 32]]),
+            patched(1, "second.pack 2.1", vec![[3; 32], [4; 32], result]),
+        ]);
+        let file = seat(&[patched(0, "", vec![[1; 32], [5; 32], result])]);
+        let finished = seat(&[]);
+        for (a, b) in [(&overlay, &file), (&file, &finished), (&finished, &overlay)] {
+            assert_ne!(a.entries, b.entries);
+            assert_eq!(seat_identity(a), seat_identity(b));
+            assert_eq!(compare(a, b), Ok(()));
+            assert_eq!(compare(b, a), Ok(()));
+        }
     }
 }

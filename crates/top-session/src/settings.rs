@@ -20,7 +20,7 @@ use top_host_api::{
 use crate::{
     DacProfile, MEASURED, NativeSession, PLACEHOLDER,
     md::md_port,
-    video::anaglyph::{Anaglyph, Colour, EyeOrder},
+    video::stereo::{Anaglyph, Colour, EyeOrder},
 };
 
 // The settings labels are short; the status bar uses the registry titles.
@@ -1028,7 +1028,7 @@ impl MdSettings {
                 .provenance
                 != top_core::cartridge::Provenance::SaveDisabled
         {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         let mut session = NativeSession::configured(system, settings);
@@ -1057,12 +1057,10 @@ impl MdSettings {
         let options = settings.load_options(modem.bytes(), Format::Raw, board)?;
         let mut system = System::load_xband(board, modem, game, tmss, options, instance)?;
         if let Some(save) = saves.modem {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         if let Some(save) = saves.game {
-            system
-                .import_xband_game_save(save)
-                .map_err(MdLoadError::Cartridge)?;
+            system.import_xband_game_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured(system, settings))
@@ -1106,7 +1104,7 @@ impl MdSettings {
             .install_megasd_audio(content.toc, content.tracks)
             .map_err(MdLoadError::Cartridge)?;
         if let Some(save) = content.save {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured(system, settings))
@@ -1222,7 +1220,7 @@ impl MdSettings {
         let image = crate::Image::load(bytes, format).map_err(MdLoadError::Image)?;
         let mut system = System::load_cartridge(board, image, tmss, options, firmware, instance)?;
         if let Some(save) = save {
-            system.import_save(save).map_err(MdLoadError::Cartridge)?;
+            system.import_save(save)?;
         }
         settings.configure_ports(&mut system)?;
         Ok(NativeSession::configured_s32x(system, settings))
@@ -1625,6 +1623,9 @@ impl OptionSet for MdSettings {
         to: &str,
     ) -> Vec<(&str, alloc::string::String)> {
         audio::dependent_edits(key, from, to)
+    }
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        key == crate::S32X_VIDEO_VIEW_KEY
     }
     /// "Automatic" names the region the host read from the game, once a game
     /// has been examined.
@@ -2959,6 +2960,16 @@ mod tests {
             schema.filter(|def| def.key.starts_with("HACK-")).count()
         };
         assert_eq!((hacks(&sc), hacks(&sg)), (1, 0));
+    }
+
+    #[test]
+    fn only_the_32x_view_redraws_the_held_picture() {
+        let md = MdSettings::default();
+        assert!(md.redraws_held_picture(crate::S32X_VIDEO_VIEW_KEY));
+        // The view is not a row of the schema: the desktop has a control for it.
+        for row in md.schema() {
+            assert!(!md.redraws_held_picture(&row.key), "{}", row.key);
+        }
     }
 
     #[test]

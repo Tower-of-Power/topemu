@@ -638,6 +638,19 @@ chooses its sidecar variant. After S5, the standalone Mega CD may use the same
 path, which removes the "combined or not" branches (`core/exec.rs:2669-2703`).
 That changes formatted trace witnesses and is optional.
 
+**Note, 2026-12-24 (#3541).** The receipts part of this section exists as a
+public door of the kernel; the rest does not.
+
+- A composition declares `Composition::SECOND_DOMAIN` and
+  `Composition::joint_order`. `JointReceipts` carries the announcements and the
+  interrupt acceptances of both domains from one stoppable run to the next. The
+  loops of the Mega CD and the 32X CD use it.
+- The live probes of the second domain stay private until step 7:
+  `cd_observation_clock`, `install_cd`, `CdEvents`, the translation of slots to
+  combined ids and the cross-domain hit filter.
+- A composition has at most one second reference domain. A family with more
+  independent oscillators puts them on one common grid (ruling on #3063).
+
 ## 3. Alternatives considered
 
 | | A. Type parameter for every slot | B. Closed enum for every slot | C. Registry of hand-written compositions (today) | **Chosen: two levels** |
@@ -717,6 +730,13 @@ Ordering with the kernel programme (the guardian's call):
   `MachineAccess`, and the pass primitives or `run_stoppable` of
   `crates/top-core/src/run.rs`, as the kernel programme lands them), so the
   driver is converted once and not four times.
+- **As built (2026-12-24)**: step 6 kept the four `Shape::enter` functions.
+  They are thin assemblies over the shared units and merge, the outcome §6
+  allows for; one generic nest was not forced on the three loops. The
+  ownership conversion came after step 6, in its own pull request. The
+  stoppable runs of the Mega CD and the 32X CD, and their probe of the
+  secondary 68000, use the joint receipts of #3541 and otherwise keep kernel
+  access. The live probe of the second domain comes with step 7 (#3690).
 - **After step 6**: 6b, then step 7 with the kernel thread, then the
   relocation into `top-machine-md`, then steps 8 and 9.
 - **Bench first.** Where step 8 and the split-screen bench (ADR-0040) touch

@@ -30,10 +30,9 @@
 //!    A field run in the speculative phase leaves the timeline speculative until
 //!    the host restores a state: nothing after it is a save source, as for the
 //!    Neo Geo CD card.
-//! 4. **Host clock.** The session never reads a clock. The anchor of a
-//!    confirmed image is whatever the host last supplied
-//!    ([`NgpSession::set_anchor`]), and a boot's RTC inputs arrive in
-//!    [`NgpBoot::rtc`].
+//! 4. **Host clock.** The session never reads a clock. The host supplies its
+//!    time for each confirmed image ([`NgpSession::set_anchor`]), and where the
+//!    console's clock starts arrives in [`NgpBoot::clock`] (ADR-0069).
 //! 5. **Integrity.** A claim is entered at the cold-boot cut with stock
 //!    firmware, a qualified geometry, no cheats and (except for Verify) a
 //!    prescribed clock. It then refuses rewind, run-ahead, state loads and
@@ -107,17 +106,20 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
-    DeviceFault, Diagnostic, Effect, EffectKind, EnhancementClass, EventError, ExecutionPhase,
-    FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, Message, MessageLevel, MessageTarget, MessageType,
-    OptionCategory, OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat, PortDevice,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut, VideoStandard,
+    DeviceFault, DevicePath, Diagnostic, Effect, EffectKind, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, Message, MessageLevel,
+    MessageTarget, MessageType, OptionCategory, OptionDef, OptionSet, OptionValue, Parity,
+    PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+    SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource, StateToken,
+    StopReason, Time, VideoOut, VideoStandard,
+    clock::{ClockAct, ClockChoice, ClockOrigin, ClockReading, ClockValue},
+    controls::admit_path,
 };
 
 use crate::{
     FrameDigests, IntegrityClaim, Pcm, PortChange, PortMovie,
-    ngp_saves::{Confirmed, NgpSaves, NgpStart, OpenError, RtcChoice, open, open_factory},
+    ngp_saves::{Confirmed, NgpSaves, NgpStart, OpenError, boot_clock, open, open_factory},
     state::Buffer,
     system::stopped,
 };
@@ -288,13 +290,23 @@ pub struct NgpBoot<'a> {
     /// optional HLE BIOS enhancement (requires a cartridge).
     pub bios: Option<Box<[u8]>>,
     pub cartridge: Option<Cartridge>,
-    pub rtc: RtcChoice,
+    /// Where the console's clock starts.
+    pub clock: ClockChoice,
     /// What the store holds, or `None` for a session with no durable saves.
     pub loaded: Option<&'a Loaded>,
     /// Boot a virgin console profile and keep the cartridge's save.
     pub factory: bool,
     /// The caller assigns a distinct instance to each live machine lineage.
     pub instance: NonZeroU64,
+}
+
+/// What a recording holds at one cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovieInput<I> {
+    /// An input for the queue of the board.
+    Board(I),
+    /// The player changed the clock (ADR-0069 A5).
+    Clock(ClockAct),
 }
 
 /// One accepted input of a recording.
@@ -304,7 +316,7 @@ pub struct NgpMovieEntry {
     pub cut: Time,
     /// The tick the input takes effect at.
     pub at: Time,
-    pub input: Input,
+    pub input: MovieInput<Input>,
 }
 
 /// An input recording: the File checkpoint of the start, the boot and flash
@@ -352,7 +364,10 @@ impl NgpMovie {
                 core::cmp::Ordering::Less => return Err(EventError::Past),
                 core::cmp::Ordering::Greater => break,
                 core::cmp::Ordering::Equal => {
-                    session.accept_input(entry.at, entry.input)?;
+                    match entry.input {
+                        MovieInput::Board(input) => session.accept_input(entry.at, input)?,
+                        MovieInput::Clock(act) => session.change_clock(act)?,
+                    }
                     *cursor += 1;
                 }
             }
@@ -492,6 +507,7 @@ pub struct NgpSession {
     digests: Option<FrameDigests>,
     next_index: u64,
     saves: Option<NgpSaves>,
+    clock_origin: Option<ClockOrigin>,
     anchor: u64,
     warnings: Vec<Warning>,
     confirmable: Option<Time>,
@@ -527,26 +543,27 @@ impl NgpSession {
             model,
             bios,
             cartridge,
-            rtc,
+            clock,
             loaded,
             factory,
             instance,
         } = boot;
-        let anchor = match rtc {
-            RtcChoice::Host { now, .. } => now,
-            RtcChoice::Fixed(_) => 0,
+        let anchor = match clock {
+            ClockChoice::Host(host) => host.utc,
+            ClockChoice::Fixed(_) | ClockChoice::Entered(_) => 0,
         };
-        let (mut system, saves, warnings) = if let Some(loaded) = loaded {
+        let (mut system, saves, origin, warnings) = if let Some(loaded) = loaded {
             let opened = if factory {
-                open_factory(model, cartridge.as_ref(), loaded, rtc)
+                open_factory(model, cartridge.as_ref(), loaded, clock)
             } else {
-                open(model, cartridge.as_ref(), loaded, rtc)
+                open(model, cartridge.as_ref(), loaded, clock)
             }
             .map_err(NgpBootError::Open)?;
             let NgpStart {
                 start,
                 flash,
                 saves,
+                clock: origin,
                 warnings,
             } = opened;
             let system = if let Some(bios) = bios {
@@ -556,16 +573,10 @@ impl NgpSession {
                 System::ngp_boot_hle_saved(model, cartridge, &start, flash.as_ref(), instance)
             }
             .map_err(NgpBootError::Boot)?;
-            (system, Some(saves), warnings)
+            (system, Some(saves), origin, warnings)
         } else {
-            let inputs = match rtc {
-                RtcChoice::Fixed(seed) => Inputs::fixed(seed),
-                RtcChoice::Host { calendar, .. } => Inputs::host(calendar, 0),
-            };
-            let start = Start {
-                rtc: inputs,
-                profile: None,
-            };
+            let (rtc, origin) = boot_clock(clock, None);
+            let start = Start { rtc, profile: None };
             let system = if let Some(bios) = bios {
                 System::ngp_boot(model, bios, cartridge, &start, instance)
             } else {
@@ -573,7 +584,7 @@ impl NgpSession {
                 System::ngp_boot_hle(model, cartridge, &start, instance)
             }
             .map_err(NgpBootError::Boot)?;
-            (system, None, Vec::new())
+            (system, None, origin, Vec::new())
         };
         // Before the session captures anything, so that a cold-boot claim and
         // every state of this machine include the press.
@@ -590,6 +601,7 @@ impl NgpSession {
         }
         let mut session = Self::from_system(system);
         session.saves = saves;
+        session.clock_origin = Some(origin);
         session.anchor = anchor;
         session.warnings = warnings;
         Ok(session)
@@ -629,6 +641,7 @@ impl NgpSession {
             digests: None,
             next_index: 0,
             saves: None,
+            clock_origin: None,
             anchor: 0,
             warnings: Vec::new(),
             confirmable: None,
@@ -693,8 +706,8 @@ impl NgpSession {
         core::mem::take(&mut self.warnings)
     }
 
-    /// The host time of the next confirmed image, in seconds since the Unix
-    /// epoch. It is host metadata: the machine never sees it.
+    /// The host's time now, in seconds since the Unix epoch, for the next
+    /// confirmed image. It is host metadata: the machine never sees it.
     pub const fn set_anchor(&mut self, seconds: u64) {
         self.anchor = seconds;
     }
@@ -712,6 +725,19 @@ impl NgpSession {
     #[must_use]
     pub const fn replay_identity(&self) -> &NgpReplayIdentity {
         &self.identity
+    }
+
+    /// The clock of the console, for the player.
+    #[must_use]
+    pub fn clock_reading(&self) -> ClockReading {
+        let calendar = self.system.ngp_rtc_view().calendar;
+        let [year, month, day, hour, minute, second, _] =
+            calendar.map(|bcd| (bcd >> 4) * 10 + (bcd & 15));
+        ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: self.clock_origin,
+            value: ClockValue::date(2000 + u16::from(year), month, day, [hour, minute, second]),
+        }
     }
 
     /// The board the session resolved.
@@ -784,6 +810,17 @@ impl NgpSession {
 
     fn accept_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
         self.system.submit_ngp(at, input).map_err(event_error)?;
+        self.accepted(at, MovieInput::Board(input));
+        Ok(())
+    }
+
+    fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
+        self.system.ngp_change_clock(act).map_err(event_error)?;
+        self.accepted(self.system.cut(), MovieInput::Clock(act));
+        Ok(())
+    }
+
+    fn accepted(&mut self, at: Time, input: MovieInput<Input>) {
         // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
         if let Some(movie) = &mut self.movie {
@@ -793,7 +830,6 @@ impl NgpSession {
                 input,
             });
         }
-        Ok(())
     }
 
     /// Close the console from the frontend at the next accepted cut: fence
@@ -1078,6 +1114,9 @@ impl NgpSession {
         // follow its earlier events.
         self.movie = None;
         self.port_movie = None;
+        if let Some(saves) = &mut self.saves {
+            saves.follow_clock(&self.system, self.anchor);
+        }
         self.system.debug().note_timeline_changed();
     }
 
@@ -1388,6 +1427,16 @@ impl CoreSession for NgpSession {
             }
             HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.press_power(),
             HostEventKind::Reset(ResetKind::Soft) => self.soft_reset(at),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), ev.at, path)?;
+                if self.claim.is_some() {
+                    return Err(EventError::Refused);
+                }
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                self.change_clock(act)
+            }
             _ => Err(EventError::Unsupported),
         }
     }
@@ -1399,15 +1448,12 @@ impl CoreSession for NgpSession {
     ) -> RunOutcome {
         let retained = ctl.phase == ExecutionPhase::Retained;
         if retained {
-            self.checkpoint_rewind();
+            self.open_rewind();
         }
         let result = self.advance_field(ctl, out.audio);
         let done = result == RunOutcome::FrameDone && retained;
-        if done {
-            self.checkpoint_rewind();
-            if let Some(notice) = self.take_save_notice() {
-                out.effects.stage(notice);
-            }
+        if done && let Some(notice) = self.take_save_notice() {
+            out.effects.stage(notice);
         }
         let predicted = ctl.video
             && done

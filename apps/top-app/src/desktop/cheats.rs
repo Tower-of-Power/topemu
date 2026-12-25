@@ -28,8 +28,8 @@ use top_runtime::input::InputProvider;
 
 /// The cheat system for a console family, when it has one. The 32X
 /// and Mega CD run their codes on the Mega Drive side. A linked Game Gear
-/// pair, the Neo Geo CD and the Jaguar have no cheat engine yet.
-fn cheat_system(family: Family) -> Option<System> {
+/// pair has no cheat engine yet.
+pub(super) fn cheat_system(family: Family) -> Option<System> {
     match family {
         Family::MegaDrive | Family::S32x => Some(System::MegaDrive),
         Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
@@ -44,10 +44,12 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::NeoGeo => Some(System::NeoGeo),
         Family::NeoGeoPocket | Family::NeoGeoPocketColor => Some(System::NeoGeoPocket),
         Family::Atari8Bit => Some(System::AtariXegs),
+        Family::Odyssey2 => Some(System::Odyssey2),
         Family::Nes | Family::Fds => Some(System::Nes),
         Family::Atari2600 => Some(System::Atari2600),
         Family::Atari7800 => Some(System::Atari7800),
-        Family::NeoGeoCd | Family::Jaguar => None,
+        // No code format of the family is known here.
+        _ => None,
     }
 }
 
@@ -92,7 +94,7 @@ struct StoredCheat {
     extra: std::collections::BTreeMap<String, toml::Value>,
 }
 
-fn sha1_key(value: &str) -> Option<[u8; 20]> {
+pub(super) fn sha1_key(value: &str) -> Option<[u8; 20]> {
     if value.len() != 40 {
         return None;
     }
@@ -751,8 +753,11 @@ mod tests {
             (Family::Fds, Some(System::Nes)),
             (Family::Atari2600, Some(System::Atari2600)),
             (Family::Atari7800, Some(System::Atari7800)),
+            (Family::Odyssey2, Some(System::Odyssey2)),
             (Family::NeoGeoCd, None),
             (Family::Jaguar, None),
+            (Family::Coleco, None),
+            (Family::Odyssey, None),
         ] {
             assert_eq!(cheat_system(family), system, "{family:?}");
         }

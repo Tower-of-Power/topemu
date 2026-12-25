@@ -173,7 +173,6 @@ use self::{
     ereader::{ReaderState, Swipe},
     flash::Flash,
     gpio::{Gpio, GpioRegister},
-    rtc::Rtc,
     sensors::SensorState,
     video_pak::RegisterWrite,
 };
@@ -317,6 +316,7 @@ pub enum CartError {
 
 /// The `GBAC` scalar record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[retired(4)]
 pub struct CartScalars {
     #[id(1)]
     gpio: Gpio,
@@ -324,19 +324,16 @@ pub struct CartScalars {
     flash: Flash,
     #[id(3)]
     eeprom: Eeprom,
-    #[id(4)]
-    rtc: Rtc,
 }
 
 impl CartScalars {
-    /// The record of an empty slot: power-on latches and no calendar.
+    /// The record of an empty slot: power-on latches.
     #[must_use]
     pub fn empty_slot() -> Self {
         Self {
             gpio: Gpio::COLD,
             flash: Flash::COLD,
             eeprom: Eeprom::COLD,
-            rtc: Rtc::COLD,
         }
     }
 
@@ -352,7 +349,7 @@ impl CartScalars {
     /// Rejects values the chips cannot latch.
     pub fn validate(&self, save: SaveHardware) -> Result<(), StateError> {
         let banks = flash_chip(save).map_or(1, |(_, banks)| banks);
-        if self.gpio.valid() && self.flash.valid(banks) && self.eeprom.valid() && self.rtc.valid() {
+        if self.gpio.valid() && self.flash.valid(banks) && self.eeprom.valid() {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
@@ -486,11 +483,6 @@ impl Cartridge {
                 gpio: Gpio::COLD,
                 flash: Flash::COLD,
                 eeprom: Eeprom::COLD,
-                rtc: if has_rtc {
-                    Rtc::new(cold.rtc)
-                } else {
-                    Rtc::COLD
-                },
             },
             video_pak: wiring.video_pak.then(VideoPakState::cold),
             sensors: wiring.has_sensors().then(SensorState::cold),
@@ -553,13 +545,10 @@ impl Cartridge {
         self.backup.as_ref().map_or(&[], MemBlock::bytes)
     }
 
-    /// The running calendar, on boards with an RTC.
+    /// Whether the board wires an external S-3511A RTC behind GPIO.
     #[must_use]
-    pub fn rtc_at(&self, at: GbaCut) -> Option<RtcSeed> {
-        self.wiring
-            .gpio
-            .filter(|gpio| gpio.rtc)
-            .map(|_| self.scalars.rtc.now(at))
+    pub const fn has_rtc(&self) -> bool {
+        matches!(self.wiring.gpio, Some(gpio) if gpio.rtc)
     }
 
     /// EEPROM size suggested by the last DMA3 command frame. It can
@@ -569,12 +558,12 @@ impl Cartridge {
         self.eeprom_hint
     }
 
-    /// Console reset. Backup contents and the battery calendar survive.
+    /// Console reset. Backup contents survive; the owner deselects any
+    /// external RTC beside the cartridge.
     pub fn reset(&mut self) {
         self.scalars.gpio = Gpio::COLD;
         self.scalars.flash = Flash::COLD;
         self.scalars.eeprom.reset();
-        self.scalars.rtc.deselect();
         if let Some(pak) = &mut self.video_pak {
             *pak = VideoPakState::cold();
         }
@@ -646,12 +635,12 @@ impl Cartridge {
             .map(|(wiring, register)| (register, wiring))
     }
 
-    fn gpio_drive(&self) -> u8 {
+    fn gpio_drive(&self, rtc_sio: bool) -> u8 {
         let sensors = self
             .sensors
             .as_ref()
             .map_or(0, |sensors| sensors.drive(self.wiring.sensor_pins()));
-        self.scalars.rtc.drive() | sensors
+        (u8::from(rtc_sio) << 1) | sensors
     }
 
     /// The canonical address of an overlay patch inside the image.
@@ -763,6 +752,20 @@ impl Cartridge {
 
     /// One committed 16-bit ROM-space beat.
     pub fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
+        self.rom_beat_with_rtc(at, beat, op, || false)
+    }
+
+    /// One committed 16-bit ROM-space beat, calling `rtc_sio` only when a
+    /// `GPIO_DATA` read with reads enabled hits an RTC-fitted board. On a
+    /// GPIO data or direction write on an RTC-fitted board, the returned
+    /// [`CartSignals::rtc_pins`] carries the new output pin levels.
+    pub fn rom_beat_with_rtc(
+        &mut self,
+        at: GbaCut,
+        beat: PakBeat,
+        op: RomOp,
+        rtc_sio: impl FnOnce() -> bool,
+    ) -> CartAccess<u16> {
         let mut signals = self.advance(at);
         let offset = bus_offset(beat.halfword_addr);
         if beat.window == PakWindow::Ws2
@@ -782,7 +785,12 @@ impl Cartridge {
             },
             RomOp::Read => match self.gpio_register(offset) {
                 Some((register, wiring)) if self.scalars.gpio.read_enabled() => {
-                    let driven = self.gpio_drive();
+                    let sio = if register == GpioRegister::Data && wiring.rtc {
+                        rtc_sio()
+                    } else {
+                        false
+                    };
+                    let driven = self.gpio_drive(sio);
                     self.scalars.gpio.read(register, driven, wiring.readback)
                 }
                 _ => self.rom_halfword(offset),
@@ -802,7 +810,7 @@ impl Cartridge {
                     if register != GpioRegister::Control {
                         let after = self.scalars.gpio.pins();
                         if wiring.rtc {
-                            signals.game_pak_irq |= self.scalars.rtc.pins(at, after);
+                            signals.rtc_pins = Some(after);
                         }
                         let pins = self.wiring.sensor_pins();
                         if let Some(sensors) = &mut self.sensors {
@@ -890,6 +898,12 @@ impl Cartridge {
     /// bit, sampling pins or settling a write.
     #[must_use]
     pub fn peek_rom(&self, at: GbaCut, halfword_addr: u32) -> u16 {
+        self.peek_rom_with_rtc(at, halfword_addr, false)
+    }
+
+    /// Like [`Self::peek_rom`], supplying the external RTC's driven SIO bit.
+    #[must_use]
+    pub fn peek_rom_with_rtc(&self, at: GbaCut, halfword_addr: u32, rtc_sio: bool) -> u16 {
         let offset = bus_offset(halfword_addr);
         if (halfword_addr << 1) & 0x0e00_0000 == 0x0c00_0000
             && let Some(value) = self
@@ -908,9 +922,10 @@ impl Cartridge {
         }
         match self.gpio_register(offset) {
             Some((register, wiring)) if self.scalars.gpio.read_enabled() => {
+                let sio = register == GpioRegister::Data && wiring.rtc && rtc_sio;
                 self.scalars
                     .gpio
-                    .peek(register, self.gpio_drive(), wiring.readback)
+                    .peek(register, self.gpio_drive(sio), wiring.readback)
             }
             _ => self.rom_halfword(offset),
         }
@@ -921,7 +936,7 @@ impl Stateful for Cartridge {
     type Scalars = CartScalars;
     type Config = CartWiring;
     const CHUNK: [u8; 4] = *b"GBAC";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &CartWiring {
         &self.wiring

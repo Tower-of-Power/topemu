@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
 //! End-to-end verification of the generalized debugger workspace against a synthetic
 //! 32-bit big-endian dual-CPU (`RISC32` + `DSPP`) `Probe` mock with custom physical spaces.
+//!
+//! `TOP_UI_DUMP=<dir>` writes the flame graph test's frame there as a PNG, for a
+//! person who wants to look at it.
 
 use egui::{
     Role,
     accesskit::{Action, ActionRequest, Node, NodeId, TreeId, TreeUpdate},
 };
+use top_gfx::{GfxBackend, PresentRequest, ReadTarget, SurfaceConfig, Vsync, reference::Reference};
 use top_host_api::{
     AddressSpace, AppliedWrite, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry,
     LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement,
     MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationChange, MutationOrigin,
-    Probe, ProfileAddress, ProfileCost, ProfileCpu, ProfileFunction, ProfileLoss, ProfilePc,
-    ProfilerView, Register, RegisterPoke, Rule, RuleId, RuleSelector, SourceId, StepUnit, Time,
-    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TranscriptEntry, TranscriptView,
-    WorkspaceCommand, WriterOrigin,
+    OdysseyLatches, OdysseyLevel, OdysseyProbeExt, OdysseySignalView, OdysseySpot, OdysseySpotView,
+    Probe, ProfileAddress, ProfileCallNode, ProfileCallTree, ProfileCost, ProfileCpu,
+    ProfileFunction, ProfileLoss, ProfilePc, ProfilerView, Register, RegisterPoke, Rule, RuleId,
+    RuleSelector, SourceId, StepUnit, Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    TranscriptEntry, TranscriptView, WorkspaceCommand, WriterOrigin,
 };
 use top_session::{PhysicalCdl, PhysicalCdlSpace, PhysicalMemorySearch, PhysicalWriters};
 use top_ui::{
-    Key, Modifiers, UiBridge, UiEvent, UiInput,
+    Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
     debugger::{Command, Debugger},
 };
 
@@ -65,6 +70,8 @@ const SPACES: [(AddressSpace, &str); 5] = [
 ];
 
 struct SyntheticRiscProbe {
+    cpus: &'static [DebugCpu],
+    odyssey: Option<OdysseySignalView>,
     dram: Vec<u8>,
     vram: Vec<u8>,
     rom: Vec<u8>,
@@ -136,6 +143,8 @@ impl SyntheticRiscProbe {
         writers.retain(Time::md(65));
 
         Self {
+            cpus: &CPUS,
+            odyssey: None,
             dram,
             vram,
             rom,
@@ -216,7 +225,11 @@ impl SyntheticRiscProbe {
 
 impl Probe for SyntheticRiscProbe {
     fn cpus(&self) -> &[DebugCpu] {
-        &CPUS
+        self.cpus
+    }
+
+    fn odyssey_ext(&self) -> Option<&dyn OdysseyProbeExt> {
+        self.odyssey.as_ref().map(|_| self as &dyn OdysseyProbeExt)
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
@@ -877,7 +890,7 @@ impl Probe for SyntheticRiscProbe {
             }],
             resets: 0,
             loss: ProfileLoss::default(),
-            ..ProfileCpu::default()
+            calls: call_tree(),
         };
         let dspp_cpu = ProfileCpu {
             total: ProfileCost {
@@ -931,6 +944,12 @@ impl Probe for SyntheticRiscProbe {
         }
         self.profiler_epoch += 1;
         Ok(())
+    }
+}
+
+impl OdysseyProbeExt for SyntheticRiscProbe {
+    fn odyssey_signals(&self) -> Result<OdysseySignalView, DebugError> {
+        self.odyssey.clone().ok_or(DebugError::Unavailable)
     }
 }
 
@@ -993,19 +1012,60 @@ impl Tree {
     }
 }
 
+/// `entry` calls `update` and `draw`; `draw` calls one function without a label.
+fn call_tree() -> ProfileCallTree {
+    let node = |parent, pc, symbol: Option<&str>, ticks| ProfileCallNode {
+        parent,
+        entry: ProfileAddress { pc, bank: None },
+        symbol: symbol.map(Into::into),
+        entries: 1,
+        self_cost: ProfileCost {
+            executions: 1,
+            ticks,
+        },
+    };
+    ProfileCallTree {
+        nodes: vec![
+            node(None, 0x8000_1000, Some("entry"), 16),
+            node(Some(0), 0x8000_2000, Some("update"), 24),
+            node(Some(0), 0x8000_3000, Some("draw"), 8),
+            node(Some(2), 0x8000_4000, None, 48),
+        ],
+        ..ProfileCallTree::default()
+    }
+}
+
+/// Paints the frames of one test and keeps the last one. Font textures come as
+/// changes, so every frame is painted.
+#[derive(Default)]
+struct Camera {
+    painter: Painter,
+    backend: Reference,
+    shots: u32,
+    pixels: Vec<u8>,
+}
+
+impl Camera {
+    fn write(&self, dir: &std::path::Path, name: &str) {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), SIZE[0], SIZE[1]);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&self.pixels).unwrap();
+    }
+}
+
 #[derive(Default)]
 struct Harness {
     bridge: UiBridge,
     workspace: Debugger,
     tick: u32,
+    camera: Option<Camera>,
 }
 
 impl Harness {
-    fn frame(
-        &mut self,
-        probe: &mut SyntheticRiscProbe,
-        events: impl IntoIterator<Item = UiEvent>,
-    ) -> Tree {
+    fn frame(&mut self, probe: &mut dyn Probe, events: impl IntoIterator<Item = UiEvent>) -> Tree {
         self.tick += 1;
         let mut view = self.workspace.view_request().capture(probe);
         self.workspace.accept_tools(&mut view);
@@ -1024,6 +1084,36 @@ impl Harness {
                 }
             },
         );
+        if let Some(camera) = &mut self.camera {
+            if camera.shots == 0 {
+                camera
+                    .backend
+                    .configure_surface(&SurfaceConfig { size: SIZE })
+                    .unwrap();
+            }
+            camera.shots += 1;
+            let mut frame = camera.backend.begin_frame().unwrap();
+            camera
+                .painter
+                .paint(
+                    &mut camera.backend,
+                    &mut frame,
+                    out.pixels_per_point,
+                    std::mem::take(&mut out.textures),
+                    &out.meshes,
+                    |msg| panic!("{msg}"),
+                )
+                .unwrap();
+            camera
+                .backend
+                .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+                .unwrap();
+            camera.pixels = vec![0; SIZE[0] as usize * SIZE[1] as usize * 4];
+            camera
+                .backend
+                .read_back(ReadTarget::Composed, &mut camera.pixels)
+                .unwrap();
+        }
         out.textures.clear();
         if let Some(cmd) = command {
             self.workspace.dispatch(probe, &cmd).unwrap();
@@ -1033,7 +1123,7 @@ impl Harness {
         }
     }
 
-    fn click(&mut self, probe: &mut SyntheticRiscProbe, tree: &Tree, label: &str) -> Tree {
+    fn click(&mut self, probe: &mut dyn Probe, tree: &Tree, label: &str) -> Tree {
         let (id, _) = tree.find_clickable(label);
         self.frame(probe, [Tree::click_event(id)]);
         self.frame(probe, [])
@@ -1041,7 +1131,7 @@ impl Harness {
 
     fn memory_frame(
         &mut self,
-        probe: &mut SyntheticRiscProbe,
+        probe: &mut dyn Probe,
         events: impl IntoIterator<Item = UiEvent>,
     ) -> Tree {
         self.tick += 1;
@@ -1067,7 +1157,7 @@ impl Harness {
 
     fn memory_click(
         &mut self,
-        probe: &mut SyntheticRiscProbe,
+        probe: &mut dyn Probe,
         tree: &Tree,
         role: Role,
         label: &str,
@@ -1176,6 +1266,140 @@ fn cpu_context_selector_registers_listing_and_32bit_breakpoints() {
     assert!(dspp.contains_substring("DSPP $0200  mix_tick  00 01"));
     assert!(dspp.contains_substring("ACC  BEEF"));
     assert!(dspp.contains_substring("0200  mix_tick  00 01  MAC R0, R1"));
+}
+
+#[test]
+fn a_machine_without_a_processor_opens_the_debugger_and_its_memory() {
+    let mut probe = SyntheticRiscProbe::new();
+    probe.cpus = &[];
+    let mut harness = Harness::default();
+    harness.workspace.open_memory_window();
+    harness.frame(&mut probe, []);
+    let state = harness.frame(&mut probe, []);
+    assert!(state.contains_substring("This machine has no processor."));
+    assert_eq!(harness.workspace.selected_cpu(&probe), None);
+    harness.memory_frame(&mut probe, []);
+    let memory = harness.memory_frame(&mut probe, []);
+    assert!(
+        memory.contains_substring("Select byte at $0010, value $DE"),
+        "{:#?}",
+        memory.texts()
+    );
+}
+
+#[test]
+fn a_console_of_signals_shows_them_instead_of_a_processor() {
+    let mut probe = SyntheticRiscProbe::new();
+    probe.cpus = &[];
+    let spot = OdysseySpotView {
+        powered: true,
+        horizontal_mv: 3_044,
+        vertical_mv: 2_500,
+        across: [4_000, 4_400],
+        down: [204_760, 409_520],
+        size: [400, 204_760],
+        ..OdysseySpotView::default()
+    };
+    probe.odyssey = Some(OdysseySignalView {
+        powered: true,
+        line: 25,
+        line_ticks: 10_238,
+        ticks_per_second: 161_079_525,
+        spots: [
+            spot,
+            OdysseySpotView { dark: true, ..spot },
+            spot,
+            OdysseySpotView::default(),
+        ],
+        levels: vec![
+            (0, OdysseyLevel::Sync),
+            (700, OdysseyLevel::Background),
+            (4_000, OdysseyLevel::Spot),
+            (4_400, OdysseyLevel::Background),
+        ],
+        contacts: vec![[OdysseySpot::Ball, OdysseySpot::Player1]],
+        latches: OdysseyLatches {
+            english_high: false,
+            ball_high: true,
+            crowbar: true,
+        },
+    });
+    let mut harness = Harness::default();
+    harness.frame(&mut probe, []);
+    let state = harness.frame(&mut probe, []);
+    for text in [
+        "This machine has no processor.",
+        "Signals on line 25",
+        "Player 1",
+        "3.044 V",
+        "20-40",
+        "Dark",
+        "Not on this card",
+        "Ball touches Player 1",
+        "Ball flip-flop: high",
+        "Crowbar: holds its shapes dark until RESET",
+        "Step line",
+    ] {
+        assert!(
+            state.contains_substring(text),
+            "{text}: {:#?}",
+            state.texts()
+        );
+    }
+
+    probe.odyssey.as_mut().unwrap().powered = false;
+    let state = harness.frame(&mut probe, []);
+    assert!(state.contains_substring("the console has no power"));
+    assert!(!state.contains_substring("Player 1"));
+}
+
+#[test]
+fn the_debugger_of_the_odyssey_has_signals_and_neither_processor_nor_memory() {
+    use top_core::odyssey::{Card, Config};
+    use top_session::OdysseySession;
+
+    let config = Config {
+        links: Card::Card1.links(),
+        ..Config::default()
+    };
+    let mut session = OdysseySession::boot(config, core::num::NonZeroU64::MIN).unwrap();
+    let mut harness = Harness::default();
+    harness.frame(&mut session, []);
+    let state = harness.frame(&mut session, []);
+    assert!(state.contains_substring("This machine has no processor."));
+    assert!(state.contains_substring("Signals on line 0"));
+    assert!(!session.armed());
+    harness.click(&mut session, &state, "Step line");
+    assert!(session.armed());
+
+    harness.workspace.open_memory_window();
+    harness.memory_frame(&mut session, []);
+    let memory = harness.memory_frame(&mut session, []);
+    assert!(
+        memory.contains_substring("This machine has no memory."),
+        "{:#?}",
+        memory.texts()
+    );
+    assert!(!memory.contains_substring("Waiting for memory"));
+}
+
+#[test]
+fn a_profile_that_runs_out_of_processors_shows_no_cost() {
+    let mut probe = SyntheticRiscProbe::new();
+    let mut harness = Harness::default();
+    harness.frame(&mut probe, []);
+    let state = harness.frame(&mut probe, []);
+    let state = harness.click(&mut probe, &state, "Profiler");
+    let state = harness.click(&mut probe, &state, "Start capture");
+    assert!(state.contains_substring("RISC32 profile"));
+    // The panel stays selected and the capture on when the list is empty.
+    probe.cpus = &[];
+    harness.frame(&mut probe, []);
+    let state = harness.frame(&mut probe, []);
+    assert!(state.contains_substring("This machine has no processor."));
+    for text in ["profile", "instructions", "NaN", "inf"] {
+        assert!(!state.contains_substring(text), "{:#?}", state.texts());
+    }
 }
 
 #[test]
@@ -1378,4 +1602,38 @@ fn trace_cdl_and_profiler_work_with_custom_spaces_and_cpus() {
     assert!(dspp_profile.contains_substring("DSPP profile"));
     assert!(dspp_profile.contains_substring("4 instructions · 32 bus ticks"));
     assert!(dspp_profile.contains_substring("$0200  mix_tick"));
+}
+
+#[test]
+fn the_call_tree_is_drawn_as_a_flame_graph_over_its_listing() {
+    let mut probe = SyntheticRiscProbe::new();
+    let dump = std::env::var_os("TOP_UI_DUMP");
+    let mut harness = Harness {
+        camera: dump.is_some().then(Camera::default),
+        ..Harness::default()
+    };
+    let initial = harness.frame(&mut probe, []);
+    let profile = harness.click(&mut probe, &initial, "Profiler");
+    let profile = harness.click(&mut probe, &profile, "Start capture");
+    let graph = "Flame graph of the call tree";
+    assert!(
+        !profile.contains_substring(graph),
+        "the section starts closed"
+    );
+    let mut open = harness.click(&mut probe, &profile, "Call tree");
+    // The section opens over a few frames.
+    for _ in 0..30 {
+        open = harness.frame(&mut probe, []);
+    }
+    let (_, image) = open.find_role(Role::Image, graph);
+    // Three rows of bars: entry, then draw and update, then draw's callee.
+    let bounds = image.bounds().unwrap();
+    assert!((bounds.height() - 48.).abs() < 0.5, "{bounds:?}");
+    assert!(bounds.width() > 400., "{bounds:?}");
+    assert!(open.contains_substring("4 call paths"));
+    assert!(open.contains_substring("update"));
+
+    if let (Some(dir), Some(camera)) = (dump, &harness.camera) {
+        camera.write(dir.as_ref(), "flame-graph.png");
+    }
 }

@@ -112,9 +112,7 @@
 //!    undefined (U-5202).
 //! 6. **FSCA and FSRRA** are taken from later SH-4 documentation
 //!    (**medium**, crate root quirk 9, U-5201).
-//! 7. **Cycle counts.** [`Entry::issue`] is zero for every entry: the
-//!    execution-cycle table of \[1] is not transcribed yet. Zero means "not
-//!    known here", never "free".
+//! 7. **Cycle counts** are in [`crate::timing`].
 //!
 //! # Known unknowns
 //!
@@ -369,7 +367,9 @@ pub mod flag {
     pub const SLOT_ILLEGAL: u8 = 1 << 3;
     /// Conditional branch on T.
     pub const CONDITIONAL: u8 = 1 << 4;
-    /// Reads or writes data memory (not the instruction fetch).
+    /// Uses a data address: reads or writes data memory, or operates on the
+    /// operand cache block of that address (OCBI, OCBP, OCBWB). These forms
+    /// can raise the data address and data TLB exceptions.
     pub const MEMORY: u8 = 1 << 5;
 }
 
@@ -383,8 +383,6 @@ pub struct Entry {
     pub op: Op,
     /// Bits of [`flag`].
     pub flags: u8,
-    /// Issue rate in core clock cycles; zero when not transcribed (quirk 7).
-    pub issue: u8,
 }
 
 const fn e(pattern: u16, mask: u16, op: Op, flags: u8) -> Entry {
@@ -393,7 +391,6 @@ const fn e(pattern: u16, mask: u16, op: Op, flags: u8) -> Entry {
         mask,
         op,
         flags,
-        issue: 0,
     }
 }
 
@@ -448,9 +445,9 @@ pub const ENTRIES: &[Entry] = &[
     e(0x200D, 0xF00F, Op::Xtrct, 0),
     e(0x00C3, 0xF0FF, Op::MovcaL, M),
     e(0x0083, 0xF0FF, Op::Pref, M),
-    e(0x0093, 0xF0FF, Op::Ocbi, 0),
-    e(0x00A3, 0xF0FF, Op::Ocbp, 0),
-    e(0x00B3, 0xF0FF, Op::Ocbwb, 0),
+    e(0x0093, 0xF0FF, Op::Ocbi, M),
+    e(0x00A3, 0xF0FF, Op::Ocbp, M),
+    e(0x00B3, 0xF0FF, Op::Ocbwb, M),
     // Arithmetic.
     e(0x300C, 0xF00F, Op::Add, 0),
     e(0x7000, 0xF000, Op::AddImm, 0),

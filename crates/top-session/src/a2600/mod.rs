@@ -25,6 +25,7 @@
 
 use alloc::{boxed::Box, format, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
+use sha2::{Digest as _, Sha256};
 use top_core::{
     Play, Slot, System,
     a2600::{
@@ -45,7 +46,7 @@ use top_host_api::{
 use top_state::{HashCache, Scratch, StateHash};
 
 use crate::{
-    FrameDigests, IntegrityClaim, Pcm, PortChange, PortMovie, SaveWrite, WriteAck,
+    FrameDigests, IntegrityClaim, MediumIdentity, Pcm, SaveWrite, WriteAck,
     persistence::SaveRam,
     state::{file_error, positional_error},
     submit_a2600_input,
@@ -288,69 +289,12 @@ impl A2600Settings {
     }
 }
 
-/// One host input as accepted, with the cut it was accepted at.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MovieEvent {
-    /// The cut the session stood at when it accepted the event.
-    pub cut: Time,
-    /// The event, always carrying its own tick.
-    pub event: HostEvent,
-}
-
-/// An input recording: the File checkpoint of the start, the identity values
-/// a replay must agree on and the accepted inputs in order (ADR-0020,
-/// "Stops and replay").
-pub struct A2600Movie {
-    checkpoint: Vec<u8>,
-    /// The cut convention. Replays reject any other value.
-    pub frame_cut: u8,
-    /// The power-on seed of the recording.
-    pub seed: u64,
-    /// SHA-256 of the initial EEPROM image, when the machine has one.
-    pub initial_eeprom: Option<[u8; 32]>,
-    pub events: Vec<MovieEvent>,
-}
-
-impl A2600Movie {
-    /// Restore the starting cut.
-    ///
-    /// # Errors
-    /// Refuses a different cut convention, seed or EEPROM image, and any
-    /// incompatible File state.
-    pub fn restore_start(&self, session: &mut A2600Session) -> Result<(), StateError> {
-        if self.frame_cut != A2600_FRAME_CUT
-            || self.seed != session.settings.config.seed
-            || self.initial_eeprom != session.system.a2600_initial_eeprom_hash()
-        {
-            return Err(StateError::Incompatible);
-        }
-        session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
-    }
-
-    /// Feed the events accepted at the session's current cut, advancing
-    /// `cursor`. Call once before each field.
-    ///
-    /// # Errors
-    /// Reports an event the session refuses, or one recorded for a cut the
-    /// session has already passed.
-    pub fn replay_due(
-        &self,
-        session: &mut A2600Session,
-        cursor: &mut usize,
-    ) -> Result<(), EventError> {
-        let cut = session.cut();
-        while let Some(entry) = self.events.get(*cursor) {
-            match entry.cut.edge.cmp(&cut.edge) {
-                core::cmp::Ordering::Less => return Err(EventError::Past),
-                core::cmp::Ordering::Greater => break,
-                core::cmp::Ordering::Equal => {
-                    session.push_event(entry.event.clone())?;
-                    *cursor += 1;
-                }
-            }
-        }
-        Ok(())
-    }
+struct ReplayMedia {
+    role: &'static str,
+    medium: MediumIdentity,
+    firmware: Option<MediumIdentity>,
+    tape_kind: Option<u8>,
+    initial_eeprom: Option<Vec<u8>>,
 }
 
 struct Arenas {
@@ -371,7 +315,8 @@ impl Arenas {
 
 pub(crate) struct States {
     scratch: Scratch<Machine>,
-    rewind: Option<crate::rewind::Ring>,
+    rewind:
+        Option<crate::history::History<Machine, crate::hosted_rewind::StoredPicture<FieldInfo>>>,
     hash: Option<HashCache>,
     file: Option<A2600FileTools>,
     bytes: Vec<u8>,
@@ -434,8 +379,7 @@ pub struct A2600Session {
     eeprom_notice: bool,
     speculative: bool,
     settings: A2600Settings,
-    movie: Option<A2600Movie>,
-    port_movie: Option<PortMovie>,
+    replay: ReplayMedia,
     claim: Option<IntegrityClaim>,
     cold_boot_invalidated: bool,
     /// Devices after an attach queued at this edge. The machine applies the
@@ -472,11 +416,26 @@ impl A2600Session {
         eeprom: Option<Box<[u8]>>,
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
+        let initial_eeprom = eeprom
+            .as_deref()
+            .filter(|bytes| bytes.iter().any(|&byte| byte != 0xff))
+            .map(<[u8]>::to_vec);
+        let medium = MediumIdentity {
+            sha256: Sha256::digest(&rom).into(),
+            bytes: rom.len() as u64,
+        };
         let initial = eeprom
             .as_deref()
             .map_or_else(|| vec![0xff; EEPROM_LEN], <[u8]>::to_vec);
         let system = System::a2600_power_on_with_eeprom(settings.config, rom, eeprom, instance)?;
-        Ok(Self::with_system(settings, system, &initial))
+        let replay = ReplayMedia {
+            role: "cartridge",
+            medium,
+            firmware: None,
+            tape_kind: None,
+            initial_eeprom,
+        };
+        Ok(Self::with_system(settings, system, &initial, replay))
     }
 
     /// Power on a Supercharger console with its cassette and BIOS. The BIOS
@@ -492,11 +451,35 @@ impl A2600Session {
         bios: Box<[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
+        let tape_bytes = tape.bytes();
+        let replay = ReplayMedia {
+            role: "tape",
+            medium: MediumIdentity {
+                sha256: Sha256::digest(tape_bytes).into(),
+                bytes: tape_bytes.len() as u64,
+            },
+            firmware: Some(MediumIdentity {
+                sha256: Sha256::digest(&bios).into(),
+                bytes: bios.len() as u64,
+            }),
+            tape_kind: Some(tape.kind()),
+            initial_eeprom: None,
+        };
         let system = System::a2600_power_on_supercharger(settings.config, tape, bios, instance)?;
-        Ok(Self::with_system(settings, system, &vec![0xff; EEPROM_LEN]))
+        Ok(Self::with_system(
+            settings,
+            system,
+            &vec![0xff; EEPROM_LEN],
+            replay,
+        ))
     }
 
-    fn with_system(settings: A2600Settings, system: System<A2600>, initial: &[u8]) -> Self {
+    fn with_system(
+        settings: A2600Settings,
+        system: System<A2600>,
+        initial: &[u8],
+        replay: ReplayMedia,
+    ) -> Self {
         let saves = settings
             .config
             .has_eeprom_slot()
@@ -539,8 +522,7 @@ impl A2600Session {
             eeprom_detached: false,
             eeprom_notice: false,
             speculative: false,
-            movie: None,
-            port_movie: None,
+            replay,
             claim: None,
             cold_boot_invalidated: false,
             pending_attach: None,
@@ -579,6 +561,42 @@ impl A2600Session {
     #[must_use]
     pub const fn settings(&self) -> &A2600Settings {
         &self.settings
+    }
+
+    /// Compatibility epoch of the machine's saved state.
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    /// Digest of the machine's saved-state schema.
+    #[must_use]
+    pub const fn schema_digest(&self) -> u64 {
+        self.system.state().schema_digest()
+    }
+
+    /// The primary medium's manifest role and digest (`"cartridge"` or `"tape"`).
+    #[must_use]
+    pub const fn medium_identity(&self) -> (&'static str, MediumIdentity) {
+        (self.replay.role, self.replay.medium)
+    }
+
+    /// The Supercharger BIOS digest, if powered on as a Supercharger.
+    #[must_use]
+    pub const fn firmware_identity(&self) -> Option<MediumIdentity> {
+        self.replay.firmware
+    }
+
+    /// The Supercharger cassette format tag, if powered on as a Supercharger.
+    #[must_use]
+    pub const fn tape_kind(&self) -> Option<u8> {
+        self.replay.tape_kind
+    }
+
+    /// The non-pristine EEPROM bytes supplied at power-on, if any.
+    #[must_use]
+    pub fn initial_eeprom(&self) -> Option<&[u8]> {
+        self.replay.initial_eeprom.as_deref()
     }
 
     /// Scheduled ticks per second of the resolved console.
@@ -737,8 +755,7 @@ impl A2600Session {
     /// console's RIOT RAM at the start of every field; ROM patches cannot be
     /// installed live (they change the cartridge image, see
     /// [`apply_a2600_rom_patches`]) and are dropped. Cheats are
-    /// machine-altering: an active claim refuses them. A changed set ends a
-    /// recording, whose replay would not carry it.
+    /// machine-altering: an active claim refuses them.
     pub fn set_cheats(&mut self, mut patches: top_cheats::Patches) -> top_cheats::Support {
         let support = top_cheats::Support {
             rom: false,
@@ -746,10 +763,6 @@ impl A2600Session {
         };
         patches.retain_supported(support);
         self.cheats_active = !patches.is_empty() || self.settings.patched_rom;
-        if patches != self.cheats {
-            self.movie = None;
-            self.port_movie = None;
-        }
         self.cheats = patches;
         support
     }
@@ -802,8 +815,6 @@ impl A2600Session {
         self.states.rewind = None;
         self.debug.clear();
         self.partial = None;
-        self.movie = None;
-        self.port_movie = None;
         Ok(())
     }
 
@@ -811,54 +822,6 @@ impl A2600Session {
         if self.claim.take().is_some() {
             self.cold_boot_invalidated = true;
         }
-    }
-
-    /// Start recording accepted inputs from this cut.
-    ///
-    /// # Errors
-    /// The session must support a File checkpoint at the starting cut.
-    pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        let mut checkpoint = crate::state::Buffer(Vec::new());
-        self.save_state(StateContext::File, &mut checkpoint)?;
-        self.movie = Some(A2600Movie {
-            checkpoint: checkpoint.0,
-            frame_cut: A2600_FRAME_CUT,
-            seed: self.settings.config.seed,
-            initial_eeprom: self.system.a2600_initial_eeprom_hash(),
-            events: Vec::new(),
-        });
-        Ok(())
-    }
-
-    pub fn finish_movie(&mut self) -> Option<A2600Movie> {
-        self.movie.take()
-    }
-
-    /// Start recording accepted port changes from this cut.
-    ///
-    /// # Errors
-    /// The session must support a File checkpoint at the starting cut.
-    pub fn begin_port_movie(&mut self) -> Result<(), StateError> {
-        let mut checkpoint = crate::state::Buffer(Vec::new());
-        self.save_state(StateContext::File, &mut checkpoint)?;
-        self.port_movie = Some(PortMovie::new(checkpoint.0));
-        Ok(())
-    }
-
-    pub fn finish_port_movie(&mut self) -> Option<PortMovie> {
-        self.port_movie.take()
-    }
-
-    /// After restoring the start, advance to each cut and replay the entries
-    /// in order alongside the recording's other host inputs.
-    ///
-    /// # Errors
-    /// Refuses a different cut, an unsupported device or a full queue.
-    pub fn replay_port_change(&mut self, change: PortChange) -> Result<(), ControlError> {
-        if self.cut() != change.at {
-            return Err(ControlError::Invalid);
-        }
-        self.set_device(change.port, change.device)
     }
 
     /// The durable EEPROM bytes the store holds, once every offered write was
@@ -957,10 +920,6 @@ impl A2600Session {
         if let Some(render) = &mut self.render {
             render.invalidate();
         }
-        // A recording cannot span a load or rewind: its later cuts no longer
-        // follow its earlier events.
-        self.movie = None;
-        self.port_movie = None;
         self.check_eeprom_branch();
     }
 
@@ -1562,12 +1521,6 @@ impl CoreSession for A2600Session {
         }
         // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
-        if let Some(movie) = &mut self.movie {
-            movie.events.push(MovieEvent {
-                cut: self.system.cut(),
-                event: stamped,
-            });
-        }
         Ok(())
     }
 
@@ -1579,7 +1532,7 @@ impl CoreSession for A2600Session {
         let retained = ctl.phase == ExecutionPhase::Retained;
         // A stopped field has no canonical image to keep.
         if retained && self.partial.is_none() {
-            self.checkpoint_rewind();
+            self.open_rewind();
         }
         let result = if retained && self.debug_active() {
             self.advance_debug(ctl, out.audio)
@@ -1602,11 +1555,8 @@ impl CoreSession for A2600Session {
             RunOutcome::Stopped(reason) => reason.field_finalized,
         };
         let done = finished && retained;
-        if done {
-            self.checkpoint_rewind();
-            if let Some(notice) = self.take_eeprom_notice() {
-                out.effects.stage(notice);
-            }
+        if done && let Some(notice) = self.take_eeprom_notice() {
+            out.effects.stage(notice);
         }
         let predicted = ctl.video
             && result == RunOutcome::FrameDone
@@ -1716,7 +1666,8 @@ impl OptionSet for A2600Session {
     fn value(&self, key: &str) -> Option<&str> {
         Some(match key {
             A2600_PALETTE_KEY => match self.settings.palette {
-                None => "auto",
+                // No choice stores PAL-M: it has no palette here.
+                None | Some(VideoStandard::PalM) => "auto",
                 Some(VideoStandard::Ntsc) => "ntsc",
                 Some(VideoStandard::Pal) => "pal",
                 Some(VideoStandard::Secam) => "secam",
@@ -1834,13 +1785,6 @@ impl PortSet for A2600Session {
             EventError::Unsupported => ControlError::Invalid,
             _ => ControlError::Refused,
         })?;
-        if let Some(movie) = &mut self.port_movie {
-            movie.record(PortChange {
-                at: self.system.cut(),
-                port,
-                device,
-            });
-        }
         Ok(())
     }
 }

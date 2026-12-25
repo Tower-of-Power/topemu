@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Set up a check job
+description: >-
+  Pinned Rust toolchain, native headers and the open Mega Drive firmware that
+  the `prepare` job assembled. Uses no secret.
+inputs:
+  headers:
+    description: Install the native headers that SDL needs (Linux only).
+    default: "true"
+  nextest:
+    description: Install the pinned cargo-nextest (Linux only).
+    default: "false"
+  sdk:
+    description: Unpack the assemblers and linkers of the test programs (Linux only).
+    default: "false"
+  toolchain:
+    description: Install the toolchain that rust-toolchain.toml pins.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned toolchain
+      if: inputs.toolchain == 'true'
+      shell: bash
+      # rust-toolchain.toml pins the version, the components and wasm32.
+      run: rustup toolchain install || rustup show
+
+    - name: Install native headers
+      if: inputs.headers == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -qy --no-install-recommends libx11-dev libxext-dev libxcursor-dev libxfixes-dev \
+          libxi-dev libxrandr-dev libxss-dev libxtst-dev libwayland-dev \
+          libxkbcommon-dev libegl-dev libegl-mesa0 libgl1-mesa-dri wayland-protocols \
+          libasound2-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
+          libdbus-1-dev libibus-1.0-dev libdecor-0-dev
+
+    - name: Install cargo-nextest
+      if: inputs.nextest == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        version=0.9.154
+        file=cargo-nextest-$version-x86_64-unknown-linux-gnu.tar.gz
+        curl --fail --silent --show-error --location --retry 3 -o "$RUNNER_TEMP/$file" \
+          "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/$file"
+        echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $RUNNER_TEMP/$file" | sha256sum -c -
+        mkdir -p "$HOME/.cargo/bin"
+        tar -xzf "$RUNNER_TEMP/$file" -C "$HOME/.cargo/bin"
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: md-firmware
+        path: ${{ runner.temp }}/firmware
+
+    - name: Use the assembled firmware
+      shell: bash
+      run: |
+        # The build scripts check the digests. A fixed time keeps a restored build fresh.
+        find "$RUNNER_TEMP/firmware" -type f -exec touch -t 200001010000 {} +
+        echo "TOP_OPEN_TMSS_BUILD=$RUNNER_TEMP/firmware/md-tmss.bin" >> "$GITHUB_ENV"
+        echo "TOP_MD_SOUND_RUNTIME=$RUNNER_TEMP/firmware/md-sound" >> "$GITHUB_ENV"
+
+    - uses: actions/download-artifact@v4
+      if: inputs.sdk == 'true' && runner.os == 'Linux'
+      with:
+        name: x32-sdk
+        path: ${{ runner.temp }}/x32-sdk-archive
+
+    - name: Unpack the diagnostic assemblers and linkers
+      if: inputs.sdk == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        tar --zstd -xf "$RUNNER_TEMP/x32-sdk-archive/x32-sdk.tar.zst" -C "$RUNNER_TEMP"
+        echo "TOP_X32_SDK=$RUNNER_TEMP/x32-sdk" >> "$GITHUB_ENV"
+        echo "TOP_RGBDS=$RUNNER_TEMP/x32-sdk/rgbds" >> "$GITHUB_ENV"

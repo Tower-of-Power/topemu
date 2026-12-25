@@ -58,51 +58,85 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Frame sequence** (consensus for the structure \[2]\[3], single
-//!    source for the counts, U-4300). An NTSC frame is 262 lines of 57
-//!    machine cycles, 14 934 cycles. At the start of vertical blank the chip
-//!    asserts the interrupt request and holds it for 3 791 cycles. For
-//!    about 2 900 cycles from the interrupt the registers accept reads and
-//!    writes. Until about cycle 3 796 the processor can still reach GROM
-//!    and GRAM. After that the chip owns the graphics memories until the
-//!    next interrupt.
+//! 1. **Frame sequence.** An NTSC frame is 262 lines of 57 machine cycles,
+//!    14 934 cycles (consensus \[2]\[3]\[5]\[6]). Positions count from the start
+//!    of vertical blank, right after the last visible line:
+//!
+//!    ```text
+//!    0        interrupt request; it ends when acknowledged, at the latest at 2907
+//!    2900     registers close; the display-enable strobe is evaluated
+//!    3796     GROM and GRAM close; short bus request, 57 cycles
+//!    3939 + h/4 + 114 v + 912 n   bus request of card row n (0..11), 110 cycles
+//!    14883    bus request of 44 cycles, only when v = 0
+//!    14934    next frame
+//!    ```
+//!
+//!    `h` and `v` are the delay registers. The end of the graphics window is
+//!    consensus (3 780 to 3 796 in \[2]\[3]\[5]\[6]). The row requests are
+//!    110 cycles in \[3], \[6] and \[8]; \[3] puts row 0 at 3 933. The
+//!    register window, the first and last request and the position of row 0
+//!    are from \[8] alone, which replaces the older \[5]. The requests add up
+//!    to 1 377 cycles with a vertical delay and 1 421 without. A program on a
+//!    console measured a loss of 1 362 and 1 416 \[3] (U-4300).
 //! 2. **Display enable.** A write to address `$20` during the register
-//!    window enables the picture for the coming frame. Without it the frame
-//!    shows the border colour only and no bus copy happens (consensus
-//!    \[2]\[3]).
+//!    window enables the picture of the frame that window belongs to. Without
+//!    it the frame shows the border colour only, no bus request happens and
+//!    the registers and graphics memories stay reachable until the next
+//!    frame (consensus \[2]\[3]\[5]). After a frame with a picture nothing is
+//!    reachable until the processor acknowledges the interrupt (single
+//!    source \[5]).
 //! 3. **Mode select.** The access direction at `$21` is the command: a read
 //!    selects Colour Stack mode, a write selects Foreground/Background mode.
 //!    The data is not used (consensus \[2]).
-//! 4. **Bus copy.** One scan line before each card row the chip requests
-//!    the bus for 114 cycles and copies twenty background words into its
-//!    row buffer, which it replays for the sixteen lines of the row. The
-//!    processor grants only after an interruptible instruction. If the
-//!    grant comes later than about 57 cycles the row is drawn again from
-//!    the old buffer and the rest of the picture moves down (single source
-//!    \[2], U-4300).
+//! 4. **Bus copy.** At the request of a card row the chip takes twenty
+//!    background words into its row buffer, which it replays for the sixteen
+//!    lines of the row. The processor grants only after an interruptible
+//!    instruction, whether or not interrupts are enabled, and is stopped
+//!    until the request ends. After a grant later than 68 cycles into the
+//!    request the card row shows the words of the row before again, and the
+//!    position in the background table does not advance, so the rest of the
+//!    picture moves down (consensus \[2]\[3]\[8] for the effect; the
+//!    deadline is 57 in \[2] and 68 in \[8]). The first row then shows what
+//!    the buffer still holds, the last row of the frame before (assumed in
+//!    \[8]). The words are taken here at the end of the deadline, when the
+//!    processor is stopped and cannot change them.
 //! 5. **Colour Stack.** Four colours form a circular stack that restarts at
 //!    the first entry every frame. A card with bit 13 set advances the
 //!    stack before it is drawn. In squares cells colours 0..6 are solid
 //!    and interact with objects; colour 7 shows the current stack colour,
 //!    does not interact and never advances the stack (consensus \[2]).
 //! 6. **Foreground/Background.** The foreground is limited to colours
-//!    0..7 and only cards 0..63 can be shown (consensus \[2]). The order of
-//!    the four background colour bits is recorded as U-4311.
+//!    0..7 and only cards 0..63 can be shown, by objects too (consensus \[2]\[3]). The
+//!    background colour takes bit 3 from word bit 12, bit 2 from bit 13 and
+//!    bits 1:0 from bits 10:9 (single source \[5]; U-4311).
 //! 7. **Objects.** Eight objects, eight pixels wide, eight or sixteen rows
 //!    tall. Rows are half-height by default (one scan line); the two height
-//!    bits scale by 2, 4 or 8. X and Y place (8, 8) at the first visible
-//!    pixel; X = 0 hides an object. An invisible object still collides when
-//!    its interaction bit is set (consensus \[2]\[3]).
+//!    bits scale by 2, 4 or 8. Sixteen rows ignore the lowest bit of the card
+//!    number. X and Y place (8, 8) at the first visible pixel; X = 0 disables
+//!    an object. The lowest number covers the others; a set background pixel
+//!    then hides it when its priority bit asks for that, and shows the
+//!    background, not the object below (consensus \[3]\[5]).
 //! 8. **Collisions.** Bits accumulate as the picture is composed and stay
-//!    set until the program clears them. An object never reports itself
-//!    (consensus \[2]).
-//! 9. **Scrolling.** The delay registers shift the whole background right
-//!    and down by 0..7 pixels; the border extension bits hide the first
-//!    column and row of cards. A non-zero vertical delay shows part of a
-//!    thirteenth row (consensus \[2]\[3]).
+//!    set until the program clears them. An object never reports itself. An
+//!    invisible object still collides when its interaction bit is set, and
+//!    two objects need both bits (consensus \[2]\[3]). The border counts from
+//!    the pixel next to the displayed area, one scan line above and below
+//!    it, and includes the area a border extension hides. Objects meet each
+//!    other inside the displayed area and that one-pixel border, and set
+//!    background pixels inside the displayed area and the column to its
+//!    right (single source \[7]; U-4312).
+//! 9. **Scrolling.** The delay registers move the background and the objects
+//!    right and down by 0..7 pixels; the border extension bits hide the first
+//!    column and row of cards. With a non-zero vertical delay the bottom
+//!    of the last row is cut off; there is no thirteenth row to fetch
+//!    (consensus \[3]\[5]\[6]). The uncovered area shows the background colour
+//!    of the last card of the previous scan line (inferred from \[5]).
 //! 10. **Read-back.** Unimplemented bits read as one within the 14-bit
-//!     path. Reads outside the register window, bits 15:14 and the collision
-//!     self bit are U-4302.
+//!     path and bits 15:14 read as zero. The collision bit of an object with
+//!     itself reads as zero whatever was written (consensus \[5]\[6]). Outside
+//!     the register window a read at `$00` to `$7F` returns the address
+//!     masked with `$0E` (single source \[5]). What `$40` to `$7F` returns
+//!     inside the window is U-4302.
 //!
 //! # Known unknowns
 //!
@@ -110,6 +144,8 @@
 //! - [U-4302](../../../docs/unknowns/U-4302-intv-stic-readback-and-floating-bus.md) — read-back masks and accesses outside the windows.
 //! - [U-4305](../../../docs/unknowns/U-4305-intv-pal-secam-timing-and-palette.md) — PAL and SECAM timing and palette.
 //! - [U-4311](../../../docs/unknowns/U-4311-intv-stic-foreground-background-colour-bits.md) — background colour bit order in Foreground/Background mode.
+//! - [U-4312](../../../docs/unknowns/U-4312-intv-stic-collision-edges.md) — collisions at the edges of the displayed area.
+//! - [U-4313](../../../docs/unknowns/U-4313-intv-ntsc-palette.md) — measured NTSC colours.
 //!
 //! # References
 //!
@@ -117,24 +153,32 @@
 //! - \[2] Intellivision Wiki, pages "STIC", "Memory Map", "`VBlank` Interrupt", "`VBlank` Period 1", "`VBlank` Period 2", "BUSRQ", "Colored Squares Mode". <http://wiki.intellivision.us/>
 //! - \[3] Joseph Zbiciak, SDK-1600 documentation, STIC prose description. <http://spatula-city.org/~im14u2c/intv/>
 //! - \[4] `TopEmu`, `docs/research/intv/hardware.md` §3.
+//! - \[5] jzIntv 1.0 beta 3, `src/stic/stic.c` lines 45-85, 120-235 and 1925-2165, `src/stic/stic.h` lines 206-217, `src/cp1600/cp1600.c` lines 200-300. Read for behaviour.
+//! - \[6] MAME, `src/mame/mattel/stic.h` lines 37-51, `src/mame/mattel/stic.cpp` (`read`, `write`), `src/mame/mattel/intv_m.cpp` (`interrupt`, `btb_fill`). Read for behaviour.
+//! - \[7] jzIntv 1.0 beta 3, `src/stic/collision_notes.txt`, prose notes.
+//! - \[8] jzIntv release 2020-07-12, `src/stic/stic_timings.h` and `src/stic/stic.c` lines 2283-2620. Read for behaviour.
 //!
 //! # Provenance
 //!
-//! Written from the documents above. No emulator source, vendor source or
-//! firmware disassembly was consulted. Never compiled at the time of
-//! writing: the crate is outside the workspace until integration. This
-//! skeleton holds the data structures; the frame sequencer and the
-//! composition are plan tickets B3 to B7.
+//! Written from the documents above. \[5], \[6] and \[8] were read for behaviour
+//! and constants; no code was copied or translated.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 pub mod background;
+pub mod compose;
 pub mod decode;
 pub mod object;
+pub mod palette;
+pub mod picture;
 pub mod registers;
+pub mod sequencer;
 pub mod timing;
+
+#[cfg(test)]
+mod tests;
 
 /// The sixteen colours, by register value (official \[1], names per \[2]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

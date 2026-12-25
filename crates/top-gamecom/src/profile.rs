@@ -54,6 +54,18 @@ pub struct Firmware {
     pub sha1: &'static str,
 }
 
+impl Firmware {
+    /// The entry of [`FIRMWARE`] an image is, from its length and its
+    /// SHA-1 in lowercase hexadecimal. `None` is an unknown dump: a caller
+    /// says so and does not accept it as either image.
+    #[must_use]
+    pub fn identify(len: usize, sha1: &str) -> Option<Self> {
+        FIRMWARE
+            .into_iter()
+            .find(|image| image.len == len && image.sha1 == sha1)
+    }
+}
+
 /// Where a firmware image sits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum FirmwareRole {

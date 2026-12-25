@@ -2,8 +2,10 @@
 //! Slot registers.
 //!
 //! Each of the 64 slots has 18 registers, four bytes apart, from offset
-//! `00` to `44` of its `80`-byte block. Official \[1] of the crate header,
-//! recalled.
+//! `00` to `44` of its `80`-byte block. Official \[5] of the crate header,
+//! except the two bypass bits of `28`: \[5] does not list them, and lets a
+//! program open the filter with resonance 4 and filter levels `1FF8`. They
+//! are from memory of the driver \[3] (confidence low).
 //!
 //! | Offset | Bits | Field |
 //! |---|---|---|
@@ -18,7 +20,7 @@
 //! | `0C` | 15..0 | Loop end |
 //! | `10` | 15..11, 10..6, 4..0 | Decay 2 rate, decay 1 rate, attack rate |
 //! | `14` | 14, 13..10, 9..5, 4..0 | Loop start link, key rate scaling, decay level, release rate |
-//! | `18` | 14..11, 10..0 | Octave (signed), frequency number |
+//! | `18` | 14..11, 9..0 | Octave (signed), frequency number |
 //! | `1C` | 15, 14..10, 9..8, 7..5, 4..3, 2..0 | Oscillator reset, frequency, pitch wave, pitch depth, amplitude wave, amplitude depth |
 //! | `20` | 7..4, 3..0 | DSP input level, DSP input select |
 //! | `24` | 11..8, 4..0 | Direct send level, direct pan |
@@ -26,6 +28,11 @@
 //! | `2C..=3C` | 12..0 | Filter levels 0 to 4 |
 //! | `40` | 12..8, 4..0 | Filter attack rate, filter decay 1 rate |
 //! | `44` | 12..8, 4..0 | Filter decay 2 rate, filter release rate |
+//!
+//! The playback step is `2^octave * (1 + frequency / 1024)` samples per output
+//! sample, so the frequency number has ten bits. Consensus \[3] of the crate
+//! header (the sound driver masks the value to ten bits). Bit 10 of `18` has
+//! no documented meaning; [`SlotRegs::raw`] keeps it.
 
 use top_state::pod_struct;
 
@@ -182,10 +189,46 @@ impl SlotRegs {
         field(self.raw[6], 11, 4)
     }
 
-    /// Frequency number.
+    /// Frequency number: the ten-bit fraction of the playback step.
     #[must_use]
     pub const fn frequency_number(&self) -> u16 {
-        field(self.raw[6], 0, 11)
+        field(self.raw[6], 0, 10)
+    }
+
+    /// Holds the low-frequency oscillator at its start.
+    #[must_use]
+    pub const fn lfo_reset(&self) -> bool {
+        field(self.raw[7], 15, 1) != 0
+    }
+
+    /// Rate of the low-frequency oscillator.
+    #[must_use]
+    pub const fn lfo_rate(&self) -> u16 {
+        field(self.raw[7], 10, 5)
+    }
+
+    /// Wave that bends the pitch.
+    #[must_use]
+    pub const fn lfo_pitch_wave(&self) -> u16 {
+        field(self.raw[7], 8, 2)
+    }
+
+    /// Depth of the pitch wave.
+    #[must_use]
+    pub const fn lfo_pitch_depth(&self) -> u16 {
+        field(self.raw[7], 5, 3)
+    }
+
+    /// Wave that attenuates the slot.
+    #[must_use]
+    pub const fn lfo_amplitude_wave(&self) -> u16 {
+        field(self.raw[7], 3, 2)
+    }
+
+    /// Depth of the attenuation wave.
+    #[must_use]
+    pub const fn lfo_amplitude_depth(&self) -> u16 {
+        field(self.raw[7], 0, 3)
     }
 
     /// DSP input select (which of the 16 mix inputs).
@@ -234,5 +277,16 @@ impl SlotRegs {
     #[must_use]
     pub const fn filter_level(&self, n: usize) -> u16 {
         field(self.raw[11 + n % 5], 0, 13)
+    }
+
+    /// Filter rates: attack, decay 1, decay 2, release.
+    #[must_use]
+    pub const fn filter_rates(&self) -> [u16; 4] {
+        [
+            field(self.raw[16], 8, 5),
+            field(self.raw[16], 0, 5),
+            field(self.raw[17], 8, 5),
+            field(self.raw[17], 0, 5),
+        ]
     }
 }

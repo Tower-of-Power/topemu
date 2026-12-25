@@ -12,16 +12,17 @@ use std::{
 use top_core::{
     System,
     gb::{
-        Gb, GbExt,
+        Gb,
         dmg07::{GbQuadSeat, QUAD_DELIVERY_TICKS},
     },
 };
 use top_host_api::{
     CoreSession, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, RunControl,
-    RunOutcome, Time,
+    RunOutcome, Time, clock::ClockChoice,
 };
 use top_session::{
     EffectJournal, WriteAck,
+    gb::CartClock,
     gb_quad::{GbQuadSession, gb_quad_save_filename},
 };
 
@@ -49,8 +50,8 @@ const KEYS: [[u16; 8]; 4] = [
     [0x60, 0x5a, 0x5c, 0x5e, 0x59, 0x5b, 0x5f, 0x61],
 ];
 
-/// Import a seat's durable image before coupling. A missing B–D slot may
-/// borrow the standalone image as a read-only seed.
+/// Import a seat's durable image and start its clock, before coupling. A
+/// missing B–D slot may borrow the standalone image as a read-only seed.
 ///
 /// # Errors
 /// Returns save read, decode or import errors.
@@ -58,10 +59,10 @@ pub fn seed_battery(
     system: &mut System<Gb>,
     seat: GbQuadSeat,
     folder: &Path,
-    epoch: u64,
-) -> io::Result<()> {
+    clock: ClockChoice,
+) -> io::Result<CartClock> {
     let Some(name) = gb_quad_save_filename(system, seat) else {
-        return Ok(());
+        return Ok(CartClock::default());
     };
     let mut image = read_optional(&folder.join(name))?;
     if image.is_none()
@@ -70,20 +71,13 @@ pub fn seed_battery(
     {
         image = read_optional(&folder.join(standalone))?;
     }
-    if let Some(image) = image {
-        system
-            .gb_import_durable(&image, Some(epoch))
-            .map_err(|error| {
-                io::Error::other(format!(
-                    "{} battery save is unreadable. {error:?}",
-                    seat.label()
-                ))
-            })?;
-        if let Some(generation) = system.gb_cart().dirty_generation() {
-            let _ = system.gb_confirm_saved(generation);
-        }
-    }
-    Ok(())
+    let (_, clock) = CartClock::open(system, image.as_deref(), clock).map_err(|error| {
+        io::Error::other(format!(
+            "{} battery save is unreadable. {error:?}",
+            seat.label()
+        ))
+    })?;
+    Ok(clock)
 }
 
 fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -206,8 +200,17 @@ impl Battery {
         // A failed previous offer is requeued by receive. Try the newest
         // confirmed image once more for this explicit flush.
         let _ = self.receive(session, seat, true);
+        set_host_time(session);
+        session.save_clock(seat);
         self.offer(session, seat)?;
         self.receive(session, seat, true)
+    }
+}
+
+/// The stamps of the saves need the time now.
+fn set_host_time(session: &mut GbQuadSession) {
+    if let Some(utc) = crate::launch::gb::now_unix_seconds() {
+        session.set_save_epoch(utc);
     }
 }
 
@@ -229,6 +232,7 @@ struct LinkedGbQuad<I> {
 
 impl<I: InputProvider> LinkedGbQuad<I> {
     fn poll_batteries(&mut self) {
+        set_host_time(&mut self.session);
         for seat in GbQuadSeat::ALL {
             if let Some(battery) = &mut self.batteries[seat as usize] {
                 match battery.poll(&mut self.session, seat) {
@@ -248,6 +252,10 @@ impl<I: InputProvider> LinkedGbQuad<I> {
 }
 
 impl<I: InputProvider> RuntimeSession for LinkedGbQuad<I> {
+    fn clock_readings(&self) -> Vec<top_host_api::clock::ClockReading> {
+        self.session.clock_readings()
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
     }

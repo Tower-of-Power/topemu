@@ -6,7 +6,8 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use top_content::{MemberId, Source};
+use top_content::{Locator, MemberId, Source};
+use top_host_api::{SaveDecl, saves::SaveOwner};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -37,25 +38,43 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Say why a file did not start, in a dialog that waits for the player.
     /// Every launch failure ends here or in `refused`: the dialog, and the
     /// launch log with the file and the failure kind.
-    pub(super) fn refuse(&mut self, source: &Source, key: Option<String>, problem: Problem) {
+    pub(super) fn refuse(
+        &mut self,
+        game: impl Into<Locator>,
+        key: Option<String>,
+        problem: Problem,
+    ) {
         self.load_trace.finish("refused");
-        let name = source.title();
+        let locator = game.into();
+        let name = self.title_of(&locator);
         self.log_launch(format_args!(
-            "Launch failed: {} kind={}: {} ({})",
-            source.path.display(),
+            "Launch failed: {locator} kind={}: {} ({})",
             problem.log_kind(),
             problem.summary,
             problem.detail
         ));
+        let slots = problem.attached_slots();
+        let attached =
+            key.clone()
+                .filter(|_| !slots.is_empty())
+                .map(|key| super::attached::Action {
+                    key,
+                    slots,
+                    locator: locator.clone(),
+                    choose: problem.attached_file_helps(),
+                });
         let action = if problem.choose_board {
-            key.map(|key| (key, source.title(), CartridgeChoice::Board))
+            key.map(|key| (key, name.clone(), CartridgeChoice::Board))
         } else {
             None
         };
-        let mega_cd_retry = problem.mega_cd_retry.then(|| source.clone());
-        let find_disc = problem.find_disc.then(|| source.clone());
-        let missing_file =
-            (!problem.missing_file_actions().is_empty()).then(|| super::MissingFile {
+        // What follows acts on a file. A title of the build has none.
+        let file = locator.file();
+        let mega_cd_retry = file.filter(|_| problem.mega_cd_retry).cloned();
+        let find_disc = file.filter(|_| problem.find_disc).cloned();
+        let missing_file = file
+            .filter(|_| !problem.missing_file_actions().is_empty())
+            .map(|source| super::MissingFile {
                 source: source.clone(),
                 in_library: self.lists_source(source),
             });
@@ -66,6 +85,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             mega_cd_retry,
             find_disc,
             missing_file,
+            attached,
             ..Dialog::launch_failure(super::LaunchFailure {
                 game: Some(name),
                 problem,
@@ -74,16 +94,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         });
     }
 
-    pub(super) fn stage(&self, source: &Source) -> Result<launch::Staged, launch::Refusal> {
+    /// The name of a title: its file's, or the one its family declares.
+    pub(super) fn title_of(&self, locator: &Locator) -> String {
+        match locator {
+            Locator::File(source) => source.title(),
+            Locator::BuiltIn(id) => self.library.declared(locator).map_or_else(
+                || id.as_str().into(),
+                |entry| self.bridge.locale().t(entry.name),
+            ),
+        }
+    }
+
+    pub(super) fn stage(
+        &self,
+        game: impl Into<Locator>,
+    ) -> Result<launch::Staged, launch::Refusal> {
+        let locator = game.into();
         let fallback = self
             .game
             .as_ref()
             .filter(|game| game.files.notice.is_some())
             .map(|game| (game.key.as_str(), &game.files));
-        launch::stage_game_traced(
+        launch::stage_located(
             &self.config.settings,
             &self.folders,
-            source,
+            &locator,
+            self.library.declared(&locator),
             fallback,
             &self.load_trace,
         )
@@ -98,14 +134,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// started.
     #[cfg(test)]
     pub(super) fn open(&mut self, rom: &Path) -> io::Result<()> {
-        self.open_source(&Source::file(rom))
+        self.open_source(Source::file(rom))
     }
 
-    pub(super) fn open_source(&mut self, source: &Source) -> io::Result<()> {
+    pub(super) fn open_source(&mut self, game: impl Into<Locator>) -> io::Result<()> {
+        let locator = game.into();
         self.begin_launch();
-        self.opened_whole = source.member.is_none().then(|| source.path.clone());
+        self.opened_whole = whole_file(&locator);
         self.load_trace = crate::load_trace::Trace::start();
-        let staged = self.stage(source);
+        let staged = self.stage(&locator);
         self.finish_open(staged)
     }
 
@@ -126,22 +163,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         self.cartridge_page = None;
-        self.known.insert(staged.key.clone(), staged.source.clone());
+        self.know(&staged.key, &staged.locator);
         if staged.is_libretro() || staged.xband().is_some() {
             return self.switch(staged, None, None);
         }
-        if staged.is_xband() {
+        if staged.is_xband()
+            && let Some(modem) = staged.locator.file().cloned()
+        {
             let snes_fingerprints = staged.snes_xband_fingerprints();
-            self.open_xband_picker(
-                staged.family,
-                staged.source,
-                &staged.key,
-                snes_fingerprints,
-                None,
-            );
+            self.open_xband_picker(staged.family, modem, &staged.key, snes_fingerprints, None);
             return Ok(());
         }
         self.start_mdplus_pairing(staged)
+    }
+
+    /// Remember the file of a game key, for the settings pages that read it.
+    fn know(&mut self, key: &str, locator: &Locator) {
+        if let Some(source) = locator.file() {
+            self.known.insert(key.to_owned(), source.clone());
+        }
     }
 
     pub(super) fn open_neogeo_cabinet(
@@ -167,7 +207,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if let Err(error) = self.folders.name_preferences(&mut self.config) {
                     self.report(error);
                 }
-                self.known.insert(staged.key.clone(), staged.source.clone());
+                self.know(&staged.key, &staged.locator);
                 self.switch(staged, None, None)
             }
             Err(refusal) => {
@@ -177,12 +217,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// "Start without it": the save file that does not fit stays as it is.
+    pub(super) fn start_without_save(&mut self, start: super::WithoutSave) {
+        let mut staged = *start.staged;
+        self.begin_launch();
+        self.opened_whole = start.opened_whole;
+        self.load_trace = crate::load_trace::Trace::start();
+        staged.trace = self.load_trace.clone();
+        staged.leave_unfit_save();
+        if let Err(error) = self.switch(staged, None, None) {
+            self.report(error);
+        }
+    }
+
     /// Hold the running game and start building `staged` in its place. The
     /// launch is pending on return: `poll_start` finishes it.
     #[allow(clippy::too_many_lines)] // Keep the hold and the runtime startup transactional.
     pub(super) fn switch(
         &mut self,
-        staged: launch::Staged,
+        mut staged: launch::Staged,
         attachment: Option<super::disc::Attachment>,
         notice: Option<String>,
     ) -> io::Result<()> {
@@ -194,12 +247,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.refused(staged.refusal(&error));
             return Ok(());
         }
+        if let Some(problem) = staged.unfit_save() {
+            let key = Some(staged.key.clone());
+            self.refused(launch::Refusal::of(staged.locator.clone(), key, problem));
+            if let Some(dialog) = &mut self.dialog {
+                dialog.without_save = Some(super::WithoutSave {
+                    staged: Box::new(staged),
+                    opened_whole,
+                });
+            }
+            return Ok(());
+        }
         if self.bench().is_some() {
             // Nobody joins a running bench, and screen 2 is to play on.
             self.regroup(false, super::locked::Second::Keep, false);
             if self.starting.is_some() || self.starting_two.is_some() {
                 self.queued = Some(Queued {
-                    pending: self.pending(&staged.source),
+                    pending: self.pending(&staged.locator),
                     staged,
                     attachment,
                     notice,
@@ -213,7 +277,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => {
                 let save = self.game.as_ref().map(|game| game.files.save.clone());
                 self.refuse(
-                    &staged.source,
+                    &staged.locator,
                     None,
                     load_error::save_kept(&error, save.as_deref().unwrap_or(Path::new(""))),
                 );
@@ -240,6 +304,40 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // game, so the running console lets go of it first.
             self.close()?;
         }
+        let locks_saves = self
+            .families
+            .iter()
+            .any(|(family, runtime)| *family == staged.family && !runtime.saves().is_empty());
+        if locks_saves
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.files.save == staged.files.save)
+        {
+            // The same save again: a declared one belongs to one console at a
+            // time (ADR-0070 O4).
+            self.close()?;
+        }
+        let shares_saves = self.families.iter().any(|(family, runtime)| {
+            let shared = |decl: &SaveDecl| !matches!(decl.owner, SaveOwner::Content { .. });
+            *family == staged.family && runtime.saves().iter().any(shared)
+        });
+        if shares_saves
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.family == staged.family)
+        {
+            // Every game of the family has the same console memory, or the same
+            // cards in the slots, and each belongs to one console at a time
+            // (ADR-0070 O4).
+            self.close()?;
+        }
+        let n64 = top_content::Family::N64;
+        if staged.family == n64 && self.game.as_ref().is_some_and(|game| game.family == n64) {
+            // The same holds for the Controller Paks of every Nintendo 64 game.
+            self.close()?;
+        }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
         let compare_span = staged.trace.step("compare_conflict");
@@ -264,9 +362,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         drop(cheats_span);
         let achievements_span = staged.trace.step("achievements_prepare");
-        let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+        let rewind_enabled = playback::config(&self.config.settings).may_rewind();
         // A game on a bench earns no achievements (ADR-0040 §2.9).
-        if on_bench {
+        // Neither does a movie.
+        if on_bench || staged.movie().is_some() {
             self.achievements.unload_game();
         } else {
             options.achievement_hook = self
@@ -285,7 +384,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // commands. Resume waits until the game is installed, so the question
         // `build` asks stands in for it.
         self.starting = Some(Starting {
-            source: staged.source.clone(),
+            locator: staged.locator.clone(),
             setup: Setup {
                 audio,
                 gate,
@@ -300,7 +399,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             resume,
             cheats_enabled,
             rewind_enabled,
-            pending: self.pending(&staged.source),
+            pending: self.pending(&staged.locator),
             then: After::Nothing,
             built: self.build(staged, order),
         });
@@ -318,7 +417,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         core: &mut crate::GameRuntime,
         cheats_enabled: bool,
         rewind_enabled: bool,
-        entries: Vec<top_host_api::Entry>,
+        entries: Vec<top_host_api::wire::Entry>,
     ) -> Result<(), launch::Refusal> {
         self.achievements.block_hardcore(staged.hardcore_blocker());
         let enter_integrity = self.achievements.prepare_launch(
@@ -426,14 +525,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
         );
         drop(assemble_span);
-        let started = running.source.path.display().to_string();
-        let first_of_several = opened_whole.is_some_and(|path| path == running.source.path)
-            && running
-                .source
-                .member
-                .as_ref()
-                .is_some_and(MemberId::shows_member_name);
-        let archive_game = first_of_several.then(|| running.source.title());
+        let started = running.locator.to_string();
+        let archive_game = running
+            .locator
+            .file()
+            .filter(|file| {
+                opened_whole.is_some_and(|path| path == file.path)
+                    && file
+                        .member
+                        .as_ref()
+                        .is_some_and(MemberId::shows_member_name)
+            })
+            .map(Source::title);
         // Ending a bench above gives `self.load_trace` to other launches.
         let trace = running.load_trace.clone();
         self.install_game(running, svp_cartridge_boot);
@@ -464,7 +567,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Err(error) = game.send_pause(Command::Resume, false) else {
             return true;
         };
-        let source = game.source.clone();
+        let locator = game.locator.clone();
         let key = game.key.clone();
         let problem = load_error::from_start(&error, &game.files.save);
         if let Err(error) = self.close() {
@@ -472,7 +575,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         self.achievements.unload_game();
         self.publish_library();
-        self.refuse(&source, Some(key), problem);
+        self.refuse(&locator, Some(key), problem);
         false
     }
 
@@ -533,6 +636,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let title = staged
             .tdo_titles()
             .or_else(|| staged.pcfx().map(|(titles, _)| titles))
+            .or_else(|| staged.psx_titles())
             .and_then(|titles| titles.first())
             .cloned()
             .unwrap_or_else(|| {
@@ -544,14 +648,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             {
                                 lr.core_name.clone()
                             } else {
-                                staged.source.title()
+                                self.title_of(&staged.locator)
                             }
                         })
                     },
                     |media| media.title.clone(),
                 )
             });
-        let cheat_sha1 = if staged.tdo_titles().is_some() || staged.pcfx().is_some() {
+        let cheat_sha1 = if staged.tdo_titles().is_some()
+            || staged.pcfx().is_some()
+            || staged.psx_titles().is_some()
+        {
             diagnostic_media.content_sha1()
         } else if !staged.names_one_game() {
             None
@@ -560,6 +667,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         if staged.a5200_bios_fallback() {
             self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
+        }
+        if staged.jag_boot_fallback() {
+            self.notify(top_i18n::t!("shell-notice-jag-open-boot"), 7.);
         }
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
@@ -595,6 +705,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
+            guest_image: super::guest::GuestImage::of(&staged),
             hosted,
             mdplus,
             xband,
@@ -605,7 +716,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
-                .map(|(profiles, _)| super::a5200::A5200Running {
+                .map(|profiles| super::a5200::A5200Running {
                     profiles,
                     labels: staged.a5200_labels(),
                 }),
@@ -616,7 +727,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             id: GameId(self.launch_id),
             patched: staged.take_patch_bytes(),
             title,
-            source: staged.source,
+            locator: staged.locator,
             key: staged.key,
             files: staged.files,
             pcb_path,
@@ -672,13 +783,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Option<launch::xband::Mounted>,
     ) {
         let xband = staged.xband().cloned();
-        if let Some(pair) = &xband {
-            self.remember_xband(&staged.key, staged.family, &staged.source, &pair.game);
+        let file = staged.locator.file();
+        if let Some((pair, modem)) = xband.as_ref().zip(file) {
+            self.remember_xband(&staged.key, staged.family, modem, &pair.game);
         }
         let cd = attachment.zip(identity).map(|(cd, identity)| {
             let mounted = super::disc::Mounted::new(&cd, identity, &staged.key);
-            self.disc_reports
-                .insert(staged.source.clone(), mounted.badge());
+            if let Some(source) = file {
+                self.disc_reports.insert(source.clone(), mounted.badge());
+            }
             mounted
         });
         let cd = cd.or_else(|| staged_disc(staged));
@@ -724,6 +837,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }
+        if let Some(message) = staged.vb_pack_notice() {
+            self.notify(message, 9.);
+        }
         let _publish = staged.trace.step("publish_library");
         self.publish_library();
     }
@@ -765,10 +881,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &self.config.settings,
             &staged.key,
         ));
-        if let Some((profiles, sticks)) = staged.a5200_jacks() {
-            input = input.with_a5200(profiles, sticks);
-        }
         if !staged.is_libretro() {
+            let family = staged.hardware_family();
+            input = input.declares(self.families.iter().any(|(listed, _)| *listed == family));
             input.set_discrete_board(matches!(
                 staged.family,
                 top_content::Family::Sc3000 | top_content::Family::Sg1000
@@ -820,19 +935,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
-        let played = (!launch::jag::game_key(&running.key)).then(|| running.source.clone());
+        let played = (!launch::jag::game_key(&running.key)).then(|| running.locator.clone());
         let tdo = running.is_tdo();
         if running.family == top_content::Family::Jaguar {
             self.invalidate_library_details();
         }
-        if !self.library.settled(&running.source)
+        if let Some(source) = running.locator.file()
+            && !self.library.settled(source)
             && let Some(system) = super::settings_ui::listed_system(&running)
         {
-            self.library_meta.ran_as(&running.source, system);
+            self.library_meta.ran_as(source, system);
         }
         self.game = Some(running);
         self.read_watch_list();
         if tdo {
+            self.refresh_tdo_title();
             let _systems = trace.step("update_library_systems");
             self.update_library_systems();
         }
@@ -959,77 +1076,89 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     )]
     pub(super) fn refused(&mut self, mut refusal: launch::Refusal) {
         self.load_trace.finish("refused");
-        if let Some(choice) = refusal.disc_choice.take() {
+        // Every choice below is about a file.
+        let file = refusal.locator.file().cloned();
+        if let Some((choice, source)) = refusal.disc_choice.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a disc choice: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.disc_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            self.disc_prompt = Some((source, *choice, *refusal.problem));
             return;
         }
-        if let Some(choice) = refusal.lynx_geometry.take() {
+        if let Some((choice, source)) = refusal.lynx_geometry.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a Lynx geometry choice: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.lynx_geometry_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            self.lynx_geometry_prompt = Some((source, *choice, *refusal.problem));
             return;
         }
-        if let Some(choice) = refusal.a5200_scheme.take() {
+        if let Some((choice, source)) = refusal.a5200_scheme.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for an Atari 5200 cartridge type: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.a5200_scheme_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            self.a5200_scheme_prompt = Some((source, *choice, *refusal.problem));
             return;
         }
-        if let Some(choice) = refusal.libretro_choice.take() {
+        if let Some((choice, source)) = refusal.a8_type.take().zip(file.clone()) {
+            self.log_launch(format_args!(
+                "Launch waiting for an Atari XEGS cartridge type: {} kind={}: {}",
+                refusal.locator,
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.a8_type_prompt = Some((source, *choice, *refusal.problem));
+            return;
+        }
+        if let Some((choice, source)) = refusal.libretro_choice.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a libretro core choice: {} (.{}, {} cores)",
-                refusal.source.path.display(),
+                refusal.locator,
                 choice.extension,
                 choice.candidates.len()
             ));
             self.open_libretro_picker(
-                *refusal.source,
+                source,
                 choice.extension,
                 &choice.candidates,
                 choice.preloaded,
             );
             return;
         }
-        if let Some(choice) = refusal.nes_board.take() {
+        if let Some((choice, source)) = refusal.nes_board.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a NES board choice: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            self.nes_board_prompt = Some((source, *choice, *refusal.problem));
             return;
         }
-        if let Some(prompt) = refusal.a7800_board.take() {
+        if let Some((prompt, source)) = refusal.a7800_board.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for an Atari 7800 layout choice: {} kind={}: {}",
-                refusal.source.path.display(),
+                refusal.locator,
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.a7800_board_prompt = Some((*refusal.source, *prompt, *refusal.problem));
+            self.a7800_board_prompt = Some((source, *prompt, *refusal.problem));
             return;
         }
-        if let Some(key) = refusal.pce_order.take() {
+        if let Some((key, source)) = refusal.pce_order.take().zip(file.clone()) {
             self.log_launch(format_args!(
                 "Launch waiting for a HuCard bit order: {}",
-                refusal.source.path.display()
+                refusal.locator
             ));
-            self.pce_order_prompt = Some((*refusal.source, key));
+            self.pce_order_prompt = Some((source, key.into()));
             return;
         }
         let bios = refusal.problem.firmware;
@@ -1038,16 +1167,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .firmware_system
             .unwrap_or(top_ui::game_list::System::MegaDrive);
         if let Some(key) = &refusal.key {
-            self.known
-                .insert(key.clone(), refusal.source.as_ref().clone());
+            self.know(key, &refusal.locator);
         }
         self.cartridge_page = None;
         let action = refusal
             .key
             .as_ref()
             .filter(|_| refusal.choose_system)
-            .map(|key| (key.clone(), refusal.source.title(), CartridgeChoice::System));
-        self.refuse(&refusal.source, refusal.key, *refusal.problem);
+            .map(|key| {
+                (
+                    key.clone(),
+                    self.title_of(&refusal.locator),
+                    CartridgeChoice::System,
+                )
+            });
+        self.refuse(*refusal.locator, refusal.key, *refusal.problem);
         if bios && let Some(dialog) = &mut self.dialog {
             dialog.cartridge_action = Some((
                 String::new(),
@@ -1062,7 +1196,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
     pub(super) fn close(&mut self) -> io::Result<()> {
-        self.rumble = (0, 0);
+        self.finish_movie();
         self.input.release_sc_capture();
         let two = self.starting_two.take();
         if two.is_some() {
@@ -1085,7 +1219,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(load) = &self.loading {
             self.log_launch(format_args!(
                 "Launch abandoned (closed): {}",
-                load.source().path.display()
+                load.locator()
             ));
         }
         if let Some(game) = &mut self.game {
@@ -1099,6 +1233,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.lynx_geometry_prompt = None;
         self.a5200_scheme_prompt = None;
         self.a5200 = super::a5200::A5200Desk::default();
+        self.screen_overlay = super::screen_overlay::ScreenOverlayDesk::default();
+        self.a8_type_prompt = None;
+        self.a8 = super::a8::A8Desk::default();
+        self.console_panel.close();
+        self.start_hint = super::declared_controls::StartHint::default();
+        self.drop_card_rows();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;
@@ -1125,6 +1265,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.xband_file_picker = None;
         self.tape_picker = None;
         self.patch_file = None;
+        self.movie_file = None;
         self.game.take().map_or(Ok(()), |mut game| {
             let was_ngcd = game.ngcd;
             if game.is_tdo() {
@@ -1157,6 +1298,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             closed
         })
     }
+}
+
+/// The path of a file opened as a whole, not as one member of an archive.
+pub(super) fn whole_file(locator: &Locator) -> Option<std::path::PathBuf> {
+    locator
+        .file()
+        .filter(|file| file.member.is_none())
+        .map(|file| file.path.clone())
 }
 
 /// The disc a staged launch mounts by itself, with no attached companion
@@ -1251,6 +1400,22 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
             x32cd: false,
         })
     };
+    let psx = || {
+        staged.psx_titles().map(|titles| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: top_ui::shell::DiscKind::Psx,
+                video_fault: false,
+                tray: None,
+                titles: titles.to_vec(),
+                short: staged.board.short.clone(),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: String::new(),
+            warnings: false,
+            targets: Vec::new(),
+            x32cd: false,
+        })
+    };
     let fds = || {
         staged.fds_titles().map(|titles| super::disc::Mounted {
             reading: top_ui::shell::DiscReading {
@@ -1275,6 +1440,7 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
         .or_else(mld)
         .or_else(tdo)
         .or_else(pcfx)
+        .or_else(psx)
         .or_else(fds)
 }
 

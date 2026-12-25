@@ -15,8 +15,8 @@ use top_core::{
     CdMedia, Exec, Inspect, Play, Rewind, Silent, System, TableKind,
     av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span},
     jag::{
-        Board, Cartridge, CartridgeFormat, Console, Expansion, Firmware, Jag, JagMachine,
-        JagOptions, JagStandard, MemoryTrack, Profile, SaveKind,
+        Board, Cartridge, CartridgeFormat, Console, Executable, Expansion, Firmware, Jag,
+        JagMachine, JagOptions, JagStandard, MemoryTrack, Profile, SaveKind, Sideload,
     },
 };
 use top_host_api::{
@@ -32,7 +32,7 @@ use top_session::{
 
 use super::pce::{write_output, write_ppm, write_wav};
 
-pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--video] [--turns [--play-fallback-stats | --blitter-fallback-stats]] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
+pub(super) const USAGE: &str = "top-run --jag FIELDS [--boot FILE] --wave FILE [--cart FILE | --headerless FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94|topemu] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--video] [--turns [--play-fallback-stats | --blitter-fallback-stats]] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         --headerless takes a cartridge image without its first 8 KiB: a cartridge on topemu, an upload on a Stubulator\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
 
 const KEYS: [(&str, u16); 9] = [
     ("b", 1),
@@ -89,6 +89,7 @@ struct Options {
     boot: Option<PathBuf>,
     wave: Option<PathBuf>,
     cart: Option<PathBuf>,
+    headerless: Option<PathBuf>,
     cd_bios: Option<PathBuf>,
     disc: Option<PathBuf>,
     memory_track: Option<PathBuf>,
@@ -155,6 +156,7 @@ impl Options {
                         "--boot" => out.boot = Some(value.into()),
                         "--wave" => out.wave = Some(value.into()),
                         "--cart" => out.cart = Some(value.into()),
+                        "--headerless" => out.headerless = Some(value.into()),
                         "--cd-bios" => out.cd_bios = Some(value.into()),
                         "--disc" => out.disc = Some(value.into()),
                         "--memory-track" => out.memory_track = Some(value.into()),
@@ -188,6 +190,7 @@ impl Options {
                                 Some("m") => Console::ModelM,
                                 Some("stub93") => Console::Stubulator93,
                                 Some("stub94") => Console::Stubulator94,
+                                Some("topemu") => Console::TopEmu,
                                 _ => return Err(USAGE.into()),
                             });
                         }
@@ -198,6 +201,8 @@ impl Options {
         }
         if out.memory_track.is_some() && (out.cart.is_some() || out.cd_bios.is_none())
             || out.disc.is_some() && out.cd_bios.is_none()
+            || out.headerless.is_some()
+                && (out.cart.is_some() || out.cd_bios.is_some() || out.exact)
         {
             return Err(USAGE.into());
         }
@@ -252,7 +257,20 @@ impl Options {
         })
     }
 
+    fn executable(&self) -> Result<Option<Executable>, String> {
+        self.headerless
+            .as_deref()
+            .map(|path| {
+                Executable::headerless(&read(path)?)
+                    .map_err(|error| format!("{}: {error}", path.display()))
+            })
+            .transpose()
+    }
+
     fn cartridge(&self) -> Result<Option<Cartridge>, String> {
+        if let Some(executable) = self.executable()? {
+            return Ok(executable.cartridge());
+        }
         self.cart
             .as_deref()
             .or(self.memory_track.as_deref())
@@ -339,28 +357,44 @@ const fn save_name(kind: SaveKind) -> &'static str {
     }
 }
 
+fn boot(options: &Options) -> Result<JagSession, String> {
+    let firmware = options.firmware()?;
+    let label = ("Jaguar", &std::array::from_fn(|_| String::new()));
+    let machine = JagOptions {
+        execution: if options.turns {
+            top_core::jag::ExecutionProfile::Play
+        } else {
+            top_core::jag::ExecutionProfile::Exact
+        },
+        ..JagOptions::default()
+    };
+    let upload = options
+        .executable()?
+        .filter(|_| options.console != Some(Console::TopEmu));
+    if let Some(executable) = upload {
+        let sideload =
+            Sideload::qualified(&firmware, executable).map_err(|error| error.to_string())?;
+        JagSession::boot_sideload(firmware, sideload, 0, NonZeroU64::MIN, label, machine)
+    } else {
+        JagSession::boot_with_options(
+            firmware,
+            options.cartridge()?,
+            options.discs()?,
+            0,
+            NonZeroU64::MIN,
+            label,
+            machine,
+        )
+    }
+    .map_err(|error| error.to_string())
+}
+
 pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let options = Options::parse(args)?;
     if options.exact {
         return compare(&options);
     }
-    let mut session = JagSession::boot_with_options(
-        options.firmware()?,
-        options.cartridge()?,
-        options.discs()?,
-        0,
-        NonZeroU64::MIN,
-        ("Jaguar", &std::array::from_fn(|_| String::new())),
-        JagOptions {
-            execution: if options.turns {
-                top_core::jag::ExecutionProfile::Play
-            } else {
-                top_core::jag::ExecutionProfile::Exact
-            },
-            ..JagOptions::default()
-        },
-    )
-    .map_err(|error| error.to_string())?;
+    let mut session = boot(&options)?;
     if let Some(dir) = &options.saves {
         for kind in SaveKind::ALL {
             let path = dir.join(save_name(kind));
@@ -376,7 +410,10 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
     }
     if let Some(path) = &options.state_in {
         session
-            .load_state(StateContext::File, StateSource::Bytes(&read(path)?))
+            .load_state(
+                StateContext::File,
+                StateSource::Bytes(&super::state_file(path)?),
+            )
             .map_err(|error| format!("{}: {error:?}", path.display()))?;
     }
     if options.probe {
@@ -484,6 +521,17 @@ fn print_fallback_stats(session: &JagSession, report: FallbackReport) {
             ("actor", edges.actor),
         ] {
             println!("play_edge cause={cause} edges={count}");
+        }
+        let stops = stats.stops;
+        for (cause, count) in [
+            ("limit", stops.limit),
+            ("code", stops.code),
+            ("control", stops.control),
+            ("local_device", stops.local_device),
+            ("external", stops.external),
+            ("interrupt", stops.interrupt),
+        ] {
+            println!("play_batch_stop cause={cause} batches={count}");
         }
     }
 }

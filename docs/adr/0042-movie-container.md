@@ -2,7 +2,10 @@
 # ADR-0042 — One movie container: recording, replay and the active-entry list
 
 - Status: Accepted. Amended 2026-12-23 in §2.3: no section count, and in §2.4:
-  the class of an option's value
+  the class of an option's value. Notes of 2026-12-24 in §2.4: what `DiscIndex`
+  counts, and the clock keys, amended by [ADR-0069](0069-session-clock.md).
+  Amended 2026-12-24 in §2.4 by [ADR-0070](0070-save-media.md): what the seat
+  digests take of save data
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -423,14 +426,21 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   list means all of them, which is the case of every seat with one console.
   §2.12 says why a fused session is written this way.
 - `media` and `firmware` are ordered. `DiscIndex` events index `media`.
+  *Note, 2026-12-24 ([ADR-0066](0066-content-identity-and-media-list.md) §2.6):
+  `DiscIndex n` is the n-th medium of role `disc`, counting from zero, and not
+  the n-th of the whole list. The two are the same for a list of discs only, and
+  no movie written before this note holds another kind of list with a disc.*
   `scheme` says what the digest is: 1 for SHA-256 of the image bytes as
   loaded, 2 for the fingerprint the family already binds into its state
   identity (a disc's table-of-contents fingerprint, for example).
 - A patched medium: `media` holds the image as loaded, which is the result.
-  The patch is an entry of kind 4 and class 1 with the id `patch:<i>`, where
-  `i` is the index of the medium in the seat's media in console order; its
-  `digests` are the base, each patch of the chain in order, and the result,
-  as ADR-0005 §10.5 requires. The last digest equals that medium's.
+  The patch is an entry of kind 4 and class 1 with the id `patch:<n>`, where
+  `n` counts the seat's content patches from 0, in the order they apply. Its
+  `digests` are the image beneath, the patch or patches in order, and the
+  result, as ADR-0005 §10.5 requires. Patches applied from files are one row
+  for the whole chain. Overlay packs are one row per pack, and each starts
+  from the result of the row before. The last digest is that of the image as
+  loaded.
 - `durable` holds the save memory, memory card or flash the machine started
   with, by role. An empty list means pristine. The bytes are in the file
   because a replay from power-on needs them and a digest cannot supply them.
@@ -446,6 +456,11 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   for it and a `boot` pair where it has none. Wall-clock
   values that arrive later are host events already
   (`crates/top-host-api/src/lib.rs`, `GbRtcStart`, `GbRtcAdvance`).
+
+  *Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) §6):* the
+  clock seed is the same two keys for every family, `clock.start` and
+  `clock.away.<role>`. A later change of a clock is the event `Clock` (wire
+  tag 45); the two Game Boy events named above retire.
 - `entries` is the **active-entry list** (#175):
 
   | Field | Content |
@@ -496,10 +511,9 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
     the encoding that states and movies already use.
   - Amendment of 2026-12-24. The host makes the row of a content patch, since
     a session only sees the result. The digest of an overlay pack is its
-    `pack-digest-v1` (ADR-0043). Its `value` is empty: a title is a label.
-    Playback does not compare these rows. The result is a medium, which it
-    does compare, so a movie of a patched game also plays on the finished
-    image and the reverse.
+    `pack-digest-v1` (ADR-0043), and the `value` of its row is the pack's id
+    and version with a space between them. The `value` of a patch from a file
+    is empty: a title is a label.
   - `IntegrityReport` becomes a view of the list. The achievements policy
     reads classes from it. The loose `enhancements` list goes away.
   - Entries are sorted by `(class, kind, id)`, so two equal sets have equal
@@ -527,6 +541,17 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   `durable`, `boot` and `ports`, and the entries of classes 1 to 3 bind.
   Entries of classes 4 and 5 are listed: a missing pack replays the same guest
   with the native picture (ADR-0005 §8.1).
+
+  Amendment, guardian decision of 2026-12-23. Entries of kind 4 (content
+  patch) are the exception: they are provenance. The movie lists them, and
+  they neither bind nor enter the `options` digest below. The `media` of the
+  console binds, which is the digest of the result. A patched cartridge is the
+  same medium whether the patch was applied on disk or at load, so a movie
+  made with an overlay plays on the same image patched beforehand, and the
+  reverse (ADR-0043 §6.2). Whatever a pack changes besides the bytes of an
+  image, such as board straps, the region or the type of save memory, must be
+  an entry of its own class or a field of the seat, and binds there. A content
+  patch row never carries an option.
 - **The manifest is also the recipe.** Playing from power-on builds each seat
   from it: the host finds the media by digest, starts the machine with the
   movie's binding entries, durable images and boot record, and leaves the
@@ -546,9 +571,22 @@ entry    := id:text kind:u8 class:u8 value:text default:u8 digests:list(32)
   - `law`: the first 16 bytes of SHA-256 of the encoded `law`;
   - `media`: SHA-256 of, for each console in order, its encoded `media`
     list, its encoded `firmware` list and, for each durable image, its
-    encoded `role` and its `sha256` (not its bytes);
-  - `options`: SHA-256 of the encoded entries of classes 1 to 3, then for
-    each console in order its encoded `boot` and `ports`.
+    encoded `role` (see the amendment below);
+  - `options`: SHA-256 of the encoded entries that bind, then for each
+    console in order its encoded `boot` and `ports`, without the
+    `unit@<path>` pairs of `boot`.
+
+    *Note, 2026-12-24 (architecture guardian, [ADR-0069](0069-session-clock.md) M2):* a
+    seat digest names what a state cannot carry or check by itself. So the
+    `boot` keys that begin with `clock.` and the entry of the clock option
+    are left out here. A movie still compares them one by one.
+
+  *Amended 2026-12-24 (ADR-0070 M5).* `media` also took the `sha256` of each
+  durable image, so a bench file stopped loading as soon as one of its games
+  had saved. A seat digest names what a state cannot carry or check by itself.
+  The save bytes are in the state, and a load compares the units that the
+  `unit@<path>` pairs name. A movie still binds every row of `durable` and
+  `boot`. The code follows in step 13 of ADR-0070.
 
   `top-workbench` has no SHA-256 and takes none: its decoder checks the
   grammar and the seat count only. `top_runtime::movie` recomputes the three
@@ -676,10 +714,10 @@ record := 1 turn:u64 seat:u8 event        ; host event
   | Host events from devices and commands | recorded | refused; only the log feeds |
   | Reset, power, disc, tray, ports, routes, hold, release, remove | recorded | from the log |
   | Load of a state on this movie's timeline, rewind, step back | truncate and count a rerecord (§2.10) | seek |
-  | A direct port-device command (§1.2) | refused until it is a host event (§4, step 10); a family with an option or attach event for it uses that | refused |
+  | A direct port-device command (§1.2) | recorded as the host event `PortDevice` (§4, step 10) | from the log |
   | Import of a state into an unlinked seat of a bench (ADR-0040 H6) | recorded with its bytes, record 7 | from the log |
   | Load of any other state | refused | refused |
-  | Cheat set change | refused until it is a host event (§4, step 11) | refused |
+  | Cheat set change | recorded as the host event `Cheats` (§4, step 11); a Game Boy Advance list is refused until its family has a movie | from the log |
   | Memory write by debugger, tool or script | taint record | refused |
   | Any other entry that reaches the machine outside the queue | refused | refused |
   | Save of a state, pause, frame advance, speed | allowed | allowed |

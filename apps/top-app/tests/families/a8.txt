@@ -1,0 +1,11 @@
+family a8 atari.a8 layout=Gamecom recording=a8 disc=a8
+files a8 data/Saves/a8-<key>.sav data/States/a8-<key>.slot1.state
+system atari.a8 "Atari XEGS" "Atari XEGS" XEGS c09169 catalog
+page atari.a8 shader.atari.a8 layout=Gamecom console=- controls=- enhanced-psg=false
+options atari.a8 a8.video=ntsc a8.run_ahead=0 a8.port1=joystick a8.port2=joystick a8.keyboard=auto a8.crop=active a8.aspect=television shader=off
+bios atari.a8 a8-os-16k a8-basic a8-xegs-game a8-xegs-combined
+bios-row a8-os-16k "Atari XEGS OS"
+bios-row a8-basic "Atari BASIC"
+bios-row a8-xegs-game "Atari XEGS built-in game"
+bios-row a8-xegs-combined "Atari XEGS combined firmware"
+play a8 cheats=Some(AtariXegs) advance=field

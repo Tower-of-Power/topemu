@@ -65,7 +65,7 @@ fn reslot(bindings: &mut [input::Binding], before: &[Option<u8>], after: &[Optio
 }
 
 /// The physical control a `RetroPad` position is, for glyph badges.
-const fn pad_control(button: input::Button) -> PadControl {
+pub(super) const fn pad_control(button: input::Button) -> PadControl {
     match button {
         input::Button::B => PadControl::South,
         input::Button::A => PadControl::East,
@@ -78,6 +78,10 @@ const fn pad_control(button: input::Button) -> PadControl {
         }
         input::Button::L => PadControl::LeftShoulder,
         input::Button::R => PadControl::RightShoulder,
+        input::Button::L2 => PadControl::LeftTrigger,
+        input::Button::R2 => PadControl::RightTrigger,
+        input::Button::L3 => PadControl::LeftStick,
+        input::Button::R3 => PadControl::RightStick,
     }
 }
 
@@ -285,10 +289,10 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
-        top_content::Family::S32x
-        | top_content::Family::MegaDrive
-        | top_content::Family::Atari8Bit => Layout::MegaDrive,
+        top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
+        top_content::Family::Coleco => crate::launch::coleco::stand_in_layout(),
         top_content::Family::Lynx => Layout::Lynx,
+        top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
@@ -300,18 +304,20 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::NeoGeo => Layout::NeoGeo,
         top_content::Family::Atari2600 => Layout::Atari2600,
         top_content::Family::Atari7800 => Layout::Atari7800,
-        top_content::Family::Atari5200 => Layout::Atari5200,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
         top_content::Family::Snes => Layout::Snes,
         top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
+        // Borrowed. A family without a layout here declares its ports, so its
+        // pages and bindings do not come from one.
+        _ => Layout::Gamecom,
     }
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
-    /// Logical host gamepad slot currently bound to player 1 (used for rumble).
+    /// Logical host gamepad slot currently bound to player 1 (used for motion).
     pub(super) fn port_zero_pad_slot(&self) -> u8 {
         port_slots(&self.live_bindings())[0].unwrap_or(0)
     }
@@ -320,13 +326,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// input: a dialog or the settings over the game, an open menu, the
     /// slot picker or a focused text field (Q97).
     pub(super) fn pad_drives_ui(&self) -> bool {
-        self.game.is_none() || self.ui_owns_input() || self.a5200.takes_pad()
+        self.game.is_none()
+            || self.ui_owns_input()
+            || self.a5200.takes_pad()
+            || self.a8.keyboard.takes_pad()
+            || self.console_panel.takes_pad()
     }
 
     pub(super) fn sc_capture(&self) -> Option<bool> {
         self.game
             .as_ref()
-            .filter(|game| game.family == top_content::Family::Sc3000 || self.md_keyboard())
+            .filter(|game| {
+                matches!(
+                    game.family,
+                    top_content::Family::Sc3000 | top_content::Family::Odyssey2
+                ) || self.md_keyboard()
+            })
             .map(|game| game.sc_capture)
     }
 
@@ -349,6 +364,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if game.family == top_content::Family::Snes {
                 return status.port_two_device == Some(top_session::SNES_XBAND_KEYBOARD);
             }
+            if game.family == top_content::Family::Atari8Bit {
+                return status.a8_keyboard == Some(true);
+            }
             matches!(
                 game.family,
                 top_content::Family::MegaDrive | top_content::Family::S32x
@@ -362,6 +380,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Master
     /// System Sports Pad, a Neo Geo trackball or dial, or an Atari 2600 paddle,
     /// driving controller, pointing device or `MindLink`.
+    #[allow(clippy::too_many_lines)] // One check per family with a pointer device.
     pub(super) fn relative_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
@@ -391,6 +410,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::NES_SNES_MOUSE));
             }
+            if game.family == top_content::Family::Atari8Bit {
+                return [status.port_one_device, status.port_two_device]
+                    .contains(&Some(top_runtime::input::A8_PADDLES));
+            }
             if game.hardware_family == top_content::Family::Atari7800 {
                 return [status.port_one_device, status.port_two_device]
                     .into_iter()
@@ -415,11 +438,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Some(top_session::pce::PCE_MOUSE | top_session::pce::PCE_MULTITAP_MOUSE)
                 );
             }
-            if let Some(running) = &game.a5200 {
-                return crate::launch::a5200::uses_mouse(
-                    running.profiles,
-                    &crate::launch::a5200::sticks(&self.config.settings, &game.key),
-                );
+            if game.a5200.is_some() {
+                return self.declared_mouse();
             }
             if game.family == top_content::Family::NeoGeo {
                 return [status.port_one_device, status.port_two_device]
@@ -489,6 +509,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.disc_prompt.is_some()
             || self.lynx_geometry_prompt.is_some()
             || self.a5200_scheme_prompt.is_some()
+            || self.a8_type_prompt.is_some()
             || self.a5200.modal()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
@@ -513,7 +534,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.disc_prompt.is_some()
             || self.lynx_geometry_prompt.is_some()
             || self.a5200_scheme_prompt.is_some()
+            || self.a8_type_prompt.is_some()
+            || self.a8.keyboard.is_open()
             || self.a5200.is_open()
+            || self.screen_overlay.is_open()
+            || self.console_panel.is_open()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
             || self.pce_order_prompt.is_some()
@@ -541,7 +566,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The binding row waiting for a press, on the living room's
     /// Controllers screen while it is in front, else in the settings
     /// window.
-    fn controls_capturing(&self) -> Option<BindingTarget> {
+    pub(super) fn controls_capturing(&self) -> Option<BindingTarget> {
         if self.living_room_controls() {
             self.shell.living_room.capturing()
         } else {
@@ -599,7 +624,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Says `note` where the controls are shown.
-    fn say_controls_note(&mut self, note: impl Into<String>) {
+    pub(super) fn say_controls_note(&mut self, note: impl Into<String>) {
         if self.living_room_controls() {
             self.shell.living_room.controls_note(note);
         } else {
@@ -610,6 +635,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// A binding row waits for the next key or controller button: give it
     /// the first one pressed. Returns whether one was.
     pub(super) fn take_capture(&mut self, pressed: &[Control]) -> bool {
+        let moved = self.declared_move();
+        // Only the rows of declared controls take the triggers and the stick
+        // buttons.
+        let basic: Vec<Control>;
+        let pressed = if pressed.is_empty() || self.declared_scope().is_some() {
+            pressed
+        } else {
+            basic = pressed
+                .iter()
+                .copied()
+                .filter(
+                    |control| !matches!(control, Control::Gamepad(_, button) if !button.is_basic()),
+                )
+                .collect();
+            &basic
+        };
         if self.settings_window.capturing_rewind_controller() {
             return self.capture_rewind_controller(pressed);
         }
@@ -621,11 +662,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.cancel_controls_capture(t!("controls-guided-cancelled"));
             return true;
         }
-        match (self.controls_capturing(), pressed.first()) {
-            (Some(target), Some(&control)) => {
+        match (self.controls_capturing(), pressed.first(), moved) {
+            (Some(target), Some(&control), _) => {
                 self.capture(target, control);
                 true
             }
+            (Some(target), None, Some(by)) => self.capture_declared(target, by),
             _ => self.test_press(pressed),
         }
     }
@@ -654,19 +696,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Test mode: the last press lights its rows; Escape ends it.
     fn test_press(&mut self, pressed: &[Control]) -> bool {
         if !self.controls_testing() {
-            if self.controls_lit.is_empty() {
+            if self.controls_lit.is_empty() && self.controls_moved.is_empty() {
                 return false;
             }
             self.controls_lit.clear();
+            self.controls_moved.clear();
             return true;
         }
         if pressed.contains(&Control::Key(0x29)) {
             self.stop_controls_test();
             self.controls_lit.clear();
+            self.controls_moved.clear();
             return true;
         }
+        let moved = self.test_moves(pressed);
         if pressed.is_empty() {
-            return false;
+            return moved;
         }
         pressed.clone_into(&mut self.controls_lit);
         true
@@ -695,7 +740,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed
     }
 
-    fn pad_title(&self, slot: u8) -> String {
+    pub(super) fn pad_title(&self, slot: u8) -> String {
         self.known_pads.get(&slot).map_or_else(
             || t!("controls-pad-controller", number = usize::from(slot) + 1),
             AssignedPad::title,
@@ -705,6 +750,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Give controller `slot` to the player on `port`; the player who had
     /// it takes `port`'s old one. Returns the outcome to say.
     pub(super) fn assign_pad(&mut self, port: usize, slot: u8) -> String {
+        if let Some(outcome) = self.assign_declared(port, slot) {
+            return outcome;
+        }
         let layout = self.selected_layout();
         let game = self.controls_game().map(str::to_owned);
         self.assign_pad_in(layout, game.as_deref(), port, slot)
@@ -793,6 +841,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// (UX-D3): each of the first two ports with pad or key rows, and the
     /// controller its pad rows name.
     pub(super) fn living_room_players(&self) -> Vec<PlayerCard> {
+        if let Some(scope) = self.declared_running() {
+            return self.declared_players(&scope);
+        }
         let Some((layout, game)) = self.running_bindings() else {
             return Vec::new();
         };
@@ -816,9 +867,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The living room's "Use this controller": the connected controller
     /// `device` goes to the running game's player on `port`, at once.
     pub(super) fn living_room_assign(&mut self, port: usize, device: PadDeviceId) {
-        let Some((layout, game)) = self.running_bindings() else {
-            return;
-        };
         let Some(slot) = self
             .known_pads
             .values()
@@ -827,16 +875,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         else {
             return;
         };
-        let note = self.assign_pad_in(layout, game.as_deref(), port, slot);
+        let note = if let Some(scope) = self.declared_running() {
+            self.assign_declared_in(&scope, port, slot)
+        } else if let Some((layout, game)) = self.running_bindings() {
+            self.assign_pad_in(layout, game.as_deref(), port, slot)
+        } else {
+            return;
+        };
         self.diagnostic(format_args!("Living room: {note}"));
     }
 
     /// The living room's "Swap with …" for the running game.
     pub(super) fn living_room_swap(&mut self, a: usize, b: usize) {
-        let Some((layout, game)) = self.running_bindings() else {
+        let note = if let Some(scope) = self.declared_running() {
+            self.swap_declared(&scope, a, b)
+        } else if let Some((layout, game)) = self.running_bindings() {
+            self.swap_players_in(layout, game.as_deref(), a, b)
+        } else {
             return;
         };
-        let note = self.swap_players_in(layout, game.as_deref(), a, b);
         self.diagnostic(format_args!("Living room: {note}"));
     }
 
@@ -920,7 +977,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.say_controls_note(note);
     }
     /// The hotkey this key also triggers, by the shell's table.
-    fn hotkey(&self, usage: u16) -> Option<&'static str> {
+    pub(super) fn hotkey(&self, usage: u16) -> Option<&'static str> {
         let key = ui_key_for_usage(usage)?;
         self.shell
             .hotkeys
@@ -959,8 +1016,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             return None;
         }
-        if key.starts_with("neogeo-") {
+        if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
+        }
+        if key == top_runtime::content_key::CHANNELF_EMPTY {
+            return Some(System::Channelf);
+        }
+        if top_runtime::content_key::is_odyssey_card(key) {
+            return Some(System::Odyssey);
         }
         if crate::launch::tdo::game_key(key) {
             return Some(System::Tdo);
@@ -970,6 +1033,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if crate::launch::pcfx::game_key(key) {
             return Some(System::PcFx);
+        }
+        if crate::launch::psx::game_key(key) {
+            return Some(System::Psx);
+        }
+        if top_runtime::content_key::is_a8_console(key) {
+            return Some(System::Atari8Bit);
         }
         if crate::launch::ngcd::game_key(key) {
             return Some(System::NeoGeoCd);
@@ -997,7 +1066,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // The family the launch resolves. A file it cannot resolve keeps the
         // system the library lists it under.
         self.game_family(key)
-            .map(crate::shading::system_for_family)
+            .map(top_content::Family::system)
             .or_else(|| self.listed_systems.get(key).copied())
     }
 
@@ -1102,6 +1171,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     #[allow(clippy::too_many_lines)] // Builds player cards, bindings, and peripheral picks.
     pub(super) fn controls_page(&self) -> ControlsPage {
+        if let Some(page) = self.declared_page() {
+            return page;
+        }
         let game = self.controls_game();
         let selected_system = self.selected_settings_system();
         let layout = self.selected_layout();
@@ -1125,6 +1197,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut page = ControlsPage {
             catalog: self.device_catalog(),
             players: Vec::new(),
+            vibration: Vec::new(),
             conflict: self
                 .controls_conflict
                 .as_ref()
@@ -1511,6 +1584,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn base_bindings(&self) -> Vec<input::Binding> {
+        // The runtime binds the declared controls itself.
+        if self.declared_game() {
+            return Vec::new();
+        }
         let game = self.game.as_ref().map(|game| game.key.as_str());
         let mut bindings = self.binding_layer(self.live_layout(), game);
         // A Game Boy game on a GBA keeps its own controls and takes `L` and
@@ -1550,6 +1627,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// (Q74). In a game's settings the change becomes that game's override.
     pub(super) fn capture(&mut self, target: BindingTarget, control: Control) {
         self.controls_conflict = None;
+        if self.capture_declared(target, input::edit::HostMove::Control(control)) {
+            return;
+        }
         if target.port == top_ui::settings::PROFILE_BINDINGS {
             self.capture_profile(target.row, control);
             return;
@@ -1711,6 +1791,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if !matches!(edit, BindingEdit::ResolveConflict(_)) {
             self.controls_conflict = None;
         }
+        if self.declared_edit(&edit) {
+            return;
+        }
         if self.tdo_bindings(game.as_deref()) && self.reset_tdo_binding(&edit, game.as_deref()) {
             return;
         }
@@ -1761,7 +1844,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.bindings_changed();
                 }
             }
-            (BindingEdit::ResetGame, Some(game)) => self.reset_game_input(&game, layout),
+            (BindingEdit::ResetGame, Some(game)) => {
+                if layout != Layout::Libretro
+                    && self.game_family(&game) == Some(top_content::Family::Atari8Bit)
+                {
+                    self.reset_a8_controls(&game);
+                } else {
+                    self.reset_game_input(&game, layout);
+                }
+            }
             _ => {}
         }
     }

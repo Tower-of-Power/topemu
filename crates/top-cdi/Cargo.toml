@@ -11,9 +11,11 @@ description = "Philips CD-i board modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-disc = { path = "../top-disc" }
 top-mcd212 = { path = "../top-mcd212" }
 top-scc68070 = { path = "../top-scc68070" }
+top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-mcd212", "top-scc68070"]
+deps = ["top-disc", "top-mcd212", "top-scc68070"]

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Instruction fields and decode tables (`doc-recalled` \[1], section "RSP
-//! CPU core").
+//! Instruction fields and decode tables. The vector rows with a name in
+//! \[5], the vector loads, stores and moves are `doc-verified` \[5]; the
+//! scalar rows follow the MIPS encodings that \[5] refers to, less the
+//! instructions it lists as missing. The other names are those of \[2].
 //!
 //! Encodings follow the MIPS layout: bits 31..26 select the primary row.
 //! Row 18 is the vector unit: with bit 25 set the word is a vector
@@ -12,8 +14,8 @@ use self::VectorOp as V;
 
 /// Vector computation, bits 5..0 of a row-18 word with bit 25 set.
 ///
-/// `Rsvd` covers every opcode without a documented function (quirk 5 of the
-/// crate header, U-5121).
+/// `Rsvd` covers the opcodes without a name of their own, which all behave
+/// alike (quirk 5 of the crate header).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum VectorOp {
@@ -61,7 +63,10 @@ pub enum VectorOp {
     Vrsq,
     Vrsql,
     Vrsqh,
+    /// No effect.
     Vnop,
+    /// Opcode 63: no effect either.
+    Vnull,
 }
 
 /// Vector load or store form, bits 15..11 of a row-50 or row-58 word.
@@ -192,7 +197,7 @@ const VECTOR: [VectorOp; 64] = [
     V::Vlt,   V::Veq,   V::Vne,   V::Vge,   V::Vcl,   V::Vch,   V::Vcr,   V::Vmrg,
     V::Vand,  V::Vnand, V::Vor,   V::Vnor,  V::Vxor,  V::Vnxor, V::Rsvd,  V::Rsvd,
     V::Vrcp,  V::Vrcpl, V::Vrcph, V::Vmov,  V::Vrsq,  V::Vrsql, V::Vrsqh, V::Vnop,
-    V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,
+    V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Rsvd,  V::Vnull,
 ];
 
 /// Decodes bits 5..0 of a vector computation.

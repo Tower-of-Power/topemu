@@ -1,14 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PC Engine `HuCard` host session (ADR-0033 §§3–6).
+//! PC Engine `HuCard`, CD-ROM² and `LaserActive` NEC PAC host session (ADR-0033 §§3–6).
+//!
+//! ## Pending tray state
+//!
+//! `top-core`'s `pce_cd_view()` reports only the committed tray state, while
+//! `pce_set_cd_tray()` enqueues a `TrayEvent` applied at the tick it targets.
+//! [`PceSession`] caches the latest queued `(open, disc)` at `self.cut()` in
+//! `pending_tray` so consecutive same-cut `DiscEjected` / `DiscIndex` events
+//! compose cleanly before the next tick executes. Both events require
+//! `at == self.cut()`, so `pending_tray` never outlives a field: it is cleared
+//! once execution advances past `at` (and is therefore empty at every turn
+//! boundary and movie anchor). It is carried inside [`PceCheckpoint`] for
+//! in-process restore, not inside `TOPS`/`TOPP` (where `top-core` saves and
+//! hashes the actual `tray_queue`). If a `TOPS`/`TOPP` state is saved between
+//! a tray event and the next tick, loading it clears `pending_tray` because
+//! `top-core` does not yet expose queued `TrayEvent`s through `pce_cd_view()`.
 
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
+use sha2::{Digest, Sha256};
 use top_cheats::{DecodeError, Memory, Patches, apply_ram, pce_wram_offset};
 use top_core::{
-    Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
+    CdMedia, Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
     pce::{
         Machine, Pce, PceAccessories, PceButtons, PceController, PceDevice, PceDeviceInput,
-        PceError, PceHostInput, PcePad3Switch, PcePad6Mode, PceProfile, PceTurbo, cd::CdBoot,
+        PceError, PceHostInput, PcePad3Switch, PcePad6Mode, PceProfile, PceTurbo,
+        cd::{CdBoard, CdBoot, FirmwareRole},
         prelude::*,
     },
 };
@@ -29,7 +46,6 @@ use crate::{
 use video::{Capture, Picture};
 
 mod debug;
-mod movie;
 mod save;
 mod state;
 #[cfg(test)]
@@ -37,7 +53,6 @@ mod tests;
 mod video;
 mod video_debug;
 
-pub use movie::{PceMovie, PceMovieEntry};
 pub use save::{PceSaveDetach, PceSaveDetachReason, pce_ld_bram_filename, pce_save_filename};
 pub use state::PceCheckpoint;
 pub use top_core::pce::PceSaveStore;
@@ -139,6 +154,11 @@ pub struct PceSession {
     lineage: Arc<()>,
     states: state::States,
     saves: [Option<save::Store>; 3],
+    initial_saves: [Option<Vec<u8>>; 3],
+    rom: Option<([u8; 32], u64)>,
+    cd_firmware: Option<([u8; 32], u64)>,
+    cd_discs: Vec<([u8; 32], u64)>,
+    pending_tray: Option<(Time, bool, Option<u8>)>,
     save_confirmable: Option<Time>,
     capture: Option<Capture>,
     inspection_slots: Option<Box<[Slot<Machine>; 2]>>,
@@ -147,7 +167,6 @@ pub struct PceSession {
     field_ticks: u64,
     cadence: Option<(u64, bool)>,
     prediction: Option<(NonZeroU8, Slot<Machine>)>,
-    movie: Option<PceMovie>,
     pause: PauseHandle,
     profiling: Option<Callbacks>,
     viewport: PceViewport,
@@ -184,7 +203,9 @@ impl PceSession {
         accessories: PceAccessories,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        System::new_pce_with_accessories(profile, rom, accessories, instance).map(Self::from_system)
+        System::new_pce_with_accessories(profile, rom, accessories, instance).map(|system| {
+            Self::from_system(system, Some((Sha256::digest(rom).into(), rom.len() as u64)))
+        })
     }
 
     /// Boot a CD-capable machine with its resolved firmware and disc manifest.
@@ -197,8 +218,24 @@ impl PceSession {
         accessories: PceAccessories,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        System::new_pce_cd_with_accessories(profile, boot, accessories, instance)
-            .map(Self::from_system)
+        let cd_firmware = (
+            Sha256::digest(boot.firmware).into(),
+            boot.firmware.len() as u64,
+        );
+        let cd_discs = boot
+            .discs
+            .iter()
+            .map(cd_medium_identity)
+            .collect::<Option<Vec<_>>>();
+        let initial_bram = boot.bram.map(|bytes| bytes.as_slice().to_vec());
+        let mut session = Self::from_system(
+            System::new_pce_cd_with_accessories(profile, boot, accessories, instance)?,
+            None,
+        );
+        session.cd_firmware = Some(cd_firmware);
+        session.cd_discs = cd_discs.unwrap_or_default();
+        session.initial_saves[PceSaveStore::Bram as usize] = initial_bram;
+        Ok(session)
     }
 
     /// Boot a `LaserActive` NEC PAC with an optional host LD picture decoder.
@@ -211,12 +248,12 @@ impl PceSession {
         instance: NonZeroU64,
         video: Option<PceLdVideo>,
     ) -> Result<Self, PceError> {
-        let mut session = Self::from_system(System::new_pce_ld(boot, accessories, instance)?);
+        let mut session = Self::from_system(System::new_pce_ld(boot, accessories, instance)?, None);
         session.ld_video = video;
         Ok(session)
     }
 
-    fn from_system(system: System<Pce>) -> Self {
+    fn from_system(system: System<Pce>, rom: Option<([u8; 32], u64)>) -> Self {
         let saves =
             PceSaveStore::ALL.map(|store| system.pce_save_image(store).map(save::Store::new));
         let states = state::States::new(&system);
@@ -226,6 +263,11 @@ impl PceSession {
             system,
             ld_video: None,
             saves,
+            initial_saves: [None, None, None],
+            rom,
+            cd_firmware: None,
+            cd_discs: Vec::new(),
+            pending_tray: None,
             save_confirmable: None,
             lineage: Arc::new(()),
             states,
@@ -236,7 +278,6 @@ impl PceSession {
             field_ticks: Grid::FIELD,
             cadence: None,
             prediction: None,
-            movie: None,
             pause: PauseHandle::default(),
             profiling: None,
             viewport: PceViewport::default(),
@@ -275,6 +316,79 @@ impl PceSession {
     #[must_use]
     pub const fn profile(&self) -> PceProfile {
         self.system.machine().profile()
+    }
+
+    /// Compatibility epoch of the underlying machine state.
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    /// State schema digest of the underlying machine.
+    #[must_use]
+    pub fn schema_digest(&self) -> u64 {
+        self.system.pce_schema_digest()
+    }
+
+    /// Installed physical accessories.
+    #[must_use]
+    pub fn accessories(&self) -> PceAccessories {
+        self.system.pce_accessories()
+    }
+
+    /// Whether a CD or `LaserActive` NEC PAC expansion is fitted.
+    #[must_use]
+    pub fn is_cd(&self) -> bool {
+        self.system.pce_cd_board().is_some()
+    }
+
+    /// Whether a `LaserActive` NEC PAC expansion is fitted.
+    #[must_use]
+    pub fn is_ld(&self) -> bool {
+        self.system
+            .pce_cd_board()
+            .is_some_and(|board| board.firmware == FirmwareRole::NecPac)
+    }
+
+    /// Installed CD board configuration, if any.
+    #[must_use]
+    pub fn cd_board(&self) -> Option<CdBoard> {
+        self.system.pce_cd_board()
+    }
+
+    /// SHA-256 digest and byte length of the CD boot firmware image.
+    #[must_use]
+    pub const fn cd_firmware_identity(&self) -> Option<([u8; 32], u64)> {
+        self.cd_firmware
+    }
+
+    /// Ordered `(digest, byte_len)` pairs of the CD discs passed to boot, in
+    /// tray-slot order.
+    #[must_use]
+    pub fn cd_discs(&self) -> &[([u8; 32], u64)] {
+        &self.cd_discs
+    }
+
+    /// SHA-256 digest and byte length of the `HuCard` image passed to boot.
+    #[must_use]
+    pub const fn rom_identity(&self) -> Option<([u8; 32], u64)> {
+        self.rom
+    }
+
+    /// Cold-start save images supplied via [`Self::load_initial_save`].
+    #[must_use]
+    pub fn initial_saves(&self) -> [Option<&[u8]>; 3] {
+        [
+            self.initial_saves[0].as_deref(),
+            self.initial_saves[1].as_deref(),
+            self.initial_saves[2].as_deref(),
+        ]
+    }
+
+    /// Current physical switch positions of the fitted pads.
+    #[must_use]
+    pub const fn pad_switches(&self) -> PcePadSwitches {
+        self.switches
     }
 
     #[must_use]
@@ -317,8 +431,8 @@ impl PceSession {
         self.prediction = depth.map(|depth| (depth, self.system.slot()));
     }
 
-    /// Move the fitted pads' switches. Movies record each change. The digital
-    /// pad has none.
+    /// Move the fitted pads' switches. Each change goes through the event
+    /// queue. The digital pad has none.
     ///
     /// # Errors
     /// Refuses a full queue.
@@ -450,7 +564,7 @@ impl PceSession {
     }
 
     /// Admit a typed core input, such as a change to the device in a tap slot,
-    /// at `at` or at the current cut. Movies record it like any pad event.
+    /// at `at` or at the current cut.
     ///
     /// # Errors
     /// Refuses past times, a full queue and inputs the fitted device does not
@@ -458,6 +572,63 @@ impl PceSession {
     pub fn push_input(&mut self, at: Option<Time>, input: PceHostInput) -> Result<(), EventError> {
         let at = at.unwrap_or_else(|| self.cut());
         self.submit(at, input)
+    }
+
+    fn submit(&mut self, at: Time, input: PceHostInput) -> Result<(), EventError> {
+        let accepted_at = self.cut();
+        let _ordinal = self
+            .system
+            .pce_input(Some(at), input)
+            .map_err(pce_event_error)?;
+        if matches!(input, PceHostInput::Reset) {
+            self.debugger.timeline_changed(accepted_at);
+        }
+        Ok(())
+    }
+
+    fn check_tray_time(&self, at: Time) -> Result<(), EventError> {
+        let cut = self.cut();
+        if at.domain != cut.domain {
+            return Err(EventError::Unsupported);
+        }
+        if at.edge < cut.edge {
+            return Err(EventError::Past);
+        }
+        if at != cut {
+            return Err(EventError::Unsupported);
+        }
+        Ok(())
+    }
+
+    fn tray_state_at(&self, at: Time) -> Option<(bool, Option<u8>)> {
+        if let Some((pending_at, open, disc)) = self.pending_tray
+            && pending_at == at
+        {
+            return Some((open, disc));
+        }
+        let view = self.system.pce_cd_view()?;
+        Some((view.tray_open, view.disc))
+    }
+
+    fn current_tray_state(&self) -> Option<(bool, Option<u8>)> {
+        self.tray_state_at(self.cut())
+    }
+
+    fn queue_tray(&mut self, at: Time, open: bool, disc: Option<u8>) -> Result<(), EventError> {
+        self.system
+            .pce_set_cd_tray(Some(at), open, disc)
+            .map_err(pce_event_error)?;
+        self.pending_tray = Some((at, open, disc));
+        Ok(())
+    }
+
+    fn clear_passed_tray(&mut self, cut: Time) {
+        if self
+            .pending_tray
+            .is_some_and(|(at, _, _)| at.edge < cut.edge)
+        {
+            self.pending_tray = None;
+        }
     }
 
     /// Advance to an admission cut inside the current field, retaining its A/V
@@ -471,6 +642,7 @@ impl PceSession {
         if target != self.cut() {
             self.run_to(target, self.profiling)
                 .ok_or(EventError::Unsupported)?;
+            self.clear_passed_tray(self.cut());
         }
         Ok(())
     }
@@ -554,23 +726,26 @@ impl PceSession {
         target: Time,
         profiling: Option<Callbacks>,
     ) -> Result<(Time, Option<top_host_api::StopReason>), top_host_api::StopReason> {
-        if phase == ExecutionPhase::Retained && self.debugger.armed() {
+        let result = if phase == ExecutionPhase::Retained && self.debugger.armed() {
             // A stop exactly at the rollover is published after the field.
-            let boundary_stop = self.run_armed(target)?;
-            return Ok((self.cut(), boundary_stop));
-        }
-        let end = if phase == ExecutionPhase::Retained && self.debugger.capturing() {
-            self.run_observed(None, profiling)
+            self.run_armed(target)
+                .map(|boundary_stop| (self.cut(), boundary_stop))
         } else {
-            let from = self.cut();
-            let end = self.run_capture(None, profiling);
-            if end.is_some_and(|end| end != from) {
-                self.debugger.capture_gap();
-            }
-            end
+            let end = if phase == ExecutionPhase::Retained && self.debugger.capturing() {
+                self.run_observed(None, profiling)
+            } else {
+                let from = self.cut();
+                let end = self.run_capture(None, profiling);
+                if end.is_some_and(|end| end != from) {
+                    self.debugger.capture_gap();
+                }
+                end
+            };
+            end.map(|end| (end, None))
+                .ok_or_else(|| stopped(self.cut(), target))
         };
-        end.map(|end| (end, None))
-            .ok_or_else(|| stopped(self.cut(), target))
+        self.clear_passed_tray(self.cut());
+        result
     }
 
     fn run_to(&mut self, target: Time, profiling: Option<Callbacks>) -> Option<()> {
@@ -795,7 +970,7 @@ impl CoreSession for PceSession {
         self
     }
     fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
+        self.is_cd().then_some(self)
     }
     fn memory(&self) -> &dyn MemoryMap {
         self
@@ -827,6 +1002,37 @@ impl CoreSession for PceSession {
             {
                 let switches = self.switches.with(&key, &value).unwrap_or(self.switches);
                 return self.set_pad_switches(switches);
+            }
+            HostEventKind::DiscEjected(open) => {
+                if !self.is_cd() {
+                    return Err(EventError::Unsupported);
+                }
+                self.check_tray_time(at)?;
+                let (_, disc) = self.tray_state_at(at).ok_or(EventError::Unsupported)?;
+                return self.queue_tray(at, open, disc);
+            }
+            HostEventKind::DiscIndex(index) => {
+                if !self.is_cd() {
+                    return Err(EventError::Unsupported);
+                }
+                self.check_tray_time(at)?;
+                let count = self.image_count();
+                if index > count {
+                    return Err(EventError::Unsupported);
+                }
+                let (open, current) = self.tray_state_at(at).ok_or(EventError::Unsupported)?;
+                let disc = if index == count {
+                    None
+                } else {
+                    Some(u8::try_from(index).map_err(|_| EventError::Unsupported)?)
+                };
+                if disc == current {
+                    return Ok(());
+                }
+                if !open {
+                    return Err(EventError::Refused);
+                }
+                return self.queue_tray(at, open, disc);
             }
             HostEventKind::Reset(ResetKind::Soft) => PceHostInput::Reset,
             HostEventKind::Option { key, value } if key == PCE_VIEWPORT_KEY => {
@@ -1037,6 +1243,91 @@ impl PortSet for PceSession {
             Err(ControlError::Unsupported)
         }
     }
+}
+
+impl MediaControl for PceSession {
+    fn ejected(&self) -> bool {
+        self.current_tray_state().is_some_and(|(open, _)| open)
+    }
+
+    fn image_count(&self) -> u32 {
+        u32::try_from(self.cd_discs.len()).unwrap_or(u32::MAX)
+    }
+
+    fn image_index(&self) -> u32 {
+        let count = self.image_count();
+        self.current_tray_state()
+            .and_then(|(_, disc)| disc)
+            .map_or(count, u32::from)
+    }
+
+    fn set_ejected(&mut self, ejected: bool) -> Result<(), ControlError> {
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::DiscEjected(ejected),
+        })
+        .map_err(pce_control_error)
+    }
+
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
+        if !self.is_cd() {
+            return Err(ControlError::Unsupported);
+        }
+        if index > self.image_count() {
+            return Err(ControlError::Invalid);
+        }
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::DiscIndex(index),
+        })
+        .map_err(pce_control_error)
+    }
+}
+
+const fn pce_event_error(error: PceError) -> EventError {
+    match error {
+        PceError::Past => EventError::Past,
+        PceError::QueueFull => EventError::Full,
+        _ => EventError::Unsupported,
+    }
+}
+
+const fn pce_control_error(error: EventError) -> ControlError {
+    match error {
+        EventError::Refused | EventError::Full => ControlError::Refused,
+        EventError::Past => ControlError::Invalid,
+        EventError::Unsupported => ControlError::Unsupported,
+    }
+}
+
+/// Disc identity matching `top_pce::cd::medium` (digest and normalized byte
+/// length) without reaching past `top-core`'s re-exports.
+fn cd_medium_identity(media: &CdMedia) -> Option<([u8; 32], u64)> {
+    const BIAS: u32 = 150;
+    let lead_out = media.lead_out();
+    if media.tracks().is_empty() || lead_out <= BIAS || !media.contains_frame(BIAS) {
+        return None;
+    }
+    let hash = media.fingerprint().unwrap_or_else(|| {
+        let mut h = Sha256::new();
+        h.update(b"PCE CD resident v1");
+        h.update(media.media_digest());
+        h.update(lead_out.to_be_bytes());
+        for track in media.tracks() {
+            h.update(track.start.to_be_bytes());
+            h.update(track.index_one.to_be_bytes());
+            h.update([u8::from(track.data)]);
+        }
+        if let Some(layout) = media.layout() {
+            for session in layout.sessions() {
+                h.update([session.first_track, session.last_track]);
+                h.update(session.start.to_be_bytes());
+                h.update(session.lead_out.to_be_bytes());
+            }
+        }
+        h.finalize().into()
+    });
+    Some((hash, u64::from(lead_out) * (2352 + 96)))
 }
 
 impl MemoryMap for PceSession {

@@ -2352,8 +2352,12 @@ impl Probe for DebugSession {
     fn rule_hits(&self) -> Vec<top_host_api::RuleHit> {
         self.staging.debug.conditional.hits()
     }
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
         self.staging.debug.armed()
+            || !self.staging.debug.freezes.is_empty()
+            || self.staging.debug.palette_locks.iter().any(Option::is_some)
     }
 
     fn field(&self) -> Option<Field<'_>> {

@@ -13,8 +13,8 @@ filed_from: "[Virtual Boy research note](../research/vb/README.md)"
 
 **Why it matters** — Software that races the drawing pass or the timer depends on instruction cost.
 
-**What the references say** — Sacred Tech Scroll, CPU section: explicit research notes (doc-verified). NEC's manual gives the stock counts for a 16-bit bus (official).
+**What the references say** — Sacred Tech Scroll, CPU section: explicit research notes (doc-verified). NEC's manual gives the stock counts for a 16-bit bus (official). Mednafen 1.32.1 (single-source): `src/hw_cpu/v810/v810_oploop.inc:616-856` charges the 16-bit-bus counts, the same for every region; `src/vb/vb.cpp` stores WCR and never uses it, so ROM and expansion waits cost nothing there; the four instructions of the Virtual Boy processor (XB, XH, REV, MPYHW) have costs its own comments mark as unknown (`src/hw_cpu/v810/v810_cpu.cpp:1254-1290`). It does not answer the question.
 
 **How it could be settled** — Timer-based measurement programs on a console, one instruction class per run.
 
-**Current implementation choice** — NEC's 16-bit-bus counts with the wait states of WCR, as `top-v810` does for the PC-FX profile.
+**Current implementation choice** — The behaviour of the reference is the contract until a console is measured: the 16-bit-bus counts of `top-v810`, the same for every region, and no waits. The six instructions this console adds use the documented counts instead of the reference's. `top-vb` keeps WCR, and `top_machine_vb::bus::wait_clocks` turns the region and WCR into extra clocks for every bus beat, zero today. A measurement changes that function and the behaviour epoch.

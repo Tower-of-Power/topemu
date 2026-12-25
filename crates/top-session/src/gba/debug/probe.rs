@@ -472,6 +472,8 @@ impl Probe for GbaSession {
         })
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
         self.debugger.as_ref().is_some_and(|mux| {
             mux.step.is_some()
@@ -479,7 +481,7 @@ impl Probe for GbaSession {
                 || !mux.host_rules.is_empty()
                 || mux.irq
                 || mux.exception
-        })
+        }) || (self.debugger_permitted() && !self.freezes.is_empty())
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {

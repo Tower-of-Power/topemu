@@ -9,22 +9,34 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 
 pub mod achievements;
 mod av;
+pub mod clock;
+pub mod controls;
 mod debug;
 mod entries;
+pub mod gb;
 pub mod guest;
 pub mod keyboard;
+pub mod keys;
 pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
+pub mod saves;
 pub mod wire;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
+pub use controls::{DeviceControls, DeviceInput};
 pub use debug::*;
 pub use entries::{
-    IntegrityClaim, cheat_entry, entry_list, entry_list_with, patch_entry, refused_class,
+    IntegrityClaim, cheat_entry, entry_binds, entry_list, entry_list_with, patch_entry,
+    refused_class,
 };
-pub use top_bus::av::{Level, RumbleMotor};
+pub use keys::{DeviceKeys, KeySet};
+pub use saves::{SaveDecl, SaveId};
+pub use top_bus::{
+    DevicePath,
+    av::{Level, RumbleMotor},
+};
 pub use top_time::{DomainId, Time};
 pub mod a5200;
 pub mod a8;
@@ -214,6 +226,13 @@ pub enum StateError {
     Incompatible,
     IncompatibleOption(&'static str),
     BufferTooSmall,
+    /// Another unit is in this socket than when the state was saved, or the
+    /// socket was empty then (ADR-0070 T3). `unit` is the tag of the one that
+    /// has to go in, `None` if the present one has to come out.
+    OtherUnit {
+        at: DevicePath,
+        unit: Option<[u8; 32]>,
+    },
 }
 
 pub trait StateSink {
@@ -248,15 +267,22 @@ pub enum EventError {
     Refused,
 }
 
-/// One complete light-gun sample; offscreen samples cannot stimulate the beam.
+/// The older name of [`PointerInput`].
+pub type GunInput = PointerInput;
+
+/// One complete sample of a pointer. An offscreen gun cannot stimulate the beam.
+///
+/// A contact pointer (a touch panel and its stylus) uses the same sample, with
+/// the coordinates in the panel's own pixels. Button bit 0 is the contact, and
+/// a lifted pointer is offscreen with no button.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GunInput {
+pub struct PointerInput {
     pub x: u16,
     pub y: u16,
     pub offscreen: bool,
     pub buttons: u8,
 }
-impl Default for GunInput {
+impl Default for PointerInput {
     fn default() -> Self {
         Self {
             x: 0,
@@ -317,8 +343,8 @@ pub mod lynx_buttons {
 /// Host events are the only way in for outside input (ADR-0003 §10).
 /// `CoreSession::reset` and the `MediaControl` setters push the same
 /// events, stamped at the current cut. Movies and netplay need stable, explicit
-/// event tags independent of variant order: a new variant also takes the next
-/// free tag in [`wire`].
+/// event tags independent of variant order: a new variant also takes a new
+/// tag in [`wire`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostEventKind {
     /// The whole state of one pad. Bit `n` of `buttons` is libretro's
@@ -327,6 +353,58 @@ pub enum HostEventKind {
     Pad {
         port: u32,
         buttons: u16,
+    },
+    /// The whole state of one device that declares its controls
+    /// ([`PortSet::controls`], ADR-0065 §3). A device that takes this event
+    /// refuses `Pad`. The session checks it with [`controls::admit_device`]
+    /// before anything changes.
+    Device {
+        path: DevicePath,
+        input: DeviceInput,
+    },
+    /// Every key that is down on one device that declares its keys
+    /// ([`PortSet::keys`], ADR-0067 §2). The same set twice changes nothing.
+    /// The session checks it with [`keys::admit_keys`] before anything
+    /// changes.
+    Keys {
+        path: DevicePath,
+        down: KeySet,
+    },
+    /// The device at this path changes while the machine runs (ADR-0065 §7).
+    /// `device` is the id of its declaration in the port, 0 for nothing. With 0
+    /// it takes anything out, a card too. With another id it plugs in only what
+    /// holds no data: a medium with bytes of its own goes in with
+    /// [`Self::Insert`].
+    Attach {
+        path: DevicePath,
+        device: u32,
+    },
+    /// A medium with bytes of its own goes in while the machine runs: a card or
+    /// a floppy (ADR-0070 §2.4). The bytes are not here. The host gives them to
+    /// the session first. An event that names an image the session was not given
+    /// is refused with [`EventError::Refused`], and nothing changes.
+    Insert {
+        path: DevicePath,
+        /// The id of its declaration in the port.
+        device: u32,
+        /// Which medium it is: the tag of a unit, or the digest of a base.
+        medium: [u8; 32],
+        /// SHA-256 of the image that it holds now, all parts.
+        image: [u8; 32],
+        /// The player's write-protect switch: the machine cannot write to it.
+        protected: bool,
+        /// Seconds that its clock part was away; 0 without one. The host works
+        /// them out (ADR-0069) and a replay takes these.
+        away: u64,
+    },
+    /// The player changes a clock while the machine runs (ADR-0069 §4). `path`
+    /// is [`DevicePath::CONSOLE`] for the clocks of the console and its
+    /// cartridge, and the path of the device for one in a memory unit. It takes
+    /// effect at the present cut. A session without a clock there answers
+    /// [`EventError::Unsupported`].
+    Clock {
+        path: DevicePath,
+        act: clock::ClockAct,
     },
     /// An encoded device-to-host PS/2 scan byte.
     Ps2Byte {
@@ -353,6 +431,9 @@ pub enum HostEventKind {
     },
     /// Absolute active-beam coordinates. Button bits are the attached gun's
     /// wire order (Menacer Start/C/A/B, Justifier Start/trigger).
+    ///
+    /// Also carries a contact pointer (a touch panel), in the device's own
+    /// pixels: see [`PointerInput`].
     Gun {
         port: u32,
         secondary: bool,
@@ -375,6 +456,20 @@ pub enum HostEventKind {
     XbandKey {
         port: u32,
         scan: [u8; 8],
+    },
+    /// The port holds this device from the current cut on. `device` is an id
+    /// of [`PortSet::devices`]. The host hands it to [`PortSet::set_device`];
+    /// a session's own queue does not take it.
+    PortDevice {
+        port: u32,
+        device: u32,
+    },
+    /// The whole set of enabled cheats from the current cut on, each code in
+    /// the notation of the active-entry list (ADR-0042 §2.4). An empty list
+    /// removes every cheat. The host applies it; a session's own queue does
+    /// not take it.
+    Cheats {
+        codes: Vec<String>,
     },
     /// LED levels: Caps Lock / Num Lock / Scroll Lock in bits 2 / 1 / 0.
     SaturnLeds {
@@ -481,6 +576,7 @@ pub enum HostEventKind {
     /// Press a key of the cassette deck at the event tick: the Atari 2600
     /// Supercharger's tape. Movies and netplay record it like any other input.
     AtariTape(TapeKey),
+    /// Retired: decoded, never sent (ADR-0069 §7.3).
     /// Initial normalized RTC seed/anchor at a Game Boy session's start cut
     /// (ADR-0025 §7.1). `seat` is `0` in standalone or `0`/`1` in a linked
     /// pair; `epoch_seconds` is the host-normalized Unix timestamp in seconds
@@ -489,6 +585,7 @@ pub enum HostEventKind {
         seat: u8,
         epoch_seconds: u64,
     },
+    /// Retired: decoded, never sent (ADR-0069 §7.3).
     /// One stamped offline RTC catch-up delta applied on Game Boy reopen
     /// before first guest execution (ADR-0025 §7.1). `elapsed_seconds` is the
     /// clamped non-negative advance and `anchor_seconds` is the resulting
@@ -561,6 +658,18 @@ pub enum HostEventKind {
         socket: u8,
         rows: [u8; 4],
     },
+    /// One card swiped through the Barcode Boy on the console `seat`. Refused
+    /// without a reader there.
+    GbBarcodeSwipe {
+        seat: u8,
+        digits: gb::BarcodeDigits,
+    },
+    /// The water column under the Pocket Sonar in the console `seat`, for its
+    /// pings from here on. Refused for another cartridge.
+    GbSonarProfile {
+        seat: u8,
+        samples: gb::SonarSamples,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -609,6 +718,13 @@ pub trait OptionSet {
     fn dependent_edits(&self, _key: &str, _from: &str, _to: &str) -> Vec<(&str, String)> {
         Vec::new()
     }
+    /// Whether a change of this option draws the held picture again: the last
+    /// finished picture, which stays on the screen while the machine is
+    /// paused. The default is right for an option that does not change what is
+    /// drawn. A set that wraps another one passes the question on.
+    fn redraws_held_picture(&self, _key: &str) -> bool {
+        false
+    }
     /// A stable, language-independent qualifier for a label whose English
     /// text depends on more than its keys: the option's label when `value`
     /// is `None`, else the label of that choice. A host that translates
@@ -641,6 +757,41 @@ pub trait PortSet {
     /// # Errors
     /// Returns an error for an unknown port or unsupported device.
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError>;
+
+    /// The controls of the device now at `path`. `None` means that there is
+    /// no device, or one that takes the older events only.
+    fn controls(&self, _path: DevicePath) -> Option<&'static DeviceControls> {
+        None
+    }
+
+    /// The levels the machine holds now for that device, with 0 in the
+    /// relative slots. The host reads it after a load, so that a stored knob
+    /// does not jump.
+    fn device_state(&self, _path: DevicePath) -> Option<DeviceInput> {
+        None
+    }
+
+    /// The devices that the socket at `path` accepts.
+    fn socket_devices(&self, _path: DevicePath) -> &[PortDevice] {
+        &[]
+    }
+
+    /// The device that the socket at `path` holds now, by its id in
+    /// [`Self::socket_devices`]. `None` means that there is no such socket.
+    fn socket_device(&self, _path: DevicePath) -> Option<u32> {
+        None
+    }
+
+    /// The keys of the device now at `path`. `None` means that there is no
+    /// device, or one that has no keys or takes them from the older events.
+    fn keys(&self, _path: DevicePath) -> Option<&'static DeviceKeys> {
+        None
+    }
+
+    /// The keys the machine holds down now for that device.
+    fn key_state(&self, _path: DevicePath) -> Option<KeySet> {
+        None
+    }
 }
 
 pub trait MediaControl {

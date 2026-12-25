@@ -3,12 +3,24 @@
 //!
 //! The map, its evidence and the unknowns are in the crate header. This
 //! module turns a 24-bit external address into the device that answers.
-//! The battery RAM is deliberately absent: its address is not documented
-//! ([U-4671]), so no range is invented for it.
-//!
-//! [U-4671]: ../../../docs/unknowns/U-4671-cdi-nvram-address.md
 
 use top_mcd212::regs::{Channel, REGISTER_BASE};
+
+/// A processor interrupt input that a board device drives (crate header,
+/// quirk 3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InterruptInput {
+    /// Latched on an edge; its level is programmed in the processor.
+    Int1,
+    /// Level 2.
+    In2,
+    /// Level 4.
+    In4,
+}
+
+pub const VIDEO_INTERRUPT: InterruptInput = InterruptInput::Int1;
+pub const SLAVE_INTERRUPT: InterruptInput = InterruptInput::In2;
+pub const CDIC_INTERRUPT: InterruptInput = InterruptInput::In4;
 
 /// Bytes of one DRAM bank on a 1 MB player.
 pub const DRAM_BANK_BYTES: u32 = 0x0008_0000;
@@ -21,6 +33,9 @@ pub const CDIC_REGISTERS: u32 = 0x3c00;
 /// 5 and 7.
 pub const SLAVE_BASE: u32 = 0x0031_0000;
 pub const SLAVE_BYTES: u32 = 8;
+/// Battery RAM window (reference model, single source): one byte per word,
+/// on the even addresses.
+pub const BATTERY_BASE: u32 = 0x0032_0000;
 /// ROM select range of the MCD212.
 pub const ROM_BASE: u32 = 0x0040_0000;
 pub const ROM_LAST: u32 = 0x004f_fbff;
@@ -40,6 +55,9 @@ pub enum Device {
     /// SLAVE channel 0–3 (A–D). `None` for the even addresses, whose
     /// behaviour is not documented.
     Slave { channel: Option<u8> },
+    /// Battery RAM and clock cell `offset`. `None` for the odd addresses,
+    /// which the 8-bit part is not connected to.
+    Battery { offset: Option<u16> },
     /// System ROM byte `offset` from `0x400000`; the populated size is per
     /// model.
     Rom { offset: u32 },
@@ -75,6 +93,13 @@ pub const fn decode(address: u32) -> Device {
                 None
             } else {
                 Some(((address >> 1) & 3) as u8)
+            },
+        },
+        0x0032_0000..=0x0032_3fff => Device::Battery {
+            offset: if address & 1 == 0 {
+                Some(((address >> 1) & 0x1fff) as u16)
+            } else {
+                None
             },
         },
         0x0040_0000..=0x004f_fbff => Device::Rom {

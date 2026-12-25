@@ -18,6 +18,16 @@ use crate::{
     tests::{FIELD, VirtualClock, native_running},
 };
 
+mod a2600;
+mod a5200;
+mod a7800;
+mod attach;
+mod gb;
+pub(crate) mod light;
+mod lynx;
+mod odyssey;
+mod pce;
+
 struct Rig<'a> {
     driver: Driver<'a>,
     events: EventReceiver,
@@ -200,6 +210,45 @@ fn a_recording_from_power_on_replays_under_play_and_exact() {
     assert_eq!(replay(&movie, true), REPRODUCED);
 }
 
+/// The turn on which a movie ends runs no field, so it makes up for none.
+#[test]
+fn the_end_of_a_movie_is_not_a_made_up_field() {
+    let clock = VirtualClock::default();
+    let mut first = rig(&clock, reader(), None);
+    first.record();
+    first.run(4);
+    let movie = first.stop();
+
+    let mut rig = rig(&clock, reader(), None);
+    rig.play(&movie).unwrap();
+    rig.run(4);
+    let driver = &mut rig.driver;
+    let refresh = top_host_api::Ratio {
+        numerator: 60,
+        denominator: NonZeroU64::MIN,
+    };
+    driver.refresh = Some(refresh);
+    driver.command(Command::Resume).unwrap();
+    assert_eq!(driver.status.pacing, PacingMode::Vsync);
+    for _ in 0..16 {
+        driver.vsync.ran(Duration::from_millis(2));
+    }
+    let content = driver.status.content_rate.unwrap();
+    // The third present comes one refresh late.
+    for refreshes in [1, 2, 4] {
+        let at = Duration::from_nanos(refreshes * 1_000_000_000 / 60);
+        let counts = &mut driver.io.video.refresh;
+        driver.vsync.refreshed(at, refresh, content, counts);
+    }
+    assert!(driver.vsync.owes_field(clock.now()));
+    let field = driver.field;
+    assert!(!driver.make_up_field(clock.now()), "the machine paused");
+    assert!(driver.status.paused);
+    assert_eq!(driver.field, field);
+    let counts = driver.io.video.refresh;
+    assert_eq!((counts.missed, counts.made_up), (1, 0));
+}
+
 #[test]
 fn a_dropped_or_reordered_record_diverges() {
     let clock = VirtualClock::default();
@@ -262,6 +311,110 @@ fn a_recording_from_here_holds_its_start() {
 }
 
 #[test]
+fn going_back_rerecords_and_the_result_replays() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.run(3);
+    let system = "test".into();
+    rig.movie(MovieCommand::RecordFromHere { system }).unwrap();
+    let start = rig.driver.session.cut();
+    // The fields before the movie are not on its timeline.
+    assert!(rig.driver.command(Command::Rewind { fields: 1 }).is_err());
+    assert_eq!(rig.driver.session.cut(), start);
+
+    rig.pad(&[Button::Left]);
+    rig.run(4);
+    rig.pad(&[Button::Down]);
+    rig.run(4);
+    // One hold of several fields is one rerecord.
+    rig.driver.command(Command::Rewind { fields: 1 }).unwrap();
+    rig.driver.command(Command::Rewind { fields: 5 }).unwrap();
+    let status = rig.driver.movie.status().unwrap();
+    assert_eq!((status.turn, status.rerecords), (5, 1));
+    rig.pad(&[Button::Up]);
+    rig.run(6);
+
+    let movie = rig.stop();
+    assert_eq!(movie.end, 11);
+    let input = |record: &&Record| matches!(record, Record::Input { .. });
+    assert_eq!(movie.log.records().iter().filter(input).count(), 2);
+    for exact in [false, true] {
+        assert_eq!(replay(&movie, exact), REPRODUCED);
+    }
+}
+
+#[test]
+fn only_a_state_of_the_timeline_loads_during_a_recording() {
+    let save = |rig: &mut Rig<'_>| {
+        let label = "slot".into();
+        match rig.driver.command(Command::Save { label }).unwrap() {
+            Reply::State(bytes) => bytes,
+            other => panic!("no state: {other:?}"),
+        }
+    };
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.run(2);
+    let foreign = save(&mut rig);
+    let system = "test".into();
+    rig.movie(MovieCommand::RecordFromHere { system }).unwrap();
+    rig.pad(&[Button::Left]);
+    rig.run(3);
+    let own = save(&mut rig);
+    rig.pad(&[Button::Down]);
+    rig.run(3);
+
+    let cut = rig.driver.session.cut();
+    let refused = rig.driver.command(Command::Load(foreign));
+    assert_eq!(refusal(refused), MovieRefusal::OffTimeline);
+    assert_eq!(rig.driver.session.cut(), cut);
+
+    rig.driver.command(Command::Load(own.clone())).unwrap();
+    let status = rig.driver.movie.status().unwrap();
+    assert_eq!((status.turn, status.rerecords), (5, 1));
+    rig.pad(&[Button::Up]);
+    rig.run(4);
+    let movie = rig.stop();
+    assert_eq!(movie.end, 9);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+
+    // While playing, the same file and the rewind are seeks.
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(3);
+    player
+        .driver
+        .command(Command::Rewind { fields: 2 })
+        .unwrap();
+    assert_eq!(player.driver.movie.status().unwrap().turn, 3);
+    player.run(5);
+    player.driver.command(Command::Load(own)).unwrap();
+    assert_eq!(player.driver.movie.status().unwrap().turn, 5);
+    assert_eq!(player.paused_by(), REPRODUCED);
+}
+
+/// The picture and the label of a save are not part of the movie. Either form
+/// of the file goes back to its place.
+#[test]
+fn a_recording_knows_the_file_in_a_save_and_not_its_envelope() {
+    let clock = VirtualClock::default();
+    let mut rig = pattern(&clock);
+    rig.record();
+    rig.run(3);
+    let label = "slot".into();
+    let Reply::State(slot) = rig.driver.command(Command::Save { label }).unwrap() else {
+        panic!("no state")
+    };
+    let file = top_session::slot_file(&slot).unwrap().to_vec();
+    assert_ne!(file, slot);
+    for bytes in [slot, file] {
+        rig.run(2);
+        rig.driver.command(Command::Load(bytes)).unwrap();
+        assert_eq!(rig.driver.movie.status().unwrap().turn, 3);
+    }
+}
+
+#[test]
 fn a_take_over_cuts_the_movie_and_counts_a_rerecord() {
     let clock = VirtualClock::default();
     let mut rig = rig(&clock, reader(), None);
@@ -285,15 +438,88 @@ fn a_take_over_cuts_the_movie_and_counts_a_rerecord() {
 }
 
 #[test]
+fn a_port_change_is_recorded_and_played() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    let port = 0;
+    let ports = rig.driver.session.core().ports();
+    let before = ports.device(port);
+    let other = ports
+        .devices(port)
+        .iter()
+        .map(|entry| entry.id)
+        .find(|id| Some(*id) != before)
+        .unwrap();
+    let change = || Command::SetPortDevice {
+        port,
+        device: other,
+    };
+    rig.record();
+    rig.run(3);
+    rig.driver.command(change()).unwrap();
+    rig.run(3);
+    let movie = rig.stop();
+    assert_eq!(movie.log.records().len(), 1);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(1);
+    assert_eq!(
+        refusal(player.driver.command(change())),
+        MovieRefusal::Active
+    );
+    assert_eq!(player.paused_by(), REPRODUCED);
+    let ports = player.driver.session.core().ports();
+    assert_eq!(ports.device(port), Some(other));
+}
+
+#[test]
+fn cheats_are_recorded_and_follow_the_place_in_the_log() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    let patches = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0xff_0010,
+        value: 5,
+    }]);
+    let change = || Command::SetCheats(patches.clone());
+    rig.record();
+    rig.run(3);
+    let label = "slot".into();
+    let Reply::State(before) = rig.driver.command(Command::Save { label }).unwrap() else {
+        panic!("no state")
+    };
+    rig.driver.command(change()).unwrap();
+    rig.run(3);
+    assert_eq!(rig.driver.movie.cheats(), Some(patches.clone()));
+
+    rig.driver.load_state(&before).unwrap();
+    assert_eq!(
+        rig.driver.session.enabled_cheats(),
+        Some(&top_cheats::Patches::default())
+    );
+    rig.driver.command(change()).unwrap();
+    rig.run(3);
+    let movie = rig.stop();
+    assert_eq!(movie.log.records().len(), 1);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(1);
+    assert_eq!(
+        refusal(player.driver.command(change())),
+        MovieRefusal::Active
+    );
+    assert_eq!(player.paused_by(), REPRODUCED);
+    assert_eq!(player.driver.session.enabled_cheats(), Some(&patches));
+}
+
+#[test]
 fn commands_that_the_log_cannot_hold_are_refused() {
     let closed = || {
         [
-            Command::SetPortDevice { port: 0, device: 1 },
-            Command::SetCheats(top_cheats::Patches::default()),
-            Command::Load(Vec::new()),
             Command::UndoLoad,
-            Command::Rewind { fields: 1 },
-            Command::RewindHold(true),
             Command::ImportCdBram(Vec::new()),
             Command::SetIntegrityMode(true),
         ]
@@ -308,13 +534,13 @@ fn commands_that_the_log_cannot_hold_are_refused() {
     // A saved state is not a change.
     let label = "slot".into();
     rig.driver.command(Command::Save { label }).unwrap();
-    rig.driver.movie.turn_open = true;
+    rig.driver.movie.turn = crate::movie::Turn::Open;
     let event = Command::Input(pad(&[]));
     assert_eq!(
         refusal(rig.driver.command(event)),
         MovieRefusal::InsideField
     );
-    rig.driver.movie.turn_open = false;
+    rig.driver.movie.turn = crate::movie::Turn::Complete;
     rig.run(2);
     let movie = rig.stop();
     assert_eq!(replay(&movie, false), REPRODUCED);
@@ -486,4 +712,79 @@ fn an_unbound_movie_plays_after_it_was_bound() {
     assert_eq!(bound.manifest, recorded.manifest);
     player.play(&bound).unwrap();
     assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
+}
+
+/// ADR-0068 section 2.3, F3: the way back is the newest capture from before
+/// the run, and the movie ends at the last cut without the input of the run.
+#[test]
+fn a_run_under_a_wrong_float_mode_leaves_no_trace() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.pad(&[Button::Left]);
+    rig.run(5);
+    let good = rig.driver.session.cut();
+    let fields = rig.driver.status.rewind_fields;
+    assert!(fields > 0);
+    let posted = rig.driver.status.pictures.posted;
+    assert!(posted > 0);
+    assert!(!rig.driver.pcm.is_empty());
+    while rig.events.try_recv().is_ok() {}
+
+    rig.pad(&[Button::Down]);
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(false));
+    rig.run(1);
+    let stopped = |event| matches!(event, Event::Stopped(stop) if stop.wrong_float_mode());
+    assert!(std::iter::from_fn(|| rig.events.try_recv().ok()).any(stopped));
+    assert!(rig.driver.status.paused);
+    assert_eq!(rig.driver.status.rewind_fields, fields);
+    assert_eq!(rig.driver.status.pictures.posted, posted);
+    assert!(rig.driver.pcm.is_empty());
+    assert!(rig.driver.status.digests.is_none());
+    assert_eq!(rig.driver.movie.status().unwrap().turn, 5);
+
+    rig.driver.command(Command::Rewind { fields: 1 }).unwrap();
+    assert!(rig.driver.session.cut().edge <= good.edge);
+    rig.run(2);
+    let movie = rig.stop();
+    let input = |record: &&Record| matches!(record, Record::Input { .. });
+    assert_eq!(movie.log.records().iter().filter(input).count(), 1);
+    assert_eq!(replay(&movie, false), REPRODUCED);
+}
+
+#[test]
+fn a_movie_stopped_after_a_wrong_float_mode_is_a_shorter_valid_one() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.pad(&[Button::Left]);
+    rig.run(5);
+    rig.pad(&[Button::Down]);
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(true));
+    rig.run(1);
+    let movie = rig.stop();
+    assert_eq!(movie.end, 5);
+    let input = |record: &&Record| matches!(record, Record::Input { .. });
+    assert_eq!(movie.log.records().iter().filter(input).count(), 1);
+    // The machine cannot be trusted to give the hash of the last cut, so the
+    // movie has no anchor there and its playback claims nothing.
+    assert_eq!(replay(&movie, false), MovieEvent::Ended(Outcome::Unchecked));
+}
+
+/// A refusal at the entry of a run leaves a good machine that already has the
+/// input of the turn, and the movie does not.
+#[test]
+fn a_movie_that_goes_on_after_a_wrong_float_mode_claims_nothing() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.record();
+    rig.run(5);
+    rig.pad(&[Button::Down]);
+    rig.driver.spoiled_run = Some(super::wrong_float_mode_stop(false));
+    rig.run(1);
+    assert!(!rig.driver.movie.status().unwrap().tainted);
+    rig.run(2);
+    assert!(rig.driver.movie.status().unwrap().tainted);
+    let movie = rig.stop();
+    assert_eq!(replay(&movie, false), MovieEvent::Ended(Outcome::Unchecked));
 }

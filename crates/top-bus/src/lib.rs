@@ -47,15 +47,18 @@ pub mod diagnostic;
 pub mod guest;
 mod line;
 pub mod observe;
+mod path;
 pub mod pce_observe;
 pub mod pcfx_events;
 mod record;
 pub mod sync;
 pub mod tdo_observe;
 pub mod telemetry;
+pub mod work;
 
 pub use device::{DeviceError, HackSet};
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
+pub use path::DevicePath;
 pub use record::{Cost, RecordPhase, Transaction};
 
 use top_state::{pod_enum, pod_struct};
@@ -339,6 +342,9 @@ pub struct Cycle {
     pub sample: SampleAt,
     pub effect: u64,
     pub end: u64,
+    /// The value read. With [`CycleStatus::BusError`] the processor defines
+    /// it, and one that does not say so ignores it. For the SCC68070, bit 0 is
+    /// set if its MMU raised the error, and the rest is 0.
     pub data: u32,
     pub status: CycleStatus,
 }

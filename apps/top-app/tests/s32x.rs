@@ -246,7 +246,9 @@ fn cartridge_session_preserves_sram_and_rewinds() {
         assert_eq!(&write.pages()[0].bytes[..2], &[0xca, 0xfe]);
         s.acknowledge_save(write.id(), WriteAck::Complete);
         let native = s.native_composite().unwrap().pixels.to_vec();
-        let _ = s.capture_rewind().unwrap();
+        // The worker packs the picture that a capture first keeps raw.
+        let packed = s.capture_rewind().unwrap().unwrap().compress().unwrap();
+        assert!(s.accept_rewind(packed));
         assert!(s.rewind_storage().1 <= s.positional_len() + 320 * 240 * 3 + 1024);
         let first = s.state_hash().unwrap();
         assert!(run(&mut s), "expected PWM stereo in the second field");

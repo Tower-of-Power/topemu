@@ -41,15 +41,18 @@
 //! | 2, 4 | battery, regulator input (the card is the power switch) | manual, labelled \[1] |
 //! | 6 | regulated supply, +5.6 V (BLAK) or +6.2 V (BK12) | manual, labelled \[1] |
 //! | 8, 14, 20, 22, 24 | supply of player 1, wall, ball, gate matrix, rifle | read from the schematic \[1], U-4240 |
-//! | 10, 12, 16 | wall height, position and vertical bias | read from the schematic \[1], U-4240 |
+//! | 10, 12, 16 | wall height, position and width resistors | read from the schematic \[1], U-4240 |
 //! | 19, 21, 25 | disable input of player 1, player 2, ball | 21 and 25 labelled \[1] |
 //! | 23, 27, 33, 18 | crowbar anode, gate, coincidence node, pull-up | read from the schematic \[1], U-4247 |
+//! | 9, 38 | RESET contacts to ground: player 1, both players | read from the schematic \[1], U-4240 |
 //! | 30, 36 | English and ball flip-flop outputs | manual, labelled \[1] |
 //! | 34 | ball horizontal drive, through the SPEED network | manual, labelled \[1] |
 //! | 31, 35 | gate matrix inputs for player 2 and player 1 | manual, labelled \[1] |
 //! | 37, 39 | player 1 and player 2 video | read from the schematic \[1] |
-//! | 13, 15 | ball-and-wall and ball-and-player coincidence outputs | read from the schematic \[1], U-4240 |
-//! | 11, 17 | ball flip-flop inputs | read from the schematic \[1], U-4246 |
+//! | 13, 15 | ball-and-wall and ball-and-player coincidence outputs; 15 is also a RESET contact of player 2 | read from the schematic \[1], U-4240 |
+//! | 11, 17 | ball flip-flop inputs: to the right, to the left | read from the schematic \[1], U-4240 |
+//! | 1, 7, 43 | not connected on BLAK | manual, labelled \[1] |
+//! | 29, 32, 40, 41 | not connected on BK12 | manual, labelled \[1] |
 //!
 //! ## Behaviour and quirks
 //!
@@ -60,8 +63,9 @@
 //!    falls as the control voltage rises, and the end of the delay starts a
 //!    fixed-size pulse. A spot is lit while both pulses are active \[1].
 //!    Control ranges printed on the schematic: 3.6 V (left) to 1.8 V
-//!    (right), 4 V (top) to 2 V (bottom) \[1]. The delay curve and the
-//!    nominal sizes are not published (U-4242).
+//!    (right), 4 V (top) to 2 V (bottom) \[1]. The delay curve is derived
+//!    from the printed parts, the nominal sizes are factory adjustments
+//!    (U-4242).
 //! 3. **Vertical lock.** The BLAK oscillators are not coupled, so a field
 //!    is about 262.2 lines and drifts; BK12 adds a network that appears to
 //!    lock them (U-4243). Both forms are modelled.
@@ -71,13 +75,15 @@
 //!    detects the screen edge (U-4244).
 //! 5. **English.** The English flip-flop selects one player's ENGLISH
 //!    control, which sets the ball's height through 8.2 kΩ and 47 µF \[1].
-//!    Which player owns it after a hit is U-4245.
+//!    The player who hit the ball last owns it. BK12 adds a divider that
+//!    keeps the ball near the picture ([`ball`]).
 //! 6. **Coincidence.** The gate matrix detects ball with player 1, ball
 //!    with player 2 and ball with wall on the live video \[1]. The card
 //!    routes the results to flip-flop inputs or to the crowbar.
 //! 7. **Crowbar.** A thyristor latches on a coincidence and holds the
 //!    disable input of the generators the card linked to its anode; RESET
-//!    on a player unit releases it \[1]. The per-card map is U-4247.
+//!    on a player unit releases it, and the spots return when the button is
+//!    let go \[1].
 //! 8. **Rifle.** A light dependent resistor fires the crowbar when the
 //!    trigger is pulled in front of enough light. It does not know where
 //!    it points: a lamp also counts \[1]. U-4248.
@@ -85,16 +91,19 @@
 //!    interlace; no blanking, equalising or serration pulses were found on
 //!    the schematic \[1] (U-4241, U-4250).
 //!
+//! 10. **Serve.** RESET also grounds a flip-flop input: each player's
+//!     button sends the ball away from their own side, or to the wall and
+//!     back on the cards that use the ball flip-flop \[1].
+//!
 //! ## Known unknowns
 //!
-//! - U-4240: function of every card connector pin.
+//! - U-4240: continuity of the card connector pins on a real board.
 //! - U-4241: sync pulse widths and shape.
-//! - U-4242: delay curve of the spot generator and nominal spot sizes.
+//! - U-4242: check of the derived delay curve, and the nominal spot sizes.
 //! - U-4243: vertical lock and lines per field on each run.
 //! - U-4244: ball time constants and end stops.
-//! - U-4245: which player owns English after a hit.
-//! - U-4246: flip-flop triggers, serve and power-on state.
-//! - U-4247: crowbar triggers and victims per card.
+//! - U-4246: flip-flop state at power-on and with both buttons held.
+//! - U-4247: overlap the crowbar gate needs.
 //! - U-4248: rifle window and light threshold.
 //! - U-4249: 50 Hz units and differences between runs.
 //! - U-4250: video levels.
@@ -120,6 +129,7 @@ pub mod ball;
 pub mod board;
 pub mod card;
 pub mod controls;
+pub mod derived;
 pub mod logic;
 pub mod profile;
 pub mod rifle;
@@ -127,6 +137,5 @@ pub mod spot;
 pub mod timing;
 pub mod video;
 
-/// Proposed family machine tag for chunked state files. The architecture
-/// guardian confirms it at integration (plan ticket K0).
+/// Family machine tag of state files (ADR-0047 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"ODY1";

@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Magnavox Odyssey (1972) machine
 //!
-//! Used in: Magnavox Odyssey, model 1TL200 (board run BLAK, second run).
+//! Used in: Magnavox Odyssey, model 1TL200 (board runs BLAK and BK12).
 //!
 //! ## Overview
 //!
 //! The machine is the master board of `top-odyssey` with the things a
 //! person plugs into it: a game card in the slot, two player units, the
 //! console panel and, when asked for, the rifle. It has no processor, no
-//! memory and no sound, so the assembly is small. This crate runs the
-//! board through time, hands each scan line of video to a sink and takes
-//! the positions of the controls.
+//! memory and no sound, so the assembly is small. This crate puts the board
+//! on the TopEmu kernel: time, stops, save states and host access.
 //!
 //! Time is counted in ticks of the project reference grid (161,079,525
 //! per second; plan decision D4). The board model is closed-form per scan
@@ -21,76 +20,91 @@
 //!
 //! | Connection | What plugs in | In this crate |
 //! |---|---|---|
-//! | Card slot, 44 contacts | A game card: links only, no parts | [`Machine::insert`], [`Machine::remove`] |
-//! | Player unit 1 and 2 | Three knobs and RESET each | [`Machine::set_knob`], [`Machine::set_reset`] |
-//! | Console panel | SPEED and CENTER | [`Machine::set_speed`], [`Machine::set_center`] |
-//! | Accessory jack | The rifle | [`Config::rifle`], [`Machine::rifle_trigger`], [`Machine::rifle_pump`] |
-//! | Antenna output | Composite video, three levels | [`LineSink`] |
+//! | Card slot, 44 contacts | A game card: links only, no parts | [`Config::links`] |
+//! | Player unit 1 and 2 | Three knobs and RESET each | [`OdysseyExt::odyssey_set_knob`], [`OdysseyExt::odyssey_set_reset`] |
+//! | Console panel | SPEED and CENTER | [`OdysseyExt::odyssey_set_speed`], [`OdysseyExt::odyssey_set_center`] |
+//! | Accessory jack | The rifle | [`Config::rifle`], [`OdysseyExt::odyssey_set_rifle`] |
+//! | Antenna output | Composite video, three levels | [`OdysseyExt::run_odyssey_with_output`] |
 //!
 //! ## Behavior and quirks
 //!
 //! 1. **The card is the power switch.** With no card the board sends no
-//!    signal; the machine still counts time, and the sink receives lines
-//!    with no edges. Putting a card in applies the power-on state of the
-//!    two flip-flops, which the caller chose in [`Config::power`] (on the
-//!    console it may be either: U-4246).
+//!    signal; the machine still counts time. The two flip-flops may come up
+//!    in either state (U-4246), so [`Config::power`] decides.
 //! 2. **A card is not a file.** The medium is a set of links between the
 //!    contacts of the slot. The twelve printed cards are constants in
-//!    `top-odyssey`; a custom set of links is accepted too. How the library
-//!    lists such an entry is an open foundation (plan section 5, K1).
-//! 3. **Controls act at a line boundary.** A change of a knob or of RESET
-//!    is seen by the next line the machine evaluates. The knobs are stored
-//!    as absolute positions (plan decision D9): a knob has no neutral
-//!    position to return to.
-//! 4. **A line is evaluated whole.** [`Machine::run_until`] stops at the
-//!    first line boundary at or after the target, so it may pass the
-//!    target by less than one line. An exact cut inside a line is owed with
-//!    the kernel integration (plan ticket T9).
+//!    `top-odyssey`; a custom set of links is accepted too. The order of
+//!    the nets does not matter.
+//! 3. **The master is nominal.** The kernel moves time by the steps of a
+//!    bus master, and this console has none. [`LINE_STEPPER`] stands in for
+//!    one: its step is one scan line, and it uses no resource of the board
+//!    (ADR-0047 §4).
+//! 4. **A line is evaluated whole, when it starts.** A change of a knob or
+//!    of RESET acts on the first line that starts at or after it. A stop
+//!    inside a line cuts nothing: the line stays in the state until it ends
+//!    (ADR-0047 §5). The knobs are absolute positions (plan decision D9).
 //! 5. **The rifle sees light, not a position.** The caller supplies the
-//!    brightness in front of the barrel when the trigger is pulled. Which
-//!    stretch of time the cell integrates is U-4248.
-//! 6. **Only one board run starts.** The other runs have no parameters yet
-//!    and are refused with [`LaunchError::RunNotCharacterised`] (U-4249).
-//!
-//! ## Not yet in this crate
-//!
-//! The machine does not implement the kernel's composition contract, has
-//! no savestate identity and emits no spans to the shared frame sink. Each
-//! of these waits for a decision of the shared architecture (plan section
-//! 5): a composition with no bus master (K2), a video source that is spans
-//! of analogue level (K4), analogue inputs with three axes per player
-//! (K3), the light probe (K6), and the integration numbers of plan ticket
-//! K0 (machine tag, source and domain identity, schema lock, workspace
-//! membership). The state that a savestate will carry is exactly
-//! [`top_odyssey::board::Board`], which already has the state derive.
+//!    brightness in front of the barrel with the trigger and the pump. A shot
+//!    is taken once, when the trigger goes from off to on. Which stretch of
+//!    time the cell integrates is U-4248.
+//! 6. **A 50 Hz unit does not start.** No schematic of one was found, so it
+//!    has no parameters and is refused with
+//!    [`LaunchError::RunNotCharacterised`] (U-4249).
+//! 7. **State.** One instance per physical unit on the paths of ADR-0047 §3,
+//!    with the layouts registered in `schemas/odyssey.lock`. The card and
+//!    the rifle belong to the launch identity: a state loads only on a
+//!    console with the same ones.
+//! 8. **Picture.** One span per stretch of constant level, as amounts of
+//!    light tagged `SourceId::OdysseySummer`: blank for sync, 1 for the
+//!    background and 2 for a spot (ADR-0047 §6). Every row starts at its
+//!    horizontal sync. In the free profile a field edge cuts a line, which
+//!    then ends one field and opens the next. The host chooses how bright a
+//!    level is (U-4250).
 //!
 //! ## Known unknowns
 //!
-//! - U-4246 — Flip-flop triggers, the serve and the power-on state.
+//! - U-4246 — The flip-flops at power-on and with both buttons held.
 //! - U-4248 — The rifle's light window.
 //! - U-4249 — The 50 Hz export model and the differences between runs.
 //!
 //! ## References
 //!
-//! 0. `docs/research/odyssey/plan.md`, decisions D2, D4, D7 to D10 and
+//! 0. `docs/adr/0047-magnavox-odyssey-family.md`.
+//! 1. `docs/research/odyssey/plan.md`, decisions D2, D4, D7 to D10 and
 //!    section 5.
-//! 1. `docs/research/odyssey/README.md`, sections 5 and 6 (game cards,
+//! 2. `docs/research/odyssey/README.md`, sections 5 and 6 (game cards,
 //!    controls and rifle), with the service manual citations.
-//! 2. `crates/top-odyssey/src/lib.rs`, the hardware specification.
+//! 3. `crates/top-odyssey/src/lib.rs`, the hardware specification.
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 mod input;
 mod machine;
+mod output;
+#[cfg(test)]
+mod output_tests;
+mod run;
+#[cfg(test)]
+mod run_tests;
+mod state;
 
 pub use input::{Control, Player};
-pub use machine::{Config, LaunchError, LineSink, Machine};
+pub use machine::{Config, LaunchError, Machine, OdysseyExt};
+pub use output::{FieldTarget, MAX_ROWS, MAX_SPANS};
+pub use run::{LINE_STEPPER, Odyssey, PowerOnError};
+pub use state::{Parameters, Scalars, card_bytes, card_digest, card_from_bytes};
 pub use top_odyssey::{
     MACHINE_TAG,
-    board::PowerOn,
     card::{Card, LinkSet},
+    logic::coincidence,
     profile::BoardRun,
-    timing::VerticalLock,
+    spot::SpotId,
+    timing::{Beam, TICKS_PER_SECOND, VerticalLock},
     video::{Edge, Level, LineVideo},
 };
+/// How the two flip-flops come up, a part of [`Config`].
+pub use top_state::file::{FillProfile, PowerOn};
+
+/// First Odyssey board behaviour profile (ADR-0047).
+pub const BEHAVIOUR_EPOCH: u16 = 1;

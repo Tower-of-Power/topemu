@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MPL-2.0
+//! What happens at a tick, and which tick is next.
+
+use top_disc::MediaFault;
+use top_holly::bus_dma::Channel;
+use top_sh7750::Sh7750;
+use top_sh7750::cpg::{Block, Overflow, Reset};
+
+use crate::console::{Console, TA_CHANNEL};
+use crate::schedule::{self, BUS, CORE, MODULE, SAMPLE, arm, take};
+
+/// Level on the interrupt pins without a request.
+const NO_REQUEST: u32 = 15;
+
+impl Console {
+    /// Does the work of `tick`, in the order of tie revision 1. Returns the
+    /// reset that the watchdog asks for.
+    ///
+    /// # Errors
+    /// The host could not read the disc. Nothing has changed.
+    pub fn events(&mut self, chip: &mut Sh7750, tick: u64) -> Result<Option<Reset>, MediaFault> {
+        let read = self.read_disc(tick)?;
+        self.now = tick;
+        self.settle(tick);
+        let pixel = self.pixel();
+        if self.schedule.sample == tick {
+            let disc = self.disc_sample(read.as_ref());
+            let sample = self.board.sample(disc, &mut self.memory.lend());
+            self.sample(tick, sample);
+            self.schedule.sample += SAMPLE;
+        }
+        if let Some(read) = read {
+            self.board.with_drive(|drive| *drive = read.drive);
+        }
+        take(&mut self.schedule.drive_wait, tick);
+        if take(&mut self.schedule.drive_motion, tick) {
+            self.settle_drive();
+        }
+        if self.schedule.maple == Some(tick) {
+            self.maple_event(tick);
+        }
+        if chip.cpu.holds_bus() {
+            self.schedule.hold_dma(tick);
+        }
+        for (n, channel) in Channel::ALL.into_iter().enumerate() {
+            if take(&mut self.schedule.channels[n], tick) {
+                self.board.bus_unit(channel, &mut self.memory.lend());
+            }
+        }
+        if take(&mut self.schedule.sort, tick) {
+            self.board.sort_step(&mut self.memory.lend());
+        }
+        let owed = self.owed_at(tick);
+        let overflow = chip.core_clocks(owed.core);
+        chip.bus_clocks(owed.bus);
+        chip.peripheral_clocks(owed.peripheral, self);
+        if take(&mut self.schedule.dmac, tick)
+            && let Some(unit) = chip.dma_unit(self)
+        {
+            let both = unit.source.is_some() && unit.destination.is_some();
+            self.schedule.dmac = Some(tick + schedule::dmac_unit(unit.bytes, both));
+        }
+        self.keep_pace(pixel);
+        Ok(match overflow {
+            Some(Overflow::Reset(kind)) => Some(kind),
+            Some(Overflow::Interval | Overflow::Settled) | None => None,
+        })
+    }
+
+    /// Carries the lines between the board and the processor, and starts to
+    /// wait for the work that has come up.
+    pub fn arm(&mut self, chip: &mut Sh7750) {
+        let now = self.now;
+        self.arm_maple(now);
+        let drive = &self.board.drive;
+        let (wait, motion) = (drive.wait(), drive.motion());
+        let schedule = &mut self.schedule;
+        let time = wait.map_or(0, schedule::drive_wait);
+        arm(&mut schedule.drive_wait, wait.is_some(), now + time);
+        // A new motion ends the one before, such as the wait for standby.
+        if motion != self.motion {
+            self.motion = motion;
+            schedule.drive_motion = None;
+        }
+        let time = motion.map_or(0, schedule::drive_motion);
+        arm(&mut schedule.drive_motion, motion.is_some(), now + time);
+        for (n, channel) in Channel::ALL.into_iter().enumerate() {
+            let active = self.board.bus_dma.next(channel).is_some();
+            let time = schedule::channel_unit(channel);
+            arm(&mut schedule.channels[n], active, now + time);
+        }
+        let sort = self.board.ta_dma.sort().is_some();
+        arm(&mut schedule.sort, sort, now + schedule::ROOT_UNIT);
+
+        let modules = &mut chip.on_chip;
+        let wanted = self.board.channel_2().is_some();
+        schedule.demanded &= wanted;
+        if wanted && !schedule.demanded {
+            schedule.demanded = modules.dmac.demand(TA_CHANNEL);
+        }
+        let ready = modules.cpg.clocked(Block::Dmac) && modules.dmac.pending();
+        arm(&mut schedule.dmac, ready, now + BUS);
+
+        let level = self.board.irq.highest_pending();
+        modules
+            .intc
+            .set_irl(level.map_or(NO_REQUEST, top_holly::sb::Level::irl_code));
+        let (outputs, levels) = (modules.port.outputs(), modules.port.levels());
+        modules
+            .port
+            .set_pins(self.profile.port_levels(outputs, levels));
+        modules.port.drive(&mut modules.intc);
+    }
+
+    /// The tick of the next event, always after the last one.
+    pub fn due(&self, chip: &Sh7750) -> u64 {
+        let schedule = &self.schedule;
+        let raster = self.board.spg.clocks_to_event(&self.board.core);
+        let mut due = schedule
+            .due()
+            .min(schedule.raster + u64::from(raster) * self.pixel());
+        if let Some(clocks) = self.board.render.next_event() {
+            due = due.min((schedule.render + u64::from(clocks)) * BUS);
+        }
+        let horizon = chip.horizon();
+        for (clocks, given, period) in [
+            (horizon.core, schedule.on_chip[0], CORE),
+            (horizon.bus, schedule.on_chip[1], BUS),
+            (horizon.peripheral, schedule.on_chip[2], MODULE),
+        ] {
+            if let Some(clocks) = clocks {
+                due = due.min((given + u64::from(clocks)) * period);
+            }
+        }
+        due
+    }
+}

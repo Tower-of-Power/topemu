@@ -1,19 +1,40 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native video-source observations (ADR-0005 §§3, 7).
 pub mod draw;
+mod frame_step;
 pub mod jag;
 pub mod md_layers;
 pub mod md_raster;
 pub mod pcfx;
+mod views;
+
+pub use frame_step::ends_frame_step;
+pub use views::{FrameSet, ViewId, ViewSet, ViewWriter, assert_forwards_views};
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 /// Native DAC sample (ADR-0030). Bits 24–30 hold the tag when present.
 /// Use the field or line source to select the format. Legacy SMS, GG and
 /// TI codes can carry tag zero. The public flag masks apply to
-/// legacy sources only. RGB888 owns all 24 low bits.
+/// legacy sources only. RGB888 and light own all 24 low bits.
 pub struct PixelCode(pub u32);
 
+/// What the low 24 bits of a source's samples hold (ADR-0063 §6).
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum PixelLayout {
+    /// The source's own code and flags, with the colour in bits 0–14.
+    Native,
+    /// Red, green and blue. Bit 31 is blanking.
+    Rgb888,
+    /// An amount of light in the source's unit; 0 is dark. Bit 31 is blanking,
+    /// and a source with no blanking inside its delivered rows never sets it.
+    /// The largest code of a source is not its full brightness: that number
+    /// belongs to the presentation profile.
+    Light,
+}
+
 impl PixelCode {
-    const RGB_BLANK: u32 = 1 << 31;
+    /// Blanking of every layout that owns the low 24 bits.
+    const HIGH_BLANK: u32 = 1 << 31;
 
     /// Embedded tag, sufficient to distinguish the mixed MD and MARS stream.
     #[must_use]
@@ -27,10 +48,13 @@ impl PixelCode {
     /// Panics if the source does not use RGB888.
     #[must_use]
     pub const fn rgb888(source: SourceId, sample: Option<[u8; 3]>) -> Self {
-        assert!(source.uses_rgb888(), "expected an RGB888 source");
+        assert!(
+            matches!(source.layout(), PixelLayout::Rgb888),
+            "expected an RGB888 source"
+        );
         let payload = match sample {
             Some([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
-            None => Self::RGB_BLANK,
+            None => Self::HIGH_BLANK,
         };
         Self(source.pixel_tag() | payload)
     }
@@ -40,7 +64,7 @@ impl PixelCode {
     #[must_use]
     pub const fn rgb_components(self, source: SourceId) -> Option<[u8; 3]> {
         let [_, r, g, b] = self.0.to_be_bytes();
-        if !source.uses_rgb888()
+        if !matches!(source.layout(), PixelLayout::Rgb888)
             || self.source_tag() != source as u8
             || (self.is_blank(source) && r | g | b != 0)
         {
@@ -49,15 +73,50 @@ impl PixelCode {
         Some([r, g, b])
     }
 
+    /// Encode an amount of light. `None` denotes blank.
+    ///
+    /// # Panics
+    /// Panics if the source does not use [`PixelLayout::Light`] or the amount
+    /// needs more than 24 bits.
+    #[must_use]
+    pub const fn light(source: SourceId, amount: Option<u32>) -> Self {
+        assert!(
+            matches!(source.layout(), PixelLayout::Light),
+            "expected a light source"
+        );
+        let payload = match amount {
+            Some(amount) => {
+                assert!(amount < 1 << 24, "an amount of light has 24 bits");
+                amount
+            }
+            None => Self::HIGH_BLANK,
+        };
+        Self(source.pixel_tag() | payload)
+    }
+
+    /// Return the amount of light (dark during blanking). Reject mismatched
+    /// tags and noncanonical blank words with a nonzero payload.
+    #[must_use]
+    pub const fn light_amount(self, source: SourceId) -> Option<u32> {
+        let amount = self.0 & 0x00ff_ffff;
+        if !matches!(source.layout(), PixelLayout::Light)
+            || self.source_tag() != source as u8
+            || (self.is_blank(source) && amount != 0)
+        {
+            return None;
+        }
+        Some(amount)
+    }
+
     /// Test blanking in a valid sample from the specified field or line.
     /// This selects a mask without validating the tag. Use [`Self::rgb_components`]
-    /// to validate RGB input first.
+    /// or [`Self::light_amount`] to validate those layouts first.
     #[must_use]
     pub const fn is_blank(self, source: SourceId) -> bool {
-        let mask = if source.uses_rgb888() || matches!(source, SourceId::PcfxMixer) {
-            Self::RGB_BLANK
-        } else {
-            Self::SOURCE_BLANK
+        let mask = match source.layout() {
+            PixelLayout::Rgb888 | PixelLayout::Light => Self::HIGH_BLANK,
+            PixelLayout::Native if matches!(source, SourceId::PcfxMixer) => Self::HIGH_BLANK,
+            PixelLayout::Native => Self::SOURCE_BLANK,
         };
         self.0 & mask != 0
     }
@@ -224,6 +283,14 @@ pub trait FrameSink {
     fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
         self.span(span, codes);
     }
+    /// A line segment of one view of a machine that shows several (ADR-0063
+    /// §2). A sink that knows no views keeps the first. A sink that forwards
+    /// to another one must forward this too, or it drops an eye.
+    fn view_span(&mut self, view: ViewId, origin: u64, span: Span, codes: &[PixelCode]) {
+        if view == ViewId::FIRST {
+            self.raster_span(origin, span, codes);
+        }
+    }
     /// A board reset restarted the raster at `origin`. A capture of whole
     /// fields drops the picture of the field cut short. PCM stays contiguous.
     fn field_restart(&mut self, _origin: u64) {}
@@ -375,6 +442,9 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
         self.video.raster_span(origin, span, codes);
     }
+    fn view_span(&mut self, view: ViewId, origin: u64, span: Span, codes: &[PixelCode]) {
+        self.video.view_span(view, origin, span, codes);
+    }
     fn field_restart(&mut self, origin: u64) {
         self.video.field_restart(origin);
     }
@@ -427,12 +497,47 @@ pub enum SourceId {
     Maria = 22,
     /// Atari 8-bit computer `GTIA` packed colour-clock pairs (ADR-0039 §6).
     A8Gtia = 23,
+    /// Tiger Game.com LCD grey levels, 0 (lightest) to 4 (ADR-0052).
+    GamecomLcd = 24,
+    /// `PlayStation` graphics chip, 15-bit or 24-bit display output as RGB888
+    /// (ADR-0053).
+    PsxGpu = 25,
+    /// Intel 8244 or 8245, one 4-bit colour index per half dot (ADR-0048 §3).
+    I8244 = 26,
+    /// Virtual Boy display: light in units of 5 ns (ADR-0046 §4.1).
+    VbVip = 27,
+    /// Intellivision STIC, 4-bit colour numbers with their border (ADR-0050).
+    Stic = 28,
+    /// Magnavox Odyssey video summer: 1 for the background grey and 2 for a
+    /// spot, blank during sync (ADR-0047 §6).
+    OdysseySummer = 29,
+    /// Philips CD-i `MCD212` mixer output as RGB888, 768 samples to a line
+    /// (ADR-0054).
+    CdiMcd212 = 30,
+    /// Nintendo 64 video interface, after its filters and gamma, as RGB888
+    /// (ADR-0059 §3).
+    N64Vi = 32,
+    /// Fairchild Channel F cell picture, colour numbers 0 to 7 with the row's
+    /// background resolved, 128 cells to a line (ADR-0049).
+    ChannelfCells = 33,
+    /// Apple Pippin video controller, after its colour table, as RGB888
+    /// (ADR-0058 §3).
+    PippinVideo = 34,
+    /// Sega Dreamcast video output with its border, one sample for each frame
+    /// buffer pixel, as RGB888 (ADR-0060 §3).
+    DcHolly = 35,
+    /// FM Towns Marty output control, after its palettes, as RGB888
+    /// (ADR-0055 §6).
+    MartyVideo = 36,
+    /// Bandai `WonderSwan` panel: a 12-bit colour, or a grey level of the
+    /// monochrome chip in all three components (ADR-0051 §3).
+    WswanLcd = 38,
 }
 
-const _: () = assert!(SourceId::A8Gtia as u8 <= 0x7f);
+const _: () = assert!(SourceId::WswanLcd as u8 <= 0x7f);
 
 impl SourceId {
-    /// Source bits for a tagged pixel. Bit 31 is reserved for RGB blanking.
+    /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
     ///
     /// # Panics
     /// Panics if a future source exceeds the seven-bit tag space.
@@ -442,9 +547,19 @@ impl SourceId {
         (self as u32) << 24
     }
 
-    const fn uses_rgb888(self) -> bool {
+    /// The layout of this source's samples. It never changes for a source.
+    #[must_use]
+    pub const fn layout(self) -> PixelLayout {
         match self {
-            Self::TdoClio | Self::JagTom => true,
+            Self::TdoClio
+            | Self::JagTom
+            | Self::PsxGpu
+            | Self::CdiMcd212
+            | Self::N64Vi
+            | Self::PippinVideo
+            | Self::DcHolly
+            | Self::MartyVideo => PixelLayout::Rgb888,
+            Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
             | Self::GameGear
@@ -466,7 +581,12 @@ impl SourceId {
             | Self::A5200Gtia
             | Self::PcfxMixer
             | Self::Maria
-            | Self::A8Gtia => false,
+            | Self::A8Gtia
+            | Self::GamecomLcd
+            | Self::I8244
+            | Self::Stic
+            | Self::ChannelfCells
+            | Self::WswanLcd => PixelLayout::Native,
         }
     }
 }
@@ -476,6 +596,29 @@ pub enum VideoStandard {
     Ntsc,
     Pal,
     Secam,
+    /// 60 Hz scanning with PAL colour (ADR-0063 §8). It selects a colour
+    /// profile, a composite filter and a label. It never selects a clock, a
+    /// line count or a console model: the machine profile does.
+    PalM,
+}
+
+/// The scanning family of a [`VideoStandard`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldRate {
+    Hz50,
+    Hz60,
+}
+
+impl VideoStandard {
+    /// The answer to "50 or 60", which a comparison with [`Self::Pal`] gets
+    /// wrong for the other two standards. Not an exact rate.
+    #[must_use]
+    pub const fn fields_per_second_class(self) -> FieldRate {
+        match self {
+            Self::Ntsc | Self::PalM => FieldRate::Hz60,
+            Self::Pal | Self::Secam => FieldRate::Hz50,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -878,6 +1021,22 @@ impl Field<'_> {
         self.write_video::<false>(h).ok()
     }
 
+    /// Whether a referenced span needs the VID3 widths.
+    fn is_wide(&self) -> bool {
+        let wide = |value: u64| u32::try_from(value).is_err();
+        self.lines.iter().any(|line| {
+            let first = line.first_span as usize;
+            first
+                .checked_add(line.span_count as usize)
+                .and_then(|end| self.spans.get(first..end))
+                .is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|span| wide(span.start) || wide(span.period))
+                })
+        })
+    }
+
     fn write_video<const WIDE: bool>(&self, h: &mut impl top_state::Put) -> Result<(), VideoError> {
         let count = u32::try_from(self.lines.len()).map_err(|_| VideoError::Invalid)?;
         video_header::<WIDE>(self.info, count, h)?;
@@ -930,7 +1089,8 @@ impl Field<'_> {
     }
 }
 
-/// Encode a complete VID2 interval with multiple source rasters and its mux track.
+/// Encode a complete interval with multiple source rasters and its mux track.
+/// One span that needs the ADR-0031 widths makes the whole stream VID3.
 #[must_use]
 pub fn muxed_video_digest(info: FieldInfo, fields: &[Field<'_>], select: &[SelRun]) -> Option<u64> {
     let count = fields.iter().try_fold(0_u32, |count, field| {
@@ -940,12 +1100,26 @@ pub fn muxed_video_digest(info: FieldInfo, fields: &[Field<'_>], select: &[SelRu
         count.checked_add(u32::try_from(field.lines.len()).ok()?)
     })?;
     let mut hash = top_state::Xxh64::new(0);
-    video_header::<false>(info, count, &mut hash).ok()?;
-    for field in fields {
-        field.write_lines::<false>(&mut hash).ok()?;
+    if fields.iter().any(Field::is_wide) {
+        write_muxed::<true>(info, count, fields, select, &mut hash).ok()?;
+    } else {
+        write_muxed::<false>(info, count, fields, select, &mut hash).ok()?;
     }
-    video_selection::<false>(select, &mut hash).ok()?;
     Some(hash.finish())
+}
+
+fn write_muxed<const WIDE: bool>(
+    info: FieldInfo,
+    count: u32,
+    fields: &[Field<'_>],
+    select: &[SelRun],
+    h: &mut impl top_state::Put,
+) -> Result<(), VideoError> {
+    video_header::<WIDE>(info, count, h)?;
+    for field in fields {
+        field.write_lines::<WIDE>(h)?;
+    }
+    video_selection::<WIDE>(select, h)
 }
 
 fn video_header<const WIDE: bool>(
@@ -1017,8 +1191,10 @@ pub enum Level {
     GameGearSpeaker {
         milli: i32,
     },
+    /// A motor of the device at `at`: a pad, or a pack in one of its sockets
+    /// (ADR-0065 §8).
     Rumble {
-        port: u32,
+        at: crate::DevicePath,
         motor: RumbleMotor,
         strength: u16,
     },
@@ -1242,6 +1418,78 @@ mod tests {
     }
 
     #[test]
+    fn a_muxed_field_is_wide_as_a_whole() {
+        let max = u64::from(u32::MAX);
+        let line = |raster| {
+            [SourceLine {
+                raster,
+                origin: 0,
+                first_span: 0,
+                span_count: 1,
+            }]
+        };
+        let (first, second) = (line(2), line(3));
+        let span = |start| {
+            [SourceSpan {
+                start,
+                period: 4,
+                first: 0,
+                count: 1,
+            }]
+        };
+        let select = [SelRun {
+            raster: 3,
+            start: 1,
+            len: 2,
+            pass: SourceId::MegaDrive,
+        }];
+        for start in [max, max + 1] {
+            let wide = start > max;
+            let (narrow, other) = (span(7), span(start));
+            let source = |lines, spans, codes| Field {
+                info: INFO,
+                source: SourceId::MegaDrive,
+                lines,
+                spans,
+                codes,
+                select: &[],
+            };
+            let fields = [
+                source(&first, &narrow, &[PixelCode(42)]),
+                source(&second, &other, &[PixelCode(43)]),
+            ];
+            let mut expected = Xxh64::new(0);
+            expected.put(if wide { b"VID3" } else { b"VID2" });
+            expected.put(&[0, 1, 0, 0, 0, 2]);
+            for (raster, start, code) in [(2, 7, 42), (3, start, 43)] {
+                // Source, raster, span count.
+                expected.put(&[0, 0, raster, 0, 0, 0, 1]);
+                if wide {
+                    expected.put(&start.to_be_bytes());
+                    expected.put(&4u64.to_be_bytes());
+                } else {
+                    expected.put(&u32::try_from(start).unwrap().to_be_bytes());
+                    expected.put(&4u32.to_be_bytes());
+                }
+                expected.put(&[0, 0, 0, 1, 0, 0, 0, code]);
+            }
+            expected.put(&[0, 0, 0, 1, 0, 3]);
+            if wide {
+                expected.put(&1u64.to_be_bytes());
+                expected.put(&2u64.to_be_bytes());
+            } else {
+                expected.put(&1u32.to_be_bytes());
+                expected.put(&2u32.to_be_bytes());
+            }
+            expected.put(&[0]);
+            assert_eq!(
+                muxed_video_digest(INFO, &fields, &select),
+                Some(expected.finish())
+            );
+        }
+    }
+
+    #[test]
     fn wide_prefix_and_resumed_spans_coalesce_without_wrapping() {
         let mut lines = [SourceLine::default(); 1];
         let mut spans = [SourceSpan::default(); 2];
@@ -1297,6 +1545,42 @@ mod tests {
     }
 
     #[test]
+    fn field_rate_classes_follow_the_scanning() {
+        use VideoStandard::{Ntsc, Pal, PalM, Secam};
+        let class = |standard: VideoStandard| standard.fields_per_second_class();
+        assert_eq!([Ntsc, PalM].map(class), [FieldRate::Hz60; 2]);
+        assert_eq!([Pal, Secam].map(class), [FieldRate::Hz50; 2]);
+    }
+
+    #[test]
+    fn light_samples_keep_amount_and_blanking_apart() {
+        const VIP: SourceId = SourceId::VbVip;
+        assert_eq!(VIP as u8, 27);
+        for amount in [0, 1, 128, 10_240, 0x00ff_ffff] {
+            let code = PixelCode::light(VIP, Some(amount));
+            assert_eq!(code.0, 0x1b00_0000 | amount);
+            assert_eq!(code.light_amount(VIP), Some(amount));
+            assert!(!code.is_blank(VIP));
+        }
+        let blank = PixelCode::light(VIP, None);
+        assert_eq!(blank.0, 0x9b00_0000);
+        assert!(blank.is_blank(VIP));
+        assert_eq!(blank.light_amount(VIP), Some(0));
+        assert_ne!(blank, PixelCode::light(VIP, Some(0)));
+        // A blank word with light in it, another source's tag, other layouts.
+        assert_eq!(PixelCode(0x9b00_0001).light_amount(VIP), None);
+        assert_eq!(PixelCode(0x0e00_0001).light_amount(VIP), None);
+        assert_eq!(PixelCode(0x0e00_0001).light_amount(SourceId::TdoClio), None);
+        assert_eq!(blank.rgb_components(VIP), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "expected a light source")]
+    fn light_needs_a_light_source() {
+        let _ = PixelCode::light(SourceId::TdoClio, Some(1));
+    }
+
+    #[test]
     fn a_resumed_field_keeps_its_completeness() {
         let mut lines = [SourceLine::default(); 1];
         let mut spans = [SourceSpan::default(); 1];
@@ -1341,7 +1625,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 24] = [
+        const SOURCES: [SourceId; 37] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1366,6 +1650,19 @@ mod tests {
             SourceId::PcfxMixer,
             SourceId::Maria,
             SourceId::A8Gtia,
+            SourceId::GamecomLcd,
+            SourceId::PsxGpu,
+            SourceId::I8244,
+            SourceId::VbVip,
+            SourceId::Stic,
+            SourceId::OdysseySummer,
+            SourceId::CdiMcd212,
+            SourceId::N64Vi,
+            SourceId::ChannelfCells,
+            SourceId::PippinVideo,
+            SourceId::DcHolly,
+            SourceId::MartyVideo,
+            SourceId::WswanLcd,
         ];
         const {
             let mut i = 0;
@@ -1378,13 +1675,14 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 38
             ]
         );
     }
 
     /// The encodings and `VID2` bytes of the sources that predate the
-    /// Jaguar tags, written out by hand (ADR-0005 §6).
+    /// Jaguar tags, of the `PlayStation`, of the CD-i, of the Nintendo 64, of the
+    /// Pippin, of the Dreamcast and of the Marty, written out by hand (ADR-0005 §6).
     #[test]
     fn existing_source_encodings_hash_unchanged() {
         let cases = [
@@ -1404,6 +1702,21 @@ mod tests {
             (SourceId::NesApu, 0x0d00_0000),
             (SourceId::TdoClio, 0x0e04_5678),
             (SourceId::TdoClio, 0x8e00_0000),
+            (SourceId::PsxGpu, 0x1912_3456),
+            (SourceId::PsxGpu, 0x9900_0000),
+            (SourceId::CdiMcd212, 0x1e12_3456),
+            (SourceId::CdiMcd212, 0x9e00_0000),
+            (SourceId::N64Vi, 0x2012_3456),
+            (SourceId::N64Vi, 0xa000_0000),
+            (SourceId::ChannelfCells, 0x2100_0007),
+            (SourceId::ChannelfCells, 0x2104_0000),
+            (SourceId::PippinVideo, 0x2212_3456),
+            (SourceId::PippinVideo, 0xa200_0000),
+            (SourceId::DcHolly, 0x2312_3456),
+            (SourceId::DcHolly, 0xa300_0000),
+            (SourceId::MartyVideo, 0x2412_3456),
+            (SourceId::MartyVideo, 0xa400_0000),
+            (SourceId::WswanLcd, 0x2600_0fff),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();

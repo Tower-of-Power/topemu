@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+[crates.top-sound-rig]
+deps = [
+    "top-audio",
+    "top-gb-apu",
+    "top-mikey",
+    "top-ngp",
+    "top-opn2",
+    "top-opnb",
+    "top-pokey",
+    "top-psg",
+    "top-state",
+    "top-tia",
+    "top-time",
+]

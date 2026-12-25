@@ -88,6 +88,8 @@ error-ambiguous-family = Das Modul könnte für { $first } oder { $second } sein
 error-unidentified = { -product-name } konnte dieses Modul nicht erkennen. Wenn du weißt, für welches System es ist, wähle sein Modulsystem und öffne es erneut.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = Der Batteriespeicher passt nicht zu diesem Modul. Verschiebe { $path }, um ohne ihn zu starten.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = Die Speicherdatei { $path } hat die falsche Größe für dieses Spiel, daher wurde das Spiel nicht gestartet. Ohne sie startet das Spiel ohne Speicherdaten, und die Datei bleibt, wie sie ist.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = Das 2.048 Byte große interne SVP-ROM unter { $path } konnte nicht verwendet werden. Wähle die Datei unter Einstellungen → BIOS.
 
@@ -124,6 +126,18 @@ error-image-part-chain = Das ist ein Teil eines aufgeteilten Kopierer-Images. Di
 error-image-allocation = Es war nicht genug Speicher frei, um diese Datei zu laden.
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = Der Spielstand dieses Moduls passt nicht in seinen Speicher, daher wurde das Spiel nicht gestartet. Um ohne ihn zu starten, verschiebe diese Datei an einen anderen Ort: { $path }
+# Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
+save-detached-loaded = Der geladene Zustand enthält andere Speicherdaten. Was du im Spiel selbst speicherst, kommt daher nicht mehr in die Speicherdatei. Die Datei behält, was vor dem Laden gespeichert wurde. Um die jetzigen Speicherdaten in die Datei zu schreiben, wähle „Diese Speicherdaten behalten“ im Menü „Spiel“. Um zur Datei zurückzukehren, starte das Spiel neu.
+# Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
+save-detached-locked = Ein anderes laufendes Spiel benutzt diese Speicherdatei. Was du im Spiel selbst speicherst, kommt daher nicht mehr hinein. Speichere einen Zustand, um neuen Fortschritt zu behalten. Um die Datei zu benutzen, schließe das andere Spiel und starte dieses neu.
+# Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
+save-detached-replaced = Ein anderes Programm hat die Speicherdatei geändert. Was du im Spiel selbst speicherst, kommt daher nicht mehr hinein. Um die jetzigen Speicherdaten in die Datei zu schreiben, wähle „Diese Speicherdaten behalten“ im Menü „Spiel“. Um die geänderte Datei zu benutzen, starte das Spiel neu.
+# Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
+save-detached-unfit = Die Speicherdatei hat die falsche Größe oder das falsche Format für dieses Spiel. Sie bleibt, wie sie war, und was du im Spiel selbst speicherst, kommt nicht hinein. Um die jetzigen Speicherdaten in die Datei zu schreiben, wähle „Diese Speicherdaten behalten“ im Menü „Spiel“. Eine Kopie der alten Datei bleibt erhalten.
+# Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
+save-keep-done = Die Speicherdaten des Spiels kommen wieder in ihre Datei
+# Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
+save-keep-refused = Diese Speicherdaten konnten nicht in ihre Datei übernommen werden. Speichere einen Zustand, um neuen Fortschritt zu behalten.
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = Dieses Modul hat { $bytes } Byte, die gewählte Platine kann aber nur { $capacity } Byte adressieren. Wähle in den Einstellungen dieses Spiels eine größere Platine.
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
@@ -233,6 +247,8 @@ error-a7800-conflict = Der Header der Datei und die Modul-Datenbank nennen versc
 error-a7800-signature-refused = Das BIOS der Konsole hat dieses Modul abgelehnt und in den Modus der Atari 2600 gewechselt, daher läuft das Spiel nicht. Die Datei kann beschädigt oder unsigniert sein; nur das NTSC-BIOS prüft eine Signatur.
 # Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
 error-a7800-2600-video = Das Spiel hat die Konsole auf das Video der Atari 2600 umgeschaltet und kann nicht als Spiel der Atari 7800 weiterlaufen.
+# Context: Message when foreign code changed the floating-point mode and the session refused to go on. Room: a paragraph.
+error-float-mode = Ein anderes Programm oder ein Treiber hat geändert, wie diese App rechnet. Das Spiel wurde angehalten, bevor Fehler entstehen. Du kannst zurückspulen oder einen Spielstand laden. Wenn es wieder passiert, starte { -product-name } neu.
 
 ## PC Engine CD.
 
@@ -496,3 +512,22 @@ error-overlay-not-plain = `md-checksum` braucht ein einfaches ROM-Abbild. Dieses
 error-overlay-no-checksum = `md-checksum` braucht eine gerade Länge und Platz für den Modul-Header. Das Ergebnis hat { $length } Bytes.
 # Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
 error-overlay-other-result = Das Ergebnis ist nicht das, was dieses Overlay erwartet. Das ROM oder die Dateien des Pakets haben sich geändert. Erwartet: { $expected }, erhalten: { $found }.
+
+## Media attached to a game (ADR-0066).
+
+# Context: Launch-failure reason: media attached to this game were not found; $media lists them, each on its own line as error-attached-medium. Buttons: error-action-choose-attached and error-action-start-without. Room: a paragraph and the list.
+error-attached-missing =
+    Dieses Spiel wurde mit Medien eingerichtet, die nicht in der Bibliothek sind:
+    { $media }
+    Wählen Sie die Datei oder starten Sie ohne sie. Der Start ohne sie leert den Schacht.
+# Context: One medium in error-attached-missing; $slot is the slot's name, $size a plain number, $digest hexadecimal, $scheme tells a SHA-256 of the whole file from a fingerprint of a disc. Room: two lines.
+error-attached-medium = { $slot }, { $size } Bytes, { $scheme ->
+        [fingerprint] Fingerabdruck
+       *[sha256] SHA-256
+    } { $digest }
+# Context: Launch-failure reason: the stored setting that says what is in this slot cannot be read; $slot is the slot's name. Room: a paragraph.
+error-attached-unreadable = Die Einstellung für „{ $slot }“ ist nicht lesbar. Wählen Sie auf der Seite des Spiels erneut, was darin steckt.
+# Context: Launch-failure dialog button: open a file dialog for the missing medium. Room: ~20 characters.
+error-action-choose-attached = Datei wählen…
+# Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
+error-action-start-without = Ohne sie starten

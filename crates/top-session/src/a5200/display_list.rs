@@ -10,7 +10,7 @@ use top_host_api::{
     A5200SlotOwner, A5200VideoEvent, A5200VideoMemory,
 };
 
-use super::{A5200Session, present::A5200Crop};
+use super::A5200Session;
 
 impl A5200Session {
     pub(super) fn display_list_view(&self) -> A5200DisplayListView {
@@ -19,10 +19,7 @@ impl A5200Session {
         let layout = self.system.a5200_antic_memory_layout();
         let picture = self.retained_picture().and_then(|picture| {
             (Some(picture.field?.index) == frame).then(|| A5200DisplayPicture {
-                top_line: match self.settings.0.crop {
-                    A5200Crop::Active => 8,
-                    A5200Crop::FullRaster => 0,
-                },
+                top_line: self.settings.0.crop.top_line(),
                 width: picture.width,
                 height: picture.height,
                 xrgb: picture.pixels.to_vec(),
@@ -39,6 +36,7 @@ impl A5200Session {
 
 /// The view of one frame's events. The layout is ANTIC's character sets,
 /// player/missile areas and player resolution.
+#[allow(clippy::type_complexity)]
 pub(crate) fn view(
     events: &[A5200VideoEvent],
     (charset, player_missile, single_line): ([(u16, u16); 2], [(u16, u16); 5], bool),

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{ffi::OsString, fs, num::NonZeroU64, path::PathBuf};
 use top_core::gb::{BootSource, GbConfig, GbProfile};
-use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut};
-use top_runtime::gb::{GbSaveStore, headless_config, launch_headless};
+use top_host_api::{
+    CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut,
+    clock::{ClockChoice, HostInstant},
+};
+use top_runtime::{
+    gb::{GbSaveStore, headless_config, launch_headless},
+    launch::gb::FIXED_CLOCK,
+};
 
 pub(super) const USAGE: &str = "top-run --gb ROM FRAMES [--model dmg|mgb|cgb|agb] [--boot FILE] [--epoch SECONDS] [--save-profile DIR | --import-sav FILE] [--export-sav FILE]";
 
@@ -37,8 +43,15 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
     let config = boot_config(&opts)?;
     let rom = super::read(&path)?;
     let mut session = launch_headless(rom, config, NonZeroU64::MIN)?;
+    // Two runs without a given time are equal (ADR-0069 S11).
+    let clock = opts.epoch.map_or(FIXED_CLOCK, |utc| {
+        ClockChoice::Host(HostInstant {
+            utc,
+            offset_seconds: 0,
+        })
+    });
     let store = if let Some(profile) = opts.save_profile {
-        GbSaveStore::open(&profile, &mut session, opts.epoch)
+        GbSaveStore::open(&profile, &mut session, clock)
             .map_err(|error| error.to_string())?
             .map(|(store, report)| {
                 if let Some(report) = report {
@@ -52,7 +65,7 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
     if let Some(import) = opts.import {
         let bytes = super::read(&import)?;
         let report = session
-            .import_save(&bytes, opts.epoch)
+            .import_save(&bytes, clock)
             .map_err(|error| format!("Game Boy save: {error:?}"))?;
         warn_import(report);
     }
@@ -64,7 +77,7 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
     }
     if let Some(export) = opts.export {
         let bytes = session
-            .export_save(opts.epoch.or_else(|| session.rtc_anchor()).unwrap_or(0))
+            .export_save(opts.epoch)
             .map_err(|error| format!("Game Boy save: {error:?}"))?
             .ok_or("cartridge has no battery save")?;
         top_runtime::atomic_replace(&export, &bytes).map_err(|error| error.to_string())?;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mode 1 framing, position subcode and the canonical fingerprint.
+//! Mode 1 framing, data sector checks, position subcode and the canonical fingerprint.
 //!
 //! EDC and the two Reed–Solomon parity words follow ECMA-130: the EDC is the
 //! reflected CRC over sync through user data, and each P/Q word uses the
@@ -8,6 +8,7 @@
 
 use sha2::{Digest, Sha256};
 use top_core::{CdSector, CdToc};
+use top_disc::mode2::{self, EdcCheck, Form, SectorFormat};
 
 use super::error::{DiscError, ErrorKind};
 use super::model::{BuiltDisc, BuiltTrack};
@@ -151,8 +152,25 @@ pub(crate) fn cook_mode1(payload: &[u8], absolute: u32) -> Result<[u8; SECTOR], 
     Ok(sector)
 }
 
-pub(crate) fn virtual_data(absolute: u32) -> Result<[u8; SECTOR], DiscError> {
-    cook_mode1(&[0u8; PAYLOAD], absolute)
+/// An empty sector of a data track's virtual gap.
+pub(crate) fn virtual_data(absolute: u32, mode2: bool) -> Result<[u8; SECTOR], DiscError> {
+    if !mode2 {
+        return cook_mode1(&[0u8; PAYLOAD], absolute);
+    }
+    let mut msf = [0; 3];
+    put_msf(&mut msf, absolute)?;
+    Ok(virtual_mode2(msf))
+}
+
+pub(super) fn virtual_mode2(msf: [u8; 3]) -> [u8; SECTOR] {
+    let mut sector = [0u8; SECTOR];
+    sector[..12].copy_from_slice(&SYNC);
+    sector[12..15].copy_from_slice(&msf);
+    sector[15] = mode2::MODE;
+    sector[18] = mode2::SUBMODE_FORM2;
+    sector[22] = mode2::SUBMODE_FORM2;
+    mode2::seal_form2(&mut sector);
+    sector
 }
 
 pub(crate) fn virtual_audio() -> [u8; SECTOR] {
@@ -165,38 +183,76 @@ fn seal_mode1(sector: &mut [u8; SECTOR]) {
     ecc(sector);
 }
 
+/// What is wrong with a stored data sector of a track of this mode.
 pub(crate) fn header_anomaly(
     raw: &[u8; SECTOR],
     absolute: u32,
+    mode2: bool,
 ) -> Result<Option<String>, DiscError> {
+    let mut msf = [0; 3];
+    put_msf(&mut msf, absolute)?;
+    Ok(check_header(raw, absolute, mode2, msf))
+}
+
+pub(super) fn check_header(
+    raw: &[u8; SECTOR],
+    absolute: u32,
+    mode2: bool,
+    msf: [u8; 3],
+) -> Option<String> {
     let mut reasons = Vec::new();
     if raw[..12] != SYNC {
         reasons.push("sync");
     }
-    let mut expect = [0u8; 3];
-    put_msf(&mut expect, absolute)?;
-    if raw[12..15] != expect {
+    if raw[12..15] != msf {
         reasons.push("address");
     }
-    if raw[15] != 1 {
+    if raw[15] != if mode2 { mode2::MODE } else { 1 } {
         reasons.push("mode");
     }
-    let stored_edc = u32::from_le_bytes([raw[2064], raw[2065], raw[2066], raw[2067]]);
-    if stored_edc != edc(&raw[..2064]) {
-        reasons.push("edc");
-    }
-    let mut rebuilt = *raw;
-    ecc(&mut rebuilt);
-    if rebuilt[2076..] != raw[2076..] {
-        reasons.push("ecc");
+    if mode2 {
+        mode2_codes(raw, &mut reasons);
+    } else {
+        let stored_edc = u32::from_le_bytes([raw[2064], raw[2065], raw[2066], raw[2067]]);
+        if stored_edc != edc(&raw[..2064]) {
+            reasons.push("edc");
+        }
+        let mut rebuilt = *raw;
+        ecc(&mut rebuilt);
+        if rebuilt[2076..] != raw[2076..] {
+            reasons.push("ecc");
+        }
     }
     if reasons.is_empty() {
-        Ok(None)
+        None
     } else {
-        Ok(Some(format!(
-            "MODE1/2352 absolute {absolute} kept anomalous {}",
+        Some(format!(
+            "MODE{}/2352 absolute {absolute} kept anomalous {}",
+            if mode2 { 2 } else { 1 },
             reasons.join("+")
-        )))
+        ))
+    }
+}
+
+/// Checks the codes of a Mode 2 sector. Only its two forms have any; a
+/// damaged sync, mode or subheader leaves the form unknown.
+fn mode2_codes(raw: &[u8; SECTOR], reasons: &mut Vec<&'static str>) {
+    let form = match mode2::format(raw) {
+        SectorFormat::Mode2Form1 => Form::One,
+        SectorFormat::Mode2Form2 => Form::Two,
+        _ => return,
+    };
+    if mode2::check_edc(raw, form) == EdcCheck::Mismatch {
+        reasons.push("edc");
+    }
+    if form == Form::One {
+        // The correction code counts the header as zero.
+        let mut rebuilt = *raw;
+        rebuilt[mode2::HEADER_OFFSET..mode2::SUBHEADER_OFFSET].fill(0);
+        ecc(&mut rebuilt);
+        if rebuilt[mode2::FORM1_ECC_OFFSET..] != raw[mode2::FORM1_ECC_OFFSET..] {
+            reasons.push("ecc");
+        }
     }
 }
 
@@ -267,6 +323,18 @@ pub(crate) fn write_subcode(sectors: &mut [CdSector], built: &BuiltDisc) -> Resu
 }
 
 pub(crate) fn subcode(tracks: &[BuiltTrack], absolute: u32) -> Result<[u8; 96], DiscError> {
+    position_subcode(tracks, absolute, false)
+}
+
+pub(super) fn gdrom_subcode(tracks: &[BuiltTrack], absolute: u32) -> Result<[u8; 96], DiscError> {
+    position_subcode(tracks, absolute, true)
+}
+
+fn position_subcode(
+    tracks: &[BuiltTrack],
+    absolute: u32,
+    gdrom: bool,
+) -> Result<[u8; 96], DiscError> {
     let track = track_at(tracks, absolute)?;
     let pos = position(track, absolute)?;
     let q = q_bytes(
@@ -275,6 +343,7 @@ pub(crate) fn subcode(tracks: &[BuiltTrack], absolute: u32) -> Result<[u8; 96], 
         pos.index,
         pos.relative,
         absolute,
+        gdrom,
     )?;
     Ok(pack_subcode(pos.pause, &q))
 }
@@ -295,13 +364,19 @@ fn q_bytes(
     index: u8,
     relative: u32,
     absolute: u32,
+    gdrom: bool,
 ) -> Result<[u8; 12], DiscError> {
     let mut q = [0u8; 12];
     q[0] = (control << 4) | 1;
     q[1] = bcd(u32::from(track))?;
     q[2] = bcd(u32::from(index))?;
-    put_msf(&mut q[3..6], relative)?;
-    put_msf(&mut q[7..10], absolute)?;
+    if gdrom {
+        q[3..6].copy_from_slice(&top_disc::gdrom_msf(relative));
+        q[7..10].copy_from_slice(&top_disc::gdrom_msf(absolute));
+    } else {
+        put_msf(&mut q[3..6], relative)?;
+        put_msf(&mut q[7..10], absolute)?;
+    }
     let crc = crc16(&q[..10]);
     q[10] = high_byte(crc);
     q[11] = low_byte(crc);
@@ -381,7 +456,10 @@ impl TimelineHasher {
 pub(crate) fn fingerprint_prefix(built: &BuiltDisc, toc: &CdToc) -> Result<Sha256, DiscError> {
     let mut hash = Sha256::new();
     hash.update(b"TOP-CD-CANON\0");
-    let version = if built.sessions.is_empty() {
+    let density_layout = toc.layout().filter(|layout| layout.density().is_some());
+    let version = if density_layout.is_some() {
+        3u32
+    } else if built.sessions.is_empty() {
         1u32
     } else {
         2u32
@@ -403,7 +481,9 @@ pub(crate) fn fingerprint_prefix(built: &BuiltDisc, toc: &CdToc) -> Result<Sha25
             hash.update(point.absolute.to_le_bytes());
         }
     }
-    if version == 2 {
+    if let Some(layout) = density_layout {
+        hash.update(layout.identity_bytes());
+    } else if version == 2 {
         let layout = toc.layout().ok_or_else(|| {
             DiscError::new(
                 ErrorKind::InvalidTimeline,

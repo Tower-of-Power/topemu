@@ -19,17 +19,18 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
-    FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue, PixelFormat,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue,
+    PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
     StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
+    clock::ClockReading, controls::admit_path,
 };
 use top_state::Scratch;
 
 use crate::{
     WriteAck,
-    gb::GbMovieEntry,
+    gb::CartClock,
     gb_pair::{GbPairSaveWrite, gb_seat_save_filename},
     md::event_error,
     system::stopped,
@@ -132,11 +133,11 @@ pub struct GbQuadSession {
     schema: [OptionDef; 1],
     levels: Vec<Level>,
     writers: [Writer; 4],
-    save_epoch: u64,
+    clocks: [CartClock; 4],
     saves_detached: bool,
     unconfirmed_timeline: bool,
     movie: Option<GbQuadMovie>,
-    rewind: Option<crate::rewind::Ring>,
+    rewind: Option<crate::history::History<GbQuadMachine>>,
 }
 
 impl GbQuadSession {
@@ -182,7 +183,7 @@ impl GbQuadSession {
             }],
             levels: Vec::new(),
             writers: core::array::from_fn(|_| Writer::default()),
-            save_epoch: 0,
+            clocks: Default::default(),
             saves_detached: false,
             unconfirmed_timeline: false,
             movie: None,
@@ -216,8 +217,38 @@ impl GbQuadSession {
         self.focus = focus;
     }
 
-    pub const fn set_save_epoch(&mut self, epoch: u64) {
-        self.save_epoch = epoch;
+    /// Take over the clock of a seat, as [`CartClock::open`] started it.
+    pub fn set_clock(&mut self, seat: GbQuadSeat, mut clock: CartClock) {
+        clock.replaced();
+        if let Some(cart) = self.system.gb_quad_cart(seat) {
+            clock.follow(cart, self.system.cut());
+        }
+        self.clocks[seat as usize] = clock;
+    }
+
+    /// The clock of each cartridge that has one, for the player.
+    #[must_use]
+    pub fn clock_readings(&self) -> Vec<ClockReading> {
+        let read = |seat: GbQuadSeat| {
+            let path = DevicePath::port(seat as u32);
+            self.clocks[seat as usize].reading(self.system.gb_quad_cart(seat)?, path)
+        };
+        GbQuadSeat::ALL.into_iter().filter_map(read).collect()
+    }
+
+    /// Tell the host's time now, in UTC seconds. It is for the stamps of the
+    /// next saves only.
+    pub fn set_save_epoch(&mut self, epoch: u64) {
+        for clock in &mut self.clocks {
+            clock.set_host_time(epoch);
+        }
+    }
+
+    /// The session ends: write a clock that only ticked since the last write.
+    pub fn save_clock(&mut self, seat: GbQuadSeat) {
+        if self.clocks[seat as usize].runs() {
+            self.confirm_save(seat, true);
+        }
     }
 
     #[must_use]
@@ -261,22 +292,36 @@ impl GbQuadSession {
     }
 
     fn confirm_saves(&mut self) {
+        for seat in GbQuadSeat::ALL {
+            self.confirm_save(seat, false);
+        }
+    }
+
+    fn confirm_save(&mut self, seat: GbQuadSeat, force: bool) {
         if self.saves_detached || self.unconfirmed_timeline {
             return;
         }
-        for seat in GbQuadSeat::ALL {
-            let writer = &mut self.writers[seat as usize];
-            if let Some(snapshot) = self
-                .system
-                .gb_quad_cart(seat)
-                .filter(|cart| cart.config().battery)
-                .and_then(top_core::gb::GbCart::durable_snapshot)
-                && writer.ignored_generation != Some(snapshot.generation)
-                && let Ok(bytes) = snapshot.encode(self.save_epoch)
-            {
-                writer.queue(bytes);
-                let _ = self.system.gb_quad_confirm_saved(seat, snapshot.generation);
-            }
+        let Some(cart) = self
+            .system
+            .gb_quad_cart(seat)
+            .filter(|cart| cart.config().battery)
+        else {
+            return;
+        };
+        let cut = self.system.cut();
+        let clock = &mut self.clocks[seat as usize];
+        clock.follow(cart, cut);
+        let writer = &mut self.writers[seat as usize];
+        let due = cart
+            .dirty_generation()
+            .is_some_and(|dirty| writer.ignored_generation != Some(dirty));
+        if !force && !due {
+            return;
+        }
+        let snapshot = cart.durable_now();
+        if let Ok(bytes) = clock.encode(cart, &snapshot, cut, NATIVE_HZ) {
+            writer.queue(bytes);
+            let _ = self.system.gb_quad_confirm_saved(seat, snapshot.generation);
         }
     }
 
@@ -396,6 +441,16 @@ impl GbQuadSession {
                 self.system.gb_quad_reset().map_err(event_error)
             }
             HostEventKind::Option { key, value } if at == self.cut() => self.set_option(key, value),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), Some(at), *path)?;
+                let seat = GbQuadSeat::ALL
+                    .into_iter()
+                    .find(|seat| *path == DevicePath::port(*seat as u32))
+                    .ok_or(EventError::Unsupported)?;
+                self.system
+                    .gb_quad_change_clock(seat, *act)
+                    .map_err(event_error)
+            }
             _ => Err(EventError::Unsupported),
         }
     }
@@ -442,8 +497,8 @@ impl GbQuadSession {
         self.system
             .gb_quad_decode(bytes, &mut self.scratch)
             .map_err(state_error)?;
-        if let Some(ring) = &mut self.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.rewind {
+            history.forget();
         }
         self.restored();
         for seat in GbQuadSeat::ALL {
@@ -451,6 +506,9 @@ impl GbQuadSession {
                 .system
                 .gb_quad_cart(seat)
                 .and_then(top_core::gb::GbCart::dirty_generation);
+        }
+        for clock in &mut self.clocks {
+            clock.replaced();
         }
         if ctx == StateContext::File {
             self.saves_detached = true;
@@ -694,6 +752,16 @@ impl MemoryMap for GbQuadSession {
     fn view(&self, _: usize) -> Option<&[u8]> {
         None
     }
+}
+
+/// One recorded input for [`GbQuadMovie`], with its admission cut and effect
+/// timestamp. Kept local to the quad session until it moves onto the common
+/// movie container (follow-up #4417).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbMovieEntry {
+    pub accepted_at: Time,
+    pub at: Time,
+    pub kind: HostEventKind,
 }
 
 /// Starting checkpoint and ordered admissions on the Game Boy timebase.

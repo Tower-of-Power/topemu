@@ -2,6 +2,7 @@
 use std::{io, path::PathBuf, sync::mpsc, thread};
 
 use toml::Value;
+use top_content::Locator;
 use top_runtime::{Command, config::Config, input};
 use top_ui::{
     game_list::{
@@ -41,6 +42,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
         Some(ListedDisc::Tdo) => "3DO",
         Some(ListedDisc::PcFx) => crate::launch::pcfx::NAME,
+        Some(ListedDisc::Psx) => System::Psx.info().short,
         Some(ListedDisc::PceCd) => top_content::DiscFamily::PceCd.label(),
         Some(ListedDisc::JaguarCd) => top_content::DiscFamily::JaguarCd.label(),
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
@@ -246,13 +248,14 @@ fn catalogue_system(disc: Option<ListedDisc>, game: &Listed) -> Option<System> {
         Some(ListedDisc::Tdo) => System::Tdo,
         Some(ListedDisc::PceCd) => System::PcEngineCd,
         Some(ListedDisc::PcFx) => System::PcFx,
+        Some(ListedDisc::Psx) => System::Psx,
         Some(ListedDisc::JaguarCd) => System::JaguarCd,
         None if game.pbc => System::MasterSystem,
         Some(ListedDisc::Ambiguous) => return game.candidate,
         None => {
             return game
                 .family
-                .map(crate::shading::system_for_family)
+                .map(top_content::Family::system)
                 .or(game.candidate);
         }
     })
@@ -284,6 +287,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .filter(|root| !self.library.covered(root))
             .cloned()
             .collect();
+        self.library
+            .add_built_in(crate::library::built_in::entries());
         self.library_scan_finished();
         self.publish_library();
         if !uncovered.is_empty() {
@@ -310,13 +315,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.publish_library_status();
     }
 
+    pub(super) fn refresh_library_from_user(&mut self) {
+        self.shell.library.clear_filters();
+        self.refresh_library();
+    }
+
     pub(super) fn refresh_library(&mut self) {
         if !self.library.scanning() {
             self.disc_reports.clear();
             if let Some(game) = &self.game
                 && let Some(cd) = &game.cd
+                && let Some(source) = game.locator.file()
             {
-                self.disc_reports.insert(game.source.clone(), cd.badge());
+                self.disc_reports.insert(source.clone(), cd.badge());
             }
             self.folder_note = None;
             self.scan();
@@ -326,15 +337,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Marks or unmarks a library game as a favourite (UX-D2).
     pub(super) fn toggle_favourite(&mut self, id: GameId) {
-        let Some(source) = self.library.source_of(id).cloned() else {
+        let Some(locator) = self.library.locator_of(id) else {
             return;
         };
-        self.library_meta.toggle_favourite(&source);
+        self.library_meta.toggle_favourite(&locator);
         self.publish_library();
     }
 
     #[allow(clippy::too_many_lines)] // Collects catalogue, hashes, saves, and metadata.
     pub(super) fn publish_library(&mut self) {
+        let titles = self.attached_titles();
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
         let current_log = self.game.as_ref().and_then(super::Running::report_log);
@@ -348,6 +360,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let meta = &self.library_meta;
             self.library.place(|source| meta.system(source));
         }
+        let locale = self.bridge.locale();
         let mut games: Vec<_> = self
             .library
             .listed()
@@ -367,7 +380,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     &pairings,
                 );
                 let paired = badge.is_some();
-                let meta = self.library_meta.observe(&game.source, now);
+                let meta = self.library_meta.observe(&game.source.clone().into(), now);
                 let mut details = game.details.clone();
                 details.file = Some(game.source.path.display().to_string());
                 details.disc = badge
@@ -375,6 +388,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .or(details.disc);
                 details.disc_target = (game.disc == Some(ListedDisc::MegaCd))
                     .then(|| crate::disc_target::choice(&game.disc_members, &self.config.settings));
+                details.attached = super::attached::listed_slots(
+                    &self.config.settings,
+                    locale,
+                    game,
+                    local.as_ref(),
+                    &titles,
+                );
                 Some(Game {
                     id,
                     title: game.title(),
@@ -393,6 +413,40 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 })
             })
             .collect();
+        for (id, entry) in self.library.built_in() {
+            // No path, size or hash: the row has none, and the commands that
+            // need a file are absent (ADR-0066 rule B2).
+            let Some(system) = entry.system() else {
+                continue;
+            };
+            let meta = self.library_meta.observe(&Locator::BuiltIn(entry.id), now);
+            games.push(Game {
+                id: *id,
+                title: locale.t(entry.name),
+                system: Some(system.info().label.into()),
+                details: top_ui::game_list::CartridgeDetails {
+                    built_in: true,
+                    box_contents: entry.box_contents.map(|id| locale.t(id)),
+                    name_regions: super::names::regions(system, &self.config.settings, &entry.key),
+                    names: entry
+                        .names
+                        .iter()
+                        .map(|&(region, id)| top_ui::game_list::RegionName {
+                            region,
+                            name: locale.t(id),
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                sha1: None,
+                catalogue_system: system,
+                size_bytes: None,
+                region: None,
+                date_added: meta.added,
+                favourite: meta.favourite,
+                last_played: meta.played.and_then(super::library_meta::last_played),
+            });
+        }
         self.recent_xband.clear();
         for (source, (family, played)) in recent {
             let id = self.library.id_for(&source);
@@ -420,7 +474,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 sha1: None,
                 system: Some(top_runtime::content::family_label(family).into()),
-                catalogue_system: crate::shading::system_for_family(family),
+                catalogue_system: family.system(),
                 size_bytes: None,
                 region: None,
                 date_added: None,
@@ -438,12 +492,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ));
         }
         self.shell.library.set_report_logs(report_names);
+        self.shell
+            .library
+            .set_database_names(super::names::enabled(&self.config.settings));
         self.shell.library.set_games(games);
         for (id, _) in self.library.listed() {
             if let Some(local) = self.library_data.local(id) {
-                self.shell
-                    .library
-                    .set_cartridge_hashes(id, local.hashes, local.has_saves);
+                super::names::set_local(&mut self.shell.library, &self.config.settings, id, &local);
             }
         }
         self.publish_library_status();
@@ -494,6 +549,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
+        if let Some((_, entry)) = self.library.built_in().iter().find(|(row, _)| *row == id) {
+            // No file to read: the build knows the key.
+            let title = self.bridge.locale().t(entry.name);
+            if let Some(system) = entry.system() {
+                self.listed_systems.insert(entry.key.clone(), system);
+            }
+            self.settings_window
+                .open_game(opener, entry.key.clone(), title);
+            return;
+        }
         let Some(game) = self.library.game_of(id) else {
             return;
         };
@@ -507,7 +572,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(key) = self
             .game
             .as_ref()
-            .filter(|game| game.source == source)
+            .filter(|game| game.locator.file() == Some(&source))
             .map(|game| game.key.clone())
             .or_else(|| {
                 if self.library.uses_saved_row(&source.path) {
@@ -712,11 +777,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// member when listed. An ID that disappeared during a rescan, or a
     /// recent XBAND file that is gone, says so in the launch dialog.
     pub(super) fn launch(&mut self, id: GameId) {
-        let Some(source) = self
+        let Some(locator) = self
             .library
-            .source_of(id)
-            .or_else(|| self.recent_xband.get(&id))
-            .cloned()
+            .locator_of(id)
+            .or_else(|| self.recent_xband.get(&id).cloned().map(Locator::File))
         else {
             let problem = crate::load_error::Problem::not_in_library();
             self.log_launch(format_args!(
@@ -733,19 +797,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }));
             return;
         };
-        if self.recent_xband.contains_key(&id) && !source.path.is_file() {
-            let missing = io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{}: file not found", source.path.display()),
-            );
-            self.refuse(&source, None, crate::load_error::unreadable(&missing));
-            return;
+        if let Locator::File(source) = &locator {
+            if self.recent_xband.contains_key(&id) && !source.path.is_file() {
+                let missing = io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{}: file not found", source.path.display()),
+                );
+                self.refuse(source, None, crate::load_error::unreadable(&missing));
+                return;
+            }
+            if crate::library::is_music_path(&source.path) {
+                self.shell.library.open_soundtrack(id);
+                return;
+            }
         }
-        if crate::library::is_music_path(&source.path) {
-            self.shell.library.open_soundtrack(id);
-            return;
-        }
-        self.request_library(id, &source);
+        self.request_library(id, &locator);
     }
 }
 

@@ -29,7 +29,7 @@
 //! status    S sign, Z zero, O overflow, C carry
 //!           I interrupt enable, D double-byte data (set by SDBD for one instruction)
 //!
-//! BDIR BC1 BC2   phase
+//! BDIR BC2 BC1   phase
 //!  0    0   0    NACT   no action
 //!  0    0   1    ADAR   addressed data becomes the address
 //!  0    1   0    IAB    interrupt address to bus
@@ -57,17 +57,38 @@
 //!    decoded (official \[1], consensus \[3]). Data words are 16 bits.
 //! 2. **Cycle counts** (official \[1], repeated in \[3]): 4 for `HLT`,
 //!    `SDBD`, `EIS`, `DIS`, `TCI`, `CLRC`, `SETC`; 6 for register
-//!    instructions, 7 when the destination is R6 or R7; 6 or 8 for shifts by
+//!    instructions, 7 for `MOVR` into R6 or R7; 6 or 8 for shifts by
 //!    one or two; 7 or 9 for a branch not taken or taken; 12 for the jump
 //!    group; 11 for `MVO` direct and 9 otherwise; 10 for a direct read, 8
 //!    for an indirect or immediate read, 11 through the stack pointer and 10
-//!    for a double-byte read. The totals are official. The order of the idle
-//!    cycles inside an instruction in this skeleton is provisional until
-//!    the manual's timing diagrams are transcribed (plan ticket A3).
+//!    for a double-byte read. \[5] charges the
+//!    extra cycle of `MOVR` to every operation that writes R6 or R7; the
+//!    manual, \[3] and \[6] do not (U-4301).
+//!
+//!    The bus phases, from the timing diagrams of \[1] §2.3 (pages 27-36 of
+//!    the file) and its table of execute sequences (§2.2 C.4):
+//!
+//!    ```text
+//!    fetch             BAR NACT DTB NACT
+//!    register, shift   fetch, then NACT for the rest
+//!    indirect read     fetch, BAR NACT DTB NACT
+//!    direct read       fetch, BAR NACT ADAR NACT DTB NACT
+//!    double-byte read  fetch, BAR NACT DTB, BAR NACT DTB
+//!    indirect write    fetch, BAR NACT DW DWS NACT
+//!    interrupt entry   INTAK NACT DW DWS NACT IAB NACT NACT NACT
+//!    reset             NACT IAB NACT NACT NACT
+//!    ```
+//!
+//!    The manual draws no direct write, stack read, jump or taken branch. The
+//!    direct write here joins the two drawn halves; the idle cycles of the
+//!    others are placed by us (U-4310).
 //! 3. **Interruptibility** (official \[1], consensus \[3]). Interrupts and
 //!    bus requests are honoured only after an interruptible instruction.
 //!    `SDBD`, `EIS`, `DIS`, `TCI`, `CLRC`, `SETC`, every shift and every
-//!    `MVO` are not interruptible.
+//!    `MVO` are not interruptible. A bus request comes before an interrupt
+//!    (official \[1] §2.2 C.6). While the bus is released the processor
+//!    issues NACT, and after the request ends it stays idle for two more
+//!    cycles (official \[1] §2.3, U-4310).
 //! 4. **Flags** (official \[1]). `ADD`, `SUB`, `CMP`, `NEGR` and `ADCR` set
 //!    S, Z, O and C. Subtraction adds the one's complement plus one, so C is
 //!    set when no borrow occurs. `AND`, `XOR`, `MOVR`, `INCR`, `DECR` and
@@ -78,12 +99,13 @@
 //!    bit 15. `SWAP` and the right shifts take S from bit 7. The shifts
 //!    through carry move the last bit out into C and, when shifting two
 //!    positions, the other bit into O. `SWAP` by two copies the low byte
-//!    into both bytes. Cases the manual leaves open: U-4301.
+//!    into both bytes (consensus \[3]\[5]\[6]; \[1] says it restores the
+//!    register, U-4301). Cases the manual leaves open: U-4301.
 //! 6. **Double-byte data.** After `SDBD` an indirect or immediate read
 //!    takes the low byte from one word and the high byte from the next.
 //!    Through R1..R3 the address does not advance, so both bytes come from
 //!    the same word (consensus \[3]). With direct mode, with the stack and
-//!    before other instructions the prefix has no documented effect:
+//!    before other instructions the prefix is not supported by \[1]:
 //!    U-4301.
 //! 7. **Jump group.** The second decle holds the return register in bits
 //!    9:8 (R4, R5, R6, or none), address bits 15:10 in bits 7:2 and the
@@ -95,28 +117,31 @@
 //!    Intellivision does not use them (consensus \[3]).
 //! 9. **Interrupts and reset.** The board supplies the new program counter
 //!    during IAB. Interrupt entry stores the return address through R6 with
-//!    INTAK. The request is latched on its asserting edge and consumed when
-//!    taken, so a request held for thousands of cycles enters once
-//!    (inferred from the board timing in \[3]; U-4310). The interrupt
-//!    enable latch is not changed by entry (consensus \[3]).
+//!    INTAK and takes 9 cycles; reset takes 5 (official \[1]; \[5] charges
+//!    12 for the entry, U-4310). A maskable request is taken once per assertion, and
+//!    is lost when the board ends it before the program can take it
+//!    (consensus \[5]\[6]). The interrupt enable latch is not changed by
+//!    entry (consensus \[3]\[5]\[6]).
 //!
 //! # Known unknowns
 //!
-//! - [U-4301](../../../docs/unknowns/U-4301-intv-cp1610-unspecified-instruction-behaviour.md) — behaviour the manual leaves open.
-//! - [U-4310](../../../docs/unknowns/U-4310-intv-cp1610-interrupt-request-and-entry.md) — request latching and the cycle sequence of interrupt and reset entry.
+//! - [U-4301](../../../docs/unknowns/U-4301-intv-cp1610-unspecified-instruction-behaviour.md) — behaviour the manual leaves open or other sources contradict.
+//! - [U-4310](../../../docs/unknowns/U-4310-intv-cp1610-interrupt-request-and-entry.md) — entry length and the phases the manual does not draw.
 //!
 //! # References
 //!
-//! - \[1] General Instrument, *CP-1600 Microprocessor Users Manual* (1975): bus control signals, instruction set, timing tables.
+//! - \[1] General Instrument, *CP-1600 Microprocessor Users Manual*, S16DOC-CP1600-04, May 1975: §2.1 signals, §2.2 sequences, §2.3 timing diagrams, §3 instruction set. <https://bitsavers.org/components/gi/CP1600/>
 //! - \[2] General Instrument, *CP1610 16-Bit Microprocessor* data sheet, GI Microelectronics Data Catalog.
 //! - \[3] Intellivision Wiki, pages "CP1610", "Non-interruptible Instructions", "BUSRQ" and the per-instruction pages. <http://wiki.intellivision.us/>
 //! - \[4] `TopEmu`, `docs/research/intv/hardware.md` §1.1 and §2.
 //!
+//! - \[5] jzIntv 1.0 beta 3, `src/cp1600/cp1600.c` lines 200-300, `src/cp1600/op_exec.c` lines 725-805 and 1217-1515. Read for behaviour.
+//! - \[6] MAME, `src/devices/cpu/cp1610/cp1610.cpp` (`cp1610_do_jumps`, end of `execute_run`, `execute_set_input`). Read for behaviour.
+//!
 //! # Provenance
 //!
-//! Written from the documents above. No emulator source, vendor source or
-//! firmware disassembly was consulted. Never compiled at the time of
-//! writing: the crate is outside the workspace until integration.
+//! Written from \[1] to \[4]. \[5] and \[6] were read later to check the
+//! behaviour the manual leaves open; no code was copied or translated.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -129,10 +154,12 @@ mod disasm;
 mod state;
 
 pub use bus::{Bus, Lines, Phase};
-pub use cpu::{Cpu, Event, Step};
+pub use cpu::{Cpu, Event, Flow};
 pub use decode::{Alu, DECLE_MASK, Mode, Op, ShiftKind, Unary, decode};
 pub use disasm::disassemble;
-pub use state::{FLAG_C, FLAG_O, FLAG_S, FLAG_Z, PC, Registers, SP, Snapshot};
+pub use state::{Activity, FLAG_C, FLAG_O, FLAG_S, FLAG_Z, Micro, PC, Registers, SP, Snapshot};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vectors;

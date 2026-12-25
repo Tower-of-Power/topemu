@@ -23,33 +23,58 @@
 //! 3. **Access windows.** STIC registers accept accesses only in the
 //!    register window and the graphics memories only until the end of the
 //!    graphics window (`top-stic` note 1, U-4300). Outside them a write is
-//!    dropped and a read returns all ones in the chip's 14 bits or the
-//!    floating bus (U-4302).
-//! 4. **Interrupt.** The maskable request is asserted for the first cycles
-//!    of every frame, as long as the STIC holds it (`top-stic` note 1).
+//!    dropped, a register read returns what the STIC drives (`top-stic`
+//!    note 10) and a graphics memory read the floating bus (U-4302).
+//! 4. **Requests.** The STIC raises the maskable interrupt at the start of
+//!    every frame and drops it in the INTAK cycle of the interrupt entry
+//!    (ADR-0050 §4). A granted bus request stops the processor until the
+//!    STIC ends it; the board copies the background words out of system RAM
+//!    when the STIC asks for them (`top-stic` notes 1 and 4).
 //! 5. **Vectors.** The board answers IAB with the reset address after a
 //!    reset and with the interrupt address otherwise (`top-intv` note 1).
+//! 6. **Cartridges.** A mapped cartridge answers from RAM first and then
+//!    from its ROM runs, the later entry first. A write of `$xA5p` to `$xFFF`
+//!    selects page `p` of segment `x`; a segment without that page does not
+//!    answer. An Intellicart image answers through its own windows
+//!    (`top-cart`, module `intv::rom`). A console reset changes neither.
+//! 7. **Kernel and saved state.** [`Intellivision`] composes the machine for
+//!    `top-core`. Ticks are those of `DomainId::Md`, 180 to a machine cycle.
+//!    A cut is the start of any machine cycle, and a host target is rounded
+//!    up to one. A state holds one scalar instance per unit on the paths of
+//!    ADR-0050 §3 and the words a cartridge can change; the layouts are in
+//!    `schemas/intv.lock` and `schemas/shared.lock`. Firmware and cartridge
+//!    are launch media, named by hash. The picture is output and not state.
+//! 8. **Sound chip.** It gets two input clocks per machine cycle. Its ports
+//!    read the hand controllers while R7 makes them inputs, port A the right
+//!    one. The console reset leaves it alone (U-4309).
+//!
+//! 9. **Picture.** One source, `SourceId::Stic`, with one code per pixel: the
+//!    colour number in b3..b0 and [`BORDER`] outside the displayed area,
+//!    whose last column is border. `top_stic::palette` has the colours. A
+//!    line has [`LINE_CODES`] pixels: 13 of border, 159 displayed, 17 of
+//!    border. A field has 240 lines, 24 of them border above and 24 below
+//!    (U-4314). The displayed area ends where the STIC requests its
+//!    interrupt, so the border below it is in the next frame of the STIC. A
+//!    field therefore starts 24 lines after the interrupt with 22 blank
+//!    lines, which are not delivered, and power-on opens a short one. A
+//!    border line and a line of a frame without a picture take the border
+//!    colour that holds when the line ends. The lines of a card row are
+//!    delivered when the STIC draws the row.
+//! 10. **Sound.** The three outputs of the sound chip share one node, taken
+//!     as a third of their sum (U-4303). That level is averaged over each
+//!     interval of the 48 kHz grid that starts at power-on. The stream is
+//!     unipolar. The open interval is saved.
+//!
+//! 11. **Debugger.** Module [`debug`] has the events and the stops.
 //!
 //! ## Not yet wired (explicit, not silent)
 //!
-//! - The STIC bus request and the background copy, composition and video
-//!   output (plan tickets B3 to B7, E3). `Board::lines` never asserts the
-//!   bus request.
-//! - Sound: the sixteen sound chip registers are stored and read back, and
-//!   the ports read the controllers, but nothing is generated until the
-//!   AY-3-8914 variant exists in `top-ay` (plan tickets C1, C2).
-//! - Page-switched cartridge segments are ignored (plan ticket D8).
-//! - The kernel interface (`Composition`, `MachineOwner`, state identity,
-//!   reference domain, session extension): plan tickets E1, E2 and E4,
-//!   with numbers the guardian assigns at integration (plan D13).
 //! - Intellivoice and ECS units (plan tickets H2, H3).
 //!
 //! ## Provenance
 //!
 //! Written from the specifications in the three crates named above. No
 //! emulator source, vendor source or firmware disassembly was consulted.
-//! Never compiled at the time of writing: the crate is outside the
-//! workspace until integration.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -58,12 +83,32 @@ extern crate alloc;
 
 mod board;
 mod cartridge;
+pub mod debug;
 mod machine;
+mod output;
+mod run;
+mod state;
 
-pub use board::{Board, Firmware, LEFT, RIGHT};
+#[cfg(test)]
+mod debug_tests;
+#[cfg(test)]
+mod tests;
+
+pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT};
 pub use cartridge::Cartridge;
 pub use machine::Machine;
+pub use output::{BORDER, FIELD_LINES, FIRST_RASTER, FieldTarget, LINE_CODES};
+pub use run::{Intellivision, IntellivisionExt, PowerOnError};
+pub use state::{Parameters, Scalars};
 pub use top_intv::{
+    MACHINE_TAG,
     controller::{Action, Contacts, Key},
-    profile::{BoardProfile, FirmwareRole, LaunchError, Model, VideoStandard},
+    profile::{
+        BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
+    },
 };
+pub use top_stic as stic;
+
+/// Revision of the machine's timing and behaviour. A change that makes an old
+/// state or movie continue differently raises it.
+pub const BEHAVIOUR_EPOCH: u16 = 1;

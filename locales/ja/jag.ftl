@@ -4,10 +4,16 @@
 error-not-jaguar = このファイルは Jaguar 用ではありません。{ -product-name } が開けるのは、カートリッジイメージ（.j64、.jag、.rom）か、ABS、COFF、JagServer 形式の実行ファイルです。Jaguar のカートリッジだとわかっている場合は、カートリッジのシステムを選んでもう一度開いてください。
 # Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
 jaguar-headerless-size = { $size } MB カートリッジ（ヘッダーなし）
+# Context: Library table, list, grid and details badge: a cartridge image without its first 8 KiB, beside a whole image with the same title. Room: ~16 characters.
+library-badge-no-boot-header = ヘッダーなし
+# Context: Library row, a sentence for screen readers only.
+library-row-no-boot-header = ブートヘッダーなし。
 # Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
 jaguar-executable = { $format } 実行ファイル
-# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
-jaguar-need-development-boot = このファイルは Jaguar の開発用ブートROMでしか起動できませんが、見つかりませんでした。{ $newer } または { $older } を BIOS フォルダー（{ $folder }）に入れてください。通常の本体のブートROMでは起動できません。
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-open-boot = このカートリッジファイルにはブートヘッダーがないため、TopEmu のブートROMで起動しました。
+# Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = これは Jaguar のプログラムファイルで、カートリッジではありません。開発用本体のブートROMでしか起動できませんが、見つかりませんでした。{ $newer } または { $older } を BIOS フォルダー（{ $folder }）に入れてください。通常の本体のブートROMでは起動できません。
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = 実行プロファイル
@@ -73,13 +79,21 @@ debug-jag-bios-seek = シークのみ
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = カートリッジ基板
-    .help = Skunkboard と GameDrive は自作ソフト向けです。Skunkboard には「設定 → BIOS」でファームウェアが必要です。緑の画面で上を押すとゲームが始まります。4 MB を超える場合は A と上を押します。GameDrive は最大 16 MB のイメージに対応し、メモリーカードはありません。Hardcore モードでは使えません。
+    .help = Skunkboard と GameDrive は自作ソフト向けです。Skunkboard には「設定 → BIOS」でファームウェアが必要です。緑の画面で上を押すとゲームが始まります。4 MB を超える場合は A と上を押します。GameDrive は最大 16 MB のイメージに対応し、メモリーカードはありません。プログラムのテキストはデバッガーのテキストコンソールに表示されます。GameDrive では常に、Skunkboard ではテキストコンソール付きを選んだときに表示されます。ファイルとキーボードは使えません。Hardcore モードでは使えません。
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = 標準
 # Context: Cartridge board choice: Skunkboard is a product name.
 option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: the Skunkboard, connected to a computer that shows the program's text. Room: ~32 characters.
+option-jag-cartridge-board-skunkboard-console = Skunkboard（テキストコンソール付き）
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Debugger button and window title: text a program sends through its development cartridge. Room: ~24 characters.
+debug-jag-console = テキストコンソール
+# Context: Debugger text console, checkbox that turns the console on.
+debug-jag-console-capture = プログラムのテキストを記録
+# Context: Debugger text console with no text yet.
+debug-jag-console-waiting = プログラムからのテキストを待っています。
 # Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
 jaguar-board-hardcore = { $board } カートリッジは RetroAchievements の Hardcore モードでは実行できません。Hardcore をオフにするか、カートリッジ基板で「標準」を選んでください。
 # Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.

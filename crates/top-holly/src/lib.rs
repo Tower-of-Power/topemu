@@ -5,9 +5,14 @@
 //! later revisions). The NAOMI arcade boards carry a related part and are out
 //! of scope. (official \[1])
 //!
-//! **Status:** skeleton. This crate holds the register map, the bit fields and
-//! the parameter structures. Nothing here renders, bins or raises an
-//! interrupt yet.
+//! **Status:** skeleton. This crate holds the register map and the bit
+//! fields, the interrupt block (`sb.rs`), the sync generator (`spg.rs`), the
+//! window of the video output (`vo.rs`) and the two paths into texture memory
+//! (`vram.rs`).
+//! The parameter, region, object-list and texture formats are in
+//! `top-pvr2-format`, which the renderer shares. The tile accelerator reads
+//! its input (`ta.rs`) and writes the display list (`ta_bin.rs`). The two DMA
+//! paths that feed it are in `ta_dma.rs`, the video converter in `yuv.rs`.
 //!
 //! ## Overview
 //!
@@ -23,12 +28,13 @@
 //!
 //! 1. The program writes display lists into the TA FIFO, one list type at a
 //!    time: opaque, opaque modifier volume, translucent, translucent modifier
-//!    volume, punch-through. See `ta.rs`.
+//!    volume, punch-through. See `param.rs` of `top-pvr2-format`.
 //! 2. The TA converts each input primitive into an ISP/TSP parameter block in
 //!    texture memory, and appends an object-list entry to the object pointer
 //!    block of every 32 by 32 pixel tile the primitive's bounding box touches.
 //! 3. The program writes a region array: one entry per tile to render, with
-//!    the pointers to that tile's five object lists. See `region.rs`.
+//!    the pointers to that tile's five object lists. See `region.rs` of
+//!    `top-pvr2-format`.
 //! 4. `STARTRENDER` makes the CORE walk the region array. For each tile the
 //!    image synthesis processor (ISP) resolves visibility per pixel from the
 //!    plane equations, the texture and shading processor (TSP) shades the
@@ -41,25 +47,27 @@
 //!
 //! | Address | Block | Module |
 //! |---|---|---|
-//! | `005F6800–005F69FF` | System bus: DMA into the TA, interrupts | `sb.rs` |
-//! | `005F6C00–005F6CFF` | Maple bus host | not in this skeleton |
-//! | `005F7000–005F70FF` | G1 bus: GD-ROM task file | not in this skeleton |
-//! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA and bus timing | not in this skeleton |
-//! | `005F7800–005F7CFF` | G2 bus: DMA channels and bus timing | not in this skeleton |
-//! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs` |
-//! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `texture.rs` |
-//! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `texture.rs` |
+//! | `005F6800–005F69FF` | System bus: DMA into the TA, interrupts, settings | `ta_dma.rs`, `sb.rs`, `control.rs` |
+//! | `005F6C00–005F6CFF` | Maple bus host | `maple.rs` |
+//! | `005F7000–005F70FF` | G1 bus: GD-ROM task file | crate `top-gdrom` |
+//! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA | `bus_dma.rs` |
+//! | `005F7800–005F7CFF` | G2 bus and graphics: DMA channels | `bus_dma.rs` |
+//! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs`, `render.rs` |
+//! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `vram.rs` |
+//! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `vram.rs` |
 //! | `10000000–107FFFFF` | TA FIFO: polygon path | `ta.rs` |
-//! | `10800000–10FFFFFF` | TA FIFO: YUV converter path | `ta.rs` |
-//! | `11000000–11FFFFFF` | TA FIFO: direct texture path | `ta.rs` |
+//! | `10800000–10FFFFFF` | TA FIFO: YUV converter path | `yuv.rs` |
+//! | `11000000–11FFFFFF` | TA FIFO: direct texture path | `ta_dma.rs`, `vram.rs` |
 //!
 //! ## Behaviour and quirks
 //!
 //! 1. Texture memory is two 4 MiB SDRAM banks. The 32-bit path sees bank 0 at
 //!    offsets `000000–3FFFFF` and bank 1 at `400000–7FFFFF`. The 64-bit path
 //!    interleaves them: 32-bit word `n` of the 64-bit view is word `n / 2` of
-//!    bank `n % 2`. Textures and parameters use the 64-bit view, frame
-//!    buffers use the 32-bit view. (official \[1] §2.4, confidence high)
+//!    bank `n % 2`. Textures use the 64-bit view. Frame buffers and display
+//!    lists (region array, object lists, parameters) use the 32-bit view.
+//!    (banks: official \[1] §2.4; display lists: \[4] and the measurements
+//!    that `ta_bin.rs` cites; confidence high)
 //! 2. The TA accepts input in units of 32 bytes. A 64-byte parameter is two
 //!    consecutive units. (official \[1] §3.4, confidence high)
 //! 3. A list is open from its first global parameter to its end-of-list
@@ -76,8 +84,15 @@
 //! ## Known unknowns
 //!
 //! - U-5220: reset values and field layouts this skeleton does not assert.
-//! - U-5221: floating colour with two volumes.
 //! - U-5222: mip-map level offsets for VQ and palette textures.
+//! - U-5224: tile accelerator errors.
+//! - U-5232: what opens and closes a tile accelerator list.
+//! - U-5233: object pointer blocks of different sizes.
+//! - U-5234: tile lists with several user clip modes.
+//! - U-5235: sort DMA with malformed blocks.
+//! - U-5236: details of the YUV converter.
+//! - U-5244: time and edge cases of the G1, G2 and graphics DMA.
+//! - U-5228: how long a render takes.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
 //!
 //! ## References
@@ -89,26 +104,23 @@
 //! 2. NEC / `VideoLogic`, *`PowerVR` Series 2 (`CLX2`) hardware
 //!    specification*, as summarised in reference 1.
 //! 3. Marcus Comstedt, *Dreamcast Programming*, public hardware notes:
-//!    "`PowerVR` registers", "Tile accelerator", "Twiddled textures".
-//!    <https://mc.pp.se/dc/>
+//!    "`PowerVR`". <https://mc.pp.se/dc/pvr.html>
+//! 4. `KallistiOS`, the homebrew system library: register, interrupt event
+//!    and parameter declarations. <https://github.com/KallistiOS/KallistiOS>
 
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod bus_dma;
+pub mod control;
 pub mod core_regs;
-pub mod region;
+pub mod maple;
+pub mod render;
 pub mod sb;
+pub mod spg;
 pub mod ta;
-pub mod texture;
-
-/// Extracts `width` bits of `word` starting at bit `lo`.
-#[must_use]
-pub(crate) const fn bits(word: u32, lo: u32, width: u32) -> u32 {
-    (word >> lo) & ((1 << width) - 1)
-}
-
-/// Tests bit `n` of `word`.
-#[must_use]
-pub(crate) const fn bit(word: u32, n: u32) -> bool {
-    word & (1 << n) != 0
-}
+pub mod ta_bin;
+pub mod ta_dma;
+pub mod vo;
+pub mod vram;
+pub mod yuv;

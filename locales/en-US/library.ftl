@@ -24,11 +24,25 @@ library-rom-hacks-title = ROM hacks
 
 # Context: Game details sidebar, Details tab: fold header over the code, header name, file path, CRC32, SHA-1, board and Copy hashes. Closed in the Player view. Room: ~16 characters.
 library-details-technical = Technical
+# Context: Game details sidebar, Details tab: heading over what the original package of a title of the build held, such as cards, dice and a screen sheet. Room: ~24 characters.
+library-details-box = In the box
+# Context: Game details sidebar, Details tab: heading over the names a game had in other regions, and its file name. Room: ~24 characters.
+library-details-names = Other names
+# Context: Game details sidebar, Details tab, Other names: the region of one name. Room: ~14 characters.
+library-name-region = { $region ->
+       [usa] USA
+       [europe] Europe
+       [france] France
+       [brazil] Brazil
+       [japan] Japan
+       [korea] Korea
+       [asia] Asia
+      *[world] World
+    }
 # Context: Systems sidebar entry under All Games that lists the games played most recently. Also its accessible name. Room: ~20 characters.
 library-recently-played = Recently played
-# Context: Library controls, icon-only button that rescans every library folder: its accessible name. Read by screen readers.
-library-refresh-library = Refresh library
-    .tooltip = Rescan the library folders
+# Context: Icon-only Library toolbar button that rescans folders and clears the search and filters. Also its tooltip and accessible name.
+library-refresh-library = Refresh library and clear the search
 
 ## Continue playing shelf at the top of All Games in the Grid. Added in UX-C2.
 
@@ -512,3 +526,16 @@ library-cheats-help = Enable cheats while playing from View, then Cheats.
 library-badge-sgb-enhanced = SGB Enhanced
 # Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = Super Game Boy enhanced.
+
+## Media attached to a game (ADR-0066): cartridges in other slots.
+
+# Context: Game details, Details tab: heading over one menu for each further slot of the console. Room: ~24 characters.
+library-attached = Attached
+# Context: Game details, Attached menu: the slot is empty. Room: ~24 characters.
+library-attached-nothing = Nothing
+# Context: Game details, Attached menu, last entry: opens a file dialog. Room: ~24 characters.
+library-attached-file = Choose a file…
+# Context: Game details, help under the Attached menus. Room: two lines.
+library-attached-help = Changes take effect the next time the game starts.
+# Context: Game details, Attached menu: the stored setting of this slot cannot be read. Room: ~24 characters.
+library-attached-unknown = Unreadable setting

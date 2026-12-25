@@ -15,8 +15,8 @@ pub const COLUMNS: usize = 128;
 pub const ROWS: usize = 64;
 /// Cells in the frame buffer. The block stores one byte per cell.
 pub const CELLS: usize = COLUMNS * ROWS;
-/// The two columns whose cells choose the background of their row. How the
-/// four bits map to the four backgrounds is U-4081.
+/// The two columns whose cells choose the background of their row
+/// ([`Video::background`]).
 pub const PALETTE_COLUMNS: [usize; 2] = [125, 126];
 
 /// Cell values: the colour bits of port 1 at the moment of the write.
@@ -25,6 +25,51 @@ pub mod cell {
     pub const RED: u8 = 1;
     pub const BLUE: u8 = 2;
     pub const BACKGROUND: u8 = 3;
+}
+
+/// A colour of the picture. The numbers are the codes of the picture source
+/// and never change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[repr(u8)]
+pub enum Colour {
+    Black = 0,
+    White = 1,
+    Red = 2,
+    Green = 3,
+    Blue = 4,
+    LightGrey = 5,
+    LightGreen = 6,
+    LightBlue = 7,
+}
+
+impl Colour {
+    /// Every colour, in the order of its number.
+    pub const ALL: [Self; 8] = [
+        Self::Black,
+        Self::White,
+        Self::Red,
+        Self::Green,
+        Self::Blue,
+        Self::LightGrey,
+        Self::LightGreen,
+        Self::LightBlue,
+    ];
+
+    /// Red, green and blue as both references show them. No measurement of
+    /// a console's output backs the values (U-4081).
+    #[must_use]
+    pub const fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Black => [0x10, 0x10, 0x10],
+            Self::White => [0xfd, 0xfd, 0xfd],
+            Self::Red => [0xff, 0x31, 0x53],
+            Self::Green => [0x02, 0xcc, 0x5d],
+            Self::Blue => [0x4b, 0x3f, 0xf3],
+            Self::LightGrey => [0xe0, 0xe0, 0xe0],
+            Self::LightGreen => [0x91, 0xff, 0xa6],
+            Self::LightBlue => [0xce, 0xd0, 0xff],
+        }
+    }
 }
 
 /// The output latches the sequencer samples when it writes a cell.
@@ -58,8 +103,19 @@ impl WriteLatches {
     }
 }
 
+/// The colour a cell value shows on a background.
+fn shown(background: Colour, value: u8) -> Colour {
+    match value {
+        cell::BACKGROUND => background,
+        _ if background == Colour::Black => Colour::White,
+        cell::GREEN => Colour::Green,
+        cell::RED => Colour::Red,
+        _ => Colour::Blue,
+    }
+}
+
 /// Counter and sequencer state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct VideoState {
     /// The current scanline of the frame.
     #[id(1)]
@@ -74,6 +130,15 @@ pub struct VideoState {
     pub pending: bool,
 }
 
+impl VideoState {
+    /// The first scanline, with no write requested.
+    pub const POWER_ON: Self = Self {
+        line: 0,
+        strobe: false,
+        pending: false,
+    };
+}
+
 /// The video circuit as the CPU and the picture see it.
 pub struct Video {
     timing: Timing,
@@ -82,15 +147,18 @@ pub struct Video {
 }
 
 impl Video {
-    /// A video circuit with an all-zero frame buffer. The contents of the
-    /// dynamic RAMs after power-on are not specified; the firmware clears
-    /// the screen.
+    /// A video circuit with every cell on the background colour. The
+    /// contents of the dynamic RAMs after power-on are not specified
+    /// (U-4103); the firmware clears the screen.
     #[must_use]
     pub fn new(timing: Timing, cells: MemId) -> Self {
+        let mut cells = MemBlock::new(cells, MemClass::Volatile, CELLS);
+        let filled = cells.fill(0, CELLS, cell::BACKGROUND);
+        debug_assert!(filled, "the block has this length");
         Self {
             timing,
-            state: VideoState::default(),
-            cells: MemBlock::new(cells, MemClass::Volatile, CELLS),
+            state: VideoState::POWER_ON,
+            cells,
         }
     }
 
@@ -129,6 +197,35 @@ impl Video {
     #[must_use]
     pub fn row_palette(&self, row: usize) -> [Option<u8>; 2] {
         PALETTE_COLUMNS.map(|column| self.cell(column, row))
+    }
+
+    /// The background of a row, from bit 1 of its two palette cells: both
+    /// set black, column 125 clear light blue, column 126 clear light grey,
+    /// both clear light green (consensus of the references, U-4081).
+    #[must_use]
+    pub fn background(&self, row: usize) -> Option<Colour> {
+        let [first, second] = self.row_palette(row);
+        Some(match (first? & 2 != 0, second? & 2 != 0) {
+            (true, true) => Colour::Black,
+            (false, true) => Colour::LightBlue,
+            (true, false) => Colour::LightGrey,
+            (false, false) => Colour::LightGreen,
+        })
+    }
+
+    /// The colour a cell shows. On a black background every foreground
+    /// colour is white.
+    #[must_use]
+    pub fn colour(&self, column: usize, row: usize) -> Option<Colour> {
+        Some(shown(self.background(row)?, self.cell(column, row)?))
+    }
+
+    /// The colours of a whole row, or `None` below the last row.
+    #[must_use]
+    pub fn row_colours(&self, row: usize) -> Option<[Colour; COLUMNS]> {
+        let background = self.background(row)?;
+        let cells = self.cells.bytes().get(row * COLUMNS..)?.first_chunk()?;
+        Some(cells.map(|value| shown(background, value)))
     }
 
     /// The vertical row counter that feeds the tone taps: 0 to 65 on the

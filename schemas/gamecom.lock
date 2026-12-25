@@ -1,0 +1,8 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Tiger Game.com (ADR-0052 §3): board clock and model, SM8521 register file and
+# peripherals, keys and touch panel, and the picture and sound path.
+47434244 1 480144d2b01083fd
+47434d43 1 0475fd26f5c54d9f
+47434d43 2 5d78a05944a787b7
+4743494e 1 cead655eaf99688e
+47434156 1 2d68ac50cbaee2df

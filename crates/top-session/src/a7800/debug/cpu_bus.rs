@@ -553,10 +553,13 @@ impl Probe for A7800Session {
         true
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debugger.as_ref().is_some_and(|debugger| {
-            debugger.observer.rule_enabled() || debugger.observer.step.is_some()
-        })
+        self.has_debug_freezes()
+            || self.debugger.as_ref().is_some_and(|debugger| {
+                debugger.observer.rule_enabled() || debugger.observer.step.is_some()
+            })
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {

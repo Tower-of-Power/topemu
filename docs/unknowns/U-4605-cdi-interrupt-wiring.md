@@ -27,9 +27,15 @@ one interrupt output (official). Neither says how a CD-i board connects them. Th
 write-up names an interrupt vector register in the CDIC, which suggests a vectored interrupt
 (write-up, single source). Player service manuals with schematics exist and were not read.
 
+MAME, `src/mame/philips/cdi.cpp:442-478` at commit
+`6d6de13e5f388ada44a7a1aa39e3ea1d6876563a` (emulator, single source): the video chip
+drives `INT1`, the SLAVE `IN2` and the CDIC `IN4`; the `IN4` acknowledge returns the CDIC's
+vector register, or the cartridge's vector when the cartridge owns the shared line. It
+supplies no vector for the other two. No DMA request line is modelled there.
+
 ## Current behaviour
 
-`top-cdi` decodes addresses only and wires no interrupt.
+`top-machine-cdi` drives the three inputs that `top_cdi::board` names from the MCD212, the CDIC and the SLAVE.
 
 ## How to resolve
 

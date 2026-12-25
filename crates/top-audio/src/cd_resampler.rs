@@ -81,7 +81,7 @@ const START: u32 = 2;
 const SHIFT: u32 = 14;
 
 /// One 44.1 kHz stereo source on the 48 kHz grid.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CdResampler {
     /// The window, oldest pair first.
     history: [[i16; 2]; TAPS],
@@ -202,7 +202,11 @@ mod tests {
             .collect()
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::float_arithmetic
+    )]
     fn sine(hz: f64) -> impl FnMut(u64) -> [i16; 2] {
         move |index| {
             let level = (10_000.0 * (std::f64::consts::TAU * hz * index as f64 / 44_100.0).sin())
@@ -212,7 +216,7 @@ mod tests {
     }
 
     /// Amplitude of the `hz` component of the left side, after the start.
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
     fn amplitude(output: &[[i32; 2]], hz: f64) -> f64 {
         let settled = &output[4800..];
         let (mut real, mut imaginary) = (0.0, 0.0);

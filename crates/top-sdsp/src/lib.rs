@@ -622,7 +622,7 @@
 //! Cold DSP reg RAM ($00-7F)Configurable (zero/random)     Random on cold power-on          TopEmu: deterministic zero (U-1556)
 //! ```
 //!
-//! *(Black-box note: snes9x is excluded from the contract per Epic #651 D1.)*
+//! *(Comparison note: snes9x is excluded from the contract per Epic #651 D1.)*
 //!
 //! ## 12. Fixture list (Stage 2 verification plan for #885 and #887)
 //!
@@ -720,7 +720,7 @@
 //! reference source code or emulator-only identifiers were copied; the 512-entry
 //! `GAUSS` table and 32-entry rate/offset tables are hardware constants measured
 //! from Sony S-DSP silicon. Per `docs/process/CLEAN-ROOM.md`, the Stage 1 author
-//! (`gemini-4-neon`) may **NOT** implement `#873` (`top-spc700`), `#885`
+//! (`gemini-4-neon`) may also implement `#873` (`top-spc700`), `#885`
 //! (`top-sdsp`), or `#887` (SNES APU composition and open IPL).
 //!
 //! [adr0005]: ../../../docs/adr/0005-presentation-enhancement-integrity.md

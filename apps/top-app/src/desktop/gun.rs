@@ -141,10 +141,55 @@ fn tdo_pointer_event(
 
 #[cfg(test)]
 mod corpus;
+#[cfg(test)]
+mod stylus_tests;
 
 use top_gfx::Rect;
-use top_host_api::{GunGeometry, GunInput};
+use top_host_api::{
+    GunGeometry, GunInput,
+    controls::{PointerRole, Surface},
+};
 use top_ui::{CursorIcon, Key, PointerButton, Ui, UiEvent};
+
+/// A device that measures the light at the pointer (ADR-0065 §4.2).
+const LIGHT_PROBE: &str = "light-probe";
+/// A pointer whose button is the contact (ADR-0065 §4.1).
+const CONTACT: &str = "stylus";
+/// A device that reports where the pointer is, pressed or not.
+const POSITION: &str = "position";
+
+/// How the sampler treats a declared pointer. Its first button is the main one.
+const fn declared(role: PointerRole) -> &'static str {
+    match role {
+        PointerRole::Aim => "declared-aim",
+        PointerRole::Contact => CONTACT,
+        PointerRole::Position => POSITION,
+    }
+}
+
+/// The whole picture as the surface of a device with counts of its own.
+fn whole(size: [u16; 2]) -> GunGeometry {
+    let source = size.map(u32::from);
+    GunGeometry {
+        source,
+        active: [0, 0, source[0], source[1]],
+        beam: size,
+    }
+}
+
+/// What the pointer moves over: the picture's own units, or those of a device
+/// that has the whole picture for its surface.
+fn surface(
+    picture: Option<GunGeometry>,
+    declared: Option<Surface>,
+    light: bool,
+) -> Option<GunGeometry> {
+    match declared {
+        Some(Surface::Own { width, height }) => Some(whole([width, height])),
+        None if light => Some(top_gfx::LIGHT_SURFACE),
+        _ => picture,
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct PointerState {
@@ -200,6 +245,8 @@ impl Presentation {
     ) -> Self {
         let game = app.game.as_ref();
         let config = &app.config.settings;
+        let light = app.light_probe();
+        let pointer = game.and_then(|game| game.core.runtime.status().ports.pointer);
         let crosshair = game
             .and_then(|game| config.game_options.get(&game.key))
             .and_then(|options| options.get(top_session::GUN_CROSSHAIR_KEY))
@@ -218,7 +265,11 @@ impl Presentation {
             sports_pad,
             device: game.and_then(|game| {
                 let status = game.core.runtime.status();
-                if game.family == top_content::Family::MasterSystem {
+                if let Some(pointer) = pointer {
+                    Some(declared(pointer.role).into())
+                } else if light {
+                    Some(LIGHT_PROBE.into())
+                } else if game.family == top_content::Family::MasterSystem {
                     let devices = [status.port_one_device, status.port_two_device];
                     if devices.contains(&Some(top_session::SMS_PHASER)) {
                         Some("phaser".into())
@@ -248,6 +299,10 @@ impl Presentation {
                     } else {
                         None
                     }
+                } else if game.family == top_content::Family::Atari8Bit {
+                    [status.port_one_device, status.port_two_device]
+                        .contains(&Some(top_runtime::input::A8_LIGHT_GUN))
+                        .then(|| "xg-1".into())
                 } else if game.hardware_family == top_content::Family::Atari7800 {
                     [status.port_one_device, status.port_two_device]
                         .contains(&Some(top_runtime::input::A7800_LIGHT_GUN))
@@ -260,7 +315,9 @@ impl Presentation {
                     }
                 }
             }),
-            geometry: app.presenter.picture.as_ref().and_then(|p| p.gun_geometry),
+            geometry: app.presenter.picture.as_ref().and_then(|picture| {
+                surface(picture.gun_geometry, pointer.map(|p| p.surface), light)
+            }),
             // A captured pointer reaches the Sports Pad as raw mouse motion,
             // and the picture no longer sees its button releases.
             enabled: focused && !app.ui_owns_input() && !(sports_pad && app.shell.mouse_captured()),
@@ -323,7 +380,7 @@ impl Presentation {
             })
             .filter(|point| image.is_some_and(|image| contains(image, *point)));
         if self.show_marker
-            && self.device.as_deref() != Some("sports-pad")
+            && self.device.as_deref().is_some_and(aims)
             && (buttons & !previous & trigger != 0 || start)
         {
             self.marker = aim.zip(image).map(|(aim, image)| {
@@ -352,9 +409,10 @@ impl Presentation {
             (self.sports_pad && aim.is_some() && !self.picking)
                 .then(|| trackball(ui, image, self.presses.mouse_buttons)),
         );
+        input.set_contact_pointer(self.device.as_deref() == Some(CONTACT));
         input.set_gun(aim);
         self.crosshair = position
-            .filter(|_| self.show_crosshair && self.device.as_deref() != Some("sports-pad"))
+            .filter(|_| self.show_crosshair && self.device.as_deref().is_some_and(aims))
             .zip(image);
     }
 }
@@ -389,7 +447,11 @@ fn trackball(ui: &Ui, image: Option<Rect>, buttons: u8) -> top_host_api::Trackba
 }
 
 /// The UI pump publishes a complete sample; the runtime latches it with pads.
-#[allow(clippy::cast_precision_loss, clippy::too_many_arguments)] // SDL/egui's physical pixel boundary.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)] // SDL/egui's physical pixel boundary.
 pub(super) fn sample(
     ui: &Ui,
     device: Option<&str>,
@@ -407,6 +469,7 @@ pub(super) fn sample(
     };
     let mut aim = GunInput::default();
     let mut position = None;
+    let mut covered = false;
     let (tapped, tap_position) =
         pointer_presses(ui, picture.map(|p| p.0), area, enabled, state, picking);
     if !enabled {
@@ -417,6 +480,7 @@ pub(super) fn sample(
         let ppp = ui.ctx().pixels_per_point();
         let physical = [(point.x * ppp).round(), (point.y * ppp).round()];
         let blocked = top_ui::game_pointer_blocked(ui, [point.x, point.y]);
+        covered = blocked;
         if area.is_some_and(|area| contains(area, physical)) && !blocked {
             ui.ctx().set_cursor_icon(CursorIcon::Default);
         }
@@ -427,7 +491,7 @@ pub(super) fn sample(
             && physical[1] < image.y.saturating_add(image.height) as f32
         {
             position = Some(physical);
-            if !blocked && !picking && device != "sports-pad" {
+            if !blocked && !picking && aims(device) {
                 ui.ctx().set_cursor_icon(CursorIcon::None);
             }
         }
@@ -445,6 +509,13 @@ pub(super) fn sample(
         tapped[index] || state.owners[index] && active[index]
     });
     state.mouse_buttons = u8::from(active[0]) | u8::from(active[1]) << 1;
+    if device == CONTACT {
+        state.last_aim = [None; 3];
+        state.free = None;
+        let down = active[0] && ui.input(|input| input.pointer.primary_down());
+        let point = (down && !covered && !picking).then_some(aim);
+        return (Some(stylus(point, tap_position[0].zip(picture))), None);
+    }
     for (index, tap) in tap_position.into_iter().enumerate() {
         if tapped[index] {
             state.last_aim[index] = tap.zip(picture).and_then(|(point, (image, geometry))| {
@@ -488,12 +559,32 @@ pub(super) fn sample(
             ],
         )
     });
-    if device != "menacer" && reload {
+    if !matches!(device, "menacer" | POSITION) && reload {
         aim.offscreen = true;
         aim.buttons |= 1;
     }
     state.free = picture.filter(|_| aim.buttons == 0 && owner.is_none() && device != "sports-pad");
     (Some(aim), position)
+}
+
+/// Whether the pointer aims at the picture, with a crosshair in its place.
+fn aims(device: &str) -> bool {
+    !matches!(device, "sports-pad" | CONTACT | POSITION)
+}
+
+/// The contact of a stylus: where the held pointer is, or where it went down
+/// if it is already up or gone. It lifts at the edge of the panel.
+fn stylus(point: Option<GunInput>, tap: Option<([f32; 2], (Rect, GunGeometry))>) -> GunInput {
+    let tap = tap
+        .map(|(point, (image, geometry))| top_gfx::gun_aim(point.map(f64::from), image, geometry));
+    [point, tap]
+        .into_iter()
+        .flatten()
+        .find(|contact| !contact.offscreen)
+        .map_or_else(GunInput::default, |contact| GunInput {
+            buttons: 1,
+            ..contact
+        })
 }
 
 /// Capture owned press edges before egui folds the pump down to held state.
@@ -698,6 +789,54 @@ mod tests {
             assert_eq!(pass(vec![click([356., 304.], true)], true).unwrap(), aim);
             assert_eq!(pass(vec![], true).unwrap(), aim);
         }
+    }
+
+    /// A probe gets the place over the whole picture, not in a beam, and a
+    /// click over the picture is its trigger.
+    #[test]
+    fn a_light_probe_gets_the_place_in_the_picture() {
+        use top_ui::UiEvent::{PointerButton as Click, PointerMoved};
+        let (image, _) = RETINA_PICTURE.unwrap();
+        let mut bridge = top_ui::UiBridge::default();
+        let mut state = PointerState::default();
+        let mut pass = |events: Vec<top_ui::UiEvent>| {
+            let mut result = None;
+            let mut frame = bridge.run(
+                top_ui::UiInput {
+                    size: [900, 600],
+                    scale: 1.,
+                    time: 0.,
+                    focused: true,
+                },
+                events,
+                |ui| {
+                    result = sample(
+                        ui,
+                        Some(LIGHT_PROBE),
+                        Some((image, top_gfx::LIGHT_SURFACE)),
+                        Some(image),
+                        true,
+                        &mut state,
+                        false,
+                        [true; 2],
+                        false,
+                    )
+                    .0;
+                },
+            );
+            frame.textures.clear();
+            result.unwrap()
+        };
+        let middle = pass(vec![PointerMoved([420., 304.])]);
+        assert_eq!((middle.x, middle.y), (32_767, 32_767));
+        assert_eq!((middle.offscreen, middle.buttons), (false, 0));
+        let shot = pass(vec![Click {
+            pos: [260., 192.],
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: top_ui::Modifiers::NONE,
+        }]);
+        assert_eq!((shot.x, shot.y, shot.buttons), (16_383, 16_383, 1));
     }
 
     /// The aim follows motion between two layouts, as the next layout would

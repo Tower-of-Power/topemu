@@ -82,7 +82,7 @@ impl LynxSession {
 
     fn ensure_debugger(&mut self) -> Result<&mut Inspect<Mux>, DebugError> {
         self.allow_mutation()?;
-        if self.movie.is_some() || self.speculative {
+        if self.speculative {
             return Err(DebugError::Refused);
         }
         let lynx_ii = self.lynx_ii();
@@ -115,9 +115,9 @@ impl LynxSession {
     /// `Ranked`, `Verify`) cleanly as required by ADR-0027 §11.3.
     ///
     /// # Errors
-    /// Refuses an active movie recording or speculative lane.
+    /// Refuses a speculative lane.
     pub fn open_debugger_leaving_claim(&mut self) -> Result<(), DebugError> {
-        if self.movie.is_some() || self.speculative {
+        if self.speculative {
             return Err(DebugError::Refused);
         }
         self.leave_integrity_claim();
@@ -403,7 +403,7 @@ impl LynxSession {
             }
             return Ok(());
         }
-        if self.movie.is_some() || self.speculative {
+        if self.speculative {
             return Err(DebugError::Refused);
         }
         let initial = crate::debug::lynx_buffers::read_addresses(&self.system);
@@ -418,12 +418,12 @@ impl LynxSession {
     /// presentation (ADR-0027 §11.3).
     ///
     /// # Errors
-    /// Refuses an active movie recording or speculative lane.
+    /// Refuses a speculative lane.
     pub fn open_lynx_buffer_viewer_leaving_claim(
         &mut self,
         enable_flip_tracking: bool,
     ) -> Result<(), DebugError> {
-        if self.movie.is_some() || self.speculative {
+        if self.speculative {
             return Err(DebugError::Refused);
         }
         self.leave_integrity_claim();
@@ -502,7 +502,7 @@ impl LynxSession {
             }
             return Ok(());
         }
-        if self.movie.is_some() || self.speculative {
+        if self.speculative {
             return Err(DebugError::Refused);
         }
         let cut = self.cut();
@@ -845,7 +845,7 @@ impl LynxSession {
 
     fn admit_edit(&self) -> Result<(), DebugError> {
         self.allow_mutation()?;
-        if self.movie.is_some() || self.speculative {
+        if self.speculative {
             return Err(DebugError::Refused);
         }
         Ok(())
@@ -1287,8 +1287,10 @@ impl Probe for LynxSession {
         )
     }
 
+    /// A held freeze counts because it changes the machine. A memory search does
+    /// not, because it only reads.
     fn armed(&self) -> bool {
-        self.debugger_armed()
+        self.debugger_armed() || self.memory_tools.has_freezes()
     }
 
     fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {

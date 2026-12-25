@@ -76,7 +76,7 @@
 //! 3. **Extended mode** ignores the PRG mode and uses the whole outer bank.
 //! 4. **Swapped select values.** On submapper 2 a write of `$46` to `$8000`
 //!    selects register 7, and `$47` selects register 6. The reference only says
-//!    "swapped"; that no other value is affected is `TopEmu policy`.
+//!    "swapped"; that no other value is affected is `TopEmu policy` (`U-3480`).
 //! 5. **Power-on.** Registers 0 to 7 hold `00 02 04 05 06 07 00 01` and registers
 //!    8 to B hold `FE FF FF FF` (hex). All others hold 0 \[1].
 //!
@@ -104,6 +104,8 @@
 //!
 //! # Known unknowns
 //!
+//! - `U-3480`: which select values submapper 2 swaps.
+//! - `U-3481`: the points below.
 //! - Pad settings 1 to 7 move the outer registers to address bits 5 to 11. An
 //!   image cannot state the setting, and some multicarts show their menu only
 //!   with a setting other than 0.
@@ -318,7 +320,7 @@ impl Tier2Board {
         let swap = self.state.mmc3.select & 0x40 != 0 && slot & 1 == 0;
         let bank = match slot ^ if swap { 2 } else { 0 } {
             0 => banks[6] | ((regs.outer & 3) << 6),
-            1 => banks[7] | ((regs.outer & 12) << 4),
+            1 => banks[7] | ((regs.outer & 0x0c) << 4),
             2 if self.extended_8025() => regs.prg[0],
             2 => 0xfe,
             _ if self.extended_8025() => regs.prg[1],

@@ -14,13 +14,12 @@ pub enum Region {
     Expansion,
     /// Akiko.
     Akiko,
-    /// The interface adapters. Both can be selected at once.
-    Cia {
-        /// CIA-A is selected (`A12` low).
-        a: bool,
-        /// CIA-B is selected (`A13` low).
-        b: bool,
-    },
+    /// The first interface adapter, on odd bytes.
+    CiaA,
+    /// The second interface adapter, on even bytes.
+    CiaB,
+    /// The serial identification of the board.
+    Identification,
     /// Custom chip registers.
     Custom,
     /// The extended ROM.
@@ -34,6 +33,22 @@ pub enum Region {
     /// No unit is documented at the address (`U-4907`).
     Unmapped,
 }
+
+impl Region {
+    /// Whether the stock console has something at the address. The value of
+    /// a read is [`UNANSWERED`] where it has not. The expansion bay can put a
+    /// unit in the expansion, autoconfiguration and diagnostic ROM ranges.
+    #[must_use]
+    pub const fn answers(self) -> bool {
+        !matches!(
+            self,
+            Self::Unmapped | Self::Expansion | Self::Autoconfig | Self::DiagnosticRom
+        )
+    }
+}
+
+/// The value read where no unit answers (crate header, quirk 3; `U-4907`).
+pub const UNANSWERED: u32 = 0;
 
 /// Mask of the address lines the EC020 drives.
 pub const ADDRESS_MASK: u32 = 0x00FF_FFFF;
@@ -54,16 +69,20 @@ pub const fn decode(address: u32, overlay: bool) -> Region {
             }
         }
         0x20_0000..=0x9F_FFFF => Region::Expansion,
-        0xB8_0000..=0xB8_FFFF => Region::Akiko,
-        0xBF_0000..=0xBF_FFFF => Region::Cia {
-            a: address & 0x1000 == 0,
-            b: address & 0x2000 == 0,
-        },
-        0xDF_F000..=0xDF_FFFF => Region::Custom,
-        0xE0_0000..=0xE7_FFFF => Region::ExtendedRom,
+        0xB8_0000..=0xB8_7FFF => Region::Akiko,
+        0xBE_0000..=0xBF_FFFF => {
+            if address & 0x2000 == 0 {
+                Region::CiaB
+            } else {
+                Region::CiaA
+            }
+        }
+        0xB9_0000..=0xB9_FFFF | 0xC0_0000..=0xCF_FFFF | 0xDF_0000..=0xDF_FFFF => Region::Custom,
+        0xDD_0000..=0xDE_FFFF => Region::Identification,
+        0xB0_0000..=0xB7_FFFF | 0xE0_0000..=0xE7_FFFF => Region::ExtendedRom,
         0xE8_0000..=0xEF_FFFF => Region::Autoconfig,
         0xF0_0000..=0xF7_FFFF => Region::DiagnosticRom,
-        0xF8_0000..=0xFF_FFFF => Region::Kickstart,
+        0xA8_0000..=0xAF_FFFF | 0xF8_0000..=0xFF_FFFF => Region::Kickstart,
         _ => Region::Unmapped,
     }
 }

@@ -2,12 +2,10 @@
 //! Composition of one visible line from the register file, the internal RAM
 //! and the latched sprite table.
 //!
-//! This is the whole-line form: every register is taken as constant for the
-//! line. The dot-by-dot catch-up of plan decision D8 calls the same layer
-//! rules with the registers of each dot once the fetch schedule is settled
-//! (U-4363). Two documented effects are not modelled here and belong to the
-//! caller: lines reach the panel one line late \[9], and the sprite table is
-//! the copy taken at line 144, not the live RAM \[12].
+//! It has two halves, because the chip does them at different times:
+//! [`compose_layers`] picks the palette and colour index of every dot of a
+//! line at once, and [`dot_colour`] turns one dot into a colour when it is
+//! shown, a line later. [`super::beam`] has the schedule.
 //!
 //! Citation numbers are those of the crate header.
 
@@ -26,7 +24,7 @@ pub const RAM_BYTES: usize = 0x1_0000;
 
 /// A dot of one layer: palette number and colour index, or nothing where the
 /// layer is transparent or absent.
-type LayerDot = Option<(u8, u8)>;
+pub type LayerDot = Option<(u8, u8)>;
 
 fn byte(ram: &[u8; RAM_BYTES], address: u16) -> u8 {
     ram[usize::from(address)]
@@ -112,8 +110,8 @@ fn screen_line(
 /// The sprites of one line. At most 32 are chosen in table order by their
 /// rows alone; they are drawn from the last chosen to the first, so earlier
 /// table entries end up on top \[12]. A dot the sprite window hides is not
-/// drawn, which lets a sprite underneath show there (`inferred`: the pages
-/// do not describe that interaction).
+/// drawn, which lets a sprite underneath show there. `single-source
+/// (Mesen2)`: `ref: Mesen2@b9fa69dd:Core/WS/WsPpu.cpp:148-176`.
 fn sprite_line(
     ram: &[u8; RAM_BYTES],
     mode: VideoMode,
@@ -125,7 +123,7 @@ fn sprite_line(
     let control = DisplayControl(regs.control);
     let window = Window::from_ports(regs.sprite_window);
     let format = mode.tile_format();
-    let chosen = select_line(table, regs.sprite_first, regs.sprite_count, line);
+    let chosen = select_line(table, regs.sprite_count, line);
     for slot in (0..usize::from(chosen.len)).rev() {
         let at = usize::from(chosen.indexes[slot]) * 4;
         let sprite =
@@ -155,48 +153,43 @@ fn sprite_line(
     }
 }
 
-/// The value a palette entry shows: a 4-bit panel shade (0 lightest) in mono
-/// mode, a 12-bit `0x0RGB` word in the colour modes \[10].
-fn colour_of(
-    ram: &[u8; RAM_BYTES],
-    mode: VideoMode,
-    regs: &Registers,
-    palette: u8,
-    index: u8,
-) -> u16 {
-    if mode.is_colour() {
-        word(ram, colour_palette_address(palette, index)) & 0x0FFF
-    } else {
-        let entry = mono_palette_entry(regs.mono_palettes[usize::from(palette & 0x0F)], index);
-        u16::from(shade(regs.shade_table, entry))
-    }
+/// The light of a panel shade, 0 lightest to 15 darkest, as a grey in the form
+/// of a colour word.
+const fn grey(shade: u8) -> u16 {
+    (15 - (shade & 0x0F) as u16) * 0x111
 }
 
-/// The background: a shade-table entry in mono mode, a palette and index in
-/// the colour modes \[9].
-fn background(ram: &[u8; RAM_BYTES], mode: VideoMode, regs: &Registers) -> u16 {
+/// The colour a dot shows, a 12-bit `0x0RGB` word; mono shades are greys.
+/// `None` is a dot no layer covers: it takes the background, a shade-table
+/// entry in mono mode, a palette and index in the colour modes \[9]\[10].
+#[must_use]
+pub fn dot_colour(regs: &Registers, mode: VideoMode, ram: &[u8; RAM_BYTES], dot: LayerDot) -> u16 {
     if mode.is_colour() {
-        let address = colour_palette_address(regs.back_colour >> 4, regs.back_colour & 0x0F);
-        word(ram, address) & 0x0FFF
+        let (palette, index) = dot.unwrap_or((regs.back_colour >> 4, regs.back_colour & 0x0F));
+        word(ram, colour_palette_address(palette, index)) & 0x0FFF
     } else {
-        u16::from(shade(regs.shade_table, regs.back_colour & 0x07))
+        let entry = match dot {
+            Some((palette, index)) => {
+                mono_palette_entry(regs.mono_palettes[usize::from(palette & 0x0F)], index)
+            }
+            None => regs.back_colour & 0x07,
+        };
+        grey(shade(regs.shade_table, entry))
     }
 }
 
 /// Compose visible line `line` (0..=143) into `out`.
 ///
-/// `table` is the latched copy of the sprite table. Each output value is a
-/// 4-bit shade in mono mode or a 12-bit colour word otherwise. Layer order,
-/// front to back: sprites with the priority bit, screen 2, other sprites,
-/// screen 1, background \[9]. The panel-enable bit of port `0x14` is not
-/// applied here; what a disabled panel shows is the presentation's concern.
-pub fn compose_line(
+/// `table` is the latched copy of the sprite table, first drawn entry first.
+/// Layer order, front to back: sprites with the priority bit, screen 2, other
+/// sprites, screen 1, background \[9].
+pub fn compose_layers(
     regs: &Registers,
     mode: VideoMode,
     ram: &[u8; RAM_BYTES],
     table: &[u8; 512],
     line: u8,
-    out: &mut [u16; LINE_DOTS],
+    out: &mut [LayerDot; LINE_DOTS],
 ) {
     let control = DisplayControl(regs.control);
     let colour = mode.is_colour();
@@ -229,7 +222,6 @@ pub fn compose_line(
         sprite_line(ram, mode, regs, table, line, &mut sprites);
     }
     let window = Window::from_ports(regs.screen2_window);
-    let back = background(ram, mode, regs);
     for (dot, value) in out.iter_mut().enumerate() {
         let x = dot as u8;
         let second = if screen2_visible(control, window, x, line) {
@@ -237,15 +229,12 @@ pub fn compose_line(
         } else {
             None
         };
-        let chosen = match (sprites[dot], second) {
-            (Some((palette, index, true)), _) => Some((palette, index)),
+        *value = match (sprites[dot], second) {
+            (Some((palette, index, true)), _) | (Some((palette, index, false)), None) => {
+                Some((palette, index))
+            }
             (_, Some(layer)) => Some(layer),
-            (Some((palette, index, false)), None) => Some((palette, index)),
             (None, None) => lower[dot],
-        };
-        *value = match chosen {
-            Some((palette, index)) => colour_of(ram, mode, regs, palette, index),
-            None => back,
         };
     }
 }

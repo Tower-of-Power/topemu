@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Yamaha AICA sound chip
 //!
-//! Skeleton of the Dreamcast plan (`docs/research/dc/plan.md`, ticket
-//! AICA-01). Never compiled when it was written: the crate is not a
-//! workspace member yet. Registers only: no sound is produced.
+//! Part of the Dreamcast plan (`docs/research/dc/plan.md`). [`chip`] joins the
+//! sample playback of the slots ([`play`]), their envelopes ([`envelope`]) and
+//! oscillators ([`lfo`]), the mixer ([`mixer`]), the effects DSP ([`dsp`]), and
+//! the interrupts and timers ([`common`]). The clock ([`clock`]) stands alone.
+//! The low-pass filter and the noise source do not exist yet.
 //!
 //! ## Overview
 //!
@@ -14,12 +16,12 @@
 //! stereo output and to 16 inputs of a DSP that runs a 128-step program
 //! per sample over a ring buffer in sound memory. The output rate is
 //! 44 100 Hz. An ARM7DI processor, held in reset by one register bit,
-//! runs the sound driver from the same memory. Official \[1], recalled.
+//! runs the sound driver from the same memory. Official \[1], \[5].
 //!
 //! ## Register map
 //!
 //! Offsets from the start of the register block. Registers are spaced four
-//! bytes apart and 16 bits wide. Official \[1], recalled.
+//! bytes apart and 16 bits wide. Official \[5].
 //!
 //! | Offset | Contents |
 //! |---|---|
@@ -35,23 +37,26 @@
 //! | `4000..=45C7` | DSP work registers: temporary, memory, mix, effect, external |
 //!
 //! The real-time clock is a separate block of three registers (seconds
-//! high, seconds low, write enable). Consensus \[2].
+//! high, seconds low, write enable): see [`clock`].
 //!
 //! ## Quirks
 //!
 //! 1. The key-on bit of a slot does nothing by itself: writing the key-on
 //!    execute bit of any slot applies the key-on bits of all slots at
-//!    once. Official \[1], recalled.
+//!    once. Official \[5].
 //! 2. Loop start and loop end are counted in samples, whatever the sample
-//!    format; the sample address is in bytes. Official \[1], recalled.
+//!    format; the sample address is in bytes. Official \[5].
 //! 3. The same interrupt sources feed two independent sets of enable,
 //!    pending and reset registers: one for the ARM (with a three-bit
 //!    level per source built from three level registers) and one for the
-//!    main processor. Official \[1], recalled.
+//!    main processor. Sources 7 to 10 share the level of bit 7. Official
+//!    \[5].
 //! 4. The ARM sees sound memory at address zero and the register block at
 //!    `0080_0000` of its own address space. Consensus \[2]\[3].
 //! 5. The clock counts seconds from the start of 1950 and is written
-//!    only after the write-enable register is set. Consensus \[2].
+//!    only after the write-enable register is set. The low half is written
+//!    first, because a write to the high half locks the clock again.
+//!    Consensus \[2]; the write protection is official \[5] §4.2.3.
 //!
 //! ## Known unknowns
 //!
@@ -59,26 +64,48 @@
 //!   through the chip.
 //! - U-5251: what the ARM7DI does here on a data abort or an address
 //!   exception (nothing on the board can abort).
-//! - U-5252: the exact envelope, filter and ADPCM arithmetic.
+//! - U-5252: the exact envelope and filter arithmetic, and the rounding of
+//!   the ADPCM decoder.
+//! - U-5253: read-back of write-only registers, and details of the ARM's
+//!   interrupt request.
+//! - U-5258: the places of the fields in a DSP step, the packed sample
+//!   format, and the order of the work inside a step.
 //!
 //! ## References
 //!
 //! 1. Yamaha, *AICA sound LSI specification*, as distributed in Sega's
 //!    developer documentation: register map, slot parameters, DSP,
 //!    timers and interrupts.
-//! 2. Marcus Comstedt, "Dreamcast Programming: sound" and "real-time
-//!    clock", <https://mc.pp.se/dc/>.
-//! 3. KOS homebrew system library documentation, sound driver notes.
+//! 2. `KallistiOS`, the homebrew system library, real-time clock support
+//!    (`hardware/rtc.c`). <https://github.com/KallistiOS/KallistiOS>
+//! 3. `KallistiOS`, sound processor driver (`sound/arm/aica.c`), same
+//!    repository.
 //! 4. ARM Ltd, *ARM7DI Data Sheet* (ARM DDI 0027).
+//! 5. Sega, *Dreamcast / Dev.Box System Architecture*, 2 September 1999,
+//!    §8.1.1 (sound functions) and §8.4.5 (AICA registers).
 //!
-//! Claims marked "recalled" were written from memory of the cited document
-//! in the run that created this crate and must be re-read against it
-//! (plan ticket R-04) before behaviour depends on them.
+//! The register tables of this crate were compared with \[5].
 
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod arm_bus;
+pub mod chip;
+pub mod clock;
 pub mod common;
+pub mod dsp;
+pub mod envelope;
+pub mod lfo;
+pub mod mixer;
+pub mod play;
 pub mod slot;
 
-pub use common::{CommonRegs, Interrupt};
+pub use arm_bus::{ArmClock, ArmTarget, Side};
+pub use chip::Chip;
+pub use clock::Clock;
+pub use common::{CommonRegs, Effect, Interrupt};
+pub use dsp::SoundMemory;
+pub use play::Playback;
 pub use slot::{SLOTS, SampleFormat, SlotRegs};
 
 /// Output sample rate in hertz.

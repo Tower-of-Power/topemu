@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0028 — SNES as a native family
 
-- Status: Proposed for [#869], pending cross-family review.
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation,
+  after the cross-family review below. Implemented by [#871] to [#900], all closed.
 - Date: 2026-12-20
 - Inputs: [M-SNES epic #651] (D1–D12), the five Phase 1 specs, the [firmware inventory], and the [Mesen2 oracle recipe].
 
@@ -30,8 +31,10 @@ The research-side [Mesen2 oracle recipe] records which exports were
 actually verified. Its end-frame hook is at VBlank entry, so align captures
 by equivalent device phase before comparing. Shared Mesen tooling, ca65,
 the SingleStepTests 65x harness and debugger generalization follow D12.
-Reuse the infrastructure landed first by M-SNES, M-NES or M-PCE. Keep
-implementation and reference-source research separate per the
+
+> **Note (2026-12-24).** The [clean-room policy](../process/CLEAN-ROOM.md), restated on 2026-12-23, lets anyone read any source. snes9x may therefore be read as well as run; no code is copied or transliterated and nothing of it is bundled. Its compatibility tweaks stay excluded from the contract.
+Reuse the infrastructure landed first by M-SNES, M-NES or M-PCE. Copy no
+reference source; whoever reads it may also implement, per the
 [clean-room policy].
 
 ## Decision
@@ -650,6 +653,34 @@ established the contract.
 | 10 | [#896] Desktop integration, library, firmware panel, input and OBS. Gate the owner demo on LoROM and HiROM with sound, reopened SRAM, save round trip, rewind and the same HDMA effect in Play and Exact. |
 | 11 | [#900] Publish the comparable cost measurements and apply the performance thresholds after the APU is available. |
 
+## Cross-family review (2026-12-24)
+
+The record was read against `main` and against the family records that
+came after it. Nothing in the decision changes. Five notes bring its
+wording up to date.
+
+1. The reservations of §1 are the values on `main` and are final:
+   `DomainId::SnesMaster = 10` and `SnesApu = 11`, `SourceId::SnesPpu = 10`
+   and `SnesApu = 11`, `GuestCpu::W65C816 = 6` and `Spc700 = 7`. Where §1
+   calls them provisional or asks for a recheck at [#876], that is history.
+2. The hardware units moved out of `top-core` into `top-snes` after this
+   record was written. The composition type is still
+   `top_core::snes::Snes`. The links at the end of this file already point
+   at the new places.
+3. Two independent oscillators with no shared grid, one domain-tagged cut
+   and shared edges normalised to the master (§1) is the model for a later
+   family of the same shape. A family may take one common grid instead
+   when its run horizon is acceptable, and then it states that horizon and
+   tests it, as the PlayStation record (ADR-0053) does. It never rounds
+   one oscillator to the other.
+4. §5 keeps weaving, deinterlacing, the 512-wide buffer and aspect
+   correction as presentation. [ADR-0063] now puts the deinterlacer and
+   the `interlace` option in one shared place for every family. The field
+   convention, the span stream and its digest in §5 are not changed by it.
+5. The same-instant order of §1 is revision 1 and the audio projection of
+   §6 is revision 1. A change to either is a new revision in the machine
+   identity (§8), never an edit in place.
+
 ## Consequences
 
 The exact domain encoding avoids both oscillator drift from rounding
@@ -666,6 +697,7 @@ canonical ordering or projection require a versioned decision.
 [ADR-0005]: 0005-presentation-enhancement-integrity.md
 [ADR-0008]: 0008-effect-lookahead.md
 [ADR-0013]: 0013-debugger-stop-and-replay.md
+[ADR-0063]: 0063-video-frame-contract-views-interlace-rasters.md
 [SMS/GG]: 0015-sms-gg-family.md
 [Neo Geo CD]: 0016-neo-geo-cd-family.md
 [Game Boy]: 0025-game-boy-family.md

@@ -46,10 +46,10 @@
 //!    holds its IRQ output inactive in this mode \[2]\[3].
 //! 2. **Lockout:** writes to `+0`, `+1` and `+3` have no effect while N is set
 //!    and NROM mode is off. `+2` stays writable \[1].
-//! 3. **Polarity of TTT:** the wiki page says that the three bits are ANDed with
+//! 3. **Polarity of TTT:** the wiki page says that the three bits go through an AND with
 //!    the CHR bank \[1]. Both data sheets name them active-low enables \[2]\[3],
 //!    which also gives the power-on value a use. The data sheets win here
-//!    (`conflicting-sources`).
+//!    (`conflicting-sources`, `U-3494`).
 //! 4. **"Weird" mode:** with bit 6 of `$8000` clear, `$C000` and `$E000` show
 //!    8 KiB bank 0. The second half of each 2 KiB CHR bank shows 1 KiB bank 0,
 //!    and bit 0 of its bank number works \[1].
@@ -75,7 +75,7 @@
 //!
 //! - Register `+4` switches between CHR-ROM and CHR-RAM. It has no effect here,
 //!   because no accepted board has both chips.
-//! - Register `+5` can route CHR lines to PRG A19-A18. The sources disagree about
+//! - `U-3495`: register `+5` can route CHR lines to PRG A19-A18. The sources disagree about
 //!   the lines, so the register is ignored.
 //! - Bit 5 of `+3` adds 4 KiB PRG-RAM at `$5000`. It is not modelled.
 //! - The data sheets say that the mirroring output is 1 in NROM mode. The

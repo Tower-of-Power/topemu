@@ -22,9 +22,6 @@
 //! revision 1 is not modelled: it has 4 MiB of flash with another command set.
 //! Statements about revisions 2 and 3 come from software that runs on them.
 //!
-//! Whoever changes this module works from this header and not from the board's
-//! published sources ([CLEAN-ROOM.md](../../../docs/process/CLEAN-ROOM.md)).
-//!
 //! # Register / port map
 //!
 //! The CPLD decodes one address line, so each window repeats its function at
@@ -192,9 +189,10 @@
 //!     read a line of text from the host, returned in the other buffer; 3 and 4
 //!     open a file to write or to read, its name follows and ends in 0; 5 write
 //!     up to 4060 bytes; 6 read a block, returned in the other buffer, length 0
-//!     on error; 7 close. One file is open at a time, access is sequential and
-//!     paths are removed from names. A program in 6 MiB mode has to leave that
-//!     mode to use the buffers. [`console`] is the host's side.
+//!     on error, where the length field holds the bytes wanted; 7 close. One
+//!     file is open at a time, access is sequential and paths are removed from
+//!     names. A program in 6 MiB mode has to leave that mode to use the
+//!     buffers. [`console`] is the host's side.
 //! 16. **USB side** \[4\], for reference only. The device is `04B4:7200`, and
 //!     vendor control requests read and write controller memory. The host
 //!     resets the console by writing 2 and then 0 to controller register
@@ -207,7 +205,6 @@
 //! - `U-3767` — flash part and its times.
 //! - `U-3768` — EEPROM on each revision.
 //! - `U-3769` — firmware 4.0.0.
-//! - `U-3501` — how a host orders its reply to a console request.
 //!
 //! # References
 //!
@@ -234,6 +231,8 @@ pub mod console;
 
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, MemClass, MemId, Pod};
+
+use crate::host_text::HostText;
 
 const BANK_LEN: usize = 0x40_0000;
 /// Both flash banks.
@@ -335,6 +334,11 @@ pub struct State {
     /// Advances when the flash contents change.
     #[id(11)]
     pub generation: u64,
+    /// Next poll by the attached host.
+    #[id(12)]
+    poll: Option<u64>,
+    #[id(13)]
+    session: console::Session,
 }
 
 impl Default for State {
@@ -357,7 +361,15 @@ impl State {
         data: 0,
         deadline: None,
         generation: 0,
+        poll: None,
+        session: console::Session::Idle,
     };
+
+    /// Whether a host reads the program's console output.
+    #[must_use]
+    pub const fn host_attached(&self) -> bool {
+        self.poll.is_some()
+    }
 
     /// Whether a restored state can exist at `at` on a grid of `rate` ticks
     /// per second.
@@ -379,7 +391,14 @@ impl State {
             }
             _ => false,
         };
+        let polled = self
+            .poll
+            .map_or(self.session == console::Session::Idle, |due| {
+                due.checked_sub(at)
+                    .is_some_and(|left| left <= ticks(rate, console::POLL_MICROS))
+            });
         timed
+            && polled
             && (self.data == 0 || self.phase == Phase::Programming)
             && self.hpi & 0x4001 == 0
             && (!self.reset || self.phase == Phase::Idle && !self.locked && !self.continuous)
@@ -398,6 +417,8 @@ pub struct Skunkboard {
     pub flash: MemBlock,
     /// Controller RAM, in console byte order.
     pub ram: MemBlock,
+    /// Text for the host's user. No part of the saved state.
+    text: HostText,
 }
 
 impl Skunkboard {
@@ -413,6 +434,7 @@ impl Skunkboard {
             rate,
             flash: MemBlock::media_backed(flash, contents),
             ram: MemBlock::new(ram, MemClass::Volatile, RAM_LEN),
+            text: HostText::default(),
         })
     }
 
@@ -424,16 +446,21 @@ impl Skunkboard {
     /// Install a state the board has validated with [`State::valid_at`].
     pub fn restore(&mut self, state: State) {
         self.state = state;
+        self.text.take();
     }
 
-    /// End of the running flash operation.
+    /// End of the running flash operation, or the host's next poll.
     #[must_use]
-    pub const fn deadline(&self) -> Option<u64> {
-        self.state.deadline
+    pub fn deadline(&self) -> Option<u64> {
+        [self.state.deadline, self.state.poll]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
-    /// Complete an operation that is due.
+    /// Complete an operation that is due, and let a due host poll.
     pub fn advance(&mut self, at: u64) {
+        self.poll_until(at);
         if self.state.deadline.is_none_or(|due| due > at) {
             return;
         }
@@ -498,7 +525,7 @@ impl Skunkboard {
             // The upper window is half the size of a bank.
             (Mode::Large, _) => self.flash_or_status(offset & (WINDOW_LEN | OFFSET) & !1),
             (Mode::Write | Mode::Read, false) => {
-                self.flash_or_status(u32::from(self.state.bank) * UPPER | address)
+                self.flash_or_status((u32::from(self.state.bank) * UPPER) | address)
             }
         }
     }
@@ -557,7 +584,11 @@ impl Skunkboard {
         }
         match self.state.mode {
             Mode::Write if !self.state.reset => {
-                self.flash_write(u32::from(self.state.bank) * UPPER | offset & !1, value, at);
+                self.flash_write(
+                    (u32::from(self.state.bank) * UPPER) | (offset & !1),
+                    value,
+                    at,
+                );
             }
             Mode::Hpi if !self.state.reset => {
                 let index = usize::from(self.state.hpi);
@@ -897,8 +928,8 @@ mod tests {
                 board.advance(2 * ERASE_MICROS);
             }
             assert_eq!(original.state(), copy.state());
-            assert!(original.flash.bytes() == copy.flash.bytes());
-            assert!(original.ram.bytes() == copy.ram.bytes());
+            assert_eq!(original.flash.bytes(), copy.flash.bytes());
+            assert_eq!(original.ram.bytes(), copy.ram.bytes());
         }
         assert!(State::POWER_ON.valid_at(0, RATE));
         let mut wrong = State::POWER_ON;

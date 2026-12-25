@@ -158,14 +158,17 @@ pub use a2600_scheme::{MapperError as A2600MapperError, Scheme as A2600Scheme};
 mod board;
 #[cfg(feature = "identify")]
 mod cart_envelope;
+pub mod channelf;
 mod eeprom;
 mod flash;
 pub mod gamedrive;
 pub mod gb;
 pub mod gba;
+mod host_text;
 #[cfg(feature = "identify")]
 pub mod identify;
 mod image;
+pub mod intv;
 pub mod jaguar;
 mod lock_on;
 pub mod lynx;
@@ -174,6 +177,7 @@ mod meganet;
 pub mod megasd;
 mod megasd_v3;
 pub mod microwire;
+pub mod n64;
 pub mod neogeo;
 pub mod nes;
 pub mod ngp;
@@ -182,12 +186,15 @@ pub mod pce;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
+#[cfg(feature = "identify")]
+pub mod releases;
 mod reset_pair;
 pub mod skunkboard;
 mod slot;
 pub mod sms;
 pub mod snes;
 mod transport;
+pub mod vb;
 pub mod x32;
 pub mod x32cd;
 mod xband;

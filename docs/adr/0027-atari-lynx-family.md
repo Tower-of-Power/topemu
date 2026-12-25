@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0027 — Atari Lynx family
 
-- Status: Proposed for acceptance with `#388`, before `I-LYNX-PLUMB` (`#389`) and `I-LYNX-CORE1` (`#393`).
+- Status: Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below.
 - Date: 2026-12-20
 - Scope: **M-LYNX** epic ([#370]), covering Atari Lynx I and Atari Lynx II ("Hayato") as a native TopEmu system family (`System<Lynx>` and `System<LynxLink>`), shared crate contracts, and implementation gates (`#389`..`#455`, `#727`).
 - Basis: [M-LYNX plan r2] D1–D17, [ADR-0002], [ADR-0003], [ADR-0004], [ADR-0005], [ADR-0006], [ADR-0013], [ADR-0015] (`System<GgPair>` link precedent), [ADR-0016] (single-domain local `Timebase` precedent), [ADR-0019], [ADR-0020], [ADR-0021], and [ADR-0025].
-- Stage-1 behavioural specs (sole hardware authority for Stage-2 clean-room implementers per [clean-room policy]):
+- Stage-1 behavioural specs (hardware authority for the Stage-2 implementation, written under the [clean-room policy]):
   - [65SC02 CPU spec] (`crates/top-6502/src/lib.rs`, `### 65SC02 variant (M-LYNX)`)
   - [Mikey spec] (`crates/top-mikey/src/lib.rs`)
   - [Suzy spec] (`crates/top-suzy/src/lib.rs`)
@@ -17,7 +17,7 @@
 
 The Atari Lynx pairs a 65SC02-family CPU integrated inside **Mikey** with a bus-mastering sprite blitter and math coprocessor (**Suzy**), sharing 64 KiB of DRAM on a single `16,000,000 Hz` crystal (`62.5 ns` per master tick). Unlike fixed-rate TV consoles, Mikey's programmable timers (`TIM0BKUP`, `TIM2BKUP`) drive LCD line and frame cadence dynamically (typically 50, 60, or 75 Hz), its palette can be rewritten mid-line between 12-tick pixel transfers, Suzy halts the CPU via a four-gate handshake (`SPRGO`, `SUZYBUSEN`, `CPUSLEEP`, `SDONEACK`) while yielding to 28-tick LCD DMA bursts and enabled Mikey IRQs, cartridges stream through a shift register (`74HC164`) and 11-bit ripple counter (`74HC4040`) with optional `AUDIN` banking and Microwire `93Cxx` EEPROMs, and **ComLynx** links 2–8 consoles over a single open-collector wired-AND line.
 
-This ADR turns the five merged Stage-1 `//!` hardware specifications and the [U-2200..U-2269][unknowns] registry into an implementable, deterministic contract. Hardware facts, register maps, and confidence tags stay in the source headers; Stage-2 implementers work exclusively from those headers, this ADR, and tests without consulting external emulator source code.
+This ADR turns the five merged Stage-1 `//!` hardware specifications and the [U-2200..U-2269][unknowns] registry into an implementable, deterministic contract. Hardware facts, register maps, and confidence tags stay in the source headers; Stage-2 implementers work from those headers, this ADR, and tests, and copy no external emulator source code.
 
 ---
 
@@ -573,6 +573,25 @@ Per [clean-room policy], unknowns record hardware details awaiting silicon/logic
 - **Silent guessing on unlisted `512 KiB` `.lyx` images or silent HLE boot fallback:** Silently mis-banked *Alpine Games* dumps or unrequested boot-ROM bypasses violate D6, D7, and ADR-0005 integrity; explicit ambiguity reporting, explicit HLE boot selection, and registered BLL/Epyx hack gates make every assumption visible and auditable.
 
 ---
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The gate issue #388 and 30 of the 31
+implementation issues are closed; #446 and the epic #370 stay open. The
+numbers and names this record reserves were compared with `main` at
+`c7d4a85c1`. The design was not read again line by line. The notes say
+where the text and the code differ today; in each of them the code and the
+lock file are the later word, and none changes the decision.
+
+1. The numbers are final: `DomainId::Lynx = 9` (the text expected 8 or the
+   next free value), `SourceId::LynxLcd = 9`, `GuestCpu::M65SC02 = 5`.
+2. `SUZY` and `LXCT` are at version 2 in `schemas/lynx.lock`.
+3. There is no `top-audio::lynx`. The mixer is in
+   `crates/top-lynx/src/audio.rs` and the stems are in `top-sound-rig`.
+4. The direct-load workaround that the text leaves as `HACK-NNNN` is
+   HACK-0029.
+5. Still open: the optional boot without the boot ROM (#446), the libretro
+   core (#275) and the unknowns of §12.5.
 
 [#370]: https://github.com/Tower-of-Power/topemu/issues/370
 [M-LYNX plan r2]: https://plans.paulo.dev/p/m-lynx-atari-lynx-138d033b

@@ -36,7 +36,9 @@ use top_host_api::{
     EnhancementClass, MediaControl as _, OptionCategory, OptionDef, OptionValue, PortSet as _,
 };
 use top_i18n::t;
-use top_runtime::{Clock, PcfxLaunch, Runtime, RuntimeOptions, config::Config, mdcd::CdToc};
+use top_runtime::{
+    Clock, PcfxLaunch, Runtime, RuntimeOptions, config::Config, content_key, mdcd::CdToc,
+};
 use top_session::{
     PCFX_FXBMP_KEY, PCFX_MOUSE, PCFX_PAD, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxBoot,
     PcfxProfile, PcfxSaveStore, pcfx_backup_filename,
@@ -74,7 +76,7 @@ const DEVICES: [(&str, &str, u32); 3] = [
 ];
 
 pub(crate) fn game_key(key: &str) -> bool {
-    key.starts_with("pcfx-disc-") || key.starts_with("pcfx-exe-") || key == "pcfx-empty"
+    content_key::is_pcfx(key)
 }
 
 /// Whether `path` is a `HuEXE` program. `.ex` is also the extension of Elixir
@@ -95,7 +97,7 @@ pub(crate) fn is_huexe(path: &Path) -> bool {
 
 /// The settings key of a program with these bytes.
 fn program_key(image: &[u8]) -> String {
-    format!("pcfx-exe-{:x}", Sha256::digest(image))
+    content_key::pcfx_program(image)
 }
 
 /// # Errors
@@ -105,10 +107,7 @@ pub(crate) fn huexe_key(path: &Path) -> io::Result<String> {
 }
 
 pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
-    format!(
-        "pcfx-disc-{:x}",
-        sha2::digest::Output::<Sha256>::from(disc.fingerprint())
-    )
+    content_key::pcfx_disc(disc.fingerprint())
 }
 
 pub(crate) fn category() -> OptionCategory {
@@ -455,19 +454,22 @@ impl Media {
 }
 
 /// The discs to boot with and the one to mount, from the opened image.
-struct DiscSet {
-    discs: Vec<ResidentDisc>,
-    titles: Vec<String>,
-    initial: usize,
+pub(super) struct DiscSet {
+    pub(super) discs: Vec<ResidentDisc>,
+    pub(super) titles: Vec<String>,
+    pub(super) initial: usize,
 }
 
 impl DiscSet {
     /// # Errors
-    /// Reports an unreadable member or another system's disc.
-    fn prepare(
+    /// Reports an unreadable member, or another system's disc with the text
+    /// of `foreign`.
+    pub(super) fn prepare(
         config: &Config,
         folders: &Folders,
         choice: ngcd::Choice,
+        system: DiscFamily,
+        foreign: impl Fn() -> String,
     ) -> Result<Self, Box<Problem>> {
         let refuse = |summary: String| Box::new(Problem::new(summary, "Disc import"));
         let (paths, initial) = top_runtime::mdcd::disc_set_selection(&choice.path)
@@ -493,21 +495,19 @@ impl DiscSet {
             };
             // A later disc of a set may carry no boot record of its own.
             let fits = match probe.evidence.identification {
-                DiscIdentification::Identified(family) => family == DiscFamily::PcFx,
-                DiscIdentification::Ambiguous { candidates } => {
-                    candidates.contains(DiscFamily::PcFx)
-                }
+                DiscIdentification::Identified(family) => family == system,
+                DiscIdentification::Ambiguous { candidates } => candidates.contains(system),
                 DiscIdentification::AudioOnly
                 | DiscIdentification::Empty
                 | DiscIdentification::Unidentified => true,
             };
             if !fits {
-                return Err(refuse(t!("pcfx-disc-foreign")));
+                return Err(refuse(foreign()));
             }
-            titles.push(
-                path.file_stem()
-                    .map_or_else(|| NAME.into(), |stem| stem.to_string_lossy().into_owned()),
-            );
+            titles.push(path.file_stem().map_or_else(
+                || system.label().into(),
+                |stem| stem.to_string_lossy().into_owned(),
+            ));
             discs.push(probe.disc);
         }
         Ok(Self {
@@ -530,7 +530,7 @@ pub(crate) fn stage(
     trace: &Trace,
 ) -> Result<Staged, Refusal> {
     let key = mounted.as_ref().map_or_else(
-        || "pcfx-empty".into(),
+        || content_key::PCFX_EMPTY.into(),
         |choice| disc_key(&choice.probe.disc),
     );
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
@@ -539,7 +539,11 @@ pub(crate) fn stage(
     });
     let set = match mounted {
         Some(choice) => {
-            Some(DiscSet::prepare(config, folders, choice).map_err(|problem| refuse(*problem))?)
+            let foreign = || t!("pcfx-disc-foreign");
+            Some(
+                DiscSet::prepare(config, folders, choice, DiscFamily::PcFx, foreign)
+                    .map_err(|problem| refuse(*problem))?,
+            )
         }
         None => None,
     };
@@ -651,7 +655,7 @@ fn staged(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source: source.clone(),
+        locator: source.clone().into(),
         key,
         files,
         board: BoardStatus {
@@ -688,6 +692,26 @@ mod tests {
             ports,
             titles: Vec::new(),
         }
+    }
+
+    /// The hex is SHA-256 of the firmware, the card and the fingerprint, from a
+    /// separate program.
+    #[test]
+    fn state_files_keep_their_names() {
+        let staged = staged(
+            &Config::default(),
+            &Folders::legacy(PathBuf::new()),
+            &Source::file("disc.cue"),
+            "pcfx-disc-x".into(),
+            fixture([1, 0], true),
+            vec![[0x33; 32]],
+            &Trace::default(),
+        );
+        assert_eq!(staged.key, "pcfx-disc-x");
+        assert_eq!(
+            staged.files.slots[0].file_name().unwrap(),
+            "pcfx-2b9f3fb3efd8391884d7844d87d3c3cdd1cabebf52e063d35aea7ffb412ed521.slot1.state"
+        );
     }
 
     #[test]

@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Disassembler for the instructions `decode` knows (plan ticket C-25).
 //!
-//! Output uses the base mnemonics of \[2] ch. 8 with operands in the
-//! manuals' order. Simplified mnemonics (`li`, `mr`, `blr`, `bne` and the
-//! like) are not produced yet. Instructions whose operand form is not
-//! written out below are printed as the mnemonic followed by the three
-//! 5-bit fields in bits 6-10, 11-15 and 16-20 as plain numbers; that
-//! fallback is exact about the encoding and says nothing about the meaning
-//! of the fields.
-
+//! The base forms follow \[2] ch. 8 and are pinned by independently
+//! assembled words in `tests/encodings.txt`. The simplified forms follow
+//! \[2] appendix F. See `simplified` for their selection rules.
+//!
 use core::fmt::{self, Write};
 
 use crate::decode::{Insn, Op, decode};
+
+mod simplified;
 
 impl Op {
     /// Base mnemonic, without the record, overflow, link or absolute
@@ -261,10 +259,49 @@ enum Form {
     MoveToSpr,
     /// `rD` or `rS` alone.
     Register,
-    /// The three 5-bit fields as numbers (module header).
-    Raw,
+    /// `rB` alone.
+    RegisterB,
+    /// `rD,rA,NB`.
+    StringImmediate,
+    /// `TO,rA,rB`.
+    Trap,
+    /// `TO,rA,SIMM`.
+    TrapImmediate,
+    /// `crfD,crfS`.
+    ConditionField,
+    /// `crfD`.
+    ConditionFieldAlone,
+    /// `CRM,rS`.
+    MoveToCr,
+    /// `rD,SR`.
+    MoveFromSegment,
+    /// `SR,rS`.
+    MoveToSegment,
+    /// `rD,rB` or `rS,rB`.
+    SegmentIndirect,
+    /// `frD,frA,frB` with the record suffix.
+    FloatAb,
+    /// `frD,frA,frC` with the record suffix.
+    FloatAc,
+    /// `frD,frA,frC,frB` with the record suffix.
+    FloatAcb,
+    /// `frD,frB` with the record suffix.
+    FloatB,
+    /// `crfD,frA,frB`.
+    FloatCompare,
+    /// `frD` with the record suffix.
+    FloatStatus,
+    /// `FM,frB` with the record suffix.
+    MoveToStatus,
+    /// `crfD,IMM` with the record suffix.
+    MoveToStatusImmediate,
+    /// `crbD` with the record suffix.
+    StatusBit,
+    /// Not an instruction: the word as data.
+    Word,
 }
 
+#[allow(clippy::too_many_lines, reason = "one row per mnemonic")]
 const fn form(op: Op) -> Form {
     use Op as O;
     match op {
@@ -368,7 +405,42 @@ const fn form(op: Op) -> Form {
         O::Mfspr | O::Mftb => Form::MoveFromSpr,
         O::Mtspr => Form::MoveToSpr,
         O::Mfcr | O::Mfmsr | O::Mtmsr => Form::Register,
-        _ => Form::Raw,
+        O::Tlbie | O::Tlbld | O::Tlbli => Form::RegisterB,
+        O::Lswi | O::Stswi => Form::StringImmediate,
+        O::Tw => Form::Trap,
+        O::Twi => Form::TrapImmediate,
+        O::Mcrf | O::Mcrfs => Form::ConditionField,
+        O::Mcrxr => Form::ConditionFieldAlone,
+        O::Mtcrf => Form::MoveToCr,
+        O::Mfsr => Form::MoveFromSegment,
+        O::Mtsr => Form::MoveToSegment,
+        O::Mfsrin | O::Mtsrin => Form::SegmentIndirect,
+        O::Fadd | O::Fsub | O::Fdiv | O::Fadds | O::Fsubs | O::Fdivs => Form::FloatAb,
+        O::Fmul | O::Fmuls => Form::FloatAc,
+        O::Fmadd
+        | O::Fmsub
+        | O::Fnmadd
+        | O::Fnmsub
+        | O::Fmadds
+        | O::Fmsubs
+        | O::Fnmadds
+        | O::Fnmsubs
+        | O::Fsel => Form::FloatAcb,
+        O::Fres
+        | O::Frsqrte
+        | O::Frsp
+        | O::Fctiw
+        | O::Fctiwz
+        | O::Fmr
+        | O::Fneg
+        | O::Fabs
+        | O::Fnabs => Form::FloatB,
+        O::Fcmpu | O::Fcmpo => Form::FloatCompare,
+        O::Mffs => Form::FloatStatus,
+        O::Mtfsf => Form::MoveToStatus,
+        O::Mtfsfi => Form::MoveToStatusImmediate,
+        O::Mtfsb0 | O::Mtfsb1 => Form::StatusBit,
+        O::Illegal => Form::Word,
     }
 }
 
@@ -397,16 +469,33 @@ const fn float_operand(op: Op) -> bool {
     )
 }
 
-/// Write the disassembly of `word`, fetched at address `pc`, to `out`.
+/// Write the disassembly of `word` at address `pc`, preferring a simplified mnemonic.
 ///
 /// # Errors
 /// Whatever `out` returns.
 pub fn disassemble<W: Write>(word: u32, pc: u32, out: &mut W) -> fmt::Result {
     let i = Insn(word);
     let op = decode(word);
-    if op == Op::Illegal {
-        return write!(out, ".long 0x{word:08x}");
+    simplified::write(out, op, i, pc).unwrap_or_else(|| write_base(out, op, i, pc))
+}
+
+/// Write the base mnemonic and operands of `word` at address `pc`.
+///
+/// # Errors
+/// Whatever `out` returns.
+pub fn disassemble_base<W: Write>(word: u32, pc: u32, out: &mut W) -> fmt::Result {
+    write_base(out, decode(word), Insn(word), pc)
+}
+
+const fn branch_target(pc: u32, displacement: u32, absolute: bool) -> u32 {
+    if absolute {
+        displacement
+    } else {
+        pc.wrapping_add(displacement)
     }
+}
+
+fn write_base<W: Write>(out: &mut W, op: Op, i: Insn, pc: u32) -> fmt::Result {
     let name = op.mnemonic();
     let (d, a, b) = (i.d(), i.a(), i.b());
     let record = if i.rc() { "." } else { "" };
@@ -437,25 +526,39 @@ pub fn disassemble<W: Write>(word: u32, pc: u32, out: &mut W) -> fmt::Result {
         Form::XMemory => write!(out, "{name} {bank}{d},r{a},r{b}"),
         Form::Cache => write!(out, "{name} r{a},r{b}"),
         Form::Branch => {
-            let target = if i.aa() {
-                i.li()
-            } else {
-                pc.wrapping_add(i.li())
-            };
+            let target = branch_target(pc, i.li(), i.aa());
             write!(out, "{name}{link}{absolute} 0x{target:08x}")
         }
         Form::BranchConditional => {
-            let target = if i.aa() {
-                i.bd()
-            } else {
-                pc.wrapping_add(i.bd())
-            };
+            let target = branch_target(pc, i.bd(), i.aa());
             write!(out, "{name}{link}{absolute} {d},{a},0x{target:08x}")
         }
         Form::BranchRegister => write!(out, "{name}{link} {d},{a}"),
-        Form::ConditionLogic | Form::Raw => write!(out, "{name} {d},{a},{b}"),
+        Form::ConditionLogic => write!(out, "{name} {d},{a},{b}"),
         Form::MoveFromSpr => write!(out, "{name} r{d},{}", i.spr()),
         Form::MoveToSpr => write!(out, "{name} {},r{d}", i.spr()),
         Form::Register => write!(out, "{name} r{d}"),
+        Form::RegisterB => write!(out, "{name} r{b}"),
+        Form::StringImmediate => write!(out, "{name} r{d},r{a},{b}"),
+        Form::Trap => write!(out, "{name} {d},r{a},r{b}"),
+        Form::TrapImmediate => write!(out, "{name} {d},r{a},{signed}"),
+        Form::ConditionField => write!(out, "{name} cr{},cr{}", i.crfd(), i.crfs()),
+        Form::ConditionFieldAlone => write!(out, "{name} cr{}", i.crfd()),
+        Form::MoveToCr => write!(out, "{name} 0x{:x},r{d}", i.crm()),
+        Form::MoveFromSegment => write!(out, "{name} r{d},{}", i.sr()),
+        Form::MoveToSegment => write!(out, "{name} {},r{d}", i.sr()),
+        Form::SegmentIndirect => write!(out, "{name} r{d},r{b}"),
+        Form::FloatAb => write!(out, "{name}{record} f{d},f{a},f{b}"),
+        Form::FloatAc => write!(out, "{name}{record} f{d},f{a},f{}", i.c()),
+        Form::FloatAcb => write!(out, "{name}{record} f{d},f{a},f{},f{b}", i.c()),
+        Form::FloatB => write!(out, "{name}{record} f{d},f{b}"),
+        Form::FloatCompare => write!(out, "{name} cr{},f{a},f{b}", i.crfd()),
+        Form::FloatStatus => write!(out, "{name}{record} f{d}"),
+        Form::MoveToStatus => write!(out, "{name}{record} 0x{:x},f{b}", i.fm()),
+        Form::MoveToStatusImmediate => {
+            write!(out, "{name}{record} {},{}", i.crfd(), i.b() >> 1)
+        }
+        Form::StatusBit => write!(out, "{name}{record} {d}"),
+        Form::Word => write!(out, ".long 0x{:08x}", i.0),
     }
 }

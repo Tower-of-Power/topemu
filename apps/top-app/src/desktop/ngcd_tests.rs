@@ -37,7 +37,7 @@ fn library_and_open_share_disc_evidence_and_explicit_retry() {
     );
 
     let mut app = desktop(&scratch.0.join("config"));
-    let refusal = app.stage(&top_content::Source::file(&ngcd)).err().unwrap();
+    let refusal = app.stage(top_content::Source::file(&ngcd)).err().unwrap();
     assert!(
         refusal
             .key
@@ -45,7 +45,7 @@ fn library_and_open_share_disc_evidence_and_explicit_retry() {
             .is_some_and(|key| key.starts_with("ngcd-disc-"))
     );
     assert!(refusal.problem.summary.contains("TOP-SP1"));
-    let refusal = app.stage(&top_content::Source::file(&sega)).err().unwrap();
+    let refusal = app.stage(top_content::Source::file(&sega)).err().unwrap();
     assert!(!refusal.problem.firmware);
     assert!(refusal.problem.summary.contains("Mega CD"));
     app.open(&dual).unwrap();
@@ -67,7 +67,7 @@ fn write_opera_test_label(sector: &mut [u8; 2048], total_blocks: u32, root_block
     sector[0x00] = operafs::LABEL_RECORD_TYPE;
     sector[0x01..0x06].copy_from_slice(&operafs::LABEL_SYNC);
     sector[0x06] = operafs::LABEL_VERSION;
-    sector[0x28..0x2E].copy_from_slice(b"APP3DO");
+    sector[0x28..0x2E].copy_from_slice(b"CD-ROM");
     sector[0x48..0x4C].copy_from_slice(&0x003D_0003_u32.to_be_bytes());
     sector[0x4C..0x50].copy_from_slice(&operafs::VOLUME_BLOCK_BYTES.to_be_bytes());
     sector[0x50..0x54].copy_from_slice(&total_blocks.to_be_bytes());
@@ -95,6 +95,12 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
     write_opera_test_label(&mut tdo_sectors[0], 16, 1);
     write_opera_empty_root(&mut tdo_sectors[1]);
     let tdo_iso = write(&scratch.0, "Opera.iso", tdo_sectors.as_flattened());
+    write(&scratch.0, "track.bin", tdo_sectors.as_flattened());
+    let tdo_cue = write(
+        &scratch.0,
+        "Second Opera.cue",
+        b"FILE \"track.bin\" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\n",
+    );
 
     let mut triple_sectors = boot_volume::boot_volume();
     triple_sectors.resize(240, [0u8; 2048]);
@@ -118,7 +124,7 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
 
     let mut app = desktop(&scratch.0.join("config"));
     let tdo_refusal = app
-        .stage(&top_content::Source::file(&tdo_iso))
+        .stage(top_content::Source::file(&tdo_iso))
         .err()
         .unwrap();
     assert_eq!(
@@ -126,12 +132,16 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
         Some(top_ui::game_list::System::Tdo)
     );
     assert!(tdo_refusal.problem.summary.contains("3DO System ROM1"));
-    let row = scan
-        .games
-        .iter()
-        .find(|row| row.source.path == tdo_iso)
-        .unwrap();
-    assert_eq!(row.title(), "APP3DO");
+    for (path, title) in [(&tdo_iso, "Opera"), (&tdo_cue, "Second Opera")] {
+        let row = scan
+            .games
+            .iter()
+            .find(|row| &row.source.path == path)
+            .unwrap();
+        assert_eq!(row.disc, Some(ListedDisc::Tdo));
+        assert_eq!(row.title(), title);
+        assert_eq!(row.details.header_name.as_deref(), Some("CD-ROM"));
+    }
     let game_key = tdo_refusal.key.as_deref().unwrap();
     assert!(crate::launch::tdo::game_key(game_key));
     let probe = crate::launch::ngcd::probe(
@@ -290,6 +300,9 @@ fn ngcd_settings_and_firmware_refusal_render_offscreen() {
         sms_ui_click(&tree, "Open settings…"),
         None,
     );
+    // The window's pages follow the click. egui measures them on the first
+    // pass and shows them on the second.
+    render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
     let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
     render_ngcd_ui(&mut app, &mut time, sms_ui_click(&tree, "Neo Geo CD"), None);
     let tree = render_ngcd_ui(
@@ -388,7 +401,7 @@ fn private_ngcd_desktop_smoke() {
             .to_string()
             .into(),
     );
-    let refusal = app.stage(&top_content::Source::file(&disc)).err().unwrap();
+    let refusal = app.stage(top_content::Source::file(&disc)).err().unwrap();
     assert!(refusal.problem.summary.contains("000-lo.lo"));
     app.config.settings.bios.remove("ngcd-zoom");
     app.request_ngcd(None);
@@ -721,7 +734,7 @@ fn pce_disc_scan_and_launch_match_resident_cue_streaming_cue_and_chd() {
             assert_eq!(scanned.and_then(|row| row.disc), listed, "{path:?}");
             let probe = top_content::probe_disc_file(&path, &options).unwrap();
             assert_eq!(probe.evidence, evidence, "{path:?}");
-            let refusal = app.stage(&top_content::Source::file(&path)).err().unwrap();
+            let refusal = app.stage(top_content::Source::file(&path)).err().unwrap();
             if identification == DiscIdentification::Identified(DiscFamily::PceCd) {
                 // No System Card is at hand, so the disc asks for one.
                 assert!(refusal.problem.firmware, "{}", refusal.problem.summary);
@@ -737,7 +750,7 @@ fn pce_disc_scan_and_launch_match_resident_cue_streaming_cue_and_chd() {
 
     for path in write_disc_formats(&scratch.0, "Empty", &[Some(&[])]) {
         assert!(top_content::probe_disc_file(&path, &options).is_err());
-        let refusal = app.stage(&top_content::Source::file(&path)).err().unwrap();
+        let refusal = app.stage(top_content::Source::file(&path)).err().unwrap();
         assert!(refusal.disc_choice.is_none());
     }
 }
@@ -864,7 +877,7 @@ fn an_unreadable_3do_directory_is_explained_once() {
     sectors[1][0x0c..0x10].copy_from_slice(&u32::MAX.to_be_bytes());
     let [cue, _] = write_disc_formats(&scratch.0, "Broken", &[Some(&sectors)]);
     let app = desktop(&scratch.0.join("config"));
-    let refusal = app.stage(&top_content::Source::file(cue)).err().unwrap();
+    let refusal = app.stage(top_content::Source::file(cue)).err().unwrap();
     let choice = refusal.disc_choice.unwrap();
     assert_eq!(choice.probe.evidence.opera.diagnostics.len(), 2);
     assert_eq!(

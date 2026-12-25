@@ -89,7 +89,7 @@ const GAMES: [Game; 2] = [
             entries: [1, 0, 2],
             writes: 1072,
             resume: [0, 0, 0],
-            state: 0x1a92_c527_40cd_7071,
+            state: 0xbf96_d659_0fab_8731,
         },
     },
     Game {
@@ -104,7 +104,7 @@ const GAMES: [Game; 2] = [
             entries: [1, 0, 3],
             writes: 2507,
             resume: [0, 0, 1],
-            state: 0xd8a1_838d_4626_9a69,
+            state: 0xbbb5_586b_ae67_0622,
         },
     },
 ];

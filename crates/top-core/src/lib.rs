@@ -67,14 +67,14 @@ pub use x32cd::{
     S32xCdMode1Config,
 };
 
-pub use access::{HistoryStamp, MachineAccess, MachineOwner, Provisional};
+pub use access::{EditError, HistoryStamp, MachineAccess, MachineOwner, Provisional};
 pub use contracts::{ArbiterId, MasterSlot, Resource, Storage};
 pub use exec::{
     AddressRegister, AuditDeclaration, AuditError, BusCounters, Composition, Counters, DeviceStop,
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, Play, ProbeRules,
     ProfiledPlay, RegisterChange, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
     RunOutcome, Silent, StopCause, StopRequest, StopSite, StorageId, SubmitError, System,
-    TableKind, Tapped,
+    TableKind, Tapped, UNDECLARED_FAULT, WithWorkers,
 };
 pub use exec::{GLOBAL_ROW, MAX_ARBITERS, MAX_MASTERS, MAX_RESOURCES};
 #[cfg(feature = "md-bench")]
@@ -84,10 +84,10 @@ pub use md::{
     Board, DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugRegisterChange,
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError, DeviceEdges,
     DeviceView, FieldInterval, HackId, Md, MdExt, MdFileTools, MdIsland, MdLoadError, MdMachine,
-    MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM, Occupancy, OpenWait,
-    PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia, PeekError, RamImport, RamImportError,
-    Refresh, RenderError, SvpClockMultiplier, VideoHackDefaults, VideoHackFirings, VideoHacks,
-    VideoObservations, application_rank, cartridge_ticks_per_ms,
+    MdMedium, MdMediumRole, MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM,
+    Occupancy, OpenWait, PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia, PeekError, RamImport,
+    RamImportError, Refresh, RenderError, SvpClockMultiplier, VideoHackDefaults, VideoHackFirings,
+    VideoHacks, VideoObservations, application_rank, cartridge_ticks_per_ms,
 };
 pub use top_a8::MACHINE_TAG as A8_MACHINE_TAG;
 pub(crate) use top_bus::telemetry as diagnostics;
@@ -111,7 +111,7 @@ pub use top_opnb::FmEnvelopeStage as OpnbFmEnvelopeStage;
 pub use top_sh7604::{decode as sh2_decode, isa::Registers as Sh2Registers};
 pub use top_state::{
     Cursor, DeltaSink, HashCache, MemClass, MemId, PAGE, Pending, Scratch, Slot, StateError,
-    StateHash, ack,
+    StateHash, UndoRecord, ack,
 };
 pub use top_time::Time;
 pub use top_vdp::{CommitPreview, DmaPhase, FifoEntryView, FifoView};
@@ -132,7 +132,7 @@ pub use x32::{
 };
 
 pub use top_audio::{MdAudioMix, MdBoardFilter};
-pub use top_bus::{av, bus_probes};
+pub use top_bus::{av, bus_probes, work};
 pub use top_cart as cartridge;
 pub use top_io::{Accessory, Attachment, Event as InputEvent, GunInput, PortId, Socket, buttons};
 

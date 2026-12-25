@@ -16,9 +16,10 @@ emulator source, no vendor source and no firmware listing was used. One
 community PDF that two research helpers searched for its hardware appendix
 (the "ColecoVision Coding Guide", \[CG]) also carries a commented listing of
 the console firmware; a few lines of it reached the helpers' search output.
-Nothing in this note comes from that listing, the author of this note did not
-see it, and the PDF is **not** to be handed to anyone who implements the
-firmware-facing parts. The forum threads cited as \[AA-*] were read only as
+Nothing in this note comes from that listing and the author of this note did
+not see it. Under the project's clean-room rule the document may be read as
+evidence by anyone, implementers included; nothing in it may be copied,
+pasted or transliterated. The forum threads cited as \[AA-*] were read only as
 search-result excerpts (the forum refused automated fetches), so they are
 leads, never more than `single-source`.
 
@@ -76,11 +77,21 @@ TI video spec in the repository. Fields are not interlaced.
 
 **Wait states.** \[SCH] shows a flip-flop clocked from /M1 that pulls /WAIT,
 read as one wait state in every opcode fetch (M1 cycle), so a fetch takes five
-clock periods instead of four. `single-source`, and an interpretation of a
-redraw: U-4001. The SN76489AN holds READY low for about 32 input clocks after
+clock periods instead of four. Gearcoleco and MAME charge the same
+(`consensus`). The SN76489AN holds READY low for about 32 input clocks after
 a write \[SN] (`official` for the chip); on this board that stalls the Z80
 (`official` for the wiring \[TM] §III-1; the exact number of stalled clocks on
 this board is part of U-4001).
+
+**Reset button.** The button, the power-on network and one input of the
+expansion connector share a node that drives an active-low and an active-high
+reset signal. They reach the Z80A and the expansion connector, and nothing
+else: the video chip's reset pin has its own pull-up, and no reset reaches the
+sound chip, the controller latches or the cartridge slot \[SCH]
+(`single-source`; the 60 Hz and 50 Hz boards agree). Both chips and all RAM
+therefore keep their state. The Z80A clears its interrupt enable, program
+counter, I and R and selects interrupt mode 0 \[TM] (`official`). The delay
+after the button is released is U-4014.
 
 ### 1.3 Memory map
 
@@ -127,9 +138,9 @@ documents; both community).
 | `$E0–FF` | SN76489AN data | controllers; A1 = 0 port 1 (`$FC`), A1 = 1 port 2 (`$FF`) |
 
 The mode strobe sets a latch; the data written is ignored and both ports
-share the latch. Its power-on state is not documented (U-4008). The value of
-a read of `$80–9F`, `$C0–DF` or `$00–7F` with no expansion fitted is not
-documented either (same unknown). Because /M1 is not in the decode, an
+share the latch. It starts in keypad mode, and a read of `$80–9F`, `$C0–DF` or
+`$00–7F` with no expansion fitted returns `$FF` (`consensus` of four
+emulators, no hardware read: U-4008). Because /M1 is not in the decode, an
 interrupt acknowledge cycle with A7 high could raise a read strobe; that is
 an inference from the redraw and is recorded in U-4008.
 
@@ -160,10 +171,10 @@ controller, pin 5 low selects the keypad half. \[SCH] trace, \[JT] (`consensus`)
 | D1 | 4 | Right | key code bit 1 |
 | D2 | 2 | Down | key code bit 2 |
 | D3 | 3 | Left | key code bit 3 |
-| D4 | 9 (after the one-shot node) | spinner phase that also raises /INT | same |
-| D5 | 7 | spinner phase that gives the direction | same |
+| D4 | 9 (after the one-shot node) | spinner phase that also raises /INT | 1 |
+| D5 | 7 | spinner phase that gives the direction | 1 |
 | D6 | 6 | left fire button | right fire button |
-| D7 | 9 (one-shot output) | spinner interrupt state of this port | same |
+| D7 | 9 (one-shot output) | 1 while the one-shot of this port runs, else 0 | same |
 
 \[CG]'s table lists the four directions in the opposite bit order. The
 schematic trace and the keypad table of the same document agree with the
@@ -190,8 +201,9 @@ code of 7). \[JT] (`hw-measured` on the author's controller).
 | Expansion Module #2 (driving) | steering wheel and pedal, in port 1; hand controller in port 2 as gear shift | wheel on the spinner pins, pedal is an on/off switch on the left fire line; own batteries | `official` owner's manual \[M2], `hw-measured` \[JT] for the lines |
 | Roller Controller | trackball on a Y cable into **both** ports, pass-through wells for two hand controllers, mode switch ROLLER / JOYSTICK, power from the console's supply socket | one axis on the spinner pins of each port; which axis on which port and how JOYSTICK mode converts motion are open: U-4011 | `official` \[RC] for the connection, `unknown` for the mapping |
 
-Spinner direction sign and the exact relation of D4, D5 and D7 to the two
-quadrature phases while turning are in U-4009.
+When the one-shot fires, D4 reads 0, D5 gives the rotation and D7 reads 1
+(`consensus`). The pulse lengths and which physical rotation is which are in
+U-4009.
 
 ### 1.7 Cartridge boards
 
@@ -207,7 +219,7 @@ quadrature phases while turning are in U-4009.
 
 Images are raw. Nothing in a file names its board. A standard image shorter
 than 32 KiB leaves selects without a chip; what a read there returns on
-hardware is U-4003. Original boards usually fit one 8 KiB chip per select,
+hardware is U-4003 (emulators return `$FF`). Original boards usually fit one 8 KiB chip per select,
 with exceptions (a single 16 KiB chip).
 
 No copy protection exists on the cartridge side. The firmware's only check is
@@ -254,8 +266,8 @@ catalogued homebrew was found to require it).
 
 | Image | Size | Identity | Notes |
 |---|---|---|---|
-| Console firmware, original (OS 7) | 8,192 bytes | CRC32 `3AA93EF3`, MD5 `2c66f5911e5b42b8ebe113403548eee7` \[GC-doc] (`consensus` of emulator documentation). SHA-1 `45bedc4cbdeac66c7df59e9e599195c778d86a92` is the value recalled from public DAT listings and was **not** re-confirmed in this pass: compute it from a dump that matches the MD5 before it is pinned (U-4014) | required |
-| European firmware | 8,192 bytes | hashes not found | shorter title delay (about 3.3 s against 12.7 s) and a byte at `$0069` that holds the field rate (60 or 50) \[W]\[CG] |
+| Console firmware, original (OS 7) | 8,192 bytes | CRC32 `3AA93EF3`, MD5 `2c66f5911e5b42b8ebe113403548eee7` \[GC-doc] (`consensus` of emulator documentation). SHA-1 `45bedc4cbdeac66c7df59e9e599195c778d86a92` (`consensus`: MAME, next to the same CRC32, and openMSX) | required |
+| European firmware | 8,192 bytes | CRC32 `D393C0CC`, SHA-1 `160077AFB139943725C634D6539898DB59F33657` (`single-source`, MAME) | shorter title delay (about 3.3 s against 12.7 s) and a byte at `$0069` that holds the field rate (60 or 50) \[W]\[CG] |
 | Patched variants (no delay, other font) | 8,192 bytes | hashes not found | community patches; optional |
 
 **Is there a free replacement?** No complete one was found. The only
@@ -341,12 +353,13 @@ behaviour will be pinned by our own cartridges plus a reference emulator.
 | openMSX | GPL-2.0-or-later | ColecoVision machine with Super Game Module and MegaCart; strongest TMS9918A timing research |
 | MAME (`coleco`) | BSD-3-Clause driver | breadth: clones, driving module, roller |
 | blueMSX | GPL-2.0 | historical second voice |
-| ColEm | source visible, non-commercial | black box only |
+| ColEm | source visible, non-commercial | may be read; no code copied |
 | CoolCV | closed | black box only |
 
 Proposed for the CLEAN-ROOM table: **Gearcoleco** as reference, then
-JollyCV, openMSX and MAME. Pins are chosen by the research ticket that opens
-the family (plan R0), not here, because this pass did not open any of them.
+JollyCV, openMSX and MAME. Ticket R0 pinned them in
+[CLEAN-ROOM.md](../../process/CLEAN-ROOM.md) and read them for the answers
+marked `consensus` above; the `file:line` citations are in the unknown files.
 
 ## 6. Open questions
 
@@ -363,13 +376,13 @@ Filed as unknown files when the code that depends on them is written (phase
 | U-4005 | Super Game Module latches: power-on values, read-back, RAM persistence |
 | U-4006 | Activision board: `$FF80`, EEPROM read bit, parts per title |
 | U-4007 | Cartridge header pointer table from a clean source |
-| U-4008 | Undriven port reads, mode latch at power-on, strobes during interrupt acknowledge |
+| U-4008 | Strobes during interrupt acknowledge; hardware check of undriven reads and the latch at power-on |
 | U-4009 | Spinner: pulse width, direction sign, D4/D5/D7 while turning |
-| U-4010 | Joystick direction bit order against a hardware read |
+| U-4010 | Joystick direction bit order: answered, hardware check only |
 | U-4011 | Roller Controller: axis per port and JOYSTICK mode |
 | U-4012 | Deferred boards: Super Game Cartridge, battery SRAM prototype |
 | U-4013 | Expansion Module #1: Z80 state and clock source while it runs |
-| U-4014 | SHA-1 of the firmware images |
+| U-4014 | Not filed: the SHA-1 question was answered by ticket R0; the number is free |
 
 ## References
 
@@ -383,8 +396,8 @@ Filed as unknown files when the code that depends on them is written (phase
   Processors Data Manual*, November 1982.
 - \[SN] Texas Instruments, *SN76489A* data sheet.
 - \[CG] "ColecoVision Coding Guide", hardware appendix only (extracted from
-  the ADAM Technical Reference Manual). **Contains a firmware listing; see
-  the provenance note.**
+  the ADAM Technical Reference Manual). **Also contains a firmware listing: evidence to read, never
+  to copy; see the provenance note.**
 - \[ADAM-IO] "ADAM I/O Port Address Map" v3.2, adamarchive.org.
 - \[JT] Jay Tilton, ColecoVision controller notes.
   <https://arcarc.xmission.com/Web%20Archives/Deathskull%20(May-2006)/games/tech/cvcont.html>

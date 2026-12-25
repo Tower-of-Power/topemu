@@ -2,7 +2,7 @@
 //! Versioned integer RGB projection of the retained Neo Geo CD aperture.
 //! Revision 1 uses uncited presentation placeholders of 3/4 for dark and
 //! 1/2 for shadow. Changing either factor bumps `NGCD_RGB_REVISION`.
-use top_core::ngcd::{Pixel, Surface, VIDEO_HEIGHT, VIDEO_WIDTH};
+use top_core::ngcd::{Pixel, Surface};
 
 /// Revision of the presentation table. The digital surface carries the full
 /// palette word and both attenuation controls independently.
@@ -35,7 +35,8 @@ pub struct NgcdPresentation<'a> {
 impl NgcdPresentation<'_> {
     /// Writes row-major XRGB8888 pixels. Returns false if the buffer is too short.
     pub fn write_xrgb8888(&self, output: &mut [u32]) -> bool {
-        let Some(output) = output.get_mut(..VIDEO_WIDTH * VIDEO_HEIGHT) else {
+        let len = self.digital.width() * self.digital.height();
+        let Some(output) = output.get_mut(..len) else {
             return false;
         };
         for (dst, pixel) in output.iter_mut().zip(self.colors()) {

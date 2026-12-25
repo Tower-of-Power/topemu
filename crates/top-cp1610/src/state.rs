@@ -3,7 +3,11 @@
 
 use top_state::{Pod, StateError};
 
-use crate::Lines;
+use crate::{
+    DECLE_MASK, Lines,
+    cpu::{ENTRY, RESET, RESUME, length},
+    decode,
+};
 
 /// Sign flag, in the position `GSWD` stores it.
 pub const FLAG_S: u8 = 0x80;
@@ -66,7 +70,84 @@ impl Registers {
     }
 }
 
-/// The processor half of a machine state, at an instruction boundary.
+/// What the processor is in the middle of.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
+#[repr(u8)]
+pub enum Activity {
+    /// At an instruction boundary.
+    Boundary = 0,
+    /// Fetching or executing an instruction.
+    Instruction = 1,
+    /// Entering the non-maskable interrupt.
+    Interrupt = 2,
+    /// Entering the maskable interrupt.
+    MaskableInterrupt = 3,
+    /// The bus is granted and the request still asserted.
+    Released = 4,
+    /// The request ended; idle cycles before the next boundary.
+    Resuming = 5,
+    /// In the reset sequence.
+    Reset = 6,
+}
+
+/// The position inside an activity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
+pub struct Micro {
+    #[id(1)]
+    pub activity: Activity,
+    /// The next cycle of the activity, from zero. Stays zero while the bus
+    /// is released.
+    #[id(2)]
+    pub step: u8,
+    /// The fetched instruction word, zero until it is fetched.
+    #[id(3)]
+    pub word: u16,
+    /// The data taken so far: first jump decle, store value or memory
+    /// operand.
+    #[id(4)]
+    pub operand: u16,
+    /// `SDBD` came before this instruction.
+    #[id(5)]
+    pub double: bool,
+}
+
+impl Micro {
+    /// An instruction boundary.
+    pub const IDLE: Self = Self {
+        activity: Activity::Boundary,
+        step: 0,
+        word: 0,
+        operand: 0,
+        double: false,
+    };
+
+    fn valid(self) -> bool {
+        let cycles = match self.activity {
+            Activity::Boundary | Activity::Released => {
+                return self == Self::IDLE.with(self.activity);
+            }
+            Activity::Instruction => {
+                let fetched = self.step > 2;
+                let executing = self.step > 3;
+                return self.step > 0
+                    && self.step < length(decode(self.word), self.double)
+                    && self.word <= DECLE_MASK
+                    && (fetched || self.word == 0)
+                    && (executing || (self.operand == 0 && !self.double));
+            }
+            Activity::Interrupt | Activity::MaskableInterrupt => 1..ENTRY,
+            Activity::Resuming => 1..RESUME,
+            Activity::Reset => 0..RESET,
+        };
+        cycles.contains(&self.step) && Self { step: 0, ..self } == Self::IDLE.with(self.activity)
+    }
+
+    const fn with(self, activity: Activity) -> Self {
+        Self { activity, ..self }
+    }
+}
+
+/// The processor half of a machine state, at any machine cycle.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent processor latches"
@@ -81,15 +162,18 @@ pub struct Snapshot {
     /// The last instruction allows an interrupt or a bus grant after it.
     #[id(3)]
     pub interruptible: bool,
-    /// Request levels seen at the previous boundary, for edge detection.
+    /// Request levels seen in the previous cycle, for edge detection.
     #[id(4)]
     pub seen: Lines,
-    /// A maskable request edge was latched and not yet taken.
+    /// A maskable request edge was latched, not yet taken, and the request
+    /// is still asserted.
     #[id(5)]
     pub intrm_pending: bool,
     /// A non-maskable request edge was latched and not yet taken.
     #[id(6)]
     pub intr_pending: bool,
+    #[id(7)]
+    pub micro: Micro,
 }
 
 impl Snapshot {
@@ -105,14 +189,16 @@ impl Snapshot {
         },
         intrm_pending: false,
         intr_pending: false,
+        micro: Micro::IDLE,
     };
 
     /// Checks the invariants a restored state must satisfy.
     ///
     /// # Errors
-    /// Returns [`StateError::InvalidScalar`] when the unused flag bits are set.
-    pub const fn validate(&self) -> Result<(), StateError> {
-        if self.registers.flags & !FLAGS_MASK != 0 {
+    /// Returns [`StateError::InvalidScalar`] when the unused flag bits are set
+    /// or the position inside an instruction is impossible.
+    pub fn validate(&self) -> Result<(), StateError> {
+        if self.registers.flags & !FLAGS_MASK != 0 || !self.micro.valid() {
             return Err(StateError::InvalidScalar);
         }
         Ok(())

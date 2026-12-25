@@ -261,6 +261,13 @@ impl TimingState {
     pub fn set_board_filter(&mut self, board: MdBoardFilter) {
         self.board_filter.select(board);
     }
+    /// The block as the state hash compares it. The board output filter
+    /// shapes the sound for the host and only advances on kept samples, so
+    /// it reads as the bypass here. Saved states keep it.
+    pub const fn compared(mut self) -> Self {
+        self.board_filter = MdOutputFilter::BYPASS;
+        self
+    }
     pub fn seed_fm_history(&mut self, slot: u8) {
         self.fm_reconstruction.seed_missing(slot);
     }
@@ -871,6 +878,7 @@ impl Chips {
         self.mix_before::<H, PRO>(hooks, at);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn mix_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
         #[cfg(feature = "serial-measurement")]
         if let Some(work) = &mut self.console.work {
@@ -2022,6 +2030,7 @@ impl Devices<3> for Chips {
         self.before_board_samples::<_, false>(hooks, at);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn change<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>) {
         let at = edges.at();
         #[cfg(test)]
@@ -2435,7 +2444,7 @@ impl Devices<3> for Chips {
                 debug_assert!(accepted);
             }
             Target::VdpStatus if req.kind.is_write() => {
-                self.console.control_effect(hooks, req, time)
+                self.console.control_effect(hooks, req, time);
             }
             Target::VdpDebug if req.kind.is_write() => {
                 let word = bus_word(req);

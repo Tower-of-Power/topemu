@@ -87,6 +87,8 @@ error-ambiguous-family = The cartridge could be for { $first } or { $second }. C
 error-unidentified = { -product-name } could not identify this cartridge. If you know which system it is for, choose its cartridge system and open it again.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = The battery save does not fit this cartridge. Move { $path } aside to start without it.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = The save file { $path } has the wrong size for this game, so the game was not started. Without it, the game starts with no saves and the file stays as it is.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = The 2,048-byte SVP internal ROM at { $path } could not be used. Choose its file in Settings → BIOS.
 
@@ -123,6 +125,18 @@ error-image-part-chain = This is one part of a split copier image. This build op
 error-image-allocation = There was not enough memory to load this file.
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = The saved game for this cartridge does not fit its save memory, so the game was not started. To start without it, move this file elsewhere: { $path }
+# Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
+save-detached-loaded = The loaded state has different save data, so the game's own saves are no longer written to its save file. The file keeps the saves made before the load. To write the saves you have now to the file, choose “Keep these saves” in the Game menu. To go back to the file, start the game again.
+# Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
+save-detached-locked = Another running game uses this save file, so the game's own saves are no longer written to it. Save a state to keep new progress. To use the file, close the other game and start this one again.
+# Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
+save-detached-replaced = Another program changed the save file, so the game's own saves are no longer written to it. To write the saves you have now to the file, choose “Keep these saves” in the Game menu. To use the changed file, start the game again.
+# Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
+save-detached-unfit = The save file has the wrong size or format for this game, so it stays as it was and the game's own saves are not written to it. To write the saves you have now to the file, choose “Keep these saves” in the Game menu. A copy of the old file is kept.
+# Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
+save-keep-done = The game's saves go to their file again
+# Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
+save-keep-refused = These saves could not be kept in their file. Save a state to keep new progress.
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = This cartridge has { $bytes } bytes, but the selected board can address only { $capacity } bytes. Choose a larger board in this game's settings.
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
@@ -358,6 +372,8 @@ error-a7800-conflict = The file's header and the cartridge database disagree abo
 error-a7800-signature-refused = The console's BIOS refused this cartridge and switched to Atari 2600 mode, so the game cannot run. The file may be damaged or unsigned; only the NTSC BIOS checks a signature.
 # Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
 error-a7800-2600-video = The game switched the console to Atari 2600 video, so it cannot continue as an Atari 7800 game.
+# Context: Message when foreign code changed the floating-point mode and the session refused to go on. Room: a paragraph.
+error-float-mode = Another program or driver changed how this app calculates, so the game was stopped before it could go wrong. Rewind or load a saved state. If it happens again, restart { -product-name }.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -494,3 +510,22 @@ error-overlay-not-plain = `md-checksum` needs a plain ROM image. This one is int
 error-overlay-no-checksum = `md-checksum` needs an even length and room for the cartridge header. The result has { $length } bytes.
 # Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
 error-overlay-other-result = The result is not the one this overlay expects. The ROM or the pack's files have changed. Expected { $expected }, got { $found }.
+
+## Media attached to a game (ADR-0066).
+
+# Context: Launch-failure reason: media attached to this game were not found; $media lists them, each on its own line as error-attached-medium. Buttons: error-action-choose-attached and error-action-start-without. Room: a paragraph and the list.
+error-attached-missing =
+    This game was set up with media that are not in the library:
+    { $media }
+    Choose the file, or start without it. Starting without it empties the slot.
+# Context: One medium in error-attached-missing; $slot is the slot's name, $size a plain number, $digest hexadecimal, $scheme tells a SHA-256 of the whole file from a fingerprint of a disc. Room: two lines.
+error-attached-medium = { $slot }, { $size } bytes, { $scheme ->
+        [fingerprint] fingerprint
+       *[sha256] SHA-256
+    } { $digest }
+# Context: Launch-failure reason: the stored setting that says what is in this slot cannot be read; $slot is the slot's name. Room: a paragraph.
+error-attached-unreadable = The setting for “{ $slot }” cannot be read. Choose again what is in it on the game's page.
+# Context: Launch-failure dialog button: open a file dialog for the missing medium. Room: ~20 characters.
+error-action-choose-attached = Choose the file…
+# Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
+error-action-start-without = Start without it

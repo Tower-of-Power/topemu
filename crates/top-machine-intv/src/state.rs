@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Saved state: launch identity, one scalar instance per unit on the paths
+//! of ADR-0050 §3, and their validation (lib.rs note 7).
+
+use sha2::{Digest, Sha256};
+use top_audio::PsgMixer;
+use top_ay::{AySnapshot, AyVariant};
+use top_cp1610::{Activity, Snapshot};
+use top_intv::{
+    controller::Contacts,
+    profile::{BoardProfile, Model, NTSC_TICKS_PER_CYCLE, VideoStandard},
+};
+use top_state::{
+    MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
+    file::{
+        self, FileMachine, FillProfile, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
+    },
+};
+use top_stic::{registers::Registers, sequencer::FrameState, timing::Timing};
+use top_time::Time;
+
+use crate::{
+    BEHAVIOUR_EPOCH, Cartridge, Firmware, LEFT, MACHINE_TAG, Machine, RIGHT,
+    board::BoardScalars,
+    cartridge::{LatchKind, Latches, SLOT_PATH},
+    output::mixer_valid,
+    run::valid_cut,
+};
+
+const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
+const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
+const VIDEO_PATH: [u8; 4] = [2, 0, 0, 0];
+const SOUND_PATH: [u8; 4] = [3, 0, 0, 0];
+const LEFT_PATH: [u8; 4] = [7, 1, 0, 0];
+const RIGHT_PATH: [u8; 4] = [7, 2, 0, 0];
+const AUDIO_PATH: [u8; 4] = [8, 0, 0, 0];
+
+const BOARD_CHUNK: [u8; 4] = *b"IVBD";
+const BOARD_VERSION: u16 = 1;
+const POSITIONAL_REVISION: u16 = 1;
+const WIRING: &[u8] =
+    b"Intellivision CP1610/AY-3-8900/AY-3-8914; two hand controllers, cartridge slot";
+
+/// Every memory starts at zero (U-4309), whatever the host's fill choice.
+const POWER: PowerOn = PowerOn {
+    seed: 0,
+    profile: FillProfile::Zeros,
+};
+
+/// Launch inputs a state must agree with.
+#[derive(Clone)]
+pub struct Parameters {
+    latches: LatchKind,
+    /// Digest and length of the Executive, the graphics ROM, the Executive
+    /// extension and the cartridge image. One that is absent has length zero.
+    media: [([u8; 32], u64); 4],
+    /// Model, attached units, cartridge form, then the digest of the
+    /// cartridge's memory map.
+    geometry: [u8; 35],
+    tables: u64,
+    fingerprint: [u8; 16],
+}
+
+fn words(image: &[u16]) -> ([u8; 32], u64) {
+    if image.is_empty() {
+        return ([0; 32], 0);
+    }
+    let mut hash = Sha256::new();
+    for word in image {
+        hash.update(word.to_be_bytes());
+    }
+    (hash.finalize().into(), image.len() as u64 * 2)
+}
+
+impl Parameters {
+    pub(crate) fn new(
+        profile: BoardProfile,
+        firmware: &Firmware,
+        cartridge: Option<&Cartridge>,
+    ) -> Self {
+        let media = [
+            words(&firmware.executive),
+            (
+                Sha256::digest(&firmware.grom).into(),
+                firmware.grom.len() as u64,
+            ),
+            words(firmware.extension.as_deref().unwrap_or_default()),
+            words(cartridge.map_or(&[], Cartridge::image)),
+        ];
+        let latches = cartridge.map_or(LatchKind::None, Cartridge::latch_kind);
+        let mut geometry = [0; 35];
+        geometry[0] = match profile.model {
+            Model::MasterComponent => 0,
+            Model::Sears => 1,
+            Model::IntellivisionII => 2,
+        };
+        geometry[1] = match profile.video {
+            VideoStandard::Ntsc => 0,
+            VideoStandard::Pal => 1,
+        } | u8::from(profile.voice) << 1
+            | u8::from(profile.ecs) << 2;
+        if let Some(cartridge) = cartridge {
+            geometry[2] = 1;
+            let mut map = Sha256::new();
+            cartridge.describe(|bytes| map.update(bytes));
+            geometry[3..].copy_from_slice(&map.finalize());
+        }
+        let tables = Machine::resource_table().fingerprint();
+        let mut hash = Sha256::new();
+        hash.update(MACHINE_TAG);
+        hash.update(WIRING);
+        hash.update(geometry);
+        hash.update(tables.to_be_bytes());
+        hash.update(NTSC_TICKS_PER_CYCLE.to_be_bytes());
+        hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
+        hash.update(POSITIONAL_REVISION.to_be_bytes());
+        for (digest, len) in &media {
+            hash.update(digest);
+            hash.update(len.to_be_bytes());
+        }
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&hash.finalize()[..16]);
+        Self {
+            latches,
+            media,
+            geometry,
+            tables,
+            fingerprint,
+        }
+    }
+
+    /// Passes the launch identity to the state file codec.
+    pub(crate) fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 0,
+            release: u32::from(BEHAVIOUR_EPOCH),
+            power: POWER,
+            fields: &[
+                IdentityField {
+                    name: "composition",
+                    bytes: WIRING,
+                },
+                IdentityField {
+                    name: "geometry",
+                    bytes: &self.geometry,
+                },
+                IdentityField {
+                    name: "Exact table",
+                    bytes: &self.tables.to_be_bytes(),
+                },
+            ],
+            manifest: &self.media.map(|(hash, len)| Medium { hash, len }),
+        })
+    }
+}
+
+/// The STIC: its registers and its position in the frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct VideoScalars {
+    #[id(1)]
+    registers: Registers,
+    #[id(2)]
+    frame: FrameState,
+}
+
+/// Every scalar of the machine, one instance per unit.
+#[derive(Clone, Copy, Pod)]
+pub struct Scalars {
+    #[id(1)]
+    board: BoardScalars,
+    #[id(2)]
+    cpu: Snapshot,
+    #[id(3)]
+    video: VideoScalars,
+    #[id(4)]
+    sound: AySnapshot,
+    #[id(5)]
+    slot: Latches,
+    #[id(6)]
+    left: Contacts,
+    #[id(7)]
+    right: Contacts,
+    #[id(8)]
+    audio: PsgMixer,
+}
+
+macro_rules! instances {
+    ($visit:ident) => {
+        $visit!(board, BoardScalars, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
+        $visit!(cpu, Snapshot, CPU_PATH, *b"IVCP", 1_u16);
+        $visit!(video, VideoScalars, VIDEO_PATH, *b"IVST", 1_u16);
+        $visit!(sound, AySnapshot, SOUND_PATH, *b"AY38", 1_u16);
+        $visit!(slot, Latches, SLOT_PATH, *b"IVSL", 1_u16);
+        $visit!(left, Contacts, LEFT_PATH, *b"IVHC", 1_u16);
+        $visit!(right, Contacts, RIGHT_PATH, *b"IVHC", 1_u16);
+        $visit!(audio, PsgMixer, AUDIO_PATH, *b"IVAU", 1_u16);
+    };
+}
+
+impl Machine {
+    /// Identity of this launch for the kernel's state envelope.
+    #[must_use]
+    pub const fn identity(&self) -> MachineIdentity<'static> {
+        MachineIdentity {
+            fingerprint: self.params().fingerprint,
+            behaviour_epoch: BEHAVIOUR_EPOCH as u32,
+            tables: self.params().tables,
+            continuations: &[],
+            host_event_capacity: 0,
+        }
+    }
+
+    /// Captures every scalar of the machine.
+    #[must_use]
+    pub fn scalars(&self) -> Scalars {
+        let board = self.board();
+        Scalars {
+            board: board.scalars(),
+            cpu: self.cpu().snapshot(),
+            video: VideoScalars {
+                registers: *board.stic(),
+                frame: *board.frame(),
+            },
+            sound: board.sound().snapshot(),
+            slot: board.cartridge().map_or(Latches::COLD, Cartridge::latches),
+            left: board.controllers[LEFT],
+            right: board.controllers[RIGHT],
+            audio: board.mixer(),
+        }
+    }
+}
+
+impl Stateful for Machine {
+    type Scalars = Scalars;
+    type Config = Parameters;
+
+    const CHUNK: [u8; 4] = BOARD_CHUNK;
+    const VERSION: u16 = BOARD_VERSION;
+
+    fn config(&self) -> &Parameters {
+        self.params()
+    }
+
+    fn save_scalars(&self, out: &mut Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, s: &Scalars) {
+        self.restore_cpu(&s.cpu).expect("validated processor");
+        let board = self.board_mut();
+        board
+            .restore(
+                &s.board,
+                &s.video.registers,
+                &s.video.frame,
+                &s.sound,
+                s.audio,
+            )
+            .expect("validated sound chip");
+        board.controllers[LEFT] = s.left;
+        board.controllers[RIGHT] = s.right;
+        if let Some(cartridge) = board.cartridge_mut() {
+            cartridge.set_latches(s.slot);
+        }
+    }
+
+    fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
+        s.cpu.validate()?;
+        s.video.registers.validate()?;
+        s.video.frame.validate(&Timing::NTSC)?;
+        s.sound.validate_for(AyVariant::Ay38914)?;
+        // The board waits for the reset address up to the second cycle of the
+        // reset sequence, and at no other time.
+        let micro = s.cpu.micro;
+        let vector_due = micro.activity == Activity::Reset && micro.step <= 1;
+        if s.board.reset_vector != vector_due
+            || !params.latches.allows(&s.slot)
+            || !s.left.is_valid()
+            || !s.right.is_valid()
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, params)?;
+        let cycles = cut.edge / NTSC_TICKS_PER_CYCLE;
+        // Neither a reset nor anything else stops the STIC, and the prescaler
+        // of the sound chip has counted two clocks a cycle since power-on.
+        let frame = cycles % u64::from(Timing::NTSC.cycles_per_frame());
+        if !valid_cut(cut)
+            || cut.edge % NTSC_TICKS_PER_CYCLE != 0
+            || s.board.cycles != cycles
+            || u64::from(s.video.frame.cycle) != frame
+            || u64::from(s.sound.prescaler) != cycles * 2 % 16
+            || !mixer_valid(&s.audio, cut.edge)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
+        self.board()
+            .cartridge()
+            .and_then(Cartridge::ram)
+            .into_iter()
+            .for_each(f);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
+        self.board_mut()
+            .cartridge_mut()
+            .and_then(Cartridge::ram_mut)
+            .into_iter()
+            .for_each(f);
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        macro_rules! describe {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                w.put(&$path);
+                w.put(&$tag);
+                $version.put(w);
+                <$ty>::describe(w);
+            };
+        }
+        instances!(describe);
+    }
+
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        w.put(&MACHINE_TAG);
+        POSITIONAL_REVISION.put(w);
+        Self::describe_instances(w);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
+        macro_rules! hash {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
+            };
+        }
+        instances!(hash);
+    }
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
+        macro_rules! visit {
+            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                visitor.instance(
+                    $path,
+                    &Schema::<$ty> {
+                        tag: $tag,
+                        version: $version,
+                        previous: None,
+                    },
+                    &mut s.$field,
+                )?;
+            };
+        }
+        instances!(visit);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;

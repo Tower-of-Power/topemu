@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MPL-2.0
+# Project-authored synthetic arithmetic vectors (C-6, #3285).
+
+case ar_add_byte_ovf
+group arith
+confidence official
+note M68000PM p.4-4
+kernel add 0000007F 00000001 b 0000 00000080 000A
+
+case ar_add_long_carry_zero
+group arith
+confidence official
+note M68000PM p.4-4
+kernel add FFFFFFFF 00000001 l 0000 00000000 0015
+
+case ar_addx_sticky_z_keep
+group arith
+confidence official
+note M68000PM p.4-12
+kernel addx FFFFFFFF 00000000 l 0014 00000000 0015
+
+case ar_sub_word_borrow
+group arith
+confidence official
+note M68000PM p.4-174
+kernel sub AAAA0000 00000001 w 0000 AAAAFFFF 0019
+
+case ar_subx_sticky_z_clear
+group arith
+confidence official
+note M68000PM p.4-182
+kernel subx 00000000 00000000 l 0014 FFFFFFFF 0019
+
+case ar_cmp_preserves_x
+group arith
+confidence official
+note M68000PM p.4-76
+kernel cmp 00000005 0000000A l 0010 0019
+
+case ar_cmpa_word_sign_ext
+group arith
+confidence official
+note M68000PM p.4-78
+kernel cmpa FFFFFFFE 0000FFFE w 0010 0014
+
+case ar_neg_zero
+group arith
+confidence official
+note M68000PM p.4-139
+kernel neg 00000000 l 001F 00000000 0004
+
+case ar_negx_min_plus_one
+group arith
+confidence official
+note M68000PM p.4-143
+kernel negx 7FFFFFFF l 0014 80000000 0019

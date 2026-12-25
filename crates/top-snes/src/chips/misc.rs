@@ -868,16 +868,17 @@
 //!       own canonical, versioned [`RtcPersistRecord`] (separate from battery
 //!       SRAM, `.rtc` role per `top-cart/src/snes/mod.rs` note 6) \[10].
 //!     - **Dirty / generation-confirmed flush contract:** `top-core` never
-//!       touches the host filesystem. Every guest write that mutates a
-//!       battery-backed RTC register increments a monotonic
-//!       `dirty_generation: u64` and sets `dirty = true`. When the host
-//!       persists (periodically on dirty, or at session close to capture
-//!       progressed time), it reads `(record, generation)` from `top-core`,
-//!       wraps `record` with the host-side `saved_unix_secs` timestamp in an
-//!       atomic write-temp + `fsync` + rename commit, and only after durable
-//!       confirmation calls `confirm_flushed(generation)`. Inside `top-core`,
-//!       `dirty` clears **only if** `generation == self.dirty_generation`, so
-//!       guest writes arriving during an async disk flush are never lost.
+//!       touches the host filesystem. A guest write that loads the time or
+//!       the date increments a monotonic `generation: u64` and sets `dirty`; a
+//!       changed setting sets `dirty` alone. Ticks do neither (ADR-0069 K3,
+//!       K4). When the host persists (periodically on dirty, or at session
+//!       close to capture progressed time), it reads `(record, generation)`
+//!       from `top-core`, wraps `record` with the host-side `saved_unix_secs`
+//!       timestamp in an atomic write-temp + `fsync` + rename commit, and only
+//!       after durable confirmation calls `confirm(generation)`. `dirty` clears
+//!       **only if** `generation` is still the same, so a date that the guest
+//!       writes during an async disk flush is never lost. The session checks
+//!       the settings in the same way.
 //!     - **Resolve once at load, record for replay:** at cartridge load, the
 //!       host computes `offline_elapsed_secs` **once** from the saved envelope
 //!       and passes `(record, offline_elapsed_secs)` into `top-core`. `top-core`
@@ -993,8 +994,8 @@
 //! records. No Nintendo or Catapult XBAND vendor source was opened, no snes9x
 //! source code was read (snes9x compatibility tweaks are excluded per D1),
 //! and no copyrighted ROM or firmware bytes were included. Per
-//! `docs/process/CLEAN-ROOM.md` and `#915`, the Stage 1 author
-//! (`gemini-4-neon`) may **not** implement `#930` (`X5-SNES-MISC`).
+//! `docs/process/CLEAN-ROOM.md`, the Stage 1 author of `#915`
+//! (`gemini-4-neon`) may also implement `#930` (`X5-SNES-MISC`).
 //!
 //! ## Fixture list
 //!
@@ -1153,11 +1154,11 @@ pub struct RtcPersistRecord {
 /// (note 21).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RtcDirtyState {
-    /// Whether battery-backed RTC registers have unconfirmed guest mutations.
+    /// Whether the guest wrote the date or changed a setting since the last
+    /// confirmed flush. A clock that only ticks is not dirty.
     pub dirty: bool,
-    /// Monotonically increasing write generation bumped on every durable
-    /// register mutation; host flush confirmation clears `dirty` only on an
-    /// exact generation match.
+    /// Counts the guest's writes that load the time or the date, and nothing
+    /// else. A flush confirmation clears `dirty` only if this is still the same.
     pub generation: u64,
 }
 
@@ -1166,6 +1167,7 @@ use super::super::{
     decode::system_bank,
 };
 use top_state::{MemBlock, pod_struct};
+use top_time::civil::{Civil, CivilTime, ClockAct};
 
 const MIB: usize = 0x10_0000;
 
@@ -2017,8 +2019,111 @@ const CRYSTAL_HZ: u32 = 32_768;
 const SERIAL_HZ: u32 = CRYSTAL_HZ * 64;
 const SECONDS_PER_DAY: u64 = 86_400;
 const RTC_VERSION: u8 = 1;
+/// The last second that the S-RTC can hold, a Tuesday.
+const SHARP_LAST: Civil = Civil {
+    year: 2599,
+    month: 12,
+    day: 31,
+    weekday: 2,
+    hour: 23,
+    minute: 59,
+    second: 59,
+};
 
 impl RtcPersistRecord {
+    /// A clock without saved data that starts at `now`.
+    #[must_use]
+    pub fn set_to(chip: RtcChipKind, now: CivilTime) -> Self {
+        let (battery, _) = RtcBootPolicy::FixedEpoch.image(chip);
+        battery.record(chip).with_date(now)
+    }
+
+    /// The same clock with its date replaced by `now`, at the beginning of that
+    /// second. The settings stay, `LOST` is cleared. The RTC-4513 keeps two
+    /// digits of the year. The S-RTC holds no year after 2599, so it takes its
+    /// last second for a later date. With `CAL/HW` = 0 the date cells of the
+    /// RTC-4513 are the game's own memory, so only the time of day changes.
+    #[must_use]
+    pub fn with_date(mut self, now: CivilTime) -> Self {
+        let mut date = now.civil();
+        let sharp = self.chip == RtcChipKind::SharpSrtc;
+        if sharp && date.year > SHARP_LAST.year {
+            date = SHARP_LAST;
+        }
+        let hour24 = sharp || self.nibbles[15] & 4 != 0;
+        let (hour, pm) = match date.hour {
+            hour if hour24 => (hour, 0),
+            hour => ((hour + 11) % 12 + 1, if hour >= 12 { 4 } else { 0 }),
+        };
+        let [year, century] = [date.year % 100, date.year / 100].map(|n| n.to_le_bytes()[0]);
+        let n = &mut self.nibbles;
+        for (index, value) in [(0, date.second), (2, date.minute), (4, hour)] {
+            set_bcd(n, index, 15, value);
+        }
+        n[5] |= pm;
+        self.subsecond_ticks = 0;
+        if !sharp && n[13] & 2 == 0 {
+            return self;
+        }
+        set_bcd(n, 6, 15, date.day);
+        if sharp {
+            n[8] = date.month;
+            set_bcd(n, 9, 15, year);
+            n[11] = century.saturating_sub(10);
+        } else {
+            set_bcd(n, 8, 15, date.month);
+            set_bcd(n, 10, 15, year);
+        }
+        n[12] = date.weekday;
+        self
+    }
+
+    /// The date in the cells. The year has two digits in the RTC-4513 and four
+    /// in the S-RTC. `None` with `CAL/HW` = 0, when the cells of the RTC-4513
+    /// hold no date. Nothing checks that such a date exists.
+    #[must_use]
+    pub fn civil(&self) -> Option<Civil> {
+        let n = &self.nibbles;
+        let sharp = self.chip == RtcChipKind::SharpSrtc;
+        if !sharp && n[13] & 2 == 0 {
+            return None;
+        }
+        let hour = bcd(n, 4, 3);
+        let (month, year) = if sharp {
+            let century = u16::from(n[11]) + 10;
+            (n[8], century * 100 + u16::from(bcd(n, 9, 15)))
+        } else {
+            (bcd(n, 8, 1), bcd(n, 10, 15).into())
+        };
+        Some(Civil {
+            year,
+            month,
+            day: bcd(n, 6, 3),
+            weekday: n[12] & 7,
+            hour: match n[5] & 4 {
+                _ if sharp || n[15] & 4 != 0 => hour,
+                0 => hour % 12,
+                _ => hour % 12 + 12,
+            },
+            minute: bcd(n, 2, 7),
+            second: bcd(n, 0, 7),
+        })
+    }
+
+    /// The cells that do not tick: `CAL/HW`, the interrupt register, `24/12` and
+    /// `STOP`. The S-RTC has none. `HOLD` is left out, because a game sets it
+    /// for each read. It is saved with the rest.
+    #[must_use]
+    pub const fn settings(&self) -> [u8; 3] {
+        match self.chip {
+            RtcChipKind::EpsonRtc4513 => {
+                let n = &self.nibbles;
+                [n[13] & 2, n[14], n[15] & 6]
+            }
+            RtcChipKind::SharpSrtc => [0; 3],
+        }
+    }
+
     /// Check that the record is canonical and matches the installed clock.
     #[must_use]
     pub fn valid_for(self, chip: RtcChipKind) -> bool {
@@ -2126,7 +2231,7 @@ impl RtcBattery {
         self.fraction += u32::try_from(edges * step).unwrap_or(0);
     }
 
-    fn record(self, chip: RtcChipKind) -> RtcPersistRecord {
+    const fn record(self, chip: RtcChipKind) -> RtcPersistRecord {
         RtcPersistRecord {
             version: RTC_VERSION,
             chip,
@@ -2139,11 +2244,18 @@ impl RtcBattery {
         self.record(chip).valid_for(chip) && self.fraction < clock_ratio(board).0
     }
 
-    fn change(&mut self, previous: [u8; 16]) {
-        if self.nibbles != previous {
-            self.dirty = true;
-            self.generation = self.generation.saturating_add(1);
-        }
+    /// Set the date, at the beginning of its second.
+    fn set(&mut self, chip: RtcChipKind, date: CivilTime) {
+        let record = self.record(chip).with_date(date);
+        self.nibbles = record.nibbles;
+        self.phase = record.subsecond_ticks;
+        self.date_written();
+    }
+
+    /// The time or the date was loaded.
+    fn date_written(&mut self) {
+        self.dirty = true;
+        self.generation = self.generation.saturating_add(1);
     }
 
     fn confirm(&mut self, generation: u64) {
@@ -2293,7 +2405,6 @@ impl SharpRtc {
     }
 
     fn write(&mut self, value: u8) {
-        let previous = self.battery.nibbles;
         match (value & 15, self.mode) {
             (13, _) => self.reset_bus(),
             (14, _) => self.mode = 1,
@@ -2307,6 +2418,7 @@ impl SharpRtc {
                 self.cursor = -1;
                 if command == 4 {
                     self.battery.nibbles = [0; 16];
+                    self.battery.date_written();
                 }
             }
             (nibble, 3) if (0..12).contains(&self.cursor) => {
@@ -2317,10 +2429,10 @@ impl SharpRtc {
                 if self.cursor == 12 {
                     self.battery.nibbles[12] = self.weekday();
                 }
+                self.battery.date_written();
             }
             _ => {}
         }
-        self.battery.change(previous);
     }
 
     fn year(&self) -> u16 {
@@ -2368,9 +2480,7 @@ impl SharpRtc {
 
     fn tick(&mut self, board: Board) {
         if self.battery.crystal_edge(board) && self.battery.phase == 0 {
-            let previous = self.battery.nibbles;
             self.advance(1);
-            self.battery.change(previous);
         }
     }
 
@@ -2436,14 +2546,19 @@ impl Rtc4513 {
             wrap: false,
             pending_tick: false,
         };
-        if !rtc.stopped() && elapsed != 0 {
-            if rtc.hold() {
-                rtc.pending_tick = true;
+        rtc.away(elapsed);
+        rtc
+    }
+
+    /// Go on by the seconds that the console was off.
+    fn away(&mut self, elapsed: u64) {
+        if !self.stopped() && elapsed != 0 {
+            if self.hold() {
+                self.pending_tick = true;
             } else {
-                rtc.advance_offline(elapsed);
+                self.advance_offline(elapsed);
             }
         }
-        rtc
     }
 
     fn valid(&self, board: Board) -> bool {
@@ -2467,12 +2582,10 @@ impl Rtc4513 {
     fn select(&mut self, data: u8) {
         self.select = data & 3;
         if self.select != 1 {
-            let previous = self.battery.nibbles;
             self.mode = 0;
             self.wrap = false;
             self.busy = 0;
             self.battery.nibbles[15] &= !9;
-            self.battery.change(previous);
         }
     }
 
@@ -2539,6 +2652,7 @@ impl Rtc4513 {
 
     pub fn write_register(&mut self, board: Board, data: u8) {
         let previous = self.battery.nibbles;
+        let settings = self.settings();
         let index = usize::from(self.index);
         let mask = match index {
             3 | 7 | 9 | 12 => 7,
@@ -2573,7 +2687,17 @@ impl Rtc4513 {
                 set_bcd(&mut self.battery.nibbles, 0, 7, 0);
             }
         }
-        self.battery.change(previous);
+        // `RESET` clears the seconds, and a change of `24/12` can cut the hour.
+        let time_changed = data & 1 != 0 || self.battery.nibbles[5] != previous[5];
+        if index < 13 || index == 15 && time_changed {
+            self.battery.date_written();
+        } else if self.settings() != settings {
+            self.battery.dirty = true;
+        }
+    }
+
+    const fn settings(&self) -> [u8; 3] {
+        self.battery.record(RtcChipKind::EpsonRtc4513).settings()
     }
 
     const fn stopped(&self) -> bool {
@@ -2603,9 +2727,7 @@ impl Rtc4513 {
                 if self.hold() {
                     self.pending_tick = true;
                 } else {
-                    let previous = self.battery.nibbles;
                     self.second();
-                    self.battery.change(previous);
                 }
             }
         }
@@ -2656,13 +2778,12 @@ impl Rtc4513 {
     }
 
     fn round_seconds(&mut self) {
-        let previous = self.battery.nibbles;
-        if previous[1] & 7 >= 3 {
+        if self.battery.nibbles[1] & 7 >= 3 {
             self.minute();
         }
         set_bcd(&mut self.battery.nibbles, 0, 7, 0);
         self.battery.nibbles[13] &= !8;
-        self.battery.change(previous);
+        self.battery.date_written();
     }
 
     fn second(&mut self) {
@@ -3007,6 +3128,29 @@ impl MiscScalars {
                 rtc.battery.dirty(),
             )
         })
+    }
+
+    /// Change the clock as the player asked for it. `false` without one.
+    pub fn change_clock(&mut self, act: ClockAct) -> bool {
+        match (&mut self.epson, &mut self.sharp, act) {
+            (Some(rtc), _, ClockAct::Set(date)) => {
+                rtc.pending_tick = false;
+                rtc.battery.set(RtcChipKind::EpsonRtc4513, date);
+            }
+            (Some(rtc), _, ClockAct::Advance(seconds)) => {
+                rtc.away(seconds);
+                rtc.battery.dirty = true;
+            }
+            (None, Some(rtc), ClockAct::Set(date)) => {
+                rtc.battery.set(RtcChipKind::SharpSrtc, date);
+            }
+            (None, Some(rtc), ClockAct::Advance(seconds)) => {
+                rtc.advance(seconds);
+                rtc.battery.dirty = true;
+            }
+            (None, None, _) => return false,
+        }
+        true
     }
 
     pub fn confirm(&mut self, generation: u64) {

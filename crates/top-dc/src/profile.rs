@@ -3,12 +3,16 @@
 //!
 //! The region, the language and the broadcast standard live in the factory
 //! partition of the flash ROM as single ASCII digits; the family writes
-//! them when it generates a flash image (plan decision D11). Consensus
-//! \[2] of the crate header, recalled; the remaining fields of the
-//! partition are U-5282.
+//! them when it generates a flash image (plan decision D11). Reference 4 of
+//! the crate header reads the first five characters of the partition:
+//! `00000` is a Japanese console, `00110` a North American one and `00211` a
+//! European one, which are two zeros, the region, the language and the
+//! broadcast standard. The remaining fields of the partition are U-5282.
 //!
-//! The cable is sensed by the program on bits 9..8 of the processor's
-//! general port data register. Consensus \[2].
+//! The processor's general port tells the program the cable on bits 9..8 and
+//! the broadcast standard on bits 4..2, which are also the mode pins of the
+//! video encoder. Official \[1] §6.1 and table 6-1. A cable change with the power
+//! on is not supported. Official \[1] §6.1.
 //!
 //! | Bits 9..8 | Cable |
 //! |---|---|
@@ -18,8 +22,17 @@
 //!
 //! Value 1 is not produced by any cable sold; what the boot ROM does with
 //! it is not recorded.
-
-use top_state::pod_struct;
+//!
+//! | Bits 4..2 | Standard |
+//! |---|---|
+//! | `000` | NTSC |
+//! | `001` | PAL |
+//! | `011` | PAL-M |
+//! | `101` | PAL-N |
+//!
+//! Bits 1..0 are joined on the board and pulled up, so an input sees what the
+//! other pin puts out. Single source (MAME, `dccons.cpp`), medium (U-5285). The
+//! remaining bits are not described and read 0 here (U-5285).
 
 /// Console region, as stored in the flash factory partition.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -78,6 +91,17 @@ impl Broadcast {
             Self::Pal => b'1',
             Self::PalM => b'2',
             Self::PalN => b'3',
+        }
+    }
+
+    /// The level of bits 4..2 of the general port, in place.
+    #[must_use]
+    pub const fn port_bits(self) -> u16 {
+        match self {
+            Self::Ntsc => 0b0_0000,
+            Self::Pal => 0b0_0100,
+            Self::PalM => 0b0_1100,
+            Self::PalN => 0b1_0100,
         }
     }
 }
@@ -153,6 +177,18 @@ pub struct ConsoleProfile {
 }
 
 impl ConsoleProfile {
+    /// The profile as four bytes, for the identity of saved states. New
+    /// variants of its parts go to the end of their lists.
+    #[must_use]
+    pub const fn code(&self) -> [u8; 4] {
+        [
+            self.region as u8,
+            self.broadcast as u8,
+            self.language as u8,
+            self.cable as u8,
+        ]
+    }
+
     /// The usual retail console of a region with the composite cable.
     #[must_use]
     pub const fn retail(region: ConsoleRegion) -> Self {
@@ -179,15 +215,14 @@ impl ConsoleProfile {
     }
 }
 
-/// Board-level latches that are not inside a chip: the cable levels as
-/// last presented to the general port. Declared now so the machine crate
-/// has a state structure to register at integration.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct BoardState {
-    /// Bits 9..8 of the general port as driven by the cable.
-    pub cable_bits: u16,
+impl ConsoleProfile {
+    /// The levels that the board puts on the general port. `outputs` is the
+    /// set of pins that the processor drives, `levels` what it puts there.
+    #[must_use]
+    pub const fn port_levels(&self, outputs: u32, levels: u32) -> u32 {
+        // Bits 1..0 are one line: low when a pin drives it low.
+        let low = outputs & !levels & 0b11;
+        let line = if low == 0 { 0b11 } else { 0 };
+        (self.cable.port_bits() | self.broadcast.port_bits()) as u32 | line
+    }
 }
-
-pod_struct!(BoardState {
-    1 => cable_bits: u16,
-});

@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The board with its memories, as the processor's bus reaches it.
+
+use alloc::boxed::Box;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::array;
+
+use top_bus::work::{Job, Workers};
+use top_dc::board::{Board, Memories};
+use top_dc::{ConsoleProfile, graphics, map};
+use top_disc::DiscSet;
+use top_gdrom::Motion;
+use top_holly::bus_dma::Channel;
+use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
+use top_holly::render::Duration;
+use top_maple::Controller;
+use top_pvr2::scene::Snapshot;
+use top_pvr2::series::{Canvas, Series, collect_with};
+use top_sh7750::chip::{BURST, External, Owed};
+use top_state::MemBlock;
+use top_time::DcTimebase;
+
+use crate::disc::Disc;
+use crate::output::{Beam, Pending, Sound};
+use crate::schedule::{self, Schedule};
+
+/// Channel of the processor's DMA controller that feeds the tile accelerator.
+pub const TA_CHANNEL: usize = 2;
+/// Tiles that one render job draws, and the most jobs in a batch. The result
+/// does not depend on either (crate note 19).
+const JOB_TILES: usize = 4;
+const JOBS: usize = 16;
+
+pub struct Memory {
+    pub boot: Box<[u8]>,
+    pub flash: MemBlock,
+    pub main: MemBlock,
+    pub texture: MemBlock,
+    pub sound: MemBlock,
+}
+
+impl Memory {
+    pub fn lend(&mut self) -> Memories<'_> {
+        Memories {
+            boot: &self.boot,
+            flash: &mut self.flash,
+            main: &mut self.main,
+            texture: &mut self.texture,
+            sound: &mut self.sound,
+        }
+    }
+}
+
+/// Everything but the processor.
+pub struct Console {
+    pub board: Board,
+    pub memory: Memory,
+    pub profile: ConsoleProfile,
+    pub ports: [Option<Controller>; 4],
+    pub schedule: Schedule,
+    /// The motion of the drive that the schedule waits for.
+    pub motion: Option<Motion>,
+    pub discs: DiscSet,
+    pub disc: Disc,
+    /// The tick of the running part.
+    pub now: u64,
+    /// The running part has used a device or an on-chip register, so the
+    /// schedule and the lines have to be looked at again.
+    pub touched: bool,
+    pub beam: Beam,
+    pub sound: Sound,
+    /// Picture and sound that the host has not taken yet.
+    pub pending: Pending,
+    /// Work space of the renderer: its input and its tiles.
+    frozen: Vec<u8>,
+    canvases: Vec<Canvas>,
+}
+
+impl Console {
+    pub fn new(profile: ConsoleProfile, memory: Memory, discs: DiscSet) -> Self {
+        let disc = Disc::new(&discs);
+        Self {
+            board: Board::power_on(disc.drive(&discs)),
+            memory,
+            profile,
+            ports: [None; 4],
+            schedule: Schedule::power_on(),
+            motion: None,
+            discs,
+            disc,
+            now: 0,
+            touched: false,
+            beam: Beam::default(),
+            sound: Sound::SILENT,
+            pending: Pending::default(),
+            frozen: vec![0; map::TEXTURE_RAM_LEN as usize],
+            canvases: vec![Canvas::default(); JOBS * JOB_TILES],
+        }
+    }
+
+    /// Ticks of a pixel clock.
+    pub fn pixel(&self) -> u64 {
+        if FbRCtrl(self.board.core.read(FB_R_CTRL)).vclk_undivided() {
+            DcTimebase::VIDEO_CLOCK
+        } else {
+            2 * DcTimebase::VIDEO_CLOCK
+        }
+    }
+
+    /// Gives the parts that count without events their time up to `tick`.
+    pub fn settle(&mut self, tick: u64) {
+        self.board.now = schedule::nanoseconds(tick);
+        let schedule = &mut self.schedule;
+        let cycles = schedule::crystal_cycles(tick);
+        self.board.clock.run(cycles - schedule.crystal);
+        schedule.crystal = cycles;
+        let pixel = self.pixel();
+        let pixels = (tick - self.schedule.raster) / pixel;
+        if pixels > 0 {
+            // The end of a line is an event, so this passes no more than one.
+            let from = self.board.spg;
+            self.schedule.raster += pixels * pixel;
+            self.board.raster(clocks(pixels));
+            let to = self.board.spg;
+            if to.clock() == 0 {
+                self.line_ended(from, pixel, to.line() == 0);
+            }
+        }
+        let render = tick / schedule::BUS;
+        let passed = render - self.schedule.render;
+        if passed > 0 {
+            self.schedule.render = render;
+            self.board.render(clocks(passed));
+        }
+    }
+
+    /// Counts the clocks of the on-chip modules up to `tick` as given.
+    pub fn owed_at(&mut self, tick: u64) -> Owed {
+        let given = &mut self.schedule.on_chip;
+        let mut owed = [0; 3];
+        for (n, period) in [schedule::CORE, schedule::BUS, schedule::MODULE]
+            .into_iter()
+            .enumerate()
+        {
+            let all = tick / period;
+            owed[n] = clocks(all - given[n]);
+            given[n] = all;
+        }
+        let [core, bus, peripheral] = owed;
+        Owed {
+            core,
+            bus,
+            peripheral,
+        }
+    }
+
+    /// The pixel clock had a period of `before` until now. A new clock starts
+    /// inside its period, so that the last pixel is less than one ago.
+    pub fn keep_pace(&mut self, before: u64) {
+        let pixel = self.pixel();
+        if pixel != before {
+            let since = (self.now - self.schedule.raster) % pixel;
+            self.schedule.raster = self.now - since;
+        }
+    }
+
+    fn write_with(&mut self, address: u32, write: impl FnOnce(&mut Board, &mut Memories<'_>)) {
+        let device = self.reach(address);
+        let pixel = if device { self.pixel() } else { 0 };
+        write(&mut self.board, &mut self.memory.lend());
+        if device {
+            self.keep_pace(pixel);
+        }
+    }
+
+    /// An access to `address` begins (crate quirk 2). Returns true when it goes
+    /// to a device.
+    fn reach(&mut self, address: u32) -> bool {
+        let plain = match address >> 26 {
+            1 | 3 => true,
+            // While the drive's DMA runs, the ROM raises an error.
+            0 => address < map::BOOT_ROM_LEN && !self.board.bus_dma.busy(Channel::Drive),
+            _ => false,
+        };
+        if !plain {
+            self.settle(self.now);
+            self.touched = true;
+        }
+        !plain
+    }
+
+    /// The render that `STARTRENDER` asked for (crate quirk 6).
+    pub fn start_render(&mut self, workers: &dyn Workers) {
+        let input = graphics::snapshot(&self.board.core, self.memory.texture.bytes());
+        let tiles = u32::try_from(input.regions().count()).unwrap_or(u32::MAX);
+        let end = tiles.max(1).saturating_mul(schedule::TILE_CLOCKS);
+        if !self.board.start_render(Duration {
+            isp: end,
+            tsp: end,
+            video: end,
+        }) {
+            return;
+        }
+        self.frozen.copy_from_slice(self.memory.texture.bytes());
+        let canvases = workers.width().clamp(1, JOBS) * JOB_TILES;
+        let canvases = &mut self.canvases[..canvases];
+        let input = graphics::snapshot(&self.board.core, &self.frozen);
+        let mut series = Series::new(&input.registers);
+        loop {
+            let tiles = series.deal(&input, canvases);
+            if tiles.is_empty() {
+                break;
+            }
+            draw(&input, tiles, workers);
+            collect_with(&input, tiles, &mut |at, bytes| {
+                let _ = self.memory.texture.write(at, bytes);
+            });
+        }
+    }
+}
+
+/// Draws tiles in jobs of [`JOB_TILES`]. A job reads the frozen input and writes
+/// its own tiles.
+fn draw(input: &Snapshot<'_>, tiles: &mut [Canvas], workers: &dyn Workers) {
+    let mut parts = tiles.chunks_mut(JOB_TILES);
+    let count = parts.len();
+    let mut jobs: [_; JOBS] = array::from_fn(|_| {
+        let mut part = parts.next();
+        move || {
+            for tile in part.iter_mut().flat_map(|part| part.iter_mut()) {
+                tile.draw(input);
+            }
+        }
+    });
+    let mut jobs = jobs.each_mut().map(|job| job as &mut Job<'_>);
+    workers.run(&mut jobs[..count]);
+}
+
+/// A number of clocks between two events. Something happens at every sound
+/// sample, so it is small.
+fn clocks(count: u64) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+impl External for Console {
+    fn read8(&mut self, address: u32) -> u8 {
+        self.reach(address);
+        self.board.read8(address, &mut self.memory.lend())
+    }
+
+    fn read16(&mut self, address: u32) -> u16 {
+        self.reach(address);
+        self.board.read16(address, &mut self.memory.lend())
+    }
+
+    fn read32(&mut self, address: u32) -> u32 {
+        self.reach(address);
+        self.board.read32(address, &mut self.memory.lend())
+    }
+
+    fn read_burst(&mut self, address: u32) -> [u8; BURST] {
+        self.reach(address);
+        self.board.read_burst(address, &mut self.memory.lend())
+    }
+
+    fn write8(&mut self, address: u32, value: u8) {
+        self.write_with(address, |board, memory| {
+            board.write8(address, value, memory);
+        });
+    }
+
+    fn write16(&mut self, address: u32, value: u16) {
+        self.write_with(address, |board, memory| {
+            board.write16(address, value, memory);
+        });
+    }
+
+    fn write32(&mut self, address: u32, value: u32) {
+        self.write_with(address, |board, memory| {
+            board.write32(address, value, memory);
+        });
+    }
+
+    fn write_burst(&mut self, address: u32, data: &[u8; BURST]) {
+        self.write_with(address, |board, memory| {
+            board.write_burst(address, data, memory);
+        });
+    }
+
+    fn device_write(&mut self, channel: usize, data: &[u8]) {
+        self.touched = true;
+        if channel != TA_CHANNEL {
+            return;
+        }
+        self.schedule.demanded = false;
+        if let Ok(unit) = data.try_into() {
+            self.board.channel_2_unit(unit, &mut self.memory.lend());
+        }
+    }
+
+    fn owed(&mut self) -> Owed {
+        self.touched = true;
+        self.owed_at(self.now)
+    }
+}

@@ -63,7 +63,8 @@ label of your choice. The list holds up to 64 rows.
    **Edit & freeze**.
 
 A row reads `not readable` when the session refuses the read. The list is
-kept while the debugger is open and is not saved with the game yet.
+kept for each game beside its savestates: it is read when the game starts
+and saved when the game closes, if it changed.
 
 ## Measure a run
 
@@ -154,6 +155,8 @@ in the [Atari 2600 debugger guide](debug-atari-2600.md).
 See the [Game Boy and Game Boy Color debugger guide](debug-game-boy.md) for the SM83 workspace and homebrew workflows.
 
 See the [Atari 5200 debugger guide](debug-atari-5200.md) for SALLY, ANTIC, GTIA, POKEY, symbols and CDL export.
+
+See the [Atari XEGS debugger guide](debug-atari-xegs.md) for the SALLY workspace, physical bank coverage and MCP export.
 
 See the [Atari Lynx debugger guide](debug-atari-lynx.md) for the 65SC02, Suzy, Mikey, event viewer, audio, symbol and guest-fault workflows.
 

@@ -2,7 +2,7 @@
 # Commodore Amiga CD32: plan
 
 - **Date:** 2026-12-23
-- **Status:** plan for review by the architecture guardian. No GitHub issue exists yet; the ticket list below is the input for the epic.
+- **Status:** in execution under [epic #2967](https://github.com/Tower-of-Power/topemu/issues/2967). The first milestone (chip cores and research) has one issue per ticket; later milestones stay in the epic's checklist until they open.
 - **Based on:** [hardware research](README.md). Reference numbers `R1..R16` and unknown numbers `U-49xx` are the ones listed there.
 - **Scope:** the CD32 console, PAL and NTSC. No Amiga computer model. The CDTV is left to the owner (D12).
 
@@ -13,18 +13,18 @@
 | D1 | One machine, the CD32, with a PAL and an NTSC profile. | A generic "Amiga" machine with the CD32 as one configuration: the owner excluded the computers, and a generic machine would pull in floppy, hard disk and Zorro work that no console title needs. |
 | D2 | A new chip crate `top-m68020` for the 68EC020. | Extending `top-m68000`: that crate is a generated micro-program for the 16-bit 68000 bus, pinned by behaviour digests and savestate identity that the Mega Drive family depends on. The 020 differs in the things the table encodes: a three-word pipeline, dynamic bus sizing on a 32-bit bus, an instruction cache, format-word stack frames, a second supervisor stack, new addressing modes whose extension words change the fetch sequence, and a timing model the manufacturer publishes as case tables rather than as micro-cycles (R3 §8). Sharing would put a second personality inside every hot path of the Mega Drive CPU and risk its digests for no shared behaviour. The two crates share conventions (bus traits, state layout style, test harness shape), not code. |
 | D3 | Chip crates: `top-aga` (Alice and Lisa with the shared register map), `top-paula`, `top-cia8520`, `top-akiko`. | One crate per package (`top-alice`, `top-lisa`): the two chips are halves of one design that talk over the register address bus with fixed slot timing, a chip crate may not depend on another chip crate, and a third crate holding only the register map would be needed. Paula, the CIA and Akiko are self-contained and stay separate, so a later ECS machine could reuse them. |
-| D4 | Time base: one domain whose tick is one period of the master crystal (`28 375 160 Hz` on PAL, `315 000 000 / 11 Hz` on NTSC). A colour clock is 8 ticks, a CPU clock 2, a super-high-resolution pixel 1. | A colour-clock tick: it cannot place a 35 ns pixel or the CPU clock edge inside a slot, and both are observable. |
+| D4 | Time base: `DomainId::Cd32`, one grid of 401,310,000,000 ticks a second for both video standards ([ADR-0057](../../adr/0057-amiga-cd32-family.md) §2). A master crystal period is 14,143 ticks on PAL and 14,014 on NTSC; a super-high-resolution pixel is 1 crystal period, a CPU clock 2, a colour clock 8. | The crystal period as the tick, the first version of this decision: no CD audio sample or sector falls on a whole tick. A colour-clock tick: it cannot place a 35 ns pixel or the CPU clock edge inside a slot, and both are observable. |
 | D5 | Two execution profiles. **Exact**: every colour clock is arbitrated (refresh, disk, audio, sprite, bit plane, Copper, Blitter, CPU), register writes take effect at their slot, Lisa draws from the slot stream. **Play**: the same register-write order and the same slot ownership rules, but Lisa and the Blitter are evaluated lazily in spans between events (a register write, a DMA pointer read, a line end), and the CPU runs instruction-granular between chip-bus accesses. Exact is written first and is the reference for Play. | A line-based "fast" renderer as the only engine: Amiga software changes registers mid-line through the Copper as a matter of course, and such an engine fails on ordinary titles. |
 | D6 | CPU timing follows the manufacturer's tables plus bus-cycle stretching when the CPU loses a Chip RAM slot; where the manual is silent, the reference emulator's cycle-exact 020 mode is the contract (owner's baseline rule), recorded per case as an unknown. | Claiming 68000-style micro-cycle exactness: no public document describes the 020 at that level. |
 | D7 | Original firmware is required: Kickstart 3.1 r40.60 and the extended ROM, identified by SHA-1. The AROS ROM becomes an optional firmware class only if research confirms it boots CD32 media (U-4950). | High-level emulation of `cd.device` or the boot: it would hide Akiko behind firmware-specific shortcuts. |
-| D8 | Akiko's specification is produced by a research-only agent that may read the reference emulator; implementers work from that spec. The skeleton written in this run marks every uncertain offset as an unknown. | Implementing from recollection: the register map has no manufacturer document and a silent guess here corrupts the CD path. |
+| D8 | Akiko's specification (R-2) is written before its CD registers. Any source may be read for it, the reference emulator included, and the reader may implement it; no code is copied ([knowledge policy](../../process/CLEAN-ROOM.md)). The crate marks every uncertain offset as an unknown. | Implementing from recollection: the register map has no manufacturer document and a silent guess here corrupts the CD path. |
 | D9 | The CD drive is a timing model over `top-disc` (seek time, spin-up, 1× and 2× delivery, subcode with each frame). | Instant sector delivery: boot code and audio synchronisation depend on delivery rate. |
-| D10 | The FMV module is a pluggable expansion part, built last, on `top-mpeg1`; MPEG audio decoding is new work. | Building it into the base machine: only a handful of titles and Video CDs use it. |
+| D10 | The FMV module is a pluggable expansion part, built last, on `top-mpeg1`; MPEG-1 audio decoding is the library `top-mpeg1-audio`. The owner decides whether the module is built. | Building it into the base machine: only a handful of titles and Video CDs use it. |
 | D11 | No floppy drive. Chipset test programs that ship as floppy images are run through a test-harness loader that places an executable in Chip RAM, or are rebuilt as project test discs. | A floppy drive model: it is computer hardware and out of scope. Paula's disk registers still answer as on a board with no drive. |
 | D12 | The chipset model takes a revision parameter (`Aga` today) so that an ECS personality can be added later without a redesign. The CDTV itself is **not** planned here; it is about 30 to 40 further tickets (see the research note) and the owner decides. | Hard-wiring AGA everywhere: A500-era titles already force OCS-compatible behaviour, so the parameter costs little. |
 | D13 | The picture is produced per line at the resolution the line used (low, high or super-high, possibly mixed), with both fields delivered for interlace. | Always rendering at 1280 pixels: four times the pixel work for the rare super-high-resolution line. |
 | D14 | Controllers are pluggable parts: CD32 pad (default), two-button joystick, mouse; keyboard on the auxiliary port as an optional part. | Pad only: several titles need the mouse or keys. |
-| D15 | Savestate family `cd32`, machine tag `CD32`, lock file `schemas/cd32.lock`; identity is assigned at integration by the guardian. | — |
+| D15 | Savestate family `cd32`, machine tag `CD32`, lock file `schemas/cd32.lock`; chunk tags and instance paths are in ADR-0057 §3. | — |
 
 ## Crate map
 
@@ -44,7 +44,7 @@ Pattern: `top-a8` and `top-machine-a8` (ADR-0039), the kernel public API plan, a
 
 Sizes: S (under a day of agent work), M, L. Each group is in dependency order; groups start as soon as their "needs" are met. 136 tickets.
 
-### R: research and specifications (research-only agents) — 9
+### R: research and specifications — 9
 
 | ID | Ticket | Size | Needs |
 | --- | --- | --- | --- |
@@ -195,7 +195,7 @@ Sizes: S (under a day of agent work), M, L. Each group is in dependency order; g
 | --- | --- | --- | --- |
 | F-1 | Module as a pluggable expansion part, autoconfiguration identity, ROM slot | M | B-8, R-8 |
 | F-2 | CL450 host interface over `top-mpeg1` | L | F-1 |
-| F-3 | MPEG-1 audio layers I and II decoder (new; `top-mpeg1` covers video and system streams only) | L | — |
+| F-3 | MPEG-1 audio layers I and II: use the library `top-mpeg1-audio`; only the feed from the system stream is left | L | — |
 | F-4 | L64111 host interface | M | F-3, F-1 |
 | F-5 | Video keying over the Lisa picture | M | F-2, L-14 |
 | F-6 | Audio and video synchronisation and buffer timing | M | F-2, F-4 |
@@ -244,12 +244,12 @@ Sizes: S (under a day of agent work), M, L. Each group is in dependency order; g
 
 | # | KERNEL-GAP | Why |
 | --- | --- | --- |
-| 1 | A `DomainId` for the CD32 master crystal with a rate selected by video standard (as ADR-0026 does for 3DO) | D4; assigned by the guardian at integration |
-| 2 | A CPU bus contract for a 32-bit data bus with dynamic bus sizing, and a way for a DMA arbiter to stretch a CPU bus cycle slot by slot | The 68000 contract is 16-bit; Alice grants or denies each colour clock to the CPU. To be confirmed against `top-bus` when C-20 and A-19 start |
+| 1 | Closed: `DomainId::Cd32 = 24` with one rate for both video standards | D4; ADR-0057 §2 |
+| 2 | Closed by a ruling: no kernel type. The processor runs for at most n clocks and keeps its open transfer as saved data; the machine crate arbitrates | C-20, A-19; ADR-0057 §5 |
 | 3 | Picture contract: lines of different horizontal resolution in one frame (140, 70 and 35 ns pixels), interlace fields, a line count the guest can program | D13 |
 | 4 | A generic expansion-slot part with autoconfiguration, outside the Mega Drive specific ADR-0041 wiring | FMV module (D10) |
 | 5 | A firmware class with two required images and one optional image per part, and an optional free alternative class | D7 |
-| 6 | MPEG-1 audio decoding as a shared crate or an extension of `top-mpeg1` | F-3; other Video CD capable systems would reuse it |
+| 6 | Closed: MPEG-1 audio is the library crate `top-mpeg1-audio` (#3678) | F-3 |
 | 7 | A family debugger extension slot for `cd32` | D-1..D-5 |
 
 ## Debugger and desktop needs
@@ -260,7 +260,7 @@ Developers on this machine think in Copper lists and DMA time. The debugger need
 
 1. **AGA timing has no official cycle-level document.** The slot patterns of the fetch modes and Lisa's delays come from the reference emulator's behaviour. Mitigation: research tickets R-4 and R-5 first, an Exact engine that is slot-driven from the start, and project test programs that pin each documented case.
 2. **The 68EC020 cannot be verified the way the 68000 was.** No public single-step vector set exists; the only generator is tied to an emulator. Mitigation: T-1 decides the licence question early; the manual's tables are the first oracle; firmware boot is the integration test.
-3. **Akiko and the drive are known only through secondary sources.** A wrong buffer layout or command reply stops every disc at boot. Mitigation: D8 (research-only spec), the unknown files, and a command trace in the debugger from the first Akiko ticket.
+3. **Akiko and the drive are known only through secondary sources.** A wrong buffer layout or command reply stops every disc at boot. Mitigation: D8 (specification first), the unknown files, and a command trace in the debugger from the first Akiko ticket.
 4. **Performance.** Per-colour-clock arbitration at 3.5 MHz with up to 1280 pixels per line and a 14 MHz CPU is heavy. Mitigation: Play is designed with Exact (lazy spans), not bolted on.
 5. **Scope creep toward the computers.** Much software assumes a keyboard, a floppy or a hard disk. The console scope holds: what a CD32 disc needs, nothing else.
 6. **Test media.** The external chipset suites are floppy images for an A500 with Kickstart 1.3; using them needs the loader of D11 and a licence check.

@@ -158,6 +158,104 @@ fn scanned_headers_and_sparse_homebrew_reach_the_library() {
     }
 }
 
+#[test]
+fn library_refresh_clears_search_and_filters_only_when_requested() {
+    use top_ui::{
+        UiEvent,
+        accesskit::{Action, ActionRequest, TreeId},
+        game_list::{Column, Sort, System, ViewMode},
+    };
+
+    let scratch = Scratch::new("library-refresh-filters");
+    let roms = scratch.0.join("roms");
+    fs::create_dir(&roms).unwrap();
+    write_library_cartridges(&roms);
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config.settings.add_content_path(roms);
+    app.shell.library.view.system = System::MegaDrive;
+    app.shell.library.view.mode = ViewMode::List;
+    let sort = Sort {
+        column: Column::Region,
+        descending: false,
+    };
+    app.shell.library.view.all_sort = sort;
+    rescan(&mut app);
+
+    let click = |frame: &UiFrame, name| sms_ui_click(frame.accessibility.as_ref().unwrap(), name);
+    let focus = |id| {
+        UiEvent::Accessibility(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        })
+    };
+    let (frame, _) = pass(&mut app, Vec::new());
+    pass(&mut app, click(&frame, "Filters"));
+    let (frame, _) = pass(&mut app, Vec::new());
+    pass(&mut app, click(&frame, "Japan"));
+    pass(
+        &mut app,
+        [true, false]
+            .map(|pressed| UiEvent::Key {
+                key: top_ui::Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: top_ui::Modifiers::NONE,
+            })
+            .into(),
+    );
+    let (frame, _) = pass(&mut app, Vec::new());
+    pass(
+        &mut app,
+        vec![focus(library_focus_target(&frame, "Filter"))],
+    );
+    let (frame, _) = pass(&mut app, vec![UiEvent::Text("harbor".into())]);
+    pass(&mut app, vec![focus(row(&frame, "harbor"))]);
+
+    let assert_list = |frame: &UiFrame, search, count, japan| {
+        let field = library_focus_target(frame, "Filter");
+        let nodes = &frame.accessibility.as_ref().unwrap().nodes;
+        let search_node = nodes.iter().find(|(id, _)| *id == field).unwrap();
+        assert_eq!(search_node.1.value().unwrap_or_default(), search);
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.value().or(node.label()) == Some(count))
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Remove Japan filter")),
+            japan
+        );
+    };
+    // A folder-triggered rescan publishes new rows through the normal scan path.
+    rescan(&mut app);
+    let (frame, _) = pass(&mut app, Vec::new());
+    assert_list(&frame, "harbor", "1 of 7 games", true);
+    let selected = app.shell.library.details_request().unwrap().0;
+
+    let (_, commands) = pass(
+        &mut app,
+        click(&frame, "Refresh library and clear the search"),
+    );
+    assert_eq!(commands, [ShellCommand::RefreshLibrary]);
+    app.refresh_library_from_user();
+    assert!(app.library.scanning());
+    wait_for("the manual refresh", || {
+        app.poll_choices();
+        !app.library.scanning()
+    });
+    let (frame, _) = pass(&mut app, Vec::new());
+    assert_list(&frame, "", "7 games", false);
+    assert_eq!(app.shell.library.details_request().unwrap().0, selected);
+    assert_eq!(app.shell.library.view.system, System::MegaDrive);
+    assert_eq!(app.shell.library.view.mode, ViewMode::List);
+    assert_eq!(app.shell.library.view.all_sort, sort);
+}
+
 /// Astra's case (reference 341): Beta has the keyboard, a rescan lists Alpha
 /// ahead of it, and Enter arrives on the pass that shows the new list.
 /// Beta starts, because a row's ID names its file. A file the rescan
@@ -478,7 +576,7 @@ fn library_shoulders_follow_physical_tab_through_the_shell() {
         "Filter",
         "Filters",
         "Table view",
-        "Refresh library",
+        "Refresh library and clear the search",
         "System",
         "Title",
         "Region",
@@ -645,86 +743,87 @@ fn library_picture_settings_persist_independently_of_the_database() {
 
 #[test]
 fn library_soundtrack_keeps_playing_and_stops_from_the_bar() {
-    use top_ui::{
-        UiEvent,
-        accesskit::{Action, ActionRequest, Role, TreeId},
-    };
-    let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
-    let _dummy = top_platform_sdl::init_headless().unwrap();
-    let sdl = top_platform_sdl::init().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let roms = scratch.path().join("roms");
-    fs::create_dir(&roms).unwrap();
-    write(&roms, "Beta.md", &counter(b'B'));
-    write(
-        &roms,
-        "Beta.cue",
-        b"FILE \"track.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
-    );
-    write(&roms, "track.bin", &vec![7; 2352 * 750]);
-    let mut app = desktop(&scratch.path().join("config"));
-    app.audio = audio::DesktopAudio::new(Ok(sdl.audio().unwrap()));
-    app.config.settings.add_content_path(roms);
-    rescan(&mut app);
-    let click = |frame: &UiFrame, role, name: &str| {
-        let target_node = frame
-            .accessibility
-            .as_ref()
-            .unwrap()
-            .nodes
-            .iter()
-            .find(|(_, node)| node.role() == role && node.label() == Some(name))
-            .unwrap()
-            .0;
-        UiEvent::Accessibility(ActionRequest {
-            action: Action::Click,
-            target_node,
-            target_tree: TreeId::ROOT,
-            data: None,
-        })
-    };
-    let frame = pass(&mut app, vec![]).0;
-    pass(&mut app, vec![click(&frame, Role::Tab, "Soundtrack")]);
-    wait_for("the soundtrack list", || {
+    crate::sdl_tests::on_sdl_thread(|| {
+        use top_ui::{
+            UiEvent,
+            accesskit::{Action, ActionRequest, Role, TreeId},
+        };
+        let _dummy = top_platform_sdl::init_headless().unwrap();
+        let sdl = top_platform_sdl::init().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let roms = scratch.path().join("roms");
+        fs::create_dir(&roms).unwrap();
+        write(&roms, "Beta.md", &counter(b'B'));
+        write(
+            &roms,
+            "Beta.cue",
+            b"FILE \"track.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
+        );
+        write(&roms, "track.bin", &vec![7; 2352 * 750]);
+        let mut app = desktop(&scratch.path().join("config"));
+        app.audio = audio::DesktopAudio::new(Ok(sdl.audio().unwrap()));
+        app.config.settings.add_content_path(roms);
+        rescan(&mut app);
+        let click = |frame: &UiFrame, role, name: &str| {
+            let target_node = frame
+                .accessibility
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(name))
+                .unwrap()
+                .0;
+            UiEvent::Accessibility(ActionRequest {
+                action: Action::Click,
+                target_node,
+                target_tree: TreeId::ROOT,
+                data: None,
+            })
+        };
+        let frame = pass(&mut app, vec![]).0;
+        pass(&mut app, vec![click(&frame, Role::Tab, "Soundtrack")]);
+        wait_for("the soundtrack list", || {
+            app.poll_choices();
+            pass(&mut app, vec![])
+                .0
+                .accessibility
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Play track"))
+        });
+        let frame = pass(&mut app, vec![]).0;
+        pass(&mut app, vec![click(&frame, Role::Button, "Play track")]);
         app.poll_choices();
-        pass(&mut app, vec![])
-            .0
-            .accessibility
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Play track"))
+        assert!(app.soundtrack.playing());
+        let playing = pass(&mut app, vec![]).0;
+        assert!(
+            playing
+                .accessibility
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Pause track") && n.role() == Role::Button)
+        );
+        assert!(app.game.is_none());
+        // UX-C4: leaving the tab keeps the album playing in the Now playing bar.
+        pass(&mut app, vec![click(&playing, Role::Tab, "Details")]);
+        app.poll_choices();
+        assert!(app.shell.library.soundtrack_request().0.is_none());
+        assert!(app.soundtrack.playing());
+        assert!(app.shell.library.now_playing().is_some());
+        let bar = pass(&mut app, vec![]).0;
+        pass(
+            &mut app,
+            vec![click(&bar, Role::Button, "Stop and close the player")],
+        );
+        app.poll_choices();
+        assert!(!app.soundtrack.playing());
+        assert!(app.shell.library.now_playing().is_none());
+        assert!(app.game.is_none());
     });
-    let frame = pass(&mut app, vec![]).0;
-    pass(&mut app, vec![click(&frame, Role::Button, "Play track")]);
-    app.poll_choices();
-    assert!(app.soundtrack.playing());
-    let playing = pass(&mut app, vec![]).0;
-    assert!(
-        playing
-            .accessibility
-            .as_ref()
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, n)| n.label() == Some("Pause track") && n.role() == Role::Button)
-    );
-    assert!(app.game.is_none());
-    // UX-C4: leaving the tab keeps the album playing in the Now playing bar.
-    pass(&mut app, vec![click(&playing, Role::Tab, "Details")]);
-    app.poll_choices();
-    assert!(app.shell.library.soundtrack_request().0.is_none());
-    assert!(app.soundtrack.playing());
-    assert!(app.shell.library.now_playing().is_some());
-    let bar = pass(&mut app, vec![]).0;
-    pass(
-        &mut app,
-        vec![click(&bar, Role::Button, "Stop and close the player")],
-    );
-    app.poll_choices();
-    assert!(!app.soundtrack.playing());
-    assert!(app.shell.library.now_playing().is_none());
-    assert!(app.game.is_none());
 }
 
 /// UX-A1 (#1032): the view is stored with the presentation preferences,
@@ -809,34 +908,10 @@ fn a_missing_library_file_offers_locate_and_remove() {
 /// A library row as the scan leaves it, for a file that is not there.
 fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Listed> {
     use crate::library::ListedDisc as Disc;
-    use top_content::Family;
     use top_ui::game_list::System;
 
     let (family, disc) = match system {
         System::All => return None,
-        System::S32x => (Some(Family::S32x), None),
-        System::GameGear => (Some(Family::GameGear), None),
-        System::MasterSystem => (Some(Family::MasterSystem), None),
-        System::MegaDrive => (Some(Family::MegaDrive), None),
-        System::Sc3000 => (Some(Family::Sc3000), None),
-        System::Sg1000 => (Some(Family::Sg1000), None),
-        System::NeoGeo => (Some(Family::NeoGeo), None),
-        System::Atari2600 => (Some(Family::Atari2600), None),
-        System::Atari5200 => (Some(Family::Atari5200), None),
-        System::Atari7800 => (Some(Family::Atari7800), None),
-        System::Atari8Bit => (Some(Family::Atari8Bit), None),
-        System::Jaguar => (Some(Family::Jaguar), None),
-        System::Lynx => (Some(Family::Lynx), None),
-        System::NeoGeoPocket => (Some(Family::NeoGeoPocket), None),
-        System::NeoGeoPocketColor => (Some(Family::NeoGeoPocketColor), None),
-        System::GameBoy => (Some(Family::GameBoy), None),
-        System::GameBoyColor => (Some(Family::GameBoyColor), None),
-        System::Gba => (Some(Family::GameBoyAdvance), None),
-        System::Nes => (Some(Family::Nes), None),
-        System::Fds => (Some(Family::Fds), None),
-        System::Snes => (Some(Family::Snes), None),
-        System::PcEngine => (Some(Family::PcEngine), None),
-        System::SuperGrafx => (Some(Family::SuperGrafx), None),
         System::MegaCd => (None, Some(Disc::MegaCd)),
         System::X32Cd => (None, Some(Disc::X32Cd)),
         System::MegaLd => (None, Some(Disc::MegaLd)),
@@ -845,7 +920,9 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::PcEngineCd => (None, Some(Disc::PceCd)),
         System::PcEngineLd => (None, Some(Disc::PceLd)),
         System::PcFx => (None, Some(Disc::PcFx)),
+        System::Psx => (None, Some(Disc::Psx)),
         System::JaguarCd => (None, Some(Disc::JaguarCd)),
+        _ => (Some(system.family().expect("a family")), None),
     };
     Some(crate::library::Listed {
         source: top_content::Source::file(Path::new(&format!("/absent/{}", system.info().key))),
@@ -895,7 +972,7 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
 
     let scratch = Scratch::new("library-settings-system");
     let mut app = desktop(&scratch.0.join("config"));
-    for (index, system) in System::ROWS.into_iter().enumerate() {
+    for (index, system) in System::ROWS.iter().copied().enumerate() {
         let Some(row) = listed_row(system) else {
             continue;
         };
@@ -910,6 +987,11 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
         assert_eq!(
             app.selected_layout(),
             app.options.resolve(system).1.layout,
+            "{}",
+            system.info().key
+        );
+        assert!(
+            !app.controls_page().ports.is_empty(),
             "{}",
             system.info().key
         );
@@ -994,4 +1076,664 @@ fn every_listed_game_has_a_system_and_a_played_one_moves_to_its_own() {
     app.open(&path).unwrap();
     assert_eq!(game(&mut app).family, Family::GameGear);
     assert_eq!(shown(&mut app), [("Both".into(), System::GameGear)]);
+}
+
+/// The start of the family that exists only in these tests. The game is in the
+/// build: no file is read, and none is named.
+fn start_test_card(
+    config: &top_runtime::config::Config,
+    folders: &crate::folders::Folders,
+    _: &crate::library::built_in::Entry,
+) -> Result<crate::launch::Staged, crate::launch::Refusal> {
+    let unused = top_content::Source::file("no-such-file.md");
+    let cartridge = synthetic_cartridge();
+    // The loader replaces this locator with the entry's.
+    crate::launch::stage_bytes(config, folders, unused, cartridge, None)
+}
+
+fn refuse_test_card(
+    _: &top_runtime::config::Config,
+    _: &crate::folders::Folders,
+    entry: &crate::library::built_in::Entry,
+) -> Result<crate::launch::Staged, crate::launch::Refusal> {
+    let problem = crate::load_error::Problem::new("The card is missing.", "test");
+    Err(crate::launch::Refusal::of(entry.id.into(), None, problem))
+}
+
+/// ADR-0066 step 4: a family's title of the build is one row beside the files.
+/// It can be marked, and a rescan keeps the row, its id and its marks.
+#[test]
+fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
+    use crate::library::built_in::Entry;
+    use top_content::{BuiltInId, ContentId, Locator, MediumId, MediumScheme, Profile};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-built-in");
+    let mut app = desktop(&scratch.0.join("config"));
+    let roms = scratch.0.join("cartridges");
+    fs::create_dir(&roms).unwrap();
+    fs::write(roms.join("Loose.md"), synthetic_cartridge()).unwrap();
+
+    let id = BuiltInId::new("test/card-1");
+    let entry = Entry {
+        id,
+        name: "library-first-run-heading",
+        names: &[],
+        box_contents: None,
+        content: ContentId {
+            profile: Profile::from_key("atari.2600").unwrap(),
+            media: vec![MediumId {
+                role: "card".into(),
+                scheme: MediumScheme::Fingerprint,
+                digest: [7; 32],
+                size: 64,
+            }],
+        },
+        key: "test-card-1".into(),
+        start: start_test_card,
+    };
+    app.library.add_built_in(vec![entry.clone()]);
+    app.library.add_built_in(vec![entry.clone()]);
+    app.publish_library();
+    let [(row, _)] = app.library.built_in() else {
+        panic!("one row for one title");
+    };
+    let row = *row;
+    assert_eq!(app.library.locator_of(row), Some(Locator::BuiltIn(id)));
+    assert!(app.library.source_of(row).is_none());
+
+    app.toggle_favourite(row);
+    app.library_meta.played(&Locator::BuiltIn(id), 1_734_567_890);
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    app.publish_library();
+
+    assert_eq!(app.library.listed().len(), 1);
+    assert_ne!(app.library.listed()[0].0, row);
+    let game = app.shell.library.tv_game(row).expect("still listed");
+    assert_eq!(game.title, "Add a folder with your games");
+    assert_eq!(game.catalogue_system, System::Atari2600);
+    assert!(game.favourite && game.details.built_in);
+    assert!(game.last_played.is_some());
+    assert_eq!(
+        (game.size_bytes, game.sha1, game.details.file.as_deref()),
+        (None, None, None)
+    );
+
+    // A title added after a file has an id of its own as well.
+    let file = app.library.listed()[0].0;
+    app.library.add_built_in(vec![Entry {
+        id: BuiltInId::new("test/card-2"),
+        key: "test-card-2".into(),
+        start: refuse_test_card,
+        ..entry
+    }]);
+    let second = app.library.built_in()[1].0;
+    assert!(second != row && second != file);
+    assert_eq!(app.library.listed()[0].0, file);
+
+    // Step 5: it starts like any other row, under its own name.
+    let title = "Add a folder with your games";
+    let start = |app: &mut Desktop, id| {
+        app.launch(id);
+        assert_eq!(app.launch_pending().unwrap().title, title);
+        wait_for("the title of the build", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+    };
+    start(&mut app, row);
+    assert!(app.dialog.is_none());
+    let running = app.game.as_ref().expect("the title runs");
+    assert_eq!(running.locator, Locator::BuiltIn(id));
+    assert_eq!(running.title, title);
+    let launched = running.id;
+    app.publish_library();
+    let game = app.shell.library.tv_game(row).unwrap();
+    let played = game.last_played.as_ref().unwrap().unix_seconds;
+    assert!(played > 1_734_567_890, "{played}");
+
+    // What stages the running game again needs no file either.
+    let again = app.restage(app.game.as_ref().unwrap()).unwrap();
+    assert_eq!(again.locator, Locator::BuiltIn(id));
+    // A command about a file finds none and does nothing.
+    assert!(app.patch_target(None).is_none());
+    assert!(app.game.as_ref().unwrap().report_log().is_none());
+
+    // A refusal names the title, keeps the running game and offers no file.
+    start(&mut app, second);
+    let dialog = app.dialog.take().expect("the refusal is shown");
+    assert!(dialog.missing_file.is_none() && dialog.find_disc.is_none());
+    assert_eq!(app.game.as_ref().unwrap().id, launched);
+    app.close().unwrap();
+}
+
+/// The start of the program lists every title of the build, and a scan keeps
+/// them beside the files.
+#[test]
+fn the_titles_of_the_build_are_listed_from_the_start() {
+    let scratch = Scratch::new("library-as-started");
+    let mut app = desktop_as_started(&scratch.0.join("config"), SdlInput::default());
+    let declared: Vec<_> = crate::library::built_in::entries()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    let listed = |app: &Desktop| {
+        app.library
+            .built_in()
+            .iter()
+            .map(|(row, entry)| {
+                assert!(app.shell.library.tv_game(*row).is_some());
+                entry.id
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(!declared.is_empty());
+    assert_eq!(listed(&app), declared);
+
+    let roms = scratch.0.join("cartridges");
+    fs::create_dir(&roms).unwrap();
+    fs::write(roms.join("Loose.md"), synthetic_cartridge()).unwrap();
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    assert_eq!(listed(&app), declared);
+    let [(file, _)] = app.library.listed()[..] else {
+        panic!("one file");
+    };
+    assert!(app.shell.library.tv_game(file).is_some());
+}
+
+/// ADR-0066 step 5: the cards of the Odyssey start from the library with no
+/// folder of games. Each keeps its own states and refuses those of another.
+#[test]
+fn an_odyssey_card_starts_from_the_library_and_keeps_its_states() {
+    use top_content::{Family, Locator};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-odyssey");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.library.add_built_in(crate::launch::odyssey::entries());
+    app.publish_library();
+    let cards: Vec<_> = app.library.built_in().to_vec();
+    assert_eq!(cards.len(), 12);
+    let start = |app: &mut Desktop, card: usize| {
+        app.launch(cards[card].0);
+        wait_for("the card", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.dialog.is_none());
+        let running = game(app);
+        assert_eq!(running.locator, Locator::BuiltIn(cards[card].1.id));
+        assert_eq!(running.family, Family::Odyssey);
+        assert_eq!(running.key, cards[card].1.key);
+        command(&mut running.core, Command::Pause);
+        command(&mut running.core, Command::RunField);
+    };
+    let slot = SlotNumber::default();
+
+    start(&mut app, 0);
+    let row = app.shell.library.tv_game(cards[0].0).unwrap();
+    assert_eq!(row.catalogue_system, System::Odyssey);
+    assert_eq!(row.title, "Card 01: Table Tennis");
+    let contents = row.details.box_contents.as_deref();
+    assert_eq!(contents, Some("Table Tennis: nothing else."));
+    let first = game(&mut app).slot_path(slot);
+    let saved = game(&mut app).core.runtime.status().cut;
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the saved slot of card 1", || {
+        pump(&mut app);
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    assert!(first.is_file());
+    app.close().unwrap();
+
+    // Another card has slots of its own, and a state of card 1 put there by
+    // hand is refused.
+    start(&mut app, 1);
+    let second = game(&mut app).slot_path(slot);
+    assert_ne!(first, second);
+    assert!(game(&mut app).slots[slot.index()].is_none());
+    app.close().unwrap();
+    fs::copy(&first, &second).unwrap();
+    start(&mut app, 1);
+    let before = settle(&mut app);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    pump(&mut app);
+    assert_eq!(state(&mut game(&mut app).core), before.0);
+    app.close().unwrap();
+
+    start(&mut app, 0);
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    assert_ne!(game(&mut app).core.runtime.status().cut, saved);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the loaded state of card 1", || {
+        game(&mut app).core.runtime.status().cut == saved
+    });
+    app.close().unwrap();
+}
+
+#[test]
+fn xegs_entries_follow_the_library_system_filter() {
+    use top_content::Locator;
+    use top_ui::game_list::{System, ViewMode};
+
+    let scratch = Scratch::new("library-xegs-filter");
+    let mut app = desktop_as_started(&scratch.0.join("config"), SdlInput::default());
+    let roms = scratch.0.join("cartridges");
+    fs::create_dir(&roms).unwrap();
+    write(&roms, "Loose.md", &synthetic_cartridge());
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+
+    app.shell.library.view.mode = ViewMode::Table;
+    app.shell.library.view.system = System::Atari8Bit;
+    pass(&mut app, Vec::new());
+    let mut shown: Vec<_> = app
+        .shell
+        .library
+        .visible_games()
+        .iter()
+        .filter_map(|&row| {
+            let game = app.shell.library.tv_game(row)?;
+            assert_eq!(game.catalogue_system, System::Atari8Bit);
+            assert!(game.details.built_in && game.details.file.is_none());
+            assert!(game.sha1.is_none() && game.size_bytes.is_none());
+            match app.library.locator_of(row)? {
+                Locator::BuiltIn(id) => Some(id.as_str()),
+                Locator::File(_) => None,
+            }
+        })
+        .collect();
+    shown.sort_unstable();
+    assert_eq!(shown, ["a8/basic", "a8/built-in-game"]);
+
+    app.shell.library.view.system = System::MegaDrive;
+    pass(&mut app, Vec::new());
+    for &row in app.shell.library.visible_games() {
+        assert_ne!(
+            app.shell.library.tv_game(row).unwrap().catalogue_system,
+            System::Atari8Bit
+        );
+    }
+}
+
+#[test]
+fn old_xegs_play_records_open_their_built_in_rows() {
+    use crate::launch::a8::{BASIC_ID, BUILT_IN_GAME_ID};
+    use top_content::Locator;
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-xegs-migrate");
+    let root = scratch.0.join("config");
+    fs::create_dir(&root).unwrap();
+    let meta = write(
+        &root,
+        super::library_meta::FILE,
+        br#"
+[games."Atari XEGS (built-in game)"]
+played = 1734567890
+
+[games."Atari XEGS (BASIC)"]
+added = 1734560000
+played = 1734567891
+favourite = true
+
+[builtin."a8/basic"]
+added = 1734560001
+played = 1734567892
+"#,
+    );
+    let mut app = desktop_as_started(&root, SdlInput::default());
+    let cart = write(&scratch.0, "Loose.md", &synthetic_cartridge());
+    app.open(&cart).unwrap();
+    let running = game(&mut app).id;
+
+    for (id, played, favourite) in [
+        (BUILT_IN_GAME_ID, 1_734_567_890, false),
+        (BASIC_ID, 1_734_567_892, true),
+    ] {
+        let (row, entry) = app
+            .library
+            .built_in()
+            .iter()
+            .find(|(_, entry)| entry.id == id)
+            .unwrap();
+        let row = *row;
+        let title = app.bridge.locale().t(entry.name);
+        let listed = app.shell.library.tv_game(row).unwrap();
+        assert_eq!(listed.last_played.as_ref().unwrap().unix_seconds, played);
+        assert_eq!(listed.favourite, favourite);
+        if favourite {
+            assert_eq!(listed.date_added, Some(1_734_560_000));
+        }
+
+        app.launch(row);
+        assert_eq!(
+            app.loading.as_ref().unwrap().locator(),
+            &Locator::BuiltIn(id)
+        );
+        wait_for("the XEGS firmware check", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        let failure = app.dialog.take().unwrap().failure.unwrap();
+        assert_eq!(failure.game.as_deref(), Some(title.as_str()));
+        assert_eq!(failure.problem.firmware_system, Some(System::Atari8Bit));
+        assert_eq!(game(&mut app).id, running);
+    }
+
+    let stored: toml::Value = toml::from_str(&fs::read_to_string(meta).unwrap()).unwrap();
+    let games = stored["games"].as_table().unwrap();
+    assert!(!games.contains_key("Atari XEGS (built-in game)"));
+    assert!(!games.contains_key("Atari XEGS (BASIC)"));
+    assert_eq!(
+        stored["builtin"]["a8/built-in-game"]["played"].as_integer(),
+        Some(1_734_567_890)
+    );
+    assert_eq!(
+        stored["builtin"]["a8/basic"]["favourite"].as_bool(),
+        Some(true)
+    );
+    app.close().unwrap();
+}
+
+/// SPEED and CENTER are on screen for every card. The rifle is plugged in for
+/// the two cards of its games.
+#[test]
+fn a_card_starts_with_its_knobs_on_screen_and_its_rifle() {
+    use top_host_api::DevicePath;
+    use top_ui::console_panel::{ConsoleAction, ConsoleLevel};
+
+    let scratch = Scratch::new("library-odyssey-console");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.library.add_built_in(crate::launch::odyssey::entries());
+    app.publish_library();
+    let cards: Vec<_> = app.library.built_in().iter().map(|card| card.0).collect();
+    let shown = |app: &Desktop| -> Vec<(&'static str, i32)> {
+        let rows = app.console_rows();
+        assert!(rows.iter().all(|row| {
+            row.path == DevicePath::CONSOLE
+                && row.level
+                    == ConsoleLevel::Knob {
+                        low: 0,
+                        high: 65_535,
+                    }
+        }));
+        rows.iter().map(|row| (row.control, row.value)).collect()
+    };
+    for (card, rifle) in [(0, false), (8, true), (9, true)] {
+        app.launch(cards[card]);
+        wait_for("the card", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.dialog.is_none());
+        command(&mut game(&mut app).core, Command::Pause);
+        command(&mut game(&mut app).core, Command::RunField);
+        let ports = game(&mut app).core.runtime.status().ports;
+        assert_eq!(ports.levels(DevicePath::port(2)).is_some(), rifle);
+        assert_eq!(shown(&app).len(), 2);
+
+        app.handle_console_panel(vec![
+            ConsoleAction::Set {
+                path: DevicePath::CONSOLE,
+                control: "speed",
+                value: 60_000,
+            },
+            ConsoleAction::Set {
+                path: DevicePath::CONSOLE,
+                control: "center",
+                value: 1_234,
+            },
+        ]);
+        command(&mut game(&mut app).core, Command::RunField);
+        assert_eq!(shown(&app), [("speed", 60_000), ("center", 1_234)]);
+        app.close().unwrap();
+    }
+}
+
+/// The games in the firmware of the Channel F start from the library with an
+/// empty slot. Their states are not those of a cartridge.
+#[test]
+fn the_channel_f_starts_from_the_library_with_an_empty_slot() {
+    use crate::launch::channelf;
+    use top_content::{Family, Locator};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-channelf");
+    let mut app = desktop(&scratch.0.join("config"));
+    let mut entries = channelf::entries();
+    entries[0].start = channelf::tests::start_authored;
+    app.library.add_built_in(entries);
+    app.publish_library();
+    assert_eq!(app.library.built_in().len(), 1);
+    let (row, entry) = app.library.built_in()[0].clone();
+    let listed = app.shell.library.tv_game(row).unwrap();
+    assert_eq!(listed.catalogue_system, System::Channelf);
+    assert_eq!(listed.title, app.bridge.locale().t(entry.name));
+    let start = |app: &mut Desktop| {
+        app.launch(row);
+        wait_for("the Channel F", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.dialog.is_none());
+        let running = game(app);
+        assert_eq!(running.locator, Locator::BuiltIn(entry.id));
+        assert_eq!(running.family, Family::Channelf);
+        assert_eq!(running.key, entry.key);
+        command(&mut running.core, Command::Pause);
+        command(&mut running.core, Command::RunField);
+    };
+    start(&mut app);
+    let slot = SlotNumber::default();
+    let path = game(&mut app).slot_path(slot);
+    assert_eq!(path.file_name().unwrap(), "channelf-empty.slot1.state");
+    let saved = game(&mut app).core.runtime.status().cut;
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the saved slot", || {
+        pump(&mut app);
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    app.close().unwrap();
+    assert_eq!(app.game_system(&entry.key), Some(System::Channelf));
+
+    // A cartridge has slots of its own and refuses a state of the empty slot.
+    let cart = write(&scratch.0, "cart.chf", &[0x2b; 0x800]);
+    let staged = channelf::tests::stage_authored(&app.config.settings, &app.folders, &cart);
+    app.finish_open(staged).unwrap();
+    let other = game(&mut app).slot_path(slot);
+    assert_ne!(other, path);
+    fs::copy(&path, &other).unwrap();
+    let before = settle(&mut app);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    pump(&mut app);
+    assert_eq!(state(&mut game(&mut app).core), before.0);
+    app.close().unwrap();
+
+    start(&mut app);
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    assert_ne!(game(&mut app).core.runtime.status().cut, saved);
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("the loaded state", || {
+        game(&mut app).core.runtime.status().cut == saved
+    });
+    app.close().unwrap();
+}
+
+/// The Channel F waits for a button of its case. The window presses them, and
+/// the status bar names them until the player has started a game.
+#[test]
+fn the_channel_f_names_and_presses_the_buttons_of_its_case() {
+    use crate::launch::channelf;
+    use top_host_api::DevicePath;
+    use top_runtime::input::Button;
+    use top_ui::console_panel::{ConsoleAction, ConsoleLevel};
+
+    let scratch = Scratch::new("console-buttons-channelf");
+    let mut app = desktop(&scratch.0.join("config"));
+    let mut entries = channelf::entries();
+    entries[0].start = channelf::tests::start_authored;
+    app.library.add_built_in(entries);
+    app.publish_library();
+    let (row, _) = app.library.built_in()[0].clone();
+    app.launch(row);
+    wait_for("the Channel F", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    command(&mut game(&mut app).core, Command::Pause);
+    let step = |app: &mut Desktop| {
+        command(&mut game(app).core, Command::RunField);
+    };
+    step(&mut app);
+
+    let rows = app.console_rows();
+    let controls: Vec<_> = rows.iter().map(|row| row.control).collect();
+    assert_eq!(controls, ["time", "mode", "hold", "start", "reset"]);
+    assert!(rows.iter().all(|row| {
+        row.level == ConsoleLevel::Button && row.path == DevicePath::CONSOLE && row.value == 0
+    }));
+    let pad = crate::library::pad_label(0, Button::Start);
+    assert!(rows[3].sources.contains(&pad), "{}", rows[3].sources);
+    assert_eq!(rows[4].sources, "", "reset has no default");
+
+    // The controls on the case, each with its key.
+    let named = app.start_buttons().unwrap();
+    let key = top_platform_sdl::key_label(0x1a);
+    assert!(named.starts_with("Time (1): "), "{named}");
+    assert!(named.contains(&format!("Mode (2): {key}")), "{named}");
+    assert!(!named.contains("Reset"), "{named}");
+
+    // A click is down for a few fields and comes back by itself.
+    app.handle_console_panel(vec![ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control: "time",
+        value: 1,
+    }]);
+    let mut down = 0;
+    for _ in 0..8 {
+        step(&mut app);
+        down += app.console_rows()[0].value;
+        assert!(app.start_buttons().is_some(), "it asks for several buttons");
+    }
+    assert_eq!(down, 4);
+
+    app.close().unwrap();
+}
+
+/// A card has no file to read, so its settings open before it ever ran.
+#[test]
+fn the_settings_of_a_card_open_from_the_library() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("library-odyssey-settings");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.library.add_built_in(crate::launch::odyssey::entries());
+    let (id, card) = app.library.built_in()[2].clone();
+    let input = top_ui::UiInput {
+        size: [400, 300],
+        scale: 1.,
+        time: 0.,
+        focused: true,
+    };
+    let mut opener = None;
+    let mut frame = UiBridge::default().run(input, [], |ui| {
+        opener = Some(ui.button("Game settings"));
+    });
+    frame.textures.clear();
+    app.open_library_settings(id, &opener.unwrap());
+
+    let key = card.key;
+    assert_eq!(app.settings_window.game(), Some(key.as_str()));
+    assert_eq!(app.game_system(&key), Some(System::Odyssey));
+    assert_eq!(app.selected_settings_system(), Some(System::Odyssey));
+    let page = app.controls_page();
+    let ports: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
+    assert_eq!(ports, ["Player 1", "Player 2", "Accessory jack", "Console"]);
+    pass(&mut app, Vec::new());
+    let (frame, _) = pass(&mut app, Vec::new());
+    let title = app.bridge.locale().t(card.name);
+    assert!(shows(&frame, &format!("{title} · Odyssey")));
+}
+
+/// ADR-0066 step 11: one dump with three names shows the one of the console it
+/// is set to, and its key stays.
+#[test]
+fn a_dump_shows_the_name_of_the_region_of_its_console() {
+    use top_runtime::launch::odyssey2::ODYSSEY2_MODEL_KEY;
+    use top_ui::{
+        game_list::{DatabaseGame, NameRegion, RegionName},
+        settings::{ApplySetting, FolderEdit, SettingsChange},
+    };
+
+    let scratch = Scratch::new("library-names-by-region");
+    let root = scratch.0.join("config");
+    let roms = scratch.0.join("cartridges");
+    fs::create_dir(&roms).unwrap();
+    let dump = vec![0; 2048];
+    write(&roms, "my-file.o2", &dump);
+    let mut app = desktop(&root);
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    let id = app.library.listed()[0].0;
+    wait_for("the hash", || {
+        app.poll_library_data();
+        app.library_data.local(id).is_some()
+    });
+    let local = app.library_data.local(id).unwrap();
+    assert_eq!(*local.save_key, *crate::game_key(&dump));
+    let name = |region, name: &str| RegionName {
+        region,
+        name: name.into(),
+    };
+    let record = DatabaseGame {
+        names: vec![
+            name(NameRegion::Usa, "Name One"),
+            name(NameRegion::Europe, "Name Two"),
+            name(NameRegion::Brazil, "Nome Três"),
+        ],
+        ..DatabaseGame::default()
+    };
+    let records = [(local.hashes.sha1, record)].into();
+    app.shell.library.set_database_system("odyssey2", records);
+
+    let title = |app: &mut Desktop| {
+        drop(pass(app, Vec::new()));
+        app.shell.library.tv_game(id).unwrap().title.clone()
+    };
+    assert_eq!(title(&mut app), "Name One");
+    let set = |app: &mut Desktop, game: Option<&str>, value: &str| {
+        app.apply(SettingsChange {
+            game: game.map(str::to_owned),
+            key: ODYSSEY2_MODEL_KEY.into(),
+            value: Some(value.into()),
+            apply: ApplySetting::Stored,
+        })
+        .unwrap();
+    };
+    // France has no name here, so the next region of the C52 gives it.
+    for (model, shown) in [
+        ("g7000", "Name Two"),
+        ("brazil", "Nome Três"),
+        ("c52", "Name Two"),
+    ] {
+        set(&mut app, None, model);
+        assert_eq!(title(&mut app), shown, "{model}");
+    }
+    // The console of the game itself comes before the one for every game.
+    set(&mut app, Some(&local.save_key), "brazil");
+    assert_eq!(title(&mut app), "Nome Três");
+
+    app.folder_edit(FolderEdit::DatabaseNames(false), &[]);
+    assert_eq!(title(&mut app), "my-file");
+    assert!(app.library_folders_page().own_titles);
+    drop(app);
+    let app = desktop(&root);
+    assert!(app.library_folders_page().own_titles);
 }

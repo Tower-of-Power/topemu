@@ -2136,7 +2136,10 @@ fn pier_solar_bank_windows_and_control_strobes() {
     assert_eq!(value(&cart, 5 * WINDOW + 0x1234), 0xb6);
     assert_eq!(value(&cart, 6 * WINDOW), 2);
     assert_eq!(value(&cart, 7 * WINDOW), 1);
-    byte(&mut cart, 0xa1_3007, 0x21);
+    // A selector has four bits, and bank 15 is outside this image.
+    byte(&mut cart, 0xa1_3007, 0x23);
+    assert_eq!(value(&cart, 7 * WINDOW), 3);
+    byte(&mut cart, 0xa1_3007, 0x2f);
     assert_eq!(read(&cart, 7 * WINDOW, Size::Word).mask, 0);
     byte(&mut cart, 0xa1_3001, 1);
     byte(&mut cart, 0xa1_3005, 3);

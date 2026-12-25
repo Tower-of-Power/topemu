@@ -4,12 +4,12 @@
 //! # Register / port map
 //!
 //! The address bus has 27 lines: address bits 31..27 are ignored, and bits
-//! 26..24 select a region (`doc-verified` \[1]).
+//! 26..24 select a region \[1].
 //!
 //! | Range | Region | Repeat inside the region |
 //! |---|---|---|
 //! | `0x0000_0000–0x00FF_FFFF` | VIP | every `0x8_0000` |
-//! | `0x0100_0000–0x01FF_FFFF` | VSU | every `0x800` (`doc-recalled`) |
+//! | `0x0100_0000–0x01FF_FFFF` | VSU | every `0x800` |
 //! | `0x0200_0000–0x02FF_FFFF` | board registers | every `0x40` |
 //! | `0x0300_0000–0x03FF_FFFF` | unmapped: reads zero, writes ignored | — |
 //! | `0x0400_0000–0x04FF_FFFF` | game pak expansion | pak-defined |
@@ -18,7 +18,7 @@
 //! | `0x0700_0000–0x07FF_FFFF` | game pak ROM | every ROM size |
 //!
 //! Board registers are one byte, four bytes apart, and answer any access
-//! width (`doc-verified`):
+//! width:
 //!
 //! | Offset | Name | Unit |
 //! |---|---|---|
@@ -36,13 +36,14 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Interrupt levels** (`doc-verified`): game pad 0, timer 1, game pak
+//! 1. **Interrupt levels** \[1]: game pad 0, timer 1, game pak
 //!    2, link 3, VIP 4. The highest level wins. The handler of level `n`
 //!    is `0xFFFF_FE00 + 0x10·n` and its exception code is
 //!    `0xFE00 + 0x10·n`.
 //! 2. **Wait control.** WCR bit 0 (ROM1W) and bit 1 (EXP1W) select one
 //!    wait when set and two when clear, for ROM and for the expansion
-//!    area (`doc-recalled`). The cycle counts the waits add are U-4121.
+//!    area, and the unused bits read as set. The machine decides what they
+//!    cost: nothing in this revision (U-4121).
 //!
 //! # References
 //!
@@ -192,7 +193,7 @@ impl Requests {
 }
 
 /// WCR: the wait settings of the ROM and expansion areas (behaviour 2).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WaitControl {
     /// Bit 0 ROM1W, bit 1 EXP1W.
     pub bits: u8,
@@ -203,6 +204,12 @@ top_state::pod_struct!(WaitControl {
 });
 
 impl WaitControl {
+    /// WCR as it reads: the six unused bits are set.
+    #[must_use]
+    pub const fn read(self) -> u8 {
+        self.bits | 0xfc
+    }
+
     /// Waits of a game pak ROM access.
     #[must_use]
     pub const fn rom_waits(self) -> u8 {

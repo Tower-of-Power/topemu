@@ -177,7 +177,7 @@ fn a_mode1_sector_is_framed_for_its_position() {
         assert_eq!(new.raw[16..2064], user[at..at + PAYLOAD]);
         // Sync, address, mode, EDC and ECC.
         assert_eq!(
-            coding::header_anomaly(&new.raw, lba + PROGRAM).unwrap(),
+            coding::header_anomaly(&new.raw, lba + PROGRAM, false).unwrap(),
             None
         );
     }
@@ -207,6 +207,14 @@ fn the_result_is_the_disc_an_image_with_those_sectors_holds() {
     assert_eq!(result.data_track_raw_sha1(), None);
     // The hashes are published to the core as well.
     assert_eq!(result.toc().fingerprint(), Some(patched.fingerprint()));
+
+    // The copy flag of the second track reaches the core.
+    for disc in [&patched, &result] {
+        assert_eq!(
+            [0, 1].map(|track| disc.toc().control(track)),
+            [Some(4), Some(2)]
+        );
+    }
 
     // Two computes agree, and so does a resident import.
     assert_eq!(
@@ -566,8 +574,7 @@ fn without_packs_the_media_is_untouched() {
     assert_eq!((identity(&disc), disc.toc().sectors().as_ptr()), before);
 }
 
-/// The authored disc of `testroms/mcd/DISC.md`. The importer has no Mode 2
-/// track type, so the XA track is declared `MODE1/2352`, which keeps its bytes.
+/// The authored disc of `testroms/mcd/DISC.md`.
 #[test]
 fn the_authored_disc_takes_mode1_xa_and_audio_sectors() {
     let dir = tempfile::tempdir().unwrap();
@@ -580,9 +587,7 @@ fn the_authored_disc_takes_mode1_xa_and_audio_sectors() {
         .status()
         .unwrap();
     assert!(status.success());
-    let sheet = fs::read_to_string(out.join("fixture.cue")).unwrap();
-    let cue = out.join("disc.cue");
-    fs::write(&cue, sheet.replace("MODE2/2352", "MODE1/2352")).unwrap();
+    let cue = out.join("fixture.cue");
     let fixture = Fixture { dir, cue };
 
     let base = fixture.disc();
@@ -597,7 +602,7 @@ fn the_authored_disc_takes_mode1_xa_and_audio_sectors() {
     let result = fixture.lay(&tables, files).unwrap();
     assert_eq!(frame(&result, 3).raw[16..2064], user);
     assert_eq!(
-        coding::header_anomaly(&frame(&result, 3).raw, 153).unwrap(),
+        coding::header_anomaly(&frame(&result, 3).raw, 153, false).unwrap(),
         None
     );
     assert_eq!(frame(&result, 9).raw, xa);

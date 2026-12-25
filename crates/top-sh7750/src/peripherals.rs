@@ -11,7 +11,7 @@
 //! `0xFF000000–0xFFFFFFFF`. The same registers answer in area 7 at
 //! `0x1F000000–0x1FFFFFFF` when that address is reached through the MMU
 //! (\[2] MMU chapter; medium). This module is a map: constants and bit-field
-//! masks. No register behaviour is implemented here yet.
+//! masks. The behaviour is in the module of each block.
 //!
 //! # Register map
 //!
@@ -63,7 +63,7 @@
 //! 3. **DMAC (Official · \[2] DMAC chapter; high for the layout).** Four
 //!    channels. CHCR: SSA 31:29, STC 28, DSA 27:25, DTC 24, DS 19, RL 18, AM
 //!    17, AL 16, DM 15:14, SM 13:12, RS 11:8, TM 7, TS 6:4, IE 2, TE 1, DE 0.
-//!    DMAOR: DDT 15, PR 9:8, NMIF 2, AE 1, DME 0. The console uses channel 2
+//!    DMAOR: DDT 15, PR 9:8, AE 2, NMIF 1, DME 0. The console uses channel 2
 //!    in on-demand data transfer mode for the graphics chip and the system
 //!    bus DMA (\[3]; medium): that wiring belongs to the board crate.
 //! 4. **MMUCR (Official · \[2] MMU chapter; high).** LRUI 31:26, URB 23:18,
@@ -83,10 +83,9 @@
 //! # Known unknowns
 //!
 //! - U-5203 — the version register value and SH7091 differences.
-//! - Which of the P4 registers answer through the area 7 mirror with the
-//!   MMU off (the manual restricts area 7 access; not transcribed).
-//! - Reset values of the BSC and CPG registers on the console (pin-strapped
-//!   mode pins decide FRQCR; board crate).
+//! - U-5211 — what area 7 does without the MMU, and accesses of a wrong size.
+//! - The levels of the mode pins on the console, which decide the reset values
+//!   of FRQCR, BCR1 and BCR2 (board crate).
 //!
 //! # References
 //!
@@ -94,6 +93,7 @@
 //! address appendix, and the MMU, cache, exception, INTC, BSC, DMAC, CPG,
 //! RTC, TMU, SCI, SCIF, UBC and H-UDI chapters.
 #![allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+use top_state::pod_struct;
 
 /// First address of the on-chip register window in P4.
 pub const P4_REGISTERS: u32 = 0xFF00_0000;
@@ -270,10 +270,10 @@ pub mod dmac {
 
     /// DMAOR: master enable.
     pub const DMAOR_DME: u32 = 1 << 0;
-    /// DMAOR: address error flag.
-    pub const DMAOR_AE: u32 = 1 << 1;
     /// DMAOR: NMI flag.
-    pub const DMAOR_NMIF: u32 = 1 << 2;
+    pub const DMAOR_NMIF: u32 = 1 << 1;
+    /// DMAOR: address error flag.
+    pub const DMAOR_AE: u32 = 1 << 2;
     /// DMAOR: priority mode, two bits.
     pub const DMAOR_PR: u32 = 0x3 << 8;
     /// DMAOR: on-demand data transfer mode.
@@ -458,7 +458,7 @@ pub const fn store_queue_word(address: u32) -> usize {
 /// External address of the 32-byte block that PREF on `address` writes with
 /// the MMU off: QACR area bits in 28:26, address bits 25:5, low five bits
 /// zero. `qacr` is QACR0 or QACR1 as [`store_queue_index`] selects. With
-/// the MMU on the upper bits come from the UTLB instead (not modelled).
+/// the MMU on the upper bits come from the UTLB instead ([`crate::mmu`]).
 #[must_use]
 pub const fn store_queue_target(address: u32, qacr: u32) -> u32 {
     ((qacr & ccn::QACR_AREA) << 24) | (address & 0x03FF_FFE0)
@@ -469,6 +469,9 @@ pub const fn store_queue_target(address: u32, qacr: u32) -> u32 {
 pub struct StoreQueues {
     pub sq: [[u32; 8]; 2],
 }
+pod_struct!(StoreQueues {
+    1 => sq: [[u32; 8]; 2],
+});
 
 impl StoreQueues {
     /// Empty queues. The content after reset is undefined; zero is a
@@ -481,6 +484,17 @@ impl StoreQueues {
     /// A longword write into the queue area.
     pub const fn write(&mut self, address: u32, value: u32) {
         self.sq[store_queue_index(address)][store_queue_word(address)] = value;
+    }
+
+    /// The 32 bytes of the queue that `address` selects.
+    #[must_use]
+    pub fn block(&self, address: u32) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        let words = &self.sq[store_queue_index(address)];
+        for (bytes, word) in bytes.chunks_exact_mut(4).zip(words) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
     }
 }
 

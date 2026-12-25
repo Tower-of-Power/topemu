@@ -288,7 +288,7 @@ impl Firmware {
                 Some("4f87982b6e16072e58a5653a3f763c8b4b3bffcc"),
             ),
             Console::Open => ("explicit open replacement", None),
-            Console::TopEmu => ("TopEmu open boot ROM", Some(OPEN_BOOT_SHA1)),
+            Console::TopEmu => ("TopEmu open boot ROM, version 2", Some(OPEN_BOOT_SHA1)),
         };
         let bundled =
             (console == Console::TopEmu && console_bytes.is_none()).then(open_boot::image);

@@ -613,9 +613,9 @@
 //! runtime captures and zero compatibility hacks. `snes9x` was reserved for
 //! black-box comparison only; no `snes9x` observation was collected in this
 //! pass. No vendor source was opened, and zero firmware or ROM bytes were
-//! inspected or copied. **Per `docs/process/CLEAN-ROOM.md` and Epic #651,
-//! `gemini-4-neon` is excluded from implementing `#939` (`X8-SNES-ST018`) or
-//! any ST018/ARMv3 code derived from this specification.**
+//! inspected or copied. Per `docs/process/CLEAN-ROOM.md`,
+//! `gemini-4-neon` may also implement `#939` (`X8-SNES-ST018`) and
+//! any ST018/ARMv3 code derived from this specification.
 //!
 //! ## Fixture list
 //!

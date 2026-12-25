@@ -11,12 +11,25 @@ filed_from: "[RSP specification](../../crates/top-rsp/src/lib.rs) (family plan, 
 
 ## What is known
 
-The RSP has a short pipeline, and the documentation has a section on it. Its contents were not re-read.
+The N64brew wiki page *Reality Signal Processor/CPU Pipeline* (read
+2026-12-24, community documentation) gives the register latencies, the branch
+clock, the wait of a store after a load, and the rules for pairs of
+instructions, with an example of each.
+
+It does not say whether a branch that is not taken loses a clock, whether an
+instruction waits for the earlier write of a register that it only writes,
+whether the control registers have a latency, or what the main processor sees
+of the pipeline.
 
 ## Current code path
 
-No execution or timing exists yet in `top-rsp`.
+`crates/top-rsp/src/timing.rs` follows the page. It assumes that a branch that
+is not taken loses no clock, that only reads wait, and that the control
+registers have no latency. A halt takes effect between two instructions.
+In the machine the core starts at the next RCP clock, and a transfer moves all
+its bytes at the end of its time.
 
 ## How to settle
 
-Ticket R-SPEC-RSP re-reads the pipeline section; plan ticket RSP-14 implements the result.
+A program on the console that reads `DP_CLOCK` around each case. The optional
+timing tests of the system test suite cover the main processor's side.

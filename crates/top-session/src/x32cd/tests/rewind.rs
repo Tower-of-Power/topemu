@@ -5,7 +5,7 @@ use crate::{
     NativeSession, SaveWrite, WriteAck,
     cd_rewind::{
         FieldPicture,
-        tests::{self as cases, Rewinds, boot_program},
+        tests::{self as cases, Rewinds, boot_program, fault_program},
     },
 };
 use alloc::vec::Vec;
@@ -30,6 +30,11 @@ impl Rewinds for NativeSession<S32xCd> {
     fn load(&mut self, slot: &[u8]) {
         self.load_slot(slot).unwrap();
     }
+}
+
+#[test]
+fn x32cd_fault_leaves_the_history() {
+    cases::fault_leaves_the_history(|| with_program(CdRegion::Usa, [7, 8], &fault_program(), None));
 }
 
 #[test]

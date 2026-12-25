@@ -41,6 +41,11 @@ pub struct General {
     pub control: u8,
 }
 
+/// Processor clocks before the first word of a transfer of the general unit.
+pub const SETUP_CLOCKS: u32 = 5;
+/// Processor clocks of a word of it.
+pub const WORD_CLOCKS: u32 = 2;
+
 impl General {
     /// Words still to copy.
     #[must_use]
@@ -52,7 +57,11 @@ impl General {
     /// and nothing for an empty or refused transfer.
     #[must_use]
     pub const fn cost(words: u16) -> u32 {
-        if words == 0 { 0 } else { 5 + 2 * words as u32 }
+        if words == 0 {
+            0
+        } else {
+            SETUP_CLOCKS + WORD_CLOCKS * words as u32
+        }
     }
 }
 
@@ -74,7 +83,8 @@ pub enum SoundTarget {
 pub const SOUND_DIVISORS: [u8; 4] = [6, 4, 2, 1];
 /// Sound DMA runs once per window of this many processor clocks.
 pub const SOUND_WINDOW: u32 = 128;
-/// Clock inside the window at which a sound DMA transfer starts.
+/// Clock of the window, counted from one, at which a sound DMA transfer
+/// starts.
 pub const SOUND_PHASE: u32 = 117;
 
 impl SoundControl {
@@ -117,7 +127,7 @@ impl SoundControl {
 
 /// Sound DMA: byte copy to channel 2 or Hyper Voice. Any source works; a slow
 /// one makes the transfer longer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Sound {
     /// Running 20-bit source.
     #[id(1)]
@@ -134,9 +144,104 @@ pub struct Sound {
     /// Port `0x52`.
     #[id(5)]
     pub control: u8,
+    /// Sample windows to wait before the next transfer.
+    #[id(6)]
+    pub timer: u8,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
 }
 
 impl Sound {
+    /// Stopped, every port at zero.
+    pub const POWER_ON: Self = Self {
+        source: 0,
+        length: 0,
+        source_shadow: 0,
+        length_shadow: 0,
+        control: 0,
+        timer: 0,
+    };
+}
+
+/// `single-source (Mesen2)` for the turn of the unit and the port values:
+/// `ref: Mesen2@b9fa69dd:Core/WS/WsDmaController.cpp:51-97`,
+/// `ref: Mesen2@b9fa69dd:Core/WS/WsDmaController.cpp:145-195`.
+impl Sound {
+    /// Whether the unit can be in this state.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        const LIMIT: u32 = 0x10_0000;
+        self.source < LIMIT
+            && self.length < LIMIT
+            && self.source_shadow < LIMIT
+            && self.length_shadow < LIMIT
+    }
+
+    /// The turn of the unit in a sample window: the address to read when a
+    /// transfer is due. [`Self::transfer`] must follow.
+    pub const fn turn(&mut self) -> Option<u32> {
+        let control = SoundControl(self.control);
+        if !control.enable() {
+            return None;
+        }
+        if self.timer != 0 {
+            self.timer -= 1;
+            return None;
+        }
+        self.timer = control.divisor() - 1;
+        Some(self.source)
+    }
+
+    /// Takes the byte read for the transfer and gives the one to write. The
+    /// unit moves on, and at the end starts over or switches itself off.
+    pub const fn transfer(&mut self, value: u8) -> u8 {
+        let control = SoundControl(self.control);
+        if control.hold() {
+            return 0;
+        }
+        let step = if control.decrement() { 0xF_FFFF } else { 1 };
+        self.source = (self.source + step) & 0xF_FFFF;
+        self.length = self.length.wrapping_sub(1) & 0xF_FFFF;
+        if self.length == 0 {
+            if control.repeat() {
+                self.source = self.source_shadow;
+                self.length = self.length_shadow;
+            } else {
+                self.control &= 0x7F;
+            }
+        }
+        value
+    }
+
+    /// Reads ports `0x4A-0x53`: the running values.
+    #[must_use]
+    pub const fn read(&self, index: u8) -> u8 {
+        match index {
+            0x4A..=0x4C => (self.source >> ((index - 0x4A) * 8)) as u8,
+            0x4E..=0x50 => (self.length >> ((index - 0x4E) * 8)) as u8,
+            0x52 => self.control,
+            _ => 0,
+        }
+    }
+
+    /// Writes ports `0x4A-0x53`. The unit does not start with a length of
+    /// zero.
+    pub fn write(&mut self, index: u8, value: u8) {
+        match index {
+            0x4A..=0x4C => self.write_source(index - 0x4A, value),
+            0x4E..=0x50 => self.write_length(index - 0x4E, value),
+            0x52 => {
+                let start = if self.length == 0 { 0x7F } else { 0xFF };
+                self.control = written(index, value) & start;
+            }
+            _ => {}
+        }
+    }
+
     /// Processor clocks one transfer takes: `6 + n`, `n` being the access
     /// time of the source (normally 1).
     #[must_use]
@@ -162,4 +267,23 @@ impl Sound {
 const fn replace_byte(word: u32, byte: u8, value: u8) -> u32 {
     let shift = (byte as u32 & 3) * 8;
     (word & !(0xFF << shift)) | ((value as u32) << shift)
+}
+
+/// What the chip keeps of a write to a DMA port, `0x40-0x53`: addresses and
+/// the sound length have 20 bits, the general unit moves words, and bits
+/// without a function read zero. `single-source (Mesen2)`:
+/// `ref: Mesen2@b9fa69dd:Core/WS/WsDmaController.cpp:118-195`.
+#[must_use]
+pub const fn written(index: u8, value: u8) -> u8 {
+    value
+        & match index {
+            // Source, destination and length of the general unit: bit 0.
+            0x40 | 0x44 | 0x46 => 0xFE,
+            // Top bytes of the 20-bit values.
+            0x42 | 0x4C | 0x50 => 0x0F,
+            0x48 => 0xC0,
+            0x52 => 0xDF,
+            0x41 | 0x45 | 0x47 | 0x4A | 0x4B | 0x4E | 0x4F => 0xFF,
+            _ => 0,
+        }
 }

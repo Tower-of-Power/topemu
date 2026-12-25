@@ -5,20 +5,22 @@ Research: [README.md](README.md). Scope: WonderSwan, WonderSwan Color and
 SwanCrystal consoles with their cartridges; the Pocket Challenge V2 as an
 optional last step.
 
-No GitHub issue exists yet for the tickets below; the architecture guardian
-creates the epic and the issues from this file.
+Epic: #2951. Issues exist for milestone 1 (processor and chip base: REF,
+SPEC-CPU, INT0, CPU1 to CPU6, CPU-DIS, CPU-T, SOC1, IRQ1, TMR1). The epic
+lists the later milestones; their tickets become issues when they open. INT0 is
+split into one issue per crate; its numbers come with the integration ADR.
 
 ## 1. Decisions
 
 | # | Decision | Alternative rejected |
 |---|---|---|
-| D1 | Reference emulator: Mesen2 (its successor MesenCE when a pinned revision is chosen); compare with ares and the MiSTer core. The guardian confirms the row in `CLEAN-ROOM.md` (ticket REF). | Mednafen `wswan`: its own documentation says it has no prefetch model and patches one title for it. |
+| D1 | Reference emulator: Mesen2 at the revision pinned in `CLEAN-ROOM.md` (the one the NES uses); compare with ares and the MiSTer core. Published counts of the WSdev wiki stay ahead of it. | Mednafen `wswan`: its own documentation says it has no prefetch model and patches one title for it. |
 | D2 | The V30MZ is its own chip crate, `top-v30mz`, with Intel mnemonics and register names. | A shared 8086 / 386 decoder with the FM Towns Marty work: the timing models, prefetch and protected mode have nothing in common, and neither core exists yet. What can be shared later is listed in the research (section 13). |
 | D3 | The processor is stepped per instruction and reports every bus access with its clock offset inside the instruction; the board advances video, sound, timers and DMA to that offset before the access takes effect. Clock counts come from the documented table plus the measured penalties. | A per-clock micro-operation model: no document describes the internal sequencing, so it would be invented. It can replace the engine later behind the same bus interface if a test program requires it. |
 | D4 | The system chip (video, sound, interrupt controller, timers, DMA, key matrix, serial port, EEPROM port) lives as modules of the family crate `top-wswan`. | One chip crate per block: the blocks are one piece of silicon, share one register file and are used by no other system. A block is split out the day a second system needs it. |
 | D5 | One machine with a `Model` (ASWAN, SPHINX, SPHINX2) that answers capability questions (RAM size, colour, Hyper Voice, DMA, EEPROM size, boot ROM size, per-chip flag table). | Three machine types: the differences are a handful of gates. |
-| D6 | The boot ROM is used when the user supplies it (identified by SHA-1). Without it the machine starts the cartridge from the documented state the boot ROM leaves (registers, ports, RAM stub, lock-out set) and a factory-fresh internal EEPROM. Registered in `HACKS.md` as a firmware-free start. | Requiring the boot ROM: no free replacement exists and its only lasting effects are documented. |
-| D7 | Cartridge media (footer, 2001 / 2003 / KARNAK banking, EEPROM, clock, flash) goes to `top-cart::wswan` at integration, reusing `top_cart::microwire` and `top_cart::flash`. During the no-build run it is staged in `top-wswan::cart`. | A separate cartridge crate: every other family keeps its media in `top-cart`. |
+| D6 | The boot ROM is used when the user supplies it (identified by SHA-1). Without it the machine starts the cartridge from the documented state the boot ROM leaves (registers, ports, RAM stub, lock-out set) and a factory-fresh internal EEPROM. This is a stand-in for the boot ROM, which `HACKS.md` does not count as a hack. | Requiring the boot ROM: no free replacement exists and its only lasting effects are documented. |
+| D7 | Cartridge media (footer, 2001 / 2003 / KARNAK banking, EEPROM, clock, flash) goes to `top-cart::wswan` at integration, reusing `top_cart::microwire` and `top_cart::flash`. During the no-build run it is staged in `top-wswan::cart`. Narrowed by [ADR-0051](../../adr/0051-wonderswan-family.md) §1: the mapper registers stay in `top-wswan`, and the clock chip becomes a shared crate (#3992). | A separate cartridge crate: every other family keeps its media in `top-cart`. |
 | D8 | Video is drawn dot by dot with catch-up at every register or RAM write, from the start. The picture is 224 × 144 and the dot clock equals the processor clock, so the exact path is cheap. | A per-line renderer first: it would need to be rewritten for raster effects. |
 | D9 | The core always outputs the 224 × 144 scan. Orientation is presentation: the start value comes from the cartridge footer, the live value follows the icon port, the user can override it; the control map switches with it. | Rotating inside the core: it would put a presentation choice into state and hashes. |
 | D10 | The picture leaves the core as panel-neutral values (4-bit shade or 12-bit colour). Panel tint, STN persistence and the icon segments are presentation: the icons are reported as status, never drawn into the picture. | Baking a panel look into the frame. |
@@ -45,7 +47,7 @@ Dependencies: `top-v30mz` → `top-state`. `top-wswan` → `top-state`, `top-car
 
 | # | Need | Status |
 |---|---|---|
-| KERNEL-GAP 1 | A time domain for 12 288 000 Hz (four ticks per processor clock) and a machine tag. | Number assigned by the guardian at integration. |
+| KERNEL-GAP 1 | A time domain for 12 288 000 Hz (four ticks per processor clock) and a machine tag. | Decided in [ADR-0051](../../adr/0051-wonderswan-family.md): `DomainId::Ngp` has this rate, one tick per crystal period, and the tag is `WSWN`. |
 | KERNEL-GAP 2 | Debugger addresses for a segmented processor: a program counter shown as `CS:IP`, breakpoints by physical address, a disassembler that needs no mode. | To be checked against the debugger contract; first 8086-family core. |
 | KERNEL-GAP 3 | Presentation orientation that can change while running (quarter turn) with a control map bound to it. | Check what the Atari Lynx work provides; the WonderSwan also changes it mid-session. |
 | KERNEL-GAP 4 | Console-scoped persistent storage (internal EEPROM per model), separate from cartridge saves. | Check the Neo Geo Pocket console storage; reuse if it fits. |

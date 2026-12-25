@@ -12,7 +12,7 @@ use top_state::{HashCache, Scratch, StateHash};
 
 use crate::{
     RewindCapture, RewindResult,
-    rewind::Ring,
+    history::History,
     state::{file_error, positional_error},
 };
 
@@ -24,7 +24,7 @@ pub(super) struct States {
     scratch: Scratch<Machine>,
     hash: Option<HashCache>,
     file: Option<A7800FileTools>,
-    history: Option<Ring<StoredPicture>>,
+    history: Option<History<Machine, StoredPicture>>,
     prediction: Option<Slot<Machine>>,
 }
 
@@ -44,7 +44,7 @@ impl States {
         *self = Self::new(system);
         self.history = history;
         if let Some(history) = &mut self.history {
-            history.clear();
+            history.restart(system);
         }
     }
 
@@ -171,17 +171,8 @@ impl A7800Session {
     }
 
     /// # Errors
-    /// Rejects incompatible identity, malformed state, and loads during recording.
+    /// Rejects incompatible identity or malformed state.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
-        self.load_bytes_at(context, bytes, None)
-    }
-
-    pub(super) fn load_bytes_at(
-        &mut self,
-        context: StateContext,
-        bytes: &[u8],
-        expected: Option<top_core::Time>,
-    ) -> Result<(), StateError> {
         self.allow_load()?;
         let bytes = bytes.strip_prefix(&MAGIC).ok_or(StateError::Incompatible)?;
         let bytes = bytes
@@ -190,21 +181,6 @@ impl A7800Session {
         match context {
             StateContext::File => {
                 let tools = self.states.file(&self.system)?;
-                if let Some(expected) = expected {
-                    let mut rollback = self.system.slot();
-                    let valid = crate::run_ahead::with_private_slot(
-                        &mut self.system,
-                        &mut rollback,
-                        |system| {
-                            system.a7800_load_file(bytes, tools).map_err(file_error)?;
-                            (system.cut() == expected)
-                                .then_some(())
-                                .ok_or(StateError::Invalid)
-                        },
-                    )
-                    .ok_or(StateError::Invalid)?;
-                    valid?;
-                }
                 self.system
                     .a7800_load_file(bytes, tools)
                     .map_err(file_error)?;
@@ -237,7 +213,7 @@ impl A7800Session {
     }
 
     fn allow_load(&self) -> Result<(), StateError> {
-        if self.movie.is_some() || self.integrity_gate.forced {
+        if self.integrity_gate.forced {
             Err(StateError::Refused)
         } else {
             Ok(())
@@ -256,9 +232,8 @@ impl A7800Session {
         self.last_field = None;
         self.last_stop = None;
         self.digests = None;
-        if core::mem::take(&mut self.speculative) {
-            self.picture = Picture::default();
-        }
+        self.speculative = false;
+        self.picture = Picture::default();
         self.predicted = None;
         self.capture.clear();
         self.capture.reset_listening_cut();
@@ -277,11 +252,10 @@ impl A7800Session {
         {
             return false;
         }
-        let fields = fields.min(usize::MAX - 1);
         if let Some(history) = &mut self.states.history {
-            history.resize_limits(bytes, fields);
+            history.set_limits(bytes, fields);
         } else {
-            self.states.history = Some(Ring::new(bytes, fields));
+            self.states.history = Some(History::new(&self.system, bytes, fields));
         }
         true
     }
@@ -292,7 +266,7 @@ impl A7800Session {
 
     pub(super) fn clear_rewind(&mut self) {
         if let Some(history) = &mut self.states.history {
-            history.clear();
+            history.forget();
         }
     }
 
@@ -309,21 +283,16 @@ impl A7800Session {
         self.states
             .history
             .as_ref()
-            .map_or((0, 0, false), Ring::usage)
+            .map_or((0, 0, false), History::usage)
     }
 
     /// # Errors
     /// Refuses an invalid positional state.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if self.movie.is_some()
-            || self.speculative
-            || self.active_integrity_claim().is_some()
-            || !self.at_boundary()
-        {
+        if self.speculative || self.active_integrity_claim().is_some() || !self.at_boundary() {
             return Ok(None);
         }
         let cut = self.cut();
-        let size = self.system.a7800_positional_len();
         let Some(history) = &mut self.states.history else {
             return Ok(None);
         };
@@ -331,12 +300,7 @@ impl A7800Session {
             return Ok(None);
         }
         let picture = self.picture.store().map(Arc::new);
-        history.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (cut.edge, size),
-            picture,
-        )
+        history.capture(&mut self.system, picture)
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
@@ -350,14 +314,9 @@ impl A7800Session {
     /// Refuses an unavailable cut, invalid state, or rewind during recording.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.allow_load()?;
-        let cut = self.cut();
-        let states = &mut *self.states;
-        let history = states.history.as_mut().ok_or(StateError::Unsupported)?;
-        let (_, picture) = history.restore_cut(cut, fields, |bytes| {
-            self.system
-                .a7800_decode(bytes, &mut states.scratch)
-                .map_err(positional_error)
-        })?;
+        let history = self.states.history.as_mut();
+        let history = history.ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.system, fields)?;
         self.detach_divergent_battery();
         self.integrity_gate.invalidate_cold_boot();
         self.detach_divergent_hsc();

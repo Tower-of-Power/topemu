@@ -6,10 +6,8 @@
 //! connected peripheral one identifier byte (peripheral type in the high
 //! nibble, number of data bytes in the low nibble) followed by the data
 //! bytes. Switch bits are 0 when pressed. Official: SMPC manual, peripheral
-//! data chapter (reference 3 of the crate header). The identifier and
-//! status values below were written without the page open and are
-//! confirmed in research ticket R-09; the switch layout of the control pad
-//! is the one the development libraries publish.
+//! data chapter (reference 3 of the crate header), and for the mouse Sega
+//! technical bulletin 44, *Shuttle Mouse Data Format*, version 1.00.
 //!
 //! ```text
 //! Control pad, identifier 02h:
@@ -20,11 +18,17 @@
 //! bytes 1..2 as the control pad, then X, Y, right trigger, left trigger
 //! (0 = left / up / released, 80h = centre for the stick)
 //!
-//! Mouse, identifier 23h:
+//! Mouse, identifier E3h (the SMPC reports it with the Mega Drive type):
 //! byte 1  bit 7 Y overflow  6 X overflow  5 Y sign  4 X sign
 //!         bit 3 Start  2 Middle  1 Right  0 Left (1 = pressed)
 //! byte 2  X movement   byte 3  Y movement
 //! ```
+//!
+//! With its sign bit a movement byte is a 9-bit two's complement value: -1 is
+//! sign 1 with `FFh` and -256 is sign 1 with `00h` (bulletin 44, table 1.2). When
+//! an overflow bit is set the byte is undefined.
+
+use top_smpc::port::{Peripheral, TH, TL, TR};
 
 /// Peripheral type, the high nibble of the identifier byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,7 +60,7 @@ pub const MISSION_STICK: u8 = identifier(PeripheralType::Analogue, 5);
 /// stick axes and two triggers.
 pub const PAD_3D: u8 = identifier(PeripheralType::Analogue, 6);
 /// Identifier of the mouse.
-pub const MOUSE: u8 = identifier(PeripheralType::Pointing, 3);
+pub const MOUSE: u8 = identifier(PeripheralType::MegaDrive, 3);
 /// Identifier byte of a connector with nothing attached.
 pub const UNCONNECTED: u8 = 0xFF;
 
@@ -64,9 +68,10 @@ pub const UNCONNECTED: u8 = 0xFF;
 pub const PORT_DIRECT: u8 = 0xF1;
 /// Port status byte: nothing connected.
 pub const PORT_EMPTY: u8 = 0xF0;
-/// Port status byte of the six-connector multitap. Reading, see the module
-/// header.
+/// Port status byte of the six-connector multitap.
 pub const PORT_MULTITAP_6: u8 = 0x16;
+/// Port status byte of the four-connector Mega Drive multitap.
+pub const PORT_MEGA_DRIVE_TAP: u8 = 0x04;
 
 /// Switches of the control pad as bits of its two data bytes (byte 1 in the
 /// high half), 1 = pressed in this representation.
@@ -100,6 +105,60 @@ pub const fn pad_bytes(pressed: u16) -> [u8; 2] {
 pub const fn control_pad_report(pressed: u16) -> [u8; 3] {
     let data = pad_bytes(pressed);
     [CONTROL_PAD, data[0], data[1]]
+}
+
+/// The control pad as a device on a control port. The four levels of TH and
+/// TR (pins 6 and 5) select which switches the data pins show:
+///
+/// ```text
+/// TH TR   bit 3  bit 2  bit 1  bit 0
+/// 1  1    L      1      0      0
+/// 0  1    Right  Left   Down   Up
+/// 1  0    Start  A      C      B
+/// 0  0    R      X      Y      Z
+/// ```
+///
+/// TL (pin 4) stays 1. Reading: the order in which the SMPC puts these reads
+/// in its results (crate `top-smpc`, reference 3 there).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ControlPad {
+    pressed: u16,
+}
+
+impl ControlPad {
+    /// Set the pressed switches, see [`switch`]. The cross is one part that
+    /// tilts, so two opposite directions cannot close together; both are
+    /// left open here. The SMPC would not recognise a pad that shows them.
+    pub const fn set_pressed(&mut self, pressed: u16) {
+        const HORIZONTAL: u16 = switch::LEFT | switch::RIGHT;
+        const VERTICAL: u16 = switch::UP | switch::DOWN;
+        let mut pressed = pressed & switch::ALL;
+        if pressed & HORIZONTAL == HORIZONTAL {
+            pressed &= !HORIZONTAL;
+        }
+        if pressed & VERTICAL == VERTICAL {
+            pressed &= !VERTICAL;
+        }
+        self.pressed = pressed;
+    }
+
+    /// The switches that are closed.
+    #[must_use]
+    pub const fn pressed(&self) -> u16 {
+        self.pressed
+    }
+}
+
+impl Peripheral for ControlPad {
+    fn pins(&mut self, driven: u8, _: u8) -> u8 {
+        let [first, second] = pad_bytes(self.pressed);
+        TL | match (driven & TH != 0, driven & TR != 0) {
+            (true, true) => second & 0x8 | 0x4,
+            (false, true) => first >> 4,
+            (true, false) => first & 0xF,
+            (false, false) => second >> 4,
+        }
+    }
 }
 
 /// State of a 3D control pad in analogue mode. In digital mode the pad
@@ -145,9 +204,11 @@ pub mod mouse_button {
 }
 
 /// Identifier and data of a mouse that moved by (`dx`, `dy`) since the last
-/// report, positive to the right and upwards, with `buttons` pressed.
-/// Movement beyond the 8-bit range sets the overflow bit and reports the
-/// limit; whether the real device saturates or wraps is confirmed in R-09.
+/// report, positive to the right and downwards, with `buttons` pressed. The
+/// directions are those of the figure in bulletin 44, which is preliminary;
+/// research ticket R-09 confirms the vertical one. Movement outside -256 to
+/// 255 sets the overflow bit; the byte is undefined then and this function
+/// reports the limit.
 #[must_use]
 pub fn mouse_report(buttons: u8, dx: i32, dy: i32) -> [u8; 4] {
     let axis = |delta: i32| -> (u8, bool, bool) {

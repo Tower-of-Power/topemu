@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Integer instructions: arithmetic, logic, comparisons, shifts, multiply
-//! and divide (`official-recalled` \[1] ch. 3 and the instruction appendix).
+//! and divide (`official` \[1] pp. 68 to 77 and the pages of ch. 16).
 //!
 //! Each function executes the instructions of its group and reports whether
 //! `op` belonged to it. Timing is separate ([`crate::clocks`]).
 //!
-//! Cases the manual leaves undefined are not given a result here (U-5105):
-//! a divide by zero leaves `HI` and `LO` unchanged, and 32-bit operations
-//! read the low half of their operands without checking that the upper half
-//! is its sign extension.
+//! Two cases the manual leaves undefined are fixed by hardware results
+//! (`hardware-verified` \[3], tests `DIV`, `DIVU`, `DDIV`, `DDIVU`, `SRA`):
+//!
+//! - A divide by zero puts the dividend in `HI`. `LO` gets all ones, except
+//!   for a signed divide of a negative dividend, which gives 1.
+//! - `SRA` shifts the whole 64-bit register and sign-extends the low word of
+//!   the result, so bits 32 and up of the operand enter from the left.
+//!
+//! `SRAV` is assumed to use the same shifter as `SRA`. The other 32-bit
+//! operations read the low half of their operands without checking that the
+//! upper half is its sign extension. Both points are U-5105.
 
 use crate::{Exception, Op, Registers, immediate, rd, rs, rt, sa, signed_immediate};
 
@@ -20,6 +27,11 @@ const fn low(value: u64) -> i32 {
 /// The sign extension of a 32-bit result (quirk 1 of the crate header).
 fn extend(value: i32) -> u64 {
     i64::from(value) as u64
+}
+
+/// `LO` after a signed divide by zero.
+const fn quotient_by_zero(negative_dividend: bool) -> u64 {
+    if negative_dividend { 1 } else { u64::MAX }
 }
 
 /// A 32-bit result that traps on signed overflow.
@@ -116,10 +128,10 @@ pub fn shift(registers: &mut Registers, op: Op, word: u32) -> bool {
     let result = match op {
         Op::Sll => extend((half << fixed) as i32),
         Op::Srl => extend((half >> fixed) as i32),
-        Op::Sra => extend(low(value) >> fixed),
+        Op::Sra => extend(((value as i64) >> fixed) as i32),
         Op::Sllv => extend((half << (variable & 31)) as i32),
         Op::Srlv => extend((half >> (variable & 31)) as i32),
-        Op::Srav => extend(low(value) >> (variable & 31)),
+        Op::Srav => extend(((value as i64) >> (variable & 31)) as i32),
         Op::Dsll => value << fixed,
         Op::Dsrl => value >> fixed,
         Op::Dsra => ((value as i64) >> fixed) as u64,
@@ -173,29 +185,35 @@ pub fn multiply_divide(registers: &mut Registers, op: Op, word: u32) -> bool {
             registers.hi = (product >> 64) as u64;
         }
         Op::Div => {
-            if low(right) != 0 {
-                registers.lo = extend(low(left).wrapping_div(low(right)));
-                registers.hi = extend(low(left).wrapping_rem(low(right)));
+            let (dividend, divisor) = (low(left), low(right));
+            if divisor == 0 {
+                registers.lo = quotient_by_zero(dividend < 0);
+                registers.hi = extend(dividend);
+            } else {
+                registers.lo = extend(dividend.wrapping_div(divisor));
+                registers.hi = extend(dividend.wrapping_rem(divisor));
             }
         }
         Op::Divu => {
             let (dividend, divisor) = (left as u32, right as u32);
-            if divisor != 0 {
-                registers.lo = extend((dividend / divisor) as i32);
-                registers.hi = extend((dividend % divisor) as i32);
-            }
+            let quotient = dividend.checked_div(divisor).unwrap_or(u32::MAX);
+            let remainder = dividend.checked_rem(divisor).unwrap_or(dividend);
+            registers.lo = extend(quotient as i32);
+            registers.hi = extend(remainder as i32);
         }
         Op::Ddiv => {
-            if right != 0 {
-                registers.lo = (left as i64).wrapping_div(right as i64) as u64;
-                registers.hi = (left as i64).wrapping_rem(right as i64) as u64;
+            let (dividend, divisor) = (left as i64, right as i64);
+            if divisor == 0 {
+                registers.lo = quotient_by_zero(dividend < 0);
+                registers.hi = left;
+            } else {
+                registers.lo = dividend.wrapping_div(divisor) as u64;
+                registers.hi = dividend.wrapping_rem(divisor) as u64;
             }
         }
         Op::Ddivu => {
-            if right != 0 {
-                registers.lo = left / right;
-                registers.hi = left % right;
-            }
+            registers.lo = left.checked_div(right).unwrap_or(u64::MAX);
+            registers.hi = left.checked_rem(right).unwrap_or(left);
         }
         _ => return false,
     }

@@ -514,14 +514,18 @@ fn rewind_keeps_a_field_without_a_qualified_source_and_its_picture() {
 
 #[test]
 fn a_stop_inside_a_field_still_refuses_slots_and_rewind() {
-    use top_host_api::{StateContext, StateError, StateSource, StepUnit};
+    use top_host_api::{Rule, RuleSelector, StateContext, StateError, StateSource};
 
     let mut session = unqualified_field();
-    // The 68000 is in STOP by now. The SH-2s loop around SLEEP.
-    let master = top_session::SH_MASTER;
-    let probe = session.probe().unwrap();
-    probe.step(StepUnit::Instruction { master }).unwrap();
+    // The 68000 is in STOP by now. The SH-2s sleep at $08, where a step stays
+    // pending (ADR-0013), so a breakpoint makes the stop.
+    let rule = Rule {
+        source: top_session::SH_MASTER,
+        selector: RuleSelector::Instruction { pc: 0x08 },
+    };
+    let id = session.probe().unwrap().set_rule(rule).unwrap();
     assert!(matches!(run_field(&mut session), RunOutcome::Stopped(_)));
+    session.probe().unwrap().clear_rule(id).unwrap();
     assert!(!session.slot_ready());
     assert_eq!(session.save_slot("inside"), Err(StateError::Invalid));
     assert!(session.capture_rewind().unwrap().is_none());
@@ -614,15 +618,20 @@ fn a_cpu_stop_on_the_field_end_finalizes_the_field_once() {
         }
         panic!("the SH-2 never left its delay");
     };
-    let (_, short, _) = reach_loop(SHORT);
+    let (mut settled, short, _) = reach_loop(SHORT);
     let (_, long, _) = reach_loop(2 * SHORT);
     let per_thousand = long.cut.edge - short.cut.edge;
     assert!(per_thousand > 0);
+    // The boot changes the raster after the end of field 0 is promised, so
+    // only the end of field 1 has the phase of the later fields.
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut settled), RunOutcome::FrameDone);
+    }
+    let field_1_end = settled.cut().edge;
 
     let mut tie = None;
-    // Field 0 holds the boot. Its picture has no digest to compare.
     'fields: for field in 2..10 {
-        let target = short.field_target.edge + field * FIELD;
+        let target = field_1_end + (field - 1) * FIELD;
         let near = target - 100 * SH_CLOCK;
         let delay = SHORT + (near - short.cut.edge) * SHORT / per_thousand;
         let (mut session, stop, fields) = reach_loop(delay);
@@ -887,4 +896,194 @@ fn sh2_memory_writes_reach_sdram_the_cache_and_the_drawn_page() {
         .unwrap();
     let r2 = registers.iter().find(|register| register.name == "R2");
     assert_eq!(r2.unwrap().value, 0x0102_0304);
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct FrameSnapshot {
+    width: u32,
+    height: u32,
+    pitch: u32,
+    aspect: top_host_api::Ratio,
+    field: Option<top_host_api::FieldInfo>,
+    pixels: Vec<u8>,
+}
+
+impl FrameSnapshot {
+    fn of(frame: top_host_api::FrameRef<'_>) -> Self {
+        Self {
+            width: frame.width,
+            height: frame.height,
+            pitch: frame.pitch,
+            aspect: frame.aspect,
+            field: frame.field.copied(),
+            pixels: frame.pixels.to_vec(),
+        }
+    }
+
+    fn assert_matches(&self, expected: &Self, context: &str) {
+        assert_eq!(self.width, expected.width, "{context}: width");
+        assert_eq!(self.height, expected.height, "{context}: height");
+        assert_eq!(self.pitch, expected.pitch, "{context}: pitch");
+        assert_eq!(self.aspect, expected.aspect, "{context}: aspect");
+        assert_eq!(self.field, expected.field, "{context}: field");
+        assert!(self.pixels == expected.pixels, "{context}: pixels");
+    }
+}
+
+fn load_s32x_fixture() -> top_session::NativeSession<top_core::S32x> {
+    top_session::MdSettings::default()
+        .load_s32x(
+            &fixture::cartridge(),
+            top_session::Format::Raw,
+            Box::default(),
+            fixture::firmware(),
+            core::num::NonZeroU64::MIN,
+            None,
+        )
+        .unwrap()
+}
+
+fn advance_s32x(session: &mut top_session::NativeSession<top_core::S32x>) -> FrameSnapshot {
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Discard,
+        effects: &mut Discard,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: false,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        ),
+        RunOutcome::FrameDone,
+    );
+    let VideoOut::Software(frame) = out.video else {
+        panic!("expected a software frame");
+    };
+    FrameSnapshot::of(frame)
+}
+
+fn set_s32x_view(session: &mut top_session::NativeSession<top_core::S32x>, view: S32xView) {
+    session
+        .push_event(top_host_api::HostEvent {
+            at: None,
+            kind: top_host_api::HostEventKind::Option {
+                key: top_session::S32X_VIDEO_VIEW_KEY.into(),
+                value: view.key().into(),
+            },
+        })
+        .unwrap();
+}
+
+#[test]
+fn held_picture_matches_active_view_across_all_four_views() {
+    // Part 1: for each of the four views, reading the held picture equals the
+    // last shown frame without advancing the machine.
+    let mut expected = Vec::new();
+    let mut layered = None;
+    for view in S32xView::ALL {
+        let mut session = load_s32x_fixture();
+        session.set_video_view(view);
+        let _ = advance_s32x(&mut session);
+        let shown = advance_s32x(&mut session);
+        let cut = session.cut();
+        let state = session.state_hash().unwrap();
+        let held = FrameSnapshot::of(
+            session
+                .video_view_picture()
+                .expect("held picture for active view"),
+        );
+        held.assert_matches(&shown, view.key());
+        assert_eq!(session.cut(), cut);
+        assert_eq!(session.state_hash().unwrap(), state);
+        expected.push((view, shown));
+        if view == S32xView::SideBySide {
+            layered = Some(session);
+        }
+    }
+    let snapshot_for = |view: S32xView| {
+        &expected
+            .iter()
+            .find(|(candidate, _)| *candidate == view)
+            .unwrap()
+            .1
+    };
+
+    let md = snapshot_for(S32xView::MegaDrive);
+    let mars = snapshot_for(S32xView::Mars);
+    let side = snapshot_for(S32xView::SideBySide);
+    assert!(md.pixels != mars.pixels, "MD and 32X panes must differ");
+    assert_eq!(side.pitch, 2 * md.pitch);
+    for ((pair, md_row), mars_row) in side
+        .pixels
+        .chunks_exact(side.pitch as usize)
+        .zip(md.pixels.chunks_exact(md.pitch as usize))
+        .zip(mars.pixels.chunks_exact(mars.pitch as usize))
+    {
+        assert!(
+            pair.split_at(md.pitch as usize) == (md_row, mars_row),
+            "side-by-side row must match MD and 32X panes"
+        );
+    }
+
+    // Part 2: switching between all four views while paused (including back out
+    // of Composite) redraws the held field without running the machine.
+    let mut session = layered.unwrap();
+    let cut = session.cut();
+    let state = session.state_hash().unwrap();
+    let digests = session.digests().unwrap();
+    let native = session.native_composite().unwrap().pixels.to_vec();
+    for view in [
+        S32xView::Composite,
+        S32xView::MegaDrive,
+        S32xView::Mars,
+        S32xView::SideBySide,
+        S32xView::Composite,
+        S32xView::MegaDrive,
+    ] {
+        set_s32x_view(&mut session, view);
+        let held = FrameSnapshot::of(
+            session
+                .video_view_picture()
+                .expect("held picture after paused switch"),
+        );
+        held.assert_matches(snapshot_for(view), view.key());
+        assert_eq!(session.cut(), cut);
+        assert_eq!(session.state_hash().unwrap(), state);
+        assert_eq!(session.digests(), Some(digests));
+        assert!(
+            session
+                .native_composite()
+                .unwrap()
+                .pixels
+                .iter()
+                .eq(&native)
+        );
+    }
+
+    // A subsequent Composite field drops stale layers and skips capture.
+    set_s32x_view(&mut session, S32xView::Composite);
+    let after = advance_s32x(&mut session);
+    set_s32x_view(&mut session, S32xView::Mars);
+    assert!(session.video_view_picture().is_none());
+    FrameSnapshot::of(session.picture().unwrap()).assert_matches(&after, "preserved composite");
+
+    // Part 3: a session that only ran in Composite keeps its picture intact
+    // when a layer view is requested while paused and returns it again on
+    // switching back to Composite.
+    let mut composite_only = load_s32x_fixture();
+    let _ = advance_s32x(&mut composite_only);
+    let shown = advance_s32x(&mut composite_only);
+    FrameSnapshot::of(composite_only.video_view_picture().unwrap())
+        .assert_matches(&shown, "composite");
+    set_s32x_view(&mut composite_only, S32xView::Mars);
+    assert!(composite_only.video_view_picture().is_none());
+    FrameSnapshot::of(composite_only.picture().unwrap()).assert_matches(&shown, "preserved");
+    set_s32x_view(&mut composite_only, S32xView::Composite);
+    FrameSnapshot::of(composite_only.video_view_picture().unwrap())
+        .assert_matches(&shown, "restored");
 }

@@ -63,11 +63,21 @@
 //!    interrupt request rises when it flips to zero. In pulse mode bit 10
 //!    drops for a few clocks at each condition \[1]. [`Timer`] reports the
 //!    pulse as one interrupt edge and leaves the bit set (U-4586).
-//! 6. Several edges are not settled (U-4586): for how long the counter
-//!    shows the target value before it returns to zero, whether a mode
-//!    write clears bits 11 and 12, the length of the pulse, and whether
-//!    sync mode 3 changes the mode register when it releases the counter.
-//!    The choices made here are named at the code that makes them.
+//! 6. **Two-clock values.** The counter keeps its value for two clocks
+//!    after a mode write, after a counter write and after the target
+//!    returned it to zero; after a wrap from `0xffff` it shows zero for one
+//!    clock. With target 1 and bit 3 set it reads 0, 0, 1, 0, 0, 1 \[1]. The
+//!    period is therefore the target plus two.
+//! 7. A counter written above its target runs to `0xffff` and wraps once
+//!    before the target applies \[1].
+//! 8. The dot clock input counts whole dots in each line: 426, 853, 341,
+//!    682 and 487 on NTSC and 426, 851, 340, 681 and 486 on PAL, for 320,
+//!    640, 256, 512 and 368 dots \[2]. The board feeds these ticks.
+//! 9. Several edges are not settled (U-4586): whether the second clock of
+//!    quirk 6 exists for the other clock sources, whether a mode write
+//!    clears bits 11 and 12, the length of the pulse, and whether sync
+//!    mode 3 changes the mode register when it releases the counter. The
+//!    choices made here are named at the code that makes them.
 //!
 //! # Known unknowns
 //!
@@ -77,6 +87,8 @@
 //!
 //! 1. `psx-spx`, "Timers", <https://psx-spx.consoledev.net/timers/>.
 //!    Community specification.
+//! 2. `psx-spx`, "Graphics Processing Unit", section "GPU Timings",
+//!    <https://psx-spx.consoledev.net/graphicsprocessingunitgpu/>.
 
 use top_state::pod_struct;
 
@@ -184,6 +196,10 @@ pub struct Hits {
 
 /// One timer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate latch of the timer"
+)]
 pub struct Timer {
     counter: u16,
     mode: u16,
@@ -192,6 +208,10 @@ pub struct Timer {
     fired: bool,
     /// The gate holds the counter (quirk 2).
     paused: bool,
+    /// The timer counts the system clock, so quirk 6 applies.
+    direct: bool,
+    /// The counter keeps its value for one more tick (quirk 6).
+    hold: bool,
 }
 
 pod_struct!(Timer {
@@ -200,25 +220,13 @@ pod_struct!(Timer {
     3 => target: u16,
     4 => fired: bool,
     5 => paused: bool,
+    6 => direct: bool,
+    7 => hold: bool,
 });
 
 impl Default for Timer {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// Ticks until a counter next equals its target, at least one. `reset`
-/// is mode bit 3.
-const fn ticks_to_target(counter: u16, target: u16, reset: bool) -> u32 {
-    if reset && counter == target {
-        // The next tick returns to zero, then the counter climbs again.
-        1 + target as u32
-    } else {
-        match target.wrapping_sub(counter) {
-            0 => 0x1_0000,
-            distance => distance as u32,
-        }
     }
 }
 
@@ -234,6 +242,8 @@ impl Timer {
             target: 0,
             fired: false,
             paused: false,
+            direct: true,
+            hold: true,
         }
     }
 
@@ -268,9 +278,10 @@ impl Timer {
         value
     }
 
-    /// Writes the counter.
+    /// Writes the counter (quirk 6).
     pub fn write_counter(&mut self, value: u16) {
         self.counter = value;
+        self.hold = self.direct;
     }
 
     /// Writes the target.
@@ -280,12 +291,14 @@ impl Timer {
 
     /// Writes the mode register (quirk 3). `in_blank` is the current level
     /// of the timer's blanking signal. The two "reached" bits are kept: a
-    /// choice, see quirk 6.
+    /// choice, see quirk 9.
     pub fn write_mode(&mut self, which: Which, value: u16, in_blank: bool) {
         let reached = self.mode & (MODE_REACHED_TARGET | MODE_REACHED_OVERFLOW);
         self.mode = (value & MODE_WRITE_MASK) | MODE_NO_REQUEST | reached;
         self.counter = 0;
         self.fired = false;
+        self.direct = matches!(clock_source(which, self.mode), ClockSource::System);
+        self.hold = self.direct;
         self.paused = match gate(which, self.mode) {
             Gate::FreeRun | Gate::ResetAtBlank => false,
             Gate::PauseInBlank => in_blank,
@@ -314,7 +327,7 @@ impl Timer {
             Gate::PauseUntilBlank => {
                 // The counter is released and stays released until the next
                 // mode write. The mode register is left unchanged: a
-                // choice, see quirk 6.
+                // choice, see quirk 9.
                 if entering {
                     self.paused = false;
                 }
@@ -352,10 +365,9 @@ impl Timer {
     /// Advances the counter by `ticks` ticks of its clock source. Does
     /// nothing while the gate holds the counter.
     ///
-    /// The counter shows the target for one tick and is zero on the next
-    /// when bit 3 is set: a choice, see quirk 6. With a target of zero and
-    /// bit 3 set the counter stays at zero and reaches its target on every
-    /// tick.
+    /// The two-clock values of quirk 6 apply to the system clock only: a
+    /// choice, see quirk 9. With a target of zero and bit 3 set the counter
+    /// stays at zero and reaches its target at every return.
     pub fn step(&mut self, ticks: u32) -> Hits {
         let mut hits = Hits::default();
         if self.paused {
@@ -364,39 +376,52 @@ impl Timer {
         let reset = self.mode & MODE_RESET_AT_TARGET != 0;
         let mut left = ticks;
         while left > 0 {
-            let to_target = ticks_to_target(self.counter, self.target, reset);
-            let chunk = to_target.min(left);
-            // Ticks that add one, after an optional first tick that
-            // returns the counter to zero.
-            let mut plain = chunk;
-            let mut start = self.counter;
-            if reset && start == self.target {
-                start = 0;
-                plain -= 1;
+            if self.hold {
+                self.hold = false;
+                left -= 1;
+            } else if reset && self.counter == self.target {
+                self.counter = 0;
+                self.hold = self.direct;
+                left -= 1;
+                if self.target == 0 {
+                    self.event(true, false, &mut hits);
+                }
+            } else {
+                left -= self.count_up(left, &mut hits);
             }
-            let to_overflow = match 0xffff_u16.wrapping_sub(start) {
-                0 => 0x1_0000,
-                distance => u32::from(distance),
-            };
-            let overflow = to_overflow <= plain;
-            self.counter = start.wrapping_add(plain as u16);
-            let target = chunk == to_target;
-            // A target of 0xffff makes both conditions fall on one tick.
-            let both = target && self.target == 0xffff;
-            if overflow && !both {
-                self.event(false, true, &mut hits);
-            }
-            if target {
-                self.event(true, both, &mut hits);
-            }
-            left -= chunk;
         }
         hits
+    }
+
+    /// Counts up to the next target match, or `limit` ticks if that comes
+    /// first. Returns the ticks used, at least one.
+    fn count_up(&mut self, limit: u32, hits: &mut Hits) -> u32 {
+        // Ticks until the counter next holds a value; a full turn if it
+        // holds it now.
+        let until = |value: u16| match value.wrapping_sub(self.counter) {
+            0 => 0x1_0000,
+            distance => u32::from(distance),
+        };
+        let to_target = until(self.target);
+        let to_overflow = until(0xffff);
+        let used = to_target.min(limit);
+        let target = used == to_target;
+        let overflow = to_overflow <= used;
+        self.counter = self.counter.wrapping_add(used as u16);
+        // A target of 0xffff makes both conditions fall on one tick.
+        let both = target && self.target == 0xffff;
+        if overflow && !both {
+            self.event(false, true, hits);
+        }
+        if target {
+            self.event(true, both, hits);
+        }
+        used
     }
 }
 
 /// The three timers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timers {
     timers: [Timer; 3],
 }
@@ -404,6 +429,12 @@ pub struct Timers {
 pod_struct!(Timers {
     1 => timers: [Timer; 3],
 });
+
+impl Default for Timers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Timers {
     /// Three timers in their initial state.

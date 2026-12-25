@@ -20,14 +20,18 @@ include!("disc_tests.rs");
 include!("mdplus_tests.rs");
 include!("launch_feedback_tests.rs");
 include!("controls_tests.rs");
+include!("declared_controls_tests.rs");
 include!("library_view_tests.rs");
 include!("performance_tests.rs");
 include!("settings_ui_tests.rs");
 include!("slots_tests.rs");
+include!("attached_tests.rs");
 include!("playback_tests.rs");
 include!("data_folders_tests.rs");
 include!("sms_gg_tests.rs");
 
+#[path = "memory_cards_tests.rs"]
+mod memory_cards;
 #[path = "mld_tests.rs"]
 mod mld;
 #[path = "nes_tests.rs"]
@@ -41,6 +45,7 @@ include!("session_flow_tests.rs");
 include!("living_room_tests.rs");
 include!("lynx_tests.rs");
 include!("locked_tests.rs");
+include!("screen_overlay_tests.rs");
 
 #[test]
 fn palette_notice_is_once_per_session_and_preserves_pending_confirmations() {
@@ -186,7 +191,7 @@ fn diagnostic_log_records_a_synthetic_md_run() {
     settle(&mut app);
     let directory = app.diagnostic_directory();
     let path = game(&mut app).diagnostic_run.path.clone().unwrap();
-    let runtime_source = app.game.as_ref().unwrap().source.clone();
+    let runtime_source = app.game.as_ref().unwrap().locator.file().unwrap().clone();
     let id = app.library.id_for(&runtime_source);
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(

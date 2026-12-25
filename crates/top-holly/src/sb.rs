@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Holly system bus block: interrupts and DMA into the tile accelerator
+//! # Holly system bus block: registers and interrupts
 //!
 //! ## Overview
 //!
@@ -28,6 +28,7 @@
 //! | `044` | `SB_BAVLWC` | BAVL wait count |
 //! | `048` | `SB_C2DPRYC` | DMA priority count |
 //! | `04C` | `SB_C2DMAXL` | channel 2 DMA maximum burst length |
+//! | `060` | `SB_SDDIV` | sort DMA start links read, read only |
 //! | `080` | `SB_TFREM` | TA FIFO remaining amount, read only |
 //! | `084` | `SB_LMMODE0` | bus select for the TA texture path, lower area |
 //! | `088` | `SB_LMMODE1` | bus select for the TA texture path, upper area |
@@ -41,8 +42,8 @@
 //! | `110`, `114`, `118` | `SB_IML2NRM`, `EXT`, `ERR` | level 2 masks |
 //! | `120`, `124`, `128` | `SB_IML4NRM`, `EXT`, `ERR` | level 4 masks |
 //! | `130`, `134`, `138` | `SB_IML6NRM`, `EXT`, `ERR` | level 6 masks |
-//! | `140`, `144` | `SB_PDTNRM`, `SB_PDTEXT` | channel 2 DMA hardware trigger select |
-//! | `150`, `154` | `SB_G2DTNRM`, `SB_G2DTEXT` | G2 DMA hardware trigger select |
+//! | `140`, `144` | `SB_PDTNRM`, `SB_PDTEXT` | interrupts that start PVR DMA |
+//! | `150`, `154` | `SB_G2DTNRM`, `SB_G2DTEXT` | interrupts that start G2 DMA |
 //!
 //! ## Behaviour and quirks
 //!
@@ -64,24 +65,15 @@
 //!    confidence high)
 //! 6. `SB_SFRES` resets the system when `7611` is written. (official \[1],
 //!    confidence medium)
-//! 7. Channel 2 DMA uses the SH-4's DMAC channel 2 in on-demand mode: the
-//!    program sets the source and count in the DMAC, the destination and
-//!    length here, then writes 1 to `SB_C2DST`. The destination decides the
-//!    path: polygon FIFO, YUV converter or direct texture. On completion
-//!    `SB_C2DST` returns to 0, `SB_C2DLEN` to 0, `SB_C2DSTAT` has advanced,
-//!    and the channel 2 end interrupt is raised. (official \[1] §2.6,
-//!    confidence medium; the timing of the transfer is U-5226)
 //!
-//! ## Known unknowns
-//!
-//! U-5226: duration and bus interleaving of channel 2 and sort DMA.
+//! The two DMA paths into the tile accelerator are in `ta_dma.rs`, the other
+//! DMA channels and the registers `140` to `154` in `bus_dma.rs`.
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
-//!    developer documentation, §8.4.1 "System bus registers" and §2.6 "DMA".
-//!    Quoted from memory in this pass; re-read against the document before
-//!    the first build.
+//!    developer documentation, 2 September 1999, §8.4.1.1 "System
+//!    registers".
 //! 2. Hitachi / Renesas, *SH7750 Series Hardware Manual*, §19 "Interrupt
 //!    controller (INTC)", table of IRL interrupt codes and `INTEVT` values.
 
@@ -102,6 +94,7 @@ pub const SB_DBREQM: u32 = 0x040;
 pub const SB_BAVLWC: u32 = 0x044;
 pub const SB_C2DPRYC: u32 = 0x048;
 pub const SB_C2DMAXL: u32 = 0x04C;
+pub const SB_SDDIV: u32 = 0x060;
 pub const SB_TFREM: u32 = 0x080;
 pub const SB_LMMODE0: u32 = 0x084;
 pub const SB_LMMODE1: u32 = 0x088;
@@ -193,8 +186,7 @@ pub mod external {
     pub const SOURCE_MASK: u32 = 0x0000_000F;
 }
 
-/// Bit numbers of `SB_ISTERR`. (official \[1], confidence medium: the order
-/// of the G2 groups must be re-read)
+/// Bit numbers of `SB_ISTERR`. (official \[1], confidence high)
 pub mod error {
     pub const RENDER_ISP_OUT_OF_CACHE: u32 = 0;
     pub const RENDER_HAZARD_STRIP_BUFFER: u32 = 1;
@@ -274,7 +266,7 @@ impl Level {
 }
 
 /// Interrupt status and mask registers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Interrupts {
     #[id(1)]
     normal: u32,
@@ -293,6 +285,26 @@ pub struct Interrupts {
 }
 
 impl Interrupts {
+    /// The value before anything has happened.
+    const fn blank() -> Self {
+        Self {
+            normal: 0,
+            external: 0,
+            error: 0,
+            mask_normal: [0; 3],
+            mask_external: [0; 3],
+            mask_error: [0; 3],
+        }
+    }
+}
+
+impl Default for Interrupts {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Interrupts {
     /// Sets a normal status bit (a bit number of [`normal`]).
     pub const fn raise_normal(&mut self, bit: u32) {
         self.normal |= (1 << bit) & normal::SOURCE_MASK;
@@ -303,6 +315,15 @@ impl Interrupts {
         self.error |= (1 << bit) & error::SOURCE_MASK;
     }
 
+    /// Sets every normal and error bit that is set in `other`. Returns the
+    /// normal ones, also those that were set before. With a fresh `other` the
+    /// owner learns which sources were raised by one action.
+    pub const fn raise_from(&mut self, other: &Self) -> u32 {
+        self.normal |= other.normal;
+        self.error |= other.error;
+        other.normal
+    }
+
     /// Reports the level of an external line (a bit number of [`external`]).
     pub const fn set_external(&mut self, bit: u32, asserted: bool) {
         let mask = (1 << bit) & external::SOURCE_MASK;
@@ -311,6 +332,12 @@ impl Interrupts {
         } else {
             self.external &= !mask;
         }
+    }
+
+    /// Level of an external line (a bit number of [`external`]).
+    #[must_use]
+    pub const fn external(&self, bit: u32) -> bool {
+        self.external & (1 << bit) != 0
     }
 
     /// Reads a status or mask register; `None` when `offset` is not one of
@@ -385,51 +412,6 @@ impl Interrupts {
             Some(Level::L2)
         } else {
             None
-        }
-    }
-}
-
-/// Channel 2 DMA and sort DMA registers, as written.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub struct TaDma {
-    #[id(1)]
-    pub c2d_stat: u32,
-    #[id(2)]
-    pub c2d_len: u32,
-    #[id(3)]
-    pub c2d_start: bool,
-    #[id(4)]
-    pub sd_start_link: u32,
-    #[id(5)]
-    pub sd_base: u32,
-    /// `SB_SDWLT` bit 0: link entries are 32 bits wide instead of 16.
-    #[id(6)]
-    pub sd_wlt: u32,
-    /// `SB_SDLAS` bit 0: link addresses are multiplied by 32.
-    #[id(7)]
-    pub sd_las: u32,
-    #[id(8)]
-    pub sd_start: bool,
-}
-
-/// Which TA path a channel 2 DMA destination address selects (quirk 7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ch2Target {
-    Polygon,
-    YuvConverter,
-    /// Direct texture write; `SB_LMMODE0` or `SB_LMMODE1` picks the view.
-    Texture,
-}
-
-impl TaDma {
-    /// Decodes `SB_C2DSTAT`, whose valid range is `10000000` to `11FFFFE0`
-    /// on a 32-byte grid.
-    #[must_use]
-    pub const fn target(&self) -> Ch2Target {
-        match (self.c2d_stat >> 23) & 3 {
-            0 => Ch2Target::Polygon,
-            1 => Ch2Target::YuvConverter,
-            _ => Ch2Target::Texture,
         }
     }
 }

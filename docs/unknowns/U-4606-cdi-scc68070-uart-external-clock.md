@@ -28,7 +28,8 @@ service manuals, which were not read.
 
 ## Current behaviour
 
-`serial::Uart::external_clock` reports the selection; no rate is computed.
+`serial::Uart` takes the edges of the pin from its caller. `top-machine-cdi` assumes the
+standard 4.9152 MHz source.
 
 ## How to resolve
 

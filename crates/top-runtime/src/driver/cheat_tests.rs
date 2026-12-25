@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     launch::gba::{
-        GbaClockStart, GbaDesktop, GbaEntry, GbaFirmwareSource, GbaLaunchParams, GbaPresentation,
+        GBA_FIXED_CLOCK, GbaDesktop, GbaEntry, GbaFirmwareSource, GbaLaunchParams, GbaPresentation,
         resolve_firmware,
     },
     tests::VirtualClock,
@@ -13,7 +13,7 @@ use top_cheats::{Kind, Patch, Patches, Support, gba};
 use top_content::gba::Overrides;
 use top_host_api::CoreSession;
 
-fn driver<S: RuntimeSession + 'static>(clock: &VirtualClock, session: S) -> Driver<'_> {
+pub(super) fn driver<S: RuntimeSession + 'static>(clock: &VirtualClock, session: S) -> Driver<'_> {
     let (_commands, inbox) = mpsc::channel();
     let (outbox, _events) = crate::events::channel();
     let (video, _frames) = crate::video::frames();
@@ -53,7 +53,7 @@ fn advance_console() -> GbaDesktop {
     let params = GbaLaunchParams {
         bios,
         overrides: Overrides::default(),
-        clock: GbaClockStart::Fixed,
+        clock: GBA_FIXED_CLOCK,
         presentation: GbaPresentation::default(),
         log_ports: false,
     };
@@ -71,7 +71,9 @@ fn save(driver: &mut Driver<'_>) -> Vec<u8> {
 /// The set a GBA state carries, read back in a console of its own.
 fn carries_cheats(bytes: &[u8]) -> bool {
     let mut console = advance_console();
-    console.load_user(bytes).unwrap();
+    console
+        .load_user(top_session::slot_file(bytes).unwrap())
+        .unwrap();
     console.session().live_cheats()
 }
 

@@ -15,6 +15,7 @@
 //! - [`object`]: the object model and the interface tables whose method order is sourced.
 //! - [`inventory`]: the list of interfaces the console supports.
 //! - [`event`]: application events and the default gamepad-to-key mapping, by name.
+//! - [`storage`]: where a title and its save data live, and the save-data rules.
 //! - [`state`]: the savestate scalars of the runtime (personality version, clock, timers).
 //!
 //! There is no runtime behaviour here: no loader, no event loop, no interface
@@ -33,7 +34,7 @@
 //! 5. The developer guide gives two mappings for a press of the right stick: the second
 //!    soft key in its mapping table, and "select" in the prose after it.
 //!    [`event::DEFAULT_KEY_MAP`] follows the table; U-5420 covers the conflict.
-//! 6. Reading the time-of-day clock costs "a few milliseconds" more than reading the uptime
+//! 6. Reading the time-of-day clock takes some milliseconds longer than reading the uptime
 //!    clock (U-5460).
 //!
 //! # Known unknowns
@@ -67,3 +68,7 @@ pub mod limits;
 pub mod module;
 pub mod object;
 pub mod state;
+pub mod storage;
+
+#[cfg(test)]
+mod tests;

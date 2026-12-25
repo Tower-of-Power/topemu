@@ -589,7 +589,7 @@ fn mismatched_media_refuse_every_state_representation_transactionally() {
     assert_eq!(source.state_hash().unwrap(), at_slot);
     source.undo_load().unwrap();
     assert_eq!(source.state_hash().unwrap(), later);
-    assert!(source.probe().is_none() && !source.caps().probe);
+    assert!(source.probe().is_some() && source.caps().probe);
     assert!(source.memory().descriptors().is_empty());
     assert!(source.run_ahead_depth().is_none());
     assert_eq!(source.rewind(1), Err(StateError::Unsupported));

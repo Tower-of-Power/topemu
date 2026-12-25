@@ -1380,20 +1380,22 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
     /// Read-only view of the 64 KiB Main 68000 work RAM in native big-endian byte order.
     #[must_use]
     pub fn work_ram(&self) -> &[u8] {
-        self.machine.sys.md.work_ram()
+        self.machine().md.work_ram()
     }
 
     /// Read-only view of the 256 KiB SH-2 SDRAM in native big-endian byte order.
     #[must_use]
     pub fn sdram(&self) -> &[u8] {
-        self.machine.sys.slot.island.pair.sdram()
+        self.machine().slot.island.pair.sdram()
     }
 
     /// Install the session's enabled cheat patches on the MD
     /// cartridge ROM read path. Session state only.
     pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
         top_cheats::Support {
-            rom: self.machine.sys.md.set_cheats(patches),
+            rom: self
+                .access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.md.set_cheats(patches)),
             ram: true,
         }
     }
@@ -1401,10 +1403,13 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
     /// Apply one field of cheat RAM writes to MD-side RAM at the
     /// current cut. Returns true when a page changed.
     pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
-        let pages = self.machine.sys.md.cheat_ram_pages(patches);
+        let pages = self.machine().md.cheat_ram_pages(patches);
         let mut changed = false;
         for (id, page, bytes) in pages {
-            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+            changed |= self
+                .access(&crate::md::OWNER_KEY)
+                .patch_page(id, page, &bytes)
+                .unwrap_or(false);
         }
         changed
     }
@@ -1412,7 +1417,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
     /// Saved MD output contract; include in movie/netplay compatibility.
     #[must_use]
     pub const fn audio_projection(&self) -> top_audio::MdProjection {
-        self.machine.sys.md.audio_projection()
+        self.machine().md.audio_projection()
     }
 
     /// Publish unoccluded MD video, native 32X active dots and mixed PCM at the same cut.
@@ -1457,18 +1462,20 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         X::Obs: crate::Rewind,
     {
         let start = self.cut().edge;
-        let sys = &mut self.machine.sys;
-        sys.slot.island.begin_capture(start);
-        if sys.config.cooperative && !X::OBSERVED && !X::STEPPED {
-            sys.md.begin_mux_output();
-        } else {
-            sys.md.begin_output(crate::MdOutput::default(), true);
-        }
+        self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            m.slot.island.begin_capture(start);
+            if m.config.cooperative && !X::OBSERVED && !X::STEPPED {
+                m.md.begin_mux_output();
+            } else {
+                m.md.begin_output(crate::MdOutput::default(), true);
+            }
+        });
         let outcome = self.run_until(exec, target, recovery);
         let hooks = exec.hooks();
         let md = {
             let _audio = hooks.scope(Stage::Mix);
-            self.machine.sys.md.publish_output(&outcome, &mut (), audio)
+            self.access(&crate::md::OWNER_KEY)
+                .with_auxiliary(|m| m.md.publish_output(&outcome, &mut (), audio))
         };
         let _video = hooks.scope(Stage::Video);
         let end = self.cut().edge;
@@ -1479,12 +1486,11 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
                 | crate::RunOutcome::DeviceStopped { .. }
                 | crate::RunOutcome::UnknownHardware { .. }
         );
-        let missing = self.machine.sys.slot.island.finish_capture(
-            committed.then_some(end),
-            md,
-            composite,
-            layers,
-        );
+        let missing = self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            m.slot
+                .island
+                .finish_capture(committed.then_some(end), md, composite, layers)
+        });
         (outcome, missing)
     }
 
@@ -1524,54 +1530,53 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
     #[must_use]
     #[cfg(feature = "native-bench")]
     pub fn benchmark_retirements(&self) -> [u64; 2] {
-        self.machine.sys.slot.island.pair.benchmark_retirements()
+        self.machine().slot.island.pair.benchmark_retirements()
     }
 
     #[must_use]
     pub fn md_board(&self) -> Board {
-        self.machine.sys.md.md_board()
+        self.machine().md.md_board()
     }
 
     /// Name of the mounted board with device-local, noncheckpointable state.
     #[must_use]
     pub fn accelerator(&self) -> Option<&'static str> {
-        self.machine.sys.md.pro().and_then(pro::Cart::accelerator)
+        self.machine().md.pro().and_then(pro::Cart::accelerator)
     }
 
     /// Whether this cartridge has a live embedded M92 board.
     #[must_use]
     pub fn live_m92(&self) -> bool {
-        self.machine.sys.md.pro().is_some_and(pro::Cart::live_m92)
+        self.machine().md.pro().is_some_and(pro::Cart::live_m92)
     }
 
     /// Host error from a guest arm request or live picture delivery.
     #[must_use]
     pub fn live_m92_failure(&self) -> Option<&str> {
-        self.machine.sys.md.pro().and_then(pro::Cart::m92_failure)
+        self.machine().md.pro().and_then(pro::Cart::m92_failure)
     }
 
     #[must_use]
     pub fn multitap_bus(&self) -> (bool, usize) {
-        self.machine.sys.md.multitap_bus_at(self.cut().edge)
+        self.machine().md.multitap_bus_at(self.cut().edge)
     }
 
     #[must_use]
     pub fn accessory(&self, port: top_io::PortId) -> top_io::Accessory {
-        self.machine.sys.md.accessory_at(port, self.cut().edge)
+        self.machine().md.accessory_at(port, self.cut().edge)
     }
 
     /// Free keyboard FIFO slots, including pending host events at the cut.
     #[must_use]
     pub fn keyboard_capacity(&self, port: top_io::PortId) -> usize {
-        self.machine
-            .sys
+        self.machine()
             .md
             .keyboard_capacity_at(port, self.cut().edge)
     }
 
     #[must_use]
     pub fn pad_buttons(&self, port: top_io::PortId) -> Option<u16> {
-        self.machine.sys.md.pad_buttons_at(port, self.cut().edge)
+        self.machine().md.pad_buttons_at(port, self.cut().edge)
     }
 
     /// # Errors
@@ -1588,22 +1593,25 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
         if at.edge < self.cut().edge {
             return Err(crate::SubmitError::Past);
         }
-        self.machine.sys.md.queue_input(at.edge, port, event)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| crate::SubmitError::Invalid,
+            |m| m.md.queue_input(at.edge, port, event),
+        )
     }
 
     pub fn set_audio_mix(&mut self, mix: top_audio::MdAudioMix) {
-        self.machine.sys.md.set_audio_mix(mix);
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.md.set_audio_mix(mix));
     }
 
     /// The board whose analogue output filter this machine models
-    /// (`top_audio::md::filter`). It is saved and hashed state: movie and
-    /// netplay compatibility must compare it like the audio projection.
-    /// States saved before the filter existed load as the bypass.
+    /// (`top_audio::md::filter`). It shapes the sound for the host: saved
+    /// states carry it, and the state hash leaves it out, so movies and
+    /// netplay do not have to agree on it. States saved before the filter
+    /// existed load as the bypass.
     #[must_use]
     pub const fn board_filter(&self) -> top_audio::MdBoardFilter {
-        self.machine.sys.md.board_filter()
+        self.machine().md.board_filter()
     }
 
     /// Select the board output filter between two runs. A new value drops
@@ -1611,40 +1619,46 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
     /// input. Power-on is the bypass; `MdBoardFilter::COMMON` is the usual
     /// console.
     pub fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
-        self.machine.sys.md.set_board_filter(board);
+        self.access(&crate::md::OWNER_KEY)
+            .drive(|m| m.md.set_board_filter(board));
     }
 
     /// # Errors
     /// Rejects invalid submissions to the underlying MD board.
-    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), top_cart::CartError> {
-        self.machine.sys.md.import_save(bytes)?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
+    pub fn import_save(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), crate::EditError<top_cart::CartError>> {
+        self.access(&crate::md::OWNER_KEY).edit(|m| {
+            m.md.import_save(bytes)
+                .map_err(crate::EditError::Rejected)?;
+            Ok(((), true))
+        })
     }
 
     #[must_use]
     pub fn audio_position(&self) -> u64 {
-        self.machine.sys.md.audio_position()
+        self.machine().md.audio_position()
     }
 
     #[must_use]
     pub fn video_columns(&self) -> u8 {
-        self.machine.sys.md.video_columns_at()
+        self.machine().md.video_columns_at()
     }
 
     #[must_use]
     pub fn video_field_rows(&self, parity: crate::av::Parity) -> (u16, u16) {
-        self.machine.sys.md.video_field_rows_at(parity)
+        self.machine().md.video_field_rows_at(parity)
     }
 
     #[must_use]
     pub fn video_active_area(&self) -> (core::ops::Range<u16>, u16) {
-        self.machine.sys.md.video_active_area_at()
+        self.machine().md.video_active_area_at()
     }
 
     #[must_use]
     pub fn video_hacks(&self) -> crate::VideoHacks {
-        let sys = &self.machine.sys;
+        let sys = self.machine();
         sys.md
             .video_hacks_at()
             .with(HackId::X32FastCartridgeRom, sys.config.fast_cartridge_rom)
@@ -1656,14 +1670,14 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
         VideoHacks::STRICT
             .with(
                 HackId::X32FastCartridgeRom,
-                self.machine.sys.config.fast_cartridge_rom,
+                self.machine().config.fast_cartridge_rom,
             )
             .bits()
     }
 
     #[must_use]
     pub fn content_hash(&self) -> [u8; 32] {
-        self.machine.sys.md.content_hash()
+        self.machine().md.content_hash()
     }
 
     /// Guest diagnostics retained before the current cut since the last call
@@ -1672,19 +1686,21 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
     /// dropped and may be reported again when that execution is replayed.
     pub fn take_guest_diagnostics(&mut self) -> alloc::vec::Vec<top_bus::guest::GuestDiagnostic> {
         let cut = self.cut().edge;
-        self.machine.sys.md.take_guest_diagnostics(cut)
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.take_guest_diagnostics(cut))
     }
 
     /// Collection is on by default. Turning it off never changes emulation.
     pub fn set_guest_diagnostics(&mut self, enabled: bool) {
-        self.machine.sys.md.set_guest_diagnostics(enabled);
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.set_guest_diagnostics(enabled));
     }
 
     /// # Panics
     /// Requires the native MD cartridge installed at construction.
     #[must_use]
     pub fn export_save(&self) -> &[u8] {
-        self.machine.sys.md.export_save().expect("native cartridge")
+        self.machine().md.export_save().expect("native cartridge")
     }
 
     /// Queue the press and release of the reset button atomically.
@@ -1697,27 +1713,26 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
         if at.edge < self.cut().edge {
             return Err(crate::SubmitError::Past);
         }
-        self.machine
-            .sys
-            .md
-            .queue_soft_reset(at.edge, 132 * u64::from(top_time::M68000_TICKS))?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(2);
-        Ok(())
+        let pulse = 132 * u64::from(top_time::M68000_TICKS);
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| crate::SubmitError::Invalid,
+            |m| m.md.queue_soft_reset(at.edge, pulse),
+        )
     }
     #[must_use]
     pub fn predict_field(&self) -> Option<crate::FieldInterval> {
-        self.machine.sys.md.predict_field_at(self.cut().edge)
+        self.machine().md.predict_field_at(self.cut().edge)
     }
 
     #[must_use]
     pub fn field_info(&self, index: u64, interval: crate::FieldInterval) -> crate::av::FieldInfo {
-        self.machine.sys.md.field_info_at(index, interval)
+        self.machine().md.field_info_at(index, interval)
     }
 
     /// Predicted end of the current MD presentation field on the serial board.
     #[must_use]
     pub fn field_end(&self) -> Option<u64> {
-        self.machine.sys.md.field_end(self.cut().edge)
+        self.machine().md.field_end(self.cut().edge)
     }
 
     /// Advance the serial board to the earlier of the next field and the
@@ -1846,21 +1861,25 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         if at.edge < self.cut().edge {
             return Err(crate::SubmitError::Past);
         }
-        let slot = &mut self.machine.sys.slot.link.irq_edges[source as usize];
-        if slot.is_some() {
-            return Err(crate::SubmitError::Full);
-        }
-        let due = if PEER {
-            input::boundary(at.edge)
-        } else {
-            at.edge
-        };
-        if due == u64::MAX {
-            return Err(crate::SubmitError::Invalid);
-        }
-        *slot = Some(due);
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| crate::SubmitError::Invalid,
+            |m| {
+                let slot = &mut m.slot.link.irq_edges[source as usize];
+                if slot.is_some() {
+                    return Err(crate::SubmitError::Full);
+                }
+                let due = if PEER {
+                    input::boundary(at.edge)
+                } else {
+                    at.edge
+                };
+                if due == u64::MAX {
+                    return Err(crate::SubmitError::Invalid);
+                }
+                *slot = Some(due);
+                Ok(())
+            },
+        )
     }
 
     /// Queue a front-panel reset edge on the shared MD timebase.
@@ -1877,9 +1896,10 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         if at.edge < self.cut().edge {
             return Err(crate::SubmitError::Past);
         }
-        self.machine.sys.md.queue_button(at.edge, asserted)?;
-        self.debug_admissions = self.debug_admissions.wrapping_add(1);
-        Ok(())
+        self.access(&crate::md::OWNER_KEY).admit_with(
+            |_| crate::SubmitError::Invalid,
+            |m| m.md.queue_button(at.edge, asserted),
+        )
     }
     /// Cold start with a normalized cartridge and the three adapter ROMs.
     /// # Errors

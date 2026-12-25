@@ -4,6 +4,9 @@
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 
+/// Control bit of a data track.
+const CONTROL_DATA: u8 = 4;
+
 /// Positions are absolute 75 Hz frames, including the 150-frame MSF bias.
 #[derive(Clone, Copy, Debug)]
 pub struct CdTrack {
@@ -83,6 +86,9 @@ pub struct CdMedia {
     source: Option<Arc<dyn FrameSource>>,
     layout: Option<Arc<crate::CdLayout>>,
     evidence: Option<Arc<dyn crate::SectorEvidenceSource>>,
+    lead_in: crate::LeadIn,
+    /// Control bits of each track, or empty when the importer supplied none.
+    controls: Box<[u8]>,
 }
 /// Compatibility name for resident CUE/BIN callers.
 pub type CdToc = CdMedia;
@@ -183,10 +189,12 @@ impl CdMedia {
 
     /// Attach contiguous normalized sectors, beginning at the first track start,
     /// or at frame 0 when the disc carries a session layout.
+    ///
+    /// A layout with a density map stores only frames that lie in an area, in
+    /// area order. Gap frames are omitted and a read there returns no sector.
     #[must_use]
     pub fn with_sectors(mut self, sectors: Box<[CdSector]>) -> Option<Self> {
-        let start = self.first_frame()?;
-        if sectors.len() != (self.lead_out - start) as usize {
+        if sectors.len() != self.stored_sector_count()? {
             return None;
         }
         let mut hash = Sha256::new();
@@ -232,12 +240,59 @@ impl CdMedia {
         self.evidence.as_ref()
     }
 
+    /// Attach what the importer knows of the lead-in. It is outside the
+    /// identity and the digest, so it must follow from the disc's contents;
+    /// nothing here checks that.
+    #[must_use]
+    pub const fn with_lead_in(mut self, lead_in: crate::LeadIn) -> Self {
+        self.lead_in = lead_in;
+        self
+    }
+
+    /// Properties of the lead-in; empty when the importer supplied none.
+    #[must_use]
+    pub const fn lead_in(&self) -> crate::LeadIn {
+        self.lead_in
+    }
+
+    /// Attach the control bits of each track as Q has them: pre-emphasis 1,
+    /// copy permitted 2, data 4, four channels 8. They are outside the identity
+    /// and the digest, so they must follow from the disc's contents. None when
+    /// they do not fit the tracks.
+    #[must_use]
+    pub fn with_controls(mut self, controls: Box<[u8]>) -> Option<Self> {
+        let fits = |(track, &control): (&CdTrack, &u8)| {
+            control < 16 && (control & CONTROL_DATA != 0) == track.data
+        };
+        if controls.len() != self.tracks.len() || !self.tracks.iter().zip(&controls).all(fits) {
+            return None;
+        }
+        self.controls = controls;
+        Some(self)
+    }
+
+    /// Control bits of a track, by its index in [`Self::tracks`]. Without bits
+    /// from the importer, only the one for data can be set.
+    #[must_use]
+    pub fn control(&self, index: usize) -> Option<u8> {
+        let track = self.tracks.get(index)?;
+        let plain = if track.data { CONTROL_DATA } else { 0 };
+        Some(self.controls.get(index).copied().unwrap_or(plain))
+    }
+
     /// Whether the timeline covers this frame and a provider backs it.
+    /// A frame in the gap of a density map is not covered.
     #[must_use]
     pub fn contains_frame(&self, frame: u32) -> bool {
         self.first_frame()
             .is_some_and(|start| start <= frame && frame < self.lead_out)
+            && self.frame_has_sector(frame)
             && (self.source.is_some() || self.sector(frame).is_some())
+    }
+
+    fn frame_has_sector(&self, frame: u32) -> bool {
+        self.layout()
+            .is_none_or(|layout| layout.density().is_none() || layout.has_sector(frame))
     }
 
     /// Read an absolute frame and require the admitted track's kind.
@@ -344,11 +399,52 @@ impl CdMedia {
         ])
     }
 
-    /// Resident sector at an absolute frame. `None` for an external source.
+    /// Resident sector at an absolute frame. `None` for an external source
+    /// and for a frame in the gap of a density map.
     #[must_use]
     pub fn sector(&self, pos: u32) -> Option<&CdSector> {
-        self.sectors
-            .get(pos.checked_sub(self.first_frame()?)? as usize)
+        let index = self.stored_index(pos)?;
+        self.sectors.get(index)
+    }
+
+    fn stored_sector_count(&self) -> Option<usize> {
+        if let Some(layout) = self.layout()
+            && let Some(map) = layout.density()
+        {
+            let mut count = 0usize;
+            for area in map.areas() {
+                count = count.checked_add((area.end.checked_sub(area.start)?) as usize)?;
+            }
+            return Some(count);
+        }
+        let start = self.first_frame()?;
+        Some((self.lead_out.checked_sub(start)?) as usize)
+    }
+
+    fn stored_index(&self, pos: u32) -> Option<usize> {
+        if !self.frame_has_sector(pos) {
+            return None;
+        }
+        if let Some(layout) = self.layout()
+            && let Some(map) = layout.density()
+        {
+            let mut base = 0usize;
+            for area in map.areas() {
+                if (area.start..area.end).contains(&pos) {
+                    return base.checked_add((pos - area.start) as usize);
+                }
+                base = base.checked_add((area.end.checked_sub(area.start)?) as usize)?;
+            }
+            return None;
+        }
+        Some(pos.checked_sub(self.first_frame()?)? as usize)
+    }
+
+    /// Kind of disc. Without a layout this is an ordinary CD.
+    #[must_use]
+    pub fn media_kind(&self) -> crate::MediaKind {
+        self.layout()
+            .map_or(crate::MediaKind::Cd, |layout| layout.media_kind())
     }
     fn first_frame(&self) -> Option<u32> {
         self.tracks.first().map(|track| {

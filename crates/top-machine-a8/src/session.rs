@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atomic guest input admission and state I/O for the native session.
 
-use top_a8::controller::ControllerDevice;
+use top_a8::{console::ConsoleKey, controller::ControllerDevice};
 use top_cart::a8::Slot as CartSlot;
 use top_core::System;
 use top_state::{
@@ -22,6 +22,21 @@ pub enum GuestInput {
     Controller(ControllerInput),
 }
 
+/// A held contact or controller position applied at the published cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuestLevel {
+    Console(ConsoleInput),
+    Controller(ControllerInput),
+}
+
+/// One console key as the machine has it at a cut.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConsoleContact {
+    pub pressed: bool,
+    /// Its release is already queued: a power-on holds a key until then.
+    pub releasing: bool,
+}
+
 pub trait A8SessionExt {
     /// Fit released devices on the cold launch before admitting input.
     ///
@@ -29,11 +44,15 @@ pub trait A8SessionExt {
     /// Refuses a running, provisional or previously edited machine.
     fn a8_fit_boot_ports(&mut self, ports: [ControllerKind; 2]) -> Result<(), StateError>;
 
-    /// Queue the already ordered events as one admission.
+    /// Admit already ordered legacy events and apply declared levels at the cut.
     ///
     /// # Errors
     /// Invalid ticks, ports and queue overflow leave both input queues intact.
-    fn a8_admit_batch(&mut self, events: &[(Time, GuestInput)]) -> Result<(), InputError>;
+    fn a8_admit_batch(
+        &mut self,
+        events: &[(Time, GuestInput)],
+        levels: &[GuestLevel],
+    ) -> Result<(), InputError>;
 
     /// Replace physical cartridge patches at a retained cut.
     fn a8_replace_rom_patches(&mut self, writes: &[(usize, u8)]) -> bool;
@@ -48,6 +67,16 @@ pub trait A8SessionExt {
     ) -> Result<(), StateError>;
 
     fn a8_port(&self, port: usize) -> Option<ControllerKind>;
+
+    fn a8_controller(&self, port: usize) -> Option<ControllerDevice>;
+
+    fn a8_reset_pressed(&self) -> bool;
+
+    /// Whether the keyboard peripheral is attached.
+    fn a8_keyboard_connected(&self) -> bool;
+
+    /// Start, Select and Option at the present cut.
+    fn a8_console_contacts(&self) -> [ConsoleContact; 3];
 
     /// # Errors
     /// Returns the canonical File codec's capacity or layout error.
@@ -96,13 +125,23 @@ impl A8SessionExt for System<A8> {
         })
     }
 
-    fn a8_admit_batch(&mut self, events: &[(Time, GuestInput)]) -> Result<(), InputError> {
+    fn a8_admit_batch(
+        &mut self,
+        events: &[(Time, GuestInput)],
+        levels: &[GuestLevel],
+    ) -> Result<(), InputError> {
         let cut = self.cut();
         if events
             .iter()
             .any(|(at, _)| at.domain != cut.domain || at.edge < cut.edge || at.edge > MAX_CUT)
         {
             return Err(InputError::Time);
+        }
+        if levels
+            .iter()
+            .any(|level| matches!(level, GuestLevel::Controller(input) if input.port >= 2))
+        {
+            return Err(InputError::Port);
         }
         self.access(&KEY).admit(|machine| {
             let mut panel = machine.inputs;
@@ -118,8 +157,29 @@ impl A8SessionExt for System<A8> {
                     GuestInput::Controller(input) => controllers.insert(at.edge, input)?,
                 }
             }
+            for &level in levels {
+                match level {
+                    GuestLevel::Console(input) => {
+                        // A queued release owns the boot contact, including
+                        // when the queue came from a saved state.
+                        if !panel.releases(input.key) {
+                            panel.reset_pending |=
+                                machine.console.set_key(input.key, input.pressed);
+                            machine.publish_console();
+                        }
+                    }
+                    GuestLevel::Controller(input) => controllers.apply(input),
+                }
+            }
             machine.inputs = panel;
             machine.controllers = controllers;
+            if levels
+                .iter()
+                .any(|level| matches!(level, GuestLevel::Controller(_)))
+            {
+                machine.publish_controllers();
+                machine.drive_pots();
+            }
             Ok(())
         })
     }
@@ -154,8 +214,29 @@ impl A8SessionExt for System<A8> {
         Ok(())
     }
 
+    fn a8_keyboard_connected(&self) -> bool {
+        self.machine().keyboard.connected()
+    }
+
+    fn a8_console_contacts(&self) -> [ConsoleContact; 3] {
+        let machine = self.machine();
+        let open = machine.console.consol_levels();
+        [ConsoleKey::Start, ConsoleKey::Select, ConsoleKey::Option].map(|key| ConsoleContact {
+            pressed: open & (1 << (key as u8)) == 0,
+            releasing: machine.inputs.releases(key),
+        })
+    }
+
+    fn a8_controller(&self, port: usize) -> Option<ControllerDevice> {
+        self.machine().ports.get(port).copied()
+    }
+
+    fn a8_reset_pressed(&self) -> bool {
+        self.machine().console.reset_pressed()
+    }
+
     fn a8_port(&self, port: usize) -> Option<ControllerKind> {
-        Some(match self.machine().ports.get(port)? {
+        Some(match self.a8_controller(port)? {
             ControllerDevice::Empty => ControllerKind::Empty,
             ControllerDevice::Joystick(_) => ControllerKind::Joystick,
             ControllerDevice::Paddles(_) => ControllerKind::Paddles,

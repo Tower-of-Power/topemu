@@ -8,8 +8,8 @@
 //! A pair on a telephone line has no history, because the other end of the
 //! line would not go back with it.
 
-use super::{GbPairExt as _, GbPairSession, PAIR_DELIVERY_TICKS, StateError, state_error};
-use crate::{RewindCapture, RewindResult, rewind::Ring};
+use super::{GbPairExt as _, GbPairSession, PAIR_DELIVERY_TICKS, StateError};
+use crate::{RewindCapture, RewindResult, history::History};
 
 impl GbPairSession {
     /// Set the byte and older-cut limits, and keep the history that fits.
@@ -22,11 +22,10 @@ impl GbPairSession {
         {
             return false;
         }
-        let field_limit = field_limit.min(usize::MAX - 1);
-        if let Some(ring) = &mut self.rewind {
-            ring.resize_limits(byte_limit, field_limit);
+        if let Some(history) = &mut self.rewind {
+            history.set_limits(byte_limit, field_limit);
         } else {
-            self.rewind = Some(Ring::new(byte_limit, field_limit));
+            self.rewind = Some(History::new(&self.system, byte_limit, field_limit));
         }
         true
     }
@@ -38,15 +37,15 @@ impl GbPairSession {
     /// Retained cuts strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let ring = self.rewind.as_ref();
-        ring.map_or(0, |ring| ring.available(self.cut()))
+        let history = self.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Retained cuts and their size, plus whether the byte limit has shortened
     /// the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.rewind.as_ref().map_or((0, 0, false), Ring::usage)
+        self.rewind.as_ref().map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current delivery cut once. The returned job may compress
@@ -56,20 +55,20 @@ impl GbPairSession {
     /// Refuses a provisional or incompatible state.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
-        let len = self.system.gb_pair_state_len();
-        let Some(ring) = &mut self.rewind else {
+        let Some(history) = &mut self.rewind else {
             return Ok(None);
         };
-        if !cut.edge.is_multiple_of(PAIR_DELIVERY_TICKS) || ring.ends_at(cut) {
+        if cut.edge % PAIR_DELIVERY_TICKS != 0 || history.ends_at(cut) {
             return Ok(None);
         }
-        let index = cut.edge / PAIR_DELIVERY_TICKS;
-        ring.capture(&mut self.system, &mut self.scratch, (index, len), None)
+        history.capture(&mut self.system, None)
     }
 
     /// Accept a compressed checkpoint while its rewind branch is live.
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.rewind.as_mut().is_some_and(|ring| ring.accept(result))
+        self.rewind
+            .as_mut()
+            .is_some_and(|history| history.accept(result))
     }
 
     /// Go back to an earlier retained cut on both seats. The battery images of
@@ -78,13 +77,8 @@ impl GbPairSession {
     /// # Errors
     /// Refuses an unavailable cut or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
-        let cut = self.cut();
-        let ring = self.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        ring.restore_cut(cut, fields, |image| {
-            self.system
-                .gb_pair_decode(image, &mut self.scratch)
-                .map_err(state_error)
-        })?;
+        let history = self.rewind.as_mut().ok_or(StateError::Unsupported)?;
+        history.rewind(&mut self.system, fields)?;
         self.movie = None;
         self.restored();
         self.confirm_saves();

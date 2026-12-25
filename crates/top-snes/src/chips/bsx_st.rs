@@ -238,9 +238,9 @@
 //!    (single-source (Mesen2), U-3049, \[2]–\[5], \[11]).
 //!
 //!    The offline profile supplies only the channel-zero clock reply.
-//!    Bind an immutable calendar seed with a specified time basis
-//!    (UTC) before construction and advance it by elapsed emulated
-//!    master cycles. Latch date and time at the start of the data read
+//!    It counts from the date that the session gives at construction,
+//!    the player's wall time (ADR-0069), by elapsed emulated master
+//!    cycles. The state holds that date and no identity does. Latch date and time at the start of the data read
 //!    for a reply (project policy \[1]\[11]). The reference queues one
 //!    22-byte reply after an enabled empty poll, visible on access
 //!    after one receiver tick (master frequency divided by 1000,
@@ -367,7 +367,7 @@
 //!     mini-cartridge role. The explicit manifest, CLI or UI selects
 //!     the host and pack or the adapter and ordered A/B, including
 //!     explicit empties. For BS-X the board, receiver presence, boot
-//!     profile and clock seed are also explicit configuration.
+//!     profile and start date are also explicit configuration.
 //!     Validate the user-supplied firmware role and digest before
 //!     construction. A missing BIOS yields a typed missing firmware
 //!     diagnostic naming the role and accepted stock identity. An image
@@ -456,14 +456,14 @@
 //!     for the board and connector and
 //!     [U-1596](../../../../docs/unknowns/U-1596-snes-expansion-port-soundlink-and-irq-contract.md).
 //! 12. `TopEmu`, [clean-room policy](../../../../docs/process/CLEAN-ROOM.md),
-//!     SNES reference settings and Stage 1/Stage 2 separation.
+//!     SNES reference settings and the no-copied-code rule.
 //! 13. `LuigiBlood`, `ikari_01` and Martin Korth, [BS-X Satellaview Datapak discussion](https://forums.nesdev.org/viewtopic.php?t=14493)
 //!     and [Data Packs](https://wiki.superfamicom.org/data-packs), board and
 //!     mask-ROM versus flash observations.
 //!
 //! ## Clean-room provenance
 //!
-//! Stage 1 author gpt-6.2-sol may not implement #935 or #937. Reference
+//! Stage 1 author gpt-6.2-sol may also implement #935 or #937. Reference
 //! comparisons were static at the pins above. No emulator runs, vendor
 //! source, commercial media or hardware captures were used. Future oracle
 //! runs should pin NTSC-J, a stock BIOS identity where needed, two standard
@@ -538,10 +538,11 @@ use sha2::{Digest, Sha256};
 use top_cart::snes::{
     BSX_BASE_JP_REV1, BSX_FLASH_BLOCK_BYTES, BSX_FLASH_BYTES, BSX_PSRAM_BYTES, BsxBaseRomError,
     BsxBaseRomInput, BsxBaseRomSpec, BsxBootProfile, BsxBroadcastStatus, BsxCatalogEntry,
-    BsxClockSeed, BsxDirectEntry, BsxExecutionTarget, BsxPackInput, BsxPackKind, BsxPackMapMode,
-    Mapper, VerifiedBsxBaseRom, classify_bsx_broadcast, verify_bsx_base_rom_with_hasher,
+    BsxDirectEntry, BsxExecutionTarget, BsxPackInput, BsxPackKind, BsxPackMapMode, Mapper,
+    VerifiedBsxBaseRom, classify_bsx_broadcast, verify_bsx_base_rom_with_hasher,
 };
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
+use top_time::civil::{CivilTime, ClockAct};
 
 use crate::{
     Board,
@@ -558,6 +559,13 @@ pub const BSX_PSRAM_MEM_ID: MemId = MemId {
 pub const BSX_FLASH_MEM_ID: MemId = MemId {
     path: [0; 4],
     key: 23,
+};
+
+/// The start date of the receiver's clock (`MemId` key `35`): the seconds of a
+/// [`CivilTime`], 8 bytes, little-endian. No guest address reaches it.
+pub const BSX_CLOCK_MEM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 35,
 };
 
 /// Reset D7 bitmask for MCC registers `$00–$0F` (note 2 table).
@@ -580,8 +588,6 @@ pub enum BsxBootError {
     UndeclaredDirectEntry,
     /// Declared direct-boot entry has an invalid reset vector or execution target.
     InvalidDirectEntry,
-    /// Supplied UTC clock seed is outside the supported Gregorian calendar range.
-    InvalidClockSeed,
 }
 
 /// Complete explicit BS-X offline composition input (notes 1, 6–8, 12).
@@ -591,7 +597,8 @@ pub struct BsxComposition<'a> {
     pub pack: BsxPackInput<'a>,
     pub receiver: bool,
     pub boot: BsxBootProfile,
-    pub clock_seed: BsxClockSeed,
+    /// The date at the first master edge (ADR-0069).
+    pub now: CivilTime,
     pub catalog: &'a [BsxCatalogEntry],
 }
 
@@ -607,7 +614,6 @@ pub struct BsxBootIdentity {
     pub pack_durable_save_key: Option<[u8; 32]>,
     pub receiver: bool,
     pub direct_entry: Option<BsxDirectEntry>,
-    pub clock_seed: BsxClockSeed,
 }
 
 /// Admit and verify the canonical stock BS-X Japan Rev 1 base ROM (`snes-bsx-jp-rev1`).
@@ -671,24 +677,36 @@ pub const fn receiver_tick_cycles(board: Board) -> u64 {
     if board.pal() { 21_281 } else { 21_477 }
 }
 
-/// Format the 22-byte offline channel-0 UTC clock reply (note 7).
+/// Whole seconds from master edge 0.
+fn seconds_run(now_master: u64, pal: bool) -> u64 {
+    if pal {
+        now_master / 21_281_370
+    } else {
+        u64::try_from(u128::from(now_master) * 11 / 236_250_000).unwrap_or(u64::MAX)
+    }
+}
+
+/// Format the 22-byte offline channel-0 clock reply (note 7). `start` is the
+/// date at master edge 0. After the year 9999 the date is zero.
 ///
 /// # Panics
 /// Never panics by construction: all indices lie within the 22-byte output array.
 #[must_use]
-pub fn format_clock_packet(seed: BsxClockSeed, now_master: u64, pal: bool) -> [u8; 22] {
+pub fn format_clock_packet(start: CivilTime, now_master: u64, pal: bool) -> [u8; 22] {
     let mut out = [0u8; 22];
     out[4] = 0x10;
     out[5] = 0x01;
     out[6] = 0x01;
-    if let Some(dt) = seed.advance_master(now_master, pal).to_utc() {
-        out[10] = dt.second;
-        out[11] = dt.minute;
-        out[12] = dt.hour;
-        out[13] = dt.weekday;
-        out[14] = dt.day;
-        out[15] = dt.month;
-        let [ylo, yhi] = dt.year.to_le_bytes();
+    let ran = seconds_run(now_master, pal);
+    if let Some(now) = CivilTime::new(start.seconds().saturating_add(ran)) {
+        let date = now.civil();
+        out[10] = date.second;
+        out[11] = date.minute;
+        out[12] = date.hour;
+        out[13] = date.weekday + 1;
+        out[14] = date.day;
+        out[15] = date.month;
+        let [ylo, yhi] = date.year.to_le_bytes();
         out[16] = ylo;
         out[17] = yhi;
     }
@@ -1166,7 +1184,7 @@ impl BsxStreamScalars {
         }
     }
 
-    fn peek(&self, reg_offset: u8, now_master: u64, board: Board, seed: BsxClockSeed) -> u8 {
+    fn peek(&self, reg_offset: u8, now_master: u64, board: Board, start: CivilTime) -> u8 {
         let (prefix_count, data_count) = self.effective_counts(now_master);
         match reg_offset {
             0 => self.channel.to_le_bytes()[0],
@@ -1199,7 +1217,7 @@ impl BsxStreamScalars {
                             .copied()
                             .unwrap_or(self.last_data)
                     } else {
-                        let pkt = format_clock_packet(seed, now_master, board.pal());
+                        let pkt = format_clock_packet(start, now_master, board.pal());
                         pkt[0]
                     }
                 } else {
@@ -1216,7 +1234,7 @@ impl BsxStreamScalars {
         reg_offset: u8,
         now_master: u64,
         board: Board,
-        seed: BsxClockSeed,
+        start: CivilTime,
         clear_status_on_read: bool,
     ) -> u8 {
         self.promote_if_ready(now_master);
@@ -1225,7 +1243,7 @@ impl BsxStreamScalars {
             1 => self.channel.to_le_bytes()[1] & 0x3F,
             2 => self.read_prefix_count(now_master, board),
             3 => self.read_prefix(now_master, board),
-            4 => self.read_data(now_master, board, seed),
+            4 => self.read_data(now_master, board, start),
             5 => {
                 let value = self.status;
                 if clear_status_on_read {
@@ -1269,7 +1287,7 @@ impl BsxStreamScalars {
         0x00
     }
 
-    fn read_data(&mut self, now_master: u64, board: Board, seed: BsxClockSeed) -> u8 {
+    fn read_data(&mut self, now_master: u64, board: Board, start: CivilTime) -> u8 {
         if !self.data_latch {
             return 0;
         }
@@ -1277,7 +1295,7 @@ impl BsxStreamScalars {
             return self.last_data;
         }
         if !self.packet_latched {
-            self.packet = format_clock_packet(seed, now_master, board.pal());
+            self.packet = format_clock_packet(start, now_master, board.pal());
             self.packet_latched = true;
             self.packet_offset = 0;
         }
@@ -1358,15 +1376,15 @@ impl BsxReceiverScalars {
 
     /// Side-effect-free peek of `$2188–$219F`.
     #[must_use]
-    pub fn peek(&self, reg: u16, now_master: u64, board: Board, seed: BsxClockSeed, mdr: u8) -> u8 {
+    pub fn peek(&self, reg: u16, now_master: u64, board: Board, start: CivilTime, mdr: u8) -> u8 {
         match reg {
             0x2188..=0x218D => {
                 let off = u8::try_from(reg - 0x2188).unwrap_or(0);
-                self.streams[0].peek(off, now_master, board, seed)
+                self.streams[0].peek(off, now_master, board, start)
             }
             0x218E..=0x2193 => {
                 let off = u8::try_from(reg - 0x218E).unwrap_or(0);
-                self.streams[1].peek(off, now_master, board, seed)
+                self.streams[1].peek(off, now_master, board, start)
             }
             0x2194 => self.led_control,
             0x2195 => 0x00,
@@ -1384,18 +1402,18 @@ impl BsxReceiverScalars {
         reg: u16,
         now_master: u64,
         board: Board,
-        seed: BsxClockSeed,
+        start: CivilTime,
         mdr: u8,
     ) -> u8 {
         let clear_status = (self.led_control & 0x01) != 0;
         match reg {
             0x2188..=0x218D => {
                 let off = u8::try_from(reg - 0x2188).unwrap_or(0);
-                self.streams[0].read(off, now_master, board, seed, clear_status)
+                self.streams[0].read(off, now_master, board, start, clear_status)
             }
             0x218E..=0x2193 => {
                 let off = u8::try_from(reg - 0x218E).unwrap_or(0);
-                self.streams[1].read(off, now_master, board, seed, clear_status)
+                self.streams[1].read(off, now_master, board, start, clear_status)
             }
             0x2194 => self.led_control,
             0x2195 => 0x00,
@@ -1486,6 +1504,8 @@ pub struct BsxAddressMap {
 /// Mounted BS-X base cartridge + Memory Pack storage and immutable metadata.
 pub struct BsxCartridge {
     pub psram: MemBlock,
+    /// [`BSX_CLOCK_MEM_ID`], if the receiver is fitted.
+    pub clock: Option<MemBlock>,
     pub flash: Option<MemBlock>,
     pub mask_rom: Option<Box<[u8]>>,
     pub identity: BsxBootIdentity,
@@ -1503,9 +1523,6 @@ impl BsxCartridge {
         if composition.receiver && !board.has_expansion_port() {
             return Err(BsxBootError::ExpansionPortUnavailable(board));
         }
-        if !composition.clock_seed.valid() {
-            return Err(BsxBootError::InvalidClockSeed);
-        }
 
         let (pack_kind, flash, mask_rom, pack_source_sha256, pack_source_len, durable_key) =
             build_pack_storage(composition.pack)?;
@@ -1517,6 +1534,12 @@ impl BsxCartridge {
             .unwrap_or(&[]);
         let direct_entry = validate_direct_entry(composition.boot, pack_kind, pack_bytes)?;
         let psram = MemBlock::new(BSX_PSRAM_MEM_ID, MemClass::Volatile, BSX_PSRAM_BYTES);
+        let clock = composition.receiver.then(|| {
+            let mut clock = MemBlock::new(BSX_CLOCK_MEM_ID, MemClass::Volatile, 8);
+            let wrote = clock.write(0, &composition.now.seconds().to_le_bytes());
+            debug_assert!(wrote);
+            clock
+        });
 
         let broadcast_status = if pack_kind == BsxPackKind::Empty {
             BsxBroadcastStatus::OfflinePlayable
@@ -1534,7 +1557,6 @@ impl BsxCartridge {
             pack_durable_save_key: durable_key,
             receiver: composition.receiver,
             direct_entry,
-            clock_seed: composition.clock_seed,
         };
         let scalars = BsxScalars::cold(composition.receiver, direct_entry);
         let mapper = Mapper::Bsx {
@@ -1544,6 +1566,7 @@ impl BsxCartridge {
         Ok((
             Self {
                 psram,
+                clock,
                 flash,
                 mask_rom,
                 identity,
@@ -1574,9 +1597,29 @@ impl BsxCartridge {
         }
     }
 
+    /// The date at master edge 0, for the receiver. A state holds it.
     #[must_use]
-    pub const fn clock_seed(&self) -> BsxClockSeed {
-        self.identity.clock_seed
+    pub fn clock_start(&self) -> CivilTime {
+        let mut seconds = [0; 8];
+        for (offset, byte) in seconds.iter_mut().enumerate() {
+            let cell = self.clock.as_ref().and_then(|clock| clock.get(offset));
+            *byte = cell.unwrap_or(0);
+        }
+        CivilTime::new(u64::from_le_bytes(seconds)).unwrap_or(CivilTime::MAX)
+    }
+
+    /// Change the date of the receiver as the player asked for it. `false`
+    /// without a receiver. It keeps its place inside the second, and it holds no
+    /// date before 1970 at master edge 0.
+    pub fn change_clock(&mut self, act: ClockAct, now_master: u64, pal: bool) -> bool {
+        let start = match act {
+            ClockAct::Set(date) => date.seconds().saturating_sub(seconds_run(now_master, pal)),
+            ClockAct::Advance(seconds) => self.clock_start().seconds().saturating_add(seconds),
+        };
+        let start = CivilTime::new(start).unwrap_or(CivilTime::MAX);
+        self.clock
+            .as_mut()
+            .is_some_and(|clock| clock.write(0, &start.seconds().to_le_bytes()))
     }
 
     #[must_use]

@@ -7,9 +7,9 @@ use alloc::{
 
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagAudioView,
-    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagProbeExt, JagSaveDevice,
-    JagSaveView, JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, ConsoleView, DebugCpu, DebugError,
+    JagAudioView, JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagProbeExt,
+    JagSaveDevice, JagSaveView, JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location,
     MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchSummary, Probe,
     ProfilerView, Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId,
     StepUnit, Time,
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     M68K, M68K_SPACE,
-    debug::{m68k_registers, memory_search::Search},
+    debug::{byte_console::ByteConsole, m68k_registers, memory_search::Search},
 };
 
 /// Timing observation requires relaunching the Jaguar in Exact.
@@ -171,6 +171,29 @@ impl Probe for JagSession {
 
     fn armed(&self) -> bool {
         self.debug.active()
+    }
+
+    fn kdebug_console(&self) -> Option<ConsoleView> {
+        self.system.jag_sends_text().then(|| {
+            self.console
+                .as_ref()
+                .map_or_else(ConsoleView::default, ByteConsole::view)
+        })
+    }
+
+    fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if !self.system.jag_sends_text() {
+            return Err(DebugError::Unavailable);
+        }
+        if self.console.is_some() != enabled {
+            self.console = enabled.then(ByteConsole::default);
+        }
+        Ok(())
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        *self.console.as_mut().ok_or(DebugError::Unavailable)? = ByteConsole::default();
+        Ok(())
     }
 
     fn rules(&self) -> Vec<(RuleId, Rule)> {

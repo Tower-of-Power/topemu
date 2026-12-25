@@ -2,7 +2,7 @@
 //! BSTR cursors and word buffers (spec §6).
 
 use crate::{
-    Bus, Cpu, Event, Op, Phase, Space, Width, WordBus,
+    Bus, Core, Event, Op, Phase, Profile, Space, Width, WordBus,
     bus::{Transfer, Use},
     psw,
 };
@@ -114,7 +114,7 @@ impl StringWork {
     }
 }
 
-impl Cpu {
+impl<P: Profile> Core<P> {
     pub(crate) fn start_string(&mut self) {
         let r = &self.s.gpr;
         self.s.string = StringWork {

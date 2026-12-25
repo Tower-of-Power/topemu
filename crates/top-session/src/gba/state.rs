@@ -10,7 +10,8 @@ use top_state::{StateHash, file::Directory};
 use super::{Capture, GbaFieldEvidence, GbaSession, Picture};
 use crate::{
     RewindCapture, RewindResult,
-    rewind::{RewindPicture, Ring},
+    history::History,
+    rewind::RewindPicture,
     state::{file_error, positional_error},
 };
 
@@ -192,11 +193,10 @@ impl GbaSession {
         {
             return false;
         }
-        let fields = fields.min(usize::MAX - 1);
         if let Some(history) = &mut self.history {
-            history.resize_limits(bytes, fields);
+            history.set_limits(bytes, fields);
         } else {
-            self.history = Some(Ring::new(bytes, fields));
+            self.history = Some(History::new(&self.system, bytes, fields));
         }
         true
     }
@@ -208,12 +208,12 @@ impl GbaSession {
     /// Restore points, retained bytes and whether the byte limit bounds them.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.history.as_ref().map_or((0, 0, false), Ring::usage)
+        self.history.as_ref().map_or((0, 0, false), History::usage)
     }
 
     pub(super) fn clear_rewind(&mut self) {
         if let Some(history) = &mut self.history {
-            history.clear();
+            history.forget();
         }
     }
 
@@ -224,16 +224,18 @@ impl GbaSession {
             .map_or(0, |history| history.available(self.system.cut()))
     }
 
-    /// Capture one accepted field for the rewind ring.
+    /// Capture one accepted field for the rewind history.
     ///
     /// # Errors
     /// The cut must allow state capture.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if self.capture.field.is_some() || self.allow_external_load().is_err() {
+        if (!self.saves_detached && self.cut() != self.retained_cut)
+            || self.capture.field.is_some()
+            || self.allow_external_load().is_err()
+        {
             return Ok(None);
         }
         let cut = self.system.cut();
-        let size = self.system.gba_positional_size();
         let Some(history) = self
             .history
             .as_mut()
@@ -242,12 +244,7 @@ impl GbaSession {
             return Ok(None);
         };
         let picture = self.picture.layout.map(|_| Arc::new(self.picture.clone()));
-        history.capture(
-            &mut self.system,
-            &mut self.scratch,
-            (cut.edge, size),
-            picture,
-        )
+        history.capture(&mut self.system, picture)
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
@@ -260,17 +257,12 @@ impl GbaSession {
     /// Refuses claims, an unavailable cut or an invalid rewind image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.allow_external_load()?;
-        let cut = self.system.cut();
         let history = self.history.as_mut().ok_or(StateError::Unsupported)?;
-        let (_, picture) = history.restore_cut(cut, fields, |bytes| {
-            self.system
-                .load_gba_positional(bytes, &mut self.scratch)
-                .map_err(positional_error)
-        })?;
+        let picture = history.rewind(&mut self.system, fields)?;
         self.after_restore();
         self.clear_console();
         self.gate.invalidate_cold_boot();
-        self.saves_detached = true;
+        self.retained_cut = self.cut();
         if let Some(picture) = picture {
             self.picture.clone_from(&picture);
         }

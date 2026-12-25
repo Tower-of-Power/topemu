@@ -19,6 +19,8 @@ use top_ui::{
 
 use super::{
     Desktop,
+    console_memory::Memories,
+    memory_cards::Place,
     slots::{Slot, timestamp},
 };
 use crate::folders::{Folders, GameFiles};
@@ -112,6 +114,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let family = game.family;
         let pbc = game.pbc;
         let source = game.source.clone();
+        let title = source.title();
         // A Jaguar paused behind the library still loads from its launch profile.
         let running_files = self
             .game
@@ -134,8 +137,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         ..SidebarFacts::default()
                     },
                     SidebarData::Saves => running_files
-                        .or_else(|| save_files(&folders, &config, key, family, pbc))
-                        .map_or_else(SidebarFacts::default, read_saves),
+                        .or_else(|| save_files(&folders, &config, key, family, pbc, Some(&source)))
+                        .map_or_else(SidebarFacts::default, |files| SidebarFacts {
+                            console_memories: family
+                                .and_then(|family| Memories::new(family, key, &folders, &config))
+                                .map_or_else(Vec::new, |memories| memories.rows()),
+                            memory_cards: family
+                                .and_then(|family| {
+                                    Place::new(family, key, title, &folders, &config)
+                                })
+                                .map_or_else(Vec::new, |place| place.rows(&config)),
+                            ..read_saves(files)
+                        }),
                     SidebarData::Variants => super::variants::read(
                         &config,
                         &source,
@@ -203,6 +216,7 @@ pub(super) fn save_files(
     key: &str,
     family: Option<Family>,
     pbc: bool,
+    source: Option<&Source>,
 ) -> Option<GameFiles> {
     if family == Some(Family::Jaguar) || crate::launch::jag::cd_game_key(key) {
         return crate::launch::jag::library_save_files(folders, config, key);
@@ -219,14 +233,37 @@ pub(super) fn save_files(
             Some(crate::launch::gb::save_files(folders, config, key))
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
+        Some(Family::Psx) => Some(crate::launch::psx::save_files(folders, config, key)),
+        Some(Family::Gamecom) => Some(crate::launch::gamecom::library_files(
+            folders, config, key, source,
+        )),
+        Some(Family::Odyssey2) => Some(crate::launch::odyssey2::library_files(
+            folders, config, key, source,
+        )),
+        Some(Family::Odyssey) => Some(crate::launch::odyssey::save_files(folders, config, key)),
+        Some(Family::Channelf) => Some(crate::launch::channelf::save_files(folders, config, key)),
+        Some(Family::N64) => Some(crate::launch::n64::save_files(folders, config, key)),
         Some(Family::Atari7800) => Some(crate::launch::a7800::save_files(folders, config, key)),
+        Some(Family::Atari8Bit) => Some(crate::launch::a8::save_files(folders, config, key)),
         Some(Family::GameBoyAdvance) => Some(crate::launch::gba::save_files(folders, config, key)),
         Some(Family::PcEngine | Family::SuperGrafx) => {
             Some(crate::launch::pce::save_files(folders, config, key))
         }
         Some(Family::Nes) => Some(crate::launch::nes::save_files(folders, config, key)),
         Some(Family::Fds) => Some(crate::launch::nes::fds_save_files(folders, config, key)),
-        _ => folders.library_save_files(config, key),
+        None
+        | Some(
+            Family::MegaDrive
+            | Family::S32x
+            | Family::Atari2600
+            | Family::Atari5200
+            | Family::Jaguar
+            | Family::NeoGeo
+            | Family::NeoGeoCd
+            | Family::NeoGeoPocket
+            | Family::NeoGeoPocketColor,
+        ) => folders.library_save_files(config, key),
+        Some(family) => Some(crate::launch::own_save_files(folders, config, family, key)),
     }
 }
 
@@ -246,7 +283,9 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
         Family::GameBoy | Family::GameBoyColor => {
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
+        Family::Coleco => Some(crate::launch::coleco::cartridge_status(&bytes).0),
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
+        Family::Odyssey2 => Some(crate::launch::odyssey2::cartridge_status(&bytes).0),
         Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),
         Family::Atari7800 => crate::launch::a7800::describe_board_short(config, key, &bytes),
         Family::GameBoyAdvance => {
@@ -295,7 +334,7 @@ fn z80_files(
     family: Family,
     pbc: bool,
 ) -> GameFiles {
-    let system = top_runtime::content::family_key(family);
+    let system = family.key();
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
     let base = format!("{system}-{key}");

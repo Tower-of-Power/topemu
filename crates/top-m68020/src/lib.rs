@@ -21,12 +21,16 @@
 //! differ, and the 68000 crate is a generated micro-program pinned by
 //! another family's savestate identity.
 //!
-//! This crate is a skeleton: the programming model and cache
-//! ([`state`]), the first decode stage ([`decode`]), the indexed
-//! addressing extension words ([`ext`]) and the exception vectors and
-//! frames ([`exception`]). Execution, the bus contract and timing are
-//! tickets C-2 to C-21 of the plan; no bus trait is named yet because
-//! the 32-bit contract is an open foundation (KERNEL-GAP 2).
+//! The programming model and cache are in [`state`], the first-word
+//! decoder in [`decode`], the second words in [`second`], the indexed
+//! extension words in [`ext`], the exception vectors and frames in
+//! [`exception`], address calculation in [`ea`], the bus unit in [`bus`],
+//! the saved continuation in [`cpu`] and the fields later steps save in
+//! [`pending`]. The machine calls
+//! [`cpu::Cpu::run`] and [`cpu::Cpu::complete_waiting_transfer`]; it
+//! never receives a read or write callback. Instruction families and the
+//! published timing tables are later tickets. There is no shared bus
+//! trait (ADR-0057 section 5).
 //!
 //! # Register model
 //!
@@ -66,6 +70,9 @@
 //! # Known unknowns
 //!
 //! - `U-4908`: instruction timing against Chip RAM slot arbitration.
+//! - `U-4960`: reserved values in a full extension word.
+//! - `U-4965`: ones in the reserved bits of a second word.
+//! - `U-4970`: stack frame written by a format error.
 //!
 //! # References
 //!
@@ -75,13 +82,30 @@
 //!   (M68000PM/AD Rev. 1).
 //! - \[3] Wikipedia, "Amiga CD32".
 //!
-//! Research provenance: manufacturer manuals only; no emulator source
-//! was consulted for this crate.
+//! - \[4] Musashi, `m68k_in.c` with SHA-256
+//!   `7a5836fa60ac5c59f77adbcfe086a288d5356c3d373ab15d337986a4e51e0132`.
+//!   Used as a second witness for the pattern of every first word and for
+//!   the fields of the second words. No code taken.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod bus;
+pub mod cond;
+pub mod cpu;
 pub mod decode;
+mod disasm;
+pub mod ea;
 pub mod exception;
+pub mod exec_bcd;
+pub mod exec_bit;
 pub mod ext;
+pub mod kernel;
+pub mod pending;
+pub mod second;
 pub mod state;
+
+pub use disasm::{Disassembly, disassemble};
+
+#[cfg(test)]
+mod tests;

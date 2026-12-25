@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Sega Dreamcast board
 //!
-//! Skeleton of the Dreamcast plan (`docs/research/dc/plan.md`, ticket
-//! BRD-01). Never compiled when it was written: the crate is not a
-//! workspace member yet and depends on no chip crate yet.
+//! Part of the Dreamcast plan (`docs/research/dc/plan.md`). The address
+//! decode, the clocks, the flash ROM, the connection between the graphics
+//! chip and the renderer ([`graphics`]), and the sound chip with its processor
+//! ([`sound`]) exist. [`board`] joins them with the drive and the DMA channels
+//! and answers the processor's bus. `top-machine-dc` runs it.
 //!
 //! ## Overview
 //!
@@ -18,8 +20,7 @@
 //! ## Address decode
 //!
 //! The SH-4 divides its 29-bit physical space into eight areas of 64 MiB.
-//! All endpoints are inclusive. Official \[1], recalled, for the blocks;
-//! consensus \[2]\[4] for the mirrors.
+//! All endpoints are inclusive. Official \[1], table 2-1.
 //!
 //! | Range | Decode |
 //! |---|---|
@@ -49,19 +50,24 @@
 //! ## Quirks
 //!
 //! 1. Area 0 repeats at `0200_0000`, area 1 at `0600_0000` and area 4 at
-//!    `1200_0000`. Consensus \[2]\[4]; the exact extent of each image is
-//!    not confirmed from a manufacturer document (U-5283).
+//!    `1200_0000`. The boot and flash ROM have no image: the range
+//!    `0200_0000..=023F_FFFF` is unused. Official \[1], notes of table 2-1.
+//!    Table 2-3 of the same document lists images of both ROMs as cacheable;
+//!    the explicit note is followed (U-5283).
 //! 2. The texture memory is one 8 MiB memory seen through two address
 //!    orders: the 64-bit path interleaves two 4 MiB halves word by word,
-//!    the 32-bit path shows them one after the other. Official \[1],
-//!    recalled. The conversion lives with the texture formats in the
+//!    the 32-bit path shows them one after the other. Official \[1].
+//!    The conversion lives with the texture formats in the
 //!    system chip crate; this crate only routes the two ranges.
-//! 3. The video cable is not a register of the board: the program reads two
-//!    pins of the processor's general port. Consensus \[2].
+//! 3. The video cable and the broadcast standard are not registers of the
+//!    board: the program reads pins of the processor's general port. Official
+//!    \[1] §6.1. See [`profile`].
 //! 4. The console clock is the AICA's battery-backed seconds counter, not
-//!    the processor's own clock module. Consensus \[2].
+//!    the processor's own clock module. Consensus \[4].
 //! 5. The flash ROM holds the console's region; the boot ROM is the same
-//!    image for every region of a revision. Consensus \[2]\[3].
+//!    image for every region of a revision. Consensus \[3].
+//! 6. The flash ROM part has 256 KiB, of which the console sees the upper
+//!    128 KiB. That is why the memory page of \[2] says 256K. See [`flash`].
 //!
 //! ## Known unknowns
 //!
@@ -71,29 +77,42 @@
 //!   hashes.
 //! - U-5282: the factory partition fields of the flash ROM beyond region,
 //!   language and broadcast standard.
+//! - U-5284: the device code of the flash ROM and its undefined status bits.
+//! - U-5250, U-5253, U-5259: the time and some details of the sound chip.
+//! - U-5285: the general port pins without a description.
 //! - U-5283: the extent of the area images and what unmapped addresses
 //!   return.
+//! - U-5286: accesses of a size that the target does not support.
 //!
 //! ## References
 //!
 //! 1. Sega, *Dreamcast / Dev.Box System Architecture*, chapter 2 (system
 //!    mapping) and chapter 3 (sync generator, video output).
 //! 2. Marcus Comstedt, "Dreamcast Programming", <https://mc.pp.se/dc/>:
-//!    memory map, video cable sensing, flash ROM, serial port.
+//!    memory map.
 //! 3. Sega Retro, "Sega Dreamcast/Technical specifications" and
 //!    "Sega Dreamcast/Hardware revisions".
-//! 4. KOS homebrew system library documentation, hardware notes.
+//! 4. `KallistiOS`, the homebrew system library: video modes and cable
+//!    sensing (`hardware/video.c`), flash ROM (`hardware/flashrom.c`), start
+//!    of the sound processor (`sound/arm/crt0.s`).
+//!    <https://github.com/KallistiOS/KallistiOS>
 //! 5. Hitachi / Renesas, *SH7750 Series Hardware Manual*, section 13 (bus
 //!    state controller: areas) and section 10 (clock oscillation circuits).
-//!
-//! Claims marked "recalled" were written from memory of the cited document
-//! in the run that created this crate and must be re-read against it
-//! (plan ticket R-01) before behaviour depends on them.
 
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod board;
+pub mod flash;
+pub mod flash_image;
+pub mod graphics;
 pub mod map;
 pub mod profile;
+pub mod sound;
 pub mod timing;
 
+pub use board::{Board, Memories};
 pub use map::{Target, decode};
 pub use profile::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language};
+pub use sound::Sound;
 pub use timing::VideoMode;

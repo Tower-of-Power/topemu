@@ -819,7 +819,7 @@ impl Settings {
                 *row = sms_row(board, &config.settings, &self.default_folder);
             }
         } else {
-            let cached_sms_rows = self.page.rows.split_off(page_slots().count());
+            let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
             self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
         saved
@@ -908,10 +908,11 @@ impl PacSlot {
 }
 
 fn slot(key: &str) -> Option<Slot> {
-    Slot::ALL.into_iter().find(|slot| slot.key() == key)
+    Slot::ALL.iter().copied().find(|slot| slot.key() == key)
 }
 
 pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) -> bool {
+    use top_content::firmware::gb::Role;
     use top_ui::game_list::System;
     match system {
         System::MegaDrive => matches!(slot(key), Some(Slot::Tmss | Slot::Svp)),
@@ -949,19 +950,14 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         | System::All
         | System::Nes
         | System::PcEngine
-        | System::SuperGrafx => false,
+        | System::SuperGrafx
+        | System::Odyssey => false,
         System::GameBoy => {
             key == Slot::SgbBios.key()
                 || key == Slot::Sgb2Bios.key()
                 || matches!(
                     gb::bios_role(key),
-                    Some(
-                        top_content::firmware::gb::Role::Dmg
-                            | top_content::firmware::gb::Role::Mgb
-                            | top_content::firmware::gb::Role::Dmg0
-                            | top_content::firmware::gb::Role::Sgb
-                            | top_content::firmware::gb::Role::Sgb2
-                    )
+                    Some(Role::Dmg | Role::Mgb | Role::Dmg0 | Role::Sgb | Role::Sgb2)
                 )
         }
         System::GameBoyColor => {
@@ -969,13 +965,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
                 || key == Slot::Sgb2Bios.key()
                 || matches!(
                     gb::bios_role(key),
-                    Some(
-                        top_content::firmware::gb::Role::Cgb
-                            | top_content::firmware::gb::Role::Agb
-                            | top_content::firmware::gb::Role::Cgb0
-                            | top_content::firmware::gb::Role::Sgb
-                            | top_content::firmware::gb::Role::Sgb2
-                    )
+                    Some(Role::Cgb | Role::Agb | Role::Cgb0 | Role::Sgb | Role::Sgb2)
                 )
         }
         System::NeoGeo => neogeo::bios_role(key).is_some(),
@@ -999,7 +989,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
         System::JaguarCd => jag::Slot::from_key(key).is_some_and(jag::Slot::disc),
         System::PcEngineLd => key == pceld::BIOS,
-        System::Gba => key == Slot::GbaBios.key(),
+        System::GameBoyAdvance => key == Slot::GbaBios.key(),
         System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
@@ -1009,10 +999,39 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeoPocketColor => {
             ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)
         }
+        // A slot's key starts with the key of its family.
+        _ => system.family().is_some_and(|family| {
+            key.strip_prefix(family.key())
+                .is_some_and(|rest| rest.starts_with('-'))
+        }),
     }
 }
 
+/// The rows of one system, without a player's settings.
+#[cfg(test)]
 pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) -> BiosPage {
+    filtered(full, |key| bios_row_belongs_to(system, key))
+}
+
+/// The page as the player sees it, of one system or of all. The ROMs of an
+/// optional module are left out while no game has the module.
+pub(crate) fn shown_page(
+    full: &BiosPage,
+    system: Option<top_ui::game_list::System>,
+    config: &Config,
+) -> BiosPage {
+    let voice = crate::launch::odyssey2::voice_in_use(config);
+    let voice_slot = |key: &str| {
+        top_content::firmware::odyssey2::VOICE_SLOTS
+            .iter()
+            .any(|slot| slot.key() == key)
+    };
+    filtered(full, |key| {
+        system.is_none_or(|system| bios_row_belongs_to(system, key)) && (voice || !voice_slot(key))
+    })
+}
+
+fn filtered(full: &BiosPage, keep: impl Fn(&str) -> bool) -> BiosPage {
     BiosPage {
         folder: full.folder.clone(),
         folder_overridden: full.folder_overridden,
@@ -1020,7 +1039,7 @@ pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) ->
         rows: full
             .rows
             .iter()
-            .filter(|row| bios_row_belongs_to(system, row.key))
+            .filter(|row| keep(row.key))
             .map(|row| BiosRow {
                 key: row.key,
                 label: row.label,
@@ -1035,12 +1054,13 @@ pub(crate) fn scoped_page(full: &BiosPage, system: top_ui::game_list::System) ->
         images: full
             .images
             .iter()
-            .filter(|images| bios_row_belongs_to(system, images.slot))
+            .filter(|images| keep(images.slot))
             .cloned()
             .collect(),
     }
 }
 
+#[allow(clippy::too_many_lines)] // One row for each slot.
 pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
     match slot {
         Slot::Tmss => (
@@ -1072,9 +1092,80 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Atari XEGS combined firmware",
             "Verified 32 KiB ROM containing the game, BASIC and OS.",
         ),
+        Slot::ColecoBios => ("ColecoVision BIOS", "Needed to run ColecoVision games."),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
+        ),
+        Slot::GamecomInternal => ("Game.com internal ROM", "Needed to run Game.com games."),
+        Slot::GamecomSystem => ("Game.com system ROM", "Needed to run Game.com games."),
+        Slot::Odyssey2Firmware => (
+            "Odyssey² / Videopac G7000 firmware",
+            "Required 1,024-byte processor ROM of the Odyssey², the Videopac G7000 and the Brazilian Odyssey.",
+        ),
+        Slot::C52Firmware => (
+            "Videopac C52 firmware",
+            "Required 1,024-byte processor ROM of the Philips C52.",
+        ),
+        Slot::Odyssey2Characters => (
+            "Odyssey² / Videopac character ROM",
+            "Required 512-byte character ROM of the video chip, for every Odyssey² and Videopac.",
+        ),
+        Slot::VoiceInternal => (
+            "The Voice speech processor ROM",
+            "Needed while The Voice is plugged into the Odyssey²: 2,048 bytes inside its speech processor.",
+        ),
+        Slot::VoiceSpeech => (
+            "The Voice speech ROM",
+            "Needed while The Voice is plugged into the Odyssey²: its 16,384 bytes of speech data.",
+        ),
+        Slot::IntvExec => (
+            "Intellivision Executive ROM",
+            "Needed to run games on the Intellivision.",
+        ),
+        Slot::IntvSearsExec => (
+            "Sears Executive ROM",
+            "Needed to run games on the Sears Super Video Arcade.",
+        ),
+        Slot::IntvTwoExec => (
+            "Intellivision II Executive ROM",
+            "Needed to run games on the Intellivision II.",
+        ),
+        Slot::IntvGrom => (
+            "Intellivision graphics ROM",
+            "Needed to run games on every Intellivision model.",
+        ),
+        Slot::PsxJapan => (
+            "PlayStation BIOS · Japan",
+            "Needed to run Japanese PlayStation discs.",
+        ),
+        Slot::PsxAmerica => (
+            "PlayStation BIOS · North America",
+            "Needed to run North American PlayStation discs.",
+        ),
+        Slot::PsxEurope => (
+            "PlayStation BIOS · Europe",
+            "Needed to run European PlayStation discs.",
+        ),
+        Slot::ChannelfFirst => (
+            "Channel F first firmware ROM",
+            "Needed to run Channel F games. SL31253 or SL90025.",
+        ),
+        Slot::ChannelfSecond => (
+            "Channel F second firmware ROM",
+            "Needed to run Channel F games. SL31254.",
+        ),
+        Slot::N64PifNtsc => (
+            "Nintendo 64 boot ROM, NTSC",
+            "Optional for most games of Japan and North America. Some start only with it.",
+        ),
+        Slot::N64PifPal => (
+            "Nintendo 64 boot ROM, PAL",
+            "Optional for most games of Europe and Australia. Some start only with it.",
+        ),
+        Slot::N64PifMpal => (
+            "Nintendo 64 boot ROM, PAL-M",
+            "Optional for most games of Brazil. Some start only with it.",
         ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",
@@ -1114,7 +1205,7 @@ fn file_label(dump: &Dump) -> String {
 }
 
 #[cfg(test)]
-fn page(config: &Config, default_folder: &Path) -> BiosPage {
+pub(crate) fn page(config: &Config, default_folder: &Path) -> BiosPage {
     snapshot(config, default_folder)
 }
 
@@ -1141,11 +1232,6 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page
 }
 
-/// Slots listed on the BIOS page, in row order.
-fn page_slots() -> impl Iterator<Item = Slot> {
-    Slot::ALL.into_iter().filter(|slot| !slot.is_a8())
-}
-
 #[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
 fn page_with_sms_rows(
     config: &Config,
@@ -1160,13 +1246,22 @@ fn page_with_sms_rows(
             Some(format!("Could not scan the BIOS folder. {error}")),
         ),
     };
-    let mut rows: Vec<_> = page_slots()
+    let mut rows: Vec<_> = Slot::ALL
+        .iter()
+        .copied()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
-            let detail = if slot == Slot::A5200Stock {
-                Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
-            } else {
-                Cow::Borrowed(detail)
+            let detail = match slot {
+                Slot::A5200Stock => {
+                    Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
+                }
+                Slot::A8XegsOs => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-os-16k")),
+                Slot::A8Basic => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-basic")),
+                Slot::A8XegsGame => Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-game")),
+                Slot::A8XegsCombined => {
+                    Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-combined"))
+                }
+                _ => Cow::Borrowed(detail),
             };
             let key = slot.key();
             let mut row = BiosRow {

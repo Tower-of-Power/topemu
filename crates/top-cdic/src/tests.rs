@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Tests of the address map and the numbered quirks in the crate header.
+
+extern crate std;
+
+use std::boxed::Box;
+
+use top_state::Stateful;
+
+use crate::{
+    ADPCM_BUFFER_0, ADPCM_BUFFER_1, AUDCTL_FINISHED, AUDCTL_PLAY, AUDCTL_PLAYING, AudioSector,
+    BUFFER_BYTES, Cdic, DATA_BUFFER_0, DATA_BUFFER_1, DBUF_AUDIO, DBUF_BUFFER, DBUF_READING, FLAG,
+    MAX_FRAMES, Playback, REGISTER_AREA, ReadKind, Region, Register, SECTOR_BYTES, SEEK_PERIODS,
+    SIZE, Sector, SectorRequest, State, command, decode, frame_of_time, sector_periods,
+};
+
+#[test]
+fn buffers_have_the_stated_size() {
+    let count = |region| {
+        (0..SIZE)
+            .filter(|&offset| u16::try_from(offset).is_ok_and(|offset| decode(offset) == region))
+            .count()
+    };
+    for region in [
+        Region::DataBuffer(0),
+        Region::DataBuffer(1),
+        Region::AdpcmBuffer(0),
+        Region::AdpcmBuffer(1),
+    ] {
+        assert_eq!(count(region), BUFFER_BYTES, "{region:?}");
+    }
+}
+
+#[test]
+fn buffer_starts() {
+    assert_eq!(decode(DATA_BUFFER_0), Region::DataBuffer(0));
+    assert_eq!(decode(DATA_BUFFER_1), Region::DataBuffer(1));
+    assert_eq!(decode(DATA_BUFFER_1 - 1), Region::DataBuffer(0));
+    assert_eq!(decode(ADPCM_BUFFER_0), Region::AdpcmBuffer(0));
+    assert_eq!(decode(ADPCM_BUFFER_1), Region::AdpcmBuffer(1));
+    assert_eq!(decode(REGISTER_AREA - 1), Region::AdpcmBuffer(1));
+    assert_eq!(decode(0x1400), Region::Undescribed);
+}
+
+#[test]
+fn registers() {
+    assert_eq!(decode(REGISTER_AREA), Region::Register(Register::Command));
+    assert_eq!(decode(0x3c04), Region::Register(Register::TimeLow));
+    assert_eq!(decode(0x3ffd), Region::Register(Register::InterruptVector));
+    assert_eq!(decode(0x3ffe), Region::Register(Register::DataBuffer));
+    assert_eq!(decode(0x3c0e), Region::Undescribed);
+}
+
+const CMD: u16 = 0x3c00;
+const TIME: u16 = 0x3c02;
+const FILE: u16 = 0x3c06;
+const CHAN: u16 = 0x3c08;
+const ACHAN: u16 = 0x3c0c;
+const ABUF: u16 = 0x3ff4;
+const XBUF: u16 = 0x3ff6;
+const DMACTL: u16 = 0x3ff8;
+const AUDCTL: u16 = 0x3ffa;
+const IVEC: u16 = 0x3ffc;
+const DBUF: u16 = 0x3ffe;
+
+const DATA: u8 = 0x08;
+const FORM_2_AUDIO: u8 = 0x24;
+const END_OF_FILE: u8 = 0x80;
+const Q: [u8; 12] = [0x41, 1, 1, 0, 0, 0, 0, 0, 2, 0, 0xab, 0xcd];
+
+fn put(chip: &mut Cdic, offset: u16, value: u16) {
+    assert_eq!(chip.write(offset, value, 0xffff), None);
+}
+
+/// Writes TIME and runs a command.
+fn run(chip: &mut Cdic, code: u8, time: u32) {
+    let [a, b, c, d] = time.to_be_bytes();
+    put(chip, TIME, u16::from_be_bytes([a, b]));
+    put(chip, TIME + 2, u16::from_be_bytes([c, d]));
+    put(chip, CMD, u16::from(code));
+    put(chip, DBUF, FLAG | DBUF_READING);
+}
+
+/// Ticks through the seek and returns the first request.
+fn first_request(chip: &mut Cdic) -> Option<SectorRequest> {
+    for _ in 0..SEEK_PERIODS {
+        assert_eq!(chip.tick().request, None);
+    }
+    chip.tick().request
+}
+
+/// A mode 2 sector with the byte `n % 251` at offset `n` after the
+/// subheader.
+fn mode_2(file: u8, channel: u8, submode: u8, coding: u8) -> Box<[u8; SECTOR_BYTES]> {
+    let mut raw = Box::new([0; SECTOR_BYTES]);
+    for (n, byte) in raw.iter_mut().enumerate() {
+        *byte = u8::try_from(n % 251).unwrap();
+    }
+    raw[12..16].copy_from_slice(&[0, 2, 0, 2]);
+    for copy in [16, 20] {
+        raw[copy..copy + 4].copy_from_slice(&[file, channel, submode, coding]);
+    }
+    raw
+}
+
+fn deliver(chip: &mut Cdic, raw: &[u8; SECTOR_BYTES]) -> Playback {
+    chip.deliver(Sector {
+        raw,
+        q: &Q,
+        packs: None,
+    })
+}
+
+/// A chip that waits for its first mode 2 sector, file 1.
+fn reading() -> Cdic {
+    let mut chip = Cdic::new();
+    put(&mut chip, FILE, 0x0100);
+    run(&mut chip, command::READ_MODE_2, 0x0002_0000);
+    assert_eq!(
+        first_request(&mut chip),
+        Some(SectorRequest {
+            kind: ReadKind::Mode2,
+            frame: 150
+        })
+    );
+    chip
+}
+
+#[test]
+fn reset_values() {
+    let chip = Cdic::new();
+    assert_eq!(chip.peek(CHAN), 0xffff);
+    assert_eq!(chip.peek(CHAN + 2), 0xffff);
+    assert_eq!(chip.peek(ACHAN), 0xffff);
+    assert_eq!(chip.peek(IVEC), 0x000f);
+    for offset in [CMD, TIME, FILE, ABUF, XBUF, AUDCTL, DBUF] {
+        assert_eq!(chip.peek(offset), 0, "{offset:04X}");
+    }
+    assert_eq!(chip.vector(), 0x0f);
+    assert!(!chip.interrupt());
+}
+
+#[test]
+fn memory_and_registers_keep_what_is_written() {
+    let mut chip = Cdic::new();
+    put(&mut chip, 0x0001, 0x1234);
+    assert_eq!(chip.read(0x4000), 0x1234);
+    assert_eq!(chip.write(0x0000, 0xab00, 0xff00), None);
+    assert_eq!(chip.read(0x0000), 0xab34);
+    put(&mut chip, 0x3c80, 0x5678);
+    assert_eq!(chip.read(0x3c80), 0x5678);
+    assert_eq!(chip.write(TIME + 2, 0x7700, 0xff00), None);
+    assert_eq!(chip.read(TIME), 0);
+    assert_eq!(chip.read(TIME + 2), 0x7700);
+    put(&mut chip, CHAN, 0x8000);
+    assert_eq!((chip.read(CHAN), chip.read(CHAN + 2)), (0x8000, 0xffff));
+    put(&mut chip, IVEC, 0x0180);
+    assert_eq!(chip.vector(), 0x80);
+}
+
+#[test]
+fn disc_time() {
+    assert_eq!(frame_of_time(0x0002_0000), 150);
+    assert_eq!(frame_of_time(0x1234_5600), (12 * 60 + 34) * 75 + 56);
+    assert_eq!(frame_of_time(0x0002_8000), 150);
+}
+
+#[test]
+fn a_selected_sector_is_stored_and_interrupts() {
+    let mut chip = reading();
+    let raw = mode_2(1, 3, DATA, 0);
+    assert_eq!(deliver(&mut chip, &raw), Playback::None);
+    // The first sector goes to buffer 1: the number flips first.
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    for n in (12..SECTOR_BYTES).step_by(2) {
+        let at = DATA_BUFFER_1 + u16::try_from(n - 12).unwrap();
+        assert_eq!(
+            chip.memory_word(at),
+            u16::from_be_bytes([raw[n], raw[n + 1]])
+        );
+    }
+    for (n, value) in (0..).zip(Q) {
+        assert_eq!(
+            chip.memory_word(DATA_BUFFER_1 + 2340 + 2 * n),
+            u16::from(value)
+        );
+    }
+    assert!(chip.interrupt());
+    assert_eq!(chip.read(XBUF), FLAG);
+    assert!(!chip.interrupt());
+    assert_eq!(chip.read(XBUF), 0);
+
+    assert_eq!(chip.tick().request.map(|request| request.frame), Some(151));
+    deliver(&mut chip, &raw);
+    assert_eq!(chip.peek(DBUF), DBUF_READING);
+    assert_eq!(chip.memory_word(DATA_BUFFER_0), 0x0002);
+}
+
+#[test]
+fn selection_by_file_channel_and_submode() {
+    let cases = [
+        (2, 0, DATA, false),
+        (1, 0, DATA, false),
+        (1, 5, DATA, true),
+        (1, 5, 0x20, false),
+        (1, 0, 0x01, true),
+        (1, 0, 0x10, true),
+        (1, 0, END_OF_FILE, true),
+        (2, 5, END_OF_FILE, false),
+        (1, 37, DATA, false),
+    ];
+    for (file, channel, submode, selected) in cases {
+        let mut chip = reading();
+        put(&mut chip, CHAN, 0);
+        put(&mut chip, CHAN + 2, 1 << 5);
+        deliver(&mut chip, &mode_2(file, channel, submode, 0));
+        assert_eq!(chip.interrupt(), selected, "{file} {channel} {submode:02X}");
+    }
+}
+
+#[test]
+fn end_of_file_stops_the_read() {
+    let mut chip = reading();
+    deliver(&mut chip, &mode_2(1, 0, DATA | END_OF_FILE, 0));
+    assert!(chip.interrupt());
+    assert_eq!(chip.tick().request, None);
+    // A sector nobody asked for changes nothing.
+    chip.read(XBUF);
+    deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+    assert!(!chip.interrupt());
+}
+
+#[test]
+fn direct_audio_goes_to_the_adpcm_buffer() {
+    let mut chip = reading();
+    let raw = mode_2(1, 2, FORM_2_AUDIO, 0x01);
+    assert_eq!(
+        deliver(&mut chip, &raw),
+        Playback::Adpcm(AudioSector {
+            address: ADPCM_BUFFER_1 + 12,
+            coding: 0x01
+        })
+    );
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO | DBUF_BUFFER);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1), 0x0002);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 4), 0x0102);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 8), 0);
+    assert_eq!(chip.memory_word(ADPCM_BUFFER_1 + 8), 0x0102);
+    assert_eq!(
+        chip.memory_word(ADPCM_BUFFER_1 + 12),
+        u16::from_be_bytes([raw[24], raw[25]])
+    );
+
+    // With the channel's ACHAN bit clear it is an ordinary sector.
+    let mut chip = reading();
+    put(&mut chip, ACHAN, !(1 << 2));
+    assert_eq!(deliver(&mut chip, &raw), Playback::None);
+    assert_eq!(chip.peek(DBUF) & DBUF_AUDIO, 0);
+}
+
+#[test]
+fn cdda_packs_replace_the_first_words() {
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    assert_eq!(
+        first_request(&mut chip).map(|request| request.kind),
+        Some(ReadKind::Cdda)
+    );
+    let raw = [0x55; SECTOR_BYTES];
+    let played = chip.deliver(Sector {
+        raw: &raw,
+        q: &Q,
+        packs: Some(&[0xc9; 96]),
+    });
+    assert_eq!(played, Playback::Cdda);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1), 0x0009);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 2 * 95), 0x0009);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 2 * 96), 0x5555);
+}
+
+#[test]
+fn reset_commands_read_one_sector_when_idle() {
+    let mut chip = Cdic::new();
+    run(&mut chip, command::RESET_MODE_1, 0x0002_0000);
+    assert!(first_request(&mut chip).is_some());
+    deliver(&mut chip, &mode_2(9, 9, 0, 0));
+    assert!(chip.interrupt());
+    assert_eq!(chip.tick().request, None);
+
+    let mut chip = reading();
+    run(&mut chip, command::RESET_MODE_2, 0x0009_0000);
+    let request = chip.tick().request.expect("the read goes on");
+    assert_eq!(request.kind, ReadKind::Mode2);
+}
+
+#[test]
+fn stopping_the_drive() {
+    let mut chip = reading();
+    deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+    put(&mut chip, DBUF, 0);
+    assert!(!chip.interrupt());
+    assert_eq!(chip.tick().request, None);
+
+    let mut chip = reading();
+    run(&mut chip, command::STOP, 0);
+    assert_eq!(chip.peek(DBUF), DBUF_READING);
+    assert_eq!(chip.tick().request, None);
+
+    let mut chip = reading();
+    run(&mut chip, command::UPDATE, 0);
+    assert!(chip.tick().request.is_some());
+}
+
+#[test]
+fn audio_pace() {
+    // Level A, B and C, stereo then mono.
+    let periods = [0x11, 0x10, 0x01, 0x00, 0x05, 0x04].map(sector_periods);
+    assert_eq!(periods, [2, 4, 4, 8, 8, 16]);
+    for bad in [0x30, 0x08, 0x02, 0x03, 0xff] {
+        assert_eq!(sector_periods(bad), 0, "{bad:02X}");
+    }
+}
+
+#[test]
+fn audio_map_alternates_and_ends() {
+    let mut chip = Cdic::new();
+    put(&mut chip, ADPCM_BUFFER_0 + 10, 0x0011);
+    put(&mut chip, ADPCM_BUFFER_1 + 10, 0x0011);
+    put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
+    let played = |buffer: u16| {
+        Some(AudioSector {
+            address: buffer + 12,
+            coding: 0x11,
+        })
+    };
+    assert_eq!(chip.tick().audio, played(ADPCM_BUFFER_0));
+    assert!(!chip.interrupt());
+    assert_ne!(chip.read(AUDCTL) & AUDCTL_PLAYING, 0);
+    assert_eq!(chip.tick().audio, None);
+    assert_eq!(chip.tick().audio, played(ADPCM_BUFFER_1));
+    assert_eq!(chip.read(ABUF), FLAG);
+    assert!(!chip.interrupt());
+
+    put(&mut chip, ADPCM_BUFFER_0 + 10, 0x00ff);
+    chip.tick();
+    assert_eq!(chip.tick().audio, None);
+    assert!(chip.interrupt());
+    assert_eq!(chip.read(AUDCTL), 0x2001);
+    assert_eq!(chip.read(AUDCTL) & AUDCTL_FINISHED, 0);
+}
+
+#[test]
+fn a_stopped_map_resumes_with_the_buffer_that_was_due() {
+    let mut chip = Cdic::new();
+    put(&mut chip, ADPCM_BUFFER_0 + 10, 0x0011);
+    put(&mut chip, ADPCM_BUFFER_1 + 10, 0x0011);
+    put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
+    chip.tick();
+    put(&mut chip, AUDCTL, 0);
+    assert_eq!(chip.tick().audio, None);
+    put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
+    let audio = chip.tick().audio.expect("plays");
+    assert_eq!(audio.address, ADPCM_BUFFER_1 + 12);
+}
+
+#[test]
+fn status_request_answers_when_nothing_plays() {
+    let mut chip = Cdic::new();
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), AUDCTL_FINISHED);
+    assert_eq!(chip.read(AUDCTL), 0);
+
+    let mut chip = reading();
+    deliver(&mut chip, &mode_2(1, 2, FORM_2_AUDIO, 0x01));
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), 0);
+}
+
+#[test]
+fn dma_start_reports_the_chip_address() {
+    let mut chip = Cdic::new();
+    assert_eq!(chip.write(DMACTL, 0x8a01, 0xffff), Some(0x0a00));
+    assert_eq!(chip.read(DMACTL), 0);
+}
+
+#[test]
+fn state_round_trip_and_checks() {
+    let chip = reading();
+    let mut saved = State::RESET;
+    chip.save_scalars(&mut saved);
+    assert_eq!(Cdic::validate(&saved, &()), Ok(()));
+    let mut other = Cdic::new();
+    other.load_scalars(&saved);
+    assert_eq!(other.peek(FILE), 0x0100);
+    assert_eq!(other.tick(), {
+        let mut chip = chip;
+        chip.tick()
+    });
+
+    for bad in [
+        State {
+            reading: command::STOP,
+            ..saved
+        },
+        State {
+            seek_periods: SEEK_PERIODS + 1,
+            ..saved
+        },
+        State {
+            map_address: 0x0100,
+            ..saved
+        },
+        State {
+            audio_periods: 17,
+            ..saved
+        },
+    ] {
+        assert!(Cdic::validate(&bad, &()).is_err());
+    }
+}
+
+/// One sound group is filled; the rest of the sector is silent.
+fn decoded(coding: u8, chip: &mut Cdic) -> (usize, Box<[[i16; 2]; MAX_FRAMES]>) {
+    let mut raw = Box::new([0; SECTOR_BYTES]);
+    raw[12..16].copy_from_slice(&[0, 2, 0, 2]);
+    for copy in [16, 20] {
+        raw[copy..copy + 4].copy_from_slice(&[1, 0, FORM_2_AUDIO, coding]);
+    }
+    let group = &mut raw[24..24 + 128];
+    group[4..16].fill(0x0c); // no filter, 4-bit samples unscaled
+    group[16..].fill(0x21); // even units 1, odd units 2
+    let mut out = Box::new([[0; 2]; MAX_FRAMES]);
+    let Playback::Adpcm(audio) = deliver(chip, &raw) else {
+        panic!("the sector plays");
+    };
+    (chip.decode(audio, &mut out), out)
+}
+
+#[test]
+fn a_direct_sector_decodes_from_chip_memory() {
+    let (frames, out) = decoded(0x01, &mut reading());
+    assert_eq!(frames, 2016);
+    assert!(out[..112].iter().all(|&frame| frame == [1, 2]));
+    assert!(out[112..].iter().all(|&frame| frame == [0, 0]));
+
+    let (frames, out) = decoded(0x00, &mut reading());
+    assert_eq!(frames, MAX_FRAMES);
+    assert_eq!((out[27], out[28], out[56]), ([1, 1], [2, 2], [1, 1]));
+
+    // 8-bit samples: 21h shifted right by 4.
+    let (frames, out) = decoded(0x11, &mut reading());
+    assert_eq!(frames, 1008);
+    assert_eq!((out[55], out[56]), ([2, 2], [0, 0]));
+}
+
+#[test]
+fn frames_match_the_sector_period() {
+    // Level B stereo: 4 periods of 1/75 s at 37.8 kHz.
+    let (frames, _) = decoded(0x01, &mut reading());
+    let periods = usize::from(sector_periods(0x01));
+    assert_eq!(frames * 75, periods * 37_800);
+}
+
+#[test]
+fn a_map_start_clears_the_predictors() {
+    let mut chip = reading();
+    let mut raw = mode_2(1, 0, FORM_2_AUDIO, 0x01);
+    raw[24..].fill(0x21);
+    let Playback::Adpcm(audio) = deliver(&mut chip, &raw) else {
+        panic!("the sector plays");
+    };
+    chip.decode(audio, &mut Box::new([[0; 2]; MAX_FRAMES]));
+    let mut state = State::RESET;
+    chip.save_scalars(&mut state);
+    assert_ne!(state.predictors, State::RESET.predictors);
+    put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
+    chip.save_scalars(&mut state);
+    assert_eq!(state.predictors, State::RESET.predictors);
+}

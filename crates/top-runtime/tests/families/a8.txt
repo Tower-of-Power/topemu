@@ -1,0 +1,26 @@
+family a8 "Atari XEGS" frame-cut=1
+firmware a8-basic 8192
+firmware a8-os-16k 16384
+firmware a8-xegs-combined 32768
+firmware a8-xegs-game 8192
+picker a8 "Atari XEGS"
+mark cart-a8 8208 0:4341525400000001
+detect game.bin auto a8 | plain varied small vectors tmr gba jag jag-program zip | a8 Declaration
+detect game.bin auto a8 | md 32x | refused Ambiguous { first: Atari8Bit, second: MegaDrive }
+detect game.bin auto a8 | sms | refused Ambiguous { first: Atari8Bit, second: MasterSystem }
+detect game.bin auto a8 | gg | refused Ambiguous { first: Atari8Bit, second: GameGear }
+detect game.bin auto a8 | gb | refused Ambiguous { first: Atari8Bit, second: GameBoy }
+detect game.bin auto a8 | gbc | refused Ambiguous { first: Atari8Bit, second: GameBoyColor }
+detect game.bin auto a8 | nes unif | refused Ambiguous { first: Atari8Bit, second: Nes }
+detect game.bin auto a8 | fds quick-disk | refused Ambiguous { first: Atari8Bit, second: Fds }
+detect game.bin auto a8 | lynx bll | refused Ambiguous { first: Atari8Bit, second: Lynx }
+detect game.bin auto a8 | a78 | refused Ambiguous { first: Atari8Bit, second: Atari7800 }
+detect game.bin auto a8 | cart-a52 | refused Ambiguous { first: Atari5200, second: Atari8Bit }
+detect game.bin auto a8 | cart-a8 | a8 Header
+detect game.bin auto a8 | ngp | refused Ambiguous { first: Atari8Bit, second: NeoGeoPocket }
+detect game.bin auto a8 | ngpc | refused Ambiguous { first: Atari8Bit, second: NeoGeoPocketColor }
+detect game.bin auto a8 | gamecom | refused Ambiguous { first: Atari8Bit, second: Gamecom }
+detect game.bin a8 - | plain varied small vectors tmr cart-a8 gba jag jag-program zip | a8 Explicit
+detect game.bin a8 - | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 cart-a52 ngp ngpc gamecom | a8 Explicit conflict
+detect game.bin a8 a8 | plain varied small vectors tmr cart-a8 gba jag jag-program zip | a8 Explicit
+detect game.bin a8 a8 | md 32x sms gg gb gbc nes unif fds quick-disk lynx bll a78 cart-a52 ngp ngpc gamecom | a8 Explicit conflict

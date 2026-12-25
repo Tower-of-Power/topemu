@@ -895,14 +895,15 @@ fn rewind_replays_dirty_pages_and_digests_on_a_new_branch() {
     s.set_dac_profile(SYNTHETIC);
     s.defer_video(None);
     assert!(s.enable_rewind(8 * 1024 * 1024));
-    let initial = s.capture_rewind().unwrap().unwrap().compress().unwrap();
-    assert!(s.accept_rewind(initial));
+    // The first cut is the mirror itself, so the worker has no bytes to pack.
+    let initial = s.capture_rewind().unwrap().unwrap();
+    assert!(initial.bytes().is_empty());
     let mut digests = Vec::new();
     let mut states = vec![save(&mut s, StateContext::SameInstance)];
     let mut prefix = None;
     let mut suffix = None;
     let mut target_picture = None;
-    let shown = |s: &NativeSession| {
+    let shown = |s: &NativeSession<Md>| {
         let field = s.sealed_video().unwrap();
         let mut surface = crate::Surface::md();
         let frame = field.resolve(&mut surface);
@@ -938,14 +939,15 @@ fn rewind_replays_dirty_pages_and_digests_on_a_new_branch() {
     // The field index and the matching picture return with the machine.
     assert_eq!(s.next_index, 3);
     let (picture, field) = target_picture.unwrap();
-    assert!(shown(&s) == picture);
+    assert_eq!(shown(&s), picture);
     // The worker had packed this one, so it comes back as another allocation.
     assert!(!alloc::sync::Arc::ptr_eq(
         &s.sealed_video().unwrap(),
         &field
     ));
     assert_eq!(save(&mut s, StateContext::SameInstance), states[3]);
-    assert!(!s.accept_rewind(prefix.unwrap()));
+    // A late result still packs a cut that is kept.
+    assert!(s.accept_rewind(prefix.unwrap()));
 
     for index in 3..6 {
         assert_eq!(step(&mut s, RUN.phase), digests[index]);
@@ -960,21 +962,22 @@ fn rewind_replays_dirty_pages_and_digests_on_a_new_branch() {
 }
 
 #[test]
-fn rewind_budget_evicts_whole_chains_and_refuses_evicted_worker_results() {
+fn rewind_budget_drops_the_oldest_cuts_and_refuses_their_worker_results() {
     let mut s = native();
     let bound = s.positional_len() + 16 * 1024;
     assert!(!s.enable_rewind(s.positional_len() - 1));
     assert!(s.enable_rewind(bound));
-    let evicted = s.capture_rewind().unwrap().unwrap().compress().unwrap();
+    s.capture_rewind().unwrap().unwrap();
+    let mut evicted = None;
     let mut cuts = Vec::new();
     for _ in 0..10 {
         step(&mut s, RUN.phase);
-        s.capture_rewind().unwrap().unwrap();
-        let ring = s.staging.states.rewind.as_ref().unwrap();
-        assert!(ring.payload_bytes() <= bound);
+        let capture = s.capture_rewind().unwrap().unwrap();
+        evicted = evicted.or_else(|| capture.compress());
+        assert!(s.rewind_storage().1 <= bound);
         cuts.push(s.cut());
     }
-    assert!(!s.accept_rewind(evicted));
+    assert!(!s.accept_rewind(evicted.unwrap()));
     assert!(s.rewind_storage().2);
     let fields = s.rewind_available();
     assert!(fields < 10);
@@ -985,7 +988,7 @@ fn rewind_budget_evicts_whole_chains_and_refuses_evicted_worker_results() {
 }
 
 #[test]
-fn rewind_field_bound_keeps_the_keyframe_prefix_private() {
+fn rewind_field_bound_drops_the_oldest_cuts() {
     let mut s = native();
     assert!(s.configure_rewind(8 * 1024 * 1024, 3));
     s.capture_rewind().unwrap().unwrap();
@@ -996,11 +999,12 @@ fn rewind_field_bound_keeps_the_keyframe_prefix_private() {
         cuts.push(s.cut());
     }
     let (stored, _, limited) = s.rewind_storage();
-    assert!(stored > 4, "older deltas need their keyframe");
+    assert_eq!(stored, 4);
     assert!(!limited);
     assert_eq!(s.rewind_available(), 3);
+    // A longer bound does not bring dropped cuts back.
     assert!(s.configure_rewind(8 * 1024 * 1024, 6));
-    assert_eq!(s.rewind_available(), 6);
+    assert_eq!(s.rewind_available(), 3);
     assert!(s.configure_rewind(8 * 1024 * 1024, 3));
     assert_eq!(s.rewind_available(), 3);
     for (available, cut) in (0..3).rev().zip(cuts[4..7].iter().rev()) {

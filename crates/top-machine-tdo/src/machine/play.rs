@@ -22,23 +22,30 @@
 //!    not leave a slot free for a pending `nFIQ`.
 //! 5. A deferred soft reset is served at its own tick. A watchdog reset found
 //!    while serving devices reaches ARM60 at the tick being served up to.
-//! 6. A cut serves nothing. Every device keeps its own position in the state,
+//! 6. A cut serves no device. Every device keeps its own position in the state,
 //!    so a run gives the same result however it is split. Eligible DMA is
 //!    always granted by the event or access that made it eligible, so no
 //!    scheduler cursor has to be saved.
 //! 7. The dots of the current line are produced at the end of the line, at a
-//!    field edge or before an access outside memory. Nothing else can see
-//!    them.
+//!    field edge or before an ARM60 access outside memory, unless that access
+//!    is listed in `raster_access.rs` as unable to see or change the raster.
+//! 8. The state at a cut is canonical: how far the line has been drawn follows
+//!    from the state alone, not from how long the engine let dots wait. Before a
+//!    run returns, the dots are produced up to the cut, or up to a pending PBUS
+//!    load before it. That load can arm a light gun, which then looks for the
+//!    beam from the last dot on, so dots past it could hide a hit. States from
+//!    before this rule can have dots waiting, and go on the same way.
 //!
 //! ## Known unknowns
 //!
 //! Rule 4 uses averages of the Exact schedule, not of hardware (U-1023).
 
 use super::{
-    CelPhase, Exec, Execution, FULL_LINE, Hooks, PixelCode, Stage, TURN, Tap, TdoArmBus,
-    TdoMachine, VideoOut, XBUS_DMA_MASTER_ID,
+    CelPhase, Exec, Execution, FULL_LINE, Hooks, MADAM_CEL_MASTER_ID, PixelCode, Stage, TURN, Tap,
+    TdoArmBus, TdoMachine, VideoOut, XBUS_DMA_MASTER_ID, raster_access::leaves_raster_alone,
 };
-use top_bus::{Limit, Master};
+use top_bus::{Limit, Master, Observer};
+use top_madam::CelWindow;
 use top_time::TdoTimebase;
 
 /// Turn length in 25 MHz bus ticks.
@@ -47,10 +54,30 @@ pub(crate) const TURN_TICKS: u64 = 64;
 const ARM_CYCLE_TICKS: u64 = 3;
 /// One CEL pause in this many finds ARM60 off the bus (U-1023).
 const ARM_IDLE_SLOT: u32 = 5;
-/// First behaviour epoch of the range reserved for Play.
-pub(crate) const BEHAVIOUR_EPOCH: u32 = 1000;
+/// Behaviour epoch of Play. Its reserved range starts at 1000.
+pub(crate) const BEHAVIOUR_EPOCH: u32 = 1001;
 /// Names the epoch, the schedule version and [`TURN_TICKS`].
-pub(crate) const POLICY: &[u8] = b"tdo/play-1000/schedule-1/turn-64";
+pub(crate) const POLICY: &[u8] = b"tdo/play-1001/schedule-1/turn-64";
+
+/// Whether a CEL pause at `at` finds ARM60 off the bus. Scrambled, because the
+/// engine has a rhythm of a few ticks itself.
+fn arm_is_idle(at: u64, bus_period: u64) -> bool {
+    #[allow(clippy::cast_possible_truncation, reason = "only mixes low bits")]
+    let mix = ((at / bus_period) as u32).wrapping_mul(0x9E37_79B1) >> 16;
+    mix % ARM_IDLE_SLOT == 0
+}
+
+/// Whether nothing watches single CEL beats.
+/// Whatever starts to listen to `commit_cel_beat` or `arbitrate_cel` has to be
+/// listed here, or it hears nothing in Play.
+fn runs_alone<X: Exec, D: Tap>(run: &Execution<'_, X>) -> bool {
+    #[cfg(test)]
+    if crate::play_tests::steps_cel_beats() {
+        return false;
+    }
+    !(X::OBSERVED || X::Obs::DRAW_LIST || D::ENABLED || D::FAULTS || D::RAM_WRITES)
+        && run.policy().hooks().is_noop()
+}
 
 const fn turn_period(timebase: TdoTimebase) -> u64 {
     #[allow(clippy::cast_lossless, reason = "const integer widening")]
@@ -95,7 +122,12 @@ impl TdoMachine {
 
             if let Some(at) = self.run_arm_turn(run, stop, debug) {
                 self.serve_devices(run, at + 1, at, video, debug, &mut codes);
-                self.flush_turn(at + 1, video, &mut codes);
+                let flush = !leaves_raster_alone(self.bus.board.in_flight_addr);
+                #[cfg(test)]
+                let flush = crate::play_tests::counts_as_raster_access(flush);
+                if flush {
+                    self.flush_turn(at + 1, video, &mut codes);
+                }
                 if !self.bus.board.reset_pending_arm {
                     self.run_access(run, at, debug);
                 }
@@ -115,7 +147,23 @@ impl TdoMachine {
             }
             cursor = end;
         }
+        self.settle_dots(horizon, video, &mut codes);
         horizon
+    }
+
+    /// Produces the dots that wait at a cut (rule 8).
+    fn settle_dots<V: VideoOut>(
+        &mut self,
+        cut: u64,
+        video: &mut V,
+        codes: &mut [PixelCode; FULL_LINE],
+    ) {
+        #[cfg(test)]
+        if crate::play_tests::leaves_dots_waiting() {
+            return;
+        }
+        let load = self.bus.pbus.pending_load();
+        self.flush_turn(load.map_or(cut, |edge| edge.min(cut)), video, codes);
     }
 
     /// Start tick of the next field while the raster is on the last line.
@@ -174,7 +222,7 @@ impl TdoMachine {
         if D::ENABLED {
             debug.arm_context(self.arm.state());
         }
-        let _arm = run.exec.hooks().scope(Stage::TdoArm);
+        let _arm = run.policy().hooks().scope(Stage::TdoArm);
         let inputs = self.arm_inputs();
         let mut port = TdoArmBus::<X, D, TURN> {
             bus: &mut self.bus,
@@ -190,7 +238,11 @@ impl TdoMachine {
             until: stop,
             steps: if D::ENABLED { 1 } else { u32::MAX },
         };
-        let _ = self.arm.run(&mut port, &inputs, limit);
+        let _ = if D::ENABLED {
+            self.arm.run(&mut port, &inputs, limit)
+        } else {
+            self.arm.run_play(&mut port, &inputs, limit)
+        };
         (port.deferred, port.stepped)
     }
 
@@ -228,8 +280,9 @@ impl TdoMachine {
             end = end.min(raster.max(cursor));
             // DSPP issue and CEL beats up to that deadline are independent of
             // each other. A DSPP event becomes the deadline.
+            let dspp_end = self.dspp_window_end::<X, D>(end, limit);
             let at = self
-                .run_dspp_window(end, run.exec.hooks())
+                .run_dspp_window(dspp_end, run.policy().hooks())
                 .unwrap_or(end)
                 .max(cursor);
             taken += self.run_cel_beats(run, cursor, at, debug);
@@ -281,6 +334,9 @@ impl TdoMachine {
         if self.bus.madam.state().cel_phase() == CelPhase::Idle {
             return taken;
         }
+        if runs_alone::<X, D>(run) {
+            return self.run_cel_alone(run, cursor, end);
+        }
         while let Some(at) = self.next_cel_tick::<true>(cursor).filter(|&at| at < end) {
             // A DMA beat of another channel is a device deadline, so the
             // engine owns the bus or finds it free here.
@@ -296,16 +352,42 @@ impl TdoMachine {
         taken
     }
 
+    /// The same steps as the loop above, without a way back to the board after
+    /// each of them.
+    fn run_cel_alone<X: Exec>(&mut self, run: &mut Execution<'_, X>, from: u64, end: u64) -> u64 {
+        let madam = self.bus.madam.state();
+        let other_dma = madam.pbus_effect().max(madam.audio_effect());
+        let bus_period = self.bus.bus_period;
+        let window = CelWindow {
+            from,
+            end,
+            bus_free: other_dma.unwrap_or(0),
+            bus_period,
+            cpu_cycle: ARM_CYCLE_TICKS * bus_period,
+            fiq: self.bus.board.fiq_line,
+        };
+        #[cfg(test)]
+        let step = crate::play_tests::log_cel_step;
+        #[cfg(not(test))]
+        let step = |_, _, _| {};
+        let done = self.bus.madam.run_cel_alone(
+            window,
+            &mut self.bus.dram,
+            &mut self.bus.vram,
+            |at| arm_is_idle(at, bus_period),
+            step,
+        );
+        run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += done.beats);
+        done.taken
+    }
+
     /// Lets the engine wait as long as ARM60 makes it wait under Exact.
+    #[inline]
     pub(super) fn yield_cel(&mut self, at: u64) {
         let period = self.bus.bus_period;
-        // Scrambled, because the engine has a rhythm of a few ticks itself.
-        #[allow(clippy::cast_possible_truncation, reason = "only mixes low bits")]
-        let mix = ((at / period) as u32).wrapping_mul(0x9E37_79B1) >> 16;
-        let idle = mix % ARM_IDLE_SLOT == 0;
         self.bus
             .madam
-            .yield_cel_to_cpu(at, ARM_CYCLE_TICKS * period, idle);
+            .yield_cel_to_cpu(at, ARM_CYCLE_TICKS * period, || arm_is_idle(at, period));
     }
 
     /// Bus time of the DMA beat granted at `at`, if it is not `before`.

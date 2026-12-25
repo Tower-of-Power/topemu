@@ -73,22 +73,18 @@ pub struct LineSprites {
     pub len: u8,
 }
 
-/// Chooses the sprites of a line from the latched table copy: the first 32
-/// entries in table order, starting at `first` for `count` entries, whose
-/// rows meet the line. X and the windows play no part. The chosen sprites are
-/// drawn last to first, so earlier entries end on top.
-///
-/// Not documented and recorded in U-4363: the result of a count of zero
-/// (nothing is chosen here), whether `first + count` wraps past entry 127
-/// (it wraps here), and when the two registers are sampled.
+/// Chooses the sprites of a line from the latched table copy, which starts at
+/// the first sprite: the first 32 of its first `count` entries whose rows
+/// meet the line. X and the windows play no part. The chosen sprites are
+/// drawn last to first, so earlier entries end on top. A count of zero
+/// chooses nothing (U-4363).
 #[must_use]
-pub fn select_line(table: &[u8; 512], first: u8, count: u8, line: u8) -> LineSprites {
+pub fn select_line(table: &[u8; 512], count: u8, line: u8) -> LineSprites {
     let mut chosen = LineSprites {
         indexes: [0; SPRITES_PER_LINE],
         len: 0,
     };
-    for step in 0..usize::from(count).min(SPRITE_COUNT) {
-        let index = (usize::from(first & 0x7F) + step) % SPRITE_COUNT;
+    for index in 0..usize::from(count).min(SPRITE_COUNT) {
         let at = index * 4;
         let entry =
             SpriteEntry::from_bytes([table[at], table[at + 1], table[at + 2], table[at + 3]]);

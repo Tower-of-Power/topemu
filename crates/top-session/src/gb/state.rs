@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
+use sha2::{Digest as _, Sha256};
 use top_core::{
     Slot, System,
     gb::{
@@ -9,17 +10,15 @@ use top_core::{
 use top_host_api::{StateContext, StateError, Time};
 use top_state::{HashCache, Scratch, StateHash};
 
-use super::{Capture, GB_FRAME_CONVENTION, GbSession, RtcInputs, video::FIELD_TICKS};
+use super::{Capture, GB_FRAME_CONVENTION, GbSession, video::FIELD_TICKS};
 use crate::{
     RewindCapture, RewindResult,
-    rewind::Ring,
+    history::History,
     state::{file_error, positional_error},
 };
 
 const HEADER: [u8; 8] = [b'G', b'B', b'S', b'S', 1, GB_FRAME_CONVENTION, 0, 0];
 const HEADER_LEN: usize = HEADER.len() + 1 + 3 * 8;
-
-pub(super) type History = Ring;
 
 pub(super) struct States {
     pub(super) recovery: Slot<Machine>,
@@ -36,7 +35,6 @@ pub struct GbCheckpoint {
     slot: Slot<Machine>,
     barcode: BarcodeBoyState,
     capture: Capture,
-    rtc: RtcInputs,
     opening_x: usize,
 }
 
@@ -67,6 +65,10 @@ pub(super) fn horizon(cut: Time) -> Time {
 impl GbSession {
     /// Hash the canonical machine state at the current cut.
     ///
+    /// The Barcode Boy lies outside the machine's state tree. While one is
+    /// attached, the hash also covers its record, the one that follows the
+    /// machine in a savestate. Without one it is the hash of the machine.
+    ///
     /// # Errors
     /// Refuses unregistered or invalid machine state.
     pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
@@ -74,9 +76,24 @@ impl GbSession {
             .states
             .hash
             .get_or_insert_with(|| self.system.hash_tools().1);
-        self.system
+        let machine = self
+            .system
             .state_hash(&mut self.states.scratch, hash)
-            .map_err(positional_error)
+            .map_err(positional_error)?;
+        if !self.system.gb_barcode_boy_attached() {
+            return Ok(machine);
+        }
+        let mut reader = [0; BARCODE_STATE_LEN];
+        self.system
+            .gb_encode_barcode_boy(&mut reader)
+            .map_err(positional_error)?;
+        let digest = Sha256::new()
+            .chain_update(machine.to_be_bytes())
+            .chain_update(reader)
+            .finalize();
+        Ok(digest[..8]
+            .iter()
+            .fold(0, |hash, &byte| (hash << 8) | StateHash::from(byte)))
     }
 
     /// Take a private checkpoint including the retained A/V prefix.
@@ -90,12 +107,11 @@ impl GbSession {
             slot,
             barcode: self.system.gb_barcode_boy_state(),
             capture: self.capture.clone(),
-            rtc: self.rtc,
             opening_x: self.states.opening_x,
         })
     }
 
-    /// Restore a private checkpoint of this session without resampling RTC.
+    /// Restore a private checkpoint of this session without reading the host's time.
     ///
     /// # Errors
     /// Refuses a locked session or an incompatible slot.
@@ -107,13 +123,13 @@ impl GbSession {
         self.system
             .gb_restore_barcode_boy(&checkpoint.barcode)
             .map_err(positional_error)?;
-        self.after_external_load(checkpoint.rtc);
+        self.after_external_load();
         self.states.opening_x = checkpoint.opening_x;
         self.capture.clone_from(&checkpoint.capture);
         Ok(())
     }
 
-    /// Encode state with the accepted RTC input metadata and frame convention.
+    /// Encode state with the frame convention.
     ///
     /// # Errors
     /// Refuses a managed context or invalid machine state.
@@ -128,7 +144,7 @@ impl GbSession {
         let has_barcode = self.system.gb_barcode_boy_attached();
         let extra = if has_barcode { BARCODE_STATE_LEN } else { 0 };
         let mut bytes = vec![0; HEADER_LEN + bound + extra];
-        write_header(&mut bytes, self.rtc, has_barcode);
+        write_header(&mut bytes, has_barcode);
         let body = &mut bytes[HEADER_LEN..HEADER_LEN + bound];
         let used = if context == StateContext::File {
             let tools = self.states.file(&self.system)?;
@@ -157,7 +173,7 @@ impl GbSession {
     /// under the integrity gate.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
-        let (rtc, has_barcode) = read_header(bytes).ok_or(StateError::Incompatible)?;
+        let has_barcode = read_header(bytes).ok_or(StateError::Incompatible)?;
         let tail = &bytes[HEADER_LEN..];
         let (body, barcode_state) = if has_barcode {
             let split = tail
@@ -209,16 +225,14 @@ impl GbSession {
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
-        self.after_external_load(rtc);
+        self.after_external_load();
         Ok(())
     }
 
-    fn after_external_load(&mut self, rtc: RtcInputs) {
-        self.rtc = rtc;
+    fn after_external_load(&mut self) {
         self.saves.detach();
         self.rewind = None;
         self.barcode_rewind.clear();
-        self.movie = None;
         self.gate.invalidate_cold_boot();
         self.restored();
     }
@@ -227,8 +241,12 @@ impl GbSession {
         if self.gate.forced || fields == 0 || byte_limit < self.system.gb_positional_len() {
             return false;
         }
-        self.rewind = Some(History::new(byte_limit, fields));
-        self.barcode_rewind.clear();
+        if let Some(history) = &mut self.rewind {
+            history.set_limits(byte_limit, fields);
+        } else {
+            self.rewind = Some(History::new(&self.system, byte_limit, fields));
+            self.barcode_rewind.clear();
+        }
         true
     }
 
@@ -249,7 +267,8 @@ impl GbSession {
         self.rewind.as_ref().map_or((0, 0, false), History::usage)
     }
 
-    /// Offer the newest captured entry for host-side compression.
+    /// Keep the present cut and offer it for host-side compression. The host
+    /// calls this after each field that it wants in the history.
     ///
     /// # Errors
     /// Refuses invalid machine state during snapshot capture.
@@ -264,15 +283,10 @@ impl GbSession {
         if history.ends_at(cut) {
             return Ok(history.latest_capture());
         }
-        let len = self.system.gb_positional_len();
-        let index = self.system.gb_video_start().sequence();
-        let captured = history.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (index, len),
-            None,
-        )?;
-        self.barcode_rewind.retain(|(at, _)| at.edge < cut.edge);
+        let captured = history.capture(&mut self.system, None)?;
+        let oldest = history.cuts().next().map_or(cut.edge, |at| at.edge);
+        self.barcode_rewind
+            .retain(|(at, _)| (oldest..cut.edge).contains(&at.edge));
         self.barcode_rewind
             .push((cut, self.system.gb_barcode_boy_state()));
         Ok(captured)
@@ -291,13 +305,8 @@ impl GbSession {
     /// Refuses unavailable targets and rewinding under the integrity gate.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
-        let cut = self.cut();
         let history = self.rewind.as_mut().ok_or(StateError::Invalid)?;
-        history.restore_cut(cut, fields, |bytes| {
-            self.system
-                .gb_decode(bytes, &mut self.states.scratch)
-                .map_err(positional_error)
-        })?;
+        history.rewind(&mut self.system, fields)?;
         let restored_cut = self.cut();
         self.barcode_rewind
             .retain(|(at, _)| at.edge <= restored_cut.edge);
@@ -312,56 +321,35 @@ impl GbSession {
                 .gb_restore_barcode_boy(&state)
                 .map_err(positional_error)?;
         }
-        self.saves.detach();
-        self.movie = None;
         self.gate.invalidate_cold_boot();
         self.restored();
+        // The restored cart compares its battery data with the last queued image.
+        self.confirm_save();
         Ok(())
     }
 }
 
-fn write_header(bytes: &mut [u8], rtc: RtcInputs, has_barcode: bool) {
+/// The header has room for how the clock started. Older versions read it back
+/// into the session. The clock itself is in the state, so nothing is there now.
+fn write_header(bytes: &mut [u8], has_barcode: bool) {
     bytes[..HEADER.len()].copy_from_slice(&HEADER);
-    bytes[8] = u8::from(rtc.start.is_some())
-        | (u8::from(rtc.reopen.is_some()) << 1)
-        | (u8::from(has_barcode) << 2);
-    let (elapsed, anchor) = rtc.reopen.unwrap_or_default();
-    for (field, value) in
-        bytes[9..HEADER_LEN]
-            .chunks_exact_mut(8)
-            .zip([rtc.start.unwrap_or(0), elapsed, anchor])
-    {
-        field.copy_from_slice(&value.to_le_bytes());
-    }
+    bytes[8] = u8::from(has_barcode) << 2;
 }
 
-fn read_header(bytes: &[u8]) -> Option<(RtcInputs, bool)> {
+/// Whether a Barcode Boy follows the state. Checks the clock fields of an older
+/// version and does not use them.
+fn read_header(bytes: &[u8]) -> Option<bool> {
     let header = bytes.get(..HEADER_LEN)?;
     let flags = header[8];
-    let rtc_flags = flags & 0x03;
-    let has_barcode = (flags & 0x04) != 0;
-    if !header.starts_with(&HEADER) || (flags & !0x07) != 0 || !matches!(rtc_flags, 0 | 1 | 3) {
+    if !header.starts_with(&HEADER) || flags & !7 != 0 {
         return None;
     }
-    let field = |start: usize| {
-        Some(u64::from_le_bytes(
-            header.get(start..start + 8)?.try_into().ok()?,
-        ))
+    let empty = |field: &[u8]| field.iter().all(|&byte| byte == 0);
+    let sound = match flags & 3 {
+        0 => empty(&header[9..]),
+        1 => empty(&header[17..]),
+        3 => true,
+        _ => false,
     };
-    let start = field(9)?;
-    let delta = field(17)?;
-    let anchor = field(25)?;
-    let rtc = match rtc_flags {
-        0 if start == 0 && delta == 0 && anchor == 0 => RtcInputs::default(),
-        1 if delta == 0 && anchor == 0 => RtcInputs {
-            start: Some(start),
-            reopen: None,
-        },
-        3 => RtcInputs {
-            start: Some(start),
-            reopen: Some((delta, anchor)),
-        },
-        _ => return None,
-    };
-    Some((rtc, has_barcode))
+    sound.then_some(flags & 4 != 0)
 }

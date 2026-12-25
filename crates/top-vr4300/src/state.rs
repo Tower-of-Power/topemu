@@ -20,9 +20,9 @@ pub enum Delay {
 /// General, multiply/divide and floating-point registers.
 ///
 /// Floating-point registers hold raw bits. With `Status.FR` clear only the
-/// even registers are addressable as 64-bit values (`official-recalled` \[1]
-/// ch. 7); that view is applied by the execution code, not stored here.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// even registers are addressable as 64-bit values (`official` \[1]
+/// p. 210); that view is applied by the execution code, not stored here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Registers {
     /// General registers. Index 0 is kept at zero by [`Registers::set`].
     pub gpr: [u64; 32],
@@ -36,6 +36,29 @@ pub struct Registers {
     pub ll_bit: bool,
     pub delay: Delay,
     pub branch_target: u64,
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Registers {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            gpr: [0; 32],
+            pc: 0,
+            hi: 0,
+            lo: 0,
+            fpr: [0; 32],
+            fcr31: 0,
+            ll_bit: false,
+            delay: Delay::None,
+            branch_target: 0,
+        }
+    }
 }
 
 impl Registers {

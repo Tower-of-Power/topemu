@@ -14,8 +14,10 @@ use top_sppu::{
 use top_time::{DomainId, SnesTimebase, Time};
 
 use super::{
-    DebugObserver, DebugRequest, SNES_VIDEO_SOURCE, Snes, SnesDebugExt, SnesRunExt, SnesSample,
-    StopOutcome, machine::BusBeat, scheduler::run_play_fast,
+    DebugObserver, DebugRequest, FaultProbe, SNES_VIDEO_SOURCE, Snes, SnesDebugExt, SnesSample,
+    StopOutcome,
+    machine::BusBeat,
+    scheduler::{run_inner, run_play_fast},
 };
 use crate::System;
 use top_sdsp::SampleStems;
@@ -89,8 +91,8 @@ pub struct SnesPresentationInfo {
 }
 
 /// Integer-only 512-wide RGB8 presentation buffer supporting mixed 256/512
-/// scanlines, progressive row doubling, and interlaced parity-preserving weave
-/// (spec §7, ADR-0028 §5).
+/// scanlines. A progressive line fills two rows. An interlaced field keeps one
+/// row per line, and the host joins it with the other field (ADR-0063 §4).
 pub struct SnesPresentBuffer {
     rows: Box<[[[u8; 3]; SNES_PRESENT_WIDTH]]>,
 }
@@ -124,13 +126,27 @@ impl SnesPresentBuffer {
         self.rows.get(y)
     }
 
+    /// Store visible scanline `raster` (from 1): once in a field, twice in a
+    /// progressive picture.
+    fn put_line(&mut self, raster: u16, interlaced: bool, row: &[[u8; 3]; SNES_PRESENT_WIDTH]) {
+        let line = usize::from(raster - 1);
+        let rows = if interlaced {
+            line..line + 1
+        } else {
+            2 * line..2 * line + 2
+        };
+        if let Some(rows) = self.rows.get_mut(rows) {
+            rows.fill(*row);
+        }
+    }
+
     /// Expand a published VID2 [`Field`] into the `512`-wide buffer using
     /// integer-only LUT conversion and span expansion.
     ///
     /// Progressive fields double each visible scanline `V` (`1..=224` or
-    /// `1..=239`) into rows `2*(V-1)` and `2*(V-1)+1`. Interlaced fields write
-    /// only their own parity rows (`Even` -> `2*(V-1)`, `Odd` -> `2*(V-1)+1`),
-    /// preserving the opposite field's rows intact.
+    /// `1..=239`) into rows `2*(V-1)` and `2*(V-1)+1`. An interlaced field of
+    /// either parity writes line `V` into row `V-1`; a line that the field does
+    /// not have is black.
     ///
     /// # Panics
     /// Never panics by construction; all line, span, and code slices are
@@ -138,7 +154,11 @@ impl SnesPresentBuffer {
     #[must_use]
     pub fn present_field(&mut self, field: &Field<'_>, overscan: bool) -> SnesPresentationInfo {
         let visible_lines: u16 = if overscan { 239 } else { 224 };
+        let interlaced = field.info.parity != Parity::Progressive;
         let mut scratch = [0u32; SNES_PRESENT_WIDTH];
+        if interlaced {
+            self.clear();
+        }
 
         for (line_idx, line) in field.lines.iter().enumerate() {
             if line.raster == 0 || line.raster > visible_lines {
@@ -183,33 +203,16 @@ impl SnesPresentBuffer {
                     &scratch[..copy_len],
                 );
             }
-            let base_y = usize::from(line.raster - 1) * 2;
-            match field.info.parity {
-                Parity::Progressive => {
-                    if let Some(dst) = self.rows.get_mut(base_y) {
-                        *dst = row;
-                    }
-                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
-                        *dst = row;
-                    }
-                }
-                Parity::Even => {
-                    if let Some(dst) = self.rows.get_mut(base_y) {
-                        *dst = row;
-                    }
-                }
-                Parity::Odd => {
-                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
-                        *dst = row;
-                    }
-                }
-            }
+            self.put_line(line.raster, interlaced, &row);
         }
 
-        let interlaced = field.info.parity != Parity::Progressive;
         SnesPresentationInfo {
             width: 512,
-            height: visible_lines * 2,
+            height: if interlaced {
+                visible_lines
+            } else {
+                visible_lines * 2
+            },
             visible_lines,
             parity: field.info.parity,
             interlaced,
@@ -241,35 +244,19 @@ impl SnesPresentBuffer {
             return self.present_field(field, overscan);
         }
         let visible_lines: u16 = if overscan { 239 } else { 224 };
+        let interlaced = field.info.parity != Parity::Progressive;
         let mut row = [[0u8; 3]; SNES_PRESENT_WIDTH];
         for line_y in 1..=visible_lines {
             sys.snes_render_masked_line(line_y, mask, &mut row);
-            let base_y = usize::from(line_y - 1) * 2;
-            match field.info.parity {
-                Parity::Progressive => {
-                    if let Some(dst) = self.rows.get_mut(base_y) {
-                        *dst = row;
-                    }
-                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
-                        *dst = row;
-                    }
-                }
-                Parity::Even => {
-                    if let Some(dst) = self.rows.get_mut(base_y) {
-                        *dst = row;
-                    }
-                }
-                Parity::Odd => {
-                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
-                        *dst = row;
-                    }
-                }
-            }
+            self.put_line(line_y, interlaced, &row);
         }
-        let interlaced = field.info.parity != Parity::Progressive;
         SnesPresentationInfo {
             width: 512,
-            height: visible_lines * 2,
+            height: if interlaced {
+                visible_lines
+            } else {
+                visible_lines * 2
+            },
             visible_lines,
             parity: field.info.parity,
             interlaced,
@@ -429,6 +416,19 @@ impl SnesAvStage {
         observer: &mut dyn DebugObserver,
         hooks: H,
     ) -> StopOutcome {
+        self.run_to_with_fault_probe(sys, target, request, observer, None, hooks)
+    }
+
+    #[allow(clippy::large_types_passed_by_value)]
+    fn run_to_with_fault_probe<H: crate::profile::Hooks>(
+        &mut self,
+        sys: &mut System<Snes>,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+        hooks: H,
+    ) -> StopOutcome {
         let field = match self.field {
             Some(field) => field,
             None => self.begin_field(sys),
@@ -448,14 +448,22 @@ impl SnesAvStage {
         writer.resume(self.video_prefix);
         let mut first_line_origin = self.first_line_origin;
         let outcome = if observer.is_noop_play()
-            && hooks.is_noop()
             && request.is_empty()
             && target != SnesTimebase::TERMINAL
             && sys.machine().can_run_play_fast()
         {
             let mut sink =
                 DirectVideoSink::new(&mut writer, &mut first_line_origin, cut_line_origin);
-            run_play_fast(sys, target, &mut sink, &mut self.pcm, &mut self.pcm_stereo)
+            // The hooks do not choose the loop: a measured field costs, and
+            // shows, what the player gets.
+            run_play_fast(
+                sys,
+                target,
+                &mut sink,
+                &mut self.pcm,
+                &mut self.pcm_stereo,
+                hooks,
+            )
         } else {
             let mut stage_obs = StageObserver {
                 inner: observer,
@@ -465,7 +473,7 @@ impl SnesAvStage {
                 first_line_origin: &mut first_line_origin,
                 cut_line_origin,
             };
-            sys.run_snes_with_hooks(target, request, &mut stage_obs, hooks)
+            run_inner(sys, target, request, &mut stage_obs, probe, false, hooks)
         };
         self.video_prefix = writer.prefix();
         self.first_line_origin = first_line_origin;
@@ -496,11 +504,25 @@ impl SnesAvStage {
         observer: &mut dyn DebugObserver,
         hooks: H,
     ) -> StopOutcome {
+        self.run_field_with_fault_probe(sys, request, observer, None, hooks)
+    }
+
+    /// Like [`Self::run_field_with_hooks`], with optional physical guest-fault
+    /// instrumentation.
+    #[must_use]
+    pub fn run_field_with_fault_probe<H: crate::profile::Hooks>(
+        &mut self,
+        sys: &mut System<Snes>,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+        hooks: H,
+    ) -> StopOutcome {
         let target = match self.field {
             Some(field) => field.target,
             None => self.begin_field(sys).target,
         };
-        self.run_to_with_hooks(sys, target, request, observer, hooks)
+        self.run_to_with_fault_probe(sys, target, request, observer, probe, hooks)
     }
 
     /// Finalize the staged A/V arenas into a [`SnesPublishedField`].

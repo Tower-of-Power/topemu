@@ -1,240 +1,381 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The console as a person sets it up, and its run through time.
+//! The console as a person sets it up, and host access at a cut.
 
+use top_bus::{
+    Observer,
+    av::{Field, FieldWriter, FrameSink},
+};
+use top_core::{Exec, Rewind, RunOutcome, System};
 use top_odyssey::{
-    board::{Board, PowerOn},
+    board::{Board, PowerOn as Latches},
     card::LinkSet,
     profile::BoardRun,
     rifle::Rifle,
     timing::VerticalLock,
     video::LineVideo,
 };
+use top_state::{
+    Form, Scratch, Slot, StateError,
+    file::{self, Directory, LoadReport, MediaPolicy, PowerOn},
+};
+use top_time::Time;
 
-use crate::input::{Control, Player};
+use crate::{
+    Odyssey,
+    input::{Control, Player},
+    output::{self, FieldTarget},
+    run::{self, owner::KEY},
+    state::{BOARD_PATH, Parameters},
+};
 
-/// How the console is set up before a card goes in.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Everything that is fixed for one power cycle.
+#[derive(Clone, Copy, Debug)]
 pub struct Config {
     /// Which production run of the master board.
     pub run: BoardRun,
     /// Whether the vertical oscillator is taken as locked to the line
     /// count or as free-running (plan decision D5).
     pub lock: VerticalLock,
+    /// The card in the slot, or [`LinkSet::EMPTY`]. A console without a card
+    /// has no power.
+    pub links: LinkSet,
     /// Whether the rifle is plugged into the accessory jack.
     pub rifle: bool,
-    /// State the two flip-flops take each time a card switches the
-    /// console on.
+    /// Decides the state the two flip-flops come up in (U-4246).
     pub power: PowerOn,
 }
 
-impl Config {
-    /// The console as sold, with nothing in the accessory jack.
-    pub const STOCK: Self = Self {
-        run: BoardRun::BlakRun2,
-        lock: VerticalLock::Locked,
-        rifle: false,
-        power: PowerOn {
-            english_high: false,
-            ball_high: false,
-        },
-    };
+impl Default for Config {
+    /// The console as sold, with nothing in the slot or the accessory jack.
+    fn default() -> Self {
+        Self {
+            run: BoardRun::BlakRun2,
+            lock: VerticalLock::Locked,
+            links: LinkSet::EMPTY,
+            rifle: false,
+            power: PowerOn::default(),
+        }
+    }
 }
 
 /// Why a console could not be assembled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaunchError {
-    /// The board run has no parameters yet (U-4249).
+    /// The board run has no parameters (U-4249).
     RunNotCharacterised(BoardRun),
 }
 
-/// Receiver of the composite video, one scan line at a time.
-pub trait LineSink {
-    /// One scan line. `raster` counts lines from the start of the field,
-    /// `origin` is the tick at which the line began, and `video` holds the
-    /// level changes as offsets from `origin`. A line with no edges means
-    /// the console sent no signal.
-    fn line(&mut self, raster: u32, origin: u64, video: &LineVideo);
-
-    /// A field ended; the next line, starting at tick `at`, opens a new
-    /// one.
-    fn field(&mut self, at: u64) {
-        let _ = at;
-    }
-}
-
-/// The Odyssey with its player units, console panel and accessory jack.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The Odyssey with its card, player units, console panel and accessory
+/// jack.
 pub struct Machine {
-    board: Board,
-    power: PowerOn,
+    pub(crate) params: Parameters,
+    pub(crate) board: Board,
+    /// The last line evaluated. A cut can fall inside it, so it stays until
+    /// the next line replaces it (ADR-0047 §5).
+    pub(crate) video: LineVideo,
+    pub(crate) touching: u8,
 }
 
 impl Machine {
-    /// Assemble a console with no card in the slot.
+    /// Assemble the console at tick zero.
     ///
     /// # Errors
     ///
-    /// Refuses a board run whose parameters do not exist yet.
+    /// Refuses a board run without parameters.
     pub fn new(config: Config) -> Result<Self, LaunchError> {
+        let config = Config {
+            links: config.links.canonical(),
+            ..config
+        };
         let mut board = Board::new(config.run, config.lock)
             .ok_or(LaunchError::RunNotCharacterised(config.run))?;
         if config.rifle {
             board.rifle = Rifle::CONNECTED;
         }
+        let bits = config.power.byte(BOARD_PATH, 0, 0, 0);
+        board.insert(
+            config.links,
+            Latches {
+                english_high: bits & 1 != 0,
+                ball_high: bits & 2 != 0,
+            },
+        );
         Ok(Self {
+            params: Parameters::new(config),
             board,
-            power: config.power,
+            video: LineVideo::NO_SIGNAL,
+            touching: 0,
         })
     }
 
-    /// The board and everything on it. This is the whole machine state.
+    /// The master board and everything on it.
     #[must_use]
     pub const fn board(&self) -> &Board {
         &self.board
     }
 
-    /// Tick at which the next scan line begins.
+    /// What the console was launched with.
     #[must_use]
-    pub const fn now(&self) -> u64 {
-        self.board.beam.line_start
+    pub const fn launch(&self) -> &Config {
+        self.params.launch()
     }
 
-    /// Put a card in the slot, which switches the console on.
-    pub fn insert(&mut self, links: LinkSet) {
-        self.board.insert(links, self.power);
+    /// Composite video of the last line evaluated. It started one line
+    /// before `board().beam.line_start`.
+    #[must_use]
+    pub const fn line(&self) -> &LineVideo {
+        &self.video
     }
 
-    /// Take the card out, which switches the console off.
-    pub fn remove(&mut self) {
-        self.board.remove();
+    /// Coincidences on that line, as a mask of `top_odyssey::logic`.
+    #[must_use]
+    pub const fn touching(&self) -> u8 {
+        self.touching
     }
 
-    /// Turn one knob of a player unit to an absolute position.
-    pub fn set_knob(&mut self, player: Player, control: Control, position: u16) {
-        control.turn(&mut self.board.players[player.index()], position);
-    }
-
-    /// Press or release the RESET button of a player unit.
-    pub fn set_reset(&mut self, player: Player, held: bool) {
-        self.board.players[player.index()].reset = held;
-    }
-
-    /// Turn the SPEED knob of the console panel.
-    pub fn set_speed(&mut self, position: u16) {
-        self.board.panel.speed = position;
-    }
-
-    /// Turn the CENTER knob of the console panel.
-    pub fn set_center(&mut self, position: u16) {
-        self.board.panel.center = position;
-    }
-
-    /// Pull the rifle's trigger with `light` in front of the barrel.
-    /// Returns true when the shot counted.
-    pub fn rifle_trigger(&mut self, light: u16) -> bool {
-        self.board.rifle_trigger(light)
-    }
-
-    /// Slide the rifle's pump, which readies the next shot.
-    pub fn rifle_pump(&mut self) {
-        self.board.rifle_pump();
-    }
-
-    /// Run whole scan lines until the next line would begin at or after
-    /// `target`, sending each to `sink`. Returns the number of fields that
-    /// ended.
-    pub fn run_until(&mut self, target: u64, sink: &mut (impl LineSink + ?Sized)) -> u32 {
-        let mut fields = 0;
-        while self.now() < target {
-            let origin = self.now();
-            let raster = self.board.beam.line_in_field;
-            let line = self.board.step_line();
-            sink.line(raster, origin, &line.video);
-            if line.new_field {
-                fields += 1;
-                sink.field(self.now());
-            }
-        }
-        fields
+    /// Evaluate the line that starts at `board().beam.line_start`.
+    pub(crate) fn step_line(&mut self) {
+        let line = self.board.step_line();
+        self.video = line.video;
+        self.touching = line.touching;
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use top_odyssey::{
-        card::Card,
-        profile::BoardRun,
-        timing::{LINE_TICKS, LOCKED_FIELD_TICKS, LOCKED_LINES},
-        video::LineVideo,
-    };
+/// Host access to an Odyssey at its published cut. A change acts on the
+/// first line that starts at or after the cut.
+pub trait OdysseyExt {
+    /// Turn one knob of a player unit to an absolute position.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine, like every method of this trait.
+    fn odyssey_set_knob(
+        &mut self,
+        player: Player,
+        control: Control,
+        position: u16,
+    ) -> Result<(), StateError>;
 
-    use super::{Config, LaunchError, LineSink, Machine};
-    use crate::input::{Control, Player};
+    /// Press or release the RESET button of a player unit.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn odyssey_set_reset(&mut self, player: Player, held: bool) -> Result<(), StateError>;
 
-    #[derive(Default)]
-    struct Count {
-        lines: u64,
-        with_signal: u64,
-        fields: u64,
+    /// Turn the SPEED knob of the console panel.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn odyssey_set_speed(&mut self, position: u16) -> Result<(), StateError>;
+
+    /// Turn the CENTER knob of the console panel.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn odyssey_set_center(&mut self, position: u16) -> Result<(), StateError>;
+
+    /// Move the rifle's trigger and pump, with `light` in front of the barrel.
+    /// A shot is taken when the trigger goes from off to on, and the target
+    /// returns when the pump does. Returns true when a shot counted. Without
+    /// the rifle nothing happens.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn odyssey_set_rifle(
+        &mut self,
+        trigger: bool,
+        pump: bool,
+        light: u16,
+    ) -> Result<bool, StateError>;
+
+    /// Run to an exclusive target, delivering the picture of the interval.
+    fn run_odyssey_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// The next vertical edge after the published cut, unless it lies beyond
+    /// the last tick this board can represent.
+    fn odyssey_field_target(&self) -> Option<FieldTarget>;
+
+    /// Close the raster of a field that has been run to its target. A field
+    /// entered part way, a gap or a short arena marks it incomplete.
+    fn odyssey_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>>;
+
+    /// Length of the state image of [`Self::odyssey_decode`], which is a
+    /// positional checkpoint of the kernel.
+    fn odyssey_positional_len(&self) -> usize;
+
+    /// Replace the machine's state with an image of this build and launch.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an image of another machine or an invalid one and leaves the
+    /// machine alone.
+    fn odyssey_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError>;
+
+    /// Buffer length and directory entries of a state file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the file codec's capacity or layout error.
+    fn odyssey_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error>;
+
+    /// Write a state file and return its length.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a short buffer or a provisional machine.
+    fn odyssey_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error>;
+
+    /// Replace the machine's state with a state file.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an incompatible or invalid state and leaves the machine alone.
+    fn odyssey_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error>;
+}
+
+/// Change the board at the published cut.
+fn change(system: &mut System<Odyssey>, act: impl FnOnce(&mut Board)) -> Result<(), StateError> {
+    system.access(&KEY).admit(|machine| {
+        act(&mut machine.board);
+        Ok(())
+    })
+}
+
+impl OdysseyExt for System<Odyssey> {
+    fn odyssey_set_knob(
+        &mut self,
+        player: Player,
+        control: Control,
+        position: u16,
+    ) -> Result<(), StateError> {
+        change(self, |board| {
+            control.turn(&mut board.players[player.index()], position);
+        })
     }
 
-    impl LineSink for Count {
-        fn line(&mut self, _: u32, origin: u64, video: &LineVideo) {
-            assert_eq!(origin, self.lines * LINE_TICKS);
-            self.lines += 1;
-            self.with_signal += u64::from(!video.edges().is_empty());
-        }
-
-        fn field(&mut self, _: u64) {
-            self.fields += 1;
-        }
+    fn odyssey_set_reset(&mut self, player: Player, held: bool) -> Result<(), StateError> {
+        change(self, |board| board.players[player.index()].reset = held)
     }
 
-    #[test]
-    fn a_run_without_parameters_is_refused() {
-        let config = Config {
-            run: BoardRun::Bk12,
-            ..Config::STOCK
-        };
-        assert_eq!(
-            Machine::new(config),
-            Err(LaunchError::RunNotCharacterised(BoardRun::Bk12))
-        );
+    fn odyssey_set_speed(&mut self, position: u16) -> Result<(), StateError> {
+        change(self, |board| board.panel.speed = position)
     }
 
-    #[test]
-    fn the_card_switches_the_signal_on() {
-        let mut machine = Machine::new(Config::STOCK).unwrap();
-        let mut off = Count::default();
-        assert_eq!(machine.run_until(LOCKED_FIELD_TICKS, &mut off), 1);
-        assert_eq!(
-            (off.lines, off.with_signal, off.fields),
-            (LOCKED_LINES, 0, 1)
-        );
-
-        let mut machine = Machine::new(Config::STOCK).unwrap();
-        machine.insert(Card::Card1.links());
-        let mut on = Count::default();
-        assert_eq!(machine.run_until(LOCKED_FIELD_TICKS, &mut on), 1);
-        assert_eq!(on.with_signal, LOCKED_LINES);
-        assert_eq!(machine.now(), LOCKED_FIELD_TICKS);
+    fn odyssey_set_center(&mut self, position: u16) -> Result<(), StateError> {
+        change(self, |board| board.panel.center = position)
     }
 
-    #[test]
-    fn a_target_inside_a_line_runs_the_whole_line() {
-        let mut machine = Machine::new(Config::STOCK).unwrap();
-        machine.run_until(1, &mut Count::default());
-        assert_eq!(machine.now(), LINE_TICKS);
+    fn odyssey_set_rifle(
+        &mut self,
+        trigger: bool,
+        pump: bool,
+        light: u16,
+    ) -> Result<bool, StateError> {
+        let mut hit = false;
+        change(self, |board| hit = board.set_rifle(trigger, pump, light))?;
+        Ok(hit)
     }
 
-    #[test]
-    fn knobs_and_reset_reach_the_board() {
-        let mut machine = Machine::new(Config::STOCK).unwrap();
-        machine.set_knob(Player::Two, Control::English, 7);
-        machine.set_reset(Player::One, true);
-        machine.set_speed(9);
-        assert_eq!(machine.board().players[1].english, 7);
-        assert!(machine.board().players[0].reset);
-        assert_eq!(machine.board().panel.speed, 9);
+    fn run_odyssey_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run::run_with_output(self, exec, target, recovery, output)
+    }
+
+    fn odyssey_field_target(&self) -> Option<FieldTarget> {
+        output::field_target(self)
+    }
+
+    fn odyssey_finish_field<'a>(
+        &self,
+        field: FieldTarget,
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
+        output::finish_field(self, field, writer)
+    }
+
+    fn odyssey_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn odyssey_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        self.access(&KEY)
+            .replace_state(|state| top_state::decode(state, Form::Positional, input, scratch))
+    }
+
+    fn odyssey_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, scratch))
+    }
+
+    fn odyssey_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<usize, file::Error> {
+        self.machine()
+            .params
+            .with_file_identity(|id| file::encode(self.state(), id, output, scratch))
+    }
+
+    fn odyssey_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error> {
+        let params = self.machine().params;
+        params.with_file_identity(|id| {
+            self.access(&KEY).replace_state(|state| {
+                file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
+            })
+        })
     }
 }

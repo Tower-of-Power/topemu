@@ -2,14 +2,39 @@
 use std::{fs, io, sync::mpsc, time::Instant};
 use top_host_api::{DebugError, EffectKind, MessageTarget, RunOutcome, StepUnit};
 use top_i18n::t;
-use top_runtime::{Clock, Command, CommandError, Event, Reply, atomic_replace, input};
+use top_runtime::{
+    Clock, Command, CommandError, Event, Reply, atomic_replace, input, movie::MovieRefusal,
+};
 use top_session::M68K;
 use top_ui::{
     debugger::{self, View, ViewRequest},
-    shell::{SAVE_NEEDS_PICTURE, ShellCommand},
+    shell::{SAVE_NEEDS_PICTURE, Screen, ShellCommand},
 };
 
 use super::{Desktop, Dialog, Pending, say, slots};
+
+/// Whether "advance one frame" runs one field. The families listed here take
+/// the step from their debugger.
+pub(super) const fn advances_by_field(family: top_content::Family) -> bool {
+    use top_content::Family;
+
+    !matches!(
+        family,
+        Family::MegaDrive
+            | Family::MasterSystem
+            | Family::GameGear
+            | Family::Sg1000
+            | Family::Sc3000
+            | Family::NeoGeo
+            | Family::NeoGeoCd
+            | Family::NeoGeoPocket
+            | Family::NeoGeoPocketColor
+            | Family::GameBoy
+            | Family::GameBoyColor
+            | Family::Atari2600
+            | Family::Atari7800
+    )
+}
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Synchronize frame, inspector and capture lifetimes in one pump.
@@ -69,6 +94,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         let started = (self.performance.is_some() || self.recording.is_some()).then(Instant::now);
+        game.core.frames.interlace = self.presenter.interlace_shown();
         let (new_picture, ticket) = self.presenter.take(&mut game.core.frames);
         if (self.recording.is_some() || game.core.diagnostic_log.is_some())
             && let Some(input) = &mut self.presenter.field_input
@@ -498,6 +524,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             Err(error) => self.report(error),
                         }
                     }
+                    (Some(Pending::MemoryCard(slot, choice)), result) => {
+                        self.card_answer(slot, choice, result.is_ok());
+                    }
+                    (Some(Pending::KeepSave(id)), result) => {
+                        self.saves_kept(Screen::One, id, result.is_ok());
+                    }
+                    (Some(Pending::MemoryCardImage(slot)), Ok(Reply::State(bytes))) => {
+                        self.card_image(slot, Some(&bytes));
+                    }
+                    (Some(Pending::MemoryCardImage(slot)), _) => self.card_image(slot, None),
+                    (Some(Pending::ExportMemoryCard(path)), Ok(Reply::State(bytes))) => {
+                        self.write_card(&path, &bytes);
+                    }
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::OtherUnit { at, unit },
+                        ))),
+                    ) => self.state_needs_card(slot, at, unit),
+                    (Some(Pending::ExportMemoryCard(_)), Err(_)) => {
+                        self.report(t!("memory-cards-export-empty"));
+                    }
                     (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify(t!("pce-save-exported"), 2.),
@@ -540,6 +588,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         };
                         self.report(message);
                     }
+                    (_, Ok(Reply::Movie(movie))) => self.save_movie(&movie),
+                    // The answer to the card that goes in counts. Nothing was
+                    // recording any more when the game closed.
+                    (Some(Pending::MemoryCardOut), _)
+                    | (
+                        Some(Pending::MovieAtClose),
+                        Err(CommandError::Movie(MovieRefusal::Idle)),
+                    ) => {}
+                    (_, Err(CommandError::Movie(refusal))) => self.report(t!(
+                        "shell-notice-movie-refused",
+                        reason = refusal.to_string()
+                    )),
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),
@@ -551,7 +611,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         let ra_rx = game.pending_ra_save.remove(&slot);
                         let integrity = game.core.runtime.status().integrity;
                         match fs::create_dir_all(path.parent().expect("slot has a folder"))
-                            .and_then(|()| atomic_replace(&path, &bytes))
+                            .and_then(|()| top_runtime::slot::write(&path, &bytes))
                             .and_then(|()| slots::Slot::read(&path))
                         {
                             Ok(image) => {
@@ -697,6 +757,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     _ => {}
                 }
             }
+            Event::Movie(event) => self.movie_event(event),
             Event::Stopped(stop) => {
                 let live_m92_error = game
                     .live_m92
@@ -712,6 +773,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             })
                     })
                     .flatten();
+                let wrong_float_mode = stop.wrong_float_mode();
                 let kdebug_halt = stop
                     .stops
                     .iter()
@@ -734,11 +796,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 game.refresh = true;
                 if let Some(error) = live_m92_error {
                     // The host can fail after the launch was logged as started.
-                    let path = game.source.path.clone();
-                    self.log_launch(format_args!(
-                        "Runtime stopped: {} kind=m92: {error}",
-                        path.display()
-                    ));
+                    let locator = game.locator.clone();
+                    self.log_launch(format_args!("Runtime stopped: {locator} kind=m92: {error}"));
                     self.notify(error, 6.);
                 }
                 if let Some(code @ (1 | 2)) = a7800_refusal {
@@ -748,6 +807,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         top_i18n::t!("error-a7800-2600-video")
                     });
                 }
+                if wrong_float_mode {
+                    self.report(top_i18n::t!("error-float-mode"));
+                }
                 if kdebug_halt && !self.audience.is_developer() {
                     self.notify(
                         "The game stopped itself (KDebug halt). Resume to continue.".into(),
@@ -756,6 +818,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             Event::SaveFailed(error) => self.report(error),
+            Event::SaveDetached(notice) => self.save_detached(Screen::One, notice),
             Event::MegaNetDialFailed(detail) => {
                 use std::io::Write as _;
                 let message = format!("Mega Net could not connect to {detail}");
@@ -766,24 +829,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Event::RewindCaptureFailed(error) => self.report(format!("Rewind failed: {error:?}")),
             Event::HardwareFrameUnsupported => {
                 self.report("The presenter cannot draw the core's hardware frame.");
-            }
-            Event::Levels(levels) => {
-                let mut low = 0u16;
-                let mut high = 0u16;
-                for level in levels {
-                    if let top_host_api::Level::Rumble {
-                        port: 0,
-                        motor,
-                        strength,
-                    } = level
-                    {
-                        match motor {
-                            top_host_api::RumbleMotor::Strong => low = low.max(strength),
-                            top_host_api::RumbleMotor::Weak => high = high.max(strength),
-                        }
-                    }
-                }
-                self.rumble = (low, high);
             }
             Event::Effect(effect) => match effect.kind {
                 EffectKind::Message(message) => {
@@ -865,19 +910,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if game.hosted.is_some()
                     || game.cd.is_some()
                     || game.linked
-                    || matches!(
-                        game.family,
-                        top_content::Family::S32x
-                            | top_content::Family::Atari5200
-                            | top_content::Family::Lynx
-                            | top_content::Family::GameBoyAdvance
-                            | top_content::Family::Snes
-                            | top_content::Family::Nes
-                            | top_content::Family::Fds
-                            | top_content::Family::PcEngine
-                            | top_content::Family::SuperGrafx
-                            | top_content::Family::Jaguar
-                    ) =>
+                    || advances_by_field(game.family) =>
             {
                 (Command::RunField, None)
             }
@@ -976,6 +1009,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Switch::LeftDifficulty => Action::ToggleLeftDifficulty,
                         Switch::RightDifficulty => Action::ToggleRightDifficulty,
                         Switch::Pause => Action::Pause,
+                        Switch::Start => Action::Start,
+                        Switch::Option => Action::Option,
                     }),
                     None,
                 )
@@ -1031,24 +1066,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Service),
                 None,
             ),
+            // The XEGS opens its keyboard where other consoles have a keypad.
+            ShellCommand::OpenKeypadForPad if game.family == top_content::Family::Atari8Bit => {
+                self.a8.keyboard.open(true);
+                return Ok(());
+            }
             ShellCommand::ToggleKeypad
             | ShellCommand::OpenKeypadForPad
             | ShellCommand::CalibrateStick => {
-                let a5200 = game.a5200.is_some();
-                if !a5200 && game.family != top_content::Family::Jaguar {
+                let Some((kind, ..)) = game.keypad() else {
                     return Ok(());
-                }
-                let Some(top_ui::keypad::KeypadAction::Keys { port, keys }) =
+                };
+                let Some(top_ui::keypad::KeypadAction::Keys { path, keys }) =
                     self.a5200.command(&command)
                 else {
                     return Ok(());
                 };
-                let command = if a5200 {
-                    Command::A5200Keypad { port, keys }
-                } else {
-                    Command::JagKeypad { port, keys }
-                };
-                (command, None)
+                (super::a5200::keys_command(kind, path, keys), None)
+            }
+            ShellCommand::ToggleConsolePanel | ShellCommand::OpenConsolePanelForPad => {
+                super::declared_controls::console_command(&mut self.console_panel, &command);
+                return Ok(());
             }
             ShellCommand::OpenNeoGeoManager => {
                 self.neogeo_manager.open();

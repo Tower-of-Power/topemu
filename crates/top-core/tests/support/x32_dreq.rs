@@ -267,9 +267,15 @@ fn sh_longword_across_count_and_fifo_pops_only_the_low_word() {
 }
 
 /// A 68000 access whose effect lands on the edge of an SH-2 FIFO pop, or
-/// `late` ticks after it. The FIFO starts full, with one word left in the
-/// block that the pop releases.
-fn pop_against(md: &[u16], md_addr: u32, late: u64) -> (System<S32x>, Trace, u64) {
+/// `late_clocks` 68000 clocks after it. The FIFO starts full, with one word
+/// left in the block that the pop releases.
+///
+/// The 68000 accesses the adapter only on its own clock grid, so the pop must
+/// lie on that grid and the delay is a whole number of clocks. From a start on
+/// the grid the program reaches its access after a constant time.
+fn pop_against(md: &[u16], md_addr: u32, late_clocks: u64) -> (System<S32x>, Trace, u64) {
+    let clock = u64::from(top_time::M68000_TICKS);
+    let late = late_clocks * clock;
     // MOV.L #$20004012,R1 / 64 NOPs / MOV.W @R1,R0 / SLEEP. The NOPs leave room
     // for the 68000 to fetch its instruction before the pop.
     let mut slave = vec![0, 8, 0x0603, 0xf000, 0xd121];
@@ -315,6 +321,7 @@ fn pop_against(md: &[u16], md_addr: u32, late: u64) -> (System<S32x>, Trace, u64
         (system, audit.obs, pop, access)
     };
     let (_, _, pop, latency) = attempt(0);
+    assert_eq!(pop % clock, 0, "the pop is not on a 68000 clock edge");
     let start = (pop + late)
         .checked_sub(latency)
         .expect("the pop leaves room for the 68000 fetch");
@@ -343,10 +350,10 @@ fn full_poll_on_the_edge_of_a_pop_samples_before_the_pop() {
         [(Master(0), Sample, 0x84), (Master(4), Sample, 0x5104)],
         "the tied poll still sees FULL and 68S"
     );
-    let (_, trace, pop) = pop_against(&poll, CONTROL, 350);
+    let (_, trace, pop) = pop_against(&poll, CONTROL, 1);
     assert_eq!(applied_at(&trace, pop), [(Master(4), Sample, 0x5104)]);
     assert_eq!(
-        applied_at(&trace, pop + 350),
+        applied_at(&trace, pop + u64::from(top_time::M68000_TICKS)),
         [(Master(0), Sample, 4)],
         "the pop released the block"
     );
@@ -370,7 +377,7 @@ fn push_to_a_full_fifo_on_the_edge_of_a_pop_is_lost() {
     let view = system.machine.sys.slot.island.fifo.inspect();
     assert_eq!((view.count, view.write, view.read), (8, 0, 4));
 
-    let (system, trace, _) = pop_against(&push, FIFO, 350);
+    let (system, trace, _) = pop_against(&push, FIFO, 1);
     assert!(!lost(&trace));
     let view = system.machine.sys.slot.island.fifo.inspect();
     assert_eq!((view.count, view.write, view.read), (7, 1, 4));

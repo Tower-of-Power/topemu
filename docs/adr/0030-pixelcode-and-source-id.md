@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0030 — Pixel codes and source identity
 
-- Status: Proposed
+- Status: Accepted as implemented, 2026-12-24, by [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md)
 - Date: 2026-12-20
 - Deciders: Project owner or delegated orchestrator
 - Scope: Native pixel codes and source identity. Amends ADR-0005 §3.1 and ADR-0026.
@@ -23,7 +23,7 @@ The tag expands from four bits to seven. This leaves 113 values from
 15 through 127. Keep the shared `repr(u8)` namespace, including audio
 IDs 8, 11 and 13. Compacting around those holes would renumber recorded
 video sources. VID2 writes each line source and select pass as a byte.
-New sources must classify their format in `SourceId::uses_rgb888`.
+New sources must classify their format in `SourceId::layout()`.
 Seven tag bits leave the one attribute required at this RGB tap.
 A six-bit tag would halve capacity for a second flag with no current use.
 A source requiring more than 24 data bits or additional RGB attributes

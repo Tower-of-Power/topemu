@@ -9,6 +9,7 @@ use top_gfx::{
 use top_runtime::{AudioBand, AudioConfig, Clock, FrameReceiver, Status};
 use top_ui::{
     Painter, UiFrame,
+    screen_overlay::{Film, Sheet},
     shell::{self, GameVideo, ShellStatus, SpeedBand, SpeedReading},
 };
 
@@ -122,8 +123,11 @@ pub(crate) struct Presenter<B> {
     pub painter: Painter,
     pub picture: Picture,
     pub dither_geometry: Option<top_host_api::GunGeometry>,
+    /// For a picture that another presenter keeps, as for the geometry.
+    pub dither_row_step: Option<u32>,
     pub dither_system: Option<top_content::Family>,
     pub dither: top_gfx::dither::Mode,
+    pub interlace: top_gfx::deinterlace::Interlace,
     pub mars_view: top_host_api::S32xView,
     pub gg_view: top_ui::shell::GgView,
     pub neogeo_crop_304: bool,
@@ -142,6 +146,10 @@ pub(crate) struct Presenter<B> {
     /// The compare view's second picture, drawn plain into `compare_rect`.
     pub compare: Picture,
     pub compare_rect: Option<Rect>,
+    /// The player's sheets over the picture and over the compare view's
+    /// second one (ADR-0074). Captures never read them.
+    pub sheets: [Option<Sheet>; 2],
+    films: [Film; 2],
     #[cfg(test)]
     clean_ui: Option<(Vec<top_ui::ClippedPrimitive>, f32, Option<Rect>)>,
     size: [u32; 2],
@@ -174,8 +182,10 @@ impl<B: GfxBackend> Presenter<B> {
             painter: Painter::default(),
             picture: Picture::default(),
             dither_geometry: None,
+            dither_row_step: None,
             dither_system: None,
             dither: top_gfx::dither::Mode::Off,
+            interlace: top_gfx::deinterlace::Interlace::Single,
             mars_view: top_host_api::S32xView::default(),
             gg_view: top_ui::shell::GgView::default(),
             neogeo_crop_304: false,
@@ -188,6 +198,8 @@ impl<B: GfxBackend> Presenter<B> {
             compare_active: false,
             compare: Picture::default(),
             compare_rect: None,
+            sheets: [None, None],
+            films: Default::default(),
             #[cfg(test)]
             clean_ui: None,
             size: [0; 2],
@@ -195,6 +207,15 @@ impl<B: GfxBackend> Presenter<B> {
             refresh_rate: None,
             refresh: top_gfx::RefreshPredictor::default(),
             vblank_estimates: false,
+        }
+    }
+
+    /// The compare view shows the native fields of both games.
+    pub const fn interlace_shown(&self) -> top_gfx::deinterlace::Interlace {
+        if self.compare_active {
+            top_gfx::deinterlace::Interlace::Single
+        } else {
+            self.interlace
         }
     }
 
@@ -266,6 +287,10 @@ impl<B: GfxBackend> Presenter<B> {
         {
             settings.panes = 2;
         }
+        settings.row_step = self
+            .dither_row_step
+            .or_else(|| self.picture.as_ref().map(OwnedFrame::row_step))
+            .unwrap_or(1);
         settings
     }
 
@@ -314,6 +339,7 @@ impl<B: GfxBackend> Presenter<B> {
             }
         });
         let source = source.or_else(|| stored?.as_ref().map(OwnedFrame::as_frame));
+        let covered = rect.filter(|_| game_frame);
         if let Some((source, dst)) = source.zip(rect) {
             let _source = self
                 .load_trace
@@ -348,6 +374,7 @@ impl<B: GfxBackend> Presenter<B> {
                 )
                 .map_err(DrawError::Graphics)?;
         }
+        self.draw_sheet(&mut frame, 0, covered)?;
         self.draw_compare(&mut frame)?;
         drop(picture);
         #[cfg(test)]
@@ -381,7 +408,7 @@ impl<B: GfxBackend> Presenter<B> {
     /// The compare view's second picture, plain (issue #291).
     fn draw_compare(&mut self, frame: &mut top_gfx::FrameCtx) -> Result<(), DrawError> {
         let Some((second, dst)) = self.compare.as_ref().zip(self.compare_rect) else {
-            return Ok(());
+            return self.draw_sheet(frame, 1, None);
         };
         let source = second.as_frame();
         self.backend
@@ -400,6 +427,23 @@ impl<B: GfxBackend> Presenter<B> {
                         None,
                     ),
                 },
+            )
+            .map_err(DrawError::Graphics)?;
+        self.draw_sheet(frame, 1, Some(dst))
+    }
+
+    /// The player's sheet over the picture drawn at `picture` (ADR-0074).
+    fn draw_sheet(
+        &mut self,
+        frame: &mut top_gfx::FrameCtx,
+        side: usize,
+        picture: Option<Rect>,
+    ) -> Result<(), DrawError> {
+        self.films[side]
+            .paint(
+                &mut self.backend,
+                frame,
+                picture.zip(self.sheets[side].as_ref()),
             )
             .map_err(DrawError::Graphics)
     }
@@ -615,7 +659,8 @@ impl<B: GfxBackend> Presenter<B> {
             source.pixels = &source.pixels[offset..];
             source.width = width;
             source.height = height;
-            size = geometry.beam.map(u32::from);
+            let [width, height] = geometry.beam.map(u32::from);
+            size = [width, height * picture.row_step()];
         }
         if matches!(rotation, Rotation::R90 | Rotation::R270) {
             size.swap(0, 1);
@@ -683,6 +728,36 @@ impl<B: GfxBackend> Presenter<B> {
     }
 }
 
+fn movie_reading(movie: top_runtime::movie::MovieStatus) -> shell::MovieReading {
+    use top_runtime::movie::{MovieMode, Outcome};
+    shell::MovieReading {
+        mode: match movie.mode {
+            MovieMode::Recording => shell::MovieMode::Recording,
+            MovieMode::Playing => shell::MovieMode::Playing,
+            MovieMode::Ended => shell::MovieMode::Ended,
+        },
+        turn: movie.turn,
+        end: movie.end,
+        rerecords: movie.rerecords,
+        tainted: movie.tainted,
+        unchecked: movie.unchecked,
+        diverged: matches!(movie.outcome, Some(Outcome::Diverged { .. })),
+    }
+}
+
+/// How the machine's own sound does, whoever hears it.
+pub(crate) fn shell_audio(status: &Status) -> shell::AudioState {
+    shell::AudioState {
+        band: match status.audio.band {
+            AudioBand::Dynamic | AudioBand::Muted => shell::AudioBand::Dynamic,
+            AudioBand::PitchChanging => shell::AudioBand::PitchChanging,
+            AudioBand::Recovering => shell::AudioBand::Recovering,
+            AudioBand::SpeedingUp => shell::AudioBand::SpeedingUp,
+        },
+        muted: status.paused || !status.audio.primed || status.audio.band == AudioBand::Muted,
+    }
+}
+
 #[allow(clippy::cast_precision_loss)] // A display reading rounded to tenths of a second.
 pub(crate) fn shell_status<'a>(
     status: &Status,
@@ -699,16 +774,23 @@ pub(crate) fn shell_status<'a>(
         mars_view: None,
         sms_vdp: false,
         keypad: false,
+        console_panel: false,
+        start_buttons: None,
         stick_calibration: false,
         loose_cartridge: false,
         no_disc: false,
         patched_rom: false,
+        can_record_movie: false,
+        movie: status.movie.map(movie_reading),
+        can_link_handhelds: false,
         can_link_gg: false,
         linked_gg: None,
         cd: None,
         mdplus: None,
         pce_saves: [false; 3],
         ereader: false,
+        memory_cards: false,
+        saves_detached: false,
         recording_seconds: None,
         speed: (!status.paused).then_some(SpeedReading {
             ratio: status.speed,
@@ -716,29 +798,17 @@ pub(crate) fn shell_status<'a>(
         }),
         video_backend: Some(backend),
         video_fallback: false,
-        audio: Some(shell::AudioState {
-            band: match status.audio.band {
-                AudioBand::Dynamic | AudioBand::Muted => shell::AudioBand::Dynamic,
-                AudioBand::PitchChanging => shell::AudioBand::PitchChanging,
-                AudioBand::Recovering => shell::AudioBand::Recovering,
-                AudioBand::SpeedingUp => shell::AudioBand::SpeedingUp,
-            },
-            muted: status.paused || !status.audio.primed || status.audio.band == AudioBand::Muted,
-        }),
+        audio: Some(shell_audio(status)),
         save_failures: status.save_failures,
         integrity: status.integrity,
         events_open: false,
         audio_enhanced: status.audio_enhanced,
         rewind_fields: status.rewind_fields,
-        rewind_seconds: status
-            .content_rate
-            .filter(|_| status.rewind_storage.0 > 0 || status.rewind_memory_limited)
-            .map(|rate| {
-                let fields = u32::try_from(status.rewind_fields).unwrap_or(u32::MAX);
-                f64::from(fields) * rate.denominator.get() as f64 / rate.numerator as f64
-            }),
+        rewind_seconds: status.rewind_seconds(),
         rewind_memory_limited: status.rewind_memory_limited,
         rewinding: status.rewinding,
+        rejoining: false,
+        waiting: false,
         fast_forward: status
             .fast_forward
             .map(top_runtime::FastForwardSpeed::multiplier),
@@ -1591,5 +1661,52 @@ mod upload_tests {
             .configure_surface(&SurfaceConfig { size })
             .unwrap();
         assert!(sdl.step(Step::Repeat) == expected, "after a lost surface");
+    }
+
+    /// Each side of a split screen has its own sheet, over its own picture.
+    /// The native capture never has one, and without one nothing is left.
+    #[test]
+    fn a_sheet_covers_its_own_picture_and_no_capture() {
+        use top_ui::{Color32, ColorImage, screen_overlay::Look};
+
+        let mut screen = Screen::new(Reference::default());
+        screen.step(Step::Field(1, 144));
+        let plain = screen.step(Step::Compare(Some(2)));
+        let capture = screen.presenter.capture_png().unwrap();
+        let sheet = |color| {
+            Some(Sheet {
+                image: ColorImage::filled([2, 2], color).into(),
+                look: Look {
+                    room: 0,
+                    ..Look::default()
+                },
+            })
+        };
+        let red = Color32::from_rgb(255, 0, 0);
+        let blue = Color32::from_rgb(0, 0, 255);
+        for sheets in [
+            [sheet(red), None],
+            [None, sheet(blue)],
+            [sheet(red), sheet(blue)],
+        ] {
+            // With no light in the room a sheet only filters the picture.
+            let kept = [sheets[0].as_ref().map(|_| 0), sheets[1].as_ref().map(|_| 2)];
+            screen.presenter.sheets = sheets;
+            let shown = screen.step(Step::Repeat);
+            for (index, (shown, plain)) in shown.iter().zip(&plain).enumerate() {
+                let (x, y) = (index / 3 % 640, index / 3 / 640);
+                let side = usize::from(x >= 320);
+                let filtered = y < 144 && kept[side].is_some_and(|channel| channel != index % 3);
+                assert_eq!(*shown, if filtered { 0 } else { *plain }, "{x}, {y}");
+            }
+            assert_eq!(screen.presenter.capture_png().unwrap(), capture);
+        }
+        // The debugger's preview is not the picture of the game.
+        let [first, _] = std::mem::take(&mut screen.presenter.sheets);
+        let preview = screen.step(Step::Preview(Some(3)));
+        screen.presenter.sheets = [first, None];
+        assert!(screen.step(Step::Repeat) == preview, "over a preview");
+        screen.presenter.sheets = [None, None];
+        assert!(screen.step(Step::Preview(None)) == plain, "without a sheet");
     }
 }

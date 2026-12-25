@@ -13,8 +13,8 @@ filed_from: "[F8 processor specification](../../crates/top-f8/src/lib.rs)"
 
 **Why it matters** — A program that runs into data, or a protection or test program that uses them on purpose, would diverge. Port numbers 2 and 3 matter for timing: ports 0 and 1 use two short cycles, ports 4 to 15 use two long ones and a short one.
 
-**What the references say** — The *F8 User's Guide* (Table 2-7) and the F3850 data sheet (Table 3) list no instruction for these codes; Table 2-6 says "r = F is not allowed" (official, silent on behaviour). No documentation-class source read describes the result.
+**What the references say** — The *F8 User's Guide* (Table 2-7) and the F3850 data sheet (Table 3) list no instruction for these codes; Table 2-6 says "r = F is not allowed" (official, silent on behaviour). MAME (`src/devices/cpu/f8/f8.cpp:636`, `:1684` onwards, commit `43299ee9`) and ChannelFHawk (`F3850.Execute.cs:81`, `:210`, commit `b4775057`) run every one of them as a one-byte instruction that does nothing and ends with a short fetch (consensus; neither cites a measurement).
 
 **How it could be settled** — A test program on hardware that executes each code with known register contents, then reports the registers and, with a logic analyser on the ROMC lines, the cycle sequence.
 
-**Current implementation choice** — `2D`–`2F` and the `r = 15` codes run as a one-cycle no-operation; `F3850::executing_undefined` lets a debugger flag them. Ports 2 and 3 take the long port sequence of ports 4 to 15, so no device answers them.
+**Current implementation choice** — All of them run as a one-cycle no-operation, like the references; `F3850::executing_undefined` lets a debugger flag them.

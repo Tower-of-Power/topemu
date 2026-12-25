@@ -28,6 +28,11 @@ identifies the product family, `/TIME` read and write paths and a
 gives no register or pin map for this board. Pier Solar's SPI wiring
 applies to a separate profile.
 
+PicoDrive, Genesis Plus GX and MAME place the T-5740 SPI pins at the Pier
+Solar registers: `$A13009` D0 data in, D1 clock, D2 hold, D3 chip select, and
+`$A1300B` D0 data out. The first two share their SPI code. Genesis Plus GX
+drives the output at every `/TIME` read. No PCB was traced.
+
 ## How it could be settled
 
 Identify the fitted part and trace the `/TIME`, byte strobe, data bus and
@@ -35,5 +40,7 @@ SPI pin transitions during one read and one write on a named revision.
 
 ## Current implementation choice
 
-Header selection returns `NeedsProfile` for the T-5740 product family,
-including images that declare parallel RAM. No T-5740 SPI wiring is modeled.
+The hashes of the five known releases select `Mapper::PierSolar`, with that
+wiring ([U-0168](U-0168-md-pier-solar-spi-protection.md)). Header selection
+returns `NeedsProfile` for every other image with a T-5740 product code,
+including images that declare parallel RAM.

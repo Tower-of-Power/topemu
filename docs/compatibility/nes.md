@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 97 tier-2 mapper IDs. Together with the
+The staged loader and core implement 107 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-121 cartridge mapper IDs.
+131 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -141,6 +141,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Namco 3433/3443, 3453, 175 and 340 | 88.0, 154.0, 210.0/1/2 |
 | Namcot 3446 and 3425 | 76.0, 95.0 |
 | Camerica Quattro | 232.0/1 |
+| Small unlicensed latch boards | 38.0, 41.0, 107.0, 133.0, 143.0, 144.0, 145.0, 149.0, 193.0 |
 | Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0, 163.0, 551.0 |
 | Sachen 8259A/B/C/D | 141.0, 138.0, 139.0, 137.0 |
 | Sachen SA-015/SA-630 and SA-020A | 150.0, 243.0 |
@@ -148,8 +149,125 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Waixing 43-393 and FS308 (MMC3 clones with CHR-RAM) | 74.0, 192.0 |
 | Kasheng A9711/A9713, Waixing FS303 and FS309 (MMC3 clones) | 121.0, 195.0, 199.0 |
 | 8025 enhanced MMC3 | 176.0/1/2/3/4/5 |
+| MMC3 clones with one extra latch or wire | 12.0, 187.0, 191.0/1, 194.0, 245.0 |
 | AA6023 (enhanced MMC3) | 268.0/1/2/3, 224.0 |
 | TXC 01-22017-000, Kasheng SFC-02B and scrambled MMC3 clones | 189.0, 115.0, 114.0/1 |
 | GA23C multicart, UNL-8237 and UNL-8237A | 45.0, 215.0/1 |
 | Mapper 112 (scrambled Namco 108 relative) | 112.0 |
 | Latch boards with work RAM and address-latch multicarts | 177.0, 240.0, 241.0, 227.0, 242.0 |
+
+## Accepted mappers and submappers
+
+As of commit `5c3529a6d`, the loader (`crates/top-cart/src/nes/loader.rs`) and
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 131
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 107 Tier 2
+IDs. Mapper 148 (Tengen 800008, reported in #2131) is accepted.
+
+### Tier 1 (`loader.rs::validate_mapper`)
+
+| Mapper | Accepted submappers | Mapper | Accepted submappers | Mapper | Accepted submappers |
+| ---: | --- | ---: | --- | ---: | --- |
+| 0 | 0 | 10 | 0 | 25 | 0–3 |
+| 1 | 0, 5 | 11 | 0–2 | 26 | 0 |
+| 2 | 0–2 | 19 | 0, 2–5 | 34 | 0–2 |
+| 3 | 0–2 | 21 | 0–2 | 66 | 0–2 |
+| 4 | 0–1, 3–4 | 22 | 0 | 69 | 0–2 |
+| 5 | 0 | 23 | 0–3 | 71 | 0–1 |
+| 7 | 0–2 | 24 | 0 | 85 | 0–2 |
+| 9 | 0 | 155 | 0 | 206 | 0–1 |
+
+### Tier 2 (`tier2/geometry.rs::profile`)
+
+| Accepted mappers and submappers |
+| --- |
+| 12 (0), 13 (0), 16 (0, 4–5), 18 (0), 28 (0), 32 (0–1), 33 (0), 36 (0) |
+| 37 (0), 38 (0), 41 (0), 45 (0), 47 (0), 48 (0–1), 64 (0), 65 (0) |
+| 67 (0), 68 (0–1), 70 (0), 72 (0), 73 (0), 74 (0), 75 (0), 76 (0) |
+| 77 (0), 78 (0–1, 3), 79 (0), 80 (0), 81 (0), 83 (0–3), 86 (0), 87 (0) |
+| 88 (0), 89 (0), 91 (0), 92 (0), 93 (0), 94 (0–2), 95 (0), 97 (0) |
+| 105 (0), 107 (0), 112 (0), 113 (0), 114 (0–1), 115 (0), 118 (0), 119 (0) |
+| 121 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0), 140 (0) |
+| 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0), 150 (0) |
+| 152 (0), 153 (0), 154 (0), 156 (0), 159 (0), 162 (0), 163 (0), 172 (0) |
+| 173 (0), 176 (0–5), 177 (0), 178 (0), 180 (0–2), 184 (0), 185 (4–7), 187 (0) |
+| 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0), 194 (0), 195 (0), 199 (0) |
+| 207 (0), 210 (0–2), 215 (0–1), 224 (0), 227 (0), 228 (0), 232 (0–1), 240 (0) |
+| 241 (0), 242 (0), 243 (0), 245 (0), 246 (0), 250 (0), 264 (0), 268 (0–3) |
+| 518 (0), 551 (0), 552 (0) |
+
+Submapper `185.0` is intentionally refused because iNES 1.0 headers do not
+state which value enables CHR-ROM.
+
+## Missing mappers and submappers (public catalogue census)
+
+**Source.** NewRisingSun's NES 2.0 header database, `nes20db.xml` (dated
+`2026-09-26`), read from
+[Eggmansworld/Eggmans_NRSVault_Mini](https://github.com/Eggmansworld/Eggmans_NRSVault_Mini/blob/main/files/nes20db.xml).
+Board family names come from the corresponding NESdev wiki pages and
+`crates/top-cart/src/nes/loader/families.rs`.
+
+**Method.** Entries come from the database's `Licensed *` folders (`Japan`,
+`North America`, `PAL`, `South Korea`) and `Unlicensed *` folders (`China`,
+`Taiwan`, `North America`, `Elsewhere`, `Russia`, `Japan`, `South Korea`).
+Revisions (`(rev...)`, `(v...)`) within the same folder count once; the same
+work in two regional folders counts twice. Homebrew, multicarts, bootlegs,
+hacks, prototypes, plug-and-play and bad dumps are excluded. Standard
+NES/Famicom cartridges (`console type="0"`) are counted separately from arcade
+and extended-console entries. These are header counts, not test results.
+
+| Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
+| --- | ---: | ---: | ---: | ---: |
+| Licensed | 3280 | 3211 | 5 | 17 |
+| Unlicensed | 1093 | 1085 | 54 | 122 |
+
+### Missing licensed mappers (`console type="0"`)
+
+| Mapper | Entries | Dumps | Board family | Blocker |
+| ---: | ---: | ---: | --- | --- |
+| 157 | 7 | 7 | Bandai Datach Joint ROM System | Barcode reader; second serial EEPROM |
+| 547 | 4 | 4 | Konami QTa adapter | Kanji ROM, IRQ |
+| 188 | 3 | 3 | Bandai Karaoke Studio | Microphone peripheral |
+| 96 | 2 | 2 | Bandai Oeka Kids tablet board | Tablet peripheral, PPU-address CHR latch |
+| 555 | 1 | 1 | Nintendo Campus Challenge 1991 (retroUSB) | Long timer / event hardware |
+
+### Missing unlicensed mappers (`console type="0"`)
+
+| Mapper | Entries | Dumps | Board family / notes |
+| ---: | ---: | ---: | --- |
+| 90 | 13 | 13 | J.Y. Company ASIC (with 209, 211: 18 entries); extra saved state |
+| 558 | 10 | 10 | Yancheng YC-03-09; 93C66 EEPROM on some boards |
+| 116 | 6 | 6 | Gouder SOMARI-P (submappers 0, 1, 2; MMC1/MMC3/VRC2 combo) |
+| 253 | 6 | 6 | Waixing VRC4 clone |
+| 216 | 5 | 5 | Unlisted discrete/small board (Dendy timing on some releases) |
+| 515 | 5 | 5 | Korean karaoke board (microphone ADC, YM2413 clone) |
+| 164 | 4 | 5 | Waixing/Nanjing board; 93C66 EEPROM on some boards |
+| 165 | 4 | 6 | Waixing MMC3 variant with CHR-RAM latch |
+| 167 | 4 | 4 | Subor educational computer cartridge |
+| 234 | 4 | 4 | AVE Maxi 15 discrete outer latch |
+| 209 | 3 | 3 | J.Y. Company ASIC (with 90, 211: 18 entries); ROM nametables |
+| 519 | 3 | 3 | UNL-EH8813A address/data latch |
+| 534 | 3 | 3 | ING-022 MMC3-based multicart ASIC |
+| 211 | 2 | 2 | J.Y. Company ASIC (with 90, 209: 18 entries) |
+| 27, 117, 123, 257, 258, 262, 263, 292, 355, 516 | 2 each | 1–2 each | Unlicensed boards not yet in `loader/families.rs` (`257` uses submappers 1, 2; `262` and `292` share 1 dump across 2 folder entries) |
+| 14, 104, 158, 168, 170, 198, 208, 219, 244, 252, 285, 298, 328, 329, 440, 442, 481, 497, 512, 513, 514, 517, 521, 523, 533, 542, 544, 553, 559, 560 | 1 each | 1 each (6 for 168) | Unlicensed single-entry boards (`168` is RacerMate Challenge II; `285` and `560` use submapper 1) |
+
+### Missing submappers of mounted mappers (`console type="0"`)
+
+| Mapper.submapper | Category | Entries | Dumps | Notes |
+| --- | --- | ---: | ---: | --- |
+| 4.5 | Unlicensed | 9 | 9 | MMC3 with the T9552 scrambling chip |
+| 178.1 | Unlicensed | 2 | 4 | Waixing FS305 variant |
+| 1.8 | Licensed | 1 | 1 | Single patched dump |
+| 91.1 | Unlicensed | 1 | 1 | J.Y. Company JY830623C variant |
+| 163.1 | Unlicensed | 1 | 1 | Nanjing FC-001 variant |
+| 178.2 | Unlicensed | 1 | 1 | Waixing FS305 variant |
+
+### Entries outside `console type="0"`
+
+| Console type | Entries | Dumps | Notes |
+| --- | ---: | ---: | --- |
+| Vs. System (`type="1"`, `Vs. System\` folder) | 53 | 53 | 39 on mapper 99, 8 on 206, 2 each on 2 and 75, 1 each on 1 and 67; tracked in #315 |
+| PlayChoice-10 (`type="2"`) | 54 | 55 | Deferred arcade hardware; tracked in #316 |
+| Famiclone w/ decimal (`type="3"`) | 2 | 2 | Mapper 0 |
+| UM6578 (`type="11"`) | 7 | 7 | Mapper 405 (5) and 602 (2); different console chip, not a cartridge board |
+| Famicom Network System (`type="12"`) | 15 | 26 | Mapper 1.6 (2ME board with modem) |

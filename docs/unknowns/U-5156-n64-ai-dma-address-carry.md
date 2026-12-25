@@ -11,12 +11,12 @@ filed_from: "[Nintendo 64 board specification](../../crates/top-n64/src/lib.rs) 
 
 ## What is known
 
-The documentation describes a hardware defect in how the audio DMA address carries across a boundary and says the homebrew library works around it. The exact condition was not recorded in the research session.
+Settled by the *Audio Interface* page of the N64brew wiki (revision 5924). The low part of the address counter has 13 bits and its carry is applied one transfer late. When the last sample of a buffer ends exactly on a multiple of `0x2000`, the carry reaches the address of the next buffer, which plays from `0x2000` bytes further on.
 
 ## Current code path
 
-`top-n64` holds the audio registers and no DMA.
+`Ai::fetch` in `crates/top-n64/src/ai.rs` implements the rule; the test `audio_late_carry` pins it.
 
 ## How to settle
 
-Ticket R-SPEC-IO re-reads the audio interface page and writes the rule in the crate header.
+Settled from documentation. Whether the carry survives when playback stops between the two buffers is not documented; the code keeps it.

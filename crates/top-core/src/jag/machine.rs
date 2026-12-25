@@ -1070,6 +1070,7 @@ impl System<Jag> {
             object_processor: counters.object_processor,
             cpu: counters.cpu,
             edges: counters.edges,
+            stops: counters.stops,
         })
     }
 
@@ -1102,6 +1103,13 @@ impl System<Jag> {
     #[must_use]
     pub fn jag_cartridge_board(&self) -> super::CartridgeBoard {
         self.machine.sys.params.cart_board
+    }
+
+    /// Whether the cartridge hands text from the program to a connected
+    /// computer, through [`top_bus::av::FrameSink::debug_log`].
+    #[must_use]
+    pub fn jag_sends_text(&self) -> bool {
+        self.machine.sys.params.sends_text()
     }
 
     /// Whether the upload has replaced the console ROM's execution.

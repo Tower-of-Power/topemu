@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0026 — 3DO as a native family
 
-- Status: proposed
+- Status: Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below. The Play profile keeps its own status in its section.
 - Date: 2026-12-20
 - Decider: project owner or delegated orchestrator, after review
 - Amended in place on 2026-12-23 — "Open firmware": the project ROM loads media
@@ -578,9 +578,29 @@ its start (P1) have to keep the same total time.
 
 #### Becoming the default
 
-Play becomes the desktop default only after the four checks pass and the
-race scene's p99 on the target machine is measured under 12.5 ms per field,
-through the real runtime with rewind on. Exact stays selectable for good.
+*Original text, superseded 2026-12-25:* Play becomes the desktop default only
+after the four checks pass and the race scene's p99 on the target machine is
+measured under 12.5 ms per field, through the real runtime with rewind on.
+Exact stays selectable for good.
+
+Amended 2026-12-25, under the decisions the owner delegated. Play is the
+desktop default. Exact was the only profile the desktop could start, and it
+costs about 1.6 to 1.75 times Play on the two measured scenes ([#4458]).
+
+- *Checks 1 and 3* passed before the switch ([#4265], [#2685]).
+- *Checks 2 and 4*, the checkpoint pictures and the PCM length and gaps, have
+  no documented result yet. They run after the switch.
+- *The p99 on the target machine* is replaced by the owner's own play. The
+  12.5 ms goal stays open as speed work.
+
+The default is one constant in the desktop launch code. It goes back to Exact
+if check 2 or 4 fails. Exact stays selectable for good, globally and per game,
+and the state slots of the two profiles are separate files. Hardcore, Ranked
+and Verify stay refused on Play.
+
+[#4265]: https://github.com/Tower-of-Power/topemu/pull/4265
+[#2685]: https://github.com/Tower-of-Power/topemu/pull/2685
+[#4458]: https://github.com/Tower-of-Power/topemu/issues/4458
 
 #### Order of implementation
 
@@ -864,6 +884,31 @@ and ADR-0025 as precedents. It supersedes the exploratory clock and
 integration choices in the M-3DO plan and board note 7 for the admitted
 profile/option set. The merged headers remain the hardware evidence, and
 the foundation ADRs continue to govern their shared boundaries.
+
+## Review at acceptance (2026-12-24)
+
+Accepted as implemented. The gate issue #451 and 30 of the 34 issues of
+the cuts table are closed; #902, #903, #905 and #907 stay open. The
+numbers and names this record reserves were compared with `main` at
+`c7d4a85c1`. The design was not read again line by line. The notes say
+where the text and the code differ today; in each of them the code and the
+lock file are the later word, and none changes the decision.
+
+1. The numbers are final: `DomainId::Tdo = 8`, `SourceId::TdoClio = 14`,
+   `GuestCpu::Arm60 = 10`. The earlier `TdoClio = 9` in the text is void.
+2. The Exact behaviour epoch is 18 and the tie revision is 11, where the text
+   says 1. The Play values are as written: epoch 1000, schedule 1, turn 64.
+   `schemas/tdo.lock` and the machine crate are the authority.
+3. The 48 kHz resampler is in `top-tdo`, a crate the record does not name,
+   and not in `top-audio`.
+4. The presentation of interlaced output follows ADR-0063 §4 (the shared
+   `interlace` option). That is not built yet.
+5. Acceptance does not mean everything is built. Steps P1 and P2 of the Play
+   profile are not implemented, and the hands-on demo (#902), the FMV
+   cartridge (#903), the project's own firmware (#905) and the presentation
+   enhancements (#907) are open.
+6. Three line anchors into `mcd/mod.rs` and `top-clio/src/lib.rs` point at
+   lines that have moved. The files exist.
 
 [A-3DO #451]: https://github.com/Tower-of-Power/topemu/issues/451
 [M-3DO plan]: https://plans.paulo.dev/p/m-3do-3do-interactive-multiplayer-cf4ba76b

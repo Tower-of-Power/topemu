@@ -180,6 +180,10 @@ impl Board for Machine {
 
     #[inline]
     fn lines(&self) -> Lines {
+        debug_assert!(
+            !self.publish_pins,
+            "sample CPU lines after publishing the pins"
+        );
         Lines {
             nmi_low: self.antic.nmi(),
             irq_low: self.board.irq_asserted(self.pokey.irq_asserted()),
@@ -294,21 +298,16 @@ impl Board for Machine {
     }
 
     #[inline]
-    fn begin_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
-        if self.inputs.next() == at {
-            self.output
-                .audio
-                .finish_at_rate(grid(self.profile().video()), at, |index, pcm| {
-                    output.pcm(index, pcm);
-                });
-        }
-    }
-
-    #[inline]
     fn after_transfer(&mut self, _: u64, _: &mut Output<'_, impl FrameSink + ?Sized>) {
         if core::mem::take(&mut self.publish_pins) {
             self.publish_mapping();
         }
+    }
+
+    fn can_coalesce(&self) -> bool {
+        // The arbiter excludes host inputs and gun deadlines through phi2.
+        // Only opening-edge reset wiring can still require the split path.
+        !self.inputs.reset_pending && !self.bus.reset_held
     }
 
     #[inline]
@@ -328,6 +327,8 @@ impl Board for Machine {
 
     #[inline]
     fn cpu_select(&self, address: u16, _: Direction) -> Self::Select {
+        // The arbiter can settle GTIA and POKEY before using this select.
+        // Neither changes the published PORTB or cartridge claims.
         self.board.decode(address)
     }
 
@@ -354,8 +355,14 @@ impl Board for Machine {
     }
 
     #[inline]
-    fn cpu_bus(&mut self, at: u64, _: Self::Select, address: u16, direction: Direction) -> u8 {
-        self.cpu_transfer(at, address, direction)
+    fn cpu_bus(
+        &mut self,
+        at: u64,
+        selected: Self::Select,
+        address: u16,
+        direction: Direction,
+    ) -> u8 {
+        self.cpu_transfer(at, selected, address, direction)
     }
 
     fn observed_cpu_bus<X: Exec>(
@@ -366,6 +373,12 @@ impl Board for Machine {
         selected: Self::Select,
         request: Proposal,
     ) -> u8 {
+        // Cartridge strobes may change the map used by the next transfer.
+        let backing = if X::OBSERVED {
+            self.request_backing(request)
+        } else {
+            None
+        };
         let byte = self.cpu_bus(at, selected, request.pin_address, request.direction);
         if X::OBSERVED {
             let event = ProbeEvent::After {
@@ -377,13 +390,17 @@ impl Board for Machine {
                 kind: cycle_kind(request),
                 at,
             };
-            self.probe_request(run, &event, (at, beam), request);
+            let ignored_write = match request.direction {
+                Direction::Read => None,
+                Direction::Write(_) => self.ignored_write(selected),
+            };
+            self.probe_request(run, &event, (at, beam), request, backing, ignored_write);
             if let Direction::Write(value) = request.direction {
                 let address = request.pin_address;
                 let detail = Detail::Write {
                     address,
                     value,
-                    register: self.chip_register(address),
+                    register: Self::chip_register(selected),
                 };
                 self.observe_event(run, at, beam, detail);
             }
@@ -396,21 +413,21 @@ impl Board for Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        _: Self::Select,
+        selected: Self::Select,
         address: u16,
         kind: Option<DmaKind>,
     ) {
-        let sample = self.read_bus(at, address);
-        self.bus.shared = sample.value;
+        let value = self.read_bus(at, selected, address);
+        self.bus.shared = value;
         if X::OBSERVED {
             let detail = Detail::Read {
                 owner: kind.map_or(Owner::Idle, dma_owner),
                 address,
-                value: sample.value,
+                value,
             };
             self.observe_event(run, at, self.antic.beam(), detail);
         }
-        if changes_pins(sample.region) {
+        if changes_pins(selected) {
             if at % SLOT_TICKS == 0 {
                 // A P/M or display-list opening strobe belongs to this edge.
                 self.publish_mapping();
@@ -436,6 +453,12 @@ impl Board for Machine {
         self.pokey.clock_half(|code| self.keyboard.scan(code));
     }
 
+    fn can_defer_audio(&self) -> bool {
+        // POKEY's span ends before a keyboard tap. POT inputs change on
+        // settled scheduler edges and the external serial pins are fixed.
+        true
+    }
+
     fn audio_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
         self.output.audio.clock_at_rate(
             grid(self.profile().video()),
@@ -451,11 +474,14 @@ impl Board for Machine {
         clocks: u16,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
-        // This board clocks the keyboard and serial pins eagerly. The batch
-        // path would receive a single constant POKEY pin level.
-        for half in 0..clocks {
-            self.audio_edge(first + u64::from(half) * COLOUR_TICKS, output);
-        }
+        self.output.audio.clock_constant_at_rate(
+            grid(self.profile().video()),
+            first,
+            COLOUR_TICKS,
+            clocks,
+            self.pokey.audio().mixed,
+            |index, pcm| output.pcm(index, pcm),
+        );
     }
 
     fn pack_colour(colour: ColourClock) -> PixelCode {
@@ -629,7 +655,14 @@ impl Board for Machine {
             pc: u32::from(request.pin_address),
             at,
         };
-        self.probe_request(run, &event, (at, beam), request);
+        self.probe_request(
+            run,
+            &event,
+            (at, beam),
+            request,
+            self.request_backing(request),
+            None,
+        );
     }
 
     fn observe_before<X: Exec>(
@@ -648,7 +681,14 @@ impl Board for Machine {
             kind: cycle_kind(request),
             at,
         };
-        self.probe_request(run, &event, (at, beam), request);
+        self.probe_request(
+            run,
+            &event,
+            (at, beam),
+            request,
+            self.request_backing(request),
+            None,
+        );
     }
 }
 

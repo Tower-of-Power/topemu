@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS native session (ADR-0039 §§6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
@@ -26,13 +26,17 @@ use top_state::file::{DEFAULT_SEED, FillProfile};
 use crate::{
     Capture, FrameDigests, NativeSession, SessionSystem, Surface,
     a5200::rules::{Goal, PendingStep},
+    debug::a2600_collect::Collected,
     system::{SAMPLE_RATE, stopped},
 };
 
 mod cheats;
 mod chips;
 mod claims;
+mod collect;
+mod controls;
 mod debug;
+mod faults;
 mod input;
 mod memory;
 mod movie;
@@ -41,13 +45,28 @@ mod observe;
 mod palette;
 mod present;
 mod state;
+mod symbols;
 
 pub use claims::{A8Operation, A8Refusal, A8RefusalReason};
+pub use controls::{
+    A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_OPTION_BIT, A8_PADDLES, A8_SELECT_BIT,
+    A8_START_BIT, CONSOLE, JOYSTICK, LIGHT_GUN, PADDLES,
+};
 pub use input::A8EventError;
 pub use movie::{A8GuestEvent, A8Movie, A8MovieError, A8MoviePosition};
 pub use palette::a8_pal_colour;
 pub use present::{A8Crop, A8NtscPicture, A8PalPicture};
 pub use state::A8Checkpoint;
+pub use top_core::a8::ConsoleContact;
+
+/// The part of the raster shown: `active` or `full`. Live.
+pub const A8_CROP_KEY: &str = "a8.crop";
+/// The picture's shape: `television` or `square`. Live.
+pub const A8_ASPECT_KEY: &str = "a8.aspect";
+/// Run-ahead depth in fields: `0`, `1` or `2`. Live.
+pub const A8_RUN_AHEAD_KEY: &str = "a8.run_ahead";
+
+pub use top_probe::a8::Symbols as A8Symbols;
 
 pub type A8Session = NativeSession<A8>;
 
@@ -127,6 +146,19 @@ const CAPS: SessionCaps = SessionCaps {
 #[derive(Default)]
 pub struct A8Settings {
     crop: A8Crop,
+    square_pixels: bool,
+}
+
+impl A8Settings {
+    fn shaped<'a>(&self, frame: FrameRef<'a>) -> FrameRef<'a> {
+        if !self.square_pixels {
+            return frame;
+        }
+        FrameRef {
+            aspect: ratio(u64::from(frame.width), u64::from(frame.height.max(1))),
+            ..frame
+        }
+    }
 }
 
 impl OptionSet for A8Settings {
@@ -161,7 +193,7 @@ impl Picture {
             av::VideoStandard::Pal => {
                 self.pal.render(field, crop);
             }
-            av::VideoStandard::Secam => {}
+            av::VideoStandard::Secam | av::VideoStandard::PalM => {}
         }
     }
 
@@ -178,7 +210,12 @@ pub struct A8Staging {
     equality: Slot<Machine>,
     inspect: Option<top_core::Inspect<observe::A8Observer>>,
     debug_serial: u64,
+    collected: Collected,
+    symbols: A8Symbols,
+    symbol_diagnostics: Vec<String>,
     memory: mutation::Memory,
+    /// The debugger's address spaces, fixed by the fitted ROMs.
+    spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
@@ -187,8 +224,8 @@ pub struct A8Staging {
     generation: u64,
     recording: Option<A8Movie>,
     playback: Option<movie::Playback>,
-    rewind: VecDeque<(Time, Slot<Machine>)>,
-    rewind_capacity: usize,
+    /// Bounded by its fields alone.
+    rewind: Option<crate::history::History<Machine>>,
 }
 
 struct Prediction {
@@ -238,7 +275,11 @@ impl SessionSystem for System<A8> {
             equality: self.slot(),
             inspect: None,
             debug_serial: 0,
+            collected: Collected::default(),
+            symbols: A8Symbols::default(),
+            symbol_diagnostics: Vec::new(),
             memory: mutation::Memory::default(),
+            spaces: memory::spaces(self.machine()),
             partial: None,
             picture: Picture::default(),
             ahead: None,
@@ -256,8 +297,7 @@ impl SessionSystem for System<A8> {
             generation: 0,
             recording: None,
             playback: None,
-            rewind: VecDeque::new(),
-            rewind_capacity: 0,
+            rewind: None,
         }
     }
 
@@ -408,7 +448,54 @@ impl A8Session {
 
     #[must_use]
     pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
-        self.staging.picture.frame(self.staging.identity.video)
+        let frame = self.staging.picture.frame(self.staging.identity.video)?;
+        Some(self.settings.shaped(frame))
+    }
+
+    /// Where the light gun can aim in the presented picture.
+    /// `CoreSession::push_event` adds what the crop hides on the left.
+    #[must_use]
+    pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let picture = self.retained_picture()?;
+        let source = [picture.width, picture.height];
+        Some(controls::gun_geometry(self.settings.crop, source))
+    }
+
+    /// Whether the keyboard peripheral is attached.
+    #[must_use]
+    pub fn keyboard_connected(&self) -> bool {
+        self.system.a8_keyboard_connected()
+    }
+
+    /// Start, Select and Option at the present cut.
+    #[must_use]
+    pub fn console_contacts(&self) -> [ConsoleContact; 3] {
+        self.system.a8_console_contacts()
+    }
+
+    /// Apply one of the live options. `None` when the key is not one.
+    fn set_live_option(&mut self, key: &str, value: &str) -> Option<Result<(), EventError>> {
+        let unsupported = Err(EventError::Unsupported);
+        Some(match (key, value) {
+            (A8_CROP_KEY, "active" | "full") => {
+                self.set_crop(if value == "full" {
+                    A8Crop::Overscan
+                } else {
+                    A8Crop::Active
+                });
+                Ok(())
+            }
+            (A8_ASPECT_KEY, "television" | "square") => {
+                self.settings.square_pixels = value == "square";
+                Ok(())
+            }
+            (A8_RUN_AHEAD_KEY, "0" | "1" | "2") => {
+                let depth = value.parse().ok().and_then(NonZeroU8::new);
+                self.set_run_ahead(depth).map_err(|_| EventError::Refused)
+            }
+            (A8_CROP_KEY | A8_ASPECT_KEY | A8_RUN_AHEAD_KEY, _) => unsupported,
+            _ => return None,
+        })
     }
 
     pub fn set_crop(&mut self, crop: A8Crop) {
@@ -534,6 +621,7 @@ impl A8Session {
     }
 
     /// A step that finds no goal ends after a bounded number of fields.
+    #[allow(clippy::similar_names)]
     fn expire_step(&mut self, field: FieldTarget, stop: &mut Option<StopReason>) {
         let Some(inspect) = &mut self.staging.inspect else {
             return;
@@ -648,9 +736,6 @@ impl A8Session {
         };
         self.expire_step(field, &mut stop);
         self.finish_field(field, ctl.video);
-        if ctl.phase == ExecutionPhase::Retained {
-            self.remember_rewind();
-        }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative && self.capture.pcm.complete {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,
@@ -670,6 +755,7 @@ impl A8Session {
                     .ahead
                     .as_ref()
                     .and_then(|ahead| ahead.picture.frame(self.staging.identity.video))
+                    .map(|frame| self.settings.shaped(frame))
             } else {
                 self.retained_picture()
             };
@@ -756,6 +842,11 @@ impl CoreSession for A8Session {
             VideoStandard::Pal => av::VideoStandard::Pal,
         };
         let (width, height, aspect) = present::geometry(self.settings.crop, raster_standard);
+        let aspect = if self.settings.square_pixels {
+            ratio(u64::from(width), u64::from(height))
+        } else {
+            aspect
+        };
         let (max_width, max_height, _) = present::geometry(A8Crop::FullRaster, raster_standard);
         AvInfo {
             width,
@@ -788,7 +879,19 @@ impl CoreSession for A8Session {
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
     }
-    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+    fn push_event(&mut self, mut event: HostEvent) -> Result<(), EventError> {
+        // Presentation options never reach the machine or a recording.
+        if let HostEventKind::Option { key, value } = &event.kind
+            && let Some(result) = self.set_live_option(key, value)
+        {
+            return result;
+        }
+        // The machine and a recording get the aim without the crop.
+        if let HostEventKind::Gun { input, .. } = &mut event.kind {
+            input.x = input
+                .x
+                .saturating_add(controls::gun_crop(self.settings.crop));
+        }
         let cut = self.cut();
         let at = event.at.unwrap_or(cut);
         self.push_events(&[event])
@@ -856,6 +959,17 @@ impl MemoryMap for A8Session {
 }
 
 impl PortSet for A8Session {
+    fn controls(
+        &self,
+        path: top_host_api::DevicePath,
+    ) -> Option<&'static top_host_api::DeviceControls> {
+        controls::declaration(self, path)
+    }
+
+    fn device_state(&self, path: top_host_api::DevicePath) -> Option<top_host_api::DeviceInput> {
+        controls::state(self, path)
+    }
+
     fn devices(&self, port: u32) -> &[PortDevice] {
         if port < 2 { &self.staging.ports } else { &[] }
     }

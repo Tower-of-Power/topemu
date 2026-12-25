@@ -6,7 +6,7 @@
 //! so mid-field restores without a matching A/V prefix keep `#882`'s explicit
 //! incomplete-field and omitted-digest semantics without redrawing old pixels.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use top_core::{
     Slot, System,
     snes::{Machine, Snes, SnesExt, SnesRunExt, SnesStateExt},
@@ -16,17 +16,17 @@ use top_state::{HashCache, Scratch, StateHash, file::Directory};
 
 use crate::{
     RewindCapture, RewindResult,
-    rewind::Ring,
+    history::History,
     state::{encode_slot, file_error, inspect_slot, positional_error, thumbnail},
 };
 
-use super::SnesSession;
+use super::{SnesSession, StoredPicture};
 
 const DEFAULT_FIELDS: usize = 600;
 
 pub(crate) struct States {
     pub(crate) scratch: Scratch<Machine>,
-    pub(crate) rewind: Option<Ring>,
+    pub(crate) rewind: Option<History<Machine, StoredPicture>>,
     hash: Option<HashCache>,
     file: Option<(usize, Directory)>,
     bytes: Vec<u8>,
@@ -287,12 +287,14 @@ impl SnesSession {
         }
     }
 
-    /// Enable rewind with up to `byte_limit` payload bytes and 600 fields.
+    /// Start a fresh rewind history with up to `byte_limit` bytes and 600 fields.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
+        self.clear_rewind();
         self.configure_rewind(byte_limit, DEFAULT_FIELDS)
     }
 
-    /// Configure the rewind ring budget. Refuses while a claim is active.
+    /// Set the limits, and keep the history that fits them. Refuses while a
+    /// claim is active.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
         if self.claim.is_some()
             || field_limit == 0
@@ -301,7 +303,12 @@ impl SnesSession {
             self.disable_rewind();
             return false;
         }
-        self.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
+        if let Some(history) = &mut self.states.rewind {
+            history.set_limits(byte_limit, field_limit);
+        } else {
+            let history = History::new(&self.debug.system, byte_limit, field_limit);
+            self.states.rewind = Some(history);
+        }
         true
     }
 
@@ -310,25 +317,29 @@ impl SnesSession {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.states.rewind {
+            history.forget();
         }
     }
 
-    /// `(entries, payload bytes, memory limited)`.
+    /// `(cuts, bytes, memory limited)`.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
         self.states
             .rewind
             .as_ref()
-            .map_or((0, 0, false), Ring::usage)
+            .map_or((0, 0, false), History::usage)
     }
 
-    pub(super) fn checkpoint_rewind(&mut self) {
-        let _ = self.capture_rewind();
+    /// Keep the cut at which a run starts, if no cut is kept yet.
+    pub(super) fn open_rewind(&mut self) {
+        if self.states.rewind.as_ref().is_some_and(History::is_empty) {
+            let _ = self.capture_rewind();
+        }
     }
 
-    /// Capture the current boundary cut into the rewind ring.
+    /// Capture the current boundary cut into the rewind history. The host calls
+    /// this after each field that it wants there.
     ///
     /// # Errors
     /// Refuses provisional or invalid checkpoints.
@@ -337,28 +348,22 @@ impl SnesSession {
             return Ok(None);
         }
         let cut = self.cut();
-        let len = self.positional_len();
-        let states = &mut *self.states;
-        let Some(ring) = &mut states.rewind else {
+        let Some(history) = &mut self.states.rewind else {
             return Ok(None);
         };
-        if ring.ends_at(cut) {
-            // The field captured itself. The worker still wants its bytes.
-            return Ok(ring.latest_capture());
+        if history.ends_at(cut) {
+            // The worker still wants its bytes.
+            return Ok(history.latest_capture());
         }
-        ring.capture(
-            &mut self.debug.system,
-            &mut states.scratch,
-            (self.next_index, len),
-            None,
-        )
+        let picture = self.picture.store(cut).map(Arc::new);
+        history.capture_numbered(&mut self.debug.system, self.next_index, picture)
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
         self.states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
     /// Retained field cuts strictly before the current cut.
@@ -367,30 +372,29 @@ impl SnesSession {
         self.states
             .rewind
             .as_ref()
-            .map_or(0, |ring| ring.available(self.cut()))
+            .map_or(0, |history| history.available(self.cut()))
     }
 
-    /// Step back `fields` retained field cuts. Refused while a claim is active.
+    /// Step back `fields` retained field cuts and show the picture of that cut,
+    /// if one was drawn there. Refused while a claim is active.
     ///
     /// # Errors
-    /// Refuses active claims, out-of-range steps, or invalid snapshots.
+    /// Refuses active claims, out-of-range steps, or a damaged history.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         if self.claim.is_some() {
             return Err(StateError::Refused);
         }
-        let cut = self.cut();
-        let states = &mut *self.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let system = &mut self.debug.system;
-        let (restored_index, _) = ring.restore_cut(cut, fields, |bytes| {
-            system
-                .load_snes_positional(bytes, &mut states.scratch)
-                .map_err(positional_error)
-        })?;
-        self.next_index = restored_index;
+        let history = self.states.rewind.as_mut();
+        let history = history.ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.debug.system, fields)?;
+        self.next_index = history.index();
         self.cold_boot_invalidated = true;
         self.states.undo = None;
+        // This clears the picture, so the one of the cut comes after it.
         self.restored_internal_timeline();
+        if let Some(stored) = picture {
+            self.picture.restore(&stored);
+        }
         Ok(())
     }
 }

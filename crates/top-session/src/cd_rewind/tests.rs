@@ -56,6 +56,21 @@ pub(crate) fn boot_program() -> Vec<u8> {
     code.into_iter().flat_map(u16::to_be_bytes).collect()
 }
 
+/// Count in work RAM for four fields and a half, then release the sub CPU and
+/// read its program RAM, for which the main CPU no longer has the bus. No
+/// hardware model answers that, so the run stops.
+pub(crate) fn fault_program() -> Vec<u8> {
+    let code: [u16; 16] = [
+        0x203c, 0x0000, 0x30d4, // MOVE.L #12500,D0.
+        0x52b9, 0x00ff, 0x0100, // ADDQ.L #1,count.
+        0x5380, 0x66f6, // SUBQ.L #1,D0; BNE to the ADDQ.
+        0x13fc, 0x0001, 0x00a1, 0x2001, // MOVE.B #1,$A12001.
+        0x3039, 0x0002, 0x0000, // MOVE.W $20000,D0.
+        0x60fe, // BRA.S *.
+    ];
+    code.into_iter().flat_map(u16::to_be_bytes).collect()
+}
+
 fn session() -> NativeSession<MdCd> {
     session_with(&boot_program())
 }
@@ -118,6 +133,8 @@ pub(crate) trait Rewinds: CoreSession + MediaControl {
     fn shown(&mut self) -> Option<FieldPicture>;
     fn claim(&mut self, claim: IntegrityClaim);
     fn slot(&mut self) -> Option<Vec<u8>>;
+    /// Whether the session holds a recovery slot beside the mirror.
+    fn private_slot(&self) -> bool;
     fn load(&mut self, slot: &[u8]);
 }
 
@@ -156,6 +173,9 @@ macro_rules! common {
         }
         fn slot(&mut self) -> Option<Vec<u8>> {
             self.slot_ready().then(|| self.save_slot("").unwrap())
+        }
+        fn private_slot(&self) -> bool {
+            self.staging.recovery.is_some()
         }
     };
 }
@@ -210,19 +230,26 @@ impl top_host_api::EffectSink for Sink {
 }
 
 fn field<S: Rewinds>(s: &mut S) {
+    assert_eq!(run(s, ExecutionPhase::Retained), RunOutcome::FrameDone);
+}
+
+fn run<S: Rewinds>(s: &mut S, phase: ExecutionPhase) -> RunOutcome {
     let control = RunControl {
         video: true,
         audio: true,
         audio_never_needed: false,
-        phase: ExecutionPhase::Retained,
+        phase,
     };
     let mut output = FrameOutputs {
         video: VideoOut::None,
         audio: &mut Sink,
         effects: &mut Sink,
     };
-    assert_eq!(s.run_frame(control, &mut output), RunOutcome::FrameDone);
-    assert!(matches!(output.video, VideoOut::Software(_)));
+    let outcome = s.run_frame(control, &mut output);
+    if outcome == RunOutcome::FrameDone {
+        assert!(matches!(output.video, VideoOut::Software(_)));
+    }
+    outcome
 }
 
 fn push<S: Rewinds>(s: &mut S, kind: HostEventKind) {
@@ -322,7 +349,7 @@ pub(crate) fn bios_to_game<S: Rewinds>(s: &mut S) {
     play(s, game - 1, no_events, &mut again);
     assert!(again == probe[game..]);
     // Between two cuts of the running game, whose pictures differ.
-    assert!(probe[game + 1].picture != probe[game + 2].picture);
+    assert_ne!(probe[game + 1].picture, probe[game + 2].picture);
     s.back(FIELDS - (game + 1)).unwrap();
     assert!(Cut::of(s) == probe[game + 1]);
 }
@@ -371,10 +398,10 @@ pub(crate) fn pending_input<S: Rewinds>(s: &mut S) {
         hashes.push(s.hash());
     }
     s.back(2).unwrap();
-    assert!(s.hash() == queued);
+    assert_eq!(s.hash(), queued);
     for expected in hashes {
         field(s);
-        assert!(s.hash() == expected);
+        assert_eq!(s.hash(), expected);
     }
 }
 
@@ -417,6 +444,52 @@ pub(crate) fn state_load_clears<S: Rewinds>(s: &mut S) {
     assert!(!s.accept(late.compress().unwrap()));
     assert!(!s.limit(1, 100), "one state does not fit");
     assert!(!s.limit(BYTES, 0));
+}
+
+/// ADR-0071 step 7: the mirror is where a stopped confirmed run starts again. A
+/// hidden run never saves into it, and no state shows which slot was used.
+pub(crate) fn fault_leaves_the_history<S: Rewinds>(new: impl Fn() -> S) {
+    let stop = |s: &mut S, phase| {
+        let RunOutcome::Stopped(reason) = run(s, phase) else {
+            panic!("the access did not stop the fifth field")
+        };
+        assert!(!reason.device_errors.is_empty());
+        (reason.cut, s.hash())
+    };
+    let mut plain = new();
+    for _ in 0..4 {
+        field(&mut plain);
+    }
+    assert!(plain.private_slot());
+    let stopped = stop(&mut plain, ExecutionPhase::Retained);
+
+    let mut s = new();
+    assert!(s.limit(BYTES, 100));
+    s.capture().unwrap();
+    let mut cuts = vec![Cut::of(&mut s)];
+    for _ in 0..4 {
+        field(&mut s);
+        s.capture().unwrap();
+        cuts.push(Cut::of(&mut s));
+    }
+    assert!(!s.private_slot(), "the mirror serves a confirmed run");
+    assert_eq!(stop(&mut s, ExecutionPhase::Retained), stopped);
+    assert_eq!(s.older(), 5);
+    s.back(1).unwrap();
+    assert!(Cut::of(&mut s) == cuts[4], "after a confirmed stop");
+
+    assert_eq!(stop(&mut s, ExecutionPhase::Speculative), stopped);
+    assert!(s.private_slot(), "a hidden run has its own slot");
+    s.back(1).unwrap();
+    assert!(Cut::of(&mut s) == cuts[4], "after a hidden stop");
+    assert_eq!(stop(&mut s, ExecutionPhase::Retained), stopped);
+    s.back(4).unwrap();
+    assert!(Cut::of(&mut s) == cuts[1], "older cuts");
+}
+
+#[test]
+fn mega_cd_fault_leaves_the_history() {
+    fault_leaves_the_history(|| session_with(&fault_program()));
 }
 
 #[test]

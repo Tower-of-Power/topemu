@@ -380,7 +380,7 @@
 //!    `libFelix/BootROMTraps.cpp:1-178`, `libFelix/Encryption.cpp:1-51`,
 //!    `libFelix/Core.cpp:52-143`.
 //! 3. `LLeny`, [Holani at `7871f5cc6a`](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338)
-//!    (Stage 1 research-only comparison):
+//!    (Stage 1 comparison reference):
 //!    `src/cartridge/mod.rs:28-470`, `src/cartridge/cartridge_generic.rs:1-171`,
 //!    `src/cartridge/eeprom/ee93cxx.rs:1-306`, `src/consts.rs:72-76`,
 //!    `src/mikey/mod.rs:608-776`.

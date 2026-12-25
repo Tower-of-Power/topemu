@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 native session (ADR-0036 §§2, 4, 6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use top_core::{
     Inspect, Play, ProbeEvent, Scratch, Slot, System, TableKind,
     a5200::{
         A5200, A5200ArmedOutput, A5200Field, A5200FileTools, COLOUR_TICKS, Config, Controller,
-        Device, Error, FirmwareRole, Input, Machine, TICKS_PER_SECOND, prelude::*,
+        Error, FirmwareRole, Input, Machine, TICKS_PER_SECOND, prelude::*,
     },
     av,
     cartridge::a5200::{Provenance, Resolution},
 };
 use top_host_api::{
-    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EventError,
-    ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap,
-    Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet,
-    PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    AddressSpace, AvInfo, CoreInfo, CoreSession, DebugError, EventError, ExecutionPhase,
+    FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
     StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
 
@@ -29,13 +29,15 @@ use present::Picture;
 pub(crate) use present::colour;
 pub(crate) use present::{matrix, signal, uncorrected};
 
+mod controls;
 mod debug;
 pub(crate) mod display_list;
 pub(crate) mod dma;
 mod faults;
 pub(crate) mod gtia;
+mod identity;
+mod keys;
 mod memory;
-mod movie;
 mod observe;
 mod palette;
 pub(crate) mod pokey;
@@ -46,7 +48,9 @@ mod symbols;
 #[cfg(test)]
 mod tests;
 
-pub use movie::{A5200_FRAME_CUT, A5200Identity, A5200Movie, A5200Seed};
+pub use controls::{A5200_MASTERPLAY, A5200_STICK, A5200_TRAKBALL};
+pub use identity::{A5200_FRAME_CUT, A5200Identity, A5200Seed};
+pub use keys::A5200_KEYPAD;
 pub use observe::A5200SharedObserver;
 pub use present::{
     A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_PALETTE_KEY, A5200Artifact,
@@ -58,6 +62,7 @@ pub type A5200Session = NativeSession<A5200>;
 type A5200Inspect = Inspect<A5200SharedObserver>;
 
 const TICK_RATE: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
+const CLAIM_CHEATS: &str = "Cheats are machine-altering and refused under Atari 5200 claims.";
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
     layers: false,
@@ -101,19 +106,19 @@ pub struct A5200Staging {
     partial: Option<(A5200Field, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
-    rewind: VecDeque<(Time, Slot<Machine>)>,
-    rewind_capacity: usize,
+    /// Bounded by its fields alone.
+    rewind: Option<crate::history::History<Machine>>,
     inspect: Option<A5200Inspect>,
     debug_serial: u64,
     symbols: Arc<top_probe::a5200::A5200Symbols>,
     memory: memory::Memory,
+    config: Config,
     provenance: Provenance,
     catalogued: bool,
     firmware: FirmwareRole,
     seed: A5200Seed,
-    ports: [Option<PortDevice>; 4],
-    recording: Option<A5200Movie>,
-    playback: Option<movie::Playback>,
+    /// The units that a jack takes.
+    units: Vec<PortDevice>,
     ranked_peer: Option<A5200Identity>,
 }
 
@@ -128,7 +133,7 @@ impl SessionSystem for System<A5200> {
     type Composition = A5200;
     type Interval = A5200Field;
     type Staging = A5200Staging;
-    type Media = (Provenance, FirmwareRole, A5200Seed, bool);
+    type Media = (Config, Provenance, FirmwareRole, A5200Seed, bool);
     type Settings = A5200Settings;
 
     fn try_install_cheats(
@@ -160,7 +165,10 @@ impl SessionSystem for System<A5200> {
         pcm_index(self.cut())
     }
 
-    fn staging(&self, (provenance, firmware, seed, catalogued): Self::Media) -> A5200Staging {
+    fn staging(
+        &self,
+        (config, provenance, firmware, seed, catalogued): Self::Media,
+    ) -> A5200Staging {
         let (hash_scratch, hash_cache) = self.hash_tools();
         A5200Staging {
             recovery: self.slot(),
@@ -174,31 +182,17 @@ impl SessionSystem for System<A5200> {
             partial: None,
             picture: Picture::default(),
             ahead: None,
-            rewind: VecDeque::new(),
-            rewind_capacity: 0,
+            rewind: None,
             inspect: None,
             debug_serial: 1,
             symbols: Arc::default(),
             memory: memory::Memory::default(),
+            config,
             provenance,
             catalogued,
             firmware,
             seed,
-            ports: core::array::from_fn(|port| {
-                let (id, label) = match self.a5200_device(u8::try_from(port).unwrap_or_default()) {
-                    Device::Disconnected => return None,
-                    Device::Cx52 => (1, "CX52 Controller"),
-                    Device::Trackball => (2, "CX53 Trak-Ball"),
-                    Device::Wico => (3, "Wico Command Control"),
-                    Device::Masterplay => (4, "Masterplay Interface"),
-                };
-                Some(PortDevice {
-                    id,
-                    label: label.into(),
-                })
-            }),
-            recording: None,
-            playback: None,
+            units: controls::units(),
             ranked_peer: None,
         }
     }
@@ -304,6 +298,7 @@ impl A5200Session {
             instance,
         )?;
         let staging = Box::new(system.staging((
+            config,
             resolved.provenance,
             role,
             seed,
@@ -373,12 +368,15 @@ impl A5200Session {
     }
 
     /// # Errors
-    /// Refuses an unqualified cold entry or a mismatched ranked peer.
+    /// Refuses active cheats, an unqualified cold entry or a mismatched ranked peer.
     pub fn enter_integrity_claim(
         &mut self,
         claim: IntegrityClaim,
         peer: Option<A5200Identity>,
     ) -> Result<(), DebugError> {
+        if !self.cheats.is_empty() {
+            return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
+        }
         self.integrity_gate.check_entry(self.cut().edge)?;
         // The resolver records disagreeing header hints for diagnostics.
         // A verified, concrete payload hash supplies the mapper authority.
@@ -386,8 +384,6 @@ impl A5200Session {
             || self.staging.firmware != FirmwareRole::Stock
             || self.staging.inspect.is_some()
             || self.staging.ahead.is_some()
-            || self.staging.recording.is_some()
-            || self.staging.playback.is_some()
             || claim == IntegrityClaim::Verify
             || !self.staging.catalogued
             || self.staging.seed.is_user()
@@ -403,8 +399,7 @@ impl A5200Session {
             IntegrityClaim::Hardcore if peer.is_some() => return Err(DebugError::Refused),
             _ => {}
         }
-        self.staging.rewind.clear();
-        self.staging.rewind_capacity = 0;
+        self.staging.rewind = None;
         self.staging.ranked_peer = peer;
         self.staging.memory.clear_freezes();
         self.integrity_gate.enter(claim);
@@ -429,9 +424,6 @@ impl A5200Session {
     }
 
     pub fn leave_integrity_claim(&mut self) {
-        if self.active_integrity_claim() == Some(IntegrityClaim::Verify) {
-            self.staging.playback = None;
-        }
         self.staging.ranked_peer = None;
         self.integrity_gate.leave();
     }
@@ -480,8 +472,7 @@ impl A5200Session {
         if depth.is_some()
             && (self.integrity_gate.forced
                 || self.staging.inspect.is_some()
-                || !self.frozen_dram().is_empty()
-                || self.staging.playback.is_some())
+                || !self.frozen_dram().is_empty())
         {
             return Err(DebugError::Refused);
         }
@@ -511,24 +502,10 @@ impl A5200Session {
         self.system
             .a5200_input(Some(at), input)
             .map_err(|error| input_error(accepted_at, at, error))?;
-        self.record_inputs(accepted_at, at, [input]);
-        Ok(())
-    }
-
-    fn record_inputs(
-        &mut self,
-        accepted_at: Time,
-        at: Time,
-        inputs: impl IntoIterator<Item = Input>,
-    ) {
-        if let Some(movie) = &mut self.staging.recording {
-            for input in inputs {
-                movie.record(accepted_at, at, input);
-            }
-        }
         if accepted_at.edge == 0 {
             self.integrity_gate.invalidate_cold_boot();
         }
+        Ok(())
     }
 
     /// Advance inside the current field, retaining its native output prefix.
@@ -546,7 +523,6 @@ impl A5200Session {
             return Err(stopped(cut, cut));
         };
         if self.integrity_gate.forced
-            || self.staging.playback.is_some()
             || target.domain != cut.domain
             || target.edge < cut.edge
             || target.edge >= field.target.edge
@@ -805,9 +781,6 @@ impl CoreSession for A5200Session {
             self.set_presentation(presentation);
             return Ok(());
         }
-        if self.staging.playback.is_some() {
-            return Err(EventError::Refused);
-        }
         let at = ev.at.unwrap_or_else(|| self.cut());
         let input = match ev.kind {
             HostEventKind::Atari5200(pad) => Input::Controller(Controller {
@@ -820,8 +793,7 @@ impl CoreSession for A5200Session {
             HostEventKind::Trackball { port, input } if input.buttons & !3 == 0 => {
                 let port = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
                 let cut = self.cut();
-                let pad = self
-                    .system
+                self.system
                     .a5200_trackball_report(
                         at,
                         port,
@@ -829,19 +801,15 @@ impl CoreSession for A5200Session {
                         [input.buttons & 1 != 0, input.buttons & 2 != 0],
                     )
                     .map_err(|error| input_error(cut, at, error))?;
-                self.record_inputs(
-                    cut,
-                    at,
-                    [
-                        Input::Controller(pad),
-                        Input::Trackball {
-                            port,
-                            delta: input.delta,
-                        },
-                    ],
-                );
+                if cut.edge == 0 {
+                    self.integrity_gate.invalidate_cold_boot();
+                }
                 return Ok(());
             }
+            HostEventKind::Device { path, input } => {
+                return self.device_event(ev.at, path, &input);
+            }
+            HostEventKind::Keys { path, down } => return self.keys_event(ev.at, path, down),
             HostEventKind::Reset(ResetKind::Soft) => Input::WarmReset,
             _ => return Err(EventError::Unsupported),
         };
@@ -871,9 +839,6 @@ impl CoreSession for A5200Session {
             return RunOutcome::Stopped(stopped(from, field.target));
         }
         let retain = ctl.phase != ExecutionPhase::Speculative;
-        if let Err(reason) = self.replay_interval(field, retain) {
-            return RunOutcome::Stopped(reason);
-        }
         let mut stop = self.play_interval(field, field.target, retain).err();
         if self.cut() != field.target {
             return RunOutcome::Stopped(stop.unwrap_or_else(|| stopped(self.cut(), field.target)));
@@ -903,9 +868,6 @@ impl CoreSession for A5200Session {
         }
         self.detach_idle_observer();
         self.finish_interval(field, ctl.video);
-        if ctl.phase == ExecutionPhase::Retained {
-            self.remember_rewind();
-        }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative && self.capture.pcm.complete {
             out.audio.push(PcmBatch {
                 first: self.capture.pcm.first,
@@ -1002,28 +964,9 @@ impl MemoryMap for A5200Session {
     }
 }
 
-impl PortSet for A5200Session {
-    fn devices(&self, port: u32) -> &[PortDevice] {
-        self.staging
-            .ports
-            .get(port as usize)
-            .map_or(&[], Option::as_slice)
-    }
-    fn device(&self, port: u32) -> Option<u32> {
-        self.devices(port).first().map(|device| device.id)
-    }
-    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if self.device(port) == Some(device) {
-            Ok(())
-        } else {
-            Err(ControlError::Refused)
-        }
-    }
-}
-
 impl A5200Staging {
     fn cheats_locked(&self) -> bool {
-        self.recording.is_some() || self.playback.is_some() || self.partial.is_some()
+        self.partial.is_some()
     }
 }
 

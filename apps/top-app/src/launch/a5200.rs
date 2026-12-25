@@ -5,7 +5,7 @@
 //! what is known about the file. Only when two cartridge types remain does the
 //! player choose, and the choice is saved for the game as an explicit
 //! override. The controllers in the jacks and the port count are fixed when
-//! the game starts; how the host drives them can change while it runs.
+//! the game starts.
 
 use std::{io, num::NonZeroU64, path::Path};
 
@@ -19,7 +19,6 @@ use top_i18n::t;
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
-    input::{A5200_JACKS, A5200Method, A5200Stick, StickCalibration},
     launch::{
         a5200 as rt,
         a5200_board::{self as board, Device, Model},
@@ -39,31 +38,14 @@ use crate::{
 
 mod symbols;
 
+/// The controller jacks of a four-port console.
+pub(crate) const JACKS: usize = 4;
+
 /// The console's port count: `four` or `two`.
 pub(crate) const MODEL_KEY: &str = "a5200.model";
 /// The controller in each jack.
-pub(crate) const PORT_KEYS: [&str; A5200_JACKS] =
+pub(crate) const PORT_KEYS: [&str; JACKS] =
     ["a5200.port1", "a5200.port2", "a5200.port3", "a5200.port4"];
-/// How the host drives each jack.
-pub(crate) const INPUT_KEYS: [&str; A5200_JACKS] = [
-    "a5200.port1.input",
-    "a5200.port2.input",
-    "a5200.port3.input",
-    "a5200.port4.input",
-];
-pub(crate) const DEAD_ZONE_KEYS: [&str; A5200_JACKS] = [
-    "a5200.port1.deadzone",
-    "a5200.port2.deadzone",
-    "a5200.port3.deadzone",
-    "a5200.port4.deadzone",
-];
-/// The recorded travel of each jack's stick, written by the calibration screen.
-pub(crate) const CALIBRATION_KEYS: [&str; A5200_JACKS] = [
-    "a5200.port1.calibration",
-    "a5200.port2.calibration",
-    "a5200.port3.calibration",
-    "a5200.port4.calibration",
-];
 /// A picture the player picked to show above this game's keypad.
 pub(crate) const OVERLAY_KEY: &str = "a5200.overlay";
 
@@ -129,13 +111,13 @@ pub(crate) fn model(config: &Config, key: &str) -> Model {
     }
 }
 
+pub(crate) fn two_jacks(config: &Config, key: &str) -> bool {
+    model(config, key) == Model::UniversalTwoPort
+}
+
 /// The controller in each jack. A two-port console has no jacks 3 and 4.
-pub(crate) fn profiles(config: &Config, key: &str) -> [Profile; A5200_JACKS] {
-    let ports = if model(config, key) == Model::UniversalTwoPort {
-        2
-    } else {
-        A5200_JACKS
-    };
+pub(crate) fn profiles(config: &Config, key: &str) -> [Profile; JACKS] {
+    let ports = if two_jacks(config, key) { 2 } else { JACKS };
     core::array::from_fn(|jack| {
         if jack >= ports {
             return Profile::Disconnected;
@@ -146,23 +128,6 @@ pub(crate) fn profiles(config: &Config, key: &str) -> [Profile; A5200_JACKS] {
             Some("wico") => Profile::Wico,
             Some("masterplay") => Profile::Masterplay,
             _ => Profile::Cx52,
-        }
-    })
-}
-
-/// How the host drives each jack. These apply while the game runs.
-pub(crate) fn sticks(config: &Config, key: &str) -> [A5200Stick; A5200_JACKS] {
-    core::array::from_fn(|jack| {
-        let default = A5200Stick::default();
-        A5200Stick {
-            method: option(config, key, INPUT_KEYS[jack])
-                .map_or(default.method, A5200Method::from_option),
-            dead_zone: option(config, key, DEAD_ZONE_KEYS[jack])
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(default.dead_zone),
-            calibration: option(config, key, CALIBRATION_KEYS[jack])
-                .and_then(StickCalibration::from_setting)
-                .unwrap_or_default(),
         }
     })
 }
@@ -180,21 +145,6 @@ pub(crate) fn presentation(config: &Config, key: &str) -> A5200Presentation {
         }
     }
     presentation
-}
-
-/// Whether the mouse drives one of the jacks.
-pub(crate) fn uses_mouse(
-    profiles: [Profile; A5200_JACKS],
-    sticks: &[A5200Stick; A5200_JACKS],
-) -> bool {
-    profiles
-        .into_iter()
-        .zip(sticks)
-        .any(|(profile, stick)| match profile {
-            Profile::Trackball => true,
-            Profile::Cx52 | Profile::Wico => stick.method == A5200Method::Mouse,
-            Profile::Disconnected | Profile::Masterplay => false,
-        })
 }
 
 fn device(profile: Profile) -> Device {
@@ -268,8 +218,7 @@ pub(crate) struct A5200Start {
     /// The catalogue's key names for the on-screen keypad.
     labels: Option<&'static str>,
     model: Model,
-    profiles: [Profile; A5200_JACKS],
-    sticks: [A5200Stick; A5200_JACKS],
+    profiles: [Profile; JACKS],
     presentation: A5200Presentation,
     firmware: rt::SelectedBios,
     symbols: symbols::Sidecars,
@@ -282,7 +231,6 @@ impl A5200Start {
             labels: None,
             model: model(config, key),
             profiles: profiles(config, key),
-            sticks: sticks(config, key),
             presentation: presentation(config, key),
             firmware,
             symbols: symbols::Sidecars::default(),
@@ -298,9 +246,9 @@ impl A5200Start {
         &self.symbols.diagnostics
     }
 
-    /// The controllers in the jacks and how the host drives them.
-    pub(super) const fn jacks(&self) -> ([Profile; A5200_JACKS], [A5200Stick; A5200_JACKS]) {
-        (self.profiles, self.sticks)
+    /// The controllers in the jacks.
+    pub(super) const fn jacks(&self) -> [Profile; JACKS] {
+        self.profiles
     }
 
     /// The catalogue's key names, when it knows the game.
@@ -415,7 +363,7 @@ pub(super) fn stage(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board,
@@ -458,18 +406,6 @@ pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<A52
 /// Which rows of the settings page apply: a row is shown while the row it
 /// names holds one of the `|`-separated choices, and that row is shown.
 pub(crate) fn visible_when(key: &str) -> Option<(&'static str, &'static str)> {
-    if let Some(jack) = INPUT_KEYS.iter().position(|&input| input == key) {
-        // A Trak-Ball and a Masterplay jack are steered one way only.
-        return Some((PORT_KEYS[jack], "cx52|wico"));
-    }
-    if let Some(jack) = DEAD_ZONE_KEYS.iter().position(|&zone| zone == key) {
-        let sticks = if jack == 1 {
-            "analog|right-stick"
-        } else {
-            "analog"
-        };
-        return Some((INPUT_KEYS[jack], sticks));
-    }
     // Jacks 3 and 4 exist on the four-port console only.
     PORT_KEYS[2..].contains(&key).then_some((MODEL_KEY, "four"))
 }
@@ -522,11 +458,10 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         true,
     )];
     rows.push(rt::BiosChoice::option_def());
-    for jack in 0..A5200_JACKS {
-        let port = jack + 1;
+    for (port, key) in (1..).zip(PORT_KEYS) {
         rows.push(row(
             "controls",
-            PORT_KEYS[jack],
+            key,
             format!("Port {port} controller"),
             "What is plugged into this port of the console.",
             &[
@@ -538,40 +473,6 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             ],
             "cx52",
             true,
-        ));
-        let mut methods = vec![
-            ("analog", "Analog stick"),
-            ("digital", "On/off directions"),
-            ("mouse", "Mouse"),
-        ];
-        // Twin-stick games read ports 1 and 2.
-        if jack == 1 {
-            methods.push(("right-stick", "Player 1's right stick"));
-        }
-        rows.push(row(
-            "controls",
-            INPUT_KEYS[jack],
-            format!("Move port {port} joystick with"),
-            "How you steer the joystick. Directions on the keyboard or D-pad always work.",
-            &methods,
-            "analog",
-            false,
-        ));
-        rows.push(row(
-            "controls",
-            DEAD_ZONE_KEYS[jack],
-            format!("Port {port} stick dead zone"),
-            "How far the stick must move before the game sees it.",
-            &[
-                ("0", "Off"),
-                ("5", "5%"),
-                ("10", "10%"),
-                ("15", "15%"),
-                ("20", "20%"),
-                ("30", "30%"),
-            ],
-            "15",
-            false,
         ));
     }
     rows.extend([
@@ -661,14 +562,6 @@ mod tests {
     fn only_the_rows_that_apply_are_shown() {
         assert_eq!(visible_when(PORT_KEYS[0]), None);
         assert_eq!(visible_when(PORT_KEYS[2]), Some((MODEL_KEY, "four")));
-        assert_eq!(
-            visible_when(INPUT_KEYS[3]),
-            Some((PORT_KEYS[3], "cx52|wico"))
-        );
-        assert_eq!(
-            visible_when(DEAD_ZONE_KEYS[1]),
-            Some((INPUT_KEYS[1], "analog|right-stick"))
-        );
         // Every rule names a row of the page and choices that row offers.
         let (_, rows) = option_schema();
         for row in &rows {
@@ -768,18 +661,5 @@ mod tests {
                 Profile::Disconnected,
             ]
         );
-    }
-
-    #[test]
-    fn a_game_setting_wins_over_the_setting_for_all_games() {
-        let mut config = Config::default();
-        config.options.insert(INPUT_KEYS[0].into(), "mouse".into());
-        config
-            .game_options
-            .entry("game".into())
-            .or_default()
-            .insert(INPUT_KEYS[0].into(), "digital".into());
-        assert_eq!(sticks(&config, "game")[0].method, A5200Method::Digital);
-        assert_eq!(sticks(&config, "other")[0].method, A5200Method::Mouse);
     }
 }

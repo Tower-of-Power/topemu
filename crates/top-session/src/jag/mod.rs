@@ -24,7 +24,10 @@ use top_host_api::{
     StateToken, StopReason, Time, VideoOut,
 };
 
-use crate::{PauseHandle, WriteAck, md::NoMemory, profile::Callbacks, system::profiled_play};
+use crate::{
+    PauseHandle, WriteAck, debug::byte_console::ByteConsole, md::NoMemory, profile::Callbacks,
+    system::profiled_play,
+};
 
 mod blit_debug;
 mod bus_debug;
@@ -33,6 +36,7 @@ mod debug;
 mod device_debug;
 mod faults;
 mod input;
+mod keys;
 mod metrics;
 mod movie;
 mod options;
@@ -61,6 +65,7 @@ pub const STATE_SAVES: &str = "Jaguar initial save images";
 /// Host presentation option. Use 0, 1 or 2 predicted fields.
 pub const RUN_AHEAD_KEY: &str = "jag_run_ahead";
 
+pub use keys::KEYPAD;
 pub use movie::JagMovie;
 pub use state::JagCheckpoint;
 
@@ -153,11 +158,12 @@ pub struct JagSession {
     slot_owner: Arc<()>,
     slots: BTreeMap<[u8; 16], JagCheckpoint>,
     next_slot: u64,
-    history: crate::HostedRewindRing,
-    rewind_enabled: bool,
+    history: Option<timeline::Timeline>,
     run_ahead: Option<NonZeroU8>,
     prediction: Option<timeline::Prediction>,
     debug: stops::Debug,
+    /// Text from the program, while someone wants it.
+    console: Option<ByteConsole>,
     profiling: Option<Callbacks>,
 }
 
@@ -334,10 +340,10 @@ impl JagSession {
             slot_owner: Arc::new(()),
             slots: BTreeMap::new(),
             next_slot: 0,
-            history: crate::HostedRewindRing::new(0, 0),
-            rewind_enabled: false,
+            history: None,
             run_ahead: None,
             prediction: None,
+            console: system.jag_sends_text().then(ByteConsole::default),
             system,
             recovery,
             events: VecDeque::new(),
@@ -596,6 +602,7 @@ impl JagSession {
         self.advance_field(ctl, audio, false)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn advance_field(
         &mut self,
         ctl: RunControl,
@@ -679,6 +686,7 @@ impl JagSession {
                 };
                 (cut, Vec::new())
             };
+            self.collect_text(ctl.phase);
             self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
             if complete || end.edge >= field.cap {
@@ -705,6 +713,23 @@ impl JagSession {
                     field_finalized: complete,
                 });
             }
+        }
+    }
+
+    /// Keep the text of a run that stays, and drop that of a predicted one.
+    fn collect_text(&mut self, phase: ExecutionPhase) {
+        let text = self.video.text.drain(..);
+        let Some(console) = self
+            .console
+            .as_mut()
+            .filter(|_| phase == ExecutionPhase::Retained)
+        else {
+            return;
+        };
+        for (edge, byte) in text {
+            // The makers' console clears its screen on a form feed.
+            let byte = if byte == 0x0c { b'\n' } else { byte };
+            console.byte(Time::jag(edge), byte);
         }
     }
 

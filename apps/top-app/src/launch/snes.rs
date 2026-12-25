@@ -21,13 +21,14 @@ use top_content::{
         read_snes_xband_game, score_headers,
     },
 };
+use top_host_api::clock::ClockChoice;
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     snes::{
-        Board, BootMode, IplRequest, PowerOnPolicy, RtcBootPolicy, SnesLaunch, SnesXbandLaunch,
+        Board, BootMode, IplRequest, PowerOnPolicy, SnesLaunch, SnesRtcStart, SnesXbandLaunch,
         build_snes_session, build_snes_session_with_rtc, build_snes_xband_session, cartridge_rtc,
-        identify_snes_xband_sha256, persisted_rtc_boot, resolve_snes_for_loader, rtc_host_epoch,
+        identify_snes_xband_sha256, resolve_snes_for_loader, start_rtc,
     },
 };
 use top_session::{
@@ -41,7 +42,7 @@ use top_ui::{
     shell::BoardSource,
 };
 
-use super::{BoardStatus, Launch, Refusal, Staged, read_save, system_status};
+use super::{BoardStatus, Launch, Refusal, Staged, clock::host_now, read_save, system_status};
 use crate::{
     GameRuntime,
     folders::{Folders, GameFiles},
@@ -435,7 +436,7 @@ pub(crate) fn stage(
             mdplus: None,
             patch_title: None,
             content: Vec::new(),
-            source,
+            locator: source.into(),
             key,
             files,
             board,
@@ -524,7 +525,7 @@ pub(crate) fn stage(
         mdplus: None,
         patch_title: None,
         content: Vec::new(),
-        source,
+        locator: source.into(),
         key,
         files,
         board,
@@ -716,12 +717,12 @@ impl SnesStart {
                     initial_sram: save,
                     machine_altering_options: Vec::new(),
                 };
-                let rtc_policy = match cartridge_rtc(resolved.board.mapper) {
-                    Some(chip) => persisted_rtc_boot(chip, rtc, rtc_host_epoch())?,
-                    None => RtcBootPolicy::FactoryCold,
+                let start = match cartridge_rtc(resolved.board.mapper) {
+                    Some(chip) => start_rtc(chip, rtc, ClockChoice::Host(host_now()?))?,
+                    None => SnesRtcStart::SHIPPED,
                 };
-                let mut session = build_snes_session_with_rtc(&resolved, &launch, rtc_policy)
-                    .map_err(|err| {
+                let mut session =
+                    build_snes_session_with_rtc(&resolved, &launch, start).map_err(|err| {
                         io::Error::other(format!("Could not boot SNES session: {err:?}"))
                     })?;
                 session.set_run_ahead(run_ahead);

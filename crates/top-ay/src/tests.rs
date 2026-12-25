@@ -493,7 +493,7 @@ fn snapshot_validation_and_atomic_rejection() {
     assert_eq!(good.validate(), Ok(()));
 
     let mut bad_cases = [good; 19];
-    bad_cases[0].variant = 4; // Unknown variant tag.
+    bad_cases[0].variant = 5; // Unknown variant tag.
     bad_cases[1] = AySnapshot::cold(AyVariant::Ay38910); // Valid snapshot, wrong variant for restore.
     bad_cases[2].regs[1] = 0x10; // High tone register width violation.
     bad_cases[3].regs[6] = 0x20; // Noise period width violation.
@@ -644,4 +644,59 @@ fn pod_wire_round_trip_and_split_restore_equivalence() {
         assert_eq!(continuous.snapshot(), restored.snapshot());
         assert_eq!(continuous.digest(), restored.digest());
     }
+}
+
+#[test]
+fn ay38914_level_register_selects_fixed_level_or_shifted_envelope() {
+    let level = |register, envelope| channel_dac(AyVariant::Ay38914, register, envelope, true);
+    assert_eq!(level(0x0f, 3), AY_DAC_TABLE[15]);
+    assert_eq!(level(0x3f, 12), AY_DAC_TABLE[12]);
+    assert_eq!(level(0x2f, 12), AY_DAC_TABLE[6]);
+    assert_eq!(level(0x1f, 12), AY_DAC_TABLE[3]);
+    assert_eq!(channel_dac(AyVariant::Ay38914, 0x3f, 12, false), 0);
+}
+
+#[test]
+fn ay38914_keeps_six_level_bits_and_its_own_tag() {
+    let mut chip = AyChip::cold(AyVariant::Ay38914);
+    chip.write_register(8, 0xff);
+    assert_eq!(chip.read_data(), Some(0x3f));
+    let snapshot = chip.snapshot();
+    assert_eq!(snapshot.variant, super::VARIANT_AY38914);
+    assert_eq!(AyChip::from_snapshot(&snapshot), Ok(chip));
+    assert_eq!(
+        snapshot.validate_for(AyVariant::Ay38910),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+#[test]
+fn ay38914_tone_period_zero_counts_4096() {
+    let mut chip = AyChip::cold(AyVariant::Ay38914);
+    chip.tick_clock(4096 * 8 - 1);
+    assert_eq!(chip.tone_bits(), 0);
+    assert_eq!(chip.snapshot().validate(), Ok(()));
+    chip.tick_clock(1);
+    assert_eq!(chip.tone_bits(), 0b111);
+    let mut other = AyChip::cold(AyVariant::Ay38910);
+    other.tick_clock(8);
+    assert_eq!(other.tone_bits(), 0b111);
+}
+
+#[test]
+fn input_ports_read_the_pins_and_output_ports_the_register() {
+    let mut chip = AyChip::cold(AyVariant::Ay38914);
+    chip.write_register(14, 0x11);
+    chip.write_register(15, 0x22);
+    chip.write_register(7, 0x80);
+    chip.write_select(14);
+    assert_eq!(chip.read_data_with_ports(0xa5, 0x5a), Some(0xa5));
+    assert_eq!(chip.read_data_with_ports(0xa4, 0x5a), Some(0xa4));
+    chip.write_select(15);
+    assert_eq!(chip.read_data_with_ports(0xa5, 0x5a), Some(0x22));
+    chip.write_select(7);
+    assert_eq!(chip.read_data_with_ports(0xa5, 0x5a), Some(0x80));
+    let mut mapper = AyChip::cold(AyVariant::Sunsoft5b);
+    mapper.write_select(14);
+    assert_eq!(mapper.read_data_with_ports(0xa5, 0x5a), None);
 }

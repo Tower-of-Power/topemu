@@ -27,6 +27,7 @@ and workarounds in [the hack registry](../process/HACKS.md).
    the pull request merges. If another ADR merges with it first, rename your
    file and update its references. Never reuse a number. ADR-0001 predates
    this repository and is not published here, although other ADRs cite it.
+   A number in the [reserved table](#reserved-numbers) is taken: skip it.
 2. **Status.** The status line says one of:
    - `Proposed`: open for review. Nothing may rely on it yet.
    - `Accepted`: the decision binds. It does not mean the code exists.
@@ -45,3 +46,23 @@ and workarounds in [the hack registry](../process/HACKS.md).
 5. **Evidence.** Cite code by repository path, and hardware claims with a
    [confidence level](../process/CLEAN-ROOM.md). Mark what was not built, run
    or checked as **UNVERIFIED**.
+
+
+## Reserved numbers
+
+Several families are being planned at once. Each one's family ADR has its
+number here before it is written, so that two pull requests cannot pick the
+same one. A row leaves the table when its ADR merges. The slug is the one in
+`docs/research/<slug>/` and in the family's lock file `schemas/<slug>.lock`.
+
+| Number | Reserved for | Slug |
+| --- | --- | --- |
+| 0061 | N-Gage family | `ngage` |
+| 0073 | The operating system layer as a component kind (#3417) | |
+
+A family ADR fixes, for its family: the time domain (an existing
+`DomainId` when the master clock lies on a grid that already has one, a new
+one otherwise), the machine tag, the lock file, the crates and their layers,
+what the first milestone composes, and what is out of scope. The next free
+number for any other ADR is 0075: 0072 (`top-arm`, #3408) and 0074 (screen
+overlay, #3316) are taken.

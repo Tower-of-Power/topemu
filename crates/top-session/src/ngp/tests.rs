@@ -10,11 +10,31 @@ use top_core::{
         persist::{MemFiles, Pumped, Store},
     },
 };
-use top_host_api::EffectSink;
+use top_host_api::{
+    EffectSink,
+    clock::{CivilTime, HostInstant},
+};
 
-const CAL: [u8; 7] = [0x24, 0x06, 0x15, 0x10, 0x29, 0x59, 3];
+/// Saturday, 2024-06-15 10:29:59.
+const CAL: [u8; 7] = [0x24, 0x06, 0x15, 0x10, 0x29, 0x59, 6];
+const WALL: CivilTime = CivilTime::new(1_718_447_399).unwrap();
+/// 2025-01-02 03:04:05.
+const LATER: CivilTime = CivilTime::new(1_735_787_045).unwrap();
 const NOW: u64 = 1_800_000_000;
 const FIELD: u64 = 204_970;
+
+/// The host at `utc` in a zone where the player's wall shows [`WALL`].
+fn host(utc: u64) -> ClockChoice {
+    host_at(utc, WALL)
+}
+
+fn host_at(utc: u64, wall: CivilTime) -> ClockChoice {
+    let ahead = i128::from(wall.seconds()) - i128::from(utc);
+    ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: ahead.try_into().unwrap(),
+    })
+}
 
 /// The paired reset stub of the synthetic fixtures, and optionally a BIOS-space
 /// shutdown routine the cartridge jumps to.
@@ -72,14 +92,14 @@ pub(super) fn boot_with(
     model: Model,
     firmware: Vec<u8>,
     game: Cartridge,
-    rtc: RtcChoice,
+    clock: ClockChoice,
     loaded: Option<&Loaded>,
 ) -> NgpSession {
     NgpSession::boot(NgpBoot {
         model,
         bios: Some(firmware.into()),
         cartridge: Some(game),
-        rtc,
+        clock,
         loaded,
         factory: false,
         instance: NonZeroU64::MIN,
@@ -92,7 +112,7 @@ fn session() -> NgpSession {
         Model::Ngpc,
         bios(false),
         game(),
-        RtcChoice::Fixed(CAL),
+        ClockChoice::Fixed(WALL),
         None,
     )
 }
@@ -382,12 +402,18 @@ fn positional_file_and_slot_states_restore_exactly_and_refuse_atomically() {
     // the launch is not part of the identity
     // (`a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock`).
     let others = vec![
-        boot_with(Model::Ngp, bios(false), game(), RtcChoice::Fixed(CAL), None),
+        boot_with(
+            Model::Ngp,
+            bios(false),
+            game(),
+            ClockChoice::Fixed(WALL),
+            None,
+        ),
         boot_with(
             Model::Ngpc,
             bios(false),
             cartridge(cart(b"TOPEMU GAME2", &writes(1, 0xb5))),
-            RtcChoice::Fixed(CAL),
+            ClockChoice::Fixed(WALL),
             None,
         ),
         boot_with(
@@ -398,7 +424,7 @@ fn positional_file_and_slot_states_restore_exactly_and_refuse_atomically() {
                 other
             },
             game(),
-            RtcChoice::Fixed(CAL),
+            ClockChoice::Fixed(WALL),
             None,
         ),
     ];
@@ -442,20 +468,14 @@ fn run_ahead_shows_the_future_and_leaves_the_machine_and_the_writer_alone() {
         Model::Ngpc,
         bios(false),
         self::game(),
-        RtcChoice::Host {
-            now: NOW,
-            calendar: CAL,
-        },
+        host(NOW),
         Some(&loaded),
     );
     let mut ahead = boot_with(
         Model::Ngpc,
         bios(false),
         self::game(),
-        RtcChoice::Host {
-            now: NOW,
-            calendar: CAL,
-        },
+        host(NOW),
         Some(&loaded),
     );
     ahead
@@ -500,18 +520,22 @@ fn run_ahead_shows_the_future_and_leaves_the_machine_and_the_writer_alone() {
 fn only_confirmed_fields_feed_the_writer_and_a_store_round_trips() {
     let game = game();
     let (mut store, loaded) = empty_store(&game);
-    let rtc = RtcChoice::Host {
-        now: NOW,
-        calendar: CAL,
-    };
-    let mut s = boot_with(Model::Ngpc, bios(false), self::game(), rtc, Some(&loaded));
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        host(NOW),
+        Some(&loaded),
+    );
     // A replay or speculative field never confirms.
     run(&mut s, ExecutionPhase::Replay);
     assert!(s.saves_mut().unwrap().newest().is_none());
-    s.set_anchor(NOW + 1);
+    // The host moved a day while the console ran for two fields: the anchor
+    // leaves the difference to the next start.
+    s.set_anchor(NOW + 86_400);
     retained(&mut s);
     let newest = s.saves_mut().unwrap().newest().cloned().unwrap();
-    assert_eq!(newest.profile.anchor, NOW + 1);
+    assert_eq!(newest.profile.anchor, NOW);
     assert_eq!(newest.profile.work[0], 0xa5);
     assert_eq!(
         s.saves_mut().unwrap().writer().pump(&mut store),
@@ -524,10 +548,7 @@ fn only_confirmed_fields_feed_the_writer_and_a_store_round_trips() {
         Model::Ngpc,
         bios(false),
         self::game(),
-        RtcChoice::Host {
-            now: NOW + 3_601,
-            calendar: CAL,
-        },
+        host(NOW + 3_600),
         Some(&loaded),
     );
     assert_eq!(again.system.ngp_peek(0x4000), 0xa5);
@@ -540,10 +561,7 @@ fn only_confirmed_fields_feed_the_writer_and_a_store_round_trips() {
         model: Model::Ngpc,
         bios: Some(bios(false).into()),
         cartridge: Some(self::game()),
-        rtc: RtcChoice::Host {
-            now: NOW + 3_601,
-            calendar: CAL,
-        },
+        clock: host(NOW + 3_600),
         loaded: Some(&loaded),
         factory: true,
         instance: NonZeroU64::MIN,
@@ -557,13 +575,10 @@ fn only_confirmed_fields_feed_the_writer_and_a_store_round_trips() {
 fn a_factory_reset_publishes_a_new_profile_and_leaves_every_cartridge_alone() {
     let a = game();
     let b = cartridge(cart(b"TOPEMU GAME2", &writes(1, 0xb5)));
-    let rtc = RtcChoice::Host {
-        now: NOW,
-        calendar: CAL,
-    };
+    let clock = host(NOW);
     // Game B plays and saves: the shared profile and B's cartridge head.
     let (mut store, loaded_b) = empty_store(&b);
-    let mut first = boot_with(Model::Ngpc, bios(false), b, rtc, Some(&loaded_b));
+    let mut first = boot_with(Model::Ngpc, bios(false), b, clock, Some(&loaded_b));
     retained(&mut first);
     assert_eq!(
         first.saves_mut().unwrap().writer().pump(&mut store),
@@ -580,7 +595,7 @@ fn a_factory_reset_publishes_a_new_profile_and_leaves_every_cartridge_alone() {
         model: Model::Ngpc,
         bios: Some(bios(false).into()),
         cartridge: Some(a),
-        rtc,
+        clock,
         loaded: Some(&loaded_a),
         factory: true,
         instance: NonZeroU64::MIN,
@@ -621,10 +636,7 @@ fn external_restores_detach_the_writer_and_a_private_rollback_does_not() {
         Model::Ngpc,
         bios(false),
         self::game(),
-        RtcChoice::Host {
-            now: NOW,
-            calendar: CAL,
-        },
+        host(NOW),
         Some(&loaded),
     );
     retained(&mut s);
@@ -659,7 +671,7 @@ fn external_restores_detach_the_writer_and_a_private_rollback_does_not() {
         Model::Ngpc,
         bios(false),
         self::game(),
-        RtcChoice::Fixed(CAL),
+        ClockChoice::Fixed(WALL),
         Some(&fresh),
     );
     assert!(
@@ -673,16 +685,7 @@ fn external_restores_detach_the_writer_and_a_private_rollback_does_not() {
 #[test]
 fn a_speculative_field_keeps_the_timeline_off_the_writer_until_a_restore() {
     let (_, loaded) = empty_store(&game());
-    let mut s = boot_with(
-        Model::Ngpc,
-        bios(false),
-        game(),
-        RtcChoice::Host {
-            now: NOW,
-            calendar: CAL,
-        },
-        Some(&loaded),
-    );
+    let mut s = boot_with(Model::Ngpc, bios(false), game(), host(NOW), Some(&loaded));
     let mut slot = s.new_slot();
     s.save_slot(&mut slot).unwrap();
     run(&mut s, ExecutionPhase::Speculative);
@@ -703,20 +706,17 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
             Model::Ngpc,
             bios(false),
             self::game(),
-            RtcChoice::Host {
-                now: NOW,
-                calendar: CAL,
-            },
+            host(NOW),
             Some(&loaded),
         )
     };
     let mut s = boot();
-    assert!(!s.enable_rewind(1024), "a keyframe must fit the limit");
+    assert!(!s.enable_rewind(1024), "the state must fit the limit");
     assert!(s.enable_rewind(1 << 28));
     retained(&mut s);
     let first_end = s.cut();
     let first_hash = s.state_hash().unwrap();
-    // The field has captured itself; the worker gets those bytes.
+    // The host keeps the field, and the worker gets those bytes.
     let capture = s.capture_rewind().unwrap().unwrap();
     assert!(s.accept_rewind(capture.compress().unwrap()));
     // A replayed field confirms nothing and takes no checkpoint, so the
@@ -738,6 +738,7 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
     let mut d = boot();
     assert!(d.enable_rewind(1 << 28));
     retained(&mut d);
+    d.capture_rewind().unwrap().unwrap();
     let support = d.set_cheats(top_cheats::Patches::from_patches([
         top_cheats::Patch::RamByte {
             address: 0x4010,
@@ -752,6 +753,7 @@ fn rewind_steps_back_exactly_and_detaches_only_a_divergent_timeline() {
         }
     );
     retained(&mut d);
+    d.capture_rewind().unwrap().unwrap();
     assert_eq!(d.system.ngp_memory(NgpMemory::Work)[0x10], 0x77);
     assert!(!d.saves_mut().unwrap().detached());
     d.rewind(1).unwrap();
@@ -914,7 +916,7 @@ fn integrity_claims_refuse_what_the_adr_refuses_and_close_the_gates() {
         Model::Ngpc,
         bios(false),
         game(),
-        RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
+        ClockChoice::Fixed(LATER),
         None,
     );
     retained(&mut foreign);
@@ -930,7 +932,7 @@ fn integrity_claims_refuse_what_the_adr_refuses_and_close_the_gates() {
         Model::Ngpc,
         bios(false),
         game(),
-        RtcChoice::Fixed(Inputs::FIXED.seed),
+        ClockChoice::Fixed(CivilTime::Y2000),
         None,
     );
     hardcore.identity.firmware = NgpFirmwareClass::Stock;
@@ -947,7 +949,7 @@ fn integrity_claims_refuse_what_the_adr_refuses_and_close_the_gates() {
         Model::Ngpc,
         bios(false),
         game(),
-        RtcChoice::Fixed(Inputs::FIXED.seed),
+        ClockChoice::Fixed(CivilTime::Y2000),
         None,
     );
     late.identity.firmware = NgpFirmwareClass::Stock;
@@ -1004,18 +1006,13 @@ fn gates_are_closed(s: &mut NgpSession) {
 /// A File of one launch loads in the next one, whose host date, console
 /// settings and cartridge save all differ (#2279).
 #[test]
+#[allow(clippy::large_stack_arrays)]
 fn a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock() {
-    let next = |now, calendar, loaded: Option<&Loaded>| {
-        boot_with(
-            Model::Ngpc,
-            bios(false),
-            game(),
-            RtcChoice::Host { now, calendar },
-            loaded,
-        )
+    let next = |now, wall, loaded: Option<&Loaded>| {
+        boot_with(Model::Ngpc, bios(false), game(), host_at(now, wall), loaded)
     };
     let (mut store, loaded) = empty_store(&game());
-    let mut first = next(NOW, CAL, Some(&loaded));
+    let mut first = next(NOW, WALL, Some(&loaded));
     retained(&mut first);
     let file = save(&mut first, StateContext::File);
     // The first launch publishes its console profile, so the second one starts
@@ -1026,15 +1023,14 @@ fn a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock() {
     let loaded = store.load(Model::Ngpc as u8, key).unwrap();
     assert!(loaded.profile.is_some());
 
-    let later = [0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4];
     for mut second in [
-        next(NOW + 86_400, later, Some(&loaded)),
-        next(NOW + 86_400, later, None),
+        next(NOW + 86_400, LATER, Some(&loaded)),
+        next(NOW + 86_400, LATER, None),
         boot_with(
             Model::Ngpc,
             bios(false),
             game(),
-            RtcChoice::Fixed(later),
+            ClockChoice::Fixed(LATER),
             None,
         ),
     ] {
@@ -1051,7 +1047,7 @@ fn a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock() {
         if let Some(saves) = second.saves_mut() {
             assert!(saves.detached());
         }
-        let mut same = next(NOW, CAL, None);
+        let mut same = next(NOW, WALL, None);
         same.load_state(StateContext::File, StateSource::Bytes(&file))
             .unwrap();
         for _ in 0..70 {
@@ -1061,7 +1057,7 @@ fn a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock() {
         assert_eq!(same.state_hash().unwrap(), second.state_hash().unwrap());
         // A file written after the load belongs to this machine too.
         let again = save(&mut second, StateContext::File);
-        next(NOW, CAL, None)
+        next(NOW, WALL, None)
             .load_state(StateContext::File, StateSource::Bytes(&again))
             .unwrap();
     }
@@ -1071,7 +1067,7 @@ fn a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock() {
         Model::Ngpc,
         bios(false),
         cartridge(cart(b"TOPEMU GAME2", &writes(0, 0x5a))),
-        RtcChoice::Fixed(CAL),
+        ClockChoice::Fixed(WALL),
         None,
     );
     assert_eq!(
@@ -1110,7 +1106,7 @@ fn a_recording_replays_to_the_same_machine_and_a_load_ends_it() {
         Model::Ngpc,
         bios(false),
         game(),
-        RtcChoice::Fixed([0x25, 0x01, 0x02, 0x03, 0x04, 0x05, 4]),
+        ClockChoice::Fixed(LATER),
         None,
     );
     movie.restore_start(&mut other).unwrap();
@@ -1172,10 +1168,7 @@ fn a_bios_shutdown_ends_the_session_and_commits_the_terminal_cut() {
         Model::Ngpc,
         bios(true),
         cartridge(cart(b"TOPEMU DOWN1", &[0x1b, 0x00, 0x02, 0xff, 0x68, 0xfe])),
-        RtcChoice::Host {
-            now: NOW,
-            calendar: CAL,
-        },
+        host(NOW),
         Some(&loaded),
     );
     assert_eq!(s.ended(), None);
@@ -1199,10 +1192,7 @@ fn a_frontend_close_presses_power_and_fences_publication() {
         Model::Ngpc,
         bios(false),
         self::game(),
-        RtcChoice::Host {
-            now: NOW,
-            calendar: CAL,
-        },
+        host(NOW),
         Some(&loaded),
     );
     retained(&mut s);
@@ -1228,10 +1218,7 @@ fn a_store_that_does_not_fit_refuses_the_boot_and_a_member_past_its_head_is_not_
         Model::Ngpc,
         bios(false),
         self::game(),
-        RtcChoice::Host {
-            now: NOW,
-            calendar: CAL,
-        },
+        host(NOW),
         Some(&loaded),
     );
     retained(&mut s);
@@ -1243,7 +1230,7 @@ fn a_store_that_does_not_fit_refuses_the_boot_and_a_member_past_its_head_is_not_
             model,
             bios: Some(bios(false).into()),
             cartridge: Some(self::game()),
-            rtc: RtcChoice::Fixed(CAL),
+            clock: ClockChoice::Fixed(WALL),
             loaded: Some(loaded),
             factory: false,
             instance: NonZeroU64::MIN,
@@ -1272,7 +1259,7 @@ fn the_firmware_classes_come_from_the_catalogue_hashes() {
     let s = session();
     assert_eq!(s.replay_identity().firmware, NgpFirmwareClass::Unrecognized);
     assert_eq!(s.replay_identity().model, Model::Ngpc);
-    assert_eq!(s.replay_identity().behaviour_epoch, 9);
+    assert_eq!(s.replay_identity().behaviour_epoch, 10);
     assert_eq!(NgpFirmwareClass::Stock.as_str(), "stock");
     assert_eq!(NgpFirmwareClass::Hle.as_str(), "hle");
 }
@@ -1283,7 +1270,7 @@ fn hle_bios_boots_without_dump_reports_enhancement_and_refuses_every_claim() {
         model: Model::Ngpc,
         bios: None,
         cartridge: Some(game()),
-        rtc: RtcChoice::Fixed(CAL),
+        clock: ClockChoice::Fixed(WALL),
         loaded: None,
         factory: false,
         instance: NonZeroU64::MIN,
@@ -1351,7 +1338,7 @@ fn hle_bios_boots_without_dump_reports_enhancement_and_refuses_every_claim() {
             model: Model::Ngpc,
             bios: None,
             cartridge: None,
-            rtc: RtcChoice::Fixed(CAL),
+            clock: ClockChoice::Fixed(WALL),
             loaded: None,
             factory: false,
             instance: NonZeroU64::MIN,
@@ -1435,7 +1422,7 @@ fn power_switches_a_waiting_console_on_without_closing_it() {
         Model::Ngpc,
         bios(false),
         game,
-        RtcChoice::Fixed(CAL),
+        ClockChoice::Fixed(WALL),
         Some(&loaded),
     );
     power_fields(&mut s, 130);
@@ -1461,7 +1448,7 @@ fn the_hle_bios_gets_no_launch_press_and_power_closes_it() {
         model: Model::Ngpc,
         bios: None,
         cartridge: Some(game()),
-        rtc: RtcChoice::Fixed(CAL),
+        clock: ClockChoice::Fixed(WALL),
         loaded: None,
         factory: false,
         instance: NonZeroU64::MIN,
@@ -1617,7 +1604,7 @@ fn gate_p_conformance_ngp() {
             Model::Ngpc,
             bios(false),
             game(),
-            RtcChoice::Fixed(Inputs::FIXED.seed),
+            ClockChoice::Fixed(CivilTime::Y2000),
             None,
         );
         s.identity.firmware = NgpFirmwareClass::Stock;
@@ -1675,7 +1662,7 @@ fn gate_p_conformance_ngp() {
         Model::Ngpc,
         bios(false),
         game(),
-        RtcChoice::Fixed(Inputs::FIXED.seed),
+        ClockChoice::Fixed(CivilTime::Y2000),
         None,
     );
     mode.identity.firmware = NgpFirmwareClass::Stock;
@@ -1690,4 +1677,66 @@ fn gate_p_conformance_ngp() {
         mode.enter_integrity_claim(IntegrityClaim::Hardcore),
         Err(DebugError::IntegrityRequiresColdBoot)
     );
+}
+
+#[test]
+fn a_clock_event_is_admitted_recorded_and_replayed() {
+    let event = |at, path, act| HostEvent {
+        at,
+        kind: HostEventKind::Clock { path, act },
+    };
+    let here = DevicePath::CONSOLE;
+    let mut a = session();
+    retained(&mut a);
+    a.begin_movie().unwrap();
+    retained(&mut a);
+    a.push_event(event(None, here, ClockAct::Set(LATER)))
+        .unwrap();
+    a.push_event(event(None, here, ClockAct::Advance(60)))
+        .unwrap();
+    assert_eq!(
+        a.system.ngp_rtc_view().calendar,
+        [0x25, 0x01, 0x02, 0x03, 0x05, 0x05, 0x14]
+    );
+    for (at, path, error) in [
+        (FIELD, here, EventError::Past),
+        (3 * FIELD, here, EventError::Refused),
+        (2 * FIELD, DevicePath::port(0), EventError::Unsupported),
+    ] {
+        assert_eq!(
+            a.push_event(event(Some(Time::ngp(at)), path, ClockAct::Advance(1))),
+            Err(error)
+        );
+    }
+    retained(&mut a);
+    let movie = a.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 2);
+
+    let mut b = session();
+    movie.restore_start(&mut b).unwrap();
+    let mut cursor = 0;
+    for _ in 0..2 {
+        movie.replay_due(&mut b, &mut cursor).unwrap();
+        retained(&mut b);
+    }
+    assert_eq!(cursor, 2);
+    assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
+
+    let mut changed = session();
+    changed
+        .push_event(event(None, here, ClockAct::Advance(1)))
+        .unwrap();
+    assert!(changed.cold_boot_invalidated);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut claimed = session();
+        claimed.claim = Some(claim);
+        assert_eq!(
+            claimed.push_event(event(None, here, ClockAct::Advance(1))),
+            Err(EventError::Refused)
+        );
+    }
 }

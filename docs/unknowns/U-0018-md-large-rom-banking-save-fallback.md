@@ -26,7 +26,7 @@ Modern homebrew (*Demons of Asteborg*, *Pier Solar* class, SGDK/SSF-FS builds up
 - **Loader default policy per header declaration (`../../crates/top-cart/src/board.rs` §2–§3, §6):**
   - `RA E8 40` and `RA A8 40` at exactly `$200001–$200001` select durable `Part::X24c01` with `Wiring::Sega`. Other serial EEPROM declarations and malformed `RA` leave saves disabled when the mapper is known.
   - `FL` leaves saves disabled when the mapper is known. A verified flash profile still requires the descriptors tracked in [U-0265](U-0265-md-fl-cfi-part-profiles.md).
-  - `T-5740` (*Pier Solar*) → `NeedsProfile` pending per-revision `boot_offset` and physical SPI wiring ([U-0168](U-0168-md-pier-solar-spi-protection.md), [U-0263](U-0263-md-t5740-spi-wiring.md); `Mapper::PierSolar` already models the 512 Kbit-class SPI EEPROM).
+  - `T-5740` (*Pier Solar*) → the hash of a known release selects `Mapper::PierSolar`; any other image returns `NeedsProfile` ([U-0168](U-0168-md-pier-solar-spi-protection.md), [U-0263](U-0263-md-t5740-spi-wiring.md); `Mapper::PierSolar` already models the 512 Kbit-class SPI EEPROM).
   - `SEGA MEGASD` ≤ 4 MiB → `Mapper::MegaSdWritable` and `SEGA SSF2` ≤ 8 MiB → `Mapper::MegaSdSsf2` (`official`, Terraonion `MegaSD_DEV_Manual.pdf` Rev. 2); exceeding those limits → `NeedsProfile` (never truncate).
   - `SEGA SSF` (≤ 32 MiB, with or without `RA`) → `Mapper::Ssf` (Sega TB #20 6-bit, up to 32 MiB); EverDrive extended mappers stay explicit-only.
   - Any other system string (including `SEGA MEGA DRIVE`, `SEGA GENESIS`, `SEGA DOA`, and `SEGA MEGAWIFI`) with `4 MiB < len ≤ 8 MiB`, `$1A4–$1A7 == $007FFFFF`, and `$1B0–$1B1` not `"RA"` → `Mapper::Flatmap64`; otherwise `len ≤ 32 MiB` → `Mapper::Ssf`.
@@ -48,7 +48,7 @@ Modern homebrew (*Demons of Asteborg*, *Pier Solar* class, SGDK/SSF-FS builds up
    - [U-0162](U-0162-md-eeprom-part-and-reset.md) — per-title EEPROM chip/wiring disputes (*College Slam*, *NBA Jam TE*, *Brian Lara Cricket*, *Micro Machines 2*, *Frank Thomas*, *Brian Lara '96*, EA decode).
    - [U-0163](U-0163-md-everdrive-model-firmware-map.md) — Mega EverDrive model/firmware map & `$A130F1` alias.
    - [U-0167](U-0167-md-flash-cart-command-matrix.md) — flash-cart command matrix.
-   - [U-0168](U-0168-md-pier-solar-spi-protection.md) & [U-0263](U-0263-md-t5740-spi-wiring.md) — `T-5740` *Pier Solar* `boot_offset`, SPI wiring, and protection.
+   - [U-0168](U-0168-md-pier-solar-spi-protection.md) & [U-0263](U-0263-md-t5740-spi-wiring.md) — `T-5740` *Pier Solar* SPI part, wiring and protection.
    - [U-0265](U-0265-md-fl-cfi-part-profiles.md) — `FL` CFI part IDs, query tables, and aperture profiles.
    - [U-0266](U-0266-md-megawifi-cart-window.md) — `SEGA MEGAWIFI` cartridge window and NOR profile.
 

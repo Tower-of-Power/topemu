@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Command opcodes, lengths and field layouts (`doc-recalled` \[1], section
-//! "RDP commands").
+//! Command opcodes, lengths and field layouts (`doc-verified` \[2]).
 
 /// Command opcode, bits 61..56 of the first word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Opcode {
+    /// No operation. Every opcode without a name of its own is one (quirk 5).
     NoOp = 0x00,
     /// Triangles. Bit 0 adds depth, bit 1 texture, bit 2 shade coefficients.
     Triangle = 0x08,
@@ -43,8 +43,6 @@ pub enum Opcode {
     SetTextureImage = 0x3d,
     SetMaskImage = 0x3e,
     SetColorImage = 0x3f,
-    /// No documented command (quirk 5, U-5138).
-    Rsvd = 0xff,
 }
 
 impl Opcode {
@@ -52,7 +50,6 @@ impl Opcode {
     #[must_use]
     pub const fn decode(word: u64) -> Self {
         match (word >> 56) & 0x3f {
-            0x00 => Self::NoOp,
             0x08 => Self::Triangle,
             0x09 => Self::TriangleZ,
             0x0a => Self::TriangleTexture,
@@ -88,7 +85,7 @@ impl Opcode {
             0x3d => Self::SetTextureImage,
             0x3e => Self::SetMaskImage,
             0x3f => Self::SetColorImage,
-            _ => Self::Rsvd,
+            _ => Self::NoOp,
         }
     }
 
@@ -111,6 +108,23 @@ impl Opcode {
         match self {
             Self::TextureRectangle | Self::TextureRectangleFlip => 2,
             _ => 1,
+        }
+    }
+}
+
+impl Opcode {
+    /// Clocks the pipeline is held by a command that does nothing else:
+    /// fixed waits, whatever the pipeline is doing (`doc-verified` \[2]).
+    /// `None` for the commands that do work and for `SyncFull`, which waits
+    /// until all work is done and raises the interrupt.
+    #[must_use]
+    pub const fn stall_clocks(self) -> Option<u32> {
+        match self {
+            Self::NoOp => Some(1),
+            Self::SyncLoad => Some(25),
+            Self::SyncTile => Some(33),
+            Self::SyncPipe => Some(50),
+            _ => None,
         }
     }
 }
@@ -144,6 +158,8 @@ impl CycleType {
 
 /// Bit fields of the mode word (`SetOtherModes`).
 pub mod other_modes {
+    /// Pixels of one primitive reach memory before the next ones are read.
+    pub const ATOMIC_PRIMITIVE: u64 = 1 << 55;
     pub const CYCLE_TYPE_SHIFT: u32 = 52;
     pub const PERSPECTIVE: u64 = 1 << 51;
     pub const DETAIL_TEXTURE: u64 = 1 << 50;
@@ -189,7 +205,7 @@ pub mod other_modes {
 
 /// Selector fields of the combiner word (`SetCombine`): `(shift, bits)`.
 /// The combiner computes `(A - B) * C + D` for colour and for alpha, in each
-/// of two cycles.
+/// of two cycles. The one-cycle pipeline uses the second-cycle selectors.
 pub mod combine {
     pub const COLOR_A_0: (u32, u32) = (52, 4);
     pub const COLOR_C_0: (u32, u32) = (47, 5);
@@ -298,7 +314,7 @@ pub struct Image {
     pub size: u8,
     /// Width in pixels (the field holds width minus one).
     pub width: u16,
-    /// Address in main memory, 26 bits as written.
+    /// Address in main memory, 24 bits.
     pub address: u32,
 }
 
@@ -309,7 +325,7 @@ pub const fn image(word: u64) -> Image {
         format: bits(word, 55, 53) as u8,
         size: bits(word, 52, 51) as u8,
         width: bits(word, 41, 32) as u16 + 1,
-        address: bits(word, 25, 0),
+        address: bits(word, 23, 0),
     }
 }
 
@@ -326,9 +342,9 @@ pub struct TriangleHeader {
     pub yh: i16,
 }
 
-/// Sign-extends a 14-bit height field.
-const fn height(field: u32) -> i16 {
-    (((field & 0x3fff) ^ 0x2000) as i32 - 0x2000) as i16
+/// Sign-extends the low `width` bits of `value`.
+const fn sign_extend(value: u32, width: u32) -> i32 {
+    ((value << (32 - width)) as i32) >> (32 - width)
 }
 
 /// Fields of the first word of a triangle.
@@ -338,26 +354,213 @@ pub const fn triangle_header(word: u64) -> TriangleHeader {
         left_major: bits(word, 55, 55) != 0,
         level: bits(word, 53, 51) as u8,
         tile: bits(word, 50, 48) as u8,
-        yl: height(bits(word, 45, 32)),
-        ym: height(bits(word, 29, 16)),
-        yh: height(bits(word, 13, 0)),
+        yl: sign_extend(bits(word, 45, 32), 14) as i16,
+        ym: sign_extend(bits(word, 29, 16), 14) as i16,
+        yh: sign_extend(bits(word, 13, 0), 14) as i16,
     }
 }
 
-/// One edge of a triangle: position and slope, signed 16.16. Words 1, 2 and
-/// 3 of a triangle hold the low, high (major) and middle edges in that order,
-/// position in the upper half and slope in the lower half.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// One edge of a triangle: position (signed 11.16, 28 bits stored) and
+/// slope (signed 13.16, 30 bits stored). Words 1, 2 and 3 of a triangle hold
+/// the low, high (major) and middle edges in that order, position in the
+/// upper half and slope in the lower half. The low edge starts at `ym`, the
+/// other two at `yh` rounded down to a whole line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Edge {
     pub x: i32,
     pub dxdy: i32,
+}
+
+impl Default for Edge {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Edge {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self { x: 0, dxdy: 0 }
+    }
 }
 
 /// Fields of an edge word.
 #[must_use]
 pub const fn edge(word: u64) -> Edge {
     Edge {
-        x: (word >> 32) as i32,
-        dxdy: word as i32,
+        x: sign_extend((word >> 32) as u32, 28),
+        dxdy: sign_extend(word as u32, 30),
+    }
+}
+
+/// Four interpolated attributes, each with 16 more fraction bits in the
+/// lower half than the pixel stages use: the value where the major edge
+/// meets the first line, and the change per pixel (`dx`), per line along
+/// the major edge (`de`) and per line (`dy`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Coefficients {
+    pub start: [i32; 4],
+    pub dx: [i32; 4],
+    pub de: [i32; 4],
+    pub dy: [i32; 4],
+}
+
+/// Joins a word of four upper halves with a word of four lower halves.
+fn join(upper: u64, lower: u64) -> [i32; 4] {
+    core::array::from_fn(|lane| {
+        let shift = 48 - 16 * lane as u32;
+        u32::from((upper >> shift) as u16) << 16 | u32::from((lower >> shift) as u16)
+    })
+    .map(|value: u32| value as i32)
+}
+
+/// The eight texture words of a triangle: S, T and W, signed 10.21. The
+/// fourth attribute is not used.
+#[must_use]
+pub fn texture_coefficients(words: &[u64; 8]) -> Coefficients {
+    Coefficients {
+        start: join(words[0], words[2]),
+        dx: join(words[1], words[3]),
+        de: join(words[4], words[6]),
+        dy: join(words[5], words[7]),
+    }
+}
+
+/// The eight shade words of a triangle: red, green, blue and alpha, signed
+/// 15.16. The integer part of a start value has 9 bits.
+#[must_use]
+pub fn shade_coefficients(words: &[u64; 8]) -> Coefficients {
+    let mut out = texture_coefficients(words);
+    out.start = out.start.map(|value| sign_extend(value as u32, 25));
+    out
+}
+
+/// The two depth words of a triangle, signed 15.16.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DepthCoefficients {
+    pub start: i32,
+    pub dx: i32,
+    pub de: i32,
+    pub dy: i32,
+}
+
+/// Fields of the two depth words.
+#[must_use]
+pub const fn depth_coefficients(words: &[u64; 2]) -> DepthCoefficients {
+    DepthCoefficients {
+        start: (words[0] >> 32) as i32,
+        dx: words[0] as i32,
+        de: (words[1] >> 32) as i32,
+        dy: words[1] as i32,
+    }
+}
+
+/// Fields of `LoadBlock`. The corner is in whole texels, unlike the other
+/// tile commands.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BlockLoad {
+    pub s: u16,
+    pub t: u16,
+    pub last_s: u16,
+    /// Lines per 64-bit word, unsigned 1.11.
+    pub dxt: u16,
+}
+
+/// Fields of `LoadBlock`; the tile number is [`tile_index`].
+#[must_use]
+pub const fn block_load(word: u64) -> BlockLoad {
+    BlockLoad {
+        s: bits(word, 55, 44) as u16,
+        t: bits(word, 43, 32) as u16,
+        last_s: bits(word, 23, 12) as u16,
+        dxt: bits(word, 11, 0) as u16,
+    }
+}
+
+/// Chroma key of one colour channel.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Key {
+    /// Half width of the window, unsigned 4.8.
+    pub width: u16,
+    pub center: u8,
+    pub scale: u8,
+}
+
+/// Fields of `SetKeyGb`: the green and the blue channel.
+#[must_use]
+pub const fn key_gb(word: u64) -> [Key; 2] {
+    [
+        Key {
+            width: bits(word, 55, 44) as u16,
+            center: bits(word, 31, 24) as u8,
+            scale: bits(word, 23, 16) as u8,
+        },
+        Key {
+            width: bits(word, 43, 32) as u16,
+            center: bits(word, 15, 8) as u8,
+            scale: bits(word, 7, 0) as u8,
+        },
+    ]
+}
+
+/// Fields of `SetKeyR`.
+#[must_use]
+pub const fn key_r(word: u64) -> Key {
+    Key {
+        width: bits(word, 27, 16) as u16,
+        center: bits(word, 15, 8) as u8,
+        scale: bits(word, 7, 0) as u8,
+    }
+}
+
+/// Fields of `SetConvert`: the constants K0 to K5, nine raw bits each. The
+/// stage that uses a constant decides how its sign is read.
+#[must_use]
+pub const fn convert(word: u64) -> [u16; 6] {
+    [
+        bits(word, 53, 45) as u16,
+        bits(word, 44, 36) as u16,
+        bits(word, 35, 27) as u16,
+        bits(word, 26, 18) as u16,
+        bits(word, 17, 9) as u16,
+        bits(word, 8, 0) as u16,
+    ]
+}
+
+/// Fields of `SetPrimDepth`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PrimitiveDepth {
+    /// Integer part of the depth; the fraction is zero.
+    pub z: u16,
+    pub dz: u16,
+}
+
+/// Fields of `SetPrimDepth`.
+#[must_use]
+pub const fn primitive_depth(word: u64) -> PrimitiveDepth {
+    PrimitiveDepth {
+        z: bits(word, 31, 16) as u16,
+        dz: bits(word, 15, 0) as u16,
+    }
+}
+
+/// Fields of `SetPrimColor`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PrimitiveColor {
+    /// Lower bound of the level-of-detail value.
+    pub min_level: u8,
+    /// Combiner input; the level-of-detail stage does not use it.
+    pub lod_fraction: u8,
+    /// Red, green, blue, alpha.
+    pub color: [u8; 4],
+}
+
+/// Fields of `SetPrimColor`.
+#[must_use]
+pub const fn primitive_color(word: u64) -> PrimitiveColor {
+    PrimitiveColor {
+        min_level: bits(word, 47, 40) as u8,
+        lod_fraction: bits(word, 39, 32) as u8,
+        color: (word as u32).to_be_bytes(),
     }
 }

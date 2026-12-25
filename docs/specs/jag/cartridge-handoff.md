@@ -4,7 +4,7 @@ This spec is a staging document for #791, cut J1. The state it describes is made
 
 # Spec — jag/boot: cartridge header and hand-over state
 
-Behaviour spec written under the two-stage clean-room pipeline
+Behaviour spec written under the clean-room policy
 ([CLEAN-ROOM.md](../../process/CLEAN-ROOM.md)). It says what a Jaguar console ROM reads from a
 cartridge and what the machine looks like at the first cartridge instruction. The goal is an open
 console ROM that starts cartridges.
@@ -103,6 +103,9 @@ encrypted and unencrypted cartridges (official, \[2\] p. 32). No other value was
   which fits the size of the block in the two test images (observed).
 - The GPU also reads large parts of the rest of the cartridge during the check (observed), so a changed
   cartridge can fail with an intact block.
+- **A header that is `$FF` throughout** is the unencrypted test cartridge above. It names no width or entry. Both
+  Stubulator ROMs start such a program with `MEMCON1` = `$1865` and a jump to `$802000`, without reading the
+  header, if a controller button is held at power-on (read, Stubulator '93 and '94). An open ROM should do the same (U-2833).
 - How the block is computed is deliberately not described. **An open ROM does not run it**, and must not
   reject a cartridge because the block is missing, blank or wrong.
 - **Limit.** A few non-commercial cartridges carry a short block, 2 to 9 records, whose own GPU program is

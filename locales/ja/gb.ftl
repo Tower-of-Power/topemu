@@ -22,3 +22,6 @@ gb-mobile-phone-none = 未接続
 gb-mobile-phone-no-service = 接続済み、サービスなし
 # Context: Error when a linked session starts. The file has the wrong size.
 gb-mobile-memory-unreadable = Mobile Adapter GBのセーブファイルが壊れています。空のメモリで始めるには、ファイルを移動または削除してください。
+
+# Context: Console name in Game → Link consoles.
+gb-link-menu = ゲームボーイ

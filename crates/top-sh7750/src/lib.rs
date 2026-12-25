@@ -10,13 +10,18 @@
 //!
 //! # Status
 //!
-//! Skeleton. This crate is not in the workspace `members` list and has never
-//! been compiled. It holds the register model ([`regs`]), the exception model
-//! ([`exception`]), the instruction decode table ([`mod@decode`]), the
-//! register-only instruction effects ([`isa`]) and the on-chip register map
-//! ([`peripherals`]). There is no execution engine, no bus binding, no MMU,
-//! no cache and no FPU arithmetic yet; the next steps are listed at the end
-//! of this header.
+//! The whole chip as an exact interpreter ([`chip::Sh7750`]). A step counts the
+//! issue rates of the manual ([`timing`]); the caches have no lines
+//! ([`cache`]). [`cpu::Cpu::step`]
+//! runs the integer, transfer, branch, system control and FPU instructions
+//! with delay slots, exceptions and interrupt acceptance, against the
+//! [`bus::Bus`] trait; [`chip`] is the memory system behind it, with the
+//! address map, the TLBs ([`mmu`]) and the on-chip modules. The parts are the register model ([`regs`]), the
+//! exception model ([`exception`]), the decode table ([`mod@decode`]), the
+//! register-only effects ([`isa`]), the memory effects ([`mem`]) and the FPU
+//! arithmetic ([`fpu`]). [`peripherals`] is the on-chip register map; each
+//! block in it but the H-UDI has a module here. [`disasm`] prints
+//! instructions. The next steps are listed at the end of this header.
 //!
 //! # Overview
 //!
@@ -38,9 +43,9 @@
 //! WDT, RTC, TMU (three timers), BSC, DMAC (four channels), SCI, SCIF, INTC,
 //! UBC and H-UDI (**Official · \[2] §1 overview; high**).
 //!
-//! In the Dreamcast the core clock is 200 MHz, the bus clock 100 MHz and the
-//! peripheral clock 50 MHz (**\[3]; medium**: the exact rational from the
-//! console master oscillator belongs to the board crate, not here). The
+//! In the Dreamcast the core clock is 199.5 MHz, the bus clock half and the
+//! peripheral clock a quarter of it (**measured; medium**, U-5280: documents
+//! print 200, 100 and 50 MHz. The value belongs to the board crate, not here). The
 //! console runs the processor little-endian (**\[3]; high**); the endian is a
 //! pin-strapped property (**Official · \[2] §1; high**) and the core must take
 //! it as configuration.
@@ -157,23 +162,17 @@
 //!   with SR.FD.
 //! - U-5203 — the processor version register of the SH7091 and any
 //!   functional difference from the SH7750.
-//! - Instruction issue rates and latencies are not transcribed yet
-//!   ([`decode::Entry::issue`] is zero everywhere).
+//! - U-5205 — FPU denormal results and the vector instructions.
+//! - U-5206 — MACH after a saturated MAC.W or MAC.L.
+//! - U-5208 — the operand ranges that trap before the result is known.
+//! - U-5204 — which timing details a program can see.
+//! - U-5210 — details of the TLB replacement.
+//! - U-5211 — accesses that the manual does not define.
 //!
-//! # Next steps (in order)
+//! # Next steps
 //!
-//! 1. Transcribe the execution-cycle table of \[1] into `decode::Entry::issue`
-//!    and add the latency and instruction-group columns.
-//! 2. Tests for the register-only semantics in `isa` against the SH-2
-//!    crate's architectural vectors where the encodings coincide, then the
-//!    memory forms, branches, MAC and TAS.
-//! 3. Bus binding on `top-bus` and the P0–P4 address decode with the on-chip
-//!    register window.
-//! 4. Exception sequencing in an exact interpreter, then the FPU (IEEE 754
-//!    single and double with FPSCR cause/enable/flag handling), then the MMU
-//!    and the store queues, then TMU, INTC, DMAC and SCIF.
-//! 5. The cached interpreter and the recompilers are foundation work and stay
-//!    outside this crate's exact reference.
+//! The cached interpreter and the recompilers are foundation work and stay
+//! outside this crate's exact reference.
 //!
 //! # References
 //!
@@ -187,16 +186,59 @@
 //!    MMUCR), the cache chapter (CCR, QACR, store queues), exception and
 //!    interrupt controller chapters (INTEVT codes, ICR, IPRA–IPRC), BSC,
 //!    DMAC, CPG, RTC, TMU, SCI, SCIF and UBC chapters, and the register
-//!    address appendix.
+//!    address appendix. The on-chip modules and the interrupt order were read
+//!    in the Renesas edition R01UH0456EJ0702 (2013), chapters 9 to 11, 13 to
+//!    16, 18 and 20 and table 19.5.
 //! 3. Dreamcast research notes in this repository, `docs/research/dc/`.
+//! 4. "Renesas SH Instruction Set Summary",
+//!    <https://shared-ptr.com/sh_insns.html>: encodings, operations, exceptions
+//!    and issue rates of every SH family member. `tests/decode.rs` holds its
+//!    SH-4 encodings and checks the decode table word by word.
+//! 5. STMicroelectronics, *SH-4, ST40 System Architecture, Volume 1: System*
+//!    (ADCS 7153464G): the manual of a licensed SH-4. Its core modules (INTC,
+//!    TMU, RTC, CPG, WDT, SCIF, UBC) are those of the SH7750 with the same
+//!    register layout; its IRL pins have the opposite polarity and its DMAC is
+//!    a different block.
+
+#![no_std]
+#![forbid(unsafe_code)]
 #![allow(clippy::doc_markdown)]
 
+pub mod bsc;
+pub mod bus;
+pub mod cache;
+pub mod chip;
+pub mod cpg;
+pub mod cpu;
 pub mod decode;
+pub mod disasm;
+pub mod dmac;
 pub mod exception;
+pub mod fpu;
+pub mod geometry;
+pub mod intc;
 pub mod isa;
+pub mod mem;
+pub mod mmu;
 pub mod peripherals;
+pub mod port;
 pub mod regs;
+pub mod rtc;
+pub mod sci;
+pub mod scif;
+pub mod timing;
+pub mod tmu;
+pub mod ubc;
 
+pub use bus::{Bus, CacheOp, Fault};
+pub use chip::{External, OnChip, Sh7750};
+pub use cpu::{Cpu, Event};
 pub use decode::{Entry, Op, decode};
+pub use disasm::{Disassembly, FpuMode};
+pub use dmac::Dmac;
 pub use exception::{Exception, Interrupt, Vector};
+pub use intc::Intc;
 pub use regs::Registers;
+pub use scif::Scif;
+pub use tmu::Tmu;
+pub use ubc::Ubc;

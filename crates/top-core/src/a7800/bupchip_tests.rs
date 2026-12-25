@@ -66,8 +66,10 @@ fn config(region: A7800TimingProfile, mapper: Mapper) -> Config {
 fn board(region: A7800TimingProfile, music: Option<&Music>) -> System<A7800> {
     let len = BiosRole::for_region(region).image_len();
     let base = u16::MAX - u16::try_from(len - 1).unwrap();
-    let mut program = vec![0xa9, PLAY, 0x8d, 7, 0x80, 0x8d, 7, 0x80, 0x4c];
-    program.extend((base + 8).to_le_bytes());
+    // MARIA on, or the whole address space decodes as a 2600.
+    let mut program = vec![0xa9, 2, 0x85, 1];
+    program.extend([0xa9, PLAY, 0x8d, 7, 0x80, 0x8d, 7, 0x80, 0x4c]);
+    program.extend((base + 12).to_le_bytes());
     let mut image = vec![0xea; len];
     image[..program.len()].copy_from_slice(&program);
     image[len - 4..len - 2].copy_from_slice(&base.to_le_bytes());
@@ -156,7 +158,7 @@ fn batched_and_observed_runs_agree() {
     let mut fast = board(A7800TimingProfile::Ntsc, Some(&music));
     let mut exact = board(A7800TimingProfile::Ntsc, Some(&music));
     let (mut a, mut b) = (Pcm::default(), Pcm::default());
-    for end in [1, 25_001, 77_777, 200_000, 400_003] {
+    for end in [1, 25_001, 77_777, 200_000, 400_003, 2_000_011] {
         let end = Time::a7800(end);
         fast.a7800_run_until_av(end, &mut a).unwrap();
         exact
@@ -212,7 +214,7 @@ fn music_needs_the_souper_board() {
     config.cartridge.window = Window::Unclaimed;
     let refused = A7800::power_on_expanded(
         config,
-        &[ROM; 0x8000],
+        &vec![ROM; 0x8000],
         Bios::synthetic(&[0xea; 4096]),
         NonZeroU64::MIN,
         None,

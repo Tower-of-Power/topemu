@@ -16,6 +16,9 @@ pub(crate) const DIVIDE_CYCLES: u32 = 36;
 /// Cache control bit 2: tag test mode (note 11).
 const BCC_TAG_TEST: u32 = 1 << 2;
 
+/// Cache control bits 9..8: instruction cache refill size (note 10).
+const BCC_REFILL_SIZE: u32 = 3 << 8;
+
 /// Cache control bit 11: instruction cache enabled (note 10).
 const BCC_CACHE_ENABLE: u32 = 1 << 11;
 
@@ -70,7 +73,10 @@ pub trait Bus {
     /// Returns [`BusFault`] when nothing answers at `address`.
     fn load(&mut self, address: u32, width: Width) -> Result<u32, BusFault>;
 
-    /// Writes the low bits of `value` at an aligned `address`.
+    /// Writes a value of `width` at an aligned `address`. `value` is the
+    /// whole source register, not shifted and not masked: this core drives
+    /// all 32 bits during a byte or halfword store, and some devices latch
+    /// them all (note 14). Memory takes the low bits.
     ///
     /// # Errors
     /// Returns [`BusFault`] when nothing answers at `address`.
@@ -126,7 +132,6 @@ pub struct Step {
 struct Fault {
     code: Excode,
     bad_address: Option<u32>,
-    coprocessor: u8,
 }
 
 impl Fault {
@@ -134,7 +139,6 @@ impl Fault {
         Self {
             code,
             bad_address: None,
-            coprocessor: 0,
         }
     }
 
@@ -142,15 +146,6 @@ impl Fault {
         Self {
             code,
             bad_address: Some(address),
-            coprocessor: 0,
-        }
-    }
-
-    const fn unusable(coprocessor: u8) -> Self {
-        Self {
-            code: Excode::CoprocessorUnusable,
-            bad_address: None,
-            coprocessor,
         }
     }
 }
@@ -241,6 +236,82 @@ impl Cpu {
         Ok(())
     }
 
+    /// Continues at `address`, as a debugger or a program loader asks. A
+    /// pending branch is dropped; a load in flight still lands.
+    pub fn set_pc(&mut self, address: u32) {
+        self.s.pc = address;
+        self.s.next_pc = address.wrapping_add(4);
+        self.s.slot = false;
+        self.s.slot_taken = false;
+    }
+
+    /// Whether the next instruction is in a delay slot, and whether the branch
+    /// before it was taken.
+    #[must_use]
+    pub const fn delay_slot(&self) -> Option<bool> {
+        if self.s.slot {
+            Some(self.s.slot_taken)
+        } else {
+            None
+        }
+    }
+
+    /// The load that the next instruction does not see yet (note 3).
+    #[must_use]
+    pub const fn load_in_flight(&self) -> Option<Load> {
+        self.s.load
+    }
+
+    /// Cycles until the multiply and divide unit is free (note 6).
+    #[must_use]
+    pub const fn multiply_cycles_left(&self) -> u32 {
+        self.s.muldiv_left
+    }
+
+    /// The cache control word (note 10).
+    #[must_use]
+    pub const fn cache_control(&self) -> u32 {
+        self.s.bcc
+    }
+
+    /// The word that a fetch from `address` finds in the instruction cache.
+    /// `None` if the fetch goes to the bus.
+    #[must_use]
+    pub fn cached_word(&self, address: u32) -> Option<u32> {
+        if icache::cached(address) && self.s.bcc & BCC_CACHE_ENABLE != 0 {
+            self.s.cache.lookup(address)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the next step enters the interrupt handler with the interrupt
+    /// line at `line` (note 7).
+    #[must_use]
+    pub const fn takes_interrupt(&self, line: bool) -> bool {
+        cop0::interrupt_pending_at(&self.s, line)
+    }
+
+    /// Replaces a general register, for a debugger. A load on its way to the
+    /// register is dropped. Register 0 stays zero.
+    pub fn set_register(&mut self, index: u8, value: u32) {
+        if self.s.load.is_some_and(|load| load.reg == index & 31) {
+            self.s.load = None;
+        }
+        self.set_reg(index, value);
+    }
+
+    /// Replaces `HI` and `LO`, for a debugger.
+    pub const fn set_hi_lo(&mut self, hi: u32, lo: u32) {
+        self.s.hi = hi;
+        self.s.lo = lo;
+    }
+
+    /// Writes a coprocessor-0 register as `MTC0` would, for a debugger.
+    pub const fn set_cop0(&mut self, index: u8, value: u32) {
+        cop0::write(&mut self.s, index, value);
+    }
+
     /// Sets the level of the external interrupt line (`CAUSE` bit 10).
     pub fn set_irq(&mut self, asserted: bool) {
         self.s.irq_line = asserted;
@@ -259,6 +330,12 @@ impl Cpu {
             Ok(word) => word,
             Err(fault) => {
                 self.retire_load(pending, None);
+                // An interrupt has priority over a failed fetch (note 8).
+                let fault = if cop0::interrupt_pending(&self.s) {
+                    Fault::new(Excode::Interrupt)
+                } else {
+                    fault
+                };
                 return self.raise(fault, at, self.s.next_pc, 1);
             }
         };
@@ -324,10 +401,12 @@ impl Cpu {
     }
 
     /// Note 8. `resume` is where execution would have continued after a
-    /// delay slot; it is recorded in `TAR`.
+    /// delay slot; after a taken branch it is recorded in `TAR`.
     fn raise(&mut self, fault: Fault, at: At, resume: u32, cycles: u32) -> Step {
         let epc = if at.in_slot {
-            self.s.tar = resume;
+            if at.taken {
+                self.s.tar = resume;
+            }
             at.pc.wrapping_sub(4)
         } else {
             at.pc
@@ -336,7 +415,7 @@ impl Cpu {
         self.s.cause = cop0::cause_on_entry(
             self.s.cause,
             fault.code,
-            fault.coprocessor,
+            Word(at.word),
             at.in_slot,
             at.taken,
         );
@@ -386,7 +465,10 @@ impl Cpu {
         self.s.cache.claim(pc);
         self.s.cache.fill(pc, first);
         let mut address = pc.wrapping_add(4);
-        while address & 0xf != 0 {
+        // A two-word refill shortens only a miss on the first word.
+        let short = self.s.bcc & BCC_REFILL_SIZE == 0 && pc % 16 == 0;
+        let end = if short { 8 } else { 0 };
+        while address & 0xf != end {
             let Ok(word) = bus.fetch(address) else {
                 break;
             };
@@ -407,8 +489,13 @@ impl Cpu {
     fn load<B: Bus>(&self, bus: &mut B, address: u32, width: Width) -> Result<u32, Fault> {
         self.check(address, width.alignment(), Excode::AddressLoad)?;
         if self.isolated() {
-            // Note 11: the stored cache word, whatever its tag (U-4504).
-            return Ok((self.s.cache.peek(address) >> ((address & 3) * 8)) & width.mask());
+            // Note 11; sub-word reads are U-4504.
+            let word = if self.s.bcc & BCC_TAG_TEST != 0 {
+                self.s.cache.read_tag(address)
+            } else {
+                self.s.cache.peek(address)
+            };
+            return Ok((word >> ((address & 3) * 8)) & width.mask());
         }
         if address == CACHE_CONTROL {
             return Ok(self.s.bcc);
@@ -435,7 +522,7 @@ impl Cpu {
             self.s.bcc = value;
             return Ok(());
         }
-        bus.store(address, width, value & width.mask())
+        bus.store(address, width, value)
             .map_err(|_| Fault::new(Excode::BusData))
     }
 
@@ -458,7 +545,7 @@ impl Cpu {
     /// Note 11 (U-4504).
     fn isolated_store(&mut self, address: u32, value: u32, mask: u32) {
         if self.s.bcc & BCC_TAG_TEST != 0 {
-            self.s.cache.invalidate(address);
+            self.s.cache.write_tag(address, value);
         } else {
             self.s.cache.poke(address, value, mask);
         }
@@ -475,13 +562,18 @@ impl Cpu {
         let word = Word(at.word);
         match op.class() {
             Class::Arithmetic => self.arithmetic(op, word),
-            Class::Control => Ok(self.control(op, word, at.pc)),
+            Class::Control => {
+                if matches!(op, Op::Bc2f | Op::Bc2t) {
+                    self.require_cop2()?;
+                }
+                Ok(self.control(op, word))
+            }
             Class::Memory => self.memory(bus, cop2, op, word, pending),
             Class::Coprocessor => self.coprocessor(cop2, op, word),
             Class::Trap => Err(match op {
                 Op::Syscall => Fault::new(Excode::Syscall),
                 Op::Break => Fault::new(Excode::Breakpoint),
-                Op::CoprocessorUnusable(number) => Fault::unusable(number),
+                Op::CoprocessorUnusable(_) => Fault::new(Excode::CoprocessorUnusable),
                 _ => Fault::new(Excode::Reserved),
             }),
         }
@@ -537,12 +629,13 @@ impl Cpu {
         self.s.muldiv_left = cycles;
     }
 
-    /// Note 2. Runs with `pc` already at the delay slot.
-    fn control(&mut self, op: Op, word: Word, pc: u32) -> Effect {
+    /// Note 2. Runs with `pc` already at the next instruction, which is the
+    /// delay slot, or the first target when this branch is in a delay slot.
+    fn control(&mut self, op: Op, word: Word) -> Effect {
         let rs = self.reg(word.rs());
         let rt = self.reg(word.rt());
-        let slot = pc.wrapping_add(4);
-        let link = pc.wrapping_add(8);
+        let slot = self.s.pc;
+        let link = self.s.next_pc;
         let relative = slot.wrapping_add(word.simm() << 2);
         let absolute = (slot & 0xf000_0000) | (word.target() << 2);
         let negative = (rs as i32) < 0;
@@ -564,6 +657,9 @@ impl Cpu {
             Op::Bgtz => (!negative && rs != 0, relative),
             Op::Bltz => (negative, relative),
             Op::Bgez => (!negative, relative),
+            // The condition is always false.
+            Op::Bc2f => (true, relative),
+            Op::Bc2t => (false, relative),
             Op::Bltzal => {
                 effect.write = Some((31, link));
                 (negative, relative)
@@ -652,7 +748,10 @@ impl Cpu {
         let mut effect = Effect::default();
         match op {
             Op::Mfc0 => {
-                self.require_cop0()?;
+                // Registers 16 to 31 answer in every mode (note 12).
+                if rd < 16 {
+                    self.require_cop0()?;
+                }
                 let read = cop0::read(&self.s, rd).ok_or(Fault::new(Excode::Reserved))?;
                 effect.load = Some(Load::new(rt, read));
             }
@@ -692,7 +791,7 @@ impl Cpu {
         if self.s.sr & cop0::SR_KUC == 0 || self.s.sr & cop0::SR_CU0 != 0 {
             Ok(())
         } else {
-            Err(Fault::unusable(0))
+            Err(Fault::new(Excode::CoprocessorUnusable))
         }
     }
 
@@ -700,7 +799,7 @@ impl Cpu {
         if self.s.sr & cop0::SR_CU2 != 0 {
             Ok(())
         } else {
-            Err(Fault::unusable(2))
+            Err(Fault::new(Excode::CoprocessorUnusable))
         }
     }
 }
@@ -776,12 +875,9 @@ fn divide_signed(rs: u32, rt: u32) -> (u32, u32) {
 }
 
 /// Note 6: quotient and remainder of the unsigned divide.
-const fn divide_unsigned(rs: u32, rt: u32) -> (u32, u32) {
-    if rt == 0 {
-        (u32::MAX, rs)
-    } else {
-        (rs / rt, rs % rt)
-    }
+fn divide_unsigned(rs: u32, rt: u32) -> (u32, u32) {
+    rs.checked_div(rt)
+        .map_or((u32::MAX, rs), |quotient| (quotient, rs % rt))
 }
 
 /// Note 4: the register value after `LWL` or `LWR`.

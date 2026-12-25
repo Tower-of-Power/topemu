@@ -1,0 +1,8 @@
+family vb nintendo.vb layout=Gamecom recording=vb disc=vb
+files vb data/Saves/vb-<key>.sav data/States/vb-<key>.slot1.state
+system nintendo.vb "Nintendo - Virtual Boy" "Virtual Boy" VB d85464 catalog
+page nintendo.vb shader.nintendo.vb layout=Gamecom console=- controls=- enhanced-psg=false
+options nintendo.vb vb.3d=left vb.swap_eyes=off vb.tint=red vb.auto_colour=off vb.packs=on shader=off
+bios nintendo.vb
+play vb cheats=None advance=field
+sample vb a.vb 1024 00

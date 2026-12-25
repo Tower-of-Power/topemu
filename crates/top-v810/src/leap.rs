@@ -2,8 +2,8 @@
 //! Whole instructions in one call, for a board with nothing else to do.
 
 use crate::{
-    Bus, Cpu, Halt, Op, Path, Phase, Space, Width, WordBus, bus::Use, cache::halfword, decode,
-    instruction_len, psw, state::Frame,
+    Bus, Core, Halt, Op, Path, Phase, Profile, Space, Width, WordBus, bus::Use, cache::halfword,
+    decode_as, instruction_len, psw, state::Frame,
 };
 
 /// Longest wait [`Memory::access`] may report.
@@ -23,7 +23,7 @@ const LENGTHS: [u8; 64] = {
     lengths
 };
 
-/// What [`Cpu::leap`] ran.
+/// What [`Core::leap`] ran.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Leap {
     pub clocks: u32,
@@ -43,9 +43,9 @@ pub trait Memory: Bus {
     fn access(&mut self, address: u32, width: Width, write: Option<u32>) -> (u32, u8);
 }
 
-impl Cpu {
+impl<P: Profile> Core<P> {
     /// Run instructions that touch only [`Memory`], while each is sure to
-    /// retire within `limit` clocks. The state is the one [`Cpu::advance`]
+    /// retire within `limit` clocks. The state is the one [`Core::advance`]
     /// reaches at that edge. The input pins must hold.
     pub fn leap(&mut self, bus: &mut impl Memory, limit: u32) -> Leap {
         let mut run = Leap::default();
@@ -82,7 +82,7 @@ impl Cpu {
                 tail = word;
             }
             run.issued = true;
-            let instruction = decode(first, tail);
+            let instruction = decode_as::<P>(first, tail);
             let op = instruction.op;
             let form = op.form();
             self.s.frame.first = first;
@@ -90,6 +90,8 @@ impl Cpu {
             let longest = match form.path {
                 Path::Load | Path::Store => Some(LONGEST_DATA),
                 Path::Branch | Path::Redirect => Some(LONGEST_BRANCH),
+                // They change what may interrupt the next instruction.
+                Path::Simple if P::NINTENDO && matches!(op, Op::Cli | Op::Sei) => None,
                 Path::Simple => (!matches!(
                     op,
                     Op::IllegalShort | Op::IllegalLong | Op::Trap | Op::Reti | Op::Halt

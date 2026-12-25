@@ -1326,6 +1326,34 @@ board_case!(
 );
 
 board_case!(
+    mapper_250_registers_read_the_address_bus,
+    (250, 0, 16, 16, 0, 0),
+    |cart| {
+        for (index, bank) in (0u16..).zip([2u16, 4, 6, 7, 8, 9, 5, 6]) {
+            write(cart, 0x8000 | index, 0xff);
+            write(cart, 0x8400 | bank, 0xff);
+        }
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        assert_eq!(chr_page(cart, 0x0c00), Some(5));
+        assert_eq!(chr_page(cart, 0x1c00), Some(9));
+        write(cart, 0xa001, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        write(cart, 0xa000, 0xff);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        // Latch 1, reload, enable: the second line asks.
+        write(cart, 0xc001, 0);
+        write(cart, 0xc400, 0);
+        write(cart, 0xe400, 0);
+        clock_a12(cart);
+        assert!(!cart.irq_asserted());
+        clock_a12(cart);
+        assert!(cart.irq_asserted());
+        write(cart, 0xe0ff, 0);
+        assert!(!cart.irq_asserted());
+    }
+);
+
+board_case!(
     mapper_132_txc_adder_and_banks,
     (132, 0, 4, 4, 0, 0),
     |cart| {
@@ -2484,8 +2512,8 @@ board_case!(
             write(cart, 0x8000, index);
             write(cart, 0xa000, value);
         }
-        // Odd addresses and $C000 have no register.
-        for addr in [0x8001, 0xa001, 0xc000, 0xe001] {
+        // Odd addresses have no register.
+        for addr in [0x8001, 0xa001, 0xc001, 0xe001] {
             write(cart, addr, 1);
         }
         assert_prg_pages(cart, [5, 6, 14, 15]);
@@ -2497,6 +2525,29 @@ board_case!(
         assert_eq!(cart.mirroring(), Mirroring::Vertical);
         write(cart, 0xe000, 1);
         assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+    }
+);
+
+board_case!(
+    mapper_112_chr_bank_extension,
+    (112, 0, 8, 64, 0, 0),
+    |cart| {
+        let low = [10, 20, 30, 31, 32, 33];
+        for (index, value) in (2..).zip(low) {
+            write(cart, 0x8000, index);
+            write(cart, 0xa000, value);
+        }
+        let chr = [0, 0x800, 0x1000, 0x1400, 0x1800, 0x1c00];
+        // Each upper bit reaches one 1 KiB window. The lower bits do nothing.
+        for (value, window) in [(0x1f, 2), (0x20, 3), (0x40, 4), (0x80, 5)] {
+            write(cart, 0xdffe, value);
+            let NesBoard::Tier2(board) = &*cart else {
+                panic!("mapper 112 is a tier-2 board");
+            };
+            let mut pages = low.map(u16::from);
+            pages[window] += 256;
+            assert_eq!(chr.map(|addr| board.mapped_chr_page(addr)), pages.map(Some));
+        }
     }
 );
 
@@ -2513,6 +2564,12 @@ board_case!(
     |cart| {
         mmc3_banks(cart, [2, 4, 0x86, 7, 8, 9, 5, 6]);
         assert_prg_pages(cart, [5, 6, 62, 63]);
+        // All MMC3 CHR bank bits count at power-on and after a write to $6001.
+        assert_eq!(first_chr_page(cart), Some(2));
+        ga23c(cart, [0, 0, 0, 0]);
+        assert_eq!(first_chr_page(cart), Some(0));
+        write(cart, 0x6001, 0);
+        assert_eq!(first_chr_page(cart), Some(2));
         // 128 KiB PRG-ROM at 640 KiB, and 128 KiB CHR-ROM at 384 KiB.
         ga23c(cart, [0x80, 0x50, 0x1e, 0x30]);
         assert_prg_pages(cart, [85, 86, 94, 95]);
@@ -2540,6 +2597,7 @@ board_case!(
         assert_prg_pages(cart, [21, 22, 30, 31]);
         cart.reset_m2_only();
         assert_prg_pages(cart, [5, 6, 62, 63]);
+        assert_eq!(first_chr_page(cart), Some(2));
         write(cart, 0x6000, 0);
         write(cart, 0x6000, 0x40);
         assert_prg_pages(cart, [69, 70, 126, 127]);
@@ -2603,6 +2661,23 @@ board_case!(
             write(cart, data, mode + 10);
             assert_prg(cart, 0x8001, mode + 10);
         }
+    }
+);
+
+board_case!(
+    mapper_215_mode_4_interrupt_registers,
+    (215, 0, 16, 32, 0, 0),
+    |cart| {
+        write(cart, 0x5007, 4);
+        // $C001 is the latch and $A001 the reload.
+        write(cart, 0xc001, 2);
+        write(cart, 0xa001, 0);
+        write(cart, 0xe001, 0);
+        let requests = [(); 3].map(|()| {
+            clock_a12(cart);
+            cart.irq_asserted()
+        });
+        assert_eq!(requests, [false, false, true]);
     }
 );
 
@@ -4574,5 +4649,126 @@ board_case!(
         assert_eq!(cart.peek_ppu(0x0123, &ciram), 0xa2);
         write(cart, 0x5200, 1);
         assert_eq!(cart.peek_ppu(0x0123, &ciram), 0xa1);
+    }
+);
+
+board_case!(
+    mapper_012_chr_a18_for_each_pattern_table,
+    (12, 0, 16, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        write(cart, 0x4132, 0xef);
+        assert_eq!(chr_page(cart, 0), Some(258));
+        assert_eq!(chr_page(cart, 0x1000), Some(6));
+        write(cart, 0x4032, 0);
+        write(cart, 0x5fff, 0x10);
+        assert_eq!(chr_page(cart, 0), Some(2));
+        assert_eq!(chr_page(cart, 0x1000), Some(262));
+        // The inversion bit does not move the latch.
+        write(cart, 0x8000, 0x80);
+        assert_eq!(chr_page(cart, 0), Some(6));
+        assert_eq!(chr_page(cart, 0x1000), Some(258));
+        assert_eq!(
+            cart.peek_cpu(0x4132, 0),
+            CpuReadResult::Partial { value: 0, mask: 1 }
+        );
+        assert_eq!(cart.peek_cpu(0x4032, 0), CpuReadResult::OpenBus);
+    }
+);
+
+board_case!(
+    mapper_187_nrom_override_and_split_chr,
+    (187, 0, 16, 64, 0, 0),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 6, 7, 8, 9, 5, 6]);
+        assert_eq!(chr_page(cart, 0), Some(2));
+        assert_eq!(chr_page(cart, 0x1000), Some(262));
+        write(cart, 0x5000, 0x16);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        write(cart, 0x5ffe, 0x96);
+        assert_prg_pages(cart, [22, 23, 22, 23]);
+        write(cart, 0x5000, 0xb6);
+        assert_prg_pages(cart, [20, 21, 22, 23]);
+        write(cart, 0x5001, 0);
+        assert_prg_pages(cart, [20, 21, 22, 23]);
+        assert_eq!(
+            cart.peek_cpu(0x5abc, 0),
+            CpuReadResult::Partial {
+                value: 0x80,
+                mask: 0x80
+            }
+        );
+    }
+);
+
+board_case!(
+    mapper_191_outer_latch_and_chr_ram,
+    (191, 1, 16, 32, 0, 5),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 0x86, 7, 8, 9, 5, 6]);
+        for (value, pages) in (0..).zip([[24, 25], [26, 27], [28, 29], [30, 31]]) {
+            write(cart, 0x9faa, value);
+            assert_prg_pages(cart, [5, 6, pages[0], pages[1]]);
+            let ram = value == 3;
+            assert_eq!(chr_page(cart, 0), Some(if ram { 2 } else { 130 }));
+            assert_eq!(chr_page(cart, 0x1000), Some(if ram { 256 } else { 134 }));
+        }
+        write(cart, 0x90ab, 0);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+    }
+);
+
+board_case!(
+    mapper_191_submapper_0_has_no_latch,
+    (191, 0, 16, 16, 0, 5),
+    |cart| {
+        mmc3_banks(cart, [2, 4, 0x87, 7, 8, 9, 5, 6]);
+        write(cart, 0x90aa, 1);
+        assert_prg_pages(cart, [5, 6, 30, 31]);
+        assert_eq!(chr_page(cart, 0), Some(2));
+        assert_eq!(chr_page(cart, 0x1000), Some(129));
+    }
+);
+
+board_case!(
+    mapper_194_two_chr_ram_banks,
+    (194, 0, 16, 32, 7, 5),
+    |cart| {
+        let mut ciram = CIRAM;
+        mmc3_banks(cart, [0, 2, 1, 0, 3, 4, 5, 6]);
+        cart.write_ppu(0x0000, 0xd0, &mut ciram, 0);
+        cart.write_ppu(0x0400, 0xd1, &mut ciram, 0);
+        cart.write_ppu(0x0800, 0xd2, &mut ciram, 0);
+        assert_eq!(cart.peek_ppu(0x1000, &ciram), 0xd1);
+        assert_eq!(cart.peek_ppu(0x1400, &ciram), 0xd0);
+        assert_eq!(cart.peek_ppu(0x0800, &ciram), 2);
+        assert_eq!(cart.peek_ppu(0x1800, &ciram), 3);
+    }
+);
+
+board_case!(
+    mapper_245_chr_register_selects_the_prg_half,
+    (245, 0, 64, 0, 0x70, 7),
+    |cart| {
+        mmc3_banks(cart, [2, 2, 0, 0, 0, 0, 5, 6]);
+        assert_prg_pages(cart, [69, 70, 126, 127]);
+        // With the inversion bit, registers 2 to 5 drive the line.
+        write(cart, 0x8000, 0x80);
+        assert_prg_pages(cart, [5, 6, 62, 63]);
+        assert_eq!(chr_page(cart, 0x0c00), Some(3));
+        assert_eq!(chr_page(cart, 0x1c00), Some(7));
+        // The IRQ counter gets no clock.
+        write(cart, 0xc000, 0);
+        write(cart, 0xc001, 0);
+        write(cart, 0xe001, 0);
+        for _ in 0..4 {
+            cart.observe_ppu_addr(0, 0);
+            for cycle in 0..8 {
+                cart.tick_m2(cycle);
+            }
+            cart.observe_ppu_addr(0x1000, 0);
+        }
+        assert!(!cart.irq_asserted());
     }
 );

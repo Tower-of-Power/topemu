@@ -513,7 +513,7 @@
 //! 12. caitsith2 and Near, [NEC DSP dump provenance and digest catalogue](https://caitsith2.com/snes/dsp/),
 //!     and Near, [higan firmware documentation](https://bsnes.org/higan/firmware/).
 //!
-//! Stage 1 author is gpt-6.2-sol and is excluded from implementing #924.
+//! Stage 1 author is gpt-6.2-sol, who may also implement #924.
 //! Research used source inspection at the pinned revisions. The comparison
 //! profiles are stock clocks and board settings, LLE with valid firmware,
 //! debugger off except when comparing step semantics, zero-filled configurable

@@ -45,38 +45,67 @@
 //! 2. Writing a timer register writes the latch. The counter is loaded
 //!    from the latch on underflow, on a `LOAD` strobe, and on a write to
 //!    the high byte while the timer is stopped. In one-shot mode a write
-//!    to the high byte also starts the timer. (Official \[1].)
+//!    to the high byte always loads the counter and starts the timer.
+//!    (Official \[1].) An underflow is the count after zero, so a latch of
+//!    `n` gives a period of `n + 1`; the manual says "counts down past 0".
 //! 3. Timer B can count `E` clocks, `CNT` pulses, timer A underflows, or
 //!    timer A underflows while `CNT` is high. (Official \[1].)
 //! 4. The event counter is binary, not BCD as in the 6526. Reading the
 //!    high byte latches all three bytes until the low byte is read;
-//!    writing the high byte stops the counter until the low byte is
-//!    written. With `ALARM` set in `CRB`, writes go to the alarm.
+//!    writing the middle or the high byte stops the counter until the low
+//!    byte is written. With `ALARM` set in `CRB`, writes go to the alarm.
 //!    (Official \[1].)
 //! 5. Reading `ICR` returns the pending sources with bit 7 set when an
 //!    enabled source is pending, and clears them. Writing sets or clears
 //!    mask bits according to bit 7. (Official \[1].)
-//! 6. The chip is accessed synchronously to the `E` clock, so a
-//!    processor access is stretched until the right `E` phase. The
-//!    stretch on the 68EC020 bus is part of `U-4908`.
+//! 6. With `PBON` set the timer drives its port B pin (6 for A, 7 for B)
+//!    whatever the direction bit says: either a pulse one clock long at
+//!    each underflow or a level that toggles, which starting the timer
+//!    sets high. (Official \[1].)
+//! 7. The serial register sends and receives the most significant bit
+//!    first. Input shifts on the rising edge of `CNT`. Output changes `CNT`
+//!    at every timer A underflow, puts a new bit on `SP` at the falling
+//!    edge, and requests an interrupt after the eighth rising edge; a byte
+//!    written before that follows without a gap. Both outputs are open
+//!    drain. (Official \[1].)
+//! 8. The chip is accessed synchronously to the `E` clock, so a
+//!    processor access is stretched until the right `E` phase. It takes
+//!    48 to 86 crystal periods when it starts on a processor clock, and two
+//!    accesses in a row are 80 apart. [`access`] has the model, which
+//!    rests on one emulator (`U-4964`).
 //!
 //! # Known unknowns
 //!
 //! - `U-4904`: port bit wiring on the console board and whether both
 //!   units are discrete parts.
+//! - `U-4961`: behaviour at the level of single clocks that the manual
+//!   leaves open. Here every register write acts at once.
+//! - `U-4964`: the `E` phases of an access on this board.
+//!
+//! The `PC` handshake output is not modelled: the console has no parallel
+//! port to use it.
 //!
 //! # References
 //!
 //! - \[1] Commodore-Amiga, *Amiga Hardware Reference Manual*, 3rd
 //!   edition, appendix F "8520 Complex Interface Adapters", and chapter 8.
+//! - \[2] `WinUAE`, `cia.cpp:113-121` (phases), `cia.cpp:775-793` and
+//!   `cia.cpp:2503-2575` (waits), `cfgfile.cpp:9978-9985` (CD32 preset), at the
+//!   revision pinned in `docs/research/cd32/references.md`.
 //!
-//! Research provenance: the manufacturer manual only; no emulator source
-//! was consulted for this crate.
+//! Research provenance: the manufacturer manual; `WinUAE` was read for quirk
+//! 8 only.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 use top_state::pod_struct;
+
+#[cfg(test)]
+mod tests;
+
+pub mod access;
+mod run;
 
 /// Control A and B: timer running.
 pub const CR_START: u8 = 0x01;
@@ -224,7 +253,7 @@ pub struct CiaState {
     pub tod_latch: u32,
     /// A read of the high byte closed the read latch (quirk 4).
     pub tod_latched: bool,
-    /// A write to the high byte stopped the counter (quirk 4).
+    /// A write to an upper byte stopped the counter (quirk 4).
     pub tod_stopped: bool,
     /// Serial data register.
     pub serial: u8,
@@ -234,7 +263,60 @@ pub struct CiaState {
     pub pending: u8,
     /// Interrupt mask.
     pub mask: u8,
+    /// Toggle output of each timer (quirk 6).
+    pub toggle: [bool; 2],
+    /// Pulse output of each timer, high for the clock of an underflow.
+    pub pulse: [bool; 2],
+    /// Serial shift register.
+    pub shift: u8,
+    /// Serial output progress.
+    pub output: SerialOutput,
+    /// Levels of the serial pins.
+    pub lines: SerialLines,
 }
+
+/// Progress of the serial output (quirk 7).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SerialOutput {
+    /// A byte is being shifted out.
+    pub busy: bool,
+    /// A further byte waits in the data register.
+    pub queued: bool,
+}
+
+pod_struct!(SerialOutput {
+    1 => busy: bool,
+    2 => queued: bool,
+});
+
+impl SerialOutput {
+    /// The state after reset.
+    pub const RESET: Self = Self {
+        busy: false,
+        queued: false,
+    };
+}
+
+impl Default for SerialOutput {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
+/// The `CNT` and `SP` pins. `true` is high; an open-drain output that is
+/// high leaves the line to the other side.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SerialLines {
+    /// `CNT` as the outside drives it, then as this chip drives it.
+    pub count: [bool; 2],
+    /// `SP` as the outside drives it, then as this chip drives it.
+    pub data: [bool; 2],
+}
+
+pod_struct!(SerialLines {
+    1 => count: [bool; 2],
+    2 => data: [bool; 2],
+});
 
 pod_struct!(CiaState {
     1 => port: [u8; 2],
@@ -251,6 +333,11 @@ pod_struct!(CiaState {
     12 => serial_bits: u8 => 0..9,
     13 => pending: u8 => 0..0x20,
     14 => mask: u8 => 0..0x20,
+    15 => toggle: [bool; 2],
+    16 => pulse: [bool; 2],
+    17 => shift: u8,
+    18 => output: SerialOutput,
+    19 => lines: SerialLines,
 });
 
 impl CiaState {
@@ -273,16 +360,44 @@ impl CiaState {
             serial_bits: 0,
             pending: 0,
             mask: 0,
+            toggle: [false; 2],
+            pulse: [false; 2],
+            shift: 0,
+            output: SerialOutput {
+                busy: false,
+                queued: false,
+            },
+            lines: SerialLines {
+                count: [true; 2],
+                data: [true, false],
+            },
         }
     }
 
     /// The level the unit drives on port `index` pins, given the levels
     /// `external` that the board applies to the pins set as inputs
-    /// (quirk 1).
+    /// (quirk 1). Timer outputs replace port B pins (quirk 6).
     #[must_use]
     pub const fn pins(&self, index: usize, external: u8) -> u8 {
         let direction = self.direction[index & 1];
-        (self.port[index & 1] & direction) | (external & !direction)
+        let mut pins = (self.port[index & 1] & direction) | (external & !direction);
+        if index & 1 == 1 {
+            let mut timer = 0;
+            while timer < 2 {
+                let control = self.control[timer];
+                if control & CR_PBON != 0 {
+                    let level = if control & CR_OUTMODE == 0 {
+                        self.pulse[timer]
+                    } else {
+                        self.toggle[timer]
+                    };
+                    let bit = 0x40 << timer;
+                    pins = if level { pins | bit } else { pins & !bit };
+                }
+                timer += 1;
+            }
+        }
+        pins
     }
 
     /// True when the interrupt output is asserted.

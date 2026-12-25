@@ -9,22 +9,28 @@
 extern crate std;
 
 use alloc::{vec, vec::Vec};
-use core::{cell::RefCell, num::NonZeroU64};
+use core::{
+    cell::{Cell, RefCell},
+    num::NonZeroU64,
+};
 
 use top_bus::av::{AudioSink, PcmBatch};
+use top_dspp::DsppObserver;
 use top_madam::ccb_flags;
 use top_state::xxh64;
 use top_time::Time;
 
 use super::{
-    Tdo, TdoConfig, TdoController, TdoExecutionProfile, TdoFirmware, TdoProfile, TdoVideoArena,
-    debug::{Access, Cpu, Debugger, Error, Phase, Rule, Space, Step},
+    Tdo, TdoCelSpeed, TdoConfig, TdoController, TdoExecutionProfile, TdoFaultProbe, TdoFirmware,
+    TdoMachine, TdoProfile, TdoVideoArena,
+    audio_tests::{AudioDmaTrace, load_dspp_program},
+    debug::{Access, Cpu, Debugger, Error, Phase, Rule, Space, Step, Tap},
     machine::play,
     prelude::*,
-    tests::{file_bytes, positional_bytes, run_to, tamper},
+    tests::{file_bytes, positional_bytes, run_faults_to, run_to, tamper},
     video_tests::{DotLog, ROM_ENTER_DRAM, build_rom, install_rich_vdl_fixture, write_vram_word},
 };
-use top_core::{RunOutcome, System};
+use top_core::{Inspect, Play, RunOutcome, System};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -34,6 +40,27 @@ type CelStep = (u64, u64, bool);
 
 std::thread_local! {
     static CEL_STEPS: RefCell<Vec<CelStep>> = const { RefCell::new(vec![]) };
+    static EVERY_ACCESS_FLUSHES: Cell<bool> = const { Cell::new(false) };
+    static WAITED_ACCESSES: Cell<u32> = const { Cell::new(0) };
+    static DOTS_WAIT_AT_CUTS: Cell<bool> = const { Cell::new(false) };
+    static CEL_STEPS_ONE_BY_ONE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lets a test make a state from before the rule that settles a cut.
+pub(super) fn leaves_dots_waiting() -> bool {
+    DOTS_WAIT_AT_CUTS.get()
+}
+
+/// Lets a test take the CEL engine through the board after every beat, as a
+/// debug tap does.
+pub(super) fn steps_cel_beats() -> bool {
+    CEL_STEPS_ONE_BY_ONE.get()
+}
+
+/// Lets a test produce the line's dots before every register access.
+pub(super) fn counts_as_raster_access(meets: bool) -> bool {
+    WAITED_ACCESSES.set(WAITED_ACCESSES.get() + u32::from(!meets));
+    meets || EVERY_ACCESS_FLUSHES.get()
 }
 
 pub(super) fn log_cel_step(at: u64, end: u64, beat: bool) {
@@ -88,7 +115,11 @@ fn write_dram(sys: &mut System<Tdo>, address: u32, words: &[u32]) {
 }
 
 fn boot(move_raster: bool, execution: TdoExecutionProfile) -> System<Tdo> {
-    let config = TdoConfig::stock(TdoProfile::Fz1Usa).with_execution(execution);
+    boot_with(move_raster, |config| config.with_execution(execution))
+}
+
+fn boot_with(move_raster: bool, set: impl Fn(TdoConfig) -> TdoConfig) -> System<Tdo> {
+    let config = set(TdoConfig::stock(TdoProfile::Fz1Usa));
     let firmware = TdoFirmware::synthetic(build_rom(ROM_ENTER_DRAM), None).unwrap();
     let mut sys = System::<Tdo>::tdo_power_on(config, firmware, INSTANCE).unwrap();
     install_rich_vdl_fixture(&mut sys, false);
@@ -163,7 +194,7 @@ impl Output {
         let target = Time::tdo(edge);
         let mut slot = sys.slot();
         assert_eq!(
-            sys.run_tdo_until_av(target, &mut slot, &mut self.dots, &mut self.pcm),
+            sys.run_tdo_until_av(&mut Play, target, &mut slot, &mut self.dots, &mut self.pcm),
             RunOutcome::Reached(target)
         );
         assert_eq!(sys.cut(), target);
@@ -402,6 +433,149 @@ fn cel_waits_for_arm60_as_long_as_under_exact() {
     );
 }
 
+/// Stops inside displayed lines, at uneven places of a line and of a turn.
+fn stops_inside_lines(line: u64) -> Vec<u64> {
+    (0..40).map(|i| 24 * line + i * (line / 13 + 101)).collect()
+}
+
+#[test]
+fn a_run_of_cel_beats_takes_the_same_steps_as_single_ones() {
+    for (move_raster, cel_speed) in [
+        (false, TdoCelSpeed::Exact),
+        (true, TdoCelSpeed::Exact),
+        (false, TdoCelSpeed::Fast),
+    ] {
+        let run = |single| {
+            CEL_STEPS_ONE_BY_ONE.set(single);
+            CEL_STEPS.with_borrow_mut(Vec::clear);
+            let mut sys = boot_with(move_raster, |config| {
+                config
+                    .with_execution(TdoExecutionProfile::Play)
+                    .with_cel_speed(cel_speed)
+            });
+            let line = u64::from(sys.tdo_timebase().line());
+            let field = sys.next_tdo_field_cut().edge;
+            let mut stops = stops_inside_lines(line);
+            stops.extend([field, field + 30 * line + 1000]);
+            let mut output = Output::default();
+            let states: Vec<_> = stops
+                .into_iter()
+                .map(|stop| {
+                    output.run(&mut sys, stop);
+                    digest(&sys)
+                })
+                .collect();
+            CEL_STEPS_ONE_BY_ONE.set(false);
+            (states, output, CEL_STEPS.take())
+        };
+        let (states, alone, steps) = run(false);
+        let (single_states, single, single_steps) = run(true);
+        assert!(steps.len() > 1000, "{} pixel steps", steps.len());
+        assert_eq!(states, single_states);
+        assert!(steps.iter().eq(&single_steps));
+        assert!(alone.dots.0.iter().eq(&single.dots.0));
+    }
+}
+
+#[test]
+fn a_cut_does_not_show_how_long_dots_waited() {
+    for move_raster in [false, true] {
+        let run = |flush| {
+            EVERY_ACCESS_FLUSHES.set(flush);
+            WAITED_ACCESSES.set(0);
+            let mut sys = boot(move_raster, TdoExecutionProfile::Play);
+            let line = u64::from(sys.tdo_timebase().line());
+            let field = sys.next_tdo_field_cut().edge;
+            let mut stops = stops_inside_lines(line);
+            // The picture of the second field reads what the first one drew.
+            stops.extend([field, field + 30 * line + 1000, 2 * field + 1000]);
+            let mut output = Output::default();
+            let states: Vec<_> = stops
+                .into_iter()
+                .map(|stop| {
+                    output.run(&mut sys, stop);
+                    digest(&sys)
+                })
+                .collect();
+            EVERY_ACCESS_FLUSHES.set(false);
+            (states, output, WAITED_ACCESSES.get())
+        };
+        let (states, lazy, waited) = run(false);
+        let (flushed_states, flushed, _) = run(true);
+        assert!(waited > 1000, "{waited} accesses left the dots waiting");
+        assert_eq!(states, flushed_states, "moved: {move_raster}");
+        // Without `assert_eq!`, which would print every dot of two fields.
+        assert!(lazy.dots.0.iter().eq(&flushed.dots.0));
+        assert!(lazy.pcm.frames.iter().eq(&flushed.pcm.frames));
+    }
+}
+
+#[test]
+fn a_state_with_dots_waiting_goes_on_the_same_way() {
+    for move_raster in [false, true] {
+        let make = || boot(move_raster, TdoExecutionProfile::Play);
+        let line = u64::from(make().tdo_timebase().line());
+        let field = make().next_tdo_field_cut().edge;
+        let mut waited = 0;
+        for stop in stops_inside_lines(line).into_iter().step_by(9) {
+            // Saves at `stop`, loads into a new machine and goes on.
+            let run = |waiting| {
+                let mut sys = make();
+                let mut output = Output::default();
+                DOTS_WAIT_AT_CUTS.set(waiting);
+                output.run(&mut sys, stop);
+                DOTS_WAIT_AT_CUTS.set(false);
+                let saved = file_bytes(&sys);
+                let mut next = make();
+                let mut tools = next.tdo_file_tools().unwrap();
+                next.tdo_load_file(&saved, &mut tools).unwrap();
+                output.run(&mut next, field);
+                (saved, digest(&next), output)
+            };
+            let (old, old_end, old_output) = run(true);
+            let (new, new_end, new_output) = run(false);
+            waited += u32::from(old != new);
+            assert_eq!(old_end, new_end, "stop {stop}, moved: {move_raster}");
+            assert!(old_output.dots.0.iter().eq(&new_output.dots.0));
+            assert!(old_output.pcm.frames.iter().eq(&new_output.pcm.frames));
+        }
+        assert!(waited > 2, "{waited} states had dots waiting");
+    }
+}
+
+#[test]
+fn a_cut_leaves_the_beam_for_a_gun_that_is_not_armed_yet() {
+    // CLIO line 20, dot 390, as in the PBUS tests.
+    const BEAM: u64 = 15_990 * 21_560;
+    let gun = Some(TdoController::LightGun {
+        buttons: 1,
+        aim: Some([160, 10]),
+    });
+    let make = || {
+        let mut sys = boot(false, TdoExecutionProfile::Play);
+        assert!(sys.tdo_set_controller(0, gun));
+        let tb = sys.tdo_timebase();
+        let clock = u64::from(tb.dspp());
+        let load = BEAM - 3 * u64::from(tb.dot());
+        let start = load - top_tdo::pbus_chain::LOAD_CLOCKS * clock;
+        run_to(&mut sys, start);
+        tamper(&mut sys, |m| {
+            m.bus.pbus.exchange_word(start, clock, 0, true);
+        });
+        (sys, load, u64::from(tb.dot()), u64::from(tb.line()))
+    };
+    let (mut straight, load, dot, line) = make();
+    let end = load + 2 * line + 1000;
+    run_to(&mut straight, end);
+    assert!(straight.tdo_pbus().latched[0].gun.hit.is_some());
+    for step in 0..60 {
+        let mut split = make().0;
+        run_to(&mut split, load + step * dot);
+        run_to(&mut split, end);
+        assert_eq!(digest(&straight), digest(&split), "{step} dots after it");
+    }
+}
+
 #[test]
 fn unchanged_input_at_a_cut_changes_nothing() {
     let pad = Some(TdoController::Pad { buttons: 0 });
@@ -463,7 +637,7 @@ fn play_and_exact_refuse_each_others_states() {
         .map(|execution| boot(false, execution));
     run_to(&mut exact, edge);
     run_to(&mut play, edge);
-    assert_eq!(play.tdo_state_identity().1, 1000);
+    assert_eq!(play.tdo_state_identity().1, 1001);
     assert_ne!(exact.tdo_state_identity().0, play.tdo_state_identity().0);
     assert_eq!(exact.tdo_state_identity().2, play.tdo_state_identity().2);
 
@@ -498,4 +672,178 @@ fn play_refuses_stops_and_traces_and_keeps_running() {
     let target = Time::tdo(1_000_000);
     assert!(debug.run_until(target).is_ok());
     assert_eq!(debug.cut(), target);
+}
+
+/// A DSPP that never sleeps and is somewhere else in its program on every
+/// tick, and the tick `ticks` after the next one it runs. A Play turn is
+/// served at its end, so there the DSPP stands behind the cut.
+fn busy_dspp(execution: TdoExecutionProfile, ticks: u64) -> (System<Tdo>, u64) {
+    let mut sys = boot(false, execution);
+    // i[0] += 1, forty times, and again from the start.
+    let mut program = [0x4620, 0x8900, 0xC001].repeat(40);
+    program.push(0x8400);
+    load_dspp_program(&mut sys, &program);
+    tamper(&mut sys, |m| {
+        let _ = m.bus.clio.write_word(0x0024, 0xC005_0F0F);
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
+    let tick = u64::from(sys.tdo_timebase().dspp());
+    run_to(&mut sys, 40 * play::TURN_TICKS * tick + 3 * tick + 1);
+    let next = sys.machine().bus.audio.dspp_next_tick;
+    (sys, next + ticks * tick)
+}
+
+/// Runs over `edge` in one go, and with a listener, whose run always keeps the
+/// DSPP tick at a deadline apart. In Exact a cut at `edge` does so too.
+fn same_as_apart(prepare: impl Fn(&mut TdoMachine, u64)) {
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        for ticks in [9, 10, 11, 12] {
+            let prepared = || {
+                let (mut sys, edge) = busy_dspp(execution, ticks);
+                tamper(&mut sys, |m| prepare(m, edge));
+                // Over the end of the turn, which serves the edge in Play.
+                let turn = play::TURN_TICKS * u64::from(sys.tdo_timebase().dspp());
+                (sys, edge, edge + 2 * turn)
+            };
+            let (mut straight, edge, end) = prepared();
+            run_to(&mut straight, end);
+            assert!(straight.machine().bus.audio.dspp_next_tick > edge);
+            let straight = digest(&straight);
+
+            let (mut apart, _, _) = prepared();
+            run_faults_to(&mut apart, end, &mut TdoFaultProbe::default());
+            assert_eq!(
+                straight,
+                digest(&apart),
+                "{execution:?}, {ticks} ticks ahead"
+            );
+
+            if execution == TdoExecutionProfile::Exact {
+                let (mut cut, _, _) = prepared();
+                run_to(&mut cut, edge);
+                assert_eq!(cut.machine().bus.audio.dspp_next_tick, edge);
+                run_to(&mut cut, end);
+                assert_eq!(straight, digest(&cut), "cut, {ticks} ticks ahead");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_dspp_tick_of_an_audio_frame_edge_follows_the_edge() {
+    same_as_apart(|m, edge| {
+        // The edge restarts the program, before the tick.
+        m.bus.dspp.set_audlock(true);
+        m.bus.audio.next_dac_tick = edge;
+    });
+}
+
+#[test]
+fn the_dspp_tick_of_a_reset_follows_the_reset() {
+    same_as_apart(|m, edge| {
+        m.bus.board.pending_soft_reset = true;
+        m.bus.board.soft_reset_at = edge;
+    });
+}
+
+#[test]
+fn the_dspp_tick_of_a_watchdog_reset_follows_the_reset() {
+    same_as_apart(|m, edge| {
+        // Three dots before the end of the field, which is at `edge`.
+        let clio = &mut m.bus.clio;
+        let _ = clio.write_word(0x002C, 0x0B);
+        let _ = clio.write_word(0x0084, 0x88);
+        clio.set_vcnt(clio.field_lines() - 1);
+        clio.set_hcnt(clio.line_dots() - 3);
+        clio.discard_current_dot();
+        m.bus.board.dot_epoch = edge - 3 * m.bus.dot_period;
+    });
+}
+
+#[test]
+fn the_dspp_tick_at_the_end_of_a_run_belongs_to_the_next_run() {
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        let (mut sys, first) = busy_dspp(execution, 0);
+        let tick = u64::from(sys.tdo_timebase().dspp());
+        // Over two ends of a turn. In Play only those are served.
+        for edge in (1..=2 * play::TURN_TICKS).map(|n| first + n * tick) {
+            let turn_end = edge % (play::TURN_TICKS * tick) == 0;
+            if execution == TdoExecutionProfile::Exact || turn_end {
+                run_to(&mut sys, edge);
+                assert_eq!(sys.machine().bus.audio.dspp_next_tick, edge);
+            }
+        }
+        // In Play the end of a turn is such an end too.
+        let machine = sys.machine();
+        let end = machine.bus.audio.dspp_next_tick;
+        assert_eq!(machine.dspp_window_end::<Play, ()>(end, end), end);
+    }
+}
+
+#[test]
+fn only_a_run_without_a_listener_takes_the_dspp_tick_of_a_deadline() {
+    struct Tapped;
+    impl DsppObserver for Tapped {}
+    impl Tap for Tapped {}
+
+    let (sys, end) = busy_dspp(TdoExecutionProfile::Play, 9);
+    let machine = sys.machine();
+    assert_ne!(machine.bus.audio.next_dac_tick, end);
+    let limit = end + 1;
+    assert_eq!(machine.dspp_window_end::<Play, ()>(end, limit), end + 1);
+    assert_eq!(machine.dspp_window_end::<Play, Tapped>(end, limit), end);
+    assert_eq!(
+        machine.dspp_window_end::<Inspect<AudioDmaTrace>, ()>(end, limit),
+        end
+    );
+}
+
+#[test]
+fn the_host_sees_every_fifo_change_of_the_dspp() {
+    // Pop EI 0 empty, push EO 0, flush it, and count for a while.
+    let mut program = vec![0x9900, 0x80F0, 0x9BF0, 0xC123, 0x9BFD, 0xC001];
+    program.extend([0x4620, 0x8900, 0xC001].repeat(20));
+    program.push(0x8400);
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        let (mut sys, _) = busy_dspp(execution, 0);
+        load_dspp_program(&mut sys, &program);
+        let tick = u64::from(sys.tdo_timebase().dspp());
+        let mut seen = Vec::new();
+        let mut at = sys.cut().edge;
+        let mut loaded = boot(false, execution);
+        let mut tools = loaded.tdo_file_tools().unwrap();
+        let shown = |sys: &System<Tdo>| {
+            let (input, output) = sys.tdo_dspp().host_fifo_status();
+            for (address, status) in (0x0340_0380..)
+                .step_by(4)
+                .zip(input)
+                .chain((0x0340_03C0..).step_by(4).zip(output))
+            {
+                assert_eq!(
+                    sys.tdo_peek_word(address),
+                    u32::from(status),
+                    "{execution:?}"
+                );
+            }
+            (input, output)
+        };
+        for step in (1..=9).cycle().take(200) {
+            at += step * tick;
+            run_to(&mut sys, at);
+            let (input, output) = shown(&sys);
+            if step == 9 {
+                // The same 17 registers after a save and a load.
+                loaded.tdo_load_file(&file_bytes(&sys), &mut tools).unwrap();
+                assert_eq!(shown(&loaded), (input, output), "{execution:?}");
+            }
+            if seen.last() != Some(&(input[0], output[0])) {
+                seen.push((input[0], output[0]));
+            }
+        }
+        // EI 0 underflowed and the queue of EO 0 filled up, then overflowed.
+        assert!(seen.len() > 2, "{execution:?}: {seen:?}");
+        let &(input, output) = seen.last().unwrap();
+        assert!(input & output & 0x10 != 0, "{execution:?}: {seen:?}");
+    }
 }

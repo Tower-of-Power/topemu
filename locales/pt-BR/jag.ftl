@@ -4,10 +4,16 @@
 error-not-jaguar = Este arquivo não é do Jaguar. O { -product-name } esperava uma imagem de cartucho (.j64, .jag ou .rom) ou um executável ABS, COFF ou JagServer. Se você sabe que é um cartucho de Jaguar, escolha o sistema do cartucho e abra-o de novo.
 # Context: Game details and settings, cartridge line, for an image without its first 8 KiB; $size is in megabytes. Room: ~40 characters.
 jaguar-headerless-size = Cartucho de { $size } MB sem cabeçalho
+# Context: Library table, list, grid and details badge: a cartridge image without its first 8 KiB, beside a whole image with the same title. Room: ~16 characters.
+library-badge-no-boot-header = Sem cabeçalho
+# Context: Library row, a sentence for screen readers only.
+library-row-no-boot-header = Sem cabeçalho de boot.
 # Context: Game details and settings, cartridge line, for a program file; $format is ABS, COFF or JagServer. Room: ~32 characters.
 jaguar-executable = Executável { $format }
-# Context: Launch-failure reason: an executable or headerless image without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
-jaguar-need-development-boot = Este arquivo só inicia com uma boot ROM de desenvolvimento do Jaguar, e nenhuma foi encontrada. Coloque { $newer } ou { $older } na pasta de BIOS: { $folder }. A boot ROM normal do console não consegue iniciá-lo.
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-open-boot = Este arquivo de cartucho não tem cabeçalho de boot, então a boot ROM do TopEmu o iniciou.
+# Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
+jaguar-need-development-boot = Este arquivo é um programa de Jaguar, não um cartucho. Ele só inicia com a boot ROM de um console de desenvolvimento, e nenhuma foi encontrada. Coloque { $newer } ou { $older } na pasta de BIOS: { $folder }. A boot ROM de um console normal não consegue iniciá-lo.
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Perfil de execução
@@ -73,13 +79,21 @@ debug-jag-bios-seek = só busca
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = Placa do cartucho
-    .help = Skunkboard e GameDrive são para homebrew. O Skunkboard precisa do firmware dele em Configurações → BIOS: na tela verde, aperte Cima para iniciar o jogo, ou A e Cima se ele tiver mais de 4 MB. O GameDrive aceita imagens de até 16 MB e não tem cartão de memória. Indisponível no modo Hardcore.
+    .help = Skunkboard e GameDrive são para homebrew. O Skunkboard precisa do firmware dele em Configurações → BIOS: na tela verde, aperte Cima para iniciar o jogo, ou A e Cima se ele tiver mais de 4 MB. O GameDrive aceita imagens de até 16 MB e não tem cartão de memória. O texto do programa aparece no console de texto do depurador: sempre com o GameDrive, e com o Skunkboard quando você escolhe o console de texto dele, que não tem arquivos nem teclado. Indisponível no modo Hardcore.
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = Padrão
 # Context: Cartridge board choice: Skunkboard is a product name.
 option-jag-cartridge-board-skunkboard = Skunkboard
+# Context: Cartridge board choice: the Skunkboard, connected to a computer that shows the program's text. Room: ~32 characters.
+option-jag-cartridge-board-skunkboard-console = Skunkboard com console de texto
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Debugger button and window title: text a program sends through its development cartridge. Room: ~24 characters.
+debug-jag-console = Console de texto
+# Context: Debugger text console, checkbox that turns the console on.
+debug-jag-console-capture = Capturar o texto do programa
+# Context: Debugger text console with no text yet.
+debug-jag-console-waiting = Aguardando texto do programa.
 # Context: Launch-failure reason: a development board is chosen and Hardcore is on. $board is Skunkboard or GameDrive. Room: a paragraph.
 jaguar-board-hardcore = Um cartucho { $board } não pode rodar no modo Hardcore do RetroAchievements. Desligue o Hardcore ou escolha a placa de cartucho Padrão.
 # Context: BIOS settings row and launch-failure text: the Skunkboard development cartridge's own program. Room: ~32 characters.

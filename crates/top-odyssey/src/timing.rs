@@ -11,8 +11,13 @@
 //! 1. A window that is still open when its sync pulse comes again is cut
 //!    there: the next pulse restarts the delay. This is a model choice, not
 //!    a documented fact (U-4242).
-//! 2. The sync pulse widths are prototype values from the patent, 4 to
-//!    5 µs and about 1 ms; the production values are not printed (U-4241).
+//! 2. The sync pulse widths follow from two voltmeter readings on sheet
+//!    6500-9: 0.3 V on the horizontal sync line and 0.1 V on the vertical
+//!    one. A pulse of 4.85 V with that mean is 3.9 µs and 0.34 ms long. One
+//!    printed digit allows 3.3 to 4.6 µs and 0.17 to 0.52 ms. The
+//!    prototype had 4 to 5 µs and about 1 ms (U-4241).
+
+use crate::derived;
 
 /// Ticks per second of the project reference grid.
 pub const TICKS_PER_SECOND: u64 = 161_079_525;
@@ -29,11 +34,11 @@ pub const LOCKED_FIELD_TICKS: u64 = LOCKED_LINES * LINE_TICKS;
 /// Free field period: 60.000 Hz, about 262.2 lines.
 pub const FREE_FIELD_TICKS: u64 = 2_684_659;
 
-/// Provisional horizontal sync width: 4.5 µs (patent, prototype; U-4241).
-pub const H_SYNC_TICKS: u64 = nanoseconds(4_500);
+/// Horizontal sync width: 3.9 µs.
+pub const H_SYNC_TICKS: u64 = derived::H_SYNC;
 
-/// Provisional vertical sync width: 1 ms (patent, prototype; U-4241).
-pub const V_SYNC_TICKS: u64 = nanoseconds(1_000_000);
+/// Vertical sync width: 0.34 ms, about five lines.
+pub const V_SYNC_TICKS: u64 = derived::V_SYNC;
 
 /// Convert a duration in nanoseconds to reference ticks, rounding down.
 #[must_use]
@@ -167,7 +172,7 @@ impl Window {
 
 /// Where the scan is: the leading edges of the sync pulses that opened the
 /// current line and the current field, in absolute ticks.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
 pub struct Beam {
     #[id(1)]
     pub line_start: u64,
@@ -186,10 +191,37 @@ impl Beam {
         line_in_field: 0,
     };
 
+    /// The scan with the line that starts at `line_start`, a whole number of
+    /// lines after power-on.
+    #[must_use]
+    pub fn at(line_start: u64, timing: &SyncTiming) -> Self {
+        let (line, field) = (timing.line_ticks.max(1), timing.field_ticks.max(1));
+        let line_start = line_start - line_start % line;
+        let field_start = line_start - line_start % field;
+        let first = field_start.div_ceil(line);
+        Self {
+            line_start,
+            field_start,
+            line_in_field: u32::try_from(line_start / line - first).unwrap_or(u32::MAX),
+        }
+    }
+
     /// The whole current line.
     #[must_use]
     pub const fn line(self, timing: &SyncTiming) -> Window {
         Window::new(self.line_start, self.line_start + timing.line_ticks)
+    }
+
+    /// The vertical sync pulses that can touch the current line: the one that
+    /// opened this field and the one that opens the next. With a free
+    /// vertical oscillator the next one starts inside the last line.
+    #[must_use]
+    pub const fn vertical_sync(self, timing: &SyncTiming) -> [Window; 2] {
+        let next = self.field_start + timing.field_ticks;
+        [
+            Window::new(self.field_start, self.field_start + timing.v_sync_width),
+            Window::new(next, next + timing.v_sync_width),
+        ]
     }
 
     /// Move to the next line. Returns true when a vertical sync edge fell
@@ -209,7 +241,10 @@ impl Beam {
 
 #[cfg(test)]
 mod tests {
-    use super::{Beam, LOCKED_FIELD_TICKS, SyncTiming, VerticalLock, Window, nanoseconds};
+    use super::{
+        Beam, FREE_FIELD_TICKS, LINE_TICKS, LOCKED_FIELD_TICKS, SyncTiming, VerticalLock, Window,
+        nanoseconds,
+    };
 
     #[test]
     fn locked_field_is_262_lines() {
@@ -223,6 +258,30 @@ mod tests {
         }
         assert_eq!(lines, 261);
         assert_eq!(beam.line_in_field, 0);
+    }
+
+    #[test]
+    fn free_fields_keep_their_period_without_drift() {
+        let timing = SyncTiming::nominal(VerticalLock::Free);
+        assert!(timing.is_valid());
+        let mut beam = Beam::COLD;
+        let mut fields = 0;
+        let mut short_and_long = [0_u32; 2];
+        for line in 1..=26_300_u64 {
+            let lines_before = beam.line_in_field + 1;
+            if beam.advance(&timing) {
+                fields += 1;
+                short_and_long[usize::from(lines_before == 263)] += 1;
+                assert!(lines_before == 262 || lines_before == 263);
+            }
+            assert_eq!(beam.line_start, line * LINE_TICKS);
+            assert_eq!(fields, beam.line_start / FREE_FIELD_TICKS);
+            assert_eq!(beam.field_start, fields * FREE_FIELD_TICKS);
+            assert_eq!(beam, Beam::at(beam.line_start, &timing));
+        }
+        // 262.2 lines on average: about one field in four is a line longer.
+        assert!(short_and_long[0] > 3 * short_and_long[1]);
+        assert!(short_and_long[1] > 0);
     }
 
     #[test]

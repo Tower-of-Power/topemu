@@ -1,9 +1,9 @@
 ---
 system: n64
 component: VR4300 FPU
-question: "Which operand classes raise the unimplemented-operation exception on the VR4300, per floating-point instruction?"
-impact: high
-impact_note: "arithmetic on denormals and NaNs must trap exactly as hardware does, or software handlers never run"
+question: "Which operand classes raise the unimplemented-operation exception on the VR4300, per floating-point instruction? (answered)"
+impact: resolved
+impact_note: "only a run of the test suite on the finished system remains"
 filed_from: "[VR4300 specification](../../crates/top-vr4300/src/lib.rs) (family plan, ticket S0-CPU)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -11,12 +11,17 @@ filed_from: "[VR4300 specification](../../crates/top-vr4300/src/lib.rs) (family 
 
 ## What is known
 
-NEC's manual (recalled) says the floating-point unit raises the unimplemented-operation exception for inputs or results it does not handle itself: denormal operands, most NaN operands, some underflows, and conversions out of range. The exact list per instruction and per rounding mode was not re-read.
+Settled. n64-systemtest (commit `196f5421173220eb2f63a7a99c64795dc0ea0698`,
+`src/tests/cop1`) checks the cases per instruction and rounding mode on a
+console; NEC's manual U10504E, sections 7.2 and 8.2, agrees. Confidence:
+hardware-verified, by that suite's author. The rules, in our own words, are in
+the header of `crates/top-vr4300/src/fpu.rs`.
 
 ## Current code path
 
-No floating-point execution exists yet. `top-vr4300` only decodes the instructions.
+`fpu::execute` in `top-vr4300` applies those rules. Unit tests pin results
+that the suite states as literals.
 
 ## How to settle
 
-Ticket R-SPEC-FPU re-reads the manual's chapters on the floating-point unit and its exceptions. The hardware-verified system test suite named in the research note covers these cases and decides where the manual is unclear.
+Nothing is open. The suite itself runs when the machine can boot it.

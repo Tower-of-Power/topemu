@@ -14,11 +14,28 @@ pub const TILES: usize = 8;
 pub const TMEM_BYTES: usize = 0x1000;
 
 /// One tile descriptor: the `SetTile` word and the `SetTileSize` word.
-/// The load commands also rewrite the size word; that is ticket RDP-05.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// The three load commands also store their word as the size word, whose
+/// layout they share (`doc-verified` \[2]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tile {
     pub descriptor: u64,
     pub size: u64,
+}
+
+impl Default for Tile {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl Tile {
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            descriptor: 0,
+            size: 0,
+        }
+    }
 }
 
 impl Tile {
@@ -94,7 +111,7 @@ impl Default for Tmem {
 }
 
 /// Attribute registers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Attributes {
     pub other_modes: u64,
     pub combine: u64,
@@ -114,9 +131,39 @@ pub struct Attributes {
     pub tiles: [Tile; TILES],
 }
 
+impl Default for Attributes {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
 impl Attributes {
-    /// Latches an attribute command. Returns `false` for commands that are
-    /// not attribute writes (drawing, loading and sync commands).
+    /// The value before anything has happened.
+    pub(crate) const fn blank() -> Self {
+        Self {
+            other_modes: 0,
+            combine: 0,
+            scissor: 0,
+            prim_depth: 0,
+            key_gb: 0,
+            key_r: 0,
+            convert: 0,
+            prim_color: 0,
+            color_image: 0,
+            mask_image: 0,
+            texture_image: 0,
+            fill_color: 0,
+            fog_color: 0,
+            blend_color: 0,
+            env_color: 0,
+            tiles: [Tile::blank(); TILES],
+        }
+    }
+}
+
+impl Attributes {
+    /// Latches an attribute command. Returns `false` when the command also
+    /// does something else (drawing, loading and sync commands).
     pub fn apply(&mut self, opcode: Opcode, word: u64) -> bool {
         match opcode {
             Opcode::SetOtherModes => self.other_modes = word,
@@ -136,6 +183,10 @@ impl Attributes {
             Opcode::SetEnvColor => self.env_color = word as u32,
             Opcode::SetTile => self.tiles[command::tile_index(word)].descriptor = word,
             Opcode::SetTileSize => self.tiles[command::tile_index(word)].size = word,
+            Opcode::LoadTlut | Opcode::LoadBlock | Opcode::LoadTile => {
+                self.tiles[command::tile_index(word)].size = word;
+                return false;
+            }
             _ => return false,
         }
         true
@@ -168,7 +219,7 @@ impl Attributes {
     /// Address of the depth buffer in main memory.
     #[must_use]
     pub const fn mask_image_address(&self) -> u32 {
-        bits(self.mask_image, 25, 0)
+        bits(self.mask_image, 23, 0)
     }
 }
 
