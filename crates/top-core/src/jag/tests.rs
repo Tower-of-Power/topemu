@@ -1515,10 +1515,16 @@ fn local_risc_program(variant: Variant, words: &[u16], registers: &[(u8, u32)]) 
 /// loaded data and the stop must match the Exact schedule.
 #[test]
 fn play_schedule_loads_the_wave_table_with_exact_data() {
+    const EXPECTED: [u32; 2] = [0x1234_5678, 0x9abc_def1];
+
     fn run(execution: super::ExecutionProfile) -> ([u32; 2], bool) {
         let mut fitted = firmware(Profile::default());
         fitted.console.bytes[0x100..0x102].copy_from_slice(&[0x60, 0xfe]); // BRA.S to itself.
         fitted.console = Image::new(&fitted.console.bytes);
+        let mut wave = [0_u8; 0x1000];
+        wave[0..4].copy_from_slice(&EXPECTED[0].to_be_bytes());
+        wave[4..8].copy_from_slice(&EXPECTED[1].to_be_bytes());
+        fitted.wave = Image::new(&wave);
         let mut sys = power_on_with_profile(fitted, None, execution);
         let period = sys.jag_timebase().system_period().get();
         let machine = &mut sys.machine.sys;
@@ -1539,7 +1545,7 @@ fn play_schedule_loads_the_wave_table_with_exact_data() {
             );
         }
         let dsp = &mut machine.board.jerry.dsp;
-        for (reg, value) in [(0, 0xf1_d000), (4, 0xf1_a114)] {
+        for (reg, value) in [(0, 0xf1_d000), (3, 0), (4, 0xf1_a114)] {
             dsp.set_register(0, reg, value);
         }
         assert!(dsp.write_local(Variant::Dsp.control_base() + 0x14, 1));
@@ -1554,8 +1560,8 @@ fn play_schedule_loads_the_wave_table_with_exact_data() {
     }
 
     let exact = run(super::ExecutionProfile::Exact);
+    assert_eq!(exact, (EXPECTED, false));
     assert_eq!(run(super::ExecutionProfile::Play), exact);
-    assert!(!exact.1, "the program stops itself");
 }
 
 fn lockstep_each_system_clock(
