@@ -355,7 +355,7 @@ fn a_rumble_pak_moves_the_motor_of_its_port() {
     assert_eq!(session.controls(SOCKET), Some(&RUMBLE_PAK));
     let level = |strength| {
         [Level::Rumble {
-            port: 0,
+            at: SOCKET,
             motor: RumbleMotor::Strong,
             strength,
         }]

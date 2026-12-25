@@ -61,6 +61,7 @@ mod playback;
 mod presentation;
 mod recent_saves;
 mod redraw;
+mod rumble;
 mod screen_overlay;
 mod screenshots;
 mod seat_window;
@@ -1130,9 +1131,7 @@ struct Desktop<I = SdlInput> {
     soundtrack: soundtrack::Player,
     audio_config: AudioConfig,
     rewind_controller: Option<Control>,
-    rumble: (u16, u16),
-    rumble_applied: Option<(u8, u16, u16)>,
-    rumble_refresh_at: Option<Instant>,
+    motors: rumble::Motors,
     input: I,
     gun_presses: gun::PointerState,
     clock: MonotonicClock,
@@ -1376,9 +1375,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             audio: audio::DesktopAudio::new(audio),
             audio_config,
             rewind_controller,
-            rumble: (0, 0),
-            rumble_applied: None,
-            rumble_refresh_at: None,
+            motors: rumble::Motors::default(),
             input,
             gun_presses: gun::PointerState::default(),
             clock: MonotonicClock::default(),
@@ -1505,41 +1502,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 "Could not rotate desktop window to {}x{}: {error}",
                 target[0], target[1]
             ));
-        }
-    }
-
-    /// Synchronize host gamepad rumble with the running session's latest
-    /// `Level::Rumble` report. Silences motors whenever paused, unfocused, or
-    /// when a UI overlay owns input.
-    fn sync_rumble(
-        &mut self,
-        platform: &mut SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
-        focused: bool,
-    ) {
-        let active =
-            focused && !self.ui_owns_input() && self.game.as_ref().is_some_and(|g| !g.paused());
-        let (low, high) = if active { self.rumble } else { (0, 0) };
-        if low == 0 && high == 0 {
-            if self.rumble_applied.is_some() {
-                platform.stop_all_rumble();
-                self.rumble_applied = None;
-                self.rumble_refresh_at = None;
-            }
-            return;
-        }
-        let slot = self.port_zero_pad_slot();
-        let now = Instant::now();
-        let needs_refresh = self.rumble_applied != Some((slot, low, high))
-            || self.rumble_refresh_at.is_none_or(|due| now >= due);
-        if needs_refresh {
-            if let Some((old_slot, _, _)) = self.rumble_applied
-                && old_slot != slot
-            {
-                platform.set_rumble(old_slot, 0, 0, 0);
-            }
-            platform.set_rumble(slot, low, high, 500);
-            self.rumble_applied = Some((slot, low, high));
-            self.rumble_refresh_at = Some(now + Duration::from_millis(200));
         }
     }
 

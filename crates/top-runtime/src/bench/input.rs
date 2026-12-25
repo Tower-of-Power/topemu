@@ -16,14 +16,14 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use top_host_api::{GunInput, HostEvent, Time, TrackballInput};
+use top_host_api::{GunInput, HostEvent, Level, Time, TrackballInput};
 use top_workbench::{InputRouter, SeatIndex};
 
 use crate::{
     gba_sensors::GbaSensorSample,
     input::{
-        A8Observed, A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, Input,
-        InputProvider, Sticks, Triggers, apply_change,
+        A8Observed, A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, HostRumble,
+        Input, InputProvider, Sticks, Triggers, apply_change,
     },
 };
 
@@ -206,6 +206,24 @@ impl Controls {
         if let Some(input) = self.seats.get_mut(seat).and_then(|s| s.input.as_mut()) {
             update(input);
         }
+    }
+
+    /// The motors of the seat's machine on the controllers of its players. A
+    /// held seat waits with its motors where they were, so it drives none.
+    pub(super) fn rumble(&self, seat: usize, levels: &[Level]) -> HostRumble {
+        let index = u8::try_from(seat).map(SeatIndex);
+        let input = self
+            .seats
+            .get(seat)
+            .filter(|seat| !seat.held)
+            .and_then(|seat| seat.input.as_ref());
+        let (Ok(index), Some(input)) = (index, input) else {
+            return HostRumble::default();
+        };
+        let routes = self.router.sources(index);
+        input
+            .rumble(levels)
+            .routed(routes.map(|(player, port, _)| (player, port)))
     }
 
     /// The seat's machine jumped to another state.
@@ -403,4 +421,46 @@ fn translate(
         }
     }
     wanted
+}
+
+#[cfg(test)]
+mod tests {
+    use top_host_api::{DevicePath, RumbleMotor};
+    use top_workbench::Route;
+
+    use super::*;
+    use crate::input::{Binding, Button, Port};
+
+    /// The second host player holds the first port of the second seat.
+    #[test]
+    fn a_motor_reaches_the_player_of_the_seat_that_runs() {
+        let mut controls = Controls::new(None);
+        for _ in 0..2 {
+            let rows = vec![Binding::new(
+                Control::Gamepad(0, Button::A),
+                Port::One,
+                Button::A,
+            )];
+            controls.add(Some(Input::new(SharedFeed::default(), rows)));
+        }
+        let to = |seat| Route::Seat {
+            seat: SeatIndex(seat),
+            port: 0,
+        };
+        controls.router = InputRouter::new(vec![to(0), to(1)]);
+        let levels = [Level::Rumble {
+            at: DevicePath::port(0),
+            motor: RumbleMotor::Weak,
+            strength: 9,
+        }];
+        let felt = |controls: &Controls, seat| controls.rumble(seat, &levels).0;
+        let mut second = HostRumble::default();
+        second.0[1] = [0, 9];
+        assert_eq!(felt(&controls, 1), second.0);
+        assert_eq!(felt(&controls, 0)[0], [0, 9]);
+        assert_eq!(felt(&controls, 0)[1], [0, 0]);
+        controls.set_held(1, true);
+        assert_eq!(felt(&controls, 1), HostRumble::default().0);
+        assert_eq!(felt(&controls, 7), HostRumble::default().0);
+    }
 }

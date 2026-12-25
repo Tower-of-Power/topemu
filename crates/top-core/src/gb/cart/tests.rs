@@ -2,7 +2,7 @@
 
 use alloc::vec;
 use core::num::NonZeroU64;
-use top_bus::av::RumbleMotor;
+use top_bus::{DevicePath, av::RumbleMotor};
 use top_state::{MachineIdentity, Synced};
 use top_time::{GbTimebase, Time};
 
@@ -196,7 +196,7 @@ fn mbc5_rumble_and_confirmed_writer_keep_independent_state() {
     assert_eq!(
         cart.rumble_level(0),
         Some(Level::Rumble {
-            port: 0,
+            at: DevicePath::port(0),
             motor: RumbleMotor::Strong,
             strength: u16::MAX
         })
@@ -268,7 +268,7 @@ fn rumble_duty_is_normalized_at_each_field_without_dirtying_the_save() {
     assert_eq!(
         cart.rumble_field_level(0),
         Some(Level::Rumble {
-            port: 0,
+            at: DevicePath::port(0),
             motor: RumbleMotor::Strong,
             strength: u16::MAX / 4
         })
@@ -688,7 +688,7 @@ fn nt_old_multicart_base_bank_width_and_rumble() {
         device.write_rom(0x4000, 2);
         let rumble = device.rumble_level(0);
         let on = Level::Rumble {
-            port: 0,
+            at: DevicePath::port(0),
             motor: RumbleMotor::Strong,
             strength: u16::MAX,
         };

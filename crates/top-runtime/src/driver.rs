@@ -2762,6 +2762,13 @@ impl Driver<'_> {
                 .filter(|v| v.active)
                 .map(|v| (v.epoch, v.generation, v.revision));
         }
+        self.status.rumble = self
+            .session
+            .core()
+            .levels()
+            .zip(self.io.input.as_ref())
+            .map(|(levels, input)| input.rumble(levels))
+            .unwrap_or_default();
         let status = live_status(&mut *self.session, &self.status);
         *self
             .io
