@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 native session (ADR-0036 §§2, 4, 6–8).
 
-use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use top_core::{
     Inspect, Play, ProbeEvent, Scratch, Slot, System, TableKind,
@@ -103,8 +103,8 @@ pub struct A5200Staging {
     partial: Option<(A5200Field, av::FieldPrefix)>,
     picture: Picture,
     ahead: Option<Prediction>,
-    rewind: VecDeque<(Time, Slot<Machine>)>,
-    rewind_capacity: usize,
+    /// Bounded by its fields alone.
+    rewind: Option<crate::history::History<Machine>>,
     inspect: Option<A5200Inspect>,
     debug_serial: u64,
     symbols: Arc<top_probe::a5200::A5200Symbols>,
@@ -176,8 +176,7 @@ impl SessionSystem for System<A5200> {
             partial: None,
             picture: Picture::default(),
             ahead: None,
-            rewind: VecDeque::new(),
-            rewind_capacity: 0,
+            rewind: None,
             inspect: None,
             debug_serial: 1,
             symbols: Arc::default(),
@@ -405,8 +404,7 @@ impl A5200Session {
             IntegrityClaim::Hardcore if peer.is_some() => return Err(DebugError::Refused),
             _ => {}
         }
-        self.staging.rewind.clear();
-        self.staging.rewind_capacity = 0;
+        self.staging.rewind = None;
         self.staging.ranked_peer = peer;
         self.staging.memory.clear_freezes();
         self.integrity_gate.enter(claim);

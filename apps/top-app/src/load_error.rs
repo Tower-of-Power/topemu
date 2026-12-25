@@ -59,6 +59,8 @@ pub(crate) enum ProblemKind {
     PsxNoDisc,
     ChannelfFirmware(top_runtime::launch::channelf::FirmwareError),
     ChannelfCartridge(top_content::channelf::ImageError),
+    N64Firmware(top_runtime::launch::n64::FirmwareError),
+    N64Boot(crate::launch::n64::BootProblem),
     /// The bytes of a file no Virtual Boy cartridge can have.
     VbCartridge(usize),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
@@ -278,6 +280,11 @@ impl ProblemKind {
             Self::ChannelfCartridge(error) => {
                 crate::launch::channelf::cartridge_text(locale, *error)
             }
+            Self::N64Firmware(error) => {
+                let image = n64_image(locale, error.slot);
+                t!(locale => "error-n64-boot-rom-unusable", image = image, detail = error.detail.as_str())
+            }
+            Self::N64Boot(problem) => crate::launch::n64::problem_text(locale, *problem),
             Self::VbCartridge(size) => {
                 t!(locale => "error-vb-cart-size", size = size.to_string())
             }
@@ -581,6 +588,17 @@ fn channelf_firmware_text(
             detail = detail.as_str()
         ),
     }
+}
+
+/// A boot ROM of the Nintendo 64 by its slot, its size and its digest.
+pub(crate) fn n64_image(locale: &LocaleSnapshot, slot: top_runtime::firmware::Slot) -> String {
+    let label = slot_name(locale, slot);
+    t!(
+        locale => "error-n64-boot-rom-image",
+        slot = label.as_str(),
+        size = slot.size().to_string(),
+        sha1 = top_runtime::firmware::n64::sha1(slot).unwrap_or_default()
+    )
 }
 
 fn intv_firmware_text(
@@ -1053,6 +1071,25 @@ impl Problem {
             "",
             format!("Channel F cartridge: {error}"),
         )
+    }
+
+    pub(crate) fn n64_firmware(error: top_runtime::launch::n64::FirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::N64),
+            ..Self::typed(ProblemKind::N64Firmware(error), "", detail)
+        }
+    }
+
+    /// Only a cartridge that needs the boot ROM is a matter of firmware.
+    pub(crate) fn n64_boot(problem: crate::launch::n64::BootProblem, detail: String) -> Self {
+        let firmware = problem.needs_boot_rom();
+        Self {
+            firmware,
+            firmware_system: firmware.then_some(top_ui::game_list::System::N64),
+            ..Self::typed(ProblemKind::N64Boot(problem), "", detail)
+        }
     }
 
     pub(crate) fn intv_firmware(error: top_runtime::launch::intv::FirmwareError) -> Self {
@@ -2246,6 +2283,8 @@ pub(crate) mod tests {
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::TooLong),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Truncated),
             ProblemKind::ChannelfCartridge(top_content::channelf::ImageError::Unsupported),
+            ProblemKind::N64Boot(crate::launch::n64::BootProblem::UnknownBootCode),
+            ProblemKind::N64Boot(crate::launch::n64::BootProblem::CartridgeSize(16)),
             ProblemKind::MissingFile,
             ProblemKind::PermissionDenied,
             ProblemKind::Folder,

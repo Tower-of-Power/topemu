@@ -901,13 +901,13 @@ fn holds(session: &mut NgcdSession, state: &[u8]) -> bool {
     save(session, StateContext::SameInstance) == state
 }
 
-/// ADR-0071 step 4: the ring that the history replaces reaches the same states.
+/// ADR-0071 step 4: going back reaches the state that was saved at that cut.
 #[test]
-fn history_and_old_ring_agree_at_every_cut() {
+fn history_reaches_the_saved_states() {
     let mut session = boot(PROFILE, true);
     let len = session.positional_len();
     assert!(session.configure_rewind(64 * len, 40));
-    let mut ring: crate::rewind::Ring = crate::rewind::Ring::new(64 * len, 40);
+    let mut saved: Vec<(Time, Vec<u8>)> = Vec::new();
     let mut random = 0x9E37_79B9_u32;
     for round in 0..12_usize {
         for step in 0..9_usize {
@@ -923,11 +923,10 @@ fn history_and_old_ring_agree_at_every_cut() {
                 assert!(session.accept_rewind(result));
             }
             assert!(session.capture_rewind().unwrap().is_none());
-            let states = &mut *session.states;
-            ring.capture(&mut session.system, &mut states.scratch, (0, len), None)
-                .unwrap()
-                .unwrap();
+            let state = save(&mut session, StateContext::SameInstance);
+            saved.push((session.cut(), state));
         }
+        saved.drain(..saved.len().saturating_sub(41));
         // Half of the times from inside the field after the newest cut.
         if round % 2 == 1 {
             let stop = Time::ngcd(session.cut().edge + Grid::FIELD / 2);
@@ -938,18 +937,16 @@ fn history_and_old_ring_agree_at_every_cut() {
         }
         let live = session.cut();
         let available = session.rewind_available();
-        assert_eq!(available, ring.available(live));
+        saved.retain(|(cut, _)| cut.edge < live.edge);
+        assert_eq!(available, saved.len());
         assert_eq!(session.rewind(available + 1), Err(StateError::Invalid));
         assert_eq!(session.rewind(0), Err(StateError::Invalid));
         let fields = 1 + round * 5 % available;
-        let mut expected = Vec::new();
-        ring.restore_cut(live, fields, |image| {
-            expected.extend_from_slice(image);
-            Ok(())
-        })
-        .unwrap();
         session.rewind(fields).unwrap();
-        assert!(holds(&mut session, &expected));
+        saved.truncate(available - fields + 1);
+        let (cut, state) = saved.last().unwrap();
+        assert_eq!(session.cut(), *cut);
+        assert!(holds(&mut session, state));
     }
 }
 
