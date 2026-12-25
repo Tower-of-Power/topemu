@@ -724,7 +724,7 @@ control. *Still lacks:* the session, which waits for the two views of ADR-0063.
 | Device | Controls |
 | --- | --- |
 | `n64-controller`, ports 0 to 3 | A, B, Start, L, R and directions act pad, Z act bit 12 (L2); the C buttons act bits 16 to 19, `SecondPad`; `stick-x` abs -85..85 * springs to 0; `stick-y` abs 85..-85 *, because up is positive |
-| `n64-rumble`, socket 1 | no controls; motor `Strong`, duty over the field |
+| `n64-rumble-pak`, socket 1 | no controls; motor `Strong`, duty over the field |
 | `n64-mouse` | two act; `x`, `y` rel |
 
 `Absolute` holds the range that a real stick reaches, about two thirds of the

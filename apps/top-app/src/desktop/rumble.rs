@@ -28,6 +28,12 @@ impl Motors {
         self.test = Some((slot, level, Instant::now() + TEST));
     }
 
+    /// The controller and the level of the last test.
+    #[cfg(test)]
+    pub(super) fn testing(&self) -> Option<(u8, [u16; 2])> {
+        self.test.map(|(slot, level, _)| (slot, level))
+    }
+
     /// The levels of the machine, under a test that has not ended.
     fn tested(&mut self, mut wanted: HostRumble, now: Instant) -> HostRumble {
         self.test = self.test.filter(|&(.., end)| now < end);

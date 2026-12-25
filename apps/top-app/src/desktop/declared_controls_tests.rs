@@ -707,6 +707,8 @@ fn a_pak_with_a_motor_has_its_strength_on_the_page_of_its_controller() {
     app.binding_edit(set(40));
     assert_eq!(app.config.settings.options[key], "40");
     assert_eq!(rows(&app)[1], row(1, 40, None));
+    app.binding_edit(BindingEdit::Vibration(1, VibrationEdit::Test));
+    assert_eq!(app.motors.testing(), Some((1, [26_214, 0])));
 
     // A game has its own strength until it follows the global one again.
     open_listed_settings(&mut app, id, &game);
