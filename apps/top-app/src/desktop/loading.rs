@@ -475,16 +475,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// Start the Atari XEGS with no cartridge: BASIC or the built-in game.
     pub(super) fn request_xegs(&mut self, basic: bool) {
-        let name = if basic {
-            launch::a8::BASIC
+        let id = if basic {
+            launch::a8::BASIC_ID
         } else {
-            launch::a8::BUILT_IN_GAME
+            launch::a8::BUILT_IN_GAME_ID
         };
-        self.request_disc(Source::file(name), move |config, folders, source, trace| {
-            let mut staged = launch::a8::stage_console(config, folders, source, basic)?;
-            staged.trace = trace.clone();
-            Ok(staged)
-        });
+        self.request_open_source(id);
     }
 
     pub(super) fn request_ngcd(
