@@ -35,6 +35,8 @@
   the answers
 - Amended on 2026-12-23: what the envelope cut had to decide where this text
   was silent ([amendment](#amendment-2026-12-23--what-the-envelope-decided))
+- Amended on 2026-12-25: pack formats of other projects, read as they are
+  ([amendment](#amendment-2026-12-25--foreign-pack-formats))
 
 Every statement about today's code was read at commit `26162cf19` and carries
 a path and line. Nothing here was compiled or run. Every key name, layout and
@@ -665,6 +667,7 @@ is always XXH64 of the cell's bytes in that system's pattern memory order.
 | SNES, tile modes | fits | Cells of 8 × 8 at two, four or eight bits. Mode 7 planes and chip-rendered pictures do not. |
 | Neo Geo | fits | Sprite tiles of 16 × 16 and fix-layer cells of 8 × 8; shrinking is then a property of the compositor, not of the pack. |
 | Game Boy Advance, tile modes | fits in part | Regular tile backgrounds and regular objects. Affine and bitmap modes do not. |
+| Virtual Boy | through a foreign format | Cells of 8 × 8, two bits, and no colours of its own. Players have colour packs already; they are read as they are ([amendment](#amendment-2026-12-25--foreign-pack-formats)). The manifest does not list the system. |
 | The Mega Drive layer under a 32X | later | The pack format fits; the compositor has only the Mega Drive mux and would need the 32X select track (ADR-0005 §3.1). Its own issue. |
 | 32X frame buffer, SVP | **never with this format** | No cells exist ([feasibility note](../research/32x-svp-hd-feasibility.md)). |
 | 3DO, Jaguar, PC-FX | no | Pictures are built from display lists, textures and bitmaps of free size, not from a pattern memory. |
@@ -1602,8 +1605,9 @@ issues. All seven were accepted on 2026-12-23:
 
 The replacement of music and voices (ADR-0005 §8.2, "Replacement audio"),
 which needs stems and is a third product. The graphics pack sections for
-systems other than the Mega Drive family. Importers for other communities'
-pack and disc patch formats. Any online index or download of packs: packs
+systems other than the Mega Drive family. Importers that convert other
+communities' pack and disc patch formats (reading one as it is has an
+[amendment](#amendment-2026-12-25--foreign-pack-formats)). Any online index or download of packs: packs
 are files the player brings. FMV drawn over playback (§5). The libretro
 core's way of receiving a pack.
 
@@ -1638,3 +1642,71 @@ None of them changes the key set of format 1 or `pack-digest-v1`.
    `[[file]]`, `[[sectors]]` or `[[bytes]]` table of its form changes nothing,
    and is an error of the pack in `topemu pack check` and at launch alike. The
    form `patch` always has its entry, because `patch` is a required key.
+
+## Amendment (2026-12-25) — foreign pack formats
+
+Decided by the architecture guardian. The owner asked for colour in Virtual
+Boy games, for which players already have packs made for another project. §13
+left such formats open. This text admits them, for any family.
+
+**What it is.** A *foreign pack* is a graphics pack in a format this project
+did not define. TopEmu reads the player's file as it is. It never writes one
+and never converts one. A foreign pack is not an envelope of §2: it has no
+`pack.toml`, and format 1 gains no key.
+
+1. **The description is ours.** The reader is written from a description of
+   the format in our own words, which stands in the reader's module header with
+   its sources. No code of the other project is copied
+   ([CLEAN-ROOM.md](../process/CLEAN-ROOM.md)).
+2. **No foreign content.** We ship no pack of theirs. Test packs are synthetic:
+   a writer in the test builds them.
+3. **Where the reader lives.** With the family, not in a kernel crate and not in
+   `top-content::pack`. It gives the compositor of its family plain rules in
+   memory.
+4. **What rules can say.** §3 names a cell by its bytes, its palette and its
+   layer. A rule may now also depend on:
+   - **the map cell**: the place in the map memory from which a background
+     cell was fetched. This is a place in the game's own drawing data, not a
+     position on the screen, which §3.1 refuses;
+   - **the context**: whether a cell that marks an object was drawn near this
+     one in the frames shown last.
+
+   Both are general capabilities of a rule in memory. They read what the picture
+   chip fetched and never the processor's memory, so the refusal in §3.1 of a
+   condition on RAM stands. The manifest of format 1 cannot write them; a later
+   `format` may.
+5. **Naming the game.** The key inside the foreign file is accepted as that
+   format's key, even when it is weaker than SHA-1. It must agree with the image
+   that was loaded.
+   - In the Packs folder, a pack for another game is not used for this one, as
+     with any pack.
+   - Beside the ROM, a file with the ROM's name says which game the player
+     means. If its key disagrees, the pack is refused and the player is told.
+     If the format allows a file without a key, the name is enough.
+6. **Discovery and precedence.** The Packs folder is searched as in §8.1, and
+   the folder of the ROM for a file with the ROM's name. A native pack goes
+   before a foreign one. Beside the ROM goes before the Packs folder. Two in the
+   Packs folder go in the order of their paths.
+7. **Identity.** `pack-digest-v1` (§2.5) over exactly one file: `count` is 1 and
+   the path is a constant that the format's entry below fixes, because the
+   player may give the file any name. A list of active packs names it by that
+   digest.
+8. **Integrity.** As a native graphics pack (§6.1): informed presentation,
+   suspended in integrity mode, and no part of a state, a movie or a digest of
+   the picture.
+9. **Untrusted input.** A foreign file is refused above a size its entry fixes.
+   Every count in it is checked against the bytes that are left before anything
+   is allocated for it. A damaged file is refused whole and the player is told.
+
+### Entries
+
+| Family | Extension | Key | Digest path | Largest file | Versions read |
+|---|---|---|---|---|---|
+| Virtual Boy | `.vbcp` | CRC-32 and size of the ROM, at the end of the file; older files have none | `pack.vbcp` | 64 MiB | 1, 2 and 3 |
+
+Virtual Boy: the format is that of VBoyColor
+(<https://github.com/yuk27/VBoyColor>, read at commit `9d1e5178`). A pack holds
+hashes of characters and the colours of their pixels. The console makes light
+of one colour, so the colours replace nothing the game chose; fades of the game
+still dim them. The technique is described in
+[the colour note](../research/vb/colour.md).
