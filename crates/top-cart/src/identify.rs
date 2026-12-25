@@ -32,14 +32,16 @@ pub enum Foreign {
 /// require the entire image to verify their digest.
 pub const HEAD: usize = crate::gb::HEAD;
 
-/// Conventional cartridge extensions used when selecting archive members.
-/// This list selects candidates for inspection. BLL objects require a signature.
+/// Conventional cartridge extensions of the older resolvers, used when
+/// selecting archive members. Declared families add their extensions through
+/// [`top_families::Claims`]; [`has_rom_extension`] checks both. BLL objects
+/// require a signature.
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "tgc", "o2", "int", "itv", "vb", "chf",
-    "col", "z64", "n64", "v64",
+    "sgx", "gba", "agb", "mb", "j64", "jag", "abs", "cof", "int", "itv", "vb", "chf", "col", "z64",
+    "n64", "v64",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -48,6 +50,10 @@ pub fn has_rom_extension(extension: &str) -> bool {
     ROM_EXTENSIONS
         .iter()
         .any(|known| extension.eq_ignore_ascii_case(known))
+        || Family::ALL.iter().any(|family| {
+            let claims = family.claims();
+            claims.has_extension(extension) || claims.has_shared_extension(extension)
+        })
         || a2600::mapper_extension(extension).is_some()
 }
 
@@ -137,14 +143,11 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     if gba_extension(name) {
         return Err(Foreign::OtherSystem(Family::GameBoyAdvance.label()));
     }
-    if name.has_extension("tgc") || has_gamecom_mark(head) {
-        return Err(Foreign::OtherSystem(Family::Gamecom.label()));
+    if let Some(family) = declared_foreign(name, head, len) {
+        return Err(Foreign::OtherSystem(family.label()));
     }
     if n64_extension(name) || crate::n64::has_magic(head) {
         return Err(Foreign::OtherSystem(Family::N64.label()));
-    }
-    if name.has_extension("o2") {
-        return Err(Foreign::OtherSystem(Family::Odyssey2.label()));
     }
     if name.has_extension("vb") {
         return Err(Foreign::OtherSystem(Family::VirtualBoy.label()));
@@ -445,8 +448,15 @@ pub struct FamilyCandidates {
     jaguar: bool,
     /// A `ColecoVision` cartridge header under a name that says nothing.
     coleco: bool,
-    /// The prefix holds a Game.com cartridge header ([`has_gamecom_mark`]).
-    gamecom: bool,
+    /// First declared family whose mark or evidence matched the prefix
+    /// (ADR-0064 §5).
+    declared_marked: Option<Family>,
+    /// Second declared family whose mark or evidence also matched, for
+    /// [`FamilyError::Ambiguous`].
+    declared_marked_second: Option<Family>,
+    /// First two declared families claiming the file's extension in
+    /// `shared_extensions`.
+    shared_extension: Option<(Family, Family)>,
     /// The file starts as a Nintendo 64 cartridge does.
     n64: bool,
     /// The whole image is a known Intellivision cartridge, or the prefix
@@ -503,7 +513,7 @@ impl FamilyCandidates {
             let foreign = [
                 (self.extension == Some(Family::Atari7800)).then_some(Family::Atari7800),
                 self.has_lynx_header().then_some(Family::Lynx),
-                self.gamecom.then_some(Family::Gamecom),
+                self.declared_marked,
                 self.n64.then_some(Family::N64),
                 self.intv.map(|_| Family::Intellivision),
                 self.channelf.then_some(Family::Channelf),
@@ -536,34 +546,12 @@ impl FamilyCandidates {
                     .into_iter()
                     .flatten()
                     .find(|family| {
-                        matches!(
+                        !matches!(
                             family,
-                            Family::Sg1000
-                                | Family::Sc3000
-                                | Family::Atari2600
-                                | Family::Atari5200
-                                | Family::Atari8Bit
-                                | Family::Atari7800
-                                | Family::NeoGeoPocket
-                                | Family::NeoGeoPocketColor
-                                | Family::NeoGeo
-                                | Family::GameBoy
-                                | Family::GameBoyColor
-                                | Family::GameBoyAdvance
-                                | Family::Lynx
-                                | Family::Snes
-                                | Family::Nes
-                                | Family::Fds
-                                | Family::PcEngine
-                                | Family::SuperGrafx
-                                | Family::Jaguar
-                                | Family::Coleco
-                                | Family::Gamecom
-                                | Family::Odyssey2
-                                | Family::Intellivision
-                                | Family::VirtualBoy
-                                | Family::N64
-                                | Family::Channelf
+                            Family::MasterSystem
+                                | Family::MegaDrive
+                                | Family::GameGear
+                                | Family::S32x
                         )
                     })
                     .map(Family::label)
@@ -788,7 +776,7 @@ impl FamilyCandidates {
             self.nes_header.then_some(Family::Nes),
             self.fds_header.then_some(Family::Fds),
             self.has_lynx_header().then_some(Family::Lynx),
-            self.gamecom.then_some(Family::Gamecom),
+            self.declared_marked,
             self.n64.then_some(Family::N64),
             (self.intv == Some(FamilyProvenance::Catalogue)).then_some(Family::Intellivision),
             self.channelf.then_some(Family::Channelf),
@@ -802,10 +790,11 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_lynx(choice) {
             return Ok(resolution);
         }
-        for (family, marked) in [(Family::Gamecom, self.gamecom), (Family::N64, self.n64)] {
-            if let Some(resolution) = self.resolve_marked(family, marked, choice) {
-                return Ok(resolution);
-            }
+        if let Some(resolution) = self.resolve_declared(choice)? {
+            return Ok(resolution);
+        }
+        if let Some(resolution) = self.resolve_marked(Family::N64, self.n64, choice) {
+            return Ok(resolution);
         }
         if let Some(resolution) = self.resolve_intv(choice) {
             return Ok(resolution);
@@ -819,10 +808,8 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_coleco(choice) {
             return Ok(resolution);
         }
-        for family in [Family::Odyssey2, Family::VirtualBoy] {
-            if let Some(resolution) = self.resolve_by_name(family, choice) {
-                return Ok(resolution);
-            }
+        if let Some(resolution) = self.resolve_by_name(Family::VirtualBoy, choice) {
+            return Ok(resolution);
         }
         if let Some(resolution) = self.resolve_pocket(choice)? {
             return Ok(resolution);
@@ -865,6 +852,89 @@ impl FamilyCandidates {
             });
         }
         sega
+    }
+
+    /// Declared cartridge detection (ADR-0064 §5.2).
+    fn resolve_declared(
+        self,
+        choice: FamilyChoice,
+    ) -> Result<Option<FamilyResolution>, FamilyError> {
+        let md_foreign = matches!(self.md_error, Some(MdEvidenceError::Foreign(_)));
+        let marked = |family| {
+            self.declared_marked == Some(family) || self.declared_marked_second == Some(family)
+        };
+        let may_join =
+            |family: Family| family.claims().is_declared() && (marked(family) || !md_foreign);
+        if let FamilyChoice::Explicit(family) = choice {
+            if !may_join(family) {
+                return Ok(None);
+            }
+            let yields = family.claims().name == top_families::Name::Yields;
+            let competing = yields
+                && (self.strong_family_hint().is_some_and(|hint| hint != family)
+                    || self.a7800.is_some());
+            return Ok(Some(FamilyResolution {
+                family,
+                provenance: FamilyProvenance::Explicit,
+                conflicting_hints: competing
+                    || [self.extension, self.declaration]
+                        .into_iter()
+                        .flatten()
+                        .any(|hint| hint != family),
+            }));
+        }
+        if let (Some(first), Some(second)) = (self.declared_marked, self.declared_marked_second) {
+            return Err(FamilyError::Ambiguous { first, second });
+        }
+        if let Some(family) = self.declared_marked {
+            return Ok(Some(FamilyResolution {
+                family,
+                provenance: FamilyProvenance::Header,
+                conflicting_hints: [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != family),
+            }));
+        }
+        if md_foreign {
+            return Ok(None);
+        }
+        let competing = self.strong_family_hint().is_some() || self.a7800.is_some();
+        if let Some(family) = self.extension
+            && family.claims().is_declared()
+        {
+            let yields = family.claims().name == top_families::Name::Yields;
+            if !yields || !competing {
+                return Ok(Some(FamilyResolution {
+                    family,
+                    provenance: FamilyProvenance::Extension,
+                    conflicting_hints: (yields && competing)
+                        || [self.extension, self.declaration]
+                            .into_iter()
+                            .flatten()
+                            .any(|hint| hint != family),
+                }));
+            }
+        }
+        if let Some((first, second)) = self.shared_extension
+            && !competing
+        {
+            return Err(FamilyError::Ambiguous { first, second });
+        }
+        if let Some(family) = self.declaration
+            && family.claims().is_declared()
+            && family.claims().database
+        {
+            return Ok(Some(FamilyResolution {
+                family,
+                provenance: FamilyProvenance::Declaration,
+                conflicting_hints: [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != family),
+            }));
+        }
+        Ok(None)
     }
 
     /// Identify `ColecoVision` for routing. The board loader decides whether
@@ -1667,11 +1737,35 @@ fn coleco_header(name: FileName<'_>, head: &[u8], len: u64) -> bool {
         && (head.starts_with(&[0xaa, 0x55]) || head.starts_with(&[0x55, 0xaa]))
 }
 
-/// Whether the file starts with a Game.com cartridge header: the mark is at
-/// byte 5. A cartridge of 256 KiB or less and a partial dump of 1.75 MiB
-/// start with it.
-fn has_gamecom_mark(head: &[u8]) -> bool {
-    head.get(5..14) == Some(b"TigerDMGC")
+/// The first declared family whose claims match `name` or `head` (ADR-0064 §5).
+fn declared_foreign(name: FileName<'_>, head: &[u8], len: u64) -> Option<Family> {
+    Family::ALL.iter().copied().find(|family| {
+        let claims = family.claims();
+        claims.is_declared()
+            && (name
+                .extension
+                .is_some_and(|ext| claims.has_extension(ext) || claims.has_shared_extension(ext))
+                || claims.has_mark(head, len))
+    })
+}
+
+/// The first two declared families whose marks or evidence match `head`.
+fn declared_marks(head: &[u8], len: u64) -> (Option<Family>, Option<Family>) {
+    let mut matches = Family::ALL
+        .iter()
+        .copied()
+        .filter(|family| family.claims().has_mark(head, len));
+    (matches.next(), matches.next())
+}
+
+/// The first two declared families claiming `name.extension` as shared.
+fn shared_extension_claimants(name: FileName<'_>) -> Option<(Family, Family)> {
+    let ext = name.extension?;
+    let mut matches = Family::ALL
+        .iter()
+        .copied()
+        .filter(|family| family.claims().has_shared_extension(ext));
+    Some((matches.next()?, matches.next()?))
 }
 
 fn n64_extension(name: FileName<'_>) -> bool {
@@ -1723,8 +1817,12 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::GameBoyColor)
             } else if gba_extension(name) {
                 Some(Family::GameBoyAdvance)
-            } else if ext.eq_ignore_ascii_case("o2") {
-                Some(Family::Odyssey2)
+            } else if let Some(family) = Family::ALL
+                .iter()
+                .copied()
+                .find(|family| family.claims().has_extension(ext))
+            {
+                Some(family)
             } else if ext.eq_ignore_ascii_case("vb") {
                 Some(Family::VirtualBoy)
             } else if ext.eq_ignore_ascii_case("chf") {
@@ -1733,8 +1831,6 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::Jaguar)
             } else if ext.eq_ignore_ascii_case("col") {
                 Some(Family::Coleco)
-            } else if ext.eq_ignore_ascii_case("tgc") {
-                Some(Family::Gamecom)
             } else if intv_extension(name) {
                 Some(Family::Intellivision)
             } else if n64_extension(name) {
@@ -1835,10 +1931,14 @@ pub fn identify_family(
     if cart_header.is_some() && name.has_extension("car") {
         extension = None;
     }
+    let (declared_marked, declared_marked_second) = declared_marks(head, len);
+    let shared_extension = shared_extension_claimants(name);
     Ok(FamilyCandidates {
         jaguar: jaguar::classify(name.extension, head, len).is_some(),
         coleco: coleco_header(name, head, len),
-        gamecom: has_gamecom_mark(head),
+        declared_marked,
+        declared_marked_second,
+        shared_extension,
         n64: crate::n64::has_magic(head),
         intv,
         channelf: crate::channelf::is_container(head),
@@ -3037,5 +3137,224 @@ mod tests {
         sms[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
         sms[0x7fff] = 0x40;
         assert_ne!(family(&sms), Ok(Family::Jaguar));
+    }
+
+    #[test]
+    fn declared_claims_table_is_sound() {
+        let generic = ["bin", "rom", "img", "iso", "cue", "chd", "zip", "7z"];
+        let mut unique = alloc::vec::Vec::<(&str, Family)>::new();
+        let mut shared = alloc::vec::Vec::<(&str, Family)>::new();
+        let mut marks = alloc::vec::Vec::<(Family, top_families::Mark)>::new();
+
+        for &family in Family::ALL {
+            let claims = family.claims();
+            for &ext in claims.extensions {
+                assert!(
+                    !generic.iter().any(|g| ext.eq_ignore_ascii_case(g)),
+                    "{family:?} claims generic extension {ext}"
+                );
+                assert!(
+                    !ROM_EXTENSIONS
+                        .iter()
+                        .any(|old| ext.eq_ignore_ascii_case(old)),
+                    "{family:?} duplicates legacy extension {ext}"
+                );
+                assert!(
+                    a2600::mapper_extension(ext).is_none(),
+                    "{family:?} duplicates Atari 2600 extension {ext}"
+                );
+                assert!(
+                    !unique
+                        .iter()
+                        .any(|(seen, _)| seen.eq_ignore_ascii_case(ext)),
+                    "{family:?} duplicates declared extension {ext}"
+                );
+                assert!(
+                    !shared
+                        .iter()
+                        .any(|(seen, _)| seen.eq_ignore_ascii_case(ext)),
+                    "{family:?} claims shared extension {ext} as unique"
+                );
+                assert!(
+                    has_rom_extension(ext),
+                    "{ext} missing from has_rom_extension"
+                );
+                unique.push((ext, family));
+            }
+            for &ext in claims.shared_extensions {
+                assert!(
+                    !generic.iter().any(|g| ext.eq_ignore_ascii_case(g)),
+                    "{family:?} claims generic shared extension {ext}"
+                );
+                assert!(
+                    !ROM_EXTENSIONS
+                        .iter()
+                        .any(|old| ext.eq_ignore_ascii_case(old)),
+                    "{family:?} duplicates legacy extension {ext}"
+                );
+                assert!(
+                    a2600::mapper_extension(ext).is_none(),
+                    "{family:?} duplicates Atari 2600 extension {ext}"
+                );
+                assert!(
+                    !unique
+                        .iter()
+                        .any(|(seen, _)| seen.eq_ignore_ascii_case(ext)),
+                    "{family:?} shares extension {ext} already claimed as unique"
+                );
+                assert!(
+                    has_rom_extension(ext),
+                    "{ext} missing from has_rom_extension"
+                );
+                shared.push((ext, family));
+            }
+            for &mark in claims.marks {
+                assert!(
+                    mark.bytes.len() >= 4,
+                    "{family:?} mark is shorter than four bytes"
+                );
+                for &(other, existing) in &marks {
+                    if other != family {
+                        let overlap = existing
+                            .bytes
+                            .windows(mark.bytes.len())
+                            .any(|w| w == mark.bytes)
+                            || mark
+                                .bytes
+                                .windows(existing.bytes.len())
+                                .any(|w| w == existing.bytes);
+                        assert!(!overlap, "{family:?} mark overlaps with {other:?} mark");
+                    }
+                }
+                marks.push((family, mark));
+            }
+        }
+    }
+
+    #[test]
+    fn unsigned_declared_families_never_claim_generic_dumps() {
+        let sizes = [2048_usize, 3072, 4096, 8192, 12_288, 16_384, 32_768];
+        for &family in Family::ALL {
+            let claims = family.claims();
+            if !claims.is_declared() || !claims.marks.is_empty() || claims.evidence.is_some() {
+                continue;
+            }
+            for len in sizes {
+                let zeros = alloc::vec![0_u8; len];
+                let counting: alloc::vec::Vec<u8> = (0..=u8::MAX).cycle().take(len).collect();
+                for bytes in [&zeros, &counting] {
+                    for ext in [Some("bin"), Some("rom"), None] {
+                        let name = FileName {
+                            base: Some("game"),
+                            extension: ext,
+                        };
+                        let resolved = identify_family(
+                            name,
+                            &bytes[..bytes.len().min(HEAD)],
+                            bytes.len() as u64,
+                            None,
+                        )
+                        .and_then(|c| c.resolve(FamilyChoice::Auto));
+                        assert_ne!(
+                            resolved.ok().map(|r| r.family),
+                            Some(family),
+                            "unsigned {family:?} claimed {ext:?} of {len} bytes"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn declared_extensions_obey_name_precedence_against_foreign_marks() {
+        let mut md = alloc::vec![0_u8; 0x8000];
+        md[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        let mut sms = alloc::vec![0_u8; 0x8000];
+        sms[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        sms[0x7fff] = 0x40;
+        let mut gamecom = alloc::vec![0_u8; 0x8000];
+        gamecom[5..14].copy_from_slice(b"TigerDMGC");
+        let foreign_marks: &[(Family, &[u8])] = &[
+            (Family::MegaDrive, &md),
+            (Family::MasterSystem, &sms),
+            (Family::Gamecom, &gamecom),
+        ];
+        for &family in Family::ALL {
+            let claims = family.claims();
+            if !claims.is_declared() {
+                continue;
+            }
+            for &ext in claims.extensions {
+                for &(other, bytes) in foreign_marks {
+                    if other == family {
+                        continue;
+                    }
+                    let name = FileName {
+                        base: Some("game"),
+                        extension: Some(ext),
+                    };
+                    let resolved = identify_family(
+                        name,
+                        &bytes[..bytes.len().min(HEAD)],
+                        bytes.len() as u64,
+                        None,
+                    )
+                    .and_then(|c| c.resolve(FamilyChoice::Auto));
+                    match claims.name {
+                        top_families::Name::Holds => {
+                            assert_eq!(
+                                resolved.ok().map(|r| r.family),
+                                Some(family),
+                                "{family:?} (.{ext}) should hold against {other:?}"
+                            );
+                        }
+                        top_families::Name::Yields => {
+                            assert_ne!(
+                                resolved.ok().map(|r| r.family),
+                                Some(family),
+                                "{family:?} (.{ext}) should yield to {other:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_declared_marks_or_shared_extension_are_ambiguous() {
+        let plain = alloc::vec![0_u8; 0x8000];
+        let base = identify_family(
+            FileName {
+                base: Some("game"),
+                extension: Some("bin"),
+            },
+            &plain[..plain.len().min(HEAD)],
+            plain.len() as u64,
+            None,
+        )
+        .unwrap();
+
+        let mut two_marks = base;
+        two_marks.declared_marked = Some(Family::Gamecom);
+        two_marks.declared_marked_second = Some(Family::Odyssey2);
+        assert_eq!(
+            two_marks.resolve(FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: Family::Gamecom,
+                second: Family::Odyssey2,
+            })
+        );
+
+        let mut shared = base;
+        shared.shared_extension = Some((Family::Gamecom, Family::Odyssey2));
+        assert_eq!(
+            shared.resolve(FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: Family::Gamecom,
+                second: Family::Odyssey2,
+            })
+        );
     }
 }

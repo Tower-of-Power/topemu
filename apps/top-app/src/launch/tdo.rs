@@ -477,6 +477,15 @@ pub(crate) fn selected_profile(config: &Config, game: &str) -> TdoProfile {
     profile(config, game).2
 }
 
+fn board_source(config: &Config, game: &str) -> super::BoardSource {
+    let selected = option(config, game, MODEL);
+    if PROFILES.iter().any(|&(key, _, _)| Some(key) == selected) {
+        super::BoardSource::Explicit
+    } else {
+        super::BoardSource::Detected
+    }
+}
+
 fn machine(
     config: &Config,
     folder: &Path,
@@ -681,6 +690,12 @@ pub(crate) fn stage(
         .map_err(|error| refuse(Problem::new(error.to_string(), NAME)))?;
     let ports = ports(config, &key);
     let guest_faults = option(config, &key, FAULTS) == Some("on");
+    let board = BoardStatus {
+        short: model,
+        full: detail,
+        source: board_source(config, &key),
+        sms_profile: None,
+    };
     let media = Media {
         launch: TdoLaunch {
             config: machine,
@@ -692,15 +707,14 @@ pub(crate) fn stage(
         guest_faults,
         titles,
     };
-    Ok(staged(source, key, files, model, detail, media, trace))
+    Ok(staged(source, key, files, board, media, trace))
 }
 
 fn staged(
     source: &Source,
     key: String,
     files: GameFiles,
-    model: String,
-    detail: String,
+    board: BoardStatus,
     media: Media,
     trace: &Trace,
 ) -> Staged {
@@ -714,12 +728,7 @@ fn staged(
         locator: source.clone().into(),
         key,
         files,
-        board: BoardStatus {
-            short: model,
-            full: detail,
-            source: super::BoardSource::Explicit,
-            sms_profile: None,
-        },
+        board,
         svp_cartridge_boot: false,
         family: top_content::Family::Tdo,
         disc_targets: Vec::new(),
@@ -994,6 +1003,29 @@ mod tests {
     }
 
     #[test]
+    fn board_source_follows_explicit_model_choice() {
+        use super::super::BoardSource;
+        let mut config = Config::default();
+        assert_eq!(board_source(&config, "game"), BoardSource::Detected);
+        config.options.insert(FIRMWARE.into(), "folder".into());
+        assert_eq!(board_source(&config, "game"), BoardSource::Detected);
+        config.options.insert(MODEL.into(), "unknown".into());
+        assert_eq!(board_source(&config, "game"), BoardSource::Detected);
+        config
+            .options
+            .insert(MODEL.into(), "fz10-europe-anvil".into());
+        assert_eq!(board_source(&config, "game"), BoardSource::Explicit);
+        config.options.remove(MODEL);
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(MODEL.into(), "sanyo-try-japan".into());
+        assert_eq!(board_source(&config, "game"), BoardSource::Explicit);
+        assert_eq!(board_source(&config, "other"), BoardSource::Detected);
+    }
+
+    #[test]
     fn staged_game_carries_tdo_family_and_keeps_names() {
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::load(dir.path().join("data"), dir.path().join("old")).unwrap();
@@ -1028,15 +1060,13 @@ mod tests {
             titles: Vec::new(),
         };
         let source = Source::file(dir.path().join("tdo"));
-        let game = staged(
-            &source,
-            key,
-            files,
-            "FZ-1".into(),
-            "3DO · FZ-1".into(),
-            media,
-            &Trace::default(),
-        );
+        let board = BoardStatus {
+            short: "FZ-1".into(),
+            full: "3DO · FZ-1".into(),
+            source: super::super::BoardSource::Detected,
+            sms_profile: None,
+        };
+        let game = staged(&source, key, files, board, media, &Trace::default());
         assert_eq!(game.family, top_content::Family::Tdo);
         assert_eq!(game.hardware_family(), top_content::Family::Tdo);
         assert_eq!(game.key, content_key::TDO_EMPTY);

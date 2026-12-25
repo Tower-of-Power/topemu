@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 pub(super) mod search;
+mod seeks_x32;
 
 use super::{Desktop, Dialog};
 use crate::{

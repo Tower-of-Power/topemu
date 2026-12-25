@@ -119,7 +119,8 @@ fn kinds(system: System) -> &'static [(Kind, &'static str)] {
         | System::NeoGeo
         | System::NeoGeoPocket
         | System::PcEngine
-        | System::Tdo => &RAM_KINDS,
+        | System::Tdo
+        | System::VirtualBoy => &RAM_KINDS,
     }
 }
 
@@ -150,6 +151,7 @@ const fn example(system: System, kind: Kind) -> &'static str {
         (System::Atari5200, Kind::Rom) => "0:4010:05",
         (System::Lynx, Kind::Rom) => "0:00:010:05",
         (System::MegaDrive, _) => "FF0010:05",
+        (System::VirtualBoy, _) => "05000010:05",
         _ => "0010:05",
     }
 }
@@ -391,6 +393,7 @@ mod tests {
             System::NeoGeoPocket,
             System::PcEngine,
             System::Tdo,
+            System::VirtualBoy,
         ] {
             for (index, &(kind, _)) in kinds(system).iter().enumerate() {
                 let code = example(system, kind);

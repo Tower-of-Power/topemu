@@ -31,6 +31,17 @@ irq 4 0 0x802000 1
 irq-default 4 0 0x802000 2
 LIST
 
+for name in raster tone; do
+    m68k-elf-as -m68000 -o "$scratch/$name.o" "$here/$name.s"
+    m68k-elf-ld -Ttext=0x800000 -e 0x800000 --oformat=binary \
+        -o "$scratch/$name.bin" "$scratch/$name.o"
+    python3 - "$scratch/$name.bin" "$out/$name.j64" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+open(sys.argv[2], "wb").write(data.ljust(0x20000, b"\xff"))
+PY
+done
+
 python3 - "$out" <<'PY'
 import pathlib, sys
 out = pathlib.Path(sys.argv[1])

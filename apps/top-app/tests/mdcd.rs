@@ -168,6 +168,114 @@ fn europe_bios_pad_input_changes_the_display_with_or_without_audio_cd() {
     }
 }
 
+/// `TOP_MCD_BIOS_DIR` holds 128 KiB images named by the player. Each one boots
+/// with an empty tray, an audio CD and an authored data disc, with Start
+/// pressed, and must not look for a 32X.
+#[test]
+fn no_retail_firmware_looks_for_a_32x() {
+    use sha2::Digest as _;
+    let Some(folder) = std::env::var_os("TOP_MCD_BIOS_DIR") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut sector = vec![0; 2048];
+    sector[..14].copy_from_slice(b"SEGADISCSYSTEM");
+    fs::write(dir.path().join("data.iso"), sector.repeat(75 * 10)).unwrap();
+    fs::write(
+        dir.path().join("audio.cue"),
+        b"FILE \"audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("audio.bin"), vec![0; 2352 * 75 * 12]).unwrap();
+    let images: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            // The LaserActive's firmware needs its own board.
+            let bytes = fs::read(path).unwrap();
+            bytes.len() == top_core::CD_BIOS_LEN && !bytes[0x120..].starts_with(b"MEGA-LD")
+        })
+        .collect();
+    assert!(!images.is_empty());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(bios) =
+                    images.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let searches =
+                        [None, Some("audio.cue"), Some("data.iso")].map(|name: Option<&str>| {
+                            let disc = name.map(|name| dir.path().join(name));
+                            searches_for_a_32x(bios, disc.as_deref())
+                        });
+                    let hash = sha2::Sha256::digest(fs::read(bios).unwrap());
+                    println!("{hash:x}: no disc, audio CD, data disc: {searches:?}");
+                    assert_eq!(searches, [0; 3], "{}", bios.display());
+                }
+            });
+        }
+    });
+    println!("{} firmware images", images.len());
+}
+
+fn searches_for_a_32x(bios: &Path, disc: Option<&Path>) -> usize {
+    use top_host_api::{Effect, EffectKind, HostEvent, HostEventKind};
+    use top_runtime::{input::Button, mdcd::NoDiscMedia};
+
+    struct Sought(usize);
+    impl top_host_api::EffectSink for Sought {
+        fn stage(&mut self, effect: Effect) {
+            self.0 += usize::from(effect.kind == EffectKind::X32Sought);
+        }
+    }
+    let mut settings = MdSettings::default();
+    settings.set_cd_region(match fs::read(bios).unwrap()[0x1f0] {
+        b'E' => CdRegion::Europe,
+        b'J' => CdRegion::Japan,
+        _ => CdRegion::Usa,
+    });
+    let mut media = NoDiscMedia::prepare(&settings, bios, false).unwrap();
+    if let Some(disc) = disc {
+        media = media
+            .with_discs(
+                disc,
+                &top_content::ImportOptions::new(),
+                &top_content::StreamOptions::default(),
+            )
+            .unwrap();
+    }
+    let mut session = media.session(None).unwrap();
+    let mut sought = Sought(0);
+    let quiet = RunControl {
+        video: false,
+        audio: false,
+        ..RUN
+    };
+    // Twenty seconds: the start-up test, the logo, and the control panel.
+    for index in 0..1200 {
+        if index >= 600 && matches!(index % 150, 0 | 10) {
+            let buttons = u16::from(index % 150 == 0) << Button::Start as u8;
+            session
+                .push_event(HostEvent {
+                    at: Some(session.cut()),
+                    kind: HostEventKind::Pad { port: 0, buttons },
+                })
+                .unwrap();
+        }
+        let mut outputs = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Audio::default(),
+            effects: &mut sought,
+        };
+        assert_eq!(
+            session.run_frame(quiet, &mut outputs),
+            RunOutcome::FrameDone
+        );
+    }
+    sought.0
+}
+
 fn regional_no_disc_launch(name: &str, region: CdRegion) {
     let dir = tempfile::tempdir().unwrap();
     let bios = dir.path().join("authored.bin");
