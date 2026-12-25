@@ -230,7 +230,8 @@ impl Clock for SlowClock {
 fn slow_captures_are_spaced_until_a_setting_changes() {
     let clock = SlowClock::default();
     let wide = PlaybackConfig::default();
-    let mut driver = driver(&clock, wide);
+    // A Mega Drive that runs BRA.S to itself.
+    let mut driver = driver_of(&clock, wide, || crate::tests::native_running(&[0x60, 0xfe]));
     for _ in 0..60 {
         run_fields(&mut driver);
     }
@@ -246,4 +247,18 @@ fn slow_captures_are_spaced_until_a_setting_changes() {
     };
     driver.command(Command::SetPlayback(shorter)).unwrap();
     assert_eq!(driver.status.rewind_spacing, 1);
+}
+
+/// The captures inside its own run cannot be spaced, so the seconds must not be
+/// counted as if they were.
+#[test]
+fn a_game_boy_keeps_every_field_however_slow_the_clock() {
+    let clock = SlowClock::default();
+    let mut driver = driver(&clock, PlaybackConfig::default());
+    for _ in 0..61 {
+        run_fields(&mut driver);
+    }
+    assert_eq!(driver.status.rewind_state, RewindState::On);
+    assert_eq!(driver.status.rewind_spacing, 1);
+    assert_eq!(driver.status.rewind_storage.0, 245);
 }

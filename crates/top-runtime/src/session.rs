@@ -67,7 +67,8 @@ pub trait RuntimeRewind {
         true
     }
     /// Whether the session keeps the cut of each field inside its own run, so
-    /// that [`Self::capture_rewind`] has nothing left to do.
+    /// that [`Self::capture_rewind`] has nothing left to do. Such captures
+    /// cannot be spaced (ADR-0071 §5.3).
     fn captures_itself(&self) -> bool {
         false
     }
@@ -90,11 +91,14 @@ const fn no_integrity_gate<T>(_: &T) -> bool {
 }
 
 macro_rules! runtime_rewind {
-    ($session:ty, $integrity:expr $(, const $profile:ident: bool)?) => {
+    ($session:ty, $integrity:expr $(, const $profile:ident: bool)? $(, itself: $own:literal)?) => {
         impl $(<const $profile: bool>)? RuntimeRewind for $session {
             fn integrity_mode(&self) -> bool {
                 $integrity(self)
             }
+            $(fn captures_itself(&self) -> bool {
+                $own
+            })?
             fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
                 <$session>::configure_rewind(self, bytes, fields)
             }
@@ -160,7 +164,8 @@ runtime_rewind!(
 );
 runtime_rewind!(
     top_session::SnesSession,
-    top_session::SnesSession::integrity_mode
+    top_session::SnesSession::integrity_mode,
+    itself: true
 );
 
 runtime_rewind!(
@@ -169,6 +174,9 @@ runtime_rewind!(
 );
 
 impl RuntimeRewind for top_session::mld::MldSession {
+    fn captures_itself(&self) -> bool {
+        true
+    }
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -1524,6 +1532,9 @@ impl RuntimeSession for top_session::A2600Session {
 }
 
 impl RuntimeRewind for top_session::A2600Session {
+    fn captures_itself(&self) -> bool {
+        true
+    }
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -3162,6 +3173,9 @@ impl RuntimeSession for top_session::NesSession {
 }
 
 impl RuntimeRewind for top_session::NesSession {
+    fn captures_itself(&self) -> bool {
+        true
+    }
     fn integrity_mode(&self) -> bool {
         top_session::NesSession::integrity_mode(self)
     }
