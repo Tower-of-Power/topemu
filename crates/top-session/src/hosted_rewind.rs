@@ -278,20 +278,25 @@ impl HostedRewindRing {
         }
     }
 
-    /// Set the byte and older-cut limits. Changing the byte limit resets history.
+    /// Set the byte and older-cut limits, and keep the part of the history that
+    /// fits them.
     /// A zero limit disables capture, clears history, and returns false.
     pub fn configure(&mut self, bytes: usize, fields: usize) -> bool {
         if bytes == 0 || fields == 0 {
             self.disable();
             return false;
         }
-        if bytes == self.byte_limit {
-            let increase = fields.saturating_sub(self.field_limit);
-            self.hidden = self.hidden.saturating_sub(increase);
-            self.field_limit = fields;
-            self.trim_length();
-        } else {
-            *self = Self::new(bytes, fields);
+        let increase = fields.saturating_sub(self.field_limit);
+        self.hidden = self.hidden.saturating_sub(increase);
+        self.field_limit = fields;
+        self.trim_length();
+        self.byte_limit = bytes;
+        while self.bytes > self.byte_limit {
+            self.evict_for_memory();
+        }
+        if self.entries.is_empty() {
+            // The next cut has no base left to differ from.
+            self.fork();
         }
         true
     }
@@ -992,6 +997,32 @@ mod tests {
         assert!(ring.configure(32_768, 3));
         assert_eq!(ring.available(Time::nes(3)), 3);
         assert_eq!(ring.rewind(Time::nes(3), 3).unwrap().0, Time::nes(0));
+    }
+
+    #[test]
+    fn a_new_byte_limit_keeps_the_cuts_that_fit() {
+        let mut ring = HostedRewindRing::new(65_536, 4 * KEY_INTERVAL);
+        let last = 3 * KEY_INTERVAL as u64 - 1;
+        for index in 0..=last {
+            assert!(ring.capture(Time::nes(index), &[0; 1024], None).is_some());
+        }
+        let (cuts, bytes, limited) = ring.usage();
+        assert!(!limited);
+        assert!(ring.configure(131_072, 4 * KEY_INTERVAL));
+        assert_eq!(ring.usage(), (cuts, bytes, false));
+        assert!(ring.configure(bytes - 1, 4 * KEY_INTERVAL));
+        let (fewer, held, limited) = ring.usage();
+        assert!(fewer < cuts && held < bytes && limited);
+        let back = ring.available(Time::nes(last));
+        assert_eq!(back, fewer - 1);
+        let oldest = Time::nes(last - back as u64);
+        assert_eq!(ring.rewind(Time::nes(last), back).unwrap().0, oldest);
+
+        assert!(ring.configure(1, 4 * KEY_INTERVAL));
+        assert_eq!(ring.usage(), (0, 0, true));
+        assert!(ring.configure(65_536, 4 * KEY_INTERVAL));
+        assert!(ring.capture(Time::nes(last), &[0; 1024], None).is_some());
+        assert_eq!(ring.usage().0, 1);
     }
 
     #[test]

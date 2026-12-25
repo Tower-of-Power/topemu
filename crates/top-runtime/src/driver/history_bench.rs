@@ -95,7 +95,7 @@ fn play(case: &Case, seconds: u32, warm: usize, fields: usize) -> Outcome {
             video,
             status: Arc::default(),
             playback: PlaybackConfig {
-                rewind_enabled: case.rewind,
+                rewind_enabled: Some(case.rewind),
                 rewind_seconds: seconds,
                 ..PlaybackConfig::default()
             },

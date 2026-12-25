@@ -8,6 +8,7 @@ use crate::{
     },
     tests::VirtualClock,
 };
+use std::cell::Cell;
 use top_cheats::{Patch, Patches, Support};
 use top_host_api::WorkspaceCommand;
 
@@ -28,7 +29,7 @@ fn game_boy() -> GbDesktop {
     GbDesktop::open(params, rom, None, None).unwrap()
 }
 
-fn driver(clock: &VirtualClock, playback: PlaybackConfig) -> Driver<'_> {
+fn driver(clock: &dyn Clock, playback: PlaybackConfig) -> Driver<'_> {
     let (_commands, inbox) = mpsc::channel();
     let (outbox, _events) = crate::events::channel();
     let (video, _frames) = crate::video::frames();
@@ -116,11 +117,81 @@ fn a_game_boy_rewinds_after_a_debugger_edit() {
 fn a_cheat_set_does_not_turn_rewind_on() {
     let clock = VirtualClock::default();
     let playback = PlaybackConfig {
-        rewind_enabled: false,
+        rewind_enabled: Some(false),
         ..PlaybackConfig::default()
     };
     let mut driver = driver(&clock, playback);
     set_cheats(&mut driver, Patches::default());
     run_fields(&mut driver);
     assert_eq!(driver.status.rewind_fields, 0);
+}
+
+#[test]
+fn rewind_memory_applies_while_the_game_runs() {
+    let clock = VirtualClock::default();
+    let wide = PlaybackConfig::default();
+    let mut driver = driver(&clock, wide);
+    run_fields(&mut driver);
+    assert_eq!(driver.status.rewind_state, RewindState::On);
+
+    // No room for one second: rewind stops and frees its memory.
+    let narrow = PlaybackConfig {
+        rewind_bytes: 1,
+        ..wide
+    };
+    driver.command(Command::SetPlayback(narrow)).unwrap();
+    run_fields(&mut driver);
+    assert_eq!(driver.status.rewind_state, RewindState::StoppedForMemory);
+    assert_eq!(driver.status.rewind_storage, (0, 0));
+    assert_eq!(driver.status.rewind_fields, 0);
+
+    // It does not start again by itself, also not at a load.
+    let label = "slot".into();
+    let Reply::State(slot) = driver.command(Command::Save { label }).unwrap() else {
+        panic!("a save did not return bytes")
+    };
+    driver.command(Command::Load(slot)).unwrap();
+    run_fields(&mut driver);
+    assert_eq!(driver.status.rewind_state, RewindState::StoppedForMemory);
+
+    driver.command(Command::SetPlayback(wide)).unwrap();
+    assert_eq!(driver.status.rewind_state, RewindState::On);
+    assert_rewinds(&mut driver);
+}
+
+/// A clock on which everything between two looks takes five milliseconds.
+#[derive(Default)]
+struct SlowClock(Cell<Duration>);
+
+impl Clock for SlowClock {
+    fn now(&self) -> Duration {
+        self.0.set(self.0.get() + Duration::from_millis(5));
+        self.0.get()
+    }
+
+    fn wait_until(&self, deadline: Duration) {
+        self.0.set(self.0.get().max(deadline));
+    }
+}
+
+#[test]
+fn slow_captures_are_spaced_until_a_setting_changes() {
+    let clock = SlowClock::default();
+    let wide = PlaybackConfig::default();
+    let mut driver = driver(&clock, wide);
+    for _ in 0..60 {
+        run_fields(&mut driver);
+    }
+    assert_eq!(driver.status.rewind_state, RewindState::On);
+    assert_eq!(driver.status.rewind_spacing, 2);
+    let cuts = driver.status.rewind_storage.0;
+    run_fields(&mut driver);
+    assert_eq!(driver.status.rewind_storage.0, cuts + 2);
+
+    let shorter = PlaybackConfig {
+        rewind_seconds: 5,
+        ..wide
+    };
+    driver.command(Command::SetPlayback(shorter)).unwrap();
+    assert_eq!(driver.status.rewind_spacing, 1);
 }

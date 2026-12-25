@@ -308,7 +308,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         drop(cheats_span);
         let achievements_span = staged.trace.step("achievements_prepare");
-        let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+        let rewind_enabled = playback::config(&self.config.settings).may_rewind();
         // A game on a bench earns no achievements (ADR-0040 §2.9).
         // Neither does a movie.
         if on_bench || staged.movie().is_some() {

@@ -194,7 +194,7 @@ impl<'a> Stage<'a> {
             edge: 0,
             deadline: None,
             slips: 0,
-            history: History::new(options.rewind_seconds),
+            history: History::new(options.rewind_seconds, options.rewind_bytes),
             rewinding: false,
             identity: None,
         };
@@ -1062,7 +1062,7 @@ impl<'a> Stage<'a> {
             BenchCommand::Pause
             | BenchCommand::FastForward(_)
             | BenchCommand::RewindHold(false)
-            | BenchCommand::SetRewindSeconds(_)
+            | BenchCommand::SetRewind { .. }
             | BenchCommand::SetBalance(_)
             | BenchCommand::SetEarlyStarts(_)
             | BenchCommand::SetAudioBufferTarget(_)
@@ -1112,8 +1112,8 @@ impl<'a> Stage<'a> {
                 self.step_back()?;
                 return Ok(BenchReply::Done);
             }
-            BenchCommand::SetRewindSeconds(seconds) => {
-                self.history.set_seconds(seconds);
+            BenchCommand::SetRewind { seconds, bytes } => {
+                self.history.configure(seconds, bytes);
                 self.restart_history();
                 return Ok(BenchReply::Done);
             }

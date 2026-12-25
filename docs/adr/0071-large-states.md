@@ -390,14 +390,22 @@ player uses the GPU engine with authority.
 ### 5.3 Time
 
 The budget does not protect against a slow capture. The runtime measures each
-capture with the host's clock; that clock never reaches the machine. If the 99th
-percentile of the last 120 captures is above 10 % of a field, the session
-captures every second field, then every fourth. If it is still above, rewind
-stops. It tries again when the player changes a setting or starts the game, not
-by itself, so it never flips back and forth. The kept cuts depend on the host;
-the content of a cut does not. **On a bench** the guard acts for the whole bench:
-the seat with the slowest capture sets the spacing for all, as §5.2 does for
-memory.
+capture with the host's clock; that clock never reaches the machine. A window of
+120 captures is slow when its 99th percentile is above 10 % of a field. After two
+slow windows in a row, the session captures every second field; after two more,
+every fourth; after two more, rewind stops. One slow window alone changes
+nothing, because a single pause of the host can cause it. Rewind tries again when
+the player changes a rewind setting or starts the game, not by itself, so it never
+flips back and forth. The kept cuts depend on the host; the content of a cut does
+not.
+
+A session that captures inside its own field loop (Mega LD, Atari 5200, XEGS) is
+not measured and not spaced. The budget still holds for it.
+
+**On a bench** the guard is to act for the whole bench: the seat with the slowest
+capture sets the spacing for all, as §5.2 does for memory. This is not built yet.
+A bench has the budget only, because its machines count the same cuts and a
+skipped capture would break that count.
 
 ### 5.4 Defaults
 
@@ -427,17 +435,22 @@ five seconds fit. The row goes into the family's module header.
 
 ### 5.6 What the desktop says
 
-One line under the rewind switch, from the running game, in place of the estimate
-and its warning. It is one message with four forms:
+One line on the settings page that holds the rewind switch, from the running
+game, in place of the estimate and its warning. Without a running game there is
+no line. The two forms about memory end in another way when **Rewind memory** has
+its largest value, so the player is never told to raise what cannot be raised:
 
 | State | Text |
 | --- | --- |
 | Full | Rewind keeps the last 10 seconds of this game (140 of 512 MiB). |
-| Given way | Rewind keeps the last 6 of 10 seconds of this game: the memory limit is reached. |
+| Given way | Rewind keeps only the last 6 of 10 seconds of this game. Raise Rewind memory to keep more. |
+| Given way, largest value | Rewind keeps only the last 6 of 10 seconds of this game: the memory limit is reached. |
 | Off by default | Rewind is off for this console until you turn it on: it may slow the game down. |
-| Stopped | Rewind stopped: this game needs more memory or time than allowed. |
+| Stopped for memory | Rewind stopped: this game needs more memory than Rewind memory allows. Raise it to try again. |
+| Stopped for memory, largest value | Rewind stopped: this game needs more memory than rewind can use. |
+| Stopped for time | Rewind stopped: it was slowing this game down. Change a rewind setting to try again. |
 
-Coarser steps are part of the second form and are not explained.
+Coarser steps are part of the form "given way" and are not explained.
 
 ## 6. Anchors of ADR-0068
 
