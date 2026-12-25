@@ -139,9 +139,9 @@ pub(crate) mod proof {
             assert!(session.reset(kind).is_err());
         }
         let ports = session.ports();
-        let held = ports.device(1);
+        let present = ports.device(1);
         let other = ports.devices(1).iter().map(|device| device.id);
-        let other: Vec<u32> = other.filter(|&id| Some(id) != held).collect();
+        let other: Vec<u32> = other.filter(|&id| Some(id) != present).collect();
         assert!(!plugs || !other.is_empty());
         for &device in &other {
             assert!(session.ports().set_device(1, device).is_err());

@@ -740,7 +740,7 @@ impl A5200Session {
 
 impl A5200Session {
     /// An event from the player or from a movie, once its source is admitted.
-    fn accept_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+    fn accept_event(&mut self, ev: &HostEvent) -> Result<(), EventError> {
         // Picture settings never reach the machine, so they apply during
         // replay and under a claim too.
         if let HostEventKind::Option { key, value } = &ev.kind {
@@ -799,7 +799,7 @@ impl VerifyGate for A5200Session {
             HostEventKind::PortDevice { port, device } => {
                 PortSet::set_device(self, port, device).map_err(port_error)
             }
-            _ => self.accept_event(event),
+            _ => self.accept_event(&event),
         }
     }
 
@@ -849,7 +849,7 @@ impl CoreSession for A5200Session {
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         check_live_event(self.active_integrity_claim(), &ev.kind, &[])?;
-        self.accept_event(ev)
+        self.accept_event(&ev)
     }
 
     fn run_frame<'frame>(

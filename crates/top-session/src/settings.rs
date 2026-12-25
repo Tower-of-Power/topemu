@@ -1946,6 +1946,7 @@ where
     }
 }
 
+#[allow(private_bounds)] // Nothing here is public.
 impl<C: top_core::Composition> NativeSession<C>
 where
     System<C>: ControllerPorts + crate::SessionSystem<Settings = MdSettings>,

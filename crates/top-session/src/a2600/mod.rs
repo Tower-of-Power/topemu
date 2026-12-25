@@ -1442,7 +1442,7 @@ pub fn a2600_option_schema(host: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) 
 
 impl A2600Session {
     /// An event from the player or from a movie, once its source is admitted.
-    fn accept_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+    fn accept_event(&mut self, ev: &HostEvent) -> Result<(), EventError> {
         if let HostEventKind::Option { key, value } = &ev.kind {
             return self.live_option(key, value);
         }
@@ -1485,7 +1485,7 @@ impl A2600Session {
             return Ok(());
         }
         let code = u8::try_from(device).map_err(|_| ControlError::Invalid)?;
-        self.accept_event(HostEvent {
+        self.accept_event(&HostEvent {
             at: None,
             kind: HostEventKind::AtariAttach { port, device: code },
         })
@@ -1509,7 +1509,7 @@ impl VerifyGate for A2600Session {
             HostEventKind::PortDevice { port, device } => {
                 self.plug(port, device).map_err(port_error)
             }
-            _ => self.accept_event(event),
+            _ => self.accept_event(&event),
         }
     }
 
@@ -1578,7 +1578,7 @@ impl CoreSession for A2600Session {
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         check_live_event(self.active_integrity_claim(), &ev.kind, &A2600_PORT_KEYS)?;
-        self.accept_event(ev)
+        self.accept_event(&ev)
     }
 
     fn run_frame<'frame>(
