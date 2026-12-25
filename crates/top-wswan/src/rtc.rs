@@ -41,8 +41,9 @@
 //!    chip has its own crystal, so a run repeats exactly. `top-s3511a` keeps
 //!    the running divider phase continuous across writes and reset (U-3541).
 //! 6. **Datasheet divergences from WSdev.** Clearing the `POWER` latch,
-//!    exact alarm-byte matching on minute carry, and interrupt mode-transition
-//!    clearing follow `top-s3511a` (datasheet authority). See U-4384.
+//!    exact alarm-byte matching on minute carry, avoiding immediate triggers
+//!    on register writes, and interrupt mode-transition clearing follow
+//!    `top-s3511a` (datasheet authority). See U-4384.
 //!
 //! ## Known unknowns
 //!

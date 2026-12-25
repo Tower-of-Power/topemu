@@ -449,4 +449,15 @@ fn advance_seconds_matches_ticking_and_handles_large_jumps() {
     assert!(steady.int_low());
     steady.advance_seconds(1);
     assert!(!steady.int_low());
+
+    // Crossing a second boundary by one tick must not prematurely sample POWER.
+    let mut edge = chip();
+    edge.advance(SECOND - 1);
+    assert_eq!(read::<1>(&mut edge, 0x63), [0x82]);
+    edge.advance(1);
+    assert_eq!(read::<1>(&mut edge, 0x63), [0x82]);
+    edge.advance((33 * SECOND).div_ceil(64) - 1);
+    assert_eq!(read::<1>(&mut edge, 0x63), [0x82]);
+    edge.advance(1);
+    assert_eq!(read::<1>(&mut edge, 0x63), [0x02]);
 }

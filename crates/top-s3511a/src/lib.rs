@@ -320,8 +320,8 @@ impl S3511a {
 
     /// Set the calendar date and time from a session start record (ADR-0069).
     /// Dates before 2000 clamp to 2000-01-01 00:00:00 and years wrap modulo
-    /// 100. Status, INT register, subsecond phase, serial state and
-    /// [`Self::date_writes`] are preserved.
+    /// 100. Status, INT register, interrupt latch, subsecond phase, serial
+    /// state and [`Self::date_writes`] are preserved.
     pub fn set_date(&mut self, now: CivilTime) {
         let civil = now.max(CivilTime::Y2000).civil();
         self.calendar.set_civil(civil);
@@ -342,17 +342,24 @@ impl S3511a {
         let elapsed = phase + ticks % rate;
         self.phase = elapsed % rate;
         self.sample_supply(phase, ticks);
-        self.advance_seconds(ticks / rate + elapsed / rate);
+        self.advance_calendar_seconds(ticks / rate + elapsed / rate);
     }
 
     /// Advance the calendar by whole seconds in constant time (ADR-0069 S5),
     /// matching `seconds` single-second carries including alarm, minute and
     /// voltage-detector latches. Subsecond phase is preserved.
-    pub fn advance_seconds(&mut self, mut seconds: u64) {
+    pub fn advance_seconds(&mut self, seconds: u64) {
         if seconds == 0 {
             return;
         }
         self.sample_supply(self.phase % self.ticks_per_second, self.ticks_per_second);
+        self.advance_calendar_seconds(seconds);
+    }
+
+    fn advance_calendar_seconds(&mut self, mut seconds: u64) {
+        if seconds == 0 {
+            return;
+        }
         let to_minute = match calendar::decimal(self.calendar.second) {
             Some(0) => 0,
             Some(second) if second < 60 => u64::from(60 - second),
