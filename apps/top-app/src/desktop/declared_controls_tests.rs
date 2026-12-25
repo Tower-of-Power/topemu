@@ -276,6 +276,10 @@ fn a_mixed_page_edits_the_rows_of_each_port() {
     use top_ui::game_list::System;
     let scratch = Scratch::new("mixed-page");
     let mut app = desktop(&scratch.0.join("config"));
+    app.config
+        .settings
+        .options
+        .insert("a2600_port_2".into(), "paddles".into());
     app.families = &[];
     open_system_controls(&mut app, System::Atari2600);
     let before = app.controls_page();
