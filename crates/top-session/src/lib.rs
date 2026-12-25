@@ -27,9 +27,9 @@ pub use a2600::{
     A2600_JOYSTICK_2B, A2600_KEYPAD, A2600_MEGA_DRIVE_PAD, A2600_MINDLINK, A2600_PADDLES,
     A2600_PALETTE_KEY, A2600_PHOSPHOR_KEY, A2600_PORT_KEYS, A2600_POWER_ON_KEY,
     A2600_RUN_AHEAD_KEY, A2600_STANDARD_KEY, A2600_TRACKBALL, A2600_WINDOW_KEY, A2600Facts,
-    A2600Movie, A2600Session, A2600Settings, Aspect, ConsoleSwitches, Crop, Layout, MovieEvent,
-    Persistence, Window, a2600_controller_choice, a2600_controller_value, a2600_option_schema,
-    a2600_settings, apply_a2600_rom_patches,
+    A2600Session, A2600Settings, Aspect, ConsoleSwitches, Crop, Layout, Persistence, Window,
+    a2600_controller_choice, a2600_controller_value, a2600_option_schema, a2600_settings,
+    apply_a2600_rom_patches,
 };
 pub use a2600_input::submit_a2600_input;
 pub use top_core::a2600::EEPROM_LEN as A2600_EEPROM_LEN;
@@ -323,7 +323,9 @@ pub use persistence::{
     pcfx_backup_filename,
 };
 pub use rewind::{RewindCapture, RewindCounters, RewindResult};
-pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, wrap_slot};
+pub use state::{
+    GuardError, SlotInfo, guarded_load, inspect_slot, slot_file, slot_front, wrap_slot,
+};
 mod run_ahead;
 mod sealed;
 pub use sealed::{SealedField, SealedFieldResolver};

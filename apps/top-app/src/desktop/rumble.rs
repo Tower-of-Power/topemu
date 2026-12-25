@@ -9,15 +9,42 @@ use top_runtime::input::{HostRumble, InputProvider};
 const HOLD: Duration = Duration::from_millis(500);
 /// How often a level that stays is said again.
 const REFRESH: Duration = Duration::from_millis(200);
+/// How long the test of a strength lasts.
+const TEST: Duration = Duration::from_millis(500);
 
 /// What the host controllers were last told.
 #[derive(Default)]
 pub(super) struct Motors {
     told: HostRumble,
     due: Option<Instant>,
+    /// The player feels the strength of a setting: a controller, its level and
+    /// the end.
+    test: Option<(u8, [u16; 2], Instant)>,
 }
 
 impl Motors {
+    /// Let a controller vibrate for a moment.
+    pub(super) fn test(&mut self, slot: u8, level: [u16; 2]) {
+        self.test = Some((slot, level, Instant::now() + TEST));
+    }
+
+    /// The controller and the level of the last test.
+    #[cfg(test)]
+    pub(super) fn testing(&self) -> Option<(u8, [u16; 2])> {
+        self.test.map(|(slot, level, _)| (slot, level))
+    }
+
+    /// The levels of the machine, under a test that has not ended.
+    fn tested(&mut self, mut wanted: HostRumble, now: Instant) -> HostRumble {
+        self.test = self.test.filter(|&(.., end)| now < end);
+        if let Some((slot, level, _)) = self.test
+            && let Some(motors) = wanted.0.get_mut(usize::from(slot))
+        {
+            *motors = level;
+        }
+        wanted
+    }
+
     /// Tell the controllers whose level is new, and all that vibrate when the
     /// last word gets old.
     fn follow(&mut self, wanted: HostRumble, now: Instant, mut tell: impl FnMut(u8, [u16; 2])) {
@@ -51,16 +78,21 @@ impl<I: InputProvider + Clone + 'static> super::Desktop<I> {
             .filter(|game| active && !game.paused())
             .map(|game| game.core.runtime.status().rumble)
             .unwrap_or_default();
-        self.motors
-            .follow(wanted, Instant::now(), |slot, [strong, weak]| {
-                let hold = if [strong, weak] == [0; 2] {
-                    Duration::ZERO
-                } else {
-                    HOLD
-                };
-                let hold = u32::try_from(hold.as_millis()).unwrap_or(u32::MAX);
-                platform.set_rumble(slot, strong, weak, hold);
-            });
+        let now = Instant::now();
+        let wanted = if focused {
+            self.motors.tested(wanted, now)
+        } else {
+            wanted
+        };
+        self.motors.follow(wanted, now, |slot, [strong, weak]| {
+            let hold = if [strong, weak] == [0; 2] {
+                Duration::ZERO
+            } else {
+                HOLD
+            };
+            let hold = u32::try_from(hold.as_millis()).unwrap_or(u32::MAX);
+            platform.set_rumble(slot, strong, weak, hold);
+        });
     }
 }
 
@@ -93,5 +125,23 @@ mod tests {
         assert_eq!(said(&both[1..], 400), [(1, [0, 7])]);
         assert_eq!(said(&[], 410), [(1, [0, 0])]);
         assert_eq!(said(&[], 1000), []);
+    }
+
+    #[test]
+    fn a_test_is_felt_for_a_moment() {
+        let mut motors = Motors::default();
+        motors.test(2, [0, 9]);
+        let now = Instant::now();
+        let mut playing = HostRumble::default();
+        playing.0[0] = [5, 5];
+        let mut both = playing;
+        both.0[2] = [0, 9];
+        assert_eq!(motors.tested(playing, now), both);
+        assert_eq!(motors.tested(playing, now + TEST), playing);
+        assert_eq!(
+            motors.tested(playing, now),
+            playing,
+            "it does not come back"
+        );
     }
 }
