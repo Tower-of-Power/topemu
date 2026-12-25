@@ -855,7 +855,12 @@ The guardian answered on 2026-12-24.
   known yet. "Start without it" empties the slot, as "Nothing" on the page does,
   so the game does not ask again. The mark for a game with saves in the library
   looks at the plain stem only.
-- Steps 8, 9 and 10b are not built.
+- Step 8 is built, in `crates/top-content/src/intv.rs` and
+  `apps/top-app/src/library.rs`. A description counts as evidence when its
+  `[mapping]` has at least one range and fits the image, and only if the image does
+  not say itself which system it is for. The row stamps the place of the `.cfg`
+  also while there is none, so a `.cfg` added later is seen.
+- Steps 9 and 10b are not built.
 - What the open steps wait for (2026-12-24). Step 9 is the options that hold a
   path (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as
   attachments, and waits for the assembly of ADR-0041 step 8; its proof is that

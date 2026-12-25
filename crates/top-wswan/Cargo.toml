@@ -11,8 +11,9 @@ description = "Bandai WonderSwan family system chip and board units for TopEmu"
 workspace = true
 
 [dependencies]
+top-s3511a = { path = "../top-s3511a" }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = []
+deps = ["top-s3511a"]

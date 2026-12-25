@@ -40,8 +40,9 @@ use top_runtime::{
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
     NEOGEO_FIXED_CLOCK, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard,
-    NeoGeoBoardVariant, NeoGeoControllerKind, NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoSession,
-    ResolvedNeoGeoSettings, Runtime, RuntimeOptions, config::Config, content_key,
+    NeoGeoBoardVariant, NeoGeoControllerKind, NeoGeoDesktop, NeoGeoFirmware, NeoGeoFirmwareClass,
+    NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings, Runtime, RuntimeOptions, config::Config,
+    content_key,
 };
 use top_session::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, FileError, Files, Store};
 use top_ui::{
@@ -562,7 +563,8 @@ fn firmware_class(entry: Entry) -> NeoGeoFirmwareClass {
     }
 }
 
-/// Host filesystem adapter implementing `top_session::neogeo_persist::Files`.
+/// What the manager's lists read the save folder with. It takes no lock, so a list
+/// never waits for a write; the game itself uses [`NeoGeoStore`].
 pub(crate) struct FsFiles {
     dir: PathBuf,
 }
@@ -800,10 +802,18 @@ impl NeoGeoStart {
         let fw_class = firmware_class(self.bios_entry);
         let recipe_supported = self.recipe_supported;
         Runtime::spawn_neogeo(clock, options, move || {
-            let mut store = Store::new(FsFiles::new(dir));
+            let mut store = NeoGeoStore::open(&dir).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "The Neo Geo save folder {} could not be opened. {error}",
+                        dir.display()
+                    ),
+                )
+            })?;
             let cabinet_id = (board == NeoGeoBoard::Mvs).then_some(cab_id);
             let card_id = variant.has_card_slot().then_some(DEFAULT_CARD_ID);
-            let loaded = store.load(cabinet_id, card_id, &[]).map_err(|e| {
+            let loaded = store.load(cabinet_id, card_id).map_err(|e| {
                 io::Error::other(format!("Failed to load Neo Geo save store: {e:?}"))
             })?;
             let clock = if fixed_clock {
@@ -849,7 +859,7 @@ impl NeoGeoStart {
             }
             .map_err(|error| io::Error::other(error.to_string()))?;
             session.set_run_ahead(run_ahead);
-            Ok(session)
+            NeoGeoDesktop::new(session, Some(store))
         })
         .map(GameRuntime::new)
     }
