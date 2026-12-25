@@ -19,11 +19,13 @@ use crate::{
 };
 
 mod a2600;
+mod a5200;
 mod a7800;
 mod attach;
 mod gb;
 pub(crate) mod light;
 mod odyssey;
+mod pce;
 
 struct Rig<'a> {
     driver: Driver<'a>,

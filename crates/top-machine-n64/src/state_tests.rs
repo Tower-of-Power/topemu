@@ -47,7 +47,7 @@ fn every_instance_is_registered_in_path_order() {
     let mut seen = Witness(Vec::new(), Vec::new());
     Machine::visit(&mut machine().scalars(), &mut seen).unwrap();
     assert!(seen.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    assert_eq!(seen.0.len(), 17);
+    assert_eq!(seen.0.len(), 18);
     assert!(seen.0.iter().all(|(_, tag)| tag.starts_with(b"N6")));
     let rows: Vec<_> = seen
         .1
@@ -79,11 +79,22 @@ fn the_launch_is_part_of_the_identity() {
         fingerprint(|launch| launch.chip = Some(Cic::Nus6103)),
         fingerprint(|launch| launch.save = SaveKind::Flash(FlashModel::Mx29L1100)),
         fingerprint(|launch| launch.save = SaveKind::Flash(FlashModel::Mx29L1101B)),
+        fingerprint(|launch| launch.clock = true),
     ];
     for (index, other) in others.iter().enumerate() {
         assert_ne!(stock, *other);
         assert!(!others[..index].contains(other));
     }
+    // ADR-0069 S6: start date and seconds away never enter the identity.
+    let with_clock = fingerprint(|launch| launch.clock = true);
+    assert_eq!(
+        with_clock,
+        fingerprint(|launch| {
+            launch.clock = true;
+            launch.clock_start = top_time::civil::CivilTime::new(1_709_296_496).unwrap();
+            launch.clock_away = Some(12_345);
+        })
+    );
     assert!(Machine::resource_table().closed(1));
 }
 
@@ -140,13 +151,15 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::n64(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 5] = [
+    let refused: [fn(&mut Scalars); 7] = [
         |s| s.board.schedule.set(Unit::Video, NEVER),
         |s| s.board.peripheral.limit = 129,
         |s| s.display.time = 1,
         // A command of one word is complete with it.
         |s| s.display.commands.count = 1,
         |s| s.display.commands.count = 200,
+        |s| s.clock.time = 1,
+        |s| s.clock.cycles = u32::try_from(top_n64::clock::RCP_HZ).unwrap(),
     ];
     for change in refused {
         assert!(check(0, change).is_err());

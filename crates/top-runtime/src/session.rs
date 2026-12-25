@@ -17,7 +17,7 @@ use top_session::{
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
 use crate::{
-    launch::{a2600, a7800, gb, md, odyssey},
+    launch::{a2600, a5200, a7800, gb, md, odyssey},
     neogeo_desktop::NeoGeoDesktop,
 };
 
@@ -2505,6 +2505,18 @@ impl RuntimeSession for top_session::A5200Session {
         top_session::A5200Session::ticks_per_second()
     }
 
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::A5200Session::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a5200::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![a5200::console(self)])
+    }
+
     fn port_one_device(&self) -> Option<u32> {
         top_host_api::PortSet::device(self, 0)
     }
@@ -2862,48 +2874,6 @@ impl RuntimeRewind for top_session::LynxSession {
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         top_session::LynxSession::rewind(self, fields)
-    }
-}
-
-impl RuntimeSession for top_session::GamecomSession {
-    fn core(&mut self) -> &mut dyn CoreSession {
-        self
-    }
-
-    fn cut(&self) -> Time {
-        top_session::GamecomSession::cut(self)
-    }
-
-    fn ticks_per_second(&self) -> NonZeroU64 {
-        top_session::GamecomSession::ticks_per_second()
-    }
-
-    fn slot_ready(&self) -> bool {
-        top_session::GamecomSession::slot_ready(self)
-    }
-
-    fn pause_handle(&mut self) -> Option<PauseHandle> {
-        Some(top_session::GamecomSession::pause_handle(self))
-    }
-
-    fn active_lines(&self) -> Option<u32> {
-        Some(self.av_info().height)
-    }
-
-    fn port_one_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 0)
-    }
-
-    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
-        Some(top_session::GamecomSession::gun_geometry())
-    }
-
-    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        Some(self.retained_picture())
-    }
-
-    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(self)
     }
 }
 
@@ -3677,6 +3647,18 @@ impl RuntimeSession for top_session::PceSession {
     }
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::PceSession::ticks_per_second()
+    }
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.behaviour_epoch())
+    }
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::PceSession::state_hash(self)
+    }
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        crate::launch::pce::replay_law(self)
+    }
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        crate::launch::pce::console(self).map(|console| vec![console])
     }
     fn slot_ready(&self) -> bool {
         top_session::PceSession::slot_ready(self)
