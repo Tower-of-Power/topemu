@@ -7,7 +7,7 @@ use top_core::vb::button;
 use top_host_api::{ControlError, DeviceInput, DevicePath};
 
 use super::*;
-use crate::WriteAck;
+use crate::{WriteAck, save_set::DetachReason};
 
 pub(super) const RETAIN: RunControl = RunControl {
     video: true,
@@ -317,28 +317,26 @@ fn a_state_continues_the_run_it_was_saved_in() {
 #[test]
 fn the_battery_keeps_the_ram_for_the_file_and_the_next_start() {
     let mut session = session();
-    assert!(session.battery_write().is_none());
+    assert_eq!(session.saves().offer(PAK_SAVE), None);
     event(&mut session, pad(1)).unwrap();
     for _ in 0..2 {
         run(&mut session);
     }
-    let (write, base) = session.battery_write().unwrap();
-    assert_eq!(base, [0; 0x2000]);
-    let id = write.id();
-    let mut file = base.to_vec();
-    for page in write.pages() {
-        file[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
-    }
+    let offer = session.saves().offer(PAK_SAVE).unwrap();
+    let mut file = offer.image.to_vec();
     assert_eq!(session.battery_ram().unwrap(), file);
     assert_eq!(file[0], (button::B | button::SIGNATURE).to_le_bytes()[0]);
-    assert!(session.acknowledge_battery(id, WriteAck::Complete));
-    assert!(session.battery_write().is_none());
+    let write = offer.write;
+    session
+        .saves()
+        .acknowledge(PAK_SAVE, write, WriteAck::Complete);
+    assert_eq!(session.saves().offer(PAK_SAVE), None);
 
     file[0x1fff] = 0x5a;
     let next = VbSession::boot(rom(), Some(&file), NonZeroU64::MIN);
     let mut next = next.unwrap();
     assert_eq!(next.battery_ram().unwrap(), file);
-    assert!(next.battery_write().is_none());
+    assert_eq!(next.saves().offer(PAK_SAVE), None);
     // The power switch leaves the pak in.
     run(&mut next);
     next.reset(ResetKind::PowerOn).unwrap();
@@ -346,7 +344,8 @@ fn the_battery_keeps_the_ram_for_the_file_and_the_next_start() {
         (next.cut().edge, next.battery_ram().unwrap()[0x1fff]),
         (0, 0x5a)
     );
-    assert!(next.retained_picture().is_none() && !next.battery_detached());
+    assert!(next.retained_picture().is_none());
+    assert_eq!(next.saves().detached(PAK_SAVE), None);
 
     for bytes in [0, 0x1000, 0x2001] {
         let file = vec![0; bytes];
@@ -360,15 +359,25 @@ fn a_state_with_other_ram_leaves_the_file_alone() {
     let mut session = session();
     let cold = session.save_bytes(StateContext::File).unwrap();
     session.load_bytes(StateContext::File, &cold).unwrap();
-    assert!(!session.battery_detached());
+    assert_eq!(session.saves().detached(PAK_SAVE), None);
     event(&mut session, pad(1)).unwrap();
     for _ in 0..2 {
         run(&mut session);
     }
-    assert!(session.battery_write().is_some());
+    // A return inside the session's own time changes nothing for the file.
+    let own = StateContext::SameInstance;
+    let now = session.save_bytes(own).unwrap();
+    session.load_bytes(own, &cold).unwrap();
+    session.load_bytes(own, &now).unwrap();
+    assert_eq!(session.saves().detached(PAK_SAVE), None);
     session.load_bytes(StateContext::File, &cold).unwrap();
-    assert!(session.battery_detached());
-    assert!(session.battery_write().is_none());
-    assert!(session.take_save_notice().is_some());
-    assert!(session.take_save_notice().is_none());
+    let saves = session.saves();
+    assert_eq!(saves.detached(PAK_SAVE), Some(DetachReason::Loaded));
+    // What the game had saved before still goes to the file, and no more.
+    let offer = saves.offer(PAK_SAVE).unwrap();
+    assert_ne!(offer.image[..2], [0; 2]);
+    saves.acknowledge(PAK_SAVE, offer.write, WriteAck::Complete);
+    assert!(saves.take_notice().is_some() && saves.take_notice().is_none());
+    run(&mut session);
+    assert_eq!(session.saves().offer(PAK_SAVE), None);
 }

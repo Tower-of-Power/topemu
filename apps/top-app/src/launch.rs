@@ -3482,8 +3482,9 @@ impl Staged {
                     "A Virtual Boy cartridge cannot start with a companion disc.",
                 )));
             }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
             return start
-                .spawn(clock, save_path, options, bytes)
+                .spawn(clock, saves, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
