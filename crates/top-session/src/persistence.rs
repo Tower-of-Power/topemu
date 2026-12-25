@@ -13,6 +13,41 @@ mod pcfx;
 pub(crate) use pcfx::PcfxBackups;
 pub use pcfx::pcfx_backup_filename;
 
+#[cfg(test)]
+pub(crate) mod test_file {
+    extern crate std;
+
+    use alloc::vec::Vec;
+    use std::{fs, path::PathBuf};
+
+    pub(crate) struct BatteryFile(PathBuf);
+
+    impl BatteryFile {
+        pub(crate) fn new(name: &str, initial: &[u8]) -> Self {
+            let file = Self(std::env::temp_dir().join(alloc::format!(
+                "top-session-{name}-{}.sav",
+                std::process::id()
+            )));
+            file.replace(initial);
+            file
+        }
+
+        pub(crate) fn replace(&self, image: &[u8]) {
+            fs::write(&self.0, image).unwrap();
+        }
+
+        pub(crate) fn read(&self) -> Vec<u8> {
+            fs::read(&self.0).unwrap()
+        }
+    }
+
+    impl Drop for BatteryFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SavePage {
     pub offset: usize,
