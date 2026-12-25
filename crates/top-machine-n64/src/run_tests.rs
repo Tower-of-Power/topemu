@@ -343,9 +343,9 @@ fn si_frame(program: &mut Program, sent: u32, answer: u32, frame: &[u8]) {
     let mut ram = [0u8; 64];
     ram[..frame.len()].copy_from_slice(frame);
     ram[0x3f] = 1;
-    for (offset, chunk) in ram.chunks_exact(4).enumerate() {
+    for (offset, chunk) in (0u32..).zip(ram.chunks_exact(4)) {
         let word = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        program.store(sent + (offset as u32) * 4, word);
+        program.store(sent + offset * 4, word);
     }
     program.store(0x0480_0000, sent);
     program.store(0x0480_0010, 0x1fc0_07c0);

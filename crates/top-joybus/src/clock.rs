@@ -286,16 +286,10 @@ impl Clock {
                 self.control[0] = data[0] & CTRL0_MASK;
                 self.control[1] = data[1] & CTRL1_MASK;
             }
-            1 => {
-                if self.control[0] & WP_SRAM == 0 {
-                    self.sram = data;
-                }
-            }
-            2 => {
-                if self.control[0] & WP_TIME == 0 {
-                    self.time = data;
-                    self.date_writes = self.date_writes.saturating_add(1);
-                }
+            1 if self.control[0] & WP_SRAM == 0 => self.sram = data,
+            2 if self.control[0] & WP_TIME == 0 => {
+                self.time = data;
+                self.date_writes = self.date_writes.saturating_add(1);
             }
             _ => {}
         }
