@@ -271,38 +271,33 @@ fn every_catalogue_row_parses_and_classifies_in_digest_order() {
 }
 
 #[test]
-fn rtc_footer_round_trip_and_host_time_normalization() {
+fn rtc_footer_round_trip_keeps_registers_and_stamp() {
     let epoch = 1_800_000_000;
     let live = [63, 15, 31, 255, 0xbe];
     let latched = [33, 22, 11, 0, 0xff];
     let encoded = encode_mbc3_rtc(live, latched, epoch);
 
     for footer in [encoded.as_slice(), &encoded[..44]] {
-        let import = decode_mbc3_rtc(footer, Some(epoch + 5));
+        let import = decode_mbc3_rtc(footer);
         assert_eq!(import.live, [63, 15, 31, 255, 0x80]);
         assert_eq!(import.latched, [33, 22, 11, 0, 0xc1]);
-        assert_eq!(import.elapsed_seconds, 5);
-        assert_eq!(import.anchor, Some(epoch + 5));
+        assert_eq!(import.stamp, Some(epoch));
         assert_eq!(import.warning, None);
     }
-    let backwards = decode_mbc3_rtc(&encoded, Some(epoch - 1));
-    assert_eq!(backwards.elapsed_seconds, 0);
-    assert_eq!(backwards.warning, Some(RtcWarning::ClockRegression));
-    assert_eq!(decode_mbc3_rtc(&encoded, None).elapsed_seconds, 0);
-    assert_eq!(decode_mbc3_rtc(&[], Some(epoch)).live[4], 0xc0);
-    assert_eq!(
-        decode_mbc3_rtc(&[0; 48], Some(epoch)).warning,
-        Some(RtcWarning::MalformedRtcFooter)
-    );
+    let absent = decode_mbc3_rtc(&[]);
+    assert_eq!((absent.live[4], absent.stamp), (0xc0, None));
+    let malformed = decode_mbc3_rtc(&[0; 48]);
+    assert_eq!(malformed.warning, Some(RtcWarning::MalformedRtcFooter));
+    assert_eq!(malformed.stamp, None);
 
     let mut legacy = [0; 13];
     legacy[..5].copy_from_slice(&[0xff, 0, 0, 0, 0x40]);
     legacy[5..].copy_from_slice(&epoch.to_le_bytes());
     for bytes in [legacy.as_slice(), &legacy[..9]] {
-        let import = decode_mbc3_rtc(bytes, Some(epoch + 5));
+        let import = decode_mbc3_rtc(bytes);
         assert_eq!(import.live, [63, 0, 0, 0, 0x40]);
         assert_eq!(import.latched, import.live);
-        assert_eq!(import.elapsed_seconds, 0);
+        assert_eq!(import.stamp, Some(epoch));
     }
 }
 
@@ -312,15 +307,14 @@ fn huc3_save_accepts_legacy_clock_and_rejects_bad_epochs() {
     let mut legacy = [0; 17];
     legacy[..8].copy_from_slice(&epoch.to_le_bytes());
     legacy[8..].copy_from_slice(&[0x67, 0x05, 0x34, 0x12, 0x21, 0x04, 0x43, 0x65, 1]);
-    let decoded = decode_huc3_rtc(&legacy, Some(epoch + 60));
+    let decoded = decode_huc3_rtc(&legacy);
     assert_eq!(decoded.registers[0x10..0x17], [7, 6, 5, 4, 3, 2, 1]);
     assert_eq!(decoded.registers[0x58..0x60], [1, 2, 4, 3, 4, 5, 6, 1]);
-    assert_eq!(decoded.elapsed_seconds, 60);
+    assert_eq!(decoded.stamp, Some(epoch));
     let canonical = encode_huc3_rtc(&decoded.registers, epoch);
-    let without_host = decode_huc3_rtc(&canonical, None);
-    assert_eq!(without_host.registers, decoded.registers);
-    assert_eq!(without_host.elapsed_seconds, 0);
-    let rejected = decode_huc3_rtc(&encode_huc3_rtc(&decoded.registers, 1), Some(epoch));
+    assert_eq!(decode_huc3_rtc(&canonical), decoded);
+    let rejected = decode_huc3_rtc(&encode_huc3_rtc(&decoded.registers, 1));
+    assert_eq!(rejected.stamp, None);
     assert_eq!(rejected.warning, Some(RtcWarning::MalformedRtcFooter));
     assert_eq!(rejected.registers[0x10..0x17], [15; 7]);
 }
@@ -476,10 +470,9 @@ fn tama5_save_accepts_canonical_and_ares_split_rtc_and_rejects_bad_inputs() {
     let mut ares_24h = [0u8; 15];
     ares_24h[..7].copy_from_slice(&[0x26, 0x12, 0x21, 0x17, 0x45, 0x39, 0xac]);
     ares_24h[7..].copy_from_slice(&epoch.to_le_bytes());
-    let imported = decode_tama5_rtc(&ares_24h, Some(epoch + 90), default);
+    let imported = decode_tama5_rtc(&ares_24h, default);
     assert_eq!(imported.warning, None);
-    assert_eq!(imported.anchor, Some(epoch + 90));
-    assert_eq!(imported.elapsed_seconds, 90);
+    assert_eq!(imported.stamp, Some(epoch));
     assert_eq!(
         imported.registers[..15],
         [9, 3, 5, 4, 7, 1, 0, 1, 2, 2, 1, 6, 2, 8, 0x0a]
@@ -488,35 +481,20 @@ fn tama5_save_accepts_canonical_and_ares_split_rtc_and_rejects_bad_inputs() {
     assert_eq!(imported.registers[0x1b], 2);
     assert_eq!(imported.registers[0x23], 0x0c);
 
-    // 15-byte ares 12-hour PM import with clock regression.
+    // 15-byte ares 12-hour PM import.
     let mut ares_12h = [0u8; 15];
     ares_12h[..7].copy_from_slice(&[0x25, 0x07, 0x04, 0x11, 0x08, 0x05, 0x03]);
     ares_12h[7..].copy_from_slice(&epoch.to_le_bytes());
-    let regressed = decode_tama5_rtc(&ares_12h, Some(epoch - 30), default);
-    assert_eq!(regressed.warning, Some(RtcWarning::ClockRegression));
-    assert_eq!(regressed.elapsed_seconds, 0);
-    assert_eq!(regressed.registers[4], 1);
-    assert_eq!(regressed.registers[5], 3); // tens=1 | PM(bit 1)
-    assert_eq!(regressed.registers[0x1a], 0);
-    assert_eq!(regressed.registers[0x1b], 1);
+    let twelve = decode_tama5_rtc(&ares_12h, default);
+    assert_eq!(twelve.warning, None);
+    assert_eq!(twelve.registers[4], 1);
+    assert_eq!(twelve.registers[5], 3); // tens=1 | PM(bit 1)
+    assert_eq!(twelve.registers[0x1a], 0);
+    assert_eq!(twelve.registers[0x1b], 1);
 
-    // Canonical 40-byte round-trip (host_epoch=None, Some, and halted timer).
+    // Canonical 40-byte round trip.
     let canonical = encode_tama5_rtc(&imported.registers, epoch);
-    let no_host = decode_tama5_rtc(&canonical, None, default);
-    assert_eq!(no_host.warning, None);
-    assert_eq!(no_host.registers, imported.registers);
-    assert_eq!(no_host.elapsed_seconds, 0);
-    assert_eq!(no_host.anchor, Some(epoch));
-    let with_host = decode_tama5_rtc(&canonical, Some(epoch + 45), default);
-    assert_eq!(with_host.elapsed_seconds, 45);
-    let mut halted_regs = imported.registers;
-    halted_regs[13] &= !8;
-    let halted = decode_tama5_rtc(
-        &encode_tama5_rtc(&halted_regs, epoch),
-        Some(epoch + 45),
-        default,
-    );
-    assert_eq!(halted.elapsed_seconds, 0);
+    assert_eq!(decode_tama5_rtc(&canonical, default), imported);
 
     // Reject bad BCD, out-of-range month/hour, and pre-floor epoch.
     let mut bad_bcd = ares_24h;
@@ -528,9 +506,9 @@ fn tama5_save_accepts_canonical_and_ares_split_rtc_and_rejects_bad_inputs() {
     let mut bad_epoch = ares_24h;
     bad_epoch[7..].copy_from_slice(&1u64.to_le_bytes());
     for bad in [bad_bcd, bad_month, bad_hour, bad_epoch] {
-        let rejected = decode_tama5_rtc(&bad, Some(epoch), default);
+        let rejected = decode_tama5_rtc(&bad, default);
         assert_eq!(rejected.warning, Some(RtcWarning::MalformedRtcFooter));
         assert_eq!(rejected.registers, default);
-        assert_eq!(rejected.elapsed_seconds, 0);
+        assert_eq!(rejected.stamp, None);
     }
 }

@@ -5,9 +5,18 @@ use top_core::gb::{CartInspect, GbCutReason, RtcSnapshot, cart::RtcWarning};
 use top_host_api::{
     CoreSession, FrameOutputs, GB_CAMERA_PIXELS, HostEvent, RunControl, RunOutcome, StateContext,
     VideoOut,
+    clock::{CivilTime, ClockChoice, ClockSource, HostInstant},
 };
 
 const EPOCH: u64 = 1_700_000_000;
+const FIXED: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
+
+fn host(utc: u64) -> ClockChoice {
+    ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: 0,
+    })
+}
 
 fn boot(mapper: u8, ram_code: u8, lcd_off: bool) -> GbSession {
     let program: &[u8] = if lcd_off {
@@ -85,7 +94,7 @@ fn same_rtc_seed_split_runs_and_private_prefixes_match() {
         ..RtcSnapshot::default()
     };
     for session in [&mut plain, &mut split] {
-        session.set_rtc_start(start, Some(EPOCH)).unwrap();
+        session.system.gb_set_rtc_start(start).unwrap();
     }
     run(&mut plain, ExecutionPhase::Retained);
     assert_eq!(split.advance_to(Time::gb(12_022)).unwrap(), None);
@@ -130,7 +139,7 @@ fn rewind_restores_the_battery_image_and_keeps_saving_without_a_notice() {
     ];
     let mut session = boot_program(0x13, 2, &program);
     let initial = vec![0x37; 8192];
-    session.import_save(&initial, None).unwrap();
+    session.import_save(&initial, FIXED).unwrap();
     let mut battery = initial.clone();
     let publish = |session: &mut GbSession, battery: &mut Vec<u8>| {
         let write = session.take_save_write().unwrap();
@@ -197,11 +206,11 @@ fn lcd_off_keeps_synthetic_blank_intervals_and_file_load_marks_missing_prefix() 
 }
 
 #[test]
-fn movie_replays_camera_pad_and_one_consumed_rtc_reopen() {
+fn movie_replays_camera_pad_and_a_clock_that_was_away() {
     let mut record = boot(0x10, 2, false);
     let mut bytes = vec![0xff; 0x2000];
     bytes.extend(mbc3_footer(48, EPOCH));
-    record.import_save(&bytes, Some(EPOCH + 70)).unwrap();
+    record.import_save(&bytes, host(EPOCH + 70)).unwrap();
     record.begin_movie().unwrap();
     let camera = HostEventKind::GbCameraFrame {
         seat: 0,
@@ -225,14 +234,10 @@ fn movie_replays_camera_pad_and_one_consumed_rtc_reopen() {
     run(&mut record, ExecutionPhase::Retained);
     let mut movie = record.finish_movie().unwrap();
     assert_eq!(movie.entries[0].kind, camera);
-    assert_eq!(
-        movie.initial_rtc_events[1],
-        HostEventKind::GbRtcAdvance {
-            seat: 0,
-            elapsed_seconds: 70,
-            anchor_seconds: EPOCH + 70,
-        }
-    );
+    let clock = movie.clock.as_ref().unwrap();
+    assert_eq!(Some(clock), record.clock_start());
+    assert_eq!(clock.source, ClockSource::Host);
+    assert_eq!(clock.away("cartridge"), Some(70));
     let mut replay = boot(0x10, 2, false);
     movie.frame_convention = 2;
     assert_eq!(
@@ -307,7 +312,7 @@ fn mbc3_imports_all_footer_widths_and_clamps_regressed_or_malformed_epochs() {
         let mut session = boot(0x0f, 0, false);
         assert!(
             session
-                .import_save(&mbc3_footer(size, EPOCH), Some(EPOCH + 15))
+                .import_save(&mbc3_footer(size, EPOCH), host(EPOCH + 15))
                 .unwrap()
                 .warning
                 .is_none()
@@ -315,18 +320,18 @@ fn mbc3_imports_all_footer_widths_and_clamps_regressed_or_malformed_epochs() {
         let rtc = session.system().gb_cart().rtc_snapshot().unwrap();
         assert_eq!(&rtc.live[..2], &[5, 1]);
         assert_eq!(rtc.latched[0], if size <= 13 { 50 } else { 12 });
-        let saved = session.export_save(EPOCH + 15).unwrap().unwrap();
+        let saved = session.export_save(Some(EPOCH + 15)).unwrap().unwrap();
         assert_eq!(saved.len(), 48);
         assert_eq!(&saved[40..48], &(EPOCH + 15).to_le_bytes());
         let mut reopened = boot(0x0f, 0, false);
-        let report = reopened.import_save(&saved, Some(EPOCH)).unwrap();
+        let report = reopened.import_save(&saved, host(EPOCH)).unwrap();
         assert_eq!(report.warning, Some(RtcWarning::ClockRegression));
         assert_eq!(reopened.system().gb_cart().rtc_snapshot(), Some(rtc));
     }
     let mut damaged = boot(0x10, 2, false);
     let mut malformed = vec![0x71; 8192];
     malformed.extend(mbc3_footer(48, 1));
-    let report = damaged.import_save(&malformed, Some(EPOCH)).unwrap();
+    let report = damaged.import_save(&malformed, host(EPOCH)).unwrap();
     assert_eq!(report.warning, Some(RtcWarning::MalformedRtcFooter));
     let cart = damaged.system().gb_cart();
     assert_eq!(cart.ram_bytes()[8191], 0x71);
@@ -344,13 +349,13 @@ fn confirmed_writer_retries_and_blocks_speculation_for_each_mounted_medium() {
     ] {
         let new = || boot(mapper, ram, false);
         let mut seed = new();
-        let initial = seed.export_save(EPOCH).unwrap().unwrap();
-        seed.import_save(&initial, Some(EPOCH)).unwrap();
-        assert_eq!(seed.export_save(EPOCH).unwrap().unwrap(), initial);
+        let initial = seed.export_save(Some(EPOCH)).unwrap().unwrap();
+        seed.import_save(&initial, host(EPOCH)).unwrap();
+        assert_eq!(seed.export_save(Some(EPOCH)).unwrap().unwrap(), initial);
         let mut speculative = new();
-        speculative.import_save(&initial, Some(EPOCH)).unwrap();
+        speculative.import_save(&initial, host(EPOCH)).unwrap();
         let mut candidate = new();
-        candidate.import_save(&initial, Some(EPOCH)).unwrap();
+        candidate.import_save(&initial, host(EPOCH)).unwrap();
         if !rtc {
             let code = Patch::RamByte {
                 address: 0xa000,
@@ -365,6 +370,11 @@ fn confirmed_writer_retries_and_blocks_speculation_for_each_mounted_medium() {
         assert!(speculative.take_save_write().is_none());
         candidate.set_run_ahead(1).unwrap();
         run(&mut candidate, ExecutionPhase::Retained);
+        if rtc {
+            // It only ticked, and that is written at the end.
+            assert!(candidate.take_save_write().is_none());
+            candidate.save_clock();
+        }
         let interrupted = candidate.take_save_write().unwrap();
         assert!(candidate.take_save_write().is_none());
         assert!(
@@ -376,8 +386,11 @@ fn confirmed_writer_retries_and_blocks_speculation_for_each_mounted_medium() {
         assert_eq!(retry.bytes(), interrupted.bytes());
         assert!(candidate.acknowledge_save(retry.id(), crate::WriteAck::Complete));
         let mut reopened = new();
-        reopened.import_save(retry.bytes(), None).unwrap();
-        assert_eq!(reopened.export_save(EPOCH).unwrap().unwrap(), retry.bytes());
+        reopened.import_save(retry.bytes(), host(EPOCH)).unwrap();
+        assert_eq!(
+            reopened.export_save(Some(EPOCH)).unwrap().unwrap(),
+            retry.bytes()
+        );
     }
 }
 
@@ -427,7 +440,7 @@ fn split_flash_import_preserves_both_arrays_in_the_confirmed_format() {
     let flash = vec![0x44; top_core::gb::MBC6_FLASH_BYTES];
     assert!(session.import_mbc6_split(&sram, &flash[..100]).is_err());
     session.import_mbc6_split(&sram, &flash).unwrap();
-    let output = session.export_save(EPOCH).unwrap().unwrap();
+    let output = session.export_save(Some(EPOCH)).unwrap().unwrap();
     let save = top_core::gb::decode_mbc6_save(&output).unwrap();
     assert_eq!(save.sram, sram);
     assert_eq!(save.flash, flash);
@@ -588,14 +601,20 @@ fn mbc7_eeprom_writer_ignores_speculative_programming() {
     assert!(session.acknowledge_save(retry.id(), crate::WriteAck::Complete));
 
     let mut reopened = new();
-    assert!(reopened.import_save(&[0xff; 512], None).is_err());
-    reopened.import_save(retry.bytes(), None).unwrap();
-    assert_eq!(reopened.export_save(EPOCH).unwrap().unwrap(), retry.bytes());
+    assert!(reopened.import_save(&[0xff; 512], FIXED).is_err());
+    reopened.import_save(retry.bytes(), FIXED).unwrap();
+    assert_eq!(
+        reopened.export_save(Some(EPOCH)).unwrap().unwrap(),
+        retry.bytes()
+    );
     let big = reopened.export_eeprom_raw(GbEepromOrder::Big).unwrap();
     assert_eq!(&big[254..], &[0x12, 0x34]);
     let mut raw = new();
     raw.import_eeprom_save(&big, GbEepromOrder::Big).unwrap();
-    assert_eq!(raw.export_save(EPOCH).unwrap().unwrap(), retry.bytes());
+    assert_eq!(
+        raw.export_save(Some(EPOCH)).unwrap().unwrap(),
+        retry.bytes()
+    );
 
     let mut speculative = new();
     run(&mut speculative, ExecutionPhase::Retained);
@@ -811,13 +830,13 @@ fn claim_eligibility_requires_official_boot_and_stock_inputs() {
             ))
         );
     }
-    for (cheats, run_ahead, rtc_start) in [
+    for (cheats, run_ahead, entered) in [
         (true, false, false),
         (false, true, false),
         (false, false, true),
     ] {
         assert_eq!(
-            check_claim_eligibility(BootClass::Official, cheats, run_ahead, rtc_start),
+            check_claim_eligibility(BootClass::Official, cheats, run_ahead, entered),
             Err(DebugError::IntegrityOption(
                 "Game Boy claim requires stock launch inputs."
             ))
@@ -884,4 +903,210 @@ fn run_ahead_does_not_alter_the_machine() {
     session.set_run_ahead(2).unwrap();
     expected.insert(0, InformedPresentation);
     assert_eq!(session.integrity().enhancements, expected);
+}
+
+/// A TAMA5 clock with every cell set, one second before midnight on 28
+/// February of a leap year.
+fn tama5_footer(epoch: u64) -> Vec<u8> {
+    let mut registers = [0; 64];
+    for (cell, value) in registers.iter_mut().enumerate() {
+        *value = u8::try_from(cell % 2).unwrap();
+    }
+    registers[..13].copy_from_slice(&[9, 5, 9, 5, 3, 2, 1, 8, 2, 2, 0, 4, 2]);
+    registers[0x0d..0x10].fill(0);
+    registers[0x1a..0x20].copy_from_slice(&[1, 0, 0, 0, 0, 0]);
+    top_core::cartridge::gb::encode_tama5_rtc(&registers, epoch).to_vec()
+}
+
+fn stamp(save: &[u8]) -> u64 {
+    u64::from_le_bytes(save[save.len() - 8..].try_into().unwrap())
+}
+
+/// Run to a cut this many emulated seconds after the start.
+fn advance(session: &mut GbSession, seconds: u64) {
+    let cut = Time::gb(seconds * video::NATIVE_HZ.get());
+    while session.cut().edge < cut.edge {
+        session.advance_to(cut).unwrap();
+    }
+}
+
+fn publish(session: &mut GbSession) -> Vec<u8> {
+    let write = session.take_save_write().unwrap();
+    assert!(session.acknowledge_save(write.id(), crate::WriteAck::Complete));
+    write.into_bytes()
+}
+
+#[test]
+fn a_fixed_date_leaves_the_clock_of_the_file_alone() {
+    let mut mbc3 = vec![0x11; 8192];
+    mbc3.extend(mbc3_footer(48, EPOCH));
+    let mut old_mbc3 = vec![0x22; 8192];
+    old_mbc3.extend(mbc3_footer(9, EPOCH));
+    let mut tama5 = vec![0x33; 32];
+    tama5.extend(tama5_footer(EPOCH));
+    let bare = vec![0x44; 8192];
+    for (mapper, ram, file) in [
+        (0x10, 2, mbc3),
+        (0x10, 2, old_mbc3),
+        (0xfd, 0, tama5),
+        (0x10, 2, bare),
+    ] {
+        let mut session = boot(mapper, ram, false);
+        session.import_save(&file, FIXED).unwrap();
+        session.set_save_epoch(Some(EPOCH + 500));
+        assert!(!session.system().gb_cart().battery_dirty());
+        run(&mut session, ExecutionPhase::Retained);
+        session.save_clock();
+        assert!(session.take_save_write().is_none());
+        assert_eq!(session.export_save(None).unwrap().unwrap(), file);
+        let start = session.clock_start().unwrap();
+        assert_eq!(
+            (start.source, start.now),
+            (ClockSource::Fixed, CivilTime::Y2000)
+        );
+    }
+}
+
+#[test]
+fn only_tama5_starts_at_a_typed_date() {
+    let typed = CivilTime::new(EPOCH).unwrap();
+    let mut file = vec![0; 32];
+    file.extend(tama5_footer(EPOCH));
+    let mut session = boot(0xfd, 0, false);
+    session
+        .import_save(&file, ClockChoice::Entered(typed))
+        .unwrap();
+    assert!(session.clock.entered());
+    session.set_save_epoch(Some(EPOCH + 9));
+    run(&mut session, ExecutionPhase::Retained);
+    let saved = publish(&mut session);
+    // 2023-11-14 22:13:20. The free cells stay as the file had them.
+    let cells =
+        |save: &[u8]| top_core::cartridge::gb::decode_tama5_rtc(&save[32..], [0; 64]).registers;
+    let (now, before) = (cells(&saved), cells(&file));
+    assert_eq!(now[..13], [0, 2, 3, 1, 2, 2, 2, 4, 1, 1, 1, 3, 2]);
+    assert_eq!(now[32..], before[32..]);
+    assert_eq!(stamp(&saved), EPOCH + 9);
+
+    let mut file = vec![0; 8192];
+    file.extend(mbc3_footer(48, EPOCH));
+    let mut session = boot(0x10, 2, false);
+    session
+        .import_save(&file, ClockChoice::Entered(typed))
+        .unwrap();
+    let rtc = session.system().gb_cart().rtc_snapshot().unwrap();
+    assert_eq!(rtc.live, [50, 0, 0, 0, 0]);
+}
+
+#[test]
+fn a_clock_is_saved_when_the_game_sets_it_and_at_the_end() {
+    // Wait for the first picture, then set the seconds.
+    let mut program = vec![0xf0, 0x44, 0xfe, 144, 0x38, 0xfa];
+    guest_write(&mut program, 0, 0x0a);
+    guest_write(&mut program, 0x4000, 8);
+    guest_write(&mut program, 0xa000, 30);
+    program.extend([0x18, 0xfe]);
+    let mut session = boot_program(0x10, 2, &program);
+    session.start_clock(host(EPOCH)).unwrap();
+    assert!(session.start_clock(host(EPOCH)).is_err());
+    // The program waits, so the host is an hour ahead at the write.
+    session.set_save_epoch(Some(EPOCH + 3600));
+    session.set_run_ahead(1).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(session.take_save_write().is_none());
+    session.set_run_ahead(0).unwrap();
+    advance(&mut session, 1);
+    let first = publish(&mut session);
+    assert_eq!(first[8192], 30);
+    assert_eq!(stamp(&first), EPOCH + 3600);
+
+    // Ten seconds that took the host two: no stamp in the future. The host
+    // then stands still for a minute: the stamp stays with the clock.
+    advance(&mut session, 10);
+    assert!(session.take_save_write().is_none());
+    session.set_save_epoch(Some(EPOCH + 3602));
+    session.save_clock();
+    let fast = publish(&mut session);
+    assert_eq!((fast[8192], stamp(&fast)), (39, EPOCH + 3602));
+    session.set_save_epoch(Some(EPOCH + 3672));
+    session.save_clock();
+    let paused = publish(&mut session);
+    assert_eq!(paused[8192], 39);
+    let ran = stamp(&paused) - (EPOCH + 3600);
+    assert!((9..=10).contains(&ran), "{ran}");
+
+    // The next start makes up for the pause.
+    let mut next = boot_program(0x10, 2, &program);
+    let import = next.import_save(&paused, host(EPOCH + 3672)).unwrap();
+    assert_eq!(import.warning, None);
+    let away = next.clock_start().unwrap().away("cartridge").unwrap();
+    assert_eq!(away, 72 - ran);
+    let rtc = next.system().gb_cart().rtc_snapshot().unwrap();
+    let now = u64::from(rtc.live[0]) + 60 * u64::from(rtc.live[1]);
+    assert_eq!(now, 39 + away);
+}
+
+#[test]
+fn a_prediction_and_a_rewind_do_not_write_a_clock_that_ticked() {
+    let mut file = vec![0; 8192];
+    file.extend(mbc3_footer(48, EPOCH));
+    let mut session = boot(0x10, 2, false);
+    session.import_save(&file, host(EPOCH)).unwrap();
+    assert!(session.configure_rewind(2_000_000, 10));
+    session.set_run_ahead(1).unwrap();
+    for _ in 0..70 {
+        run(&mut session, ExecutionPhase::Retained);
+    }
+    assert_eq!(
+        session.system().gb_cart().rtc_snapshot().unwrap().live[0],
+        51
+    );
+    session.rewind(5).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(session.take_save_write().is_none());
+}
+
+#[test]
+fn a_clock_without_a_known_host_time_is_not_saved() {
+    let program = [
+        0x3e, 0x0a, 0xea, 0x00, 0x00, // Enable cartridge RAM.
+        0x3e, 0x5a, 0xea, 0x00, 0xa0, 0x18, 0xfe,
+    ];
+    let mut session = boot_program(0x10, 2, &program);
+    session
+        .start_clock(ClockChoice::Entered(CivilTime::Y2000))
+        .unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    session.save_clock();
+    let saved = publish(&mut session);
+    assert_eq!((saved.len(), saved[0]), (8192, 0x5a));
+}
+
+#[test]
+fn a_state_of_an_older_version_brings_no_clock_record() {
+    let mut session = boot(0x10, 2, false);
+    let state = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(state[8..33], [0; 25]);
+    for (flags, fields, loads) in [
+        (0, [0, 0, 0], true),
+        (0, [1, 0, 0], false),
+        (1, [EPOCH, 0, 0], true),
+        (1, [EPOCH, 1, 0], false),
+        (2, [0, 0, 0], false),
+        (3, [EPOCH, 70, EPOCH + 70], true),
+        (8, [0, 0, 0], false),
+    ] {
+        let mut old = state.clone();
+        old[8] = flags;
+        for (field, value) in old[9..33].chunks_exact_mut(8).zip(fields) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        let mut other = boot(0x10, 2, false);
+        assert_eq!(
+            other.load_bytes(StateContext::File, &old).is_ok(),
+            loads,
+            "{flags} {fields:?}"
+        );
+        assert!(other.clock_start().is_none());
+    }
 }

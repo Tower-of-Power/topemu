@@ -15,7 +15,7 @@ use top_state::{
     Scratch, StateError,
     file::{Error, LoadReport},
 };
-use top_time::Time;
+use top_time::{Time, civil::CivilTime};
 
 use super::{
     ApuInspection, ArbitrationStrobe, BarcodeBoy, BarcodeBoyState, BootClass, BootRole, CartError,
@@ -217,11 +217,7 @@ pub trait GbExt: Sized {
     ///
     /// # Errors
     /// Rejects a noninitial or provisional cut or an invalid durable format.
-    fn gb_import_durable(
-        &mut self,
-        data: &[u8],
-        host_epoch: Option<u64>,
-    ) -> Result<DurableImport, CartError>;
+    fn gb_import_durable(&mut self, data: &[u8]) -> Result<DurableImport, CartError>;
 
     /// Import initial SRAM with mapper-specific normalization.
     ///
@@ -235,7 +231,13 @@ pub trait GbExt: Sized {
     /// Rejects a noninitial cut, a missing RTC or an invalid phase.
     fn gb_set_rtc_start(&mut self, start: RtcSnapshot) -> Result<(), CartError>;
 
-    /// Apply the session's normalized offline delta at the initial cut.
+    /// Set the clock to a date at the initial cut, if it has dates.
+    ///
+    /// # Errors
+    /// Rejects a noninitial cut.
+    fn gb_set_rtc_date(&mut self, date: CivilTime) -> Result<(), CartError>;
+
+    /// Apply the seconds that the clock was away, at the initial cut.
     ///
     /// # Errors
     /// Rejects a noninitial cut or a cartridge without an RTC.

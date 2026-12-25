@@ -3,8 +3,8 @@
 use super::*;
 use crate::{
     launch::gb::{
-        BootSource, DEFAULT_CUSTOM_PALETTE, GbDesktop, GbLaunchParams, GbPresentation, GbProfile,
-        inspect_cartridge, tests::synthetic_rom,
+        BootSource, DEFAULT_CUSTOM_PALETTE, FIXED_CLOCK, GbDesktop, GbLaunchParams, GbPresentation,
+        GbProfile, inspect_cartridge, tests::synthetic_rom,
     },
     tests::VirtualClock,
 };
@@ -24,9 +24,8 @@ fn game_boy() -> GbDesktop {
         custom_palette: DEFAULT_CUSTOM_PALETTE,
         palette_auto: true,
         run_ahead: 0,
-        use_host_rtc_epoch: false,
     };
-    GbDesktop::open(params, rom, None, None).unwrap()
+    GbDesktop::open(params, rom, None, FIXED_CLOCK).unwrap()
 }
 
 fn driver(clock: &dyn Clock, playback: PlaybackConfig) -> Driver<'_> {

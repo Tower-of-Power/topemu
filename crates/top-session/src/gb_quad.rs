@@ -29,7 +29,7 @@ use top_state::Scratch;
 
 use crate::{
     WriteAck,
-    gb::GbMovieEntry,
+    gb::{CartClock, GbMovieEntry},
     gb_pair::{GbPairSaveWrite, gb_seat_save_filename},
     md::event_error,
     system::stopped,
@@ -132,7 +132,7 @@ pub struct GbQuadSession {
     schema: [OptionDef; 1],
     levels: Vec<Level>,
     writers: [Writer; 4],
-    save_epoch: u64,
+    clocks: [CartClock; 4],
     saves_detached: bool,
     unconfirmed_timeline: bool,
     movie: Option<GbQuadMovie>,
@@ -182,7 +182,7 @@ impl GbQuadSession {
             }],
             levels: Vec::new(),
             writers: core::array::from_fn(|_| Writer::default()),
-            save_epoch: 0,
+            clocks: Default::default(),
             saves_detached: false,
             unconfirmed_timeline: false,
             movie: None,
@@ -216,8 +216,28 @@ impl GbQuadSession {
         self.focus = focus;
     }
 
-    pub const fn set_save_epoch(&mut self, epoch: u64) {
-        self.save_epoch = epoch;
+    /// Take over the clock of a seat, as [`CartClock::open`] started it.
+    pub fn set_clock(&mut self, seat: GbQuadSeat, mut clock: CartClock) {
+        clock.replaced();
+        if let Some(cart) = self.system.gb_quad_cart(seat) {
+            clock.follow(cart, self.system.cut());
+        }
+        self.clocks[seat as usize] = clock;
+    }
+
+    /// Tell the host's time now, in UTC seconds. It is for the stamps of the
+    /// next saves only.
+    pub fn set_save_epoch(&mut self, epoch: u64) {
+        for clock in &mut self.clocks {
+            clock.set_host_time(epoch);
+        }
+    }
+
+    /// The session ends: write a clock that only ticked since the last write.
+    pub fn save_clock(&mut self, seat: GbQuadSeat) {
+        if self.clocks[seat as usize].runs() {
+            self.confirm_save(seat, true);
+        }
     }
 
     #[must_use]
@@ -261,22 +281,36 @@ impl GbQuadSession {
     }
 
     fn confirm_saves(&mut self) {
+        for seat in GbQuadSeat::ALL {
+            self.confirm_save(seat, false);
+        }
+    }
+
+    fn confirm_save(&mut self, seat: GbQuadSeat, force: bool) {
         if self.saves_detached || self.unconfirmed_timeline {
             return;
         }
-        for seat in GbQuadSeat::ALL {
-            let writer = &mut self.writers[seat as usize];
-            if let Some(snapshot) = self
-                .system
-                .gb_quad_cart(seat)
-                .filter(|cart| cart.config().battery)
-                .and_then(top_core::gb::GbCart::durable_snapshot)
-                && writer.ignored_generation != Some(snapshot.generation)
-                && let Ok(bytes) = snapshot.encode(self.save_epoch)
-            {
-                writer.queue(bytes);
-                let _ = self.system.gb_quad_confirm_saved(seat, snapshot.generation);
-            }
+        let Some(cart) = self
+            .system
+            .gb_quad_cart(seat)
+            .filter(|cart| cart.config().battery)
+        else {
+            return;
+        };
+        let cut = self.system.cut();
+        let clock = &mut self.clocks[seat as usize];
+        clock.follow(cart, cut);
+        let writer = &mut self.writers[seat as usize];
+        let due = cart
+            .dirty_generation()
+            .is_some_and(|dirty| writer.ignored_generation != Some(dirty));
+        if !force && !due {
+            return;
+        }
+        let snapshot = cart.durable_now();
+        if let Ok(bytes) = clock.encode(cart, &snapshot, cut, NATIVE_HZ) {
+            writer.queue(bytes);
+            let _ = self.system.gb_quad_confirm_saved(seat, snapshot.generation);
         }
     }
 
@@ -451,6 +485,9 @@ impl GbQuadSession {
                 .system
                 .gb_quad_cart(seat)
                 .and_then(top_core::gb::GbCart::dirty_generation);
+        }
+        for clock in &mut self.clocks {
+            clock.replaced();
         }
         if ctx == StateContext::File {
             self.saves_detached = true;
