@@ -20,7 +20,7 @@ use top_state::{HashCache, Scratch};
 use super::{
     GbaCartInputs, GbaFirmware, GbaGamePak, GbaRunError, gba_keys_from_host_buttons, launch_config,
 };
-use crate::{rewind::Ring, state::file_error};
+use crate::{history::History, state::file_error};
 
 mod movie;
 mod netplay;
@@ -101,7 +101,7 @@ pub struct GbaLinkSession {
     recovery: GbaLinkSlot,
     capture: Capture,
     confirmed: Option<GbaLinkSliceOutput>,
-    history: Option<Ring<VideoState>>,
+    history: Option<History<GbaLinkMachine, VideoState>>,
     recording: Option<GbaLinkMovie>,
     replay: Option<Playback>,
     saves_detached: bool,
@@ -362,7 +362,7 @@ impl GbaLinkSession {
 
     fn clear_rewind(&mut self) {
         if let Some(history) = &mut self.history {
-            history.clear();
+            history.forget();
         }
     }
 }
