@@ -30,6 +30,7 @@ use crate::{input::HostSource, save_names};
 mod a8;
 mod channelf;
 mod coleco;
+mod gamecom;
 mod intv;
 mod n64;
 mod odyssey;
@@ -44,6 +45,7 @@ pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
     (Family::Atari8Bit, &a8::Atari8Bit),
     (Family::Channelf, &channelf::Channelf),
     (Family::Coleco, &coleco::ColecoVision),
+    (Family::Gamecom, &gamecom::Gamecom),
     (Family::Intellivision, &intv::Intellivision),
     (Family::N64, &n64::N64),
     (Family::Odyssey, &odyssey::Odyssey),

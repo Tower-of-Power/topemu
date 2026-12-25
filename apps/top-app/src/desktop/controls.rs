@@ -311,8 +311,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::Snes => Layout::Snes,
         top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
-        // Borrowed. A family without a layout declares its ports, so its pages and
-        // bindings do not come from one. Game.com's is its own.
+        // Borrowed. A family without a layout here declares its ports, so its
+        // pages and bindings do not come from one.
         _ => Layout::Gamecom,
     }
 }
