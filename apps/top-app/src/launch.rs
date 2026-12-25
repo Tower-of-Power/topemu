@@ -52,6 +52,7 @@ pub(crate) mod libretro;
 pub(crate) mod lynx;
 pub(crate) mod mld;
 pub(crate) mod mode1;
+pub(crate) mod n64;
 mod neo_symbols;
 pub(crate) mod neogeo;
 pub(crate) mod nes;
@@ -444,6 +445,7 @@ enum Launch {
     Intv(Box<intv::IntvStart>),
     Vb(vb::VbStart),
     Channelf(Box<channelf::ChannelfStart>),
+    N64(Box<n64::N64Start>),
     Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
@@ -954,13 +956,6 @@ pub(crate) fn stage_game_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    if source.member.is_none()
-        && let Some(basic) = a8::console_start(&source.path)
-    {
-        let mut staged = a8::stage_console(config, folders, source, basic)?;
-        staged.trace = trace.clone();
-        return Ok(staged);
-    }
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
         if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
@@ -1948,6 +1943,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Channelf {
         return channelf::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::N64 {
+        return n64::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
@@ -2623,6 +2621,10 @@ impl Staged {
                 info.firmware.extend(start.diagnostic_firmware());
             }
             Launch::Channelf(start) => info.firmware.extend(start.diagnostic_firmware()),
+            Launch::N64(start) => {
+                info.region = Some(start.standard_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -3234,11 +3236,12 @@ impl Staged {
         }
     }
 
-    /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
+    /// Sidecar discovery diagnostics for an Atari 2600, 7800 or XEGS launch.
     pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
             Launch::A7800(a7800) => Some(&a7800.symbol_diagnostics),
+            Launch::A8(a8) => Some(a8.sidecars.diagnostics()),
             _ => None,
         }
     }
@@ -3484,14 +3487,26 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::N64(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Nintendo 64 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
         if let Launch::Vb(start) = &self.launch {
             if media.is_some() {
                 return Err(self.refusal(&io::Error::other(
                     "A Virtual Boy cartridge cannot start with a companion disc.",
                 )));
             }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
             return start
-                .spawn(clock, save_path, options, bytes)
+                .spawn(clock, saves, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);

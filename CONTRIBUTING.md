@@ -11,9 +11,13 @@ Keep ROMs, BIOS files, disc images, extracted assets, dumps and other game data
 out of commits, issues and pull requests. Identify external test media by hash.
 Project-authored test ROM source and synthetic fixtures belong in the repository.
 
-Before opening a pull request, run `cargo fmt --all -- --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`, and the focused Cargo
-tests for your changes. Include the commands and results in the pull request.
+Before you push, run `cargo fmt --all -- --check` and the focused Cargo tests
+that help you. GitHub Actions then checks the pull request: formatting, lints,
+Clippy and all tests on Linux. It merges when those checks are green on its
+merge with `main`. [The merge gate](docs/process/MERGE-GATE.md) says what runs,
+what a change to text skips and what to do with a failing test. Include in the
+pull request the result of any test you ran that the checks cannot run, such as
+one that needs external media.
 
 ## Architecture decisions
 

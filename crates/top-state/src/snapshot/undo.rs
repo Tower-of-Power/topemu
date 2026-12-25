@@ -10,11 +10,11 @@
 //!
 //! [`load`]: super::load
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::cmp::Ordering;
 use top_time::Time;
 
-use super::{Slot, Synced};
+use super::{Image, Slot, Synced};
 use crate::{PAGE, Put, StateError, Stateful, memory::origin};
 
 /// Which page a difference belongs to: the place of its block in the order of
@@ -164,8 +164,66 @@ impl UndoRecord {
     }
 }
 
+/// The content of a slot at one cut, while the slot itself goes on. A page is
+/// here once a save has replaced it.
+pub(super) struct Held<S: Stateful> {
+    cut: Time,
+    scalars: S::Scalars,
+    /// `None` for a page that was at its origin.
+    pages: BTreeMap<Place, Option<Box<[u8]>>>,
+}
+
+impl<S: Stateful> Held<S> {
+    pub(super) fn keep(&mut self, place: Place, image: &Image) {
+        let page = || image.page(place.page).map(Into::into);
+        self.pages.entry(place).or_insert_with(page);
+    }
+}
+
+impl<S: Stateful> Slot<S> {
+    /// Hold the present cut of the slot (ADR-0071 M2). Each later
+    /// [`save`](super::save) still brings the slot to its own cut, but the next
+    /// [`save_with_undo`] leads back to the held one, and [`Self::release`]
+    /// returns to it. Nothing changes for an empty slot, and for one that holds
+    /// a cut already.
+    pub fn hold(&mut self) {
+        if self.valid && self.held.is_none() {
+            self.held = Some(Held {
+                cut: self.cut,
+                scalars: self.scalars,
+                pages: BTreeMap::new(),
+            });
+        }
+    }
+
+    /// Return to the held cut, and hold nothing. The machine does not change;
+    /// the next [`load`](super::load) copies what the saves had replaced.
+    pub fn release(&mut self) {
+        let Some(held) = self.held.take() else { return };
+        for (Place { block, page }, old) in held.pages {
+            let image = &mut self.blocks[block];
+            image.origin[page] = old.is_none();
+            if let Some(old) = old {
+                image.data[page * PAGE..][..old.len()].copy_from_slice(&old);
+            }
+            image.back[page] = true;
+        }
+        self.scalars = held.scalars;
+        self.cut = held.cut;
+        self.wire.clear();
+    }
+
+    /// Bytes of host memory that the held cut takes beside the slot.
+    #[must_use]
+    pub fn held_bytes(&self) -> usize {
+        let pages = self.held.iter().flat_map(|held| held.pages.values());
+        pages.flatten().map(|page| page.len()).sum()
+    }
+}
+
 /// [`save`](super::save) into a slot that already holds a cut, with the way
-/// back to that cut. A page that was written and is equal is not in the record.
+/// back to that cut, or to the one that [`Slot::hold`] keeps. A page that was
+/// written and is equal is not in the record. The slot then holds nothing.
 ///
 /// # Errors
 /// Refuses a provisional cut, an empty slot and a slot of another layout or
@@ -182,14 +240,21 @@ pub fn save_with_undo<S: Stateful>(
     if !slot.valid {
         return Err(StateError::Envelope);
     }
-    let mut bytes = slot.take_wire(&machine.sys);
+    let (to, mut bytes, kept) = match slot.held.take() {
+        Some(held) => {
+            let scalars = positional(&machine.sys, &held.scalars);
+            (held.cut, scalars, held.pages)
+        }
+        None => (slot.cut, slot.take_wire(&machine.sys), BTreeMap::new()),
+    };
+    let mut kept = kept.into_iter().peekable();
     machine.sys.save_scalars(&mut slot.scalars);
     slot.wire = positional(&machine.sys, &slot.scalars);
     xor(&mut bytes, &slot.wire);
     bytes.reserve_exact(slot.record_len.saturating_sub(bytes.len()));
     let mut record = UndoRecord {
         from: machine.cut,
-        to: slot.cut,
+        to,
         scalars: bytes.len(),
         places: Vec::new(),
         bytes,
@@ -201,19 +266,24 @@ pub fn save_with_undo<S: Stateful>(
         let (block, image) = images.next().expect("slot layout checked");
         for (page, &stamp) in b.stamp.iter().enumerate() {
             let back = core::mem::take(&mut image.back[page]);
-            if !back && incremental && stamp < synced {
+            let place = Place { block, page };
+            let kept = kept.next_if(|(kept, _)| *kept == place);
+            if kept.is_none() && !back && incremental && stamp < synced {
                 continue;
             }
             let new = b.page(page);
-            let old = image
-                .page(page)
-                .unwrap_or_else(|| origin(b.base.as_ref(), page, new.len()));
-            if old == new {
+            let old = match &kept {
+                Some((_, old)) => old.as_deref(),
+                None => image.page(page),
+            };
+            let old = old.unwrap_or_else(|| origin(b.base.as_ref(), page, new.len()));
+            if old != new {
+                let differences = old.iter().zip(new).map(|(old, new)| old ^ new);
+                record.bytes.extend(differences);
+                record.places.push((place, new.len()));
+            } else if kept.is_none() {
                 continue;
             }
-            let differences = old.iter().zip(new).map(|(old, new)| old ^ new);
-            record.bytes.extend(differences);
-            record.places.push((Place { block, page }, new.len()));
             image.origin[page] = stamp == 0;
             if !image.origin[page] {
                 image.data[page * PAGE..][..new.len()].copy_from_slice(new);
@@ -234,14 +304,15 @@ pub fn save_with_undo<S: Stateful>(
 ///
 /// # Errors
 /// Refuses a record that does not start at the slot's cut or does not fit its
-/// layout, and scalars that do not decode. The slot is unchanged then.
+/// layout, scalars that do not decode, and a slot that holds a cut and has gone
+/// on from it. The slot is unchanged then.
 pub fn undo<S: Stateful>(
     machine: &Synced<S>,
     slot: &mut Slot<S>,
     record: &UndoRecord,
 ) -> Result<(), StateError> {
     slot.check(machine)?;
-    if !slot.valid || slot.cut != record.from {
+    if !slot.valid || slot.cut != record.from || slot.held.is_some() {
         return Err(StateError::Envelope);
     }
     if slot.wire.is_empty() {

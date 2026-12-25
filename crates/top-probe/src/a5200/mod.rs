@@ -118,6 +118,40 @@ const WINDOW: Window = Window {
     in_cart,
 };
 
+/// How the shared dispatcher locates cartridge bytes.
+#[derive(Clone, Copy)]
+pub(crate) enum AssemblyTarget {
+    A5200(u32),
+    Xegs(Window),
+}
+
+impl AssemblyTarget {
+    fn window(self) -> Window {
+        match self {
+            Self::A5200(_) => WINDOW,
+            Self::Xegs(window) => window,
+        }
+    }
+
+    fn dasm_listing(self, input: &str) -> Result<Listing, String> {
+        match self {
+            Self::A5200(_) => dasm::listing(input),
+            Self::Xegs(_) => dasm::relocated_listing(input),
+        }
+    }
+
+    fn unpaired_dasm(self, symbols: &str, listing: &str) -> Option<usize> {
+        match self {
+            // Keep the 5200's existing sidecar selection order.
+            Self::A5200(_) => unpaired_symbols(symbols, listing),
+            Self::Xegs(window) => {
+                let (named, _) = dasm::symbols(symbols).ok()?;
+                Some(self.dasm_listing(listing).ok()?.pair(named, window).missing)
+            }
+        }
+    }
+}
+
 /// Where a symbol or a source row lives.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Place {
@@ -143,10 +177,14 @@ impl Place {
     /// address outside the cartridge window drops the offset.
     #[must_use]
     pub fn new(address: u16, image: Option<u32>) -> Self {
+        Self::in_window(address, image, WINDOW)
+    }
+
+    fn in_window(address: u16, image: Option<u32>, window: Window) -> Self {
         Self {
             address,
             bank: 0,
-            image: image.filter(|_| in_cart(u32::from(address))),
+            image: image.filter(|_| (window.in_cart)(u32::from(address))),
         }
     }
 }
@@ -340,6 +378,53 @@ impl A5200Symbols {
         }
     }
 
+    /// Look up the exact bus address and payload byte, with an optional
+    /// fallback to an unqualified address. The caller owns the mapper policy.
+    pub(crate) fn exact_name(
+        &self,
+        address: u16,
+        image: Option<u32>,
+        allow_plain: bool,
+    ) -> Option<&str> {
+        image
+            .and_then(|offset| self.by_image.get(&offset))
+            .into_iter()
+            .flatten()
+            .find(|&&id| self.entries[id].place.address == address)
+            .or_else(|| {
+                allow_plain.then_some(())?;
+                let bank = self.plain_bank(address)?;
+                self.by_bus.get(&(bank, address))?.first()
+            })
+            .map(|&id| self.entries[id].name.as_str())
+    }
+
+    /// The assembler bank whose names describe a bus address in every mapping:
+    /// bank 0, or else the only bank with a name there.
+    pub(crate) fn plain_bank(&self, address: u16) -> Option<u16> {
+        let mut found = None;
+        let mut bank = 0;
+        while let Some((&(next, at), _)) = self.by_bus.range((bank, address)..).next() {
+            if at == address {
+                if next == 0 {
+                    return Some(0);
+                }
+                if found.replace(next).is_some() {
+                    return None;
+                }
+            }
+            // A bank that starts below the address still has to be searched.
+            bank = if next > bank && at < address {
+                next
+            } else if let Some(after) = next.checked_add(1) {
+                after
+            } else {
+                break;
+            };
+        }
+        found
+    }
+
     /// The file and line that produced the byte at a program counter.
     #[must_use]
     pub fn line_for(&self, address: u16, bank: u16, image: Option<u32>) -> Option<(&str, u32)> {
@@ -447,6 +532,14 @@ impl A5200Symbols {
     /// which an ELF file needs. Returns what the user should be told; a refused
     /// file adds nothing and does not stop the others.
     pub fn import_files(&mut self, files: &[(&str, &[u8])], image_len: u32) -> Vec<String> {
+        self.import_for(files, AssemblyTarget::A5200(image_len))
+    }
+
+    pub(crate) fn import_for(
+        &mut self,
+        files: &[(&str, &[u8])],
+        target: AssemblyTarget,
+    ) -> Vec<String> {
         let mut messages = Vec::new();
         let listings: Vec<(&str, &str)> = files
             .iter()
@@ -460,21 +553,33 @@ impl A5200Symbols {
         });
         for &(name, bytes) in files {
             let result = if bytes.starts_with(b"\x7fELF") {
-                self.add_llvm_mos(name, bytes, image_len)
+                match target {
+                    AssemblyTarget::A5200(image_len) => self.add_llvm_mos(name, bytes, image_len),
+                    AssemblyTarget::Xegs(_) => Err(error(name, ErrorKind::UnknownFormat)),
+                }
             } else if let Ok(text) = core::str::from_utf8(bytes) {
                 match detect(text) {
-                    Some(Sidecar::Ld65DebugInfo) => self.add_ld65(name, text),
+                    Some(Sidecar::Ld65DebugInfo) => match target {
+                        AssemblyTarget::A5200(_) => self.add_ld65(name, text),
+                        AssemblyTarget::Xegs(window) => ld65::check_cart_output(text)
+                            .map_err(|detail| error(name, ErrorKind::Parser(detail)))
+                            .and_then(|()| self.add_ld65_in_window(name, text, window)),
+                    },
                     Some(Sidecar::LabelTable) => self.add_label_table(name, text),
                     Some(Sidecar::Listing) => self.add_listing(name, text),
                     Some(Sidecar::DasmSymbols) => {
                         let listing = listings
                             .iter()
                             .filter_map(|&listing| {
-                                unpaired_symbols(text, listing.1).map(|left| (left, listing))
+                                target
+                                    .unpaired_dasm(text, listing.1)
+                                    .map(|left| (left, listing))
                             })
                             .min_by_key(|&(left, _)| left)
                             .map(|(_, listing)| listing);
-                        self.add_dasm(name, text, listing)
+                        self.add_dasm_for(name, text, listing, target.window(), |input| {
+                            target.dasm_listing(input)
+                        })
                     }
                     // Read with its symbol file.
                     Some(Sidecar::DasmListing) if has_dasm_symbols => continue,
@@ -541,6 +646,15 @@ impl A5200Symbols {
     /// # Errors
     /// Unrecognized or malformed files and debugger size limits.
     pub fn add_ld65(&mut self, file: &str, input: &str) -> Result<Vec<String>, ImportError> {
+        self.add_ld65_in_window(file, input, WINDOW)
+    }
+
+    fn add_ld65_in_window(
+        &mut self,
+        file: &str,
+        input: &str,
+        window: Window,
+    ) -> Result<Vec<String>, ImportError> {
         check_size(file, input)?;
         if !ld65::is_debug_info(input) {
             return Err(error(file, ErrorKind::UnknownFormat));
@@ -549,7 +663,7 @@ impl A5200Symbols {
         let symbols = parsed
             .symbols
             .into_iter()
-            .map(|(name, (address, image))| (name, Place::new(address, image)))
+            .map(|(name, (address, image))| (name, Place::in_window(address, image, window)))
             .collect();
         let rows = parsed
             .rows
@@ -557,7 +671,7 @@ impl A5200Symbols {
             .map(|row| RawRow {
                 file: row.file,
                 line: row.line,
-                place: Place::new(row.location.0, row.location.1),
+                place: Place::in_window(row.location.0, row.location.1, window),
                 len: row.len,
             })
             .collect();
@@ -575,6 +689,17 @@ impl A5200Symbols {
         symbols: &str,
         listing: Option<(&str, &str)>,
     ) -> Result<Vec<String>, ImportError> {
+        self.add_dasm_for(file, symbols, listing, WINDOW, dasm::listing)
+    }
+
+    fn add_dasm_for(
+        &mut self,
+        file: &str,
+        symbols: &str,
+        listing: Option<(&str, &str)>,
+        window: Window,
+        read_listing: impl FnOnce(&str) -> Result<Listing, String>,
+    ) -> Result<Vec<String>, ImportError> {
         check_size(file, symbols)?;
         if !dasm::is_symbol_file(symbols) {
             return Err(error(file, ErrorKind::UnknownFormat));
@@ -587,7 +712,7 @@ impl A5200Symbols {
                 if !dasm::is_listing(input) {
                     return Err(error(name, ErrorKind::UnknownFormat));
                 }
-                Some(dasm::listing(input).map_err(|e| error(name, ErrorKind::Parser(e)))?)
+                Some(read_listing(input).map_err(|e| error(name, ErrorKind::Parser(e)))?)
             }
         };
         let Some(listed) = listed else {
@@ -600,13 +725,13 @@ impl A5200Symbols {
                 .collect();
             return self.commit(file, symbols, Vec::new(), skipped);
         };
-        let paired = listed.pair(named, WINDOW);
+        let paired = listed.pair(named, window);
         let symbols = paired
             .symbols
             .into_iter()
             .filter_map(|(name, bus, image)| {
                 let address = u16::try_from(bus).ok()?;
-                Some((name, Place::new(address, image)))
+                Some((name, Place::in_window(address, image, window)))
             })
             .collect();
         // A relocated row address wraps like the 16-bit program counter.
@@ -618,7 +743,7 @@ impl A5200Symbols {
                 RawRow {
                     file: row.file,
                     line: row.line,
-                    place: Place::new(u16::from_le_bytes([low, high]), row.image),
+                    place: Place::in_window(u16::from_le_bytes([low, high]), row.image, window),
                     len: row.len,
                 }
             })

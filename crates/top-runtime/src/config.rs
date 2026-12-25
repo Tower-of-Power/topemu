@@ -14,13 +14,12 @@ mod region;
 use crate::{
     AudioBufferTarget,
     input::{
-        Binding, Layout, RowOverride, ScKeyBinding, default_a8_bindings, default_a26_bindings,
-        default_a52_bindings, default_a78_bindings, default_bindings, default_gamecom_bindings,
-        default_gb_bindings, default_gba_bindings, default_gg_bindings, default_jag_bindings,
-        default_libretro_bindings, default_lynx_bindings, default_neogeo_bindings,
-        default_nes_bindings, default_ngcd_bindings, default_ngp_bindings,
-        default_odyssey2_bindings, default_pce_bindings, default_sms_bindings,
-        default_snes_bindings,
+        Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_a52_bindings,
+        default_a78_bindings, default_bindings, default_gamecom_bindings, default_gb_bindings,
+        default_gba_bindings, default_gg_bindings, default_jag_bindings, default_libretro_bindings,
+        default_lynx_bindings, default_neogeo_bindings, default_nes_bindings,
+        default_ngcd_bindings, default_ngp_bindings, default_odyssey2_bindings,
+        default_pce_bindings, default_sms_bindings, default_snes_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };
@@ -216,8 +215,6 @@ pub struct Config {
     pub a52_bindings: Vec<Binding>,
     #[serde(default = "default_jag_bindings")]
     pub jag_bindings: Vec<Binding>,
-    #[serde(default = "default_a8_bindings")]
-    pub a8_bindings: Vec<Binding>,
     #[serde(default = "default_odyssey2_bindings")]
     pub odyssey2_bindings: Vec<Binding>,
     #[serde(default = "default_ngp_bindings")]
@@ -275,8 +272,6 @@ pub struct Config {
     pub game_a52_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_jag_bindings: BTreeMap<String, Vec<RowOverride>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub game_a8_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_odyssey2_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -342,7 +337,6 @@ impl Default for Config {
             a26_bindings: default_a26_bindings(),
             a52_bindings: default_a52_bindings(),
             jag_bindings: default_jag_bindings(),
-            a8_bindings: default_a8_bindings(),
             odyssey2_bindings: default_odyssey2_bindings(),
             ngp_bindings: default_ngp_bindings(),
             neogeo_bindings: default_neogeo_bindings(),
@@ -369,7 +363,6 @@ impl Default for Config {
             game_a26_bindings: BTreeMap::new(),
             game_a52_bindings: BTreeMap::new(),
             game_jag_bindings: BTreeMap::new(),
-            game_a8_bindings: BTreeMap::new(),
             game_odyssey2_bindings: BTreeMap::new(),
             game_ngp_bindings: BTreeMap::new(),
             game_neogeo_bindings: BTreeMap::new(),
@@ -404,7 +397,6 @@ impl Config {
             Layout::Atari2600 => &self.a26_bindings,
             Layout::Atari5200 => &self.a52_bindings,
             Layout::Jaguar => &self.jag_bindings,
-            Layout::Atari8Bit => &self.a8_bindings,
             Layout::Odyssey2 => &self.odyssey2_bindings,
             Layout::NeoGeoPocket => &self.ngp_bindings,
             Layout::NeoGeo => &self.neogeo_bindings,
@@ -430,7 +422,6 @@ impl Config {
             Layout::Atari2600 => &mut self.a26_bindings,
             Layout::Atari5200 => &mut self.a52_bindings,
             Layout::Jaguar => &mut self.jag_bindings,
-            Layout::Atari8Bit => &mut self.a8_bindings,
             Layout::Odyssey2 => &mut self.odyssey2_bindings,
             Layout::NeoGeoPocket => &mut self.ngp_bindings,
             Layout::NeoGeo => &mut self.neogeo_bindings,
@@ -457,7 +448,6 @@ impl Config {
             Layout::Atari2600 => &self.game_a26_bindings,
             Layout::Atari5200 => &self.game_a52_bindings,
             Layout::Jaguar => &self.game_jag_bindings,
-            Layout::Atari8Bit => &self.game_a8_bindings,
             Layout::Odyssey2 => &self.game_odyssey2_bindings,
             Layout::NeoGeoPocket => &self.game_ngp_bindings,
             Layout::NeoGeo => &self.game_neogeo_bindings,
@@ -483,7 +473,6 @@ impl Config {
             Layout::Atari2600 => &mut self.game_a26_bindings,
             Layout::Atari5200 => &mut self.game_a52_bindings,
             Layout::Jaguar => &mut self.game_jag_bindings,
-            Layout::Atari8Bit => &mut self.game_a8_bindings,
             Layout::Odyssey2 => &mut self.game_odyssey2_bindings,
             Layout::NeoGeoPocket => &mut self.game_ngp_bindings,
             Layout::NeoGeo => &mut self.game_neogeo_bindings,
@@ -1122,6 +1111,40 @@ impl Drop for ConfigFile {
         if let Some(worker) = self.worker.take() {
             let _ = worker.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod binding_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn retired_xegs_binding_tables_leave_the_rest_of_the_file_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let retained = r#"
+a52_bindings = [{ control = { Key = 4 }, port = "One", button = "A" }]
+[options]
+"a8.port1" = "paddles"
+[game_options.sample]
+"a8.port2" = "lightgun"
+[hotkeys]
+pause = "P"
+"#;
+        let old_global = r#"
+a8_bindings = [{ control = { Key = 4 }, port = "One", button = "B" }]
+"#;
+        let old_game = r#"
+[game_a8_bindings]
+sample = [{ port = "Two", button = "A", controls = [{ Key = 16 }] }]
+"#;
+        std::fs::write(&path, retained).unwrap();
+        let expected = ConfigFile::open(path.clone()).unwrap().settings.clone();
+        std::fs::write(&path, format!("{old_global}{retained}{old_game}")).unwrap();
+        let mut actual = ConfigFile::open(path).unwrap().settings.clone();
+        assert!(actual.extra.remove("a8_bindings").is_some());
+        assert!(actual.extra.remove("game_a8_bindings").is_some());
+        assert_eq!(actual, expected);
     }
 }
 

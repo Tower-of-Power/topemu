@@ -100,7 +100,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         let config = &self.config.settings;
         if let Some(port) = launch::PORT_KEYS.iter().position(|&key| key == changed) {
-            let device = launch::ports(config, &game.key)[port];
+            let device = launch::ports(config, Some(&game.key))[port];
             let port = u32::from(port != 0);
             game.core.send(Command::SetPortDevice { port, device })?;
             game.refresh = true;
@@ -109,6 +109,28 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.plug_xegs_keyboard(attached);
         }
         Ok(())
+    }
+
+    pub(super) fn reset_a8_controls(&mut self, game: &str) {
+        let config = &mut self.config.settings;
+        let Some(options) = config.game_options.get_mut(game) else {
+            return;
+        };
+        let before = options.len();
+        let ports = launch::PORT_KEYS.map(|key| options.remove(key).is_some());
+        options.retain(|key, _| !key.starts_with("input."));
+        if before == options.len() {
+            return;
+        }
+        if options.is_empty() {
+            config.game_options.remove(game);
+        }
+        self.bindings_changed();
+        for (port, changed) in launch::PORT_KEYS.into_iter().zip(ports) {
+            if changed && let Err(error) = self.apply_a8_devices(Some(game), port) {
+                self.report(error);
+            }
+        }
     }
 
     /// Act on what the on-screen keyboard asked for.
