@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Each test pins rules of the module headers against the documentation.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec, vec::Vec};
 
-use super::*;
+use super::{
+    origin::{Origin, OriginBlock, Placed},
+    *,
+};
 
 fn cold() -> Vip {
     Vip::new(MemId {
@@ -61,7 +64,7 @@ fn object(vip: &mut Vip, index: u32, words: [u16; 4]) {
 
 fn draw(vip: &mut Vip) {
     for block in 0..DRAW_BLOCKS {
-        vip.draw_block(block);
+        vip.draw_block(block, &mut Untraced(|_: &Column| {}));
     }
 }
 
@@ -560,4 +563,172 @@ fn object_worlds_step_through_the_groups() {
     draw(&mut vip);
     let seen = [0, 10, 20, 30].map(|x| pixel(&vip, false, x, 0));
     assert_eq!(seen, [0, 0, 1, 1]);
+}
+
+/// Everything a tracer is told, put back into the shape of the picture.
+struct Record {
+    passes: Vec<u8>,
+    blocks: usize,
+    dots: [Vec<Origin>; 2],
+    columns: Vec<Column>,
+}
+
+impl Record {
+    fn new() -> Self {
+        let dots = usize::from(WIDTH) * usize::from(HEIGHT);
+        Self {
+            passes: Vec::new(),
+            blocks: 0,
+            dots: [vec![Origin::default(); dots], vec![Origin::default(); dots]],
+            columns: Vec::new(),
+        }
+    }
+
+    fn dot(&self, right: bool, x: usize, y: usize) -> Origin {
+        self.dots[usize::from(right)][y * usize::from(WIDTH) + x]
+    }
+}
+
+impl Tracer for Record {
+    fn column(&mut self, column: &Column) {
+        self.columns.push(*column);
+    }
+
+    fn pass(&mut self, pair: u8, vip: &Vip) {
+        assert_ne!(pair, vip.state().shown);
+        self.passes.push(pair);
+    }
+
+    fn block(&mut self, _: u8, right: bool, block: u8, rows: &OriginBlock) {
+        self.blocks += 1;
+        let start = usize::from(block) * BLOCK_ROWS * usize::from(WIDTH);
+        let dots = &mut self.dots[usize::from(right)][start..];
+        dots[..rows.len() * usize::from(WIDTH)].copy_from_slice(rows.as_flattened());
+    }
+}
+
+/// A scene with a background of flipped cells, an object and a hole.
+fn scene() -> Vip {
+    let mut vip = chip();
+    // World 31 shows map 0 from row 0 on. Its cell 0 is character 3 flipped
+    // both ways in palette 1, its cell 1 character 2 in palette 2.
+    cell(&mut vip, 0, 0, 0, 0x7003);
+    cell(&mut vip, 0, 1, 0, 0x8002);
+    world(&mut vip, 31, &[BOTH, 0, 0, 0, 0, 0, 0, 15, 7]);
+    // World 30 draws object 5, on the left eye only, over it.
+    world(&mut vip, 30, &[BOTH | 0x3000]);
+    world(&mut vip, 29, &[END]);
+    vip.write(at(0x4e), 5);
+    vip.write(at(0x4c), 4);
+    object(&mut vip, 5, [12, LEFT_ON, 4, 0xc001]);
+    vip.write(at(0x70), 2);
+    vip.write(at(0x42), drawing::XPEN);
+    vip.write(at(0x22), display::DISP | display::SYNCE);
+    vip.write(at(0x24), 9);
+    vip
+}
+
+#[test]
+fn origins_say_what_drew_each_dot() {
+    let mut vip = scene();
+    let mut record = Record::new();
+    vip.run_traced(2 * FRAME_CLOCKS, &mut record);
+    assert_eq!(record.passes, [0, 1]);
+    // The run ends on a frame edge, where the second pass draws its first
+    // block.
+    assert_eq!(record.blocks, 2 * (usize::from(DRAW_BLOCKS) + 1));
+    let origin = |x, y| record.dot(false, x, y);
+
+    // Column 0 of the flipped cell is column 7 of the character, row 7.
+    let dot = origin(0, 0);
+    assert_eq!(dot.placed(), Some(Placed::Map(0)));
+    assert_eq!(
+        [dot.value(), dot.level(), dot.palette(), dot.world()],
+        [3, 3, 1, 31]
+    );
+    assert_eq!((dot.character(), dot.pixel()), (3, 63));
+    // Its column 4 is transparent: the backdrop shows through.
+    let dot = origin(3, 1);
+    assert_eq!(dot.placed(), Some(Placed::Map(0)));
+    assert_eq!((dot.value(), dot.level(), dot.pixel()), (0, 2, 52));
+    let dot = origin(8, 0);
+    assert_eq!(dot.placed(), Some(Placed::Map(1)));
+    assert_eq!((dot.palette(), dot.character(), dot.pixel()), (2, 2, 0));
+
+    // The object covers the background, and only in its own eye.
+    let dot = origin(12, 4);
+    assert_eq!(dot.placed(), Some(Placed::Object(5)));
+    assert_eq!(
+        [dot.value(), dot.level(), dot.palette(), dot.world()],
+        [1, 1, 3, 30]
+    );
+    assert_eq!((dot.character(), dot.pixel()), (1, 0));
+    assert_eq!(record.dot(true, 12, 4).placed(), Some(Placed::Map(1)));
+
+    // Nothing reaches the rest.
+    assert_eq!(origin(200, 100), Origin::backdrop(2));
+}
+
+#[test]
+fn origins_follow_the_eye_the_wrap_and_what_lies_beneath() {
+    let mut vip = chip();
+    // World 31 is transparent everywhere: map 0 has character 0 only.
+    world(&mut vip, 31, &[BOTH, 0, 0, 0, 0, 0, 0, 383, 223]);
+    // World 30 starts at the last cell of map 1 and wraps to its first column.
+    // It lies 4 dots to the left for the left eye and to the right for the
+    // other one.
+    cell(&mut vip, 1, 63, 63, 0x8001);
+    let back = (-8_i16).cast_unsigned();
+    world(&mut vip, 30, &[BOTH | 1, 100, 4, 48, back, 0, back, 15, 7]);
+    // World 29 draws object 5, whose character has one opaque pixel, flipped
+    // both ways.
+    world(&mut vip, 29, &[BOTH | 0x3000]);
+    world(&mut vip, 28, &[END]);
+    vip.write(at(0x4e), 5);
+    vip.write(at(0x4c), 4);
+    object(&mut vip, 5, [20, BOTH, 48, 0x3002]);
+
+    let [left, right] = [false, true].map(|right| Box::new(vip.compose::<Origin>(6, right)));
+    for (rows, x) in [(&left, 96), (&right, 104)] {
+        let dot = rows[0][x];
+        assert_eq!(dot.placed(), Some(Placed::Map(8191)));
+        assert_eq!((dot.pixel(), dot.palette(), dot.world()), (0, 2, 30));
+        assert_eq!((rows[7][x + 7].pixel(), rows[7][x + 7].value()), (63, 1));
+    }
+    // Two transparent worlds: the farther one stays.
+    let dot = left[0][104];
+    assert_eq!(dot.placed(), Some(Placed::Map(6 * 64 + 13)));
+    assert_eq!((dot.value(), dot.world()), (0, 31));
+
+    // Pixel 0 of the object is its last dot. The others leave nothing.
+    let dot = left[7][27];
+    assert_eq!(dot.placed(), Some(Placed::Object(5)));
+    assert_eq!((dot.character(), dot.pixel(), dot.value()), (2, 0, 3));
+    let dot = left[0][20];
+    assert_eq!(dot.placed(), Some(Placed::Map(6 * 64 + 2)));
+    assert_eq!((dot.value(), dot.world()), (0, 31));
+}
+
+#[test]
+fn a_traced_run_is_the_same_run() {
+    let [mut plain, mut traced] = [scene(), scene()];
+    let mut record = Record::new();
+    let mut columns = Vec::new();
+    for clocks in [70_001, 330_000, 2 * FRAME_CLOCKS] {
+        plain.run(clocks, |column| columns.push(*column));
+        traced.run_traced(clocks, &mut record);
+        assert_eq!(plain.state(), traced.state());
+        assert_eq!(plain.memory().bytes(), traced.memory().bytes());
+    }
+    assert_eq!(columns, record.columns);
+    // The level of an origin is what the frame buffer holds.
+    let pair = usize::from(traced.state().shown ^ 1);
+    for (right, buffers) in [(false, LEFT_FRAME_BUFFER), (true, RIGHT_FRAME_BUFFER)] {
+        for y in 0..224 {
+            for x in 0..WIDTH {
+                let level = traced.frame_buffer_pixel(buffers[pair], x, y);
+                assert_eq!(record.dot(right, x.into(), y.into()).level(), level);
+            }
+        }
+    }
 }
