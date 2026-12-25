@@ -170,6 +170,7 @@ pub(crate) fn entries() -> Vec<Entry> {
         // Permanent: the player's marks are stored under it.
         id: BuiltInId::new("channelf/empty"),
         name: "game-channelf-empty",
+        names: &[],
         box_contents: None,
         content: ContentId {
             profile: Profile::from_key("fairchild.channelf").expect("a system of the library"),
