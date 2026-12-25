@@ -667,6 +667,25 @@ mean of the run before), and on the one that writes few it costs less than the
 ring's. Going back 1, 60, 200 and 600 cuts is cheaper than the ring in every row.
 The history holds 2.4 and 5.9 MB, 1.3 and 1.2 times what #4092 held.
 
+### 10.3 The codec on real programs, 2026-12-25
+
+H8 asked for the ratio on the first real family of step 5. Two Neo Geo cartridges
+ran on the MVS board from power-on without input for 3,600 fields. Each field gave
+one undo record, packed with both codecs. Means for each field, in bytes:
+
+| Program | Record | `lz4_flex` | Run-length codec |
+| --- | ---: | ---: | ---: |
+| A | 124,229 | 20,423 (16 %) | 47,468 (38 %) |
+| B | 130,080 | 17,935 (14 %) | 45,419 (35 %) |
+
+In the last 1,800 fields a record is about 177,000 bytes and packs to 32,000. A
+field changes 131,000 to 160,000 bytes there (median). `lz4_flex` was the larger one
+in 11 of the 3,600 fields of each program, all in the first ten seconds. The
+run-length codec can go with the old ring.
+
+The archives by SHA-1: A `cc3c8f501ecb0365e5fe20080da2e908da404c17`,
+B `6b5efc7d62c41a996944df2f768e2230bfd563df`.
+
 ## 11. What changes for families on main
 
 | Family | Saved bytes | Behaviour |

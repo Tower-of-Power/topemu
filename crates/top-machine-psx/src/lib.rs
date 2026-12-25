@@ -86,6 +86,9 @@
 //!     line stays low until the button is up again).
 //! 17. **Memory cards.** The machine holds the contents of each slot. A card
 //!     that goes in counts as just plugged in, even if it was there before.
+//!     The machine also holds the tag by which the host knows the card, and
+//!     takes a state file only with the same cards in the slots (ADR-0070 T3).
+//!     The program cannot see the tag.
 //! 18. **Reading the disc.** The host fetches a frame up to 65,536 clocks
 //!     before the head reads it, at the start of a part of a step. If that
 //!     fails, nothing of the part has happened: the run ends at this cut with
@@ -98,8 +101,7 @@
 //!     and closes it, each as an action of its own. The state holds the lid
 //!     and the position of the disc in the set.
 //!     A session makes these moves from the host events `DiscEjected` and
-//!     `DiscIndex`. `psx_set_card` is for building the machine, before its
-//!     first cut: no event for a card in play exists yet (ADR-0053 §3).
+//!     `DiscIndex`, and those of the cards from `Insert` and `Attach`.
 //! 20. **Power switch.** A console that is switched off and on begins at tick
 //!     zero with empty memories. What is plugged in stays with its contents,
 //!     the lid and the disc stay as they are, and held buttons stay held.
@@ -158,7 +160,7 @@ pub use beam::Beam;
 pub use board::Board;
 pub use machine::{BuildError, Halt, Machine};
 pub use run::{PowerOnError, Psx, PsxExt};
-pub use state::{Parameters, Scalars};
+pub use state::{OTHER_CARD, Parameters, Scalars};
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_gte::Gte;
 pub use top_psx::{

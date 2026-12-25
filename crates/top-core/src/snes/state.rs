@@ -66,7 +66,7 @@ use top_cart::snes::{
     xband_compatible_game_mapper, xband_compatible_nec,
 };
 
-const EPOCH: u32 = 2;
+const EPOCH: u32 = 3; // 3: the post-DMA interrupt lock ends in `WAI`.
 const CONTRACT: [u8; 3] = [1, 1, 2]; // Tie policy, raster timing, board phases.
 pub(super) const WRAM_LEN: usize = 0x2_0000;
 

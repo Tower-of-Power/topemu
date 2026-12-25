@@ -20,6 +20,7 @@ roxmltree = "0.21"
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 getrandom = "0.4"
+rayon = "1.12"
 top-gfx = { path = "../top-gfx" }
 top-host-api = { path = "../top-host-api" }
 top-libretro-host = { path = "../top-libretro-host" }
