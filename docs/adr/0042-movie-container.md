@@ -925,7 +925,9 @@ driver later becomes a bench of one (ADR-0040 §2.11) does not change the file.
   allowed (ADR-0005 §10.2). `top_runtime::movie` has one command for it. It
   checks the conditions of V6 before the first field, each with its own
   refusal, and enters the claim on the session last. A movie that turns
-  cheats on is refused with them. The claim gives the player a value, the
+  cheats on is refused with them. A movie of zero turns is refused as well
+  (`nothing to verify`); it still plays outside the claim. The claim gives
+  the player a value, the
   only right to feed the session; the session refuses live input, a port
   change, a reset and a state load from everyone else, and the player refuses
   a seek and a take-over. The claim ends when the playback stops or goes
