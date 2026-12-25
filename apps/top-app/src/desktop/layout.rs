@@ -1610,15 +1610,15 @@ fn show_dialog(
     None
 }
 
-#[allow(clippy::option_option)] // Waiting, cancelled or chosen.
-fn select_disc_family(
-    ui: &top_ui::Ui,
-    source: &top_content::Source,
-    choice: &crate::launch::ngcd::Candidate,
-    problem: &crate::load_error::Problem,
-) -> Option<Option<top_content::DiscFamily>> {
+/// The systems a disc can be started as when it does not name one. Every disc
+/// family that starts from here is in both lists: the older ones first, then
+/// the later ones. `DiscDecl` takes the place of these lists (ADR-0064 §6.3,
+/// rule 4 and step 9).
+fn offered_disc_families(
+    identification: top_content::DiscIdentification,
+) -> Vec<top_content::DiscFamily> {
     use top_content::{DiscFamily, DiscIdentification};
-    let families = match choice.probe.evidence.identification {
+    match identification {
         DiscIdentification::Ambiguous { candidates } => candidates.as_slice().to_vec(),
         DiscIdentification::AudioOnly => vec![
             DiscFamily::NeoGeoCd,
@@ -1627,14 +1627,29 @@ fn select_disc_family(
             DiscFamily::PcFx,
             DiscFamily::JaguarCd,
             DiscFamily::PceCd,
+            DiscFamily::PlayStation,
         ],
         _ => vec![
             DiscFamily::NeoGeoCd,
             DiscFamily::Sega,
             DiscFamily::Tdo,
             DiscFamily::PceCd,
+            DiscFamily::PcFx,
+            DiscFamily::JaguarCd,
+            DiscFamily::PlayStation,
         ],
-    };
+    }
+}
+
+#[allow(clippy::option_option)] // Waiting, cancelled or chosen.
+fn select_disc_family(
+    ui: &top_ui::Ui,
+    source: &top_content::Source,
+    choice: &crate::launch::ngcd::Candidate,
+    problem: &crate::load_error::Problem,
+) -> Option<Option<top_content::DiscFamily>> {
+    use top_content::DiscFamily;
+    let families = offered_disc_families(choice.probe.evidence.identification);
     let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
     let body = problem.message();
     let detail = (!problem.detail.is_empty()).then_some(problem.detail.as_str());
@@ -1663,4 +1678,25 @@ fn select_disc_family(
         .collect::<Vec<_>>();
     notice::choose_from_list(ui, "choose disc family", &title, &body, detail, &labels)
         .map(|answer| answer.and_then(|index| families.get(index).copied()))
+}
+
+#[cfg(test)]
+mod disc_choice_tests {
+    use top_content::{DiscCandidates, DiscIdentification};
+
+    use super::offered_disc_families;
+
+    #[test]
+    fn a_disc_without_a_system_is_offered_every_one_that_starts() {
+        for unknown in [
+            DiscIdentification::Unidentified,
+            DiscIdentification::AudioOnly,
+        ] {
+            let offered = offered_disc_families(unknown);
+            for family in &DiscCandidates::all() {
+                let times = offered.iter().filter(|&&other| other == family).count();
+                assert_eq!(times, usize::from(!family.is_import_only()), "{family:?}");
+            }
+        }
+    }
 }
