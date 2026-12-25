@@ -125,20 +125,38 @@ impl Vip {
         rows: &mut Block<D>,
     ) {
         let left = world.display_x(right);
-        let columns = left..left + world.width();
+        let edge = |x: i32| x.clamp(0, i32::from(WIDTH)).unsigned_abs() as usize;
+        let first = left.max(0);
+        let columns = edge(left)..edge(left + world.width());
         for (y, row) in (top..).zip(rows) {
             let line = y - world.display_y();
             if line < 0 || line >= world.height() {
                 continue;
             }
             let source = self.row_source(world, right, line);
-            for (x, pixel) in (0_i32..).zip(row) {
-                if columns.contains(&x) {
-                    let [u, v] = source.at(x - left);
-                    let texel = self.background_texel(world, u, v);
-                    let palette = self.state.gplt[usize::from(texel.cell.palette())];
-                    pixel.cover(palette_level(palette, texel.value), number, &texel);
+            // The columns that are on the display, and the first one's number.
+            let Some(mut rest) = row.get_mut(columns.clone()) else {
+                continue;
+            };
+            let mut x = first - left;
+            while !rest.is_empty() {
+                let [u, v] = source.at(x);
+                // One cell gives all dots up to its edge if the source steps
+                // from pixel to pixel.
+                let run = if source.step == [1 << FRACTION, 0] {
+                    8 - (u & 7)
+                } else {
+                    1
+                };
+                let (dots, after) = rest.split_at_mut(rest.len().min(run.unsigned_abs() as usize));
+                let texels = self.background_line(world, u, v);
+                let palette = self.state.gplt[usize::from(texels.cell.palette())];
+                for (column, dot) in (bits(u) & 7..).zip(dots) {
+                    let texel = texels.texel(column);
+                    dot.cover(palette_level(palette, texel.value), number, &texel);
                 }
+                x += run;
+                rest = after;
             }
         }
     }
@@ -175,8 +193,8 @@ impl Vip {
         }
     }
 
-    /// The character pixel of a background position (behaviours 1 and 2).
-    fn background_texel(&self, world: &World, u: i32, v: i32) -> Texel {
+    /// The character row of a background position (behaviours 1 and 2).
+    fn background_line(&self, world: &World, u: i32, v: i32) -> Line {
         let [scale_x, scale_y] = world.map_scale().map(u32::from);
         let outside = |at: i32, scale: u32| at < 0 || at >= 512 << scale;
         let cell_at = if world.overplane() && (outside(u, scale_x) || outside(v, scale_y)) {
@@ -194,26 +212,19 @@ impl Vip {
         };
         let cell = Cell(self.memory_halfword(BACKGROUND + cell_at * 2));
         let [low, high, ..] = cell_at.to_le_bytes();
-        self.texel(cell, u, v, Placed::Map(u16::from_le_bytes([low, high])))
+        self.line(cell, v, Placed::Map(u16::from_le_bytes([low, high])))
     }
 
-    /// The character pixel under the low three bits of a position.
-    fn texel(&self, cell: Cell, u: i32, v: i32, placed: Placed) -> Texel {
-        let mut column = bits(u) & 7;
-        let mut row = bits(v) & 7;
-        if cell.flip_horizontal() {
-            column ^= 7;
-        }
-        if cell.flip_vertical() {
-            row ^= 7;
-        }
+    /// The character row under the low three bits of a position.
+    fn line(&self, cell: Cell, v: i32, placed: Placed) -> Line {
+        let row = (bits(v) & 7) ^ if cell.flip_vertical() { 7 } else { 0 };
         let character = u32::from(cell.character());
         let table = 0x6000 + (character >> 9) * 0x8000;
-        let line = self.memory_halfword(table + (character & 0x1ff) * 16 + row * 2);
-        Texel {
+        Line {
             cell,
-            pixel: (row * 8 + column).to_le_bytes()[0],
-            value: (line >> (column * 2)).to_le_bytes()[0] & 3,
+            row,
+            flip: if cell.flip_horizontal() { 7 } else { 0 },
+            values: self.memory_halfword(table + (character & 0x1ff) * 16 + row * 2),
             placed,
         }
     }
@@ -263,13 +274,39 @@ impl Vip {
             if !(0..8).contains(&v) {
                 continue;
             }
-            for u in 0..8 {
-                let pixel = usize::try_from(left + u).ok().and_then(|x| row.get_mut(x));
-                if let Some(pixel) = pixel {
-                    let texel = self.texel(cell, u, v, Placed::Object(index));
-                    pixel.cover(palette_level(palette, texel.value), number, &texel);
+            let line = self.line(cell, v, Placed::Object(index));
+            for (x, column) in (left..).zip(0..8) {
+                let dot = usize::try_from(x).ok().and_then(|x| row.get_mut(x));
+                if let Some(dot) = dot {
+                    let texel = line.texel(column);
+                    dot.cover(palette_level(palette, texel.value), number, &texel);
                 }
             }
+        }
+    }
+}
+
+/// One row of a character where a cell or an object places it.
+struct Line {
+    cell: Cell,
+    /// Row of the character as memory holds it.
+    row: u32,
+    /// Exclusive-ored with a column.
+    flip: u32,
+    values: u16,
+    placed: Placed,
+}
+
+impl Line {
+    /// The pixel in column `column` (0..8) of the picture.
+    #[inline]
+    fn texel(&self, column: u32) -> Texel {
+        let column = column ^ self.flip;
+        Texel {
+            cell: self.cell,
+            pixel: (self.row * 8 + column).to_le_bytes()[0],
+            value: (self.values >> (column * 2)).to_le_bytes()[0] & 3,
+            placed: self.placed,
         }
     }
 }
