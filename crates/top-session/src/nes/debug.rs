@@ -1759,6 +1759,25 @@ mod tests {
     }
 
     #[test]
+    fn a_debugger_run_keeps_the_fields_that_end_inside_it() {
+        let mut plain = program();
+        let mut cuts = vec![(plain.cut(), plain.state_hash().unwrap())];
+        let mut session = program();
+        session.configure_rewind(1 << 20, 8).unwrap();
+        for _ in 0..3 {
+            plain.run_frame().unwrap();
+            cuts.push((plain.cut(), plain.state_hash().unwrap()));
+            let target = tick(&session);
+            assert!(session.nes_debug_continue(target).unwrap().frame_cut);
+        }
+        assert_eq!(session.rewind_available(), 3);
+        for &cut in cuts.iter().rev().skip(1) {
+            session.rewind(1).unwrap();
+            assert_eq!((session.cut(), session.state_hash().unwrap()), cut);
+        }
+    }
+
+    #[test]
     fn trace_cdl_and_profiler_keep_only_retained_facts() {
         let mut session = program();
         session.nes_trace_enabled(true).unwrap();

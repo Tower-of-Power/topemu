@@ -981,6 +981,26 @@ fn a_prediction_and_a_rewind_do_not_write_a_clock_that_ticked() {
 }
 
 #[test]
+fn a_debugger_run_keeps_the_fields_that_end_inside_it() {
+    let mut plain = boot(0, 0, false);
+    let mut cuts = vec![(plain.cut(), plain.state_hash().unwrap())];
+    for _ in 0..4 {
+        run(&mut plain, ExecutionPhase::Retained);
+        cuts.push((plain.cut(), plain.state_hash().unwrap()));
+    }
+    let mut session = boot(0, 0, false);
+    assert!(session.configure_rewind(2_000_000, 10));
+    session.attach_debugger().unwrap();
+    let inside = Time::gb(plain.cut().edge + 1_000);
+    assert!(session.debug_run_until(inside).unwrap().is_none());
+    assert_eq!(session.rewind_available(), cuts.len());
+    for &cut in cuts.iter().rev() {
+        session.rewind(1).unwrap();
+        assert_eq!((session.cut(), session.state_hash().unwrap()), cut);
+    }
+}
+
+#[test]
 fn a_clock_without_a_known_host_time_is_not_saved() {
     let program = [
         0x3e, 0x0a, 0xea, 0x00, 0x00, // Enable cartridge RAM.
