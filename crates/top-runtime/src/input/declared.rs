@@ -1175,27 +1175,33 @@ impl Input {
             }
             result = result.and(sent);
         }
-        // There is one host pointer, and the first device that takes one has it.
-        let pointer = self
+        // There is one host pointer. The first device that takes one says how it
+        // is sampled, and a device of the same kind in another port gets it too.
+        let pointers: Vec<_> = self
             .declared
             .devices
             .iter()
             .filter(|device| device.path != DevicePath::CONSOLE && device.path.sockets[0] == 0)
-            .find_map(|device| HostPointer::of(device.path.port, device.controls));
-        if let Some(HostPointer { port, .. }) = pointer {
+            .filter_map(|device| HostPointer::of(device.path.port, device.controls))
+            .collect();
+        if let Some(&first) = pointers.first() {
             // The host counts its samples, so it gives one per field.
             let input = probe.map_or_else(
                 || self.provider.gun().unwrap_or_default(),
                 |probe| probe.aim,
             );
-            result = result.and(push(HostEvent {
-                at: Some(cut),
-                kind: HostEventKind::Gun {
-                    port,
-                    secondary: false,
-                    input,
-                },
-            }));
+            for pointer in pointers {
+                if (pointer.role, pointer.surface) == (first.role, first.surface) {
+                    result = result.and(push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Gun {
+                            port: pointer.port,
+                            secondary: false,
+                            input,
+                        },
+                    }));
+                }
+            }
         }
         result
     }

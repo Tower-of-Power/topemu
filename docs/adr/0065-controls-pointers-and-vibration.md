@@ -297,9 +297,10 @@ pub enum Surface {
 
 Note of 2026-12-24, from step 6:
 
-- The runtime sends the host pointer to the first port whose device declares a
-  pointer with index 0. The desktop reads the same choice from
-  `Status::ports.pointer`, with its role and surface.
+- The first port whose device declares a pointer with index 0 says how the host
+  pointer is sampled. The desktop reads its role and surface from
+  `Status::ports.pointer`. A device in a later port with the same role and
+  surface gets the same samples, so one mouse still feeds two guns (P3).
 - `RuntimeSession::contact_pointer` is gone. The Game.com was its only user; it
   now declares its keys and its stylus on port 0. Its `Pad` event stays for
   older callers, and a movie gets the same record from either event.

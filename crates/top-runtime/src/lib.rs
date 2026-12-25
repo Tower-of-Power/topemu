@@ -435,8 +435,10 @@ pub struct PortStatus {
     pub pointer: Option<HostPointer>,
 }
 
-/// Where the host pointer goes: the first pointer that a device in a port
-/// declares, by port (ADR-0065 §4.1). A gun of the older events is not here.
+/// What the host pointer is for the machine: the first pointer that a device in
+/// a port declares, by port (ADR-0065 §4.1). A device in a later port with the
+/// same role and surface gets the same samples. A gun of the older events is
+/// not here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HostPointer {
     pub port: u32,
