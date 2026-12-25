@@ -478,8 +478,9 @@ fn edit_every_binding(app: &mut Desktop) {
     app.binding_edit(BindingEdit::Reset(1));
 }
 
-/// The `ColecoVision` declares its ports and borrows a layout until ADR-0064
-/// step 5. Its page and its edits never reach the bindings of that layout.
+/// The `ColecoVision` declares its ports and uses `Layout::Declared` (ADR-0064
+/// step 5). Its page and its edits write `input.` keys and touch no older
+/// binding table.
 #[test]
 fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     use top_ui::game_list::System;
@@ -505,11 +506,16 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     };
     let rows = |app: &Desktop| {
         let settings = &app.config.settings;
-        let layout = Layout::MegaDrive;
-        (
-            settings.bindings(layout).to_vec(),
-            settings.game_bindings(layout).clone(),
-        )
+        Layout::ALL
+            .iter()
+            .copied()
+            .map(|layout| {
+                (
+                    settings.bindings(layout).to_vec(),
+                    settings.game_bindings(layout).clone(),
+                )
+            })
+            .collect::<Vec<_>>()
     };
     let declared = |app: &Desktop| {
         let settings = &app.config.settings;
@@ -529,6 +535,8 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     game.hardware_family = game.family;
     open(&mut app, System::Coleco);
     assert_eq!(app.selected_settings_system(), Some(System::Coleco));
+    assert_eq!(app.selected_layout(), Layout::Declared);
+    assert_eq!(app.live_layout(), Layout::Declared);
     let page = app.controls_page();
     assert_eq!(page.ports.len(), 2);
     assert!(page.ports.iter().all(|port| port.rows.len() == 6));
@@ -539,7 +547,7 @@ fn a_console_never_touches_the_bindings_of_its_stand_in_layout() {
     edit_every_binding(&mut app);
     assert_eq!(rows(&app), before);
 
-    // The same edits do write for a console that has the layout.
+    // The same edits do write for a console that has an older layout.
     let game = app.game.as_mut().unwrap();
     game.family = top_content::Family::MegaDrive;
     game.hardware_family = game.family;

@@ -2269,13 +2269,13 @@ fn pce_arcade_identity() {
 
 #[test]
 fn pcfx_cd_target_chunk_identity() {
-    use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
+    use top_core::pcfx::{CD_BUFFER_ID as BUFFER_ID, CD_SCHEMA as SCHEMA, PcfxDriveState};
     use top_state::file;
 
-    let digest = file::layout::<DriveState>();
+    let digest = file::layout::<PcfxDriveState>();
     assert_eq!(
         (SCHEMA.tag, SCHEMA.version, digest),
-        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe)
+        (*b"CD00", 2, 0x6c78_334a_1866_d9a4)
     );
     assert_eq!((BUFFER_ID.path, BUFFER_ID.key), (SCHEMA.tag, 1));
     file::assert_locked_layout(SCHEMA.tag, SCHEMA.version, digest);
@@ -2311,7 +2311,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     for expected in [
         (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
         (*b"KING", 2, 0x6539_f832_bd5b_8a43),
-        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"CD00", 2, 0x6c78_334a_1866_d9a4),
         (*b"6261", 1, 0x6407_72e5_3ffe_bb57),
         (*b"FXVC", 1, 0x42dc_7fb4_2604_75db),
         (*b"RBOW", 1, 0x729d_200d_5427_cb48),

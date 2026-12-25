@@ -639,6 +639,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-cart",
  "top-host-api",
+ "top-runtime",
  "top-session",
  "top-systems",
 ]
@@ -3540,6 +3541,7 @@ dependencies = [
  "top-riot",
  "top-s3511a",
  "top-scsi",
+ "top-scsi-cdrom",
  "top-sdsp",
  "top-sh7604",
  "top-sm83",

@@ -631,6 +631,7 @@ mod branch_tests {
             script: script.clone(),
             s32x_bios: Some(paths),
             svp_irom: None,
+            firmware: std::path::PathBuf::new(),
         };
         let mut session = load(&image, &settings, false).unwrap();
         let at = session.cut();

@@ -1433,6 +1433,7 @@ pub(crate) fn binding_section(
                 NES_PORT1_ROWS.as_slice()
             }
         }
+        Layout::Declared => return None,
     };
     Some((port, port_title(layout, port), rows))
 }
@@ -1509,6 +1510,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
         (Layout::Atari2600 | Layout::Atari7800, Port::One) => "Left jack",
         (Layout::Atari2600 | Layout::Atari7800, Port::Two) => "Right jack",
+        (Layout::Declared, _) => "",
     }
 }
 
@@ -1684,7 +1686,8 @@ where
                 | Layout::Lynx
                 | Layout::Gamecom
                 | Layout::Odyssey2
-                | Layout::Libretro => None,
+                | Layout::Libretro
+                | Layout::Declared => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];

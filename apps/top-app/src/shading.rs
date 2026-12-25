@@ -264,7 +264,6 @@ pub(crate) struct DesktopOptions {
     /// The families that start through `top_runtime::family`.
     declared: Vec<(System, VideoOptions)>,
     odyssey: VideoOptions,
-    odyssey2: VideoOptions,
     intv: VideoOptions,
     psx: VideoOptions,
     dc: VideoOptions,
@@ -361,7 +360,6 @@ impl Default for DesktopOptions {
         let lynx = lynx_options(&shader);
         let declared = declared_options(&shader, &video_category);
         let odyssey = odyssey_options(&shader, video_category.clone());
-        let odyssey2 = odyssey2_options(&shader, video_category.clone());
         let intv = intv_options(&shader, video_category.clone());
         let psx = psx_options(&shader, video_category.clone());
         let dc = dc_options(&shader, video_category.clone());
@@ -442,7 +440,6 @@ impl Default for DesktopOptions {
             lynx,
             declared,
             odyssey,
-            odyssey2,
             intv,
             psx,
             dc,
@@ -589,18 +586,6 @@ fn declared_options(
             (family.system(), options)
         })
         .collect()
-}
-
-/// Odyssey² settings: the console, the joystick exchange and the shader.
-fn odyssey2_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
-    let (mut categories, mut rows) = top_runtime::launch::odyssey2::odyssey2_option_schema();
-    categories.push(video_category);
-    rows.push(shader.clone());
-    VideoOptions {
-        rows,
-        categories,
-        shader_context: None,
-    }
 }
 
 /// Odyssey settings: the circuit board, the vertical hold and the shader.
@@ -926,21 +911,9 @@ impl DesktopOptions {
         ) = match system {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
-            // The page declares its ports, so the layout is never read.
-            System::Atari5200 => (
-                &self.a5200,
-                crate::launch::coleco::stand_in_layout(),
-                None,
-                None,
-                false,
-            ),
-            System::Coleco => (
-                &self.plain,
-                crate::launch::coleco::stand_in_layout(),
-                None,
-                None,
-                false,
-            ),
+            // The page declares its ports, so the layout has no table.
+            System::Atari5200 => (&self.a5200, Layout::Declared, None, None, false),
+            System::Coleco => (&self.plain, Layout::Declared, None, None, false),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
@@ -1016,27 +989,33 @@ impl DesktopOptions {
             ),
             System::GameBoyAdvance => (&self.gba, Layout::GameBoyAdvance, None, None, false),
             System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
-            System::Odyssey => (&self.odyssey, Layout::Gamecom, None, None, false),
-            System::Odyssey2 => (&self.odyssey2, Layout::Odyssey2, None, None, false),
-            System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
-            System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
-            System::Dc => (&self.dc, Layout::Gamecom, None, None, false),
-            System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
-            System::N64 => (&self.n64, Layout::Gamecom, None, None, false),
+            System::Odyssey => (&self.odyssey, Layout::Declared, None, None, false),
+            System::Intellivision => (&self.intv, Layout::Declared, None, None, false),
+            System::Psx => (&self.psx, Layout::Declared, None, None, false),
+            System::Dc => (&self.dc, Layout::Declared, None, None, false),
+            System::VirtualBoy => (&self.vb, Layout::Declared, None, None, false),
+            System::N64 => (&self.n64, Layout::Declared, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
-            System::Atari8Bit => (&self.a8, Layout::Gamecom, None, None, false),
+            System::Atari8Bit => (&self.a8, Layout::Declared, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
-            // The layout is borrowed, as in `input_layout`.
+            // A family without an older layout declares its ports and controls
+            // (ADR-0064 step 5, ADR-0065). Game.com and Odyssey² keep their
+            // older layouts.
             _ => {
+                let layout = match system {
+                    System::Gamecom => Layout::Gamecom,
+                    System::Odyssey2 => Layout::Odyssey2,
+                    _ => Layout::Declared,
+                };
                 let mut declared = self.declared.iter();
                 let options = declared.find(|(row, _)| *row == system);
                 let options = options.map_or(&self.plain, |(_, options)| options);
-                (options, Layout::Gamecom, None, None, false)
+                (options, layout, None, None, false)
             }
         };
         (
@@ -1286,7 +1265,7 @@ mod tests {
             ),
             (
                 "Odyssey²",
-                top_runtime::launch::odyssey2::odyssey2_option_schema().1,
+                crate::family::options(top_content::Family::Odyssey2).1,
             ),
             ("Magnavox Odyssey", crate::launch::odyssey::options().1),
             ("Intellivision", crate::launch::intv::options().1),

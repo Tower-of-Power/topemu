@@ -960,7 +960,6 @@ pub const RAINBOW_BLOCK_LINES: usize = rainbow::WINDOW as usize;
 mod bg;
 mod king;
 mod rainbow;
-pub mod scsi;
 mod scsi_dma;
 mod scsi_pio;
 mod sound;

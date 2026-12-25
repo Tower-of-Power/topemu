@@ -7,12 +7,9 @@
 //! refused and names what is missing. The model is read when the game starts,
 //! the colours apply at once.
 
-use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
+use std::{io, num::NonZeroU64, sync::Arc};
 
-use top_content::{
-    Family,
-    firmware::{Slot, gamecom::IMAGES},
-};
+use top_content::{Family, firmware::gamecom::IMAGES};
 use top_core::gamecom::{EXTENDED_RAM_LEN, Media};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, GunGeometry, OptionDef, PortSet, SaveDecl, StateError, Time,
@@ -34,12 +31,14 @@ use crate::{
     save_names::{Holder, SaveFiles, save_files},
     session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
     start::{
-        FamilyStart, FirmwareError, FirmwareFault, Image, Medium, StartError, StartFacts,
-        StartRequest,
+        FamilyStart, FirmwareError, FirmwareFault, Image, ImageInUse, Medium, StartError,
+        StartFacts, StartRequest,
     },
 };
 
-pub(super) struct Gamecom;
+pub static RUNTIME: &dyn FamilyRuntime = &Gamecom;
+
+struct Gamecom;
 
 /// The places of the cartridges. The Pocket Pro has the first alone.
 const SLOTS: [&str; 2] = ["cartridge", "cartridge.2"];
@@ -162,17 +161,15 @@ impl FamilyRuntime for Gamecom {
     }
 }
 
-fn firmware(
-    start: &StartRequest<'_>,
-) -> Result<(GamecomFirmware, Vec<(Slot, PathBuf)>), FirmwareError> {
+fn firmware(start: &StartRequest<'_>) -> Result<(GamecomFirmware, Vec<ImageInUse>), FirmwareError> {
     let images = images();
     let files = start.read_firmware(Family::Gamecom, &images)?;
     let (bytes, paths): (Vec<_>, Vec<_>) = files.into_iter().unzip();
     // Each slot has verified its image, so both are there.
     GamecomFirmware::find(bytes.into_iter().map(Vec::into_boxed_slice))
         .map(|firmware| {
-            let slots = images.iter().map(|image| image.slot);
-            (firmware, slots.zip(paths).collect())
+            let paths = paths.into_iter().map(Some);
+            (firmware, images.into_iter().zip(paths).collect())
         })
         .map_err(|_| FirmwareError {
             family: Family::Gamecom,
@@ -219,7 +216,7 @@ struct Start {
     palette: GamecomPalette,
     firmware: GamecomFirmware,
     /// The files of the internal ROM and the system ROM.
-    paths: Vec<(Slot, PathBuf)>,
+    paths: Vec<ImageInUse>,
     cartridges: [Option<Arc<[u8]>>; 2],
 }
 
@@ -265,6 +262,7 @@ impl FamilyStart for Start {
                 Model::Original => "Game.com",
                 Model::PocketPro => "Game.com Pocket Pro",
             }),
+            modules: Vec::new(),
             firmware: self.paths.clone(),
         }
     }
@@ -326,7 +324,10 @@ impl RuntimeSession for Console {
 mod tests {
     use std::path::Path;
 
-    use top_content::{Profile, firmware::gamecom::SYSTEM_LEN};
+    use top_content::{
+        Profile,
+        firmware::{Slot, gamecom::SYSTEM_LEN},
+    };
     use top_host_api::{
         StateContext, StateSource,
         controls::{PointerRole, Surface},

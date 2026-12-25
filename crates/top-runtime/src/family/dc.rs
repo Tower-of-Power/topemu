@@ -6,7 +6,9 @@ use top_session::dc::{CONTROLLER, CONTROLS, EMPTY};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct Dreamcast;
+pub static RUNTIME: &dyn FamilyRuntime = &Dreamcast;
+
+struct Dreamcast;
 
 const DEVICES: &[DeviceDecl] = &[
     DeviceDecl {

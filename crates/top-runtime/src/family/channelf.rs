@@ -6,7 +6,9 @@ use top_session::channelf::{CHANNELF_HAND, CONSOLE, HAND};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct Channelf;
+pub static RUNTIME: &dyn FamilyRuntime = &Channelf;
+
+struct Channelf;
 
 /// No other device was made for the controller ports.
 const HANDS: &[DeviceDecl] = &[DeviceDecl {

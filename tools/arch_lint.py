@@ -868,6 +868,15 @@ def check_crates(root: Path, errors: list[str], rules: ArchitectureRules | None 
     return graph
 
 
+# Directories whose files a build script collects.
+FAMILY_DIRECTORIES = (
+    "crates/top-families/src/family",
+    "crates/top-families/src/listed",
+    "crates/top-runtime/src/family",
+    "apps/top-app/src/family",
+)
+
+
 def check_families(root: Path, errors: list[str], graph: dict[str, set[str]], rules: ArchitectureRules) -> None:
     """ADR-0064: `top-families` is data about systems, and the core never reads it."""
     crate = "top-families"
@@ -879,18 +888,17 @@ def check_families(root: Path, errors: list[str], graph: dict[str, set[str]], ru
         if crate in graph[name]:
             errors.append(f"'{name}' must not depend on '{crate}': of the core layer only 'top-cart' may (ADR-0064)")
     # `cargo fmt` does not follow the `mod` lines a build script writes.
-    source = root / "crates" / crate / "src"
-    files = [path for directory in ("family", "listed") for path in sorted((source / directory).glob("*.rs"))]
+    files = [path for directory in FAMILY_DIRECTORIES for path in sorted((root / directory).glob("*.rs"))]
     if not files:
         return
     try:
         result = subprocess.run(["rustfmt", "--check", "--edition", "2024", *map(str, files)],
                                 cwd=root, capture_output=True, text=True, check=False)
     except FileNotFoundError:
-        errors.append(f"{crate}: rustfmt is not installed, so src/family and src/listed are not checked")
+        errors.append(f"{crate}: rustfmt is not installed, so the collected family files are not checked")
         return
     if result.returncode:
-        errors.append(f"{crate}: src/family and src/listed are not formatted; run rustfmt --edition 2024 "
+        errors.append(f"{crate}: collected family files are not formatted; run rustfmt --edition 2024 "
                       f"on each file:\n{(result.stdout + result.stderr).strip()}")
 
 
