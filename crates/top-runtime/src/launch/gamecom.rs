@@ -269,7 +269,7 @@ pub(crate) mod tests {
             Model::PocketPro,
             media(),
             GamecomPalette::Grey,
-            Some(dir.0.clone()),
+            Some(dir.0.clone().into()),
         );
         let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("12 bytes"), "{refused}");
