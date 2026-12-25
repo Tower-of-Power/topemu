@@ -354,7 +354,7 @@ fn admitted(
 fn firmware_problem(summary: String, detail: String) -> Problem {
     let mut problem = Problem::new(summary, detail);
     problem.firmware = true;
-    problem.firmware_system = Some(System::PcFx);
+    problem.firmware_system = Some(System::Pcfx);
     problem
 }
 

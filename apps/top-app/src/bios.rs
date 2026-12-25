@@ -971,7 +971,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Tdo => tdo::Slot::from_key(key).is_some(),
-        System::PcFx => pcfx_board(key).is_some(),
+        System::Pcfx => pcfx_board(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Atari7800 => [Slot::A7800NtscBios, Slot::A7800PalBios, Slot::A7800HscRom]
             .into_iter()

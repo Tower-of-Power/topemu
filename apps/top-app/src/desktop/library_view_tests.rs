@@ -919,7 +919,7 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::Tdo => (None, Some(Disc::Tdo)),
         System::PcEngineCd => (None, Some(Disc::PceCd)),
         System::PcEngineLd => (None, Some(Disc::PceLd)),
-        System::PcFx => (None, Some(Disc::PcFx)),
+        System::Pcfx => (None, Some(Disc::PcFx)),
         System::Psx => (None, Some(Disc::Psx)),
         System::JaguarCd => (None, Some(Disc::JaguarCd)),
         _ => (Some(system.family().expect("a family")), None),

@@ -1032,7 +1032,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Some(System::JaguarCd);
         }
         if crate::launch::pcfx::game_key(key) {
-            return Some(System::PcFx);
+            return Some(System::Pcfx);
         }
         if crate::launch::psx::game_key(key) {
             return Some(System::Psx);
