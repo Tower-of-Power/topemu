@@ -99,6 +99,71 @@ fn send_event(rig: &mut Rig<'_>, event: HostEvent) {
     rig.driver.command(Command::Input(event)).unwrap();
 }
 
+fn pad_event(at: Option<Time>, buttons: u16) -> HostEvent {
+    HostEvent {
+        at,
+        kind: HostEventKind::Pad { port: 0, buttons },
+    }
+}
+
+fn rebuild_movie(movie: &BenchMovie, order: &[usize]) -> BenchMovie {
+    let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
+    let mut out = Recorder::new(manifest, start, ANCHOR_INTERVAL).unwrap();
+    for turn in 0..movie.end {
+        for &index in order {
+            let record = &movie.log.records()[index];
+            if let Record::Input { seat, event, .. } = record
+                && record.turn() == turn
+            {
+                out.input(*seat, Time::gb(0), event.clone());
+            }
+        }
+        out.end_turn();
+    }
+    let last = movie.anchors.last().unwrap().seats.clone();
+    out.finish(Some(last)).unwrap()
+}
+
+fn assert_mismatches(clock: &VirtualClock, bytes: &[u8], movie: &BenchMovie) {
+    let mut other_rom = bytes.to_vec();
+    other_rom[0x15a] ^= 1;
+    let mut wrong = rig(clock, boot_dmg(&other_rom), None);
+    assert_eq!(
+        refusal(wrong.play(movie)),
+        MovieRefusal::Mismatch(Mismatch::Medium(CARTRIDGE.into()))
+    );
+
+    let mgb = GbSession::boot(
+        GbConfig {
+            profile: GbProfile::Mgb,
+            ..GbConfig::dmg_handover()
+        },
+        bytes.to_vec().into_boxed_slice(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut wrong_profile = rig(clock, mgb, None);
+    assert_eq!(
+        refusal(wrong_profile.play(movie)),
+        MovieRefusal::Mismatch(Mismatch::Boot(PROFILE.into()))
+    );
+
+    let seeded = GbSession::boot(
+        GbConfig {
+            seed: GbConfig::DEFAULT_SEED.wrapping_add(1),
+            ..GbConfig::dmg_handover()
+        },
+        bytes.to_vec().into_boxed_slice(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut wrong_seed = rig(clock, seeded, None);
+    assert_eq!(
+        refusal(wrong_seed.play(movie)),
+        MovieRefusal::Mismatch(Mismatch::Boot(SEED.into()))
+    );
+}
+
 fn guest_write(program: &mut Vec<u8>, addr: u16, value: u8) {
     let [lo, hi] = addr.to_le_bytes();
     program.extend([0x3e, value, 0xea, lo, hi]);
@@ -128,37 +193,10 @@ fn power_on_record_replay_and_mutants_with_timed_pad() {
     let clock = VirtualClock::default();
     let mut recorder = rig(&clock, boot_dmg(&bytes), None);
     record_gb(&mut recorder);
-    send_event(
-        &mut recorder,
-        HostEvent {
-            at: None,
-            kind: HostEventKind::Pad {
-                port: 0,
-                buttons: 1 << 8,
-            },
-        },
-    );
-    send_event(
-        &mut recorder,
-        HostEvent {
-            at: None,
-            kind: HostEventKind::Pad {
-                port: 0,
-                buttons: 1,
-            },
-        },
-    );
+    send_event(&mut recorder, pad_event(None, 1 << 8));
+    send_event(&mut recorder, pad_event(None, 1));
     recorder.run(1);
-    send_event(
-        &mut recorder,
-        HostEvent {
-            at: Some(Time::gb(300_000)),
-            kind: HostEventKind::Pad {
-                port: 0,
-                buttons: 1 << 3,
-            },
-        },
-    );
+    send_event(&mut recorder, pad_event(Some(Time::gb(300_000)), 1 << 3));
     recorder.run(3);
     let end = state(&mut recorder);
     let movie = recorder.stop();
@@ -177,69 +215,18 @@ fn power_on_record_replay_and_mutants_with_timed_pad() {
     assert_eq!(replay_gb(&movie, media), (REPRODUCED, end));
 
     // A dropped record and two reordered records on turn 0 must both diverge.
-    let rebuild = |order: &[usize]| {
-        let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
-        let mut out = Recorder::new(manifest, start, ANCHOR_INTERVAL).unwrap();
-        for turn in 0..movie.end {
-            for &index in order {
-                let record = &movie.log.records()[index];
-                if let Record::Input { seat, event, .. } = record
-                    && record.turn() == turn
-                {
-                    out.input(*seat, Time::gb(0), event.clone());
-                }
-            }
-            out.end_turn();
-        }
-        let last = movie.anchors.last().unwrap().seats.clone();
-        out.finish(Some(last)).unwrap()
-    };
-    assert_eq!(replay_gb(&rebuild(&[0, 1, 2]), media).0, REPRODUCED);
+    assert_eq!(
+        replay_gb(&rebuild_movie(&movie, &[0, 1, 2]), media).0,
+        REPRODUCED
+    );
     for order in [&[0, 1][..], &[1, 0, 2][..]] {
         assert!(matches!(
-            replay_gb(&rebuild(order), media).0,
+            replay_gb(&rebuild_movie(&movie, order), media).0,
             MovieEvent::Diverged(divergence) if divergence.at.turns == movie.end
         ));
     }
 
-    // Wrong cartridge ROM, profile, and seed are named and refused.
-    let mut other_rom = bytes.clone();
-    other_rom[0x15a] ^= 1;
-    let mut wrong = rig(&clock, boot_dmg(&other_rom), None);
-    assert_eq!(
-        refusal(wrong.play(&movie)),
-        MovieRefusal::Mismatch(Mismatch::Medium(CARTRIDGE.into()))
-    );
-
-    let mgb = GbSession::boot(
-        GbConfig {
-            profile: GbProfile::Mgb,
-            ..GbConfig::dmg_handover()
-        },
-        bytes.clone().into_boxed_slice(),
-        NonZeroU64::MIN,
-    )
-    .unwrap();
-    let mut wrong_profile = rig(&clock, mgb, None);
-    assert_eq!(
-        refusal(wrong_profile.play(&movie)),
-        MovieRefusal::Mismatch(Mismatch::Boot(PROFILE.into()))
-    );
-
-    let seeded = GbSession::boot(
-        GbConfig {
-            seed: GbConfig::DEFAULT_SEED.wrapping_add(1),
-            ..GbConfig::dmg_handover()
-        },
-        bytes.into_boxed_slice(),
-        NonZeroU64::MIN,
-    )
-    .unwrap();
-    let mut wrong_seed = rig(&clock, seeded, None);
-    assert_eq!(
-        refusal(wrong_seed.play(&movie)),
-        MovieRefusal::Mismatch(Mismatch::Boot(SEED.into()))
-    );
+    assert_mismatches(&clock, &bytes, &movie);
 }
 
 #[test]
