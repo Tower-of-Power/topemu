@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod attach;
+mod gb;
 pub(crate) mod light;
 mod odyssey;
 

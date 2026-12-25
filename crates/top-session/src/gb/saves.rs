@@ -58,6 +58,10 @@ impl Saves {
         self.needs_anchor_write = epoch.is_some();
     }
 
+    pub(super) const fn has_baseline(&self) -> bool {
+        self.baseline.is_some()
+    }
+
     pub(super) fn detach(&mut self) {
         self.detached = true;
     }
@@ -128,7 +132,6 @@ impl GbSession {
     ) -> Result<DurableImport, CartError> {
         if self.cut().edge != 0
             || self.gate.forced
-            || self.movie.is_some()
             || self.rtc != RtcInputs::default()
             || self.saves.detached
             || self.saves.baseline.is_some()

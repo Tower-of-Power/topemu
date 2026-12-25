@@ -5,7 +5,6 @@
 
 mod debug;
 mod host;
-mod movie;
 mod peripherals;
 mod saves;
 mod state;
@@ -14,15 +13,13 @@ mod video;
 #[cfg(test)]
 mod tests;
 
+/// ADR-0025 logical frame convention used by Game Boy savestates and movies.
+pub const GB_FRAME_CONVENTION: u8 = 3;
+
 pub use crate::debug::gb::{
     BUS as GB_BUS, GbBankedRule, HRAM as GB_HRAM, IE as GB_IE, IO as GB_IO, OAM as GB_OAM,
     PPU as GB_PPU, ROM as GB_ROM, SM83 as GB_SM83, SRAM as GB_SRAM, VRAM as GB_VRAM,
     WRAM as GB_WRAM, format_gb_banked_address,
-};
-pub use movie::{GB_FRAME_CONVENTION, GbMovie, GbMovieEntry};
-pub use peripherals::{
-    GB_MOVIE_TAG_BARCODE_SWIPE, GB_MOVIE_TAG_SONAR_PROFILE, GbPeripheralEventKind,
-    GbPeripheralMovieEntry,
 };
 pub use saves::{
     GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode, gb_eeprom_interchange,
@@ -67,7 +64,11 @@ pub struct GbSession {
     prediction: Option<Box<Prediction>>,
     rewind: Option<crate::history::History<top_core::gb::Machine>>,
     barcode_rewind: Vec<(Time, top_core::gb::BarcodeBoyState)>,
-    movie: Option<GbMovie>,
+    /// SHA-256 and byte length of the boot ROM supplied at launch.
+    /// `Some(None)` is deterministic handover (no boot ROM image); `None`
+    /// means `from_system` did not receive the boot ROM bytes and cannot
+    /// produce a replay manifest (ADR-0042 §2.4).
+    boot_firmware: Option<Option<([u8; 32], u64)>>,
     rtc: RtcInputs,
     saves: saves::Saves,
     writer_epoch: Option<u64>,
@@ -111,7 +112,79 @@ impl GbSession {
         rom: Box<[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, GbPowerOnError> {
-        System::gb_power_on(config, rom, None, instance).map(Self::from_system)
+        let boot_firmware = Self::boot_firmware_of(&config.boot);
+        System::gb_power_on(config, rom, None, instance).map(|system| {
+            let mut session = Self::from_system(system);
+            session.boot_firmware = Some(boot_firmware);
+            session
+        })
+    }
+
+    /// SHA-256 digest and byte length of the boot ROM image in `boot`, or
+    /// `None` for deterministic handover.
+    #[must_use]
+    pub fn boot_firmware_of(boot: &top_core::gb::BootSource) -> Option<([u8; 32], u64)> {
+        use sha2::Digest as _;
+        let bytes = match boot {
+            top_core::gb::BootSource::Official(bytes)
+            | top_core::gb::BootSource::Open(bytes)
+            | top_core::gb::BootSource::TestStub(bytes) => bytes,
+            top_core::gb::BootSource::DeterministicHandover => return None,
+        };
+        Some((sha2::Sha256::digest(bytes).into(), bytes.len() as u64))
+    }
+
+    /// Record the boot ROM image identity for a session built via
+    /// [`Self::from_system`], enabling replay manifests for non-handover boots.
+    pub fn record_boot_firmware(&mut self, firmware: Option<([u8; 32], u64)>) {
+        self.boot_firmware = Some(firmware);
+    }
+
+    /// Boot ROM SHA-256 and byte length if known. `Some(None)` is handover.
+    #[must_use]
+    pub const fn boot_firmware(&self) -> Option<Option<([u8; 32], u64)>> {
+        self.boot_firmware
+    }
+
+    /// Compatibility epoch of the machine's saved state (ADR-0003 §6.3).
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    /// Digest of the machine's state schema (ADR-0042 §2.4).
+    #[must_use]
+    pub const fn schema_digest(&self) -> u64 {
+        self.system.state().schema_digest()
+    }
+
+    /// Whether the session has RTC start or reopen inputs. Until ADR-0069 §6
+    /// M1 and steps 7–9 land, such sessions cannot produce a replay manifest.
+    #[must_use]
+    pub const fn has_rtc_inputs(&self) -> bool {
+        self.rtc.start.is_some() || self.rtc.reopen.is_some()
+    }
+
+    /// Whether a peripheral without a `HostEventKind` wire tag is active
+    /// (Barcode Boy or Pocket Sonar; follow-up #4417).
+    #[must_use]
+    pub fn has_unrecordable_peripheral(&self) -> bool {
+        self.barcode_boy_attached()
+            || self.system.gb_cart().config().mapper == top_core::gb::MapperKind::PocketSonar
+    }
+
+    /// Encoded battery save bytes when the cartridge holds imported or modified
+    /// durable data; `None` for batteryless or pristine cartridges.
+    #[must_use]
+    pub fn manifest_durable_bytes(&self) -> Option<Vec<u8>> {
+        let cart = self.system.gb_cart();
+        if !cart.config().battery {
+            return None;
+        }
+        if cart.durable_snapshot().is_none() && !self.saves.has_baseline() {
+            return None;
+        }
+        self.export_save(0).ok().flatten()
     }
 
     /// Take ownership of an already powered standalone GB machine.
@@ -125,6 +198,8 @@ impl GbSession {
             GbPalette::Green
         };
         let save_key = saves::filename(&system);
+        let boot_firmware =
+            (system.gb_firmware().1 == BootClass::DeterministicHandover).then_some(None);
         Self {
             system,
             states,
@@ -143,7 +218,7 @@ impl GbSession {
             prediction: None,
             rewind: None,
             barcode_rewind: Vec::new(),
-            movie: None,
+            boot_firmware,
             rtc: RtcInputs::default(),
             saves: saves::Saves::default(),
             writer_epoch: None,
@@ -235,9 +310,6 @@ impl GbSession {
     /// Refuses unrecognized patch addresses, recording and integrity mode.
     pub fn set_patches(&mut self, patches: top_cheats::Patches) -> Result<(), EventError> {
         self.gate.check()?;
-        if self.movie.is_some() {
-            return Err(EventError::Refused);
-        }
         patches
             .validate_for(top_cheats::System::GameBoy)
             .map_err(|_| EventError::Unsupported)?;
@@ -272,7 +344,7 @@ impl GbSession {
         epoch: Option<u64>,
     ) -> Result<(), EventError> {
         self.gate.check()?;
-        if self.cut().edge != 0 || self.rtc.start.is_some() || self.movie.is_some() {
+        if self.cut().edge != 0 || self.rtc.start.is_some() {
             return Err(EventError::Refused);
         }
         self.system
@@ -302,7 +374,6 @@ impl GbSession {
             self.run_ahead.is_some(),
             self.rtc.start.is_some(),
         )?;
-        self.movie = None;
         self.debug.apu = crate::debug::gb_apu::ApuMonitor::default();
         self.gate.enter(claim);
         Ok(())
@@ -319,7 +390,6 @@ impl GbSession {
                 self.cheats = top_cheats::Patches::new();
                 self.system.gb_set_rom_cheats(self.cheats.clone());
                 self.run_ahead = None;
-                self.movie = None;
                 self.gate.force_without_claim();
             }
         } else if !enabled {

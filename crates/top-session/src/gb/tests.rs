@@ -197,56 +197,18 @@ fn lcd_off_keeps_synthetic_blank_intervals_and_file_load_marks_missing_prefix() 
 }
 
 #[test]
-fn movie_replays_camera_pad_and_one_consumed_rtc_reopen() {
-    let mut record = boot(0x10, 2, false);
+fn rtc_reopen_records_consumed_delta_and_advances_once() {
+    let mut session = boot(0x10, 2, false);
     let mut bytes = vec![0xff; 0x2000];
     bytes.extend(mbc3_footer(48, EPOCH));
-    record.import_save(&bytes, Some(EPOCH + 70)).unwrap();
-    record.begin_movie().unwrap();
-    let camera = HostEventKind::GbCameraFrame {
-        seat: 0,
-        pixels: Box::new([37; GB_CAMERA_PIXELS]),
-    };
-    record
-        .push_event(HostEvent {
-            at: None,
-            kind: camera.clone(),
-        })
-        .unwrap();
-    record
-        .push_event(HostEvent {
-            at: Some(Time::gb(19_999)),
-            kind: HostEventKind::Pad {
-                port: 0,
-                buttons: 1 << 8,
-            },
-        })
-        .unwrap();
-    run(&mut record, ExecutionPhase::Retained);
-    let mut movie = record.finish_movie().unwrap();
-    assert_eq!(movie.entries[0].kind, camera);
-    assert_eq!(
-        movie.initial_rtc_events[1],
-        HostEventKind::GbRtcAdvance {
-            seat: 0,
-            elapsed_seconds: 70,
-            anchor_seconds: EPOCH + 70,
-        }
-    );
-    let mut replay = boot(0x10, 2, false);
-    movie.frame_convention = 2;
-    assert_eq!(
-        movie.restore_start(&mut replay),
-        Err(StateError::Incompatible)
-    );
-    movie.frame_convention = GB_FRAME_CONVENTION;
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    movie.replay_due(&mut replay, &mut cursor).unwrap();
-    assert_eq!(cursor, 2);
-    run(&mut replay, ExecutionPhase::Replay);
-    assert_eq!(evidence(&mut replay), evidence(&mut record));
-    assert!(replay.take_save_write().is_none());
+    session.import_save(&bytes, Some(EPOCH + 70)).unwrap();
+    assert!(session.has_rtc_inputs());
+    assert_eq!(session.rtc_anchor(), Some(EPOCH + 70));
+    let rtc = session.system().gb_cart().rtc_snapshot().unwrap();
+    assert_eq!(&rtc.live[..2], &[0, 2]);
+    assert_eq!(session.rtc.reopen, Some((70, EPOCH + 70)));
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(session.take_save_write().is_some());
 }
 
 #[test]
@@ -482,17 +444,15 @@ fn camera_test_frame(bias: u8) -> Box<[u8; GB_CAMERA_PIXELS]> {
 }
 
 #[test]
-fn pocket_camera_capture_is_deterministic_across_split_and_movie_replay() {
+fn pocket_camera_capture_is_deterministic_across_split() {
     let frame_a = camera_test_frame(0);
     let frame_b = camera_test_frame(60);
 
     let mut record = boot_camera_rom();
-    record.begin_movie().unwrap();
     record.push_camera_frame(frame_a.clone()).unwrap();
     for _ in 0..5 {
         run(&mut record, ExecutionPhase::Retained);
     }
-    let movie = record.finish_movie().unwrap();
     assert!(!record.system().gb_cart().camera_capturing());
     let tiles_a = record.system().gb_cart().ram_bytes()[0x0100..0x0f00].to_vec();
     assert!(tiles_a.iter().any(|&b| b != 0xff));
@@ -519,21 +479,6 @@ fn pocket_camera_capture_is_deterministic_across_split_and_movie_replay() {
         run(&mut split, ExecutionPhase::Retained);
     }
     assert_eq!(evidence(&mut split), evidence(&mut record));
-
-    // Movie replay reproduces the exact state, digests, and captured SRAM tiles.
-    let mut replay = boot_camera_rom();
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    movie.replay_due(&mut replay, &mut cursor).unwrap();
-    assert_eq!(cursor, 1);
-    for _ in 0..5 {
-        run(&mut replay, ExecutionPhase::Replay);
-    }
-    assert_eq!(evidence(&mut replay), evidence(&mut record));
-    assert_eq!(
-        &replay.system().gb_cart().ram_bytes()[0x0100..0x0f00],
-        tiles_a.as_slice()
-    );
 
     // Distinct host input frame produces distinct captured SRAM output.
     let mut other = boot_camera_rom();
@@ -609,7 +554,7 @@ fn mbc7_eeprom_writer_ignores_speculative_programming() {
 }
 
 #[test]
-fn mbc7_tilt_movie_replays_the_guest_latch_and_state() {
+fn mbc7_tilt_updates_the_guest_latch() {
     let mut program = Vec::new();
     guest_write(&mut program, 0, 0x0a);
     guest_write(&mut program, 0x4000, 0x40);
@@ -618,7 +563,6 @@ fn mbc7_tilt_movie_replays_the_guest_latch_and_state() {
     program.extend([0x18, 0xfe]);
     let new = || boot_program(0x22, 0, &program);
     let mut record = new();
-    record.begin_movie().unwrap();
     assert_eq!(
         record.push_event(HostEvent {
             at: Some(Time::gb(1)),
@@ -638,7 +582,7 @@ fn mbc7_tilt_movie_replays_the_guest_latch_and_state() {
     record
         .push_event(HostEvent {
             at: None,
-            kind: tilt.clone(),
+            kind: tilt,
         })
         .unwrap();
     run(&mut record, ExecutionPhase::Retained);
@@ -646,17 +590,6 @@ fn mbc7_tilt_movie_replays_the_guest_latch_and_state() {
     assert_eq!(record.system().gb_peek(0xa030), 0x81);
     assert_eq!(record.system().gb_peek(0xa040), 0x40);
     assert_eq!(record.system().gb_peek(0xa050), 0x82);
-    let movie = record.finish_movie().unwrap();
-    assert_eq!(movie.entries.len(), 1);
-    assert_eq!(movie.entries[0].kind, tilt);
-
-    let mut replay = new();
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    movie.replay_due(&mut replay, &mut cursor).unwrap();
-    assert_eq!(cursor, 1);
-    run(&mut replay, ExecutionPhase::Replay);
-    assert_eq!(evidence(&mut replay), evidence(&mut record));
 }
 
 fn boot_sonar_program(program: &[u8]) -> GbSession {
@@ -688,7 +621,7 @@ fn boot_sonar_program(program: &[u8]) -> GbSession {
 }
 
 #[test]
-fn barcode_and_sonar_peripheral_movie_tags_and_replay_preserve_payloads() {
+fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     // Pocket Sonar program: enable sonar mode ($6000=1), ping ($4000=1 then 0),
     // read 3 samples from $A000..$A002 into WRAM $C000..$C002, then spin.
     let mut sonar_program = Vec::new();
@@ -702,7 +635,7 @@ fn barcode_and_sonar_peripheral_movie_tags_and_replay_preserve_payloads() {
     ]);
 
     let mut record = boot_sonar_program(&sonar_program);
-    record.begin_movie().unwrap();
+    assert!(record.has_unrecordable_peripheral());
     // Invalid length (>256) and wrong seat are rejected atomically.
     assert_eq!(
         record.submit_sonar_profile(None, 0, &[0x07; 257]),
@@ -722,34 +655,18 @@ fn barcode_and_sonar_peripheral_movie_tags_and_replay_preserve_payloads() {
     assert_eq!(record.system().gb_peek(0xc001), 0x01);
     assert_eq!(record.system().gb_peek(0xc002), 0x00);
 
-    let movie = record.finish_movie().unwrap();
-    assert_eq!(movie.peripheral_entries.len(), 1);
-    assert_eq!(movie.peripheral_entries[0].tag, GB_MOVIE_TAG_SONAR_PROFILE);
-    let encoded = movie.encode_peripheral_entries();
-    let decoded = GbMovie::decode_peripheral_entries(&encoded).unwrap();
-    assert_eq!(decoded, movie.peripheral_entries);
-
-    let mut replay = boot_sonar_program(&sonar_program);
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    movie
-        .replay_peripherals_due(&mut replay, &mut cursor)
-        .unwrap();
-    assert_eq!(cursor, 1);
-    run(&mut replay, ExecutionPhase::Replay);
-    assert_eq!(evidence(&mut replay), evidence(&mut record));
-
-    // Barcode Boy session attach, timestamp resolution, binary tag round-trip,
-    // checkpoint, save_bytes/load_bytes, and rewind preservation.
+    // Barcode Boy session attach, timestamp resolution, checkpoint,
+    // save_bytes/load_bytes, and rewind preservation.
     let mut bc = boot(0, 0, false);
+    assert!(!bc.has_unrecordable_peripheral());
     assert_eq!(
         bc.submit_barcode_swipe(None, 0, b"4907892052024"),
         Err(EventError::Unsupported)
     );
     bc.attach_barcode_boy().unwrap();
     assert!(bc.barcode_boy_attached());
+    assert!(bc.has_unrecordable_peripheral());
     assert!(bc.configure_rewind(2_000_000, 8));
-    bc.begin_movie().unwrap();
     let future = Time::gb(100_000);
     assert_eq!(
         bc.submit_barcode_swipe(Some(future), 0, b"4907892052024")
@@ -759,17 +676,6 @@ fn barcode_and_sonar_peripheral_movie_tags_and_replay_preserve_payloads() {
     assert_eq!(
         bc.submit_barcode_swipe(None, 0, b"490789205202X"),
         Err(EventError::Unsupported)
-    );
-    let bc_movie = bc.finish_movie().unwrap();
-    assert_eq!(bc_movie.peripheral_entries.len(), 1);
-    assert_eq!(
-        bc_movie.peripheral_entries[0].tag,
-        GB_MOVIE_TAG_BARCODE_SWIPE
-    );
-    let bc_encoded = bc_movie.encode_peripheral_entries();
-    assert_eq!(
-        GbMovie::decode_peripheral_entries(&bc_encoded).unwrap(),
-        bc_movie.peripheral_entries
     );
 
     let saved = bc.save_bytes(StateContext::File).unwrap();
@@ -783,6 +689,7 @@ fn barcode_and_sonar_peripheral_movie_tags_and_replay_preserve_payloads() {
 
     bc.detach_barcode_boy().unwrap();
     assert!(!bc.barcode_boy_attached());
+    assert!(!bc.has_unrecordable_peripheral());
     bc.load_bytes(StateContext::File, &saved).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
