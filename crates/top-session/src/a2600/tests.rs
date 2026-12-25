@@ -1273,9 +1273,8 @@ fn the_paddles_of_a_jack_take_a_declared_sample() {
     assert!(send(&mut session, device(sample([0, 65_536], 0))).is_err());
     run(&mut session);
     assert_eq!(session.ports().device_state(path), Some(first));
-    let mut saved = Vec::new();
     let ctx = StateContext::SameInstance;
-    session.save_state(ctx, &mut saved).unwrap();
+    let saved = bytes(&mut session, ctx);
     let older = HostEventKind::AtariPaddles {
         port: 1,
         resistance: [7, 8],
