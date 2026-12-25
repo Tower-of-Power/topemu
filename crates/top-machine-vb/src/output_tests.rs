@@ -532,8 +532,9 @@ fn a_tap_changes_nothing() {
         assert_eq!(hash(&mut plain), hash(&mut tapped));
         last = views[1].codes.iter().map(|code| code.0).collect();
     }
-    assert!(told.passes >= 3);
-    assert_eq!(told.blocks, 2 * 28 * told.passes);
+    // The last run ends on a frame edge, where a pass draws its first block.
+    assert_eq!(told.passes, 4);
+    assert_eq!(told.blocks, 2 * (28 * 3 + 1));
     assert_eq!(told.eyes.len(), 8);
     let (right, _, dots) = &told.eyes[7];
     assert!(*right && dots.iter().any(|&light| light != 0));
