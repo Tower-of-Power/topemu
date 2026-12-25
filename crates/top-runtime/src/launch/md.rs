@@ -478,7 +478,7 @@ mod tests {
             (PbcHost::Md2, false, true),
             (PbcHost::Md2, true, false),
         ] {
-            let mut cart_session = MdSettings::for_pbc(host, pal)
+            let mut cartridge_session = MdSettings::for_pbc(host, pal)
                 .load_pbc(
                     host,
                     md_pad,
@@ -486,11 +486,11 @@ mod tests {
                     NonZeroU64::MIN,
                 )
                 .unwrap();
-            let mut save = cart_session.persisted_save().to_vec();
+            let mut save = cartridge_session.persisted_save().to_vec();
             assert_eq!(save.len(), sms::SramSize::KiB8.bytes());
             save[0] = 0x5a;
-            cart_session.import_save(&save).unwrap();
-            let row = movie::seat_manifest(&mut cart_session, "md", &[]).unwrap();
+            cartridge_session.import_save(&save).unwrap();
+            let row = movie::seat_manifest(&mut cartridge_session, "md", &[]).unwrap();
             assert_eq!(row.consoles[0].media.len(), 1);
             assert_eq!(row.consoles[0].media[0].role, CARTRIDGE);
             assert_eq!(row.consoles[0].durable.len(), 1);
@@ -538,7 +538,7 @@ mod tests {
                 ReplayLaunchError::Mismatch(Mismatch::Medium(ref role)) if role == CARTRIDGE
             ));
 
-            let mut card_session = MdSettings::for_pbc(host, pal)
+            let mut sega_card_session = MdSettings::for_pbc(host, pal)
                 .load_pbc(
                     host,
                     md_pad,
@@ -546,7 +546,7 @@ mod tests {
                     NonZeroU64::MIN,
                 )
                 .unwrap();
-            let card_row = movie::seat_manifest(&mut card_session, "md", &[]).unwrap();
+            let card_row = movie::seat_manifest(&mut sega_card_session, "md", &[]).unwrap();
             assert_eq!(card_row.consoles[0].media.len(), 1);
             assert_eq!(card_row.consoles[0].media[0].role, CARD);
             assert!(card_row.consoles[0].durable.is_empty());

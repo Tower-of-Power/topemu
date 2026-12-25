@@ -777,6 +777,8 @@ impl IntegrityGate {
     }
 }
 
+mod verify;
+pub use verify::{VerifyGate, VerifyHold};
 mod cd_movie;
 mod port_movie;
 pub use cd_movie::{CdSwap, CdSwapEvent, CdSwapMovie, CdSwapReplayError};

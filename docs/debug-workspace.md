@@ -63,7 +63,8 @@ label of your choice. The list holds up to 64 rows.
    **Edit & freeze**.
 
 A row reads `not readable` when the session refuses the read. The list is
-kept while the debugger is open and is not saved with the game yet.
+kept for each game beside its savestates: it is read when the game starts
+and saved when the game closes, if it changed.
 
 ## Measure a run
 

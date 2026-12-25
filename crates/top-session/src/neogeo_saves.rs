@@ -543,6 +543,23 @@ impl NeoGeoSaves {
             };
         }
         self.follow_clock(system, utc);
+        let capture = self.capture(system, utc, cart_rams);
+        self.writer.confirm(cut, capture)
+    }
+
+    /// Capture the restored images right after a rewind inside one launch,
+    /// replacing any queued future images while staying attached.
+    pub fn confirm_restored(&mut self, system: &System<NeoGeo>, utc: u64) -> Confirm {
+        if self.writer.detached() {
+            return Confirm::Skipped(crate::neogeo_persist::Skipped::Detached);
+        }
+        self.follow_clock(system, utc);
+        let cut = system.cut().edge;
+        let capture = self.capture(system, utc, &[]);
+        self.writer.confirm_restored(cut, capture)
+    }
+
+    fn capture(&self, system: &System<NeoGeo>, utc: u64, cart_rams: &[CartRamBody]) -> Capture {
         let cabinet = if let (Some(id), Some(backup), Some(rtc)) =
             (self.cabinet_id, system.neogeo_backup(), system.neogeo_rtc())
         {
@@ -565,14 +582,11 @@ impl NeoGeoSaves {
                 bytes,
             })
         });
-        self.writer.confirm(
-            cut,
-            Capture {
-                cabinet,
-                card,
-                cart_rams: cart_rams.to_vec(),
-            },
-        )
+        Capture {
+            cabinet,
+            card,
+            cart_rams: cart_rams.to_vec(),
+        }
     }
 
     /// Offer the next dirty transaction (or re-offer the in-flight job on retry).

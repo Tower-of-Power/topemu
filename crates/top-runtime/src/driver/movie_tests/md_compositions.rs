@@ -107,8 +107,9 @@ fn pbc_cartridge_movie_records_and_replays_from_manifest() {
         )
         .unwrap();
     other_session.import_save(&save).unwrap();
-    let other_row = crate::movie::seat_manifest(&mut other_session, &seats[0].system, &[]).unwrap();
-    let other_console = &other_row.consoles[0];
+    let altered_manifest =
+        crate::movie::seat_manifest(&mut other_session, &seats[0].system, &[]).unwrap();
+    let other_console = &altered_manifest.consoles[0];
     assert_ne!(other_console.media[0], console.media[0]);
     assert_eq!(other_console.durable, console.durable);
     assert_eq!(other_console.boot, console.boot);
@@ -167,8 +168,9 @@ fn pbc_card_movie_records_and_replays_from_manifest() {
             NonZeroU64::MIN,
         )
         .unwrap();
-    let other_row = crate::movie::seat_manifest(&mut other_session, &seats[0].system, &[]).unwrap();
-    let other_console = &other_row.consoles[0];
+    let altered_manifest =
+        crate::movie::seat_manifest(&mut other_session, &seats[0].system, &[]).unwrap();
+    let other_console = &altered_manifest.consoles[0];
     assert_ne!(other_console.media[0], console.media[0]);
     assert_eq!(other_console.durable, console.durable);
     assert_eq!(other_console.boot, console.boot);

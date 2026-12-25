@@ -28,6 +28,7 @@ mod lynx;
 mod md_compositions;
 mod odyssey;
 mod pce;
+mod verify;
 
 struct Rig<'a> {
     driver: Driver<'a>,

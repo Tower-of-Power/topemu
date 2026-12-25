@@ -861,6 +861,27 @@ impl PceExt for System<Pce> {
         Pce::power_on_ld(boot, accessories, instance)
     }
 
+    #[cfg(feature = "pac-test-fixtures")]
+    fn new_pce_ld_authored(
+        region: super::ld::NecPacRegion,
+        boot: super::ld::LdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        let firmware = boot
+            .firmware
+            .filter(|rom| !rom.is_empty())
+            .ok_or(PceError::LdFirmwareMissing)?;
+        Pce::power_on_ld_checked(
+            firmware,
+            region,
+            boot.media,
+            boot.hucard,
+            accessories,
+            instance,
+        )
+    }
+
     fn new_pce_core1(
         profile: PceProfile,
         rom: &[u8],
