@@ -302,6 +302,7 @@ jobs:
             -E "$(tools/ci/tests.py filter "$SELECT")" || status=$?
           junit=$(find "$RUNNER_TEMP" . -name junit.xml -print -quit 2>/dev/null)
           if [[ -n $junit ]]; then
+            cp "$junit" "$RUNNER_TEMP/junit-$GITHUB_JOB.xml"
             tools/ci/tests.py report "$junit" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           if [[ $status != 0 && $SELECT == quarantine ]]; then
@@ -309,6 +310,13 @@ jobs:
             exit 0
           fi
           exit "$status"
+      # Names every test that ran, with its result, time and output.
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        with:
+          name: results-${{ github.job }}
+          retention-days: 14
+          path: ${{ runner.temp }}/junit-${{ github.job }}.xml
 
   tests-2:
     name: tests 2/6
@@ -413,7 +421,7 @@ jobs:
             or (package(=compat-sweep) and binary(=cli) and test(=mf1))
             or (package(=top-gfx-gl) and test(shader_corpus))
             or (package(=top-probe) and binary(=symbols) and test(=compressed_dwarf_preserves_symtab))'
-          run=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --extract-overwrite --profile ci --run-ignored only)
+          run=(cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --extract-overwrite --profile ci --run-ignored only --status-level pass)
           "${run[@]}" -E "($tests) and $(tools/ci/tests.py filter blocking)"
           "${run[@]}" --no-tests pass -E "($tests) and ($(tools/ci/tests.py filter quarantine))" ||
             echo "::warning::A quarantined test failed. It does not block; see tools/ci/quarantine.txt."
