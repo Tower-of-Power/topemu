@@ -381,6 +381,8 @@ impl Default for Config {
     }
 }
 
+static EMPTY_GAME_BINDINGS: BTreeMap<String, Vec<RowOverride>> = BTreeMap::new();
+
 impl Config {
     #[must_use]
     pub fn bindings(&self, layout: Layout) -> &[Binding] {
@@ -404,11 +406,12 @@ impl Config {
             Layout::PcEngine => &self.pce_bindings,
             Layout::Atari7800 => &self.a78_bindings,
             Layout::PcFx => &self.pcfx_bindings,
+            Layout::Declared => &[],
         }
     }
 
-    pub fn bindings_mut(&mut self, layout: Layout) -> &mut Vec<Binding> {
-        match layout {
+    pub fn bindings_mut(&mut self, layout: Layout) -> Option<&mut Vec<Binding>> {
+        Some(match layout {
             Layout::MegaDrive => &mut self.bindings,
             Layout::MasterSystem => &mut self.sms_bindings,
             Layout::GameGear => &mut self.gg_bindings,
@@ -428,7 +431,8 @@ impl Config {
             Layout::PcEngine => &mut self.pce_bindings,
             Layout::Atari7800 => &mut self.a78_bindings,
             Layout::PcFx => &mut self.pcfx_bindings,
-        }
+            Layout::Declared => return None,
+        })
     }
 
     #[must_use]
@@ -453,11 +457,15 @@ impl Config {
             Layout::PcEngine => &self.game_pce_bindings,
             Layout::Atari7800 => &self.game_a78_bindings,
             Layout::PcFx => &self.game_pcfx_bindings,
+            Layout::Declared => &EMPTY_GAME_BINDINGS,
         }
     }
 
-    pub fn game_bindings_mut(&mut self, layout: Layout) -> &mut BTreeMap<String, Vec<RowOverride>> {
-        match layout {
+    pub fn game_bindings_mut(
+        &mut self,
+        layout: Layout,
+    ) -> Option<&mut BTreeMap<String, Vec<RowOverride>>> {
+        Some(match layout {
             Layout::MegaDrive => &mut self.game_bindings,
             Layout::MasterSystem => &mut self.game_sms_bindings,
             Layout::GameGear => &mut self.game_gg_bindings,
@@ -477,7 +485,8 @@ impl Config {
             Layout::PcEngine => &mut self.game_pce_bindings,
             Layout::Atari7800 => &mut self.game_a78_bindings,
             Layout::PcFx => &mut self.game_pcfx_bindings,
-        }
+            Layout::Declared => return None,
+        })
     }
 
     /// Add a library folder unless it is already listed, exactly as given.
@@ -675,7 +684,9 @@ impl ConfigFile {
             file.unknown_paths = set_aside_paths(&mut fields, &mut file.warnings);
             let mut layers = Vec::new();
             for &layout in Layout::ALL {
-                let (global, per_game) = layout.config_keys();
+                let Some((global, per_game)) = layout.config_keys() else {
+                    continue;
+                };
                 let bindings = match fields.get_mut(global) {
                     Some(toml::Value::Array(rows)) => Some(std::mem::take(rows)),
                     _ => None,
@@ -713,9 +724,11 @@ impl ConfigFile {
         bindings: Option<Vec<toml::Value>>,
         games: toml::Table,
     ) -> io::Result<()> {
+        let Some((_, key)) = layout.config_keys() else {
+            return Ok(());
+        };
         for (game, rows) in games {
             let toml::Value::Array(rows) = rows else {
-                let (_, key) = layout.config_keys();
                 return Err(invalid(io::Error::other(format!(
                     "{key}.{game} is not a list"
                 ))));
@@ -738,14 +751,18 @@ impl ConfigFile {
                     }
                 }
             }
-            self.settings.game_bindings_mut(layout).insert(game, kept);
+            if let Some(table) = self.settings.game_bindings_mut(layout) {
+                table.insert(game, kept);
+            }
         }
         if let Some(bindings) = bindings {
             for (index, row) in bindings.into_iter().enumerate() {
                 match row.clone().try_into::<Binding>() {
                     Ok(mut read) => {
                         restore(&mut read.extra, row.as_table());
-                        self.settings.bindings_mut(layout).push(read);
+                        if let Some(table) = self.settings.bindings_mut(layout) {
+                            table.push(read);
+                        }
                     }
                     Err(reason) => {
                         self.warnings.push(ConfigWarning::Binding {
@@ -882,7 +899,9 @@ impl ConfigFile {
         // A file without a system's binding rows inherits its defaults, and
         // an unrelated edit does not write them.
         for &layout in Layout::ALL {
-            let (key, _) = layout.config_keys();
+            let Some((key, _)) = layout.config_keys() else {
+                continue;
+            };
             if !self.document.contains_key(key)
                 && self.settings.bindings(layout) == layout.defaults()
             {
@@ -905,13 +924,17 @@ impl ConfigFile {
             });
         }
         for (layout, index, row) in &self.unknown_bindings {
-            let (key, _) = layout.config_keys();
+            let Some((key, _)) = layout.config_keys() else {
+                continue;
+            };
             if let Some(toml::Value::Array(bindings)) = fields.get_mut(key) {
                 bindings.insert((*index).min(bindings.len()), row.clone());
             }
         }
         for (layout, game, index, row) in &self.unknown_game_bindings {
-            let (_, key) = layout.config_keys();
+            let Some((_, key)) = layout.config_keys() else {
+                continue;
+            };
             let games = fields
                 .entry(key)
                 .or_insert_with(|| toml::Table::new().into());

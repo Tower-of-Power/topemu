@@ -114,7 +114,7 @@ fn inherited_pad_rows_are_written_only_when_edited() {
     let saved = read(&path);
     assert_eq!(saved["hotkeys"]["toggle_pause"].as_str(), Some("F8"));
     for &layout in Layout::ALL {
-        let (key, _) = layout.config_keys();
+        let (key, _) = layout.config_keys().unwrap();
         assert!(!saved.contains_key(key), "{key}");
     }
 
