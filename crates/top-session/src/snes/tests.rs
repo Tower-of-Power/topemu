@@ -1980,3 +1980,64 @@ fn guest_fault_detectors_are_off_until_asked_for() {
     assert!(!watched.probe().unwrap().armed());
     assert!(plain.take_guest_diagnostics().is_empty());
 }
+
+/// The guest sets one digit of its S-RTC, and then only waits.
+#[test]
+fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() {
+    let mut half = vec![0u8; 0x8000];
+    let mut code = vec![0x78]; // SEI
+    for value in [14, 0, 5, 13] {
+        code.extend([0xa9, value, 0x8d, 0x01, 0x28]); // LDA #value / STA $2801
+    }
+    code.extend([0x80, 0xfe]); // BRA to itself
+    half[..code.len()].copy_from_slice(&code);
+    half[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    let rom: Box<[u8]> = half.iter().copied().cycle().take(5 << 20).collect();
+    let boot = || {
+        let rom = rom.clone();
+        boot_session(
+            Board::Ntsc3Chip213,
+            Mapper::SharpRtc,
+            rom,
+            0x2000,
+            true,
+            false,
+        )
+    };
+
+    // A session that was not told the time of its start saves no clock.
+    let mut silent = boot();
+    let _ = step_field(&mut silent, ExecutionPhase::Retained);
+    assert_eq!(silent.rtc_write(1010, true), None);
+
+    let mut session = boot();
+    session.keep_rtc(1000);
+    assert_eq!(session.rtc_write(1000, false), None);
+    let _ = step_field(&mut session, ExecutionPhase::Retained);
+    let set = session.rtc_write(1010, false).unwrap();
+    assert_eq!(
+        (set.record.nibbles[0], set.stamp, set.generation),
+        (5, 1010, 1)
+    );
+    session.confirm_rtc_flushed(set.generation);
+    for _ in 0..61 {
+        let _ = step_field(&mut session, ExecutionPhase::Retained);
+    }
+    // Two hours of pause. A tick alone is no reason to write.
+    assert_eq!(session.rtc_write(8210, false), None);
+    let closed = session.rtc_write(8210, true).unwrap();
+    assert_eq!((closed.record.nibbles[0], closed.stamp), (6, 1011));
+
+    // The state of another session starts the count anew.
+    let mut file = Buffer(Vec::new());
+    session.save_state(StateContext::File, &mut file).unwrap();
+    let mut other = boot();
+    other.keep_rtc(5000);
+    other
+        .load_state(StateContext::File, StateSource::Bytes(&file.0))
+        .unwrap();
+    assert_eq!(other.rtc_write(9000, true), None);
+    let _ = step_field(&mut other, ExecutionPhase::Retained);
+    let loaded = other.rtc_write(9000, true).unwrap();
+    assert_eq!((loaded.record.nibbles[0], loaded.stamp), (6, 9000));
+}
