@@ -578,7 +578,10 @@ fn no_handle_changes_a_machine_before_both_loads() {
         }
         assert!(player.port_one().is_empty());
     };
-    rig.run(BenchCommand::SetRewindSeconds(10));
+    rig.run(BenchCommand::SetRewind {
+        seconds: 10,
+        bytes: PlaybackConfig::REWIND_BYTES,
+    });
     assert_eq!(rig.bench.state().rewind, None);
     rig.players.iter().for_each(refused);
     rig.players[0].command(state_at(9)).unwrap();

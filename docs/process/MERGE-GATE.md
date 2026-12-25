@@ -65,6 +65,21 @@ when you want an answer.
 If `main` moved and the change could conflict in meaning, update the branch: a
 green run proves the merge with the `main` of that time.
 
+## Proof that a test ran
+
+The log of a test job names only the slow and the failed tests. Each `tests n/6`
+job and the quarantine job upload a JUnit file, `results-<job>`, that names every
+test that ran, with its result, time and output. To find a test in a run:
+
+```sh
+gh run download <run id> --pattern 'results-*' --dir results
+grep -r -A3 'testcase name="[^"]*<test name>"' results
+```
+
+A `testcase` without a `failure` passed. Read its output: a test that skipped
+itself for a missing file also counts as passed. The log of
+`tests with assembled programs` names every test it ran.
+
 ## When a check fails
 
 Fix the cause in the pull request. Do not run a failed job again until it

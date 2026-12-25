@@ -14,8 +14,8 @@ use alloc::{format, string::String, vec, vec::Vec};
 
 use top_core::neogeo::prelude::*;
 use top_core::neogeo::{
-    Board, FixBank, Kof98OverlayState, NeoGeo, NeoGeoFixSource, NeoGeoProtectionView, RtcPolicy,
-    SmaDevice, inspect,
+    Board, FixBank, Kof98OverlayState, NeoGeo, NeoGeoFixSource, NeoGeoProtectionView, SmaDevice,
+    inspect,
     rtc::{Mode as RtcMode, PulseKind, RTC_DATA_OUT, RTC_TP},
 };
 use top_core::{DebugWriteMemoryError, System};
@@ -23,7 +23,7 @@ use top_host_api::{
     DebugError, NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
     NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch, NeoDipsDebug,
     NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField, NeoProtectionFieldKind, NeoRtcDebug,
-    NeoRtcPolicy, NeoSystemDebug,
+    NeoSystemDebug,
 };
 
 /// Convert a core [`NeoGeoProtectionView`] into the generic, additive
@@ -341,11 +341,6 @@ pub fn cartridge_system_view(system: &System<NeoGeo>) -> NeoSystemDebug {
             PulseKind::Frozen => "Frozen",
         };
         NeoRtcDebug {
-            policy: match snap.rtc_policy {
-                RtcPolicy::Fixed => NeoRtcPolicy::Fixed,
-                RtcPolicy::Virgin => NeoRtcPolicy::Virgin,
-                RtcPolicy::Retained => NeoRtcPolicy::Retained,
-            },
             year: cal.year,
             month: cal.month,
             day: cal.day,

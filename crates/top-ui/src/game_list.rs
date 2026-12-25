@@ -130,6 +130,8 @@ pub struct CartridgeDetails {
     pub disc: Option<DiscBadge>,
     /// The stored "Disc system" choice of a Sega disc game. `None` hides it.
     pub disc_target: Option<DiscTargetChoice>,
+    /// The slots that take a second medium, in the order of the machine.
+    pub attached: Vec<AttachedSlot>,
     /// Console form-factor badge shown alongside the system chip (e.g.
     /// `"NES-001"`, `"Famicom"`, `"Dendy"` on `"NES / Famicom"`, ADR-0029 §1.3).
     pub console_badge: Option<String>,
@@ -140,6 +142,26 @@ pub struct CartridgeDetails {
     pub publisher: Option<String>,
     pub year: Option<u16>,
     pub neogeo: Option<NeoGeoEntry>,
+}
+
+/// A slot of the machine that takes a medium beside the game (ADR-0066 rule
+/// B5).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachedSlot {
+    /// The catalogue message that names the slot.
+    pub label: &'static str,
+    /// The name of what is in it.
+    pub current: Option<String>,
+}
+
+/// What the player puts in an [`AttachedSlot`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttachChoice {
+    Nothing,
+    /// A game of the library.
+    Game(GameId),
+    /// A file from the file dialog.
+    File,
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +233,8 @@ pub enum GameListCommand {
     RemoveFromRecents(GameId),
     Disc(GameId, DiscChoice),
     DiscTarget(GameId, DiscTargetChoice),
+    /// Put something in an entry of [`CartridgeDetails::attached`].
+    Attach(GameId, usize, AttachChoice),
     /// The first-run prompt's button: show the folder picker.
     AddFolder,
     /// The first-run prompt's Language picker (ADR-0023).
@@ -1326,6 +1350,7 @@ impl GameList {
             }
         }
         let versions = self.version_choices(selected);
+        let attachable = self.attachable(&entry.game);
         let model = sidebar::Model {
             report_log: self.report_logs.get(&selected).map(String::as_str),
             game: &entry.game,
@@ -1354,6 +1379,7 @@ impl GameList {
             }),
             can_set_backdrop: media_game.is_some(),
             versions: &versions,
+            attachable: &attachable,
             developer_notes: self
                 .developer_notes
                 .get(&selected)
@@ -1435,6 +1461,26 @@ impl GameList {
             (!a.is_parent, a.label.as_str(), a.id).cmp(&(!b.is_parent, b.label.as_str(), b.id))
         });
         versions
+    }
+
+    /// The entries of the game's own system, for the slots beside its own.
+    fn attachable(&self, game: &Game) -> Vec<(GameId, String)> {
+        if game.details.attached.is_empty() {
+            return Vec::new();
+        }
+        let mut titles: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|&(&id, entry)| {
+                let details = &entry.game.details;
+                id != game.id
+                    && entry.game.catalogue_system == game.catalogue_system
+                    && !(details.missing || details.built_in || details.recent_only)
+            })
+            .map(|(&id, entry)| (id, entry.game.title.clone()))
+            .collect();
+        titles.sort_by(|(a, first), (b, second)| (first, a).cmp(&(second, b)));
+        titles
     }
 
     fn navigate_collection(&mut self, ui: &Ui, sidebar_id: egui::Id, has_focus: bool) {

@@ -4,11 +4,13 @@
 //! # Rules
 //!
 //! 1. **Medium.** A floppy is known by the SHA-256 of its image, scheme 1 of
-//!    ADR-0066. A state has that tag, or zeros for an empty drive, and loads
-//!    only with the same floppy in the drive (ADR-0070 T2 and T3). The tag is
-//!    not part of the launch identity. The refusal here is the last guard and
-//!    has no text: the session compares the tags first and tells the player
-//!    which floppy to insert (ADR-0070 step 7).
+//!    ADR-0066. A state has that tag, or zeros for an empty drive. A state file
+//!    loads only with the same floppy in the drive (ADR-0070 T2, T3 and §2.5),
+//!    checked by `FileMachine::admits_file` with
+//!    [`OTHER_FLOPPY`](crate::state::OTHER_FLOPPY). The tag is not part of the
+//!    launch identity. The refusal here is the last guard: the session compares
+//!    the tags first and tells the player which floppy to insert (ADR-0070
+//!    step 7).
 //! 2. **Writes.** They are in the state, as differences to the image
 //!    (`top-floppy`, rule 11). The place for them is there without a floppy too,
 //!    and then costs a file only its map of pages, 72 bytes (ADR-0071 O1).
@@ -98,11 +100,14 @@ impl Disk {
         self.place.restore(scalars.tracks);
     }
 
-    /// Whether a state of the drive and its floppy is one of this floppy.
-    pub(crate) fn takes(&self, drive: &Floppy, scalars: &DiskScalars) -> bool {
+    /// Whether a state of the drive and its floppy fits the parts of this drive.
+    pub(crate) fn fits(&self, drive: &Floppy, scalars: &DiskScalars) -> bool {
+        drive.holds(&self.place) && (self.image().is_some() || scalars.tracks == Tracks::UNTOUCHED)
+    }
+
+    /// Whether a state carries the same floppy tag as this drive.
+    pub(crate) fn same_tag(&self, scalars: &DiskScalars) -> bool {
         self.tag == scalars.tag
-            && drive.holds(&self.place)
-            && (self.image().is_some() || scalars.tracks == Tracks::UNTOUCHED)
     }
 }
 

@@ -1430,6 +1430,11 @@
 
 mod adpcm;
 mod adpcm_b;
+
+/// State-free YM2610 ADPCM-A nibble decoder and tables.
+pub mod adpcm_a {
+    pub use super::adpcm::{INDEX_CHANGE, STEPS, decode_nibble, wrap_i12};
+}
 mod arithmetic;
 mod cart;
 mod fm;
