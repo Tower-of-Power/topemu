@@ -2524,6 +2524,10 @@ impl RuntimeSession for top_session::GbSession {
         Some(vec![gb::console(self)?])
     }
 
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
+    }
+
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         top_session::GbSession::set_integrity_mode(self, enabled);
         Ok(())

@@ -27,7 +27,7 @@ use crate::launch::gb::{
 
 const EPOCH: u64 = 1_700_000_000;
 
-fn rom(mapper: u8, ram_code: u8, cgb_flag: u8, program: &[u8]) -> Vec<u8> {
+pub(super) fn rom(mapper: u8, ram_code: u8, cgb_flag: u8, program: &[u8]) -> Vec<u8> {
     const LOGO: [u8; 48] = [
         0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b, 0x03, 0x73, 0x00, 0x83, 0x00, 0x0c, 0x00,
         0x0d, 0x00, 0x08, 0x11, 0x1f, 0x88, 0x89, 0x00, 0x0e, 0xdc, 0xcc, 0x6e, 0xe6, 0xdd, 0xdd,
@@ -48,7 +48,7 @@ fn rom(mapper: u8, ram_code: u8, cgb_flag: u8, program: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn boot_dmg(rom: &[u8]) -> GbSession {
+pub(super) fn boot_dmg(rom: &[u8]) -> GbSession {
     GbSession::boot(
         GbConfig::dmg_handover(),
         rom.to_vec().into_boxed_slice(),

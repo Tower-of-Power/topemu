@@ -381,4 +381,6 @@ fn a_machine_that_does_not_qualify_gives_the_reason_of_its_gate() {
         LynxSession::boot(&cart, config, None, saves, None, NonZeroU64::MIN).unwrap()
     });
     refused(lynx);
+    let gb = asked(|| gb::boot_dmg(&gb::rom(0, 0, 0, &[0x18, 0xfe])));
+    assert!(matches!(refused(gb), DebugError::IntegrityOption(_)));
 }

@@ -40,12 +40,17 @@ use top_core::{
     },
 };
 use top_host_api::{
-    CoreInfo, DebugError, DevicePath, EventError, ExecutionPhase, HostEventKind, Level, PortDevice,
-    StateError, Time,
+    CoreInfo, DebugError, DevicePath, EventError, ExecutionPhase, HostEvent, HostEventKind, Level,
+    PortDevice, StateError, Time,
     clock::{ClockReading, ClockStart},
+    controls::admit_path,
 };
 
-use crate::{FrameDigests, IntegrityClaim, IntegrityGate, debug::gb_apu::ApuTap};
+use crate::{
+    FrameDigests, IntegrityClaim, IntegrityGate, VerifyGate, VerifyHold,
+    debug::gb_apu::ApuTap,
+    verify::{check_fed, port_error},
+};
 use video::{Capture, Display, Picture};
 
 /// Identity of the boot ROM supplied at launch (ADR-0042 §2.4).
@@ -429,6 +434,37 @@ impl GbSession {
         self.presentation
     }
 
+    /// An event from the player or, if `fed`, from the movie of a verification.
+    /// Under a claim only that movie brings motion, a picture or a clock change.
+    fn accept_event(&mut self, event: &HostEvent, fed: bool) -> Result<(), EventError> {
+        let accepted_at = self.cut();
+        let at = event.at.unwrap_or(accepted_at);
+        if let HostEventKind::Option { key, value } = &event.kind {
+            if at != accepted_at {
+                return Err(EventError::Unsupported);
+            }
+            return self.set_option(key, value);
+        }
+        if matches!(event.kind, HostEventKind::GbCameraFrame { .. })
+            && self.system.gb_cart().config().mapper != top_core::gb::MapperKind::Camera
+        {
+            return Err(EventError::Unsupported);
+        }
+        if let HostEventKind::Clock { path, .. } = event.kind {
+            admit_path(accepted_at, event.at, path)?;
+        }
+        let sensor = matches!(
+            event.kind,
+            HostEventKind::Clock { .. }
+                | HostEventKind::GbTilt { seat: 0, .. }
+                | HostEventKind::GbCameraFrame { seat: 0, .. }
+        );
+        if sensor && !fed {
+            self.gate.check()?;
+        }
+        self.dispatch(at, &event.kind)
+    }
+
     fn dispatch(&mut self, at: Time, kind: &HostEventKind) -> Result<(), EventError> {
         let submitted = match *kind {
             HostEventKind::Pad { port: 0, buttons } => {
@@ -439,15 +475,11 @@ impl GbSession {
             HostEventKind::Reset(top_host_api::ResetKind::Soft) => {
                 self.system.gb_submit_input(at, GbInput::Reset)
             }
-            HostEventKind::GbTilt { seat: 0, x, y } => {
-                self.gate.check()?;
-                self.system.gb_set_tilt(at, x, y)
-            }
+            HostEventKind::GbTilt { seat: 0, x, y } => self.system.gb_set_tilt(at, x, y),
             HostEventKind::GbCameraFrame {
                 seat: 0,
                 ref pixels,
             } => {
-                self.gate.check()?;
                 if at.domain != self.cut().domain {
                     return Err(EventError::Unsupported);
                 }
@@ -460,7 +492,6 @@ impl GbSession {
                 self.system.gb_set_camera_frame(pixels);
                 return Ok(());
             }
-            // The movie of a verification brings its own.
             HostEventKind::Clock {
                 path: DevicePath::CONSOLE,
                 act,
@@ -716,6 +747,31 @@ fn simulate(
         }
     }
     Ok(true)
+}
+
+impl VerifyGate for GbSession {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        self.enter_integrity_claim(IntegrityClaim::Verify)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.active_integrity_claim())?;
+        match event.kind {
+            HostEventKind::PortDevice { port, device } => {
+                top_host_api::PortSet::set_device(self, port, device).map_err(port_error)
+            }
+            _ => self.accept_event(&event, true),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        let _ = self.exit_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
+    }
 }
 
 const fn check_claim_eligibility(

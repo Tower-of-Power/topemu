@@ -1076,6 +1076,49 @@ fn a_clock_event_is_admitted_at_the_cut_by_a_session_with_a_clock() {
 }
 
 #[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    use crate::verify::{VerifyGate as _, VerifyHold, proof::only_the_movie_reaches};
+    let event = |kind| HostEvent { at: None, kind };
+    // The movie brings the clock, the motion and the picture too.
+    let tilt = HostEventKind::GbTilt {
+        seat: 0,
+        x: 100,
+        y: -100,
+    };
+    let picture = HostEventKind::GbCameraFrame {
+        seat: 0,
+        pixels: Box::new([7; GB_CAMERA_PIXELS]),
+    };
+    let set = clock(ClockAct::Set(CivilTime::Y2000)).kind;
+    for (mut session, kind) in [
+        (boot(0xfd, 0, false), set),
+        (boot(0x22, 0, false), tilt),
+        (boot_camera_rom(), picture),
+    ] {
+        for claim in [IntegrityClaim::Hardcore, IntegrityClaim::Verify] {
+            session.gate.enter(claim);
+            assert_eq!(
+                session.push_event(event(kind.clone())),
+                Err(EventError::Refused)
+            );
+        }
+        let hold = VerifyHold::mint();
+        session.feed_verified(&hold, event(kind)).unwrap();
+        session.leave_verify(hold);
+    }
+
+    let mut session = boot(3, 3, false);
+    // The handover start has no official boot ROM.
+    assert!(session.enter_verify().is_err());
+    session.gate.enter(IntegrityClaim::Verify);
+    let input = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    only_the_movie_reaches(&mut session, VerifyHold::mint(), &input, false);
+}
+
+#[test]
 fn a_date_of_the_player_takes_the_host_time_of_its_moment() {
     let mut session = boot(0xfd, 0, false);
     session.start_clock(host(EPOCH)).unwrap();
