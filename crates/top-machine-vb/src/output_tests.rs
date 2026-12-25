@@ -470,3 +470,73 @@ fn a_level_and_a_charge_out_of_range_are_refused() {
     // No area is open at the edge of a frame of sound.
     assert!(!sound(0, 1, 0).valid(1_250));
 }
+
+/// Counts what a tap is told and keeps the levels of each eye.
+#[derive(Default)]
+struct Told {
+    passes: usize,
+    blocks: usize,
+    eyes: Vec<(bool, u8, Vec<u16>)>,
+}
+
+impl Tap for Told {
+    const ORIGINS: bool = true;
+
+    fn pass(&mut self, pair: u8, vip: &Vip) {
+        assert_ne!(pair, vip.state().shown);
+        self.passes += 1;
+    }
+
+    fn origins(&mut self, _: u8, _: bool, _: u8, _: &OriginBlock) {
+        self.blocks += 1;
+    }
+
+    fn eye(&mut self, eye: &Eye<'_>) {
+        let columns: Vec<_> = eye.columns().collect();
+        let mut dots = Vec::new();
+        for y in 0..HEIGHT {
+            dots.extend(columns.iter().map(|c| c.light[usize::from(c.level(y))]));
+        }
+        self.eyes.push((eye.right, eye.pair, dots));
+    }
+}
+
+#[test]
+fn a_tap_changes_nothing() {
+    let mut program = vec![0xbc80, 0x0006]; // MOVHI 6, r0, r4
+    for (disp, value) in [(0xf824, 0x20), (0xf870, 1), (0xf842, 2)] {
+        poke(&mut program, VIDEO, HALF, disp, value); // BRTA, BKCOL, XPEN
+    }
+    let on = display::DISP | display::SYNCE;
+    poke(&mut program, VIDEO, HALF, 0xf822, on);
+    program.push(0x6800); // HALT
+    let program = rom(&program);
+    let [mut plain, mut tapped] = [power_on(program.clone()), power_on(program)];
+    let mut told = Told::default();
+    let mut recovery = tapped.slot();
+    let mut last = Vec::new();
+    for index in 1..=4 {
+        let frame = plain.vb_frame_target().unwrap();
+        let [mut first, mut second] = [Capture::new(), Capture::new()];
+        let mut writer = first.writer();
+        run(&mut plain, index * FRAME, &mut writer);
+        let views = plain.vb_finish_frame(frame, writer).unwrap();
+        let mut writer = second.writer();
+        let target = frame.target;
+        let outcome =
+            tapped.run_vb_tapped(&mut Play, target, &mut recovery, &mut writer, &mut told);
+        assert!(matches!(outcome, RunOutcome::Reached(at) if at == target));
+        let same = tapped.vb_finish_frame(frame, writer).unwrap();
+        let digest = |views| FrameSet::new(views).unwrap().digest();
+        assert_eq!(digest(&views), digest(&same));
+        assert_eq!(hash(&mut plain), hash(&mut tapped));
+        last = views[1].codes.iter().map(|code| code.0).collect();
+    }
+    assert!(told.passes >= 3);
+    assert_eq!(told.blocks, 2 * 28 * told.passes);
+    assert_eq!(told.eyes.len(), 8);
+    let (right, _, dots) = &told.eyes[7];
+    assert!(*right && dots.iter().any(|&light| light != 0));
+    let tag = SourceId::VbVip.pixel_tag();
+    assert!(dots.iter().map(|&light| tag | u32::from(light)).eq(last));
+}

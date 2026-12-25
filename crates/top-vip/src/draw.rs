@@ -45,11 +45,13 @@
 
 use crate::{
     BACKGROUND, BLOCK_ROWS, COLUMN_BYTES, Cell, HEIGHT, LEFT_FRAME_BUFFER, RIGHT_FRAME_BUFFER, Vip,
-    WIDTH, World, WorldMode, palette_level, signed,
+    WIDTH, World, WorldMode,
+    origin::{Dot, Placed, Texel, Trace},
+    palette_level, signed,
 };
 
-/// Levels of the 8 rows of a block for one eye.
-type Block = [[u8; WIDTH as usize]; BLOCK_ROWS];
+/// The 8 rows of a block for one eye.
+type Block<D> = [[D; WIDTH as usize]; BLOCK_ROWS];
 
 /// The two's complement bits of a position.
 const fn bits(position: i32) -> u32 {
@@ -62,16 +64,13 @@ const FRACTION: u32 = 9;
 impl Vip {
     /// Draw block `block` (0..28) of both eyes into the pair that is not
     /// shown.
-    pub(crate) fn draw_block(&mut self, block: u8) {
+    pub(crate) fn draw_block(&mut self, block: u8, trace: &mut impl Trace) {
         debug_assert!(u16::from(block) * 8 < HEIGHT);
-        for right in [false, true] {
-            let rows = self.compose(block, right);
-            self.store(block, right, &rows);
-        }
+        trace.draw(self, block);
     }
 
-    fn compose(&self, block: u8, right: bool) -> Block {
-        let mut rows = [[self.state.backdrop; WIDTH as usize]; BLOCK_ROWS];
+    pub(crate) fn compose<D: Dot>(&self, block: u8, right: bool) -> Block<D> {
+        let mut rows = [[D::backdrop(self.state.backdrop); WIDTH as usize]; BLOCK_ROWS];
         let top = i32::from(block) * 8;
         let mut group = 3;
         for index in (0..32).rev() {
@@ -83,17 +82,23 @@ impl Vip {
                 continue;
             }
             if world.mode() == WorldMode::Object {
-                self.draw_group(group, right, top, &mut rows);
+                self.draw_group(index, group, right, top, &mut rows);
                 group = (group + 3) & 3;
             } else if (right && world.right()) || (!right && world.left()) {
-                self.draw_background(&world, right, top, &mut rows);
+                self.draw_background(index, &world, right, top, &mut rows);
             }
         }
         rows
     }
 
     /// Pack a block into the frame buffer.
-    fn store(&mut self, block: u8, right: bool, rows: &Block) {
+    pub(crate) fn store<D: Copy>(
+        &mut self,
+        block: u8,
+        right: bool,
+        rows: &Block<D>,
+        level: impl Fn(D) -> u8,
+    ) {
         let buffers = if right {
             RIGHT_FRAME_BUFFER
         } else {
@@ -104,14 +109,21 @@ impl Vip {
         for x in 0..usize::from(WIDTH) {
             let mut packed = 0_u16;
             for row in rows.iter().rev() {
-                packed = (packed << 2) | u16::from(row[x]);
+                packed = (packed << 2) | u16::from(level(row[x]));
             }
             self.store_memory(at, &packed.to_le_bytes());
             at += COLUMN_BYTES as usize;
         }
     }
 
-    fn draw_background(&self, world: &World, right: bool, top: i32, rows: &mut Block) {
+    fn draw_background<D: Dot>(
+        &self,
+        number: u8,
+        world: &World,
+        right: bool,
+        top: i32,
+        rows: &mut Block<D>,
+    ) {
         let left = world.display_x(right);
         let columns = left..left + world.width();
         for (y, row) in (top..).zip(rows) {
@@ -123,9 +135,9 @@ impl Vip {
             for (x, pixel) in (0_i32..).zip(row) {
                 if columns.contains(&x) {
                     let [u, v] = source.at(x - left);
-                    if let Some(level) = self.background_level(world, u, v) {
-                        *pixel = level;
-                    }
+                    let texel = self.background_texel(world, u, v);
+                    let palette = self.state.gplt[usize::from(texel.cell.palette())];
+                    pixel.cover(palette_level(palette, texel.value), number, &texel);
                 }
             }
         }
@@ -163,9 +175,8 @@ impl Vip {
         }
     }
 
-    /// The level of a background pixel, or `None` when it is transparent
-    /// (behaviours 1 and 2).
-    fn background_level(&self, world: &World, u: i32, v: i32) -> Option<u8> {
+    /// The character pixel of a background position (behaviours 1 and 2).
+    fn background_texel(&self, world: &World, u: i32, v: i32) -> Texel {
         let [scale_x, scale_y] = world.map_scale().map(u32::from);
         let outside = |at: i32, scale: u32| at < 0 || at >= 512 << scale;
         let cell_at = if world.overplane() && (outside(u, scale_x) || outside(v, scale_y)) {
@@ -182,12 +193,12 @@ impl Vip {
             map * 0x1000 + ((v >> 3) & 63) * 64 + ((u >> 3) & 63)
         };
         let cell = Cell(self.memory_halfword(BACKGROUND + cell_at * 2));
-        let palette = self.state.gplt[usize::from(cell.palette())];
-        palette_level(palette, self.character_pixel(cell, u, v))
+        let [low, high, ..] = cell_at.to_le_bytes();
+        self.texel(cell, u, v, Placed::Map(u16::from_le_bytes([low, high])))
     }
 
-    /// The character value under the low three bits of a position.
-    fn character_pixel(&self, cell: Cell, u: i32, v: i32) -> u8 {
+    /// The character pixel under the low three bits of a position.
+    fn texel(&self, cell: Cell, u: i32, v: i32, placed: Placed) -> Texel {
         let mut column = bits(u) & 7;
         let mut row = bits(v) & 7;
         if cell.flip_horizontal() {
@@ -199,11 +210,23 @@ impl Vip {
         let character = u32::from(cell.character());
         let table = 0x6000 + (character >> 9) * 0x8000;
         let line = self.memory_halfword(table + (character & 0x1ff) * 16 + row * 2);
-        (line >> (column * 2)).to_le_bytes()[0] & 3
+        Texel {
+            cell,
+            pixel: (row * 8 + column).to_le_bytes()[0],
+            value: (line >> (column * 2)).to_le_bytes()[0] & 3,
+            placed,
+        }
     }
 
     /// Draw one object group (behaviour 6).
-    fn draw_group(&self, group: usize, right: bool, top: i32, rows: &mut Block) {
+    fn draw_group<D: Dot>(
+        &self,
+        number: u8,
+        group: usize,
+        right: bool,
+        top: i32,
+        rows: &mut Block<D>,
+    ) {
         /// Object numbers have ten bits.
         const LAST: u16 = 0x3ff;
         let first = match group.checked_sub(1) {
@@ -212,7 +235,7 @@ impl Vip {
         };
         let mut index = self.state.spt[group];
         loop {
-            self.draw_object(index, right, top, rows);
+            self.draw_object(number, index, right, top, rows);
             if index == first {
                 break;
             }
@@ -220,7 +243,14 @@ impl Vip {
         }
     }
 
-    fn draw_object(&self, index: u16, right: bool, top: i32, rows: &mut Block) {
+    fn draw_object<D: Dot>(
+        &self,
+        number: u8,
+        index: u16,
+        right: bool,
+        top: i32,
+        rows: &mut Block<D>,
+    ) {
         let object = self.object(index);
         if !(if right { object.right() } else { object.left() }) {
             return;
@@ -234,10 +264,10 @@ impl Vip {
                 continue;
             }
             for u in 0..8 {
-                let level = palette_level(palette, self.character_pixel(cell, u, v));
                 let pixel = usize::try_from(left + u).ok().and_then(|x| row.get_mut(x));
-                if let (Some(level), Some(pixel)) = (level, pixel) {
-                    *pixel = level;
+                if let Some(pixel) = pixel {
+                    let texel = self.texel(cell, u, v, Placed::Object(index));
+                    pixel.cover(palette_level(palette, texel.value), number, &texel);
                 }
             }
         }
