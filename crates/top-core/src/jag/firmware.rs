@@ -7,7 +7,7 @@ use sha2::Sha256;
 use top_state::file::Medium;
 use top_time::JagStandard;
 
-use super::{open_boot, MemoryTrack, OPEN_BOOT_SHA1};
+use super::{MemoryTrack, OPEN_BOOT_SHA1, open_boot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -257,7 +257,7 @@ impl Firmware {
         Self {
             profile: Profile {
                 board: Board::Cart,
-                standard,
+                region: standard,
             },
             console: Image::new(&open_boot::image()),
             wave: Image::new(&[0; 0x1000]),

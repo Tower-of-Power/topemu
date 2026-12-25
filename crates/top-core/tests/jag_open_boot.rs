@@ -5,12 +5,17 @@
 //! Build the cartridges with `testroms/jag/build.sh OUT` and run with
 //! `TOP_JAG_FIXTURE_DIR=OUT cargo test -p top-core --test jag_open_boot -- --ignored`.
 
-use std::{env, fs, num::NonZeroU64, path::PathBuf, sync::Arc};
+use std::{
+    env, fs,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use top_bus::av::{jag::JagSample, AudioSink, FrameSink, PcmBatch, PixelCode, Span};
+use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span, jag::JagSample};
 use top_core::{
-    jag::{Cartridge, CartridgeFormat, ExecutionProfile, Firmware, Jag, JagOptions, JagStandard},
     Play, RunOutcome, System,
+    jag::{Cartridge, CartridgeFormat, ExecutionProfile, Firmware, Jag, JagOptions, JagStandard},
 };
 use top_time::Time;
 
@@ -29,7 +34,7 @@ fn fixture_dir() -> PathBuf {
     )
 }
 
-fn load_cartridge(dir: &std::path::Path, name: &str) -> Cartridge {
+fn load_cartridge(dir: &Path, name: &str) -> Cartridge {
     let path = dir.join(format!("{name}.j64"));
     let bytes =
         fs::read(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
@@ -235,25 +240,27 @@ fn open_boot_j2_raster_and_tone_output_in_ntsc_and_pal() {
 #[ignore = "needs TOP_JAG_FIXTURE_DIR from testroms/jag/build.sh"]
 fn open_boot_j2_refusals_never_start_the_cartridge() {
     let dir = fixture_dir();
-    for name in [
-        "refuse-odd",
-        "refuse-below",
-        "refuse-above",
-        "refuse-empty",
-        "refuse-blank",
-    ] {
-        let cart = load_cartridge(&dir, name);
-        for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
-            let mut sys = power_on(cart.clone(), JagStandard::Ntsc, execution);
-            assert!(
-                run_until_jtok(&mut sys, 0, 8).is_none(),
-                "{name} ({execution:?}) unexpectedly reached JTOK"
-            );
-            assert_eq!(
-                result_block(&sys),
-                vec![0; RESULT_LEN],
-                "{name} ({execution:?}) modified the result block"
-            );
+    for standard in [JagStandard::Ntsc, JagStandard::Pal] {
+        for name in [
+            "refuse-odd",
+            "refuse-below",
+            "refuse-above",
+            "refuse-empty",
+            "refuse-blank",
+        ] {
+            let cart = load_cartridge(&dir, name);
+            for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+                let mut sys = power_on(cart.clone(), standard, execution);
+                assert!(
+                    run_until_jtok(&mut sys, 0, 8).is_none(),
+                    "{name} ({standard:?}, {execution:?}) unexpectedly reached JTOK"
+                );
+                assert_eq!(
+                    result_block(&sys),
+                    vec![0; RESULT_LEN],
+                    "{name} ({standard:?}, {execution:?}) modified the result block"
+                );
+            }
         }
     }
 }
