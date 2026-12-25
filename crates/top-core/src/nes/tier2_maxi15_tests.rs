@@ -5,8 +5,8 @@ use core::num::NonZeroU64;
 
 use top_state::StateError;
 
-use super::tests::tamper;
 use super::{CpuReadResult, Mirroring, Nes, NesBoard, NesBoardTrait, NesConfig};
+use super::{prelude::*, tests::tamper};
 use crate::System;
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
