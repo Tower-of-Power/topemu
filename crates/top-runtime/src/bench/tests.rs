@@ -2,8 +2,8 @@
 //! The thread around the law: what the host's timing may not change, and what
 //! the commands of the two handles do.
 use top_host_api::{
-    DebugError, EventError, HostEvent, HostEventKind, Rule, RuleSelector, StateError, StepUnit,
-    Time, WorkspaceCommand,
+    DebugError, EventError, HostEvent, HostEventKind, Rule, RuleId, RuleSelector, StateError,
+    StepUnit, Time, WorkspaceCommand,
 };
 use top_session::{DebugSession, GuardError};
 use top_test_pattern::{SOURCE, TestPatternSession};
@@ -93,12 +93,15 @@ impl Player {
         }
     }
 
-    fn stop_after(&self, field: u64) {
+    fn stop_after(&self, field: u64) -> RuleId {
         let rule = Rule {
             source: SOURCE,
             selector: RuleSelector::Field { index: field },
         };
-        self.command(Command::SetRule(rule)).unwrap();
+        let Reply::Rule(id) = self.command(Command::SetRule(rule)).unwrap() else {
+            panic!("no rule")
+        };
+        id
     }
 
     fn wait_for_stop(&self) {
@@ -954,8 +957,13 @@ fn slow_captures_of_one_machine_space_the_cuts_of_the_whole_bench() {
     let free = |_, _| Duration::ZERO;
     let rig = Rig::build(&[60, 60], &[], both(), free, &captures, Rejoin::default());
     let left = &rig.players[0];
-    let play = |field| {
-        left.stop_after(field);
+    let mut rule = None;
+    let mut play = |field| {
+        // The machine takes one such rule at a time.
+        if let Some(last) = rule.take() {
+            left.command(Command::ClearRule(last)).unwrap();
+        }
+        rule = Some(left.stop_after(field));
         rig.run(BenchCommand::Resume);
         left.wait_for_stop();
         assert_eq!(rig.fields(), [field, field - 1]);
