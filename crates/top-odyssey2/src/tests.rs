@@ -373,6 +373,7 @@ fn an_empty_speech_address_reads_zero() {
 
 #[test]
 fn a_cartridge_speech_rom_ends_at_its_length() {
+    static FULL: [u8; CARTRIDGE_SPEECH_MAX_LEN] = [5; CARTRIDGE_SPEECH_MAX_LEN];
     let mut cartridge = [3; CARTRIDGE_SPEECH_LEN];
     cartridge[CARTRIDGE_SPEECH_LEN - 1] = 4;
     let roms = VoiceRoms {
@@ -390,7 +391,6 @@ fn a_cartridge_speech_rom_ends_at_its_length() {
     ] {
         assert_eq!(roms.byte(address), byte, "{address:04x}");
     }
-    static FULL: [u8; CARTRIDGE_SPEECH_MAX_LEN] = [5; CARTRIDGE_SPEECH_MAX_LEN];
     let roms = VoiceRoms {
         internal: &[],
         module: &[],
