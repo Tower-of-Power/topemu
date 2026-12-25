@@ -2097,6 +2097,7 @@ mod tests {
         probe.memory_search_clear().unwrap();
         assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
 
+        assert_eq!(debug_frame(&mut session), HostOutcome::FrameDone);
         let slot = session.save_slot("search").unwrap();
         check_cleared(&mut session, request, |s| s.load_slot(&slot).unwrap());
         assert!(session.configure_rewind(64 << 20, 10));
