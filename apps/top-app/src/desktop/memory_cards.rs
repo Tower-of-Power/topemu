@@ -361,9 +361,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Place::new(game.family?, &local.save_key, title, &self.folders, config)
     }
 
-    /// The rows belong to the game that closes. The next poll builds new ones.
+    /// The rows and the offer of [`Self::state_needs_card`] belong to the game that
+    /// closes. The next poll builds new rows.
     pub(super) fn drop_card_rows(&mut self) {
         self.memory_cards.due = None;
+        self.memory_cards.state = None;
+        self.dialog
+            .take_if(|dialog| dialog.card_for_state.is_some());
     }
 
     pub(super) fn toggle_memory_cards(&mut self) {
@@ -477,7 +481,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The running console took the card, or did not.
     pub(super) fn card_answer(&mut self, index: usize, choice: Choice, taken: bool) {
         self.memory_cards.due = None;
-        let wanted = self.memory_cards.state.take();
+        let running = self.game.as_ref().map(|game| game.id);
+        // The answer to another change leaves the state waiting for its own.
+        let wanted = self.memory_cards.state.take_if(|wanted| {
+            running == Some(wanted.game) && (wanted.index, wanted.choice) == (index, choice)
+        });
         let Some(place) = self.card_place(None) else {
             return;
         };
@@ -488,10 +496,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Err(error) = self.save_card_choice(&place, index, choice) {
             self.report(error);
         }
-        let running = self.game.as_ref().map(|game| game.id);
-        let wanted = wanted.filter(|wanted| {
-            running == Some(wanted.game) && (wanted.index, wanted.choice) == (index, choice)
-        });
         if let Some(wanted) = wanted
             && let Err(error) = self.game_command(ShellCommand::LoadSlot(wanted.state))
         {
