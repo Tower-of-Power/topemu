@@ -73,7 +73,8 @@ mod snes_msu1;
 
 pub use archive::{
     ArchiveError, ArchiveFormat, ArchiveScan, CartridgeKind, MAX_ARCHIVE_ENTRIES,
-    MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, read_prefix,
+    MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, jaguar_headerless,
+    read_prefix,
 };
 pub use classify::{DiscClass, classify_disc};
 pub use content_id::{ContentId, MediumId, MediumScheme, Profile};

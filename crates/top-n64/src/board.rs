@@ -36,7 +36,7 @@
 use top_joybus::{Answer, Reply, Request as JoybusRequest};
 use top_rdp::command::MAX_WORDS;
 use top_rdp::dp::{CommandBuffer, CommandSource};
-use top_rdp::{Dp, Opcode, Pipeline};
+use top_rdp::{Dp, Opcode, Pipeline, Prepared};
 use top_rsp::{Core, Interface, Memory, Sp, Step, Timing};
 use top_state::pod_struct;
 use top_vr4300::{Access, Bus};
@@ -126,6 +126,8 @@ pub struct DisplayProcessor {
     pub interface: Dp,
     pub commands: CommandBuffer,
     pub pipeline: Pipeline,
+    /// Not state.
+    pub prepared: Prepared,
 }
 
 /// The request that stopped the processor.
@@ -363,7 +365,8 @@ impl Board {
     /// Draws one line of the primitive in work and returns its cost in RCP
     /// clocks, or `None` when it is finished or there is none.
     pub fn line_display(&mut self) -> Option<u32> {
-        self.display.pipeline.line(&mut self.ram)
+        let display = &mut self.display;
+        display.pipeline.line(&mut self.ram, &mut display.prepared)
     }
 
     /// Ends the work of the serial interface, with the part that the PIF does
