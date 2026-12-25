@@ -301,3 +301,45 @@ settings-bios-detail-a8-xegs-game = 8 KB のゲーム ROM。一体型 ROM なし
 
 # Context: BIOS settings, detail text of an Atari XEGS firmware row. Room: one or two lines.
 settings-bios-detail-a8-xegs-combined = OS、BASIC、内蔵ゲームをまとめた 32 KB の ROM。
+
+# Context: Guest faults button to start tracking. Room: ~24 characters.
+debug-a8-fault-start = 検出を開始
+
+# Context: Guest faults button to stop tracking. Room: ~24 characters.
+debug-a8-fault-stop = 検出を停止
+
+# Context: Guest faults button to clear findings. Room: ~24 characters.
+debug-a8-fault-clear = 検出結果を消去
+
+# Context: Guest faults hint displayed while tracking is off. Room: two lines.
+debug-a8-fault-hint = 検出を開始してから、実行またはステップ実行するとハードウェア上の問題を探せます。
+
+# Context: Guest faults status displayed while tracking is on. Room: two lines.
+debug-a8-fault-coverage = ルールごとに結果を1件残し、繰り返しを数えます。検出を停止すると結果は消えます。
+
+# Context: Instruction address in hexadecimal. SALLY is the CPU name. Room: ~32 characters.
+debug-a8-fault-pc = SALLY 命令 { $pc }
+
+# Context: Number of times the rule fired. Room: ~32 characters.
+debug-a8-fault-count = 発生回数: { $count }
+
+# Context: Question at the end of the copied prompt. Room: a paragraph.
+debug-a8-fault-prompt = Atari XEGS でこの結果が出た原因を調べ、必要であれば修正案を出してください。
+
+# Context: Title for a write ignored by firmware ROM. Room: ~48 characters.
+debug-a8-fault-rom = ファームウェア ROM への書き込みを無視
+
+# Context: Description of an ignored ROM write. $value and $address are hexadecimal.
+debug-a8-fault-rom-text = ファームウェア ROM が RAM を覆っているときに、SALLY が { $address } に { $value } を書き込みました。RAM は変化しませんでした。
+
+# Context: Title for a write to cartridge control while the slot is empty. Room: ~48 characters.
+debug-a8-fault-empty-cart = 空のカートリッジスロットへの書き込み
+
+# Context: Description of a write to an empty cartridge slot. $value and $address are hexadecimal.
+debug-a8-fault-empty-cart-text = カートリッジが装着されていない状態で、SALLY がカートリッジ制御アドレス { $address } に { $value } を書き込みました。
+
+# Context: Title for a CPU halted on JAM. Room: ~48 characters.
+debug-a8-fault-jam = JAM オペコードで CPU が停止
+
+# Context: Description of SALLY halting. $value and $address are hexadecimal.
+debug-a8-fault-jam-text = SALLY が { $address } でオペコード { $value } を読み取り、リセットまで停止しました。

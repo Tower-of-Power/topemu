@@ -263,6 +263,9 @@ impl Options {
                 .set_patches(Patches::from_patches(patches))
                 .map_err(ToolLaunchError::PatchTarget)?;
         }
+        if let Some(path) = self.cartridge.as_deref() {
+            super::Sidecars::discover(&base.join(path)).install(&mut session);
+        }
         Ok(session)
     }
 

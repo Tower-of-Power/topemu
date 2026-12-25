@@ -1184,11 +1184,10 @@ impl<B: GfxBackend> Runner<'_, B> {
         key: &str,
         rom: Vec<u8>,
     ) -> io::Result<()> {
-        let save = top_runtime::launch::vb::save_filename(&rom);
         self.game = Some(GameRuntime::new(
             crate::launch::vb::VbStart::new(config, key).spawn(
                 MonotonicClock::default(),
-                self.saves.as_ref().map(|saves| saves.join(save)),
+                self.saves.clone(),
                 RuntimeOptions {
                     audio_device: Box::new(NullAudioDevice::default()),
                     ..RuntimeOptions::default()
