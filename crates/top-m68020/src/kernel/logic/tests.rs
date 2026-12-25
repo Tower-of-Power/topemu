@@ -58,12 +58,12 @@ fn check_shifts(pattern: u32, size: Size, ccr: u16, count: u32) {
             ovf = true;
         }
     }
-    let exp_asl = if count == 0 {
+    let expected = if count == 0 {
         (ccr & X) | nz_bits(v, sign)
     } else {
         nz_bits(v, sign) | if ovf { V } else { 0 } | if carry { C | X } else { 0 }
     };
-    assert_eq!(asl(pattern, count, size, ccr), (upper | v, exp_asl));
+    assert_eq!(asl(pattern, count, size, ccr), (upper | v, expected));
 
     let (mut v, mut carry) = (pattern & mask, false);
     let fill = if v & sign != 0 { sign } else { 0 };
@@ -71,36 +71,36 @@ fn check_shifts(pattern: u32, size: Size, ccr: u16, count: u32) {
         carry = v & 1 != 0;
         v = (v >> 1) | fill;
     }
-    let exp_asr = if count == 0 {
+    let expected = if count == 0 {
         (ccr & X) | nz_bits(v, sign)
     } else {
         nz_bits(v, sign) | if carry { C | X } else { 0 }
     };
-    assert_eq!(asr(pattern, count, size, ccr), (upper | v, exp_asr));
+    assert_eq!(asr(pattern, count, size, ccr), (upper | v, expected));
 
     let (mut v, mut carry) = (pattern & mask, false);
     for _ in 0..count {
         carry = v & sign != 0;
         v = (v << 1) & mask;
     }
-    let exp_lsl = if count == 0 {
+    let expected = if count == 0 {
         (ccr & X) | nz_bits(v, sign)
     } else {
         nz_bits(v, sign) | if carry { C | X } else { 0 }
     };
-    assert_eq!(lsl(pattern, count, size, ccr), (upper | v, exp_lsl));
+    assert_eq!(lsl(pattern, count, size, ccr), (upper | v, expected));
 
     let (mut v, mut carry) = (pattern & mask, false);
     for _ in 0..count {
         carry = v & 1 != 0;
         v >>= 1;
     }
-    let exp_lsr = if count == 0 {
+    let expected = if count == 0 {
         (ccr & X) | nz_bits(v, sign)
     } else {
         nz_bits(v, sign) | if carry { C | X } else { 0 }
     };
-    assert_eq!(lsr(pattern, count, size, ccr), (upper | v, exp_lsr));
+    assert_eq!(lsr(pattern, count, size, ccr), (upper | v, expected));
 }
 
 fn check_rotates(pattern: u32, size: Size, ccr: u16, count: u32) {
@@ -113,16 +113,16 @@ fn check_rotates(pattern: u32, size: Size, ccr: u16, count: u32) {
         carry = v & sign != 0;
         v = ((v << 1) | u32::from(carry)) & mask;
     }
-    let exp_rol = (ccr & X) | nz_bits(v, sign) | if count > 0 && carry { C } else { 0 };
-    assert_eq!(rol(pattern, count, size, ccr), (upper | v, exp_rol));
+    let expected = (ccr & X) | nz_bits(v, sign) | if count > 0 && carry { C } else { 0 };
+    assert_eq!(rol(pattern, count, size, ccr), (upper | v, expected));
 
     let (mut v, mut carry) = (pattern & mask, false);
     for _ in 0..count {
         carry = v & 1 != 0;
         v = (v >> 1) | if carry { sign } else { 0 };
     }
-    let exp_ror = (ccr & X) | nz_bits(v, sign) | if count > 0 && carry { C } else { 0 };
-    assert_eq!(ror(pattern, count, size, ccr), (upper | v, exp_ror));
+    let expected = (ccr & X) | nz_bits(v, sign) | if count > 0 && carry { C } else { 0 };
+    assert_eq!(ror(pattern, count, size, ccr), (upper | v, expected));
 
     let (mut v, mut x) = (pattern & mask, ccr & X != 0);
     for _ in 0..count {
@@ -130,8 +130,8 @@ fn check_rotates(pattern: u32, size: Size, ccr: u16, count: u32) {
         v = ((v << 1) | u32::from(x)) & mask;
         x = next_x;
     }
-    let exp_roxl = nz_bits(v, sign) | if x { C | X } else { 0 };
-    assert_eq!(roxl(pattern, count, size, ccr), (upper | v, exp_roxl));
+    let expected = nz_bits(v, sign) | if x { C | X } else { 0 };
+    assert_eq!(roxl(pattern, count, size, ccr), (upper | v, expected));
 
     let (mut v, mut x) = (pattern & mask, ccr & X != 0);
     for _ in 0..count {
@@ -139,8 +139,8 @@ fn check_rotates(pattern: u32, size: Size, ccr: u16, count: u32) {
         v = (v >> 1) | if x { sign } else { 0 };
         x = next_x;
     }
-    let exp_roxr = nz_bits(v, sign) | if x { C | X } else { 0 };
-    assert_eq!(roxr(pattern, count, size, ccr), (upper | v, exp_roxr));
+    let expected = nz_bits(v, sign) | if x { C | X } else { 0 };
+    assert_eq!(roxr(pattern, count, size, ccr), (upper | v, expected));
 }
 
 #[test]
