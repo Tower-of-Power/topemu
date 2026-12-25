@@ -68,7 +68,7 @@ const DEPTHS: [Ramp; 4] = [
     [0x42_4c1e, 0x9e_ae4a, 0xf0_f4b8], // moss
 ];
 /// Objects, by palette.
-const OBJECTS: [Ramp; 4] = [
+const FIGURES: [Ramp; 4] = [
     [0x8c_1e28, 0xf0_6438, 0xff_ea9a], // red to yellow
     [0x16_3e90, 0x42_94f0, 0xcc_ecff], // blue
     [0x16_6440, 0x4a_c874, 0xd8_fac0], // green
@@ -380,7 +380,7 @@ impl Colours {
                     Some((origin, Placed::Map(_))) if !self.figure(origin.world().into()) => {
                         depths[usize::from(origin.world())][drawn]
                     }
-                    Some((origin, _)) => OBJECTS[usize::from(origin.palette())][drawn],
+                    Some((origin, _)) => FIGURES[usize::from(origin.palette())][drawn],
                     None => match self.depth.at(at).filter(|_| !right && self.alone(eye, at)) {
                         Some(disparity) => disparity_ramp(disparity)[drawn],
                         None => NEUTRAL[drawn],
@@ -560,8 +560,8 @@ mod tests {
         let pixels = painted(&colours, &scheme, true);
         assert_eq!(pixels[199 * DOTS], DEPTHS[0][0]);
         assert_eq!(pixels[149 * DOTS], DEPTHS[3][1]);
-        assert_eq!(pixels[0], OBJECTS[1][2]);
-        assert_eq!(pixels[8], OBJECTS[2][2], "a small world is a figure");
+        assert_eq!(pixels[0], FIGURES[1][2]);
+        assert_eq!(pixels[8], FIGURES[2][2], "a small world is a figure");
         assert_eq!(pixels[DOTS - 1], NIGHT);
         // The processor draws over the picture.
         colours.lit[0].levels[0] = 1;
