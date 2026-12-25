@@ -1594,8 +1594,8 @@ fn the_channel_f_names_and_presses_the_buttons_of_its_case() {
     step(&mut app);
 
     let rows = app.console_rows();
-    let names: Vec<_> = rows.iter().map(|row| row.control).collect();
-    assert_eq!(names, ["time", "mode", "hold", "start", "reset"]);
+    let controls: Vec<_> = rows.iter().map(|row| row.control).collect();
+    assert_eq!(controls, ["time", "mode", "hold", "start", "reset"]);
     assert!(rows.iter().all(|row| {
         row.level == ConsoleLevel::Button && row.path == DevicePath::CONSOLE && row.value == 0
     }));
@@ -1603,7 +1603,7 @@ fn the_channel_f_names_and_presses_the_buttons_of_its_case() {
     assert!(rows[3].sources.contains(&pad), "{}", rows[3].sources);
     assert_eq!(rows[4].sources, "", "reset has no default");
 
-    // The names on the case, each with its key.
+    // The controls on the case, each with its key.
     let named = app.start_buttons().unwrap();
     let key = top_platform_sdl::key_label(0x1a);
     assert!(named.starts_with("Time (1): "), "{named}");

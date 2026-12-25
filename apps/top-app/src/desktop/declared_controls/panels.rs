@@ -521,22 +521,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut ports = family.ports().iter();
         let case = ports.find(|port| port.path == DevicePath::CONSOLE)?;
         let mut devices = case.devices.iter().filter_map(|device| device.controls);
-        if !devices.any(starts) {
-            return None;
-        }
-        let scope = self.declared_running()?;
-        let sections = self.declared_sections(&scope);
-        let section = *sections
-            .iter()
-            .find(|section| section.port.path == DevicePath::CONSOLE)?;
-        let controls = section.device().controls?;
-        let rows = sources(
-            &stored(&self.config.settings, scope.game.as_deref()),
-            section.port.path,
-            controls,
-            &Self::declared_defaults(&sections, section),
-        );
-        Some((controls, rows))
+        let controls = devices.find(|controls| starts(controls))?;
+        let mut sources = self.running_sources().into_iter();
+        let (_, presses) = sources.find(|(path, _)| *path == case.path)?;
+        Some((controls, presses))
     }
 
     /// The buttons of the case that start a game, each with the key that

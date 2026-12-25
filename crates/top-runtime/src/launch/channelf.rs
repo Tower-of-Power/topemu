@@ -256,6 +256,9 @@ pub(crate) mod tests {
     /// them the test is skipped.
     #[test]
     fn the_default_controls_leave_the_prompt_of_the_real_firmware() {
+        /// The prompt is complete before this field.
+        const PRESS: u64 = 90;
+
         let folder = std::env::var_os("TOP_CORPUS_DIR")
             .map(|corpus| Path::new(&corpus).join("bios/channel-f"));
         let Some((firmware, _)) =
@@ -264,8 +267,6 @@ pub(crate) mod tests {
             eprintln!("skipped: no Channel F firmware in TOP_CORPUS_DIR");
             return;
         };
-        /// The prompt is complete before this field.
-        const PRESS: u64 = 90;
         // Whether the picture changes after `press`, which lasts one field.
         let reacts = |press: &dyn Fn(&Desk, &mut Input, bool)| {
             let boot = ChannelFBoot {

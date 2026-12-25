@@ -187,6 +187,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // With screen 2 active, the playback hotkeys, menus, main toolbar
         // and slot picker act on it, so they read its state (issue #291).
         let jag_in_use = self.jag_saves_in_use();
+        let start_buttons = self.start_buttons();
         let two = super::compare::Compare::active_two(self.compare.as_ref());
         let screen_two = two.and(status_two);
         self.presenter.compare_rotation =
@@ -228,7 +229,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             self.presenter.backend.renderer_name().unwrap_or("SDL")
         };
-        let start_buttons = self.start_buttons();
         let shader_off = (self.shader_off.as_ref())
             .filter(|(preset, _)| self.shader == Some(*preset))
             .map(|(_, reason)| reason.as_str());
