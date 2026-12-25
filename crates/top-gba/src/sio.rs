@@ -1154,9 +1154,9 @@ impl Sio {
                             | (u16::from(self.multi_start) * START)
                     }
                     UART_MODE => {
-                        let status = (u16::from(self.uart.tx_full(self.control)) << 4)
-                            | (u16::from(self.uart.rx_empty(self.control)) << 5)
-                            | (u16::from(self.uart.error()) << 6);
+                        let status = (u16::from(self.uart.tx_full(self.control)) * UART_TX_FULL)
+                            | (u16::from(self.uart.rx_empty(self.control)) * UART_RX_EMPTY)
+                            | (u16::from(self.uart.error()) * UART_ERROR);
                         self.control | status
                     }
                     _ => {
