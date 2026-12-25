@@ -9,7 +9,10 @@
 use alloc::{vec, vec::Vec};
 
 use top_bus::Size;
-use top_time::{GbaCut, GbaTimebase};
+use top_time::{
+    GbaCut, GbaTimebase,
+    civil::{CivilTime, ClockAct},
+};
 
 use crate::gba::{
     cart::{CartCold, CartWiring, Cartridge, GpioReadback, GpioWiring, RtcSeed, SaveHardware},
@@ -294,4 +297,37 @@ fn rtc_int_modes_schedule_deadline_and_raise_falling_edge_irq() {
     send_byte(&mut slot, fall, 0x40);
     pins(&mut slot, fall, SCK);
     assert_eq!(slot.next_deadline(), None);
+}
+
+#[test]
+fn the_player_changes_the_calendar_of_a_running_machine() {
+    let mut slot = rtc_slot(leap_day());
+    // Seven master cycles into the sixth second. The first date is younger
+    // than the machine.
+    let late = GbaCut::new(5 * SECOND + 7 * 375);
+    for seconds in [946_684_800, 1_709_211_909, 4_139_078_401] {
+        let date = CivilTime::new(seconds).unwrap();
+        assert!(slot.change_clock(late, ClockAct::Set(date)));
+        let set = RtcSeed {
+            control: leap_day().control,
+            ..RtcSeed::from_civil(date)
+        };
+        assert_eq!(slot.rtc_at(late), Some(set));
+        let last = slot
+            .rtc_at(GbaCut::new(late.edge() + SECOND - 375))
+            .unwrap();
+        assert_eq!(last.second, set.second);
+        assert_eq!(
+            slot.rtc_at(GbaCut::new(late.edge() + SECOND)),
+            Some(set.advanced_by(1))
+        );
+        // More than a century, and a power-off longer than any calendar.
+        for away in [90_061, 4_000_000_000] {
+            let before = slot.rtc_at(late).unwrap();
+            assert!(slot.change_clock(late, ClockAct::Advance(away)));
+            assert_eq!(slot.rtc_at(late), Some(before.advanced_by(away)));
+        }
+        slot.change_clock(late, ClockAct::Advance(u64::MAX));
+        assert!(slot.rtc_at(late).unwrap().is_valid());
+    }
 }

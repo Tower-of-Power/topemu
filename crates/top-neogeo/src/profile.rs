@@ -5,6 +5,7 @@
 //! clock grid and its own firmware role set. A profile never reads another
 //! board's grid: every tick count that a chip takes comes from [`Board::grid`].
 
+use crate::variant::TvStandard;
 use alloc::boxed::Box;
 use top_lspc::BoardGrid;
 use top_opnb::YmClock;
@@ -50,6 +51,35 @@ impl Board {
     #[must_use]
     pub const fn lspc_grid(self) -> BoardGrid {
         BoardGrid::new(self.domain(), self.grid().master())
+    }
+
+    /// The board input of the LSPC for an explicit broadcast timing standard.
+    /// PAL is defined on the AES (`LSPC2-A2`, `top-lspc` §9.7); MVS keeps NTSC.
+    #[must_use]
+    pub const fn lspc_grid_for(self, tv: TvStandard) -> BoardGrid {
+        if matches!((self, tv), (Self::Aes, TvStandard::Pal)) {
+            BoardGrid::new_pal(self.domain(), self.grid().master())
+        } else {
+            self.lspc_grid()
+        }
+    }
+
+    /// Ticks per field for `tv` on this board's master-clock grid.
+    #[must_use]
+    pub const fn field_ticks_for(self, tv: TvStandard) -> u64 {
+        self.lspc_grid_for(tv).field()
+    }
+
+    /// Exact reduced rational field rate `(numerator, denominator)` in fields/s.
+    /// On the documented 24,167,829 Hz AES crystal with 312 PAL lines:
+    /// `24_167_829 / (4 * 384 * 312) = 8_055_943 / 159_744` (≈ 50.430332 Hz).
+    #[must_use]
+    pub const fn field_rate_for(self, tv: TvStandard) -> (u32, u32) {
+        if matches!((self, tv), (Self::Aes, TvStandard::Pal)) {
+            (8_055_943, 159_744)
+        } else {
+            self.grid().field_rate()
+        }
     }
 
     /// The board input of the YM2610: this grid's ticks per YM clock.

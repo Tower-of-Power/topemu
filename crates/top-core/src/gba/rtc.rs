@@ -19,7 +19,7 @@ use core::num::NonZeroU32;
 use top_cart::gba::cart::{CartError, RtcSeed};
 use top_s3511a::{Options, S3511a, Seed};
 use top_state::Pod;
-use top_time::{GbaCut, GbaTimebase};
+use top_time::{GbaCut, GbaTimebase, civil::ClockAct};
 
 const CLOCK_HZ: NonZeroU32 = match NonZeroU32::new(16_777_216) {
     Some(rate) => rate,
@@ -138,6 +138,24 @@ impl GbaRtc {
         irq |= force || (!self.int_low && after);
         self.int_low = after;
         irq
+    }
+
+    /// Change the calendar at `at`, as requested by the player (ADR-0069 A5).
+    /// Control bits, INT register and serial state are preserved; `Set` also
+    /// restarts the subsecond phase at `at`.
+    pub fn change(&mut self, at: GbaCut, act: ClockAct) {
+        let _ = self.advance_to(at);
+        match act {
+            ClockAct::Set(date) => {
+                self.chip.set_date(date);
+                self.chip.clear_phase();
+                self.last_edge = at.edge();
+            }
+            ClockAct::Advance(seconds) => {
+                self.chip.advance_seconds(seconds);
+            }
+        }
+        self.int_low = self.chip.int_low();
     }
 
     /// Console reset drops CS; the battery calendar and status survive.

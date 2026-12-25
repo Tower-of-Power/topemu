@@ -106,13 +106,15 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
-    DeviceFault, Diagnostic, Effect, EffectKind, EnhancementClass, EventError, ExecutionPhase,
-    FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, Message, MessageLevel, MessageTarget, MessageType,
-    OptionCategory, OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat, PortDevice,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut, VideoStandard,
-    clock::ClockChoice,
+    DeviceFault, DevicePath, Diagnostic, Effect, EffectKind, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, Message, MessageLevel,
+    MessageTarget, MessageType, OptionCategory, OptionDef, OptionSet, OptionValue, Parity,
+    PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+    SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource, StateToken,
+    StopReason, Time, VideoOut, VideoStandard,
+    clock::{ClockAct, ClockChoice},
+    controls::admit_path,
 };
 
 use crate::{
@@ -298,6 +300,15 @@ pub struct NgpBoot<'a> {
     pub instance: NonZeroU64,
 }
 
+/// What a recording holds at one cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovieInput<I> {
+    /// An input for the queue of the board.
+    Board(I),
+    /// The player changed the clock (ADR-0069 A5).
+    Clock(ClockAct),
+}
+
 /// One accepted input of a recording.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NgpMovieEntry {
@@ -305,7 +316,7 @@ pub struct NgpMovieEntry {
     pub cut: Time,
     /// The tick the input takes effect at.
     pub at: Time,
-    pub input: Input,
+    pub input: MovieInput<Input>,
 }
 
 /// An input recording: the File checkpoint of the start, the boot and flash
@@ -353,7 +364,10 @@ impl NgpMovie {
                 core::cmp::Ordering::Less => return Err(EventError::Past),
                 core::cmp::Ordering::Greater => break,
                 core::cmp::Ordering::Equal => {
-                    session.accept_input(entry.at, entry.input)?;
+                    match entry.input {
+                        MovieInput::Board(input) => session.accept_input(entry.at, input)?,
+                        MovieInput::Clock(act) => session.change_clock(act)?,
+                    }
                     *cursor += 1;
                 }
             }
@@ -781,6 +795,17 @@ impl NgpSession {
 
     fn accept_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
         self.system.submit_ngp(at, input).map_err(event_error)?;
+        self.accepted(at, MovieInput::Board(input));
+        Ok(())
+    }
+
+    fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
+        self.system.ngp_change_clock(act).map_err(event_error)?;
+        self.accepted(self.system.cut(), MovieInput::Clock(act));
+        Ok(())
+    }
+
+    fn accepted(&mut self, at: Time, input: MovieInput<Input>) {
         // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
         if let Some(movie) = &mut self.movie {
@@ -790,7 +815,6 @@ impl NgpSession {
                 input,
             });
         }
-        Ok(())
     }
 
     /// Close the console from the frontend at the next accepted cut: fence
@@ -1388,6 +1412,16 @@ impl CoreSession for NgpSession {
             }
             HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.press_power(),
             HostEventKind::Reset(ResetKind::Soft) => self.soft_reset(at),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), ev.at, path)?;
+                if self.claim.is_some() {
+                    return Err(EventError::Refused);
+                }
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                self.change_clock(act)
+            }
             _ => Err(EventError::Unsupported),
         }
     }

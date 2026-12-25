@@ -17,7 +17,7 @@ use top_session::{
 use top_workbench::{Console, DigestScheme, DurableImage, Medium, ReplayLaw};
 
 use crate::{
-    launch::{md, odyssey},
+    launch::{a2600, a7800, md, odyssey},
     neogeo_desktop::NeoGeoDesktop,
 };
 
@@ -759,6 +759,10 @@ pub trait RuntimeSession {
         }
     }
 
+    /// The session ends or commits: queue a cartridge clock that only ticked
+    /// since the last write of its battery file (ADR-0069 K4).
+    fn save_clock_at(&mut self, _seat: GgSeat) {}
+
     fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
         if seat == GgSeat::A {
             self.acknowledge_save_ram(id, ack);
@@ -871,11 +875,18 @@ impl RuntimeSession for top_session::SnesSession {
         }
     }
 
+    fn save_clock_at(&mut self, _seat: GgSeat) {
+        if self.has_sgb() {
+            self.set_sgb_save_epoch(crate::launch::gb::now_unix_seconds());
+            self.save_sgb_clock();
+        }
+    }
+
     fn snes_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
-        let (record, generation) = self.rtc_write(force)?;
+        let write = self.rtc_write(crate::snes::rtc_host_epoch(), force)?;
         Some((
-            generation,
-            crate::snes::rtc_image(record, crate::snes::rtc_host_epoch()),
+            write.generation,
+            crate::snes::rtc_image(write.record, write.stamp),
         ))
     }
 
@@ -1487,7 +1498,19 @@ impl RuntimeSession for top_session::A2600Session {
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
-        None
+        Some(self.behaviour_epoch())
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        A2600Session::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a2600::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![a2600::console(self)])
     }
 
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
@@ -1642,6 +1665,15 @@ impl RuntimeSession for top_session::A7800Session {
     }
     fn ticks_per_second(&self) -> NonZeroU64 {
         NonZeroU64::new(self.ticks_per_second()).expect("Atari 7800 clock")
+    }
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::A7800Session::state_hash(self)
+    }
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(a7800::replay_law(self))
+    }
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        self.manifest_data().map(|data| vec![a7800::console(&data)])
     }
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
@@ -3427,8 +3459,18 @@ impl RuntimeSession for LinkedGbSession {
     }
 
     fn save_ram_write_at(&mut self, seat: GgSeat) -> Option<(u64, Vec<u8>)> {
+        if let Some(utc) = crate::launch::gb::now_unix_seconds() {
+            self.pair.set_save_epoch(utc);
+        }
         let write = self.pair.take_save_write(gb_seat(seat))?;
         Some((write.id, write.bytes))
+    }
+
+    fn save_clock_at(&mut self, seat: GgSeat) {
+        if let Some(utc) = crate::launch::gb::now_unix_seconds() {
+            self.pair.set_save_epoch(utc);
+        }
+        self.pair.save_clock(gb_seat(seat));
     }
 
     fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {

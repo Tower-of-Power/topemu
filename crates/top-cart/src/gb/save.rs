@@ -3,60 +3,50 @@
 const EARLIEST_RTC_EPOCH: u64 = 852_076_800;
 const MASKS: [u8; 5] = [0x3f, 0x3f, 0x1f, 0xff, 0xc1];
 
+/// What was wrong with a saved clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RtcWarning {
+    /// It is from later than the host's time. Only the reader of the host's
+    /// time can say this, so no decoder here does.
     ClockRegression,
     MalformedRtcFooter,
 }
 
-/// Normalized MBC3/MBC30 footer data for the session's RTC start and advance.
+/// The clock of an MBC3 or MBC30 save.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mbc3RtcImport {
     pub live: [u8; 5],
     pub latched: [u8; 5],
-    pub anchor: Option<u64>,
-    pub elapsed_seconds: u64,
+    /// The host time beside the clock, in UTC seconds. `None` if the file has
+    /// no usable clock.
+    pub stamp: Option<u64>,
     pub warning: Option<RtcWarning>,
 }
 
-/// Decode only the suffix after SRAM. The caller supplies any host epoch.
+/// Decode only the suffix after SRAM.
 #[must_use]
-pub fn decode_mbc3_rtc(footer: &[u8], host_epoch: Option<u64>) -> Mbc3RtcImport {
+pub fn decode_mbc3_rtc(footer: &[u8]) -> Mbc3RtcImport {
+    let absent = |high, warning| Mbc3RtcImport {
+        live: [0, 0, 0, 0, high],
+        latched: [0, 0, 0, 0, high],
+        stamp: None,
+        warning,
+    };
     if footer.is_empty() {
-        return Mbc3RtcImport {
-            live: [0, 0, 0, 0, 0xc0],
-            latched: [0, 0, 0, 0, 0xc0],
-            anchor: host_epoch,
-            elapsed_seconds: 0,
-            warning: None,
-        };
+        return absent(0xc0, None);
     }
     let Some((mut live, mut latched, saved)) =
         parse_footer(footer).filter(|&(_, _, saved)| saved >= EARLIEST_RTC_EPOCH)
     else {
-        return Mbc3RtcImport {
-            live: [0, 0, 0, 0, 0x80],
-            latched: [0, 0, 0, 0, 0x80],
-            anchor: host_epoch,
-            elapsed_seconds: 0,
-            warning: Some(RtcWarning::MalformedRtcFooter),
-        };
+        return absent(0x80, Some(RtcWarning::MalformedRtcFooter));
     };
     mask_registers(&mut live);
     mask_registers(&mut latched);
-    let elapsed_seconds = if live[4] & 0x40 != 0 {
-        0
-    } else {
-        host_epoch.map_or(0, |now| now.saturating_sub(saved))
-    };
     Mbc3RtcImport {
         live,
         latched,
-        anchor: host_epoch.or(Some(saved)),
-        elapsed_seconds,
-        warning: host_epoch
-            .filter(|&now| now < saved)
-            .map(|_| RtcWarning::ClockRegression),
+        stamp: Some(saved),
+        warning: None,
     }
 }
 
@@ -84,7 +74,8 @@ fn mask_registers(registers: &mut [u8; 5]) {
     }
 }
 
-/// Encode the canonical 48-byte suffix using the host's confirmed epoch.
+/// Encode the canonical 48-byte suffix. `epoch` is the host time beside the
+/// clock, in UTC seconds.
 #[must_use]
 pub fn encode_mbc3_rtc(mut live: [u8; 5], mut latched: [u8; 5], epoch: u64) -> [u8; 48] {
     mask_registers(&mut live);
@@ -101,20 +92,21 @@ pub fn encode_mbc3_rtc(mut live: [u8; 5], mut latched: [u8; 5], epoch: u64) -> [
     footer
 }
 
-/// Decoded mapper-specific clock registers and caller-supplied time information.
+/// The clock of a `HuC3` or TAMA5 save.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tier2RtcImport<const N: usize> {
     pub registers: [u8; N],
-    pub anchor: Option<u64>,
-    pub elapsed_seconds: u64,
+    /// The host time beside the clock, in UTC seconds. `None` if the file has
+    /// no usable clock.
+    pub stamp: Option<u64>,
     pub warning: Option<RtcWarning>,
 }
 
 /// Read the canonical `HuC3` suffix or the legacy 17-byte clock suffix.
 #[must_use]
-pub fn decode_huc3_rtc(footer: &[u8], host_epoch: Option<u64>) -> Tier2RtcImport<256> {
+pub fn decode_huc3_rtc(footer: &[u8]) -> Tier2RtcImport<256> {
     let parsed = match footer.len() {
-        136 => decode_packed_rtc(footer, host_epoch),
+        136 => decode_packed_rtc(footer),
         17 => {
             let epoch = footer.first_chunk().copied().map(u64::from_le_bytes);
             let mut registers = [0; 256];
@@ -128,7 +120,7 @@ pub fn decode_huc3_rtc(footer: &[u8], host_epoch: Option<u64>) -> Tier2RtcImport
                 }
             }
             registers[0x5f] = footer[16] & 1;
-            epoch.and_then(|epoch| restore_clock(registers, epoch, host_epoch))
+            epoch.and_then(|epoch| restore_clock(registers, epoch))
         }
         _ => None,
     };
@@ -137,7 +129,7 @@ pub fn decode_huc3_rtc(footer: &[u8], host_epoch: Option<u64>) -> Tier2RtcImport
         if !footer.is_empty() {
             registers[0x10..0x17].fill(15);
         }
-        absent_clock(registers, footer, host_epoch)
+        absent_clock(registers, footer)
     })
 }
 
@@ -149,25 +141,13 @@ pub fn encode_huc3_rtc(registers: &[u8; 256], epoch: u64) -> [u8; 136] {
 
 /// Read the canonical 40-byte TAMA5 RTC suffix or ares's 15-byte split `.rtc` payload.
 #[must_use]
-pub fn decode_tama5_rtc(
-    footer: &[u8],
-    host_epoch: Option<u64>,
-    default: [u8; 64],
-) -> Tier2RtcImport<64> {
-    let mut import = decode_packed_rtc(footer, host_epoch)
-        .or_else(|| decode_ares_tama5_rtc(footer, host_epoch, default))
-        .unwrap_or_else(|| absent_clock(default, footer, host_epoch));
-    if import.registers[13] & 8 == 0 {
-        import.elapsed_seconds = 0;
-    }
-    import
+pub fn decode_tama5_rtc(footer: &[u8], default: [u8; 64]) -> Tier2RtcImport<64> {
+    decode_packed_rtc(footer)
+        .or_else(|| decode_ares_tama5_rtc(footer, default))
+        .unwrap_or_else(|| absent_clock(default, footer))
 }
 
-fn decode_ares_tama5_rtc(
-    footer: &[u8],
-    host_epoch: Option<u64>,
-    default: [u8; 64],
-) -> Option<Tier2RtcImport<64>> {
+fn decode_ares_tama5_rtc(footer: &[u8], default: [u8; 64]) -> Option<Tier2RtcImport<64>> {
     if footer.len() != 15 {
         return None;
     }
@@ -209,7 +189,7 @@ fn decode_ares_tama5_rtc(
     pages[14] = flags >> 4;
     pages[0x1a] = u8::from(hour_24);
     pages[0x1b] = (flags >> 1) & 3;
-    restore_clock(pages, saved, host_epoch)
+    restore_clock(pages, saved)
 }
 
 const fn decode_bcd(byte: u8) -> Option<(u8, u8, u8)> {
@@ -228,38 +208,23 @@ pub fn encode_tama5_rtc(registers: &[u8; 64], epoch: u64) -> [u8; 40] {
     encode_packed_rtc(registers, epoch)
 }
 
-fn absent_clock<const N: usize>(
-    registers: [u8; N],
-    footer: &[u8],
-    host_epoch: Option<u64>,
-) -> Tier2RtcImport<N> {
+fn absent_clock<const N: usize>(registers: [u8; N], footer: &[u8]) -> Tier2RtcImport<N> {
     Tier2RtcImport {
         registers,
-        anchor: host_epoch,
-        elapsed_seconds: 0,
+        stamp: None,
         warning: (!footer.is_empty()).then_some(RtcWarning::MalformedRtcFooter),
     }
 }
 
-fn restore_clock<const N: usize>(
-    registers: [u8; N],
-    saved: u64,
-    host_epoch: Option<u64>,
-) -> Option<Tier2RtcImport<N>> {
+fn restore_clock<const N: usize>(registers: [u8; N], saved: u64) -> Option<Tier2RtcImport<N>> {
     (saved >= EARLIEST_RTC_EPOCH).then_some(Tier2RtcImport {
         registers,
-        anchor: host_epoch.or(Some(saved)),
-        elapsed_seconds: host_epoch.map_or(0, |now| now.saturating_sub(saved)),
-        warning: host_epoch
-            .filter(|&now| now < saved)
-            .map(|_| RtcWarning::ClockRegression),
+        stamp: Some(saved),
+        warning: None,
     })
 }
 
-fn decode_packed_rtc<const N: usize>(
-    footer: &[u8],
-    host_epoch: Option<u64>,
-) -> Option<Tier2RtcImport<N>> {
+fn decode_packed_rtc<const N: usize>(footer: &[u8]) -> Option<Tier2RtcImport<N>> {
     if footer.len() != N / 2 + 8 {
         return None;
     }
@@ -268,7 +233,7 @@ fn decode_packed_rtc<const N: usize>(
         pair.copy_from_slice(&[byte & 15, byte >> 4]);
     }
     let saved = u64::from_le_bytes(*footer.last_chunk()?);
-    restore_clock(registers, saved, host_epoch)
+    restore_clock(registers, saved)
 }
 
 fn encode_packed_rtc<const N: usize, const OUT: usize>(

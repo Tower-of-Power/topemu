@@ -419,6 +419,12 @@ impl S3511a {
         self.steady_low = false;
     }
 
+    /// Clear the subsecond phase to zero (for owners whose `ClockAct::Set`
+    /// restarts the second boundary, ADR-0069).
+    pub const fn clear_phase(&mut self) {
+        self.phase = 0;
+    }
+
     /// Set whether the supply is below the voltage detector's threshold.
     /// Detection occurs during subsequent advancement of emulated time.
     pub const fn set_voltage_low(&mut self, below_threshold: bool) {

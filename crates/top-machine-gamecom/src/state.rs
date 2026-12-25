@@ -173,7 +173,7 @@ macro_rules! instances {
             BOARD_VERSION
         );
         $visit!(cpu, Snapshot, [1, 0, 0, 0], Sm85::CHUNK, Sm85::VERSION);
-        $visit!(registers, RegisterFile, [2, 0, 0, 0], *b"GCMC", 1_u16);
+        $visit!(registers, RegisterFile, [2, 0, 0, 0], *b"GCMC", 2_u16);
         $visit!(inputs, Inputs, [4, 0, 0, 0], *b"GCIN", 1_u16);
         $visit!(path, PathScalars, [6, 0, 0, 0], *b"GCAV", 1_u16);
     };

@@ -19,6 +19,7 @@
 
 use top_agb_ppu::AgbPpu;
 use top_state::{MemBlock, Stateful};
+use top_time::civil::ClockAct;
 
 use super::{
     GbaCut,
@@ -152,6 +153,16 @@ impl Slot {
 
     pub(super) fn rtc_at(&self, at: GbaCut) -> Option<RtcSeed> {
         self.1.as_ref().map(|rtc| rtc.now(at))
+    }
+
+    pub(super) fn change_clock(&mut self, at: GbaCut, act: ClockAct) -> bool {
+        match &mut self.1 {
+            Some(rtc) => {
+                rtc.change(at, act);
+                true
+            }
+            None => false,
+        }
     }
 
     pub(super) fn scalars(&self) -> CartScalars {
