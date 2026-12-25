@@ -618,7 +618,7 @@ pub(crate) fn field_finished(outcome: &RunOutcome) -> bool {
     }
 }
 
-fn field_period(rate: top_host_api::Ratio) -> Duration {
+pub(crate) fn field_period(rate: top_host_api::Ratio) -> Duration {
     Duration::from_nanos(
         (u128::from(rate.denominator.get()) * 1_000_000_000)
             .checked_div(u128::from(rate.numerator))
