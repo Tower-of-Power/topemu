@@ -45,6 +45,8 @@ one plan take numbers from the sub-range of their own component.
 | U-3500..U-3699 | Issue wave of 2026-12-23: one block per issue, handed out by the architecture guardian | — | any | Pull requests of the wave add no row here; a block is named in the pull request that uses it |
 | U-3700..U-3704 | Written power-on state, Atari Jaguar | #1919 | jag | |
 | U-3705..U-3899 | Issue wave of 2026-12-23: one block per issue, handed out by the architecture guardian | — | any | Pull requests of the wave add no row here; a block is named in the pull request that uses it |
+| U-3900..U-3959 | NES / Famicom boards added after M-NES, second block | #2131 | nes | second block of #2131, used when the first one is full |
+| U-3960..U-3969 | Neo Geo, LSPC2 PAL mode | #975 | neogeo | a question an older file already asks is updated in that file |
 | U-4000..U-5499 | Planned systems, research wave of 2026-12-23: one block per system, handed out by the architecture guardian | — | any | ColecoVision U-4000..U-4059; Channel F U-4060..U-4119; Virtual Boy U-4120..U-4179; Odyssey² U-4180..U-4239; Odyssey U-4240..U-4299; Intellivision U-4300..U-4359; WonderSwan U-4360..U-4419; Game.com U-4420..U-4479; PlayStation U-4500..U-4599; CD-i U-4600..U-4699; FM Towns Marty U-4700..U-4799; Saturn U-4800..U-4899; Amiga CD32 U-4900..U-4999; Pippin U-5000..U-5099; Nintendo 64 U-5100..U-5199; Dreamcast U-5200..U-5299; N-Gage U-5300..U-5399; Zeebo U-5400..U-5499. Pull requests of the wave add no row here. |
 
 ## Notes
