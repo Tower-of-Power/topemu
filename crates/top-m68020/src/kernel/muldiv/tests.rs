@@ -1,18 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{Div, div_l, div_w, mul_l, mul_w};
+use super::{Div, div_l, div_w, mul_l, mul_w, pack_div_w};
 use crate::state::{CCR_C as C, CCR_N as N, CCR_V as V, CCR_X as X, CCR_Z as Z};
+
+#[test]
+fn pack_div_w_places_remainder_above_quotient() {
+    assert_eq!(pack_div_w(0x1234, 0x5678), 0x5678_1234);
+    assert_eq!(pack_div_w(0xffff_1234, 0xabcd_5678), 0x5678_1234);
+    assert_eq!(pack_div_w(0, 0), 0);
+}
 
 #[test]
 fn word_products_use_all_32_bits_for_result_and_flags() {
     for (src, dst, signed, product, flags) in [
         (0, 0xffff, false, 0, X | Z),
+        (0xffff, 0, false, 0, X | Z),
+        (1, 0xffff, false, 0x0000_ffff, X),
         (0xffff, 0xffff, false, 0xfffe_0001, X | N),
+        (0, 0x8000, true, 0, X | Z),
         (0xffff, 2, true, 0xffff_fffe, X | N),
+        (0x8000, 1, true, 0xffff_8000, X | N),
+        (0x8000, 0xffff, true, 0x0000_8000, X),
+        (0x7fff, 0x7fff, true, 0x3fff_0001, X),
         (0x8000, 0x8000, true, 0x4000_0000, X),
     ] {
         assert_eq!(mul_w(src, dst, signed, X | N | Z | V | C), (product, flags));
     }
+    assert_eq!(mul_w(0x8000, 0x8000, true, 0), (0x4000_0000, 0));
 }
 
 #[test]
@@ -52,9 +66,13 @@ fn word_division_uses_quotient_width_and_dividend_remainder_sign() {
     for (dividend, divisor, signed, expected) in [
         (3, 5, false, ok(0, 3, Z | X)),
         (0x0001_fffe, 2, false, ok(0xffff, 0, N | X)),
+        (0xfffe_0001, 0xffff, false, ok(0xffff, 0, N | X)),
         (0xffff_fff9, 3, true, ok(0xfffe, 0xffff, N | X)),
         (7, 0xfffd, true, ok(0xfffe, 1, N | X)),
         (0xffff_8000, 1, true, ok(0x8000, 0, N | X)),
+        (0x0000_7fff, 1, true, ok(0x7fff, 0, X)),
+        (0xffff_ffff, 0xffff, true, ok(1, 0, X)),
+        (0, 0xffff, true, ok(0, 0, Z | X)),
     ] {
         assert_eq!(
             div_w(dividend, divisor, signed, X | N | Z | V | C),
@@ -67,8 +85,10 @@ fn word_division_uses_quotient_width_and_dividend_remainder_sign() {
 fn word_divide_by_zero_bit_patterns_match_68020_profile() {
     for (dividend, signed, expected) in [
         (0x8000_0001, true, zero(X | Z)),
+        (0, true, zero(X | Z)),
         (0x8000_0001, false, zero(X | N | V)),
         (0x0000_0001, false, zero(X | Z | V)),
+        (0, false, zero(X | Z | V)),
         (0x0001_0000, false, zero(X | V)),
     ] {
         assert_eq!(div_w(dividend, 0, signed, X | N | Z | V | C), expected);
@@ -79,10 +99,14 @@ fn word_divide_by_zero_bit_patterns_match_68020_profile() {
 fn word_quotient_overflow_bit_patterns_match_68020_profile() {
     for (dividend, divisor, signed, expected) in [
         (0x8000_0000, 1, false, overflow(X | V | N)),
+        (0xffff_ffff, 0xffff, false, overflow(X | V | N)),
         (0x0001_0000, 1, false, overflow(X | V)),
         (0x0000_8000, 1, true, overflow(X | V | Z)),
+        (0xffff_8000, 0xffff, true, overflow(X | V | Z)),
+        (0x0000_807f, 1, true, overflow(X | V)),
         (0x0000_8080, 1, true, overflow(X | V | N)),
         (0x0001_0000, 1, true, overflow(X | V)),
+        (0x8000_0000, 1, true, overflow(X | V)),
         (0x8000_0000, 0xffff, true, overflow(X | V)),
     ] {
         assert_eq!(div_w(dividend, divisor, signed, X | N | Z | C), expected);
