@@ -148,9 +148,9 @@ Checked per #1199 to confirm whether it shares a model with cross-system cables:
 | # | Gap | Scope | Exact site in repository | Why it blocks cross-system links |
 | --- | --- | --- | --- | --- |
 | G1 | **Equal-clock gate (T5)** | **Any cross-family cable** | `crates/top-workbench/src/bench/linked.rs:193-199` | Refuses any cable whose seat clocks differ in `rate()` or `phase()` with `CableError::UnequalClocks`. |
-| G2 | **Single-integer cable clock** | **Any cross-family cable** | `crates/top-workbench/src/bench/linked.rs:39-67`, `123-157`, `321-355`, `611-656`; `cable.rs:43-66` | `Link::run`, `Place::{done, given, placed}`, `Drive::at`, `Arrival::at`, `Cable::{latency, slice, deadline, settle}` are all untyped `u64` ticks assuming `1 seat edge == 1 cable tick` (`from + (time.edge - start.edge)` and `start.edge + (goal - from)`). |
+| G2 | **Single-integer cable clock** | **Any cross-family cable** | `crates/top-workbench/src/bench/linked.rs:39-75`, `123-157`, `321-355`, `611-656`; `cable.rs:43-66` | `Link::run`, `Place::{done, given, placed}`, `Drive::at` (`:69-75`, used at `:150`, `:340`), `Arrival::at`, `Cable::{latency, slice, deadline, settle}` are all untyped `u64` ticks assuming `1 seat edge == 1 cable tick` (`from + (time.edge - start.edge)` and `start.edge + (goal - from)`). |
 | G3 | **Equal-place save validation & hold/release (H4)** | **Any cross-family cable** | `crates/top-workbench/src/bench.rs:689-717`; `bench/linked.rs:696-733` | `release_at` shifts every seat of a component by the same integer `waited: u64` ticks; `check_cables` asserts `place(seat) == place(&link.seats[0])` (identical `ticks` and `held`). |
-| G4 | **No `TurnBound::Until` on `FieldSeat` or single-console sessions** | **Any cross-family cable** (per-session adapter) | `crates/top-runtime/src/bench/seat.rs:270-272`; `crates/top-session/src/ngp.rs` | `FieldSeat::turn` rejects `TurnBound::Until` with `SeatFault::Contract` and returns `None` from `link_end`. Each participating family needs a sub-field `advance_to(target)` + `LinkEnd` adapter (following `gb_phone.rs`). |
+| G4 | **No `TurnBound::Until` on `FieldSeat` or single-console sessions** | **Any cross-family cable** (per-session adapter) | `crates/top-runtime/src/bench/seat.rs:270-272`; no `link_end` adapter in `crates/top-session/src/ngp.rs` | `FieldSeat::turn` rejects `TurnBound::Until` with `SeatFault::Contract` and returns `None` from `link_end`. Each participating family needs a sub-field `advance_to(target)` + `LinkEnd` adapter (following `gb_phone.rs`). |
 | G5a | **NGP SIO0 endpoint (#1194)** | **NGP–DC only** (also NGP–NGP #310) | `crates/top-core/src/ngp/mcu/serial.rs:2-3` | NGP SIO0 is disconnected TX-only with provisional CTS0 high. |
 | G5b | **Dreamcast SCIF board wiring (`BRD-09`)** | **NGP–DC only** | `crates/top-dc/src/lib.rs`, `crates/top-machine-dc/src/lib.rs` | `top-sh7750::scif` is implemented and tested, but `top-dc` / `top-machine-dc` do not instantiate or expose it yet (**paused by owner**). |
 | G5c | **GameCube core + SI controller + GBA JOY Bus wire adapter** | **GBA–GC only** | Missing GameCube family; `crates/top-gba/src/sio.rs:183-212` | No GameCube crate exists; GBA JOY Bus needs a bench-facing `LinkEnd` adapter and `U-3401` / `U-2679` tolerances. |
@@ -216,6 +216,13 @@ Checked per #1199 to confirm whether it shares a model with cross-system cables:
    - Add an optional `SliceSeat` (or extend `FieldSeat` with a `TurnBound::Until` delegate) in `top-runtime/src/bench/` following the `gb_phone.rs` pattern, and change `stage.rs:423` to call `Bench::power_on_with` when fittings are supplied.
    - Do **not** alter `top-core`'s kernel, `top-time`, or any existing single-system savestate format.
 
+**Contract details to pin when turning this draft into an ADR** (surfaced by review of PR #4354):
+- **Fast-seat-ahead arrival strictness:** ensure each arrival is strictly ahead of the *receiver's* already-reached edge (not only the component minimum `front`), and include a test where a fast seat runs exactly to `limit_instant` while an arrival ceiling lands on that same edge.
+- **Exact `L >= 1` seat-tick predicate:** state the check at `power_on_with` explicitly (for every seat `j`, `first_edge_at_or_after(at_ticks(first_tick(now) + L))` strictly advances `now`'s edge on seat `j`). Note that a 1-tick UART cable at `MODULE_CLOCK` (`49.875 MHz`) would *fail* for NGP (`12.288 MHz`), so `L` must represent a real byte/bit latency (not `1`).
+- **Cable-clock anchor:** define the cable grid's anchor explicitly (power-on instant, phase `0`).
+- **Horizon / `Option` mapping:** `first_tick` and `first_edge_at_or_after` return `Option`; state the error mapping (`BenchError::Horizon` / `SeatFault::BadCut`).
+- **Same-tick same-end dedup and cross-cable tie-break:** state that the bench deduplicates multiple drives landing on the same `(cable_tick, end)` (last-write-wins) before calling `Cable::settle`, and applies the same `(cable_idx, end_idx)` tie-break to cross-cable deliveries at a single receiver edge.
+
 ### 3.2 First pair to build
 
 **Build a synthetic unequal-grid pair first** (in `top-workbench` and `top-runtime` tests), **not** Dreamcast or GameCube.
@@ -279,8 +286,8 @@ New unknowns filed by this research (in the ADR-0040 bench range, `U-3400..U-341
 | [3] | Marcus Comstedt, *Dreamcast Programming — PC Serial Adaptor* (2004-10-31), <http://mc.pp.se/dc/serifc.html>, cited in [ngp-dreamcast-link.md](ngp-dreamcast-link.md) [C1] | `single-source` |
 | [4] | Community capture notes (`docs/PROTOCOL.md`), cited in [ngp-dreamcast-link.md](ngp-dreamcast-link.md) [P1] (disassembly listing not used) | `single-source` |
 | [5] | Renesas, *SH7750, SH7750S, SH7750R Group User's Manual: Hardware*, ch. 16 (SCIF), reflected in `crates/top-sh7750/src/scif.rs:1-110` | `official` |
-| [6] | Nintendo, *DOL-011* cable overview & official pinout/power notes; `AGB-06-0001-002B6` pp. 137–154 (referenced in `crates/top-gba/src/sio.rs:248-250`) | `official` |
-| [7] | GBATEK, *GBA Communication Ports — SIO JOY Bus Mode*, <https://problemkaputt.de/gbatek.htm#gbacommunicationports> (also cited in `crates/top-gba/src/sio.rs:235-236`) | `single-source` / `consensus` with [6] on pin roles |
+| [6] | Nintendo, *DOL-011* cable overview & official pinout/power notes; `AGB-06-0001-002B6` pp. 137–154 (referenced in `crates/top-gba/src/sio.rs:252-253`) | `official` |
+| [7] | GBATEK, *GBA Communication Ports — SIO JOY Bus Mode*, <https://problemkaputt.de/gbatek.htm#gbacommunicationports> (also cited in `crates/top-gba/src/sio.rs:241-242`) | `single-source` / `consensus` with [6] on pin roles |
 | [8] | N64brew / GameCube Joybus protocol documentation, <https://n64brew.dev/wiki/Joybus_Protocol> (4 µs nominal cell, 1/3 µs asymmetric PWM, 3 µs host stop bit, 250 kbit/s) | `consensus` |
 | [9] | `crates/top-gba/src/sio.rs:183-212` (JOY Bus registers, `JOYCNT`, `JOYSTAT`, `0xFF`/`0x00`/`0x14`/`0x15` commands) | `official` / `consensus` |
 | [10] | Rodrigo Copetti, *GameCube Architecture*, controller/JOY Bus overview | `consensus` (secondary) |
