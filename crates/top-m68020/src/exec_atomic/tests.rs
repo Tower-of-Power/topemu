@@ -219,7 +219,7 @@ fn chk2_and_cmp2_handle_signed_and_address_register_bounds() {
     );
     assert_eq!(regs.sr & C, C);
 
-    let cmp_a0 = BoundsCheck {
+    let addr_check = BoundsCheck {
         register: GeneralRegister {
             address: true,
             number: 0,
@@ -227,9 +227,13 @@ fn chk2_and_cmp2_handle_signed_and_address_register_bounds() {
         trap: false,
     };
     regs.a[0] = 0xFFFF_FFFC; // -4 in 32-bit, inside [-5, 5]
-    execute_chk2_cmp2(Size::Byte, cmp_a0, Effective::Memory(0), &mut regs, |a| {
-        mem[a as usize]
-    })
+    execute_chk2_cmp2(
+        Size::Byte,
+        addr_check,
+        Effective::Memory(0),
+        &mut regs,
+        |a| mem[a as usize],
+    )
     .unwrap();
     assert_eq!(regs.sr & (Z | C), 0);
 }
