@@ -120,6 +120,9 @@ impl NeoGeoEntry {
 pub struct CartridgeDetails {
     pub xband: bool,
     pub sgb_enhanced: bool,
+    /// A Jaguar cartridge image without its boot header. The same game often
+    /// has a whole image beside it, with the same title.
+    pub no_boot_header: bool,
     pub recent_only: bool,
     pub missing: bool,
     /// The title is in the build and has no file (ADR-0066 rule B2). The
@@ -150,6 +153,20 @@ pub struct CartridgeDetails {
     pub publisher: Option<String>,
     pub year: Option<u16>,
     pub neogeo: Option<NeoGeoEntry>,
+}
+
+impl CartridgeDetails {
+    /// The badge for what sets this image apart from others of its system.
+    #[must_use]
+    pub fn flag_badge(&self) -> Option<String> {
+        if self.sgb_enhanced {
+            Some(t!("library-badge-sgb-enhanced"))
+        } else if self.no_boot_header {
+            Some(t!("library-badge-no-boot-header"))
+        } else {
+            None
+        }
+    }
 }
 
 /// A slot of the machine that takes a medium beside the game (ADR-0066 rule
@@ -3112,6 +3129,10 @@ fn describe_row(
             description.push(' ');
             description.push_str(&t!("library-row-sgb-enhanced"));
         }
+        if game.details.no_boot_header {
+            description.push(' ');
+            description.push_str(&t!("library-row-no-boot-header"));
+        }
         for (label, value) in [
             ("library-field-header-name", distinct_header_name(game)),
             ("library-field-archive", game.details.archive.as_deref()),
@@ -3194,16 +3215,13 @@ fn paint_cells(
             _ => {}
         }
         let mut cell = cell;
-        let sgb_badge = game
-            .details
-            .sgb_enhanced
-            .then(|| t!("library-badge-sgb-enhanced"));
+        let flag = game.details.flag_badge();
         let badge = if game.details.xband {
             Some(("XBAND", Tone::Neutral))
         } else if let Some(disc) = &game.details.disc {
             Some((disc.label, Tone::Accent))
         } else {
-            sgb_badge.as_deref().map(|label| (label, Tone::Accent))
+            flag.as_deref().map(|label| (label, Tone::Accent))
         };
         if column == Column::Title
             && let Some((label, tone)) = badge

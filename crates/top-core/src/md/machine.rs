@@ -4,7 +4,7 @@ pub use super::chips::MdOutput;
 use super::pbc::{self, Media};
 use alloc::{boxed::Box, sync::Arc};
 use core::num::NonZeroU64;
-pub use file::MdFileTools;
+pub use file::{MdFileTools, MdMedium, MdMediumRole};
 pub use top_md::board::cartridge_ticks_per_ms;
 pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHackDefaults, VideoHacks};
 
@@ -1055,6 +1055,10 @@ impl MdMachine {
 
     pub(crate) fn content_hash(&self) -> [u8; 32] {
         self.config.file().content_hash()
+    }
+
+    pub(crate) fn mounted_media(&self) -> alloc::vec::Vec<MdMedium> {
+        self.config.file().mounted_media()
     }
 
     pub(crate) fn md_board(&self) -> Board {

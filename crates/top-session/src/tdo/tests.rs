@@ -575,7 +575,7 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
         TDO_OPEN_FIRMWARE_CLAIM_REFUSAL
     );
 
-    // Each machine-altering option (Fast CD, ARM overclock, Fast CEL) carries its own
+    // Each machine-altering option (Fast CD, ARM overclock, Fast CEL, Play) carries its own
     // distinct refusal reason on live sessions across Hardcore/Ranked/Verify — including
     // Fast CEL at tick 0 with zero CEL draws.
     let cases = [
@@ -599,6 +599,12 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
             TDO_FAST_CEL_CLAIM_REFUSAL,
             TDO_CEL_SPEED_KEY,
             "fast",
+        ),
+        (
+            stock_cfg.with_execution(TdoExecutionProfile::Play),
+            TDO_PLAY_PROFILE_CLAIM_REFUSAL,
+            TDO_EXECUTION_KEY,
+            "play",
         ),
     ];
 
@@ -631,7 +637,7 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
         }
     }
 
-    // Turning all three options off yields no MachineAltering enhancement class.
+    // Turning all four options off yields no MachineAltering enhancement class.
     let plain = boot(0, None, None, 20);
     let plain_report = plain.integrity();
     assert!(
