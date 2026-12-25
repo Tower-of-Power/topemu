@@ -295,3 +295,99 @@ fn a_state_load_keeps_the_rules_and_drops_the_step() {
         StopDetail::Instruction { pc: SUB_START + 2 }
     );
 }
+
+#[test]
+fn memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
+    use top_host_api::{
+        MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchSignedness,
+        MemorySearchWidth, ResetKind,
+    };
+
+    fn check_cleared(
+        s: &mut NativeSession<MdCd>,
+        request: MemorySearchRequest,
+        action: impl FnOnce(&mut NativeSession<MdCd>),
+    ) {
+        s.probe().unwrap().memory_search_start(request).unwrap();
+        action(s);
+        assert_eq!(
+            s.probe().unwrap().memory_search_page(0, 1),
+            Err(DebugError::Unavailable)
+        );
+    }
+
+    let mut session = session();
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.searchable_spaces(),
+        [
+            WORD_RAM_SPACE,
+            WORK_RAM_SPACE,
+            Z80_RAM_SPACE,
+            PRG_RAM_SPACE,
+            CD_BRAM_SPACE,
+        ]
+    );
+    assert_eq!(probe.editable_spaces(), [WORD_RAM_SPACE]);
+    for space in probe.searchable_spaces() {
+        let mut byte = [0];
+        probe.peek(space, 0, &mut byte).unwrap();
+    }
+    assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
+    let request = MemorySearchRequest {
+        space: PRG_RAM_SPACE,
+        address: 0x2000,
+        len: 0x10,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Big,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    let bad = MemorySearchRequest {
+        space: M68K_SPACE,
+        ..request
+    };
+    assert_eq!(
+        probe.memory_search_start(bad),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(probe.memory_search_start(request).unwrap().total, 16);
+    assert!(!probe.armed());
+
+    assert!(run(&mut session).is_none());
+    let probe = session.probe().unwrap();
+    let refined = probe
+        .memory_search_refine(MemorySearchRefinement::Changed)
+        .unwrap();
+    assert_eq!(refined.total, 1);
+    let page = probe.memory_search_page(0, 8).unwrap();
+    assert_eq!((page.rows[0].address, page.rows[0].value), (0x2000, 0x5a));
+    let mut byte = [0];
+    probe.peek(PRG_RAM_SPACE, 0x2000, &mut byte).unwrap();
+    assert_eq!(byte, [0x5a]);
+    assert_eq!(
+        probe.freeze_memory_search_result(&refined.revision, 0x2000),
+        Err(DebugError::Unsupported)
+    );
+    probe.memory_search_clear().unwrap();
+    assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
+
+    let slot = session.save_slot("search").unwrap();
+    check_cleared(&mut session, request, |s| {
+        s.load_slot(&slot).unwrap();
+    });
+    assert!(session.configure_rewind(64 << 20, 10));
+    assert!(run(&mut session).is_none());
+    session.capture_rewind().unwrap().unwrap();
+    assert!(run(&mut session).is_none());
+    check_cleared(&mut session, request, |s| s.rewind(1).unwrap());
+    check_cleared(&mut session, request, |s| {
+        s.set_integrity_mode(true).unwrap();
+        assert!(s.probe().is_none());
+        assert_eq!(Probe::memory_search_page(s, 0, 1), Err(DebugError::Refused));
+        s.set_integrity_mode(false).unwrap();
+    });
+    check_cleared(&mut session, request, |s| s.reset(ResetKind::Soft).unwrap());
+}
