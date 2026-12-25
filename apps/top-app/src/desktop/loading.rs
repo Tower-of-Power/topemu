@@ -22,7 +22,7 @@ use std::{
 };
 
 use top_content::{Locator, Source};
-use top_runtime::{Clock as _, config::Config, input::InputProvider};
+use top_runtime::{Clock as _, attachment::Attachment, config::Config, input::InputProvider};
 use top_ui::game_list::GameId;
 
 use super::Desktop;
@@ -41,6 +41,9 @@ type WorkResult = std::result::Result<Prepared, launch::Refusal>;
 enum Prepared {
     Game(Box<launch::Staged>),
     Mode1Edit(launch::mode1::Edit),
+    /// Attached media that moved, with the place each is in now, and the
+    /// refusal that made the worker look for them.
+    AttachedMoved(Box<launch::Refusal>, Vec<Attachment>),
 }
 
 /// What the player sees while a launch is prepared.
@@ -191,6 +194,31 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .or_else(|| self.starting_two.as_ref().map(|two| &two.pending))
     }
 
+    /// Attached media were found in another place: remember it and start again
+    /// under the same indicator.
+    fn attached_moved(
+        &mut self,
+        load: Load,
+        refusal: launch::Refusal,
+        moved: &[Attachment],
+    ) -> io::Result<()> {
+        let key = refusal.key.clone().unwrap_or_default();
+        let stored = self.edit_attached(|config| {
+            let mut changed = false;
+            for attachment in moved {
+                changed |= attachment.store(config, &key);
+            }
+            changed
+        })?;
+        // The place that just failed is not tried again.
+        if !stored {
+            return self.finish_open(Err(refusal));
+        }
+        self.loading = Some(load);
+        self.restart_load("attached_moved", Problem::settings_changed);
+        Ok(())
+    }
+
     /// Settings or data folders that preparation read changed under a queued
     /// launch. A plain Open starts again with the new ones, keeping its
     /// indicator; any other request says it was not started.
@@ -322,6 +350,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.xband_file_picker = None;
         self.tape_picker = None;
         self.patch_file = None;
+        self.attach.forget_start();
     }
 
     pub(super) fn begin_game_picker(&mut self) {
@@ -396,6 +425,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let owned = locator.clone();
         let entry = self.library.declared(&locator).cloned();
         let reopen = xband_game.clone();
+        let candidates = self.attached_candidates();
         let queued = trace.step("prepare_queue_wait");
         self.log_launch(format_args!("Launch requested: {locator}"));
         let started = Load::start(
@@ -407,14 +437,25 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 drop(queued);
                 let fallback = fallback.as_ref().map(|(key, files)| (key.as_str(), files));
                 let _prepare = trace.step("prepare_total");
-                let mut staged = launch::stage_located(
+                let staged = launch::stage_located(
                     &config,
                     &folders,
                     &owned,
                     entry.as_ref(),
                     fallback,
                     &trace,
-                )?;
+                );
+                let mut staged = match staged {
+                    Ok(staged) => staged,
+                    Err(refusal) => {
+                        let _search = trace.step("attached_search");
+                        let moved = crate::attached::search(&refusal, &candidates);
+                        if moved.is_empty() {
+                            return Err(refusal);
+                        }
+                        return Ok(Prepared::AttachedMoved(Box::new(refusal), moved));
+                    }
+                };
                 if let Some(game) = xband_game {
                     staged.insert_xband(&config, &folders, &game)?;
                     return Ok(Prepared::Game(Box::new(staged)));
@@ -647,6 +688,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     }
                 }
                 Ok(())
+            }
+            Ok(Prepared::AttachedMoved(refusal, moved)) => {
+                self.attached_moved(load, *refusal, &moved)
             }
             Err(error) => self.finish_open(Err(error)),
         };

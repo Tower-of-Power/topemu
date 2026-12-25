@@ -214,6 +214,9 @@ impl Stateful for Machine {
             if let Some(flash) = &bsx.flash {
                 f(flash);
             }
+            if let Some(clock) = &bsx.clock {
+                f(clock);
+            }
         }
         if let Some(st) = &self.sufami_turbo {
             if let Some(sram) = st.slot_a.as_ref().and_then(|slot| slot.sram.as_ref()) {
@@ -260,6 +263,9 @@ impl Stateful for Machine {
             f(&mut bsx.psram);
             if let Some(flash) = &mut bsx.flash {
                 f(flash);
+            }
+            if let Some(clock) = &mut bsx.clock {
+                f(clock);
             }
         }
         if let Some(st) = &mut self.sufami_turbo {
@@ -2542,26 +2548,16 @@ impl Machine {
                         .unwrap_or_default()
                         .to_le_bytes(),
                 )
-                .chain_update(id.clock_seed.utc_seconds.to_le_bytes());
+                .chain_update(BSX_CLOCK_IDENTITY);
         }
         if let Some(st) = &self.sufami_turbo {
             hasher = hash_sufami_turbo(hasher, st);
         }
-        if let Some(policy) = self.rtc_boot {
-            hasher.update(b"RTC");
-            match policy {
-                RtcBootPolicy::FactoryCold => hasher.update([0]),
-                RtcBootPolicy::FixedEpoch => hasher.update([1]),
-                RtcBootPolicy::ExplicitSeed {
-                    record,
-                    offline_elapsed_secs,
-                } => {
-                    hasher.update([2, record.version, record.chip as u8]);
-                    hasher.update(record.nibbles);
-                    hasher.update(record.subsecond_ticks.to_le_bytes());
-                    hasher.update(offline_elapsed_secs.to_le_bytes());
-                }
-            }
+        if self.rtc_boot.is_some() {
+            // The byte used to say how the clock was started, which is not
+            // identity (ADR-0069 S6). 0 was a clock as shipped. Drop it with the
+            // next behaviour epoch, and `BSX_CLOCK_IDENTITY` too.
+            hasher.update(b"RTC\0");
         }
         if let Some(msu1) = &self.msu1 {
             let manifest = msu1.manifest();
@@ -2600,6 +2596,10 @@ impl Machine {
         identity
     }
 }
+
+/// Where the start date of the BS-X receiver used to stand in the identities.
+/// Its default was zero. The state holds the date (ADR-0069 S6).
+const BSX_CLOCK_IDENTITY: [u8; 8] = [0; 8];
 
 // ARMv3 bridge revision, console-master clock profile.
 const ST018_WIRING: [u8; 2] = [1, 0];
@@ -2692,7 +2692,6 @@ impl FileConfig {
                         entry.reset_vector.to_le_bytes(),
                     )
                 });
-            let seed = id.clock_seed.utc_seconds.to_le_bytes();
             bsx_wire = Some([
                 u8::from(id.base_stock),
                 id.pack_kind.identity(),
@@ -2702,14 +2701,15 @@ impl FileConfig {
                 direct_target,
                 direct_vec[0],
                 direct_vec[1],
-                seed[0],
-                seed[1],
-                seed[2],
-                seed[3],
-                seed[4],
-                seed[5],
-                seed[6],
-                seed[7],
+                // BSX_CLOCK_IDENTITY
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
                 role_digest[0],
                 role_digest[1],
                 role_digest[2],

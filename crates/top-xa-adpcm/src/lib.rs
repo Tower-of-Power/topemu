@@ -5,8 +5,8 @@
 //!
 //! Every system that plays CD-ROM XA audio sectors: CD-i players and the
 //! `PlayStation` among them. The crate has no knowledge of any of them: it
-//! takes one 128-byte sound group and returns samples. No machine uses it
-//! yet.
+//! takes one 128-byte sound group and returns samples. Used by `top-cdic`,
+//! `top-machine-cdi` and `top-psx-cdc`.
 //!
 //! ## Overview
 //!

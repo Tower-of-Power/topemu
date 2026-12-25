@@ -383,7 +383,8 @@ player saves, and the state from a minute ago names a card that no longer exists
 - **T5. A detached medium can be kept.** The command *Keep these saves* writes
   the working image to the file, after a backup, and attaches it again. Today a
   detached session can only lose its progress or export it. It is a host command
-  outside a claim, and it changes nothing in the machine.
+  and changes nothing in the machine, so an integrity claim does not refuse it.
+  A sealed session does (C6).
 - **T6. The cost.** The set of blocks is fixed when a machine is built (ADR-0003
   §2.3). So a family has one block for each socket that its start can fill, and
   the length of the empty ones counts too: 1 MiB for eight Dreamcast units.
@@ -795,12 +796,23 @@ no longer reach their file, and why (#4220).
 The PlayStation is the first family that declares its saves (#4231) and the first
 with units that go in and out during play (#4281): two games share a card, a state
 with other cards is refused, and the runtime imports and exports the raw form.
-Step 8 lacks its desktop part: the choice of the card for a slot (U7), the titles,
-and the commands for import and export.
+The desktop part of step 8 is one list of slots in two places: the Saves tab of a
+library game, and a window over the running one, where a change goes to the console
+at once (U7, U9). A file to import or export is the raw form. Not there yet: to
+delete, copy or move a single save on a card, the write-protect switch, and the
+offer of T3 to put the right card in.
 
-**Next step.** The desktop part of step 8, then 6, with *Keep these saves*: until
-it exists the message can only advise a saved state. Step 10b of ADR-0066 has the
-`Insert` it waited for. Step 5 belongs to the thread of the WonderSwan.
+The runtime part of step 6 has the factory reset of one medium and the command of
+*Keep these saves*. The Game.com's extended RAM is the first console memory, one file
+for each model. Its first image is `Fill(0)`, what the machine has at power-on, so
+the function for a `Generated` first image comes with the first family that needs
+one. A Game.com file of a wrong size refuses the start. The offer of B4 to start
+without it is not there yet for any family.
+
+**Next step.** The desktop part of step 6: start the Game.com with its file, and the
+two actions for the player. Until then the message can only advise a saved state.
+Step 10b of ADR-0066 has the `Insert` it waited for. Step 5 belongs to the thread of
+the WonderSwan.
 
 ## 5. Consequences
 

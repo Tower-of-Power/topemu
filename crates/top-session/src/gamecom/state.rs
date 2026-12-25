@@ -14,6 +14,7 @@ use crate::{
     HostedRewindPicture, RewindCapture, RewindResult,
     history::History,
     hosted_rewind::StoredPicture,
+    save_set::Lineage,
     state::{encode_slot, file_error, positional_error, thumbnail},
 };
 
@@ -126,6 +127,10 @@ impl GamecomSession {
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
         }
         self.restored(None);
+        self.restored_extended_ram(match context {
+            StateContext::SameInstance => Lineage::Retained,
+            _ => Lineage::Foreign,
+        });
         Ok(())
     }
 

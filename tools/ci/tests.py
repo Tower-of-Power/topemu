@@ -3,6 +3,8 @@
 """Helpers for the test jobs of `.github/workflows/ci.yml`.
 
     filter blocking|quarantine   print the cargo-nextest filter of a job
+    shards <list.json>           print how many shards the listed tests need, and
+                                 to stderr the number of tests per crate
     report <junit.xml>           print a Markdown summary: failures, and the
                                  tests that skipped themselves
 
@@ -11,6 +13,7 @@ so such a test counts as passed. By convention it prints a line that contains
 "skip" or "unset"; `report` lists them, so a missing file is visible.
 """
 
+import json
 from pathlib import Path
 import re
 import sys
@@ -20,6 +23,8 @@ LIST = Path(__file__).with_name("quarantine.txt")
 #: Tests with their own `main` function. cargo-nextest cannot list them, and
 #: the build job runs them with `cargo test`.
 OWN_MAIN = ("top-gfx-sdl::conformance", "top-platform-sdl::dummy")
+#: The full suite has about 17500 tests and fills six shards.
+SHARD, SHARDS = 3000, 6
 SKIPPED = re.compile(r"^.*\b(?:skip(?:s|ped|ping)?|unset)\b.*$", re.I | re.M)
 
 
@@ -48,6 +53,20 @@ def filter_for(kind, rows):
     return f"not ({own_main})" + (f" and not ({held})" if held else "")
 
 
+def count(listing):
+    """Tests per crate that the filter of `cargo nextest list --message-format json` keeps."""
+    counts = {}
+    for suite in listing["rust-suites"].values():
+        kept = sum(test["filter-match"]["status"] == "matches" for test in suite["testcases"].values())
+        if kept:
+            counts[suite["package-name"]] = counts.get(suite["package-name"], 0) + kept
+    return counts
+
+
+def shards(total):
+    return max(1, min(SHARDS, -(-total // SHARD)))
+
+
 def report(xml):
     passed, failed, skipped = 0, [], []
     for case in ET.fromstring(xml).iter("testcase"):
@@ -73,6 +92,12 @@ def report(xml):
 def main(args):
     if len(args) == 2 and args[0] == "filter":
         print(filter_for(args[1], quarantine(LIST.read_text(encoding="utf-8"))))
+    elif len(args) == 2 and args[0] == "shards":
+        counts = count(json.loads(Path(args[1]).read_text(encoding="utf-8")))
+        total = sum(counts.values())
+        print(shards(total))
+        rows = ", ".join(f"`{crate}` {n}" for crate, n in sorted(counts.items(), key=lambda row: (-row[1], row[0])))
+        print(f"Blocking tests: {total}, shards: {shards(total)}. {rows}", file=sys.stderr)
     elif len(args) == 2 and args[0] == "report":
         print(report(Path(args[1]).read_text(encoding="utf-8")))
     else:
