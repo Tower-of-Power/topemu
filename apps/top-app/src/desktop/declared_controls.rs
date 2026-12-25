@@ -62,7 +62,7 @@ pub(super) struct Scope {
     /// The game runs, so its ports hold what is plugged in now.
     running: bool,
     /// Some devices keep the controls from before, on the page from before.
-    mixed: bool,
+    pub(super) mixed: bool,
     /// The rows from before of a mixed page, which some defaults follow: those
     /// for every game, and those in effect.
     older: [Vec<Binding>; 2],

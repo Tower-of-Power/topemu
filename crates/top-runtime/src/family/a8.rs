@@ -9,7 +9,7 @@ use top_session::a8::{
     A8_EMPTY, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, CONSOLE, JOYSTICK, LIGHT_GUN, PADDLES,
 };
 
-use crate::input::{AxisBinding, AxisSource, Button, Control, HOST_BUTTONS, HostSource};
+use crate::input::{AxisBinding, AxisSource, Binding, Button, Control, HOST_BUTTONS, HostSource};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 

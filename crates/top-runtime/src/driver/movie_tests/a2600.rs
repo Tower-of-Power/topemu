@@ -431,7 +431,7 @@ fn older_and_declared_paddle_recordings_of_the_same_moves_reach_the_same_state()
             for (turn, (resistance, fire)) in samples.into_iter().enumerate() {
                 for (port, unit) in (0_u32..).zip(controllers) {
                     let kind = if unit == Joystick {
-                        HostEventKind::Joypad {
+                        HostEventKind::Pad {
                             port,
                             buttons: 1 << (4 + turn),
                         }

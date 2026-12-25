@@ -160,7 +160,9 @@ mod tests {
     };
 
     use top_core::a2600::{Config, Controller};
-    use top_host_api::{CoreSession as _, DeviceInput, HostEventKind, Time, TrackballInput};
+    use top_host_api::{
+        CoreSession as _, DeviceInput, HostEventKind, PortSet as _, Time, TrackballInput,
+    };
     use top_session::{A2600Session, A2600Settings};
 
     use super::*;
@@ -194,7 +196,7 @@ mod tests {
             for device in port.devices {
                 let mut session = session([Controller::Joystick; 2], true);
                 let jack = port.path.port;
-                session.ports_mut().set_device(jack, device.id).unwrap();
+                session.set_device(jack, device.id).unwrap();
                 assert_eq!(
                     check_ports(PORTS, session.ports()),
                     Ok(()),

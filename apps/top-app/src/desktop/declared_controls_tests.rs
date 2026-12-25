@@ -151,29 +151,31 @@ mod declared_double {
     pub static FAMILIES: &[(top_content::Family, &dyn FamilyRuntime)] =
         &[(top_content::Family::Odyssey2, &Double)];
 
+    const MIXED_PORTS: &[PortDecl] = &[
+        PortDecl {
+            path: DevicePath::port(0),
+            label: "First port",
+            devices: &[
+                device(1, "Joystick", None),
+                device(2, "Hand controller", Some(&HAND)),
+            ],
+        },
+        PortDecl {
+            path: DevicePath::port(1),
+            label: "Second port",
+            devices: &[
+                device(2, "Hand controller", Some(&HAND)),
+                device(1, "Joystick", None),
+            ],
+        },
+    ];
+
     /// A family where the device in the first port keeps its older controls.
     struct Mixed;
 
     impl FamilyRuntime for Mixed {
         fn ports(&self) -> &'static [PortDecl] {
-            &[
-                PortDecl {
-                    path: DevicePath::port(0),
-                    label: "First port",
-                    devices: &[
-                        device(1, "Joystick", None),
-                        device(2, "Hand controller", Some(&HAND)),
-                    ],
-                },
-                PortDecl {
-                    path: DevicePath::port(1),
-                    label: "Second port",
-                    devices: &[
-                        device(2, "Hand controller", Some(&HAND)),
-                        device(1, "Joystick", None),
-                    ],
-                },
-            ]
+            MIXED_PORTS
         }
 
         fn keeps_older_controls(&self) -> bool {
