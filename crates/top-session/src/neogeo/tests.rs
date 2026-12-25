@@ -314,6 +314,11 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
     assert_eq!(claimed.rewind(1), Err(StateError::Refused));
 }
 
+/// Compared here, so that a failure does not print two whole states.
+fn holds(session: &mut NeoGeoSession, state: &[u8]) -> bool {
+    image(session) == state
+}
+
 fn image(session: &mut NeoGeoSession) -> Vec<u8> {
     let mut image = vec![0; session.positional_len()];
     let scratch = &mut session.states.scratch;
@@ -364,8 +369,7 @@ fn history_reaches_the_saved_states() {
             saved.truncate(available - fields + 1);
             let (cut, state) = saved.last().unwrap();
             assert_eq!(session.cut(), *cut);
-            // Not `assert_eq!`: a failure must not print two whole states.
-            assert!(image(&mut session) == *state);
+            assert!(holds(&mut session, state));
         }
     }
 }
