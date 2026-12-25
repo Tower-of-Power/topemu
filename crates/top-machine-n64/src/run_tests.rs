@@ -497,13 +497,11 @@ fn si_dma(program: &mut Program, sent: u32, answer: u32) {
     program.wait(0x0480_0018, 3);
 }
 
-#[test]
-fn transfer_pak_reads_game_boy_header() {
-    use crate::POWER_ON;
+fn synthetic_gb_cart() -> (top_core::gb::cart::GbCart, Vec<u8>) {
     use top_core::gb::cart::{GbCart, GbCartConfig, MapperKind};
     use top_state::MemId;
 
-    // Build a synthetic 32 KiB Game Boy ROM-only cartridge with no copyrighted logo.
+    // Synthetic 32 KiB Game Boy ROM-only cartridge with no copyrighted logo.
     let mut rom = vec![0u8; 0x8000];
     rom[0x0100..0x0104].copy_from_slice(&[0x00, 0xc3, 0x50, 0x01]);
     for (idx, byte) in rom[0x0104..0x0134].iter_mut().enumerate() {
@@ -519,8 +517,7 @@ fn transfer_pak_reads_game_boy_header() {
         checksum = checksum.wrapping_sub(byte).wrapping_sub(1);
     }
     rom[0x014d] = checksum;
-    let header_copy: Vec<u8> = rom[0x0100..0x0160].to_vec();
-
+    let header_copy = rom[0x0100..0x0160].to_vec();
     let config = GbCartConfig {
         mapper: MapperKind::RomOnly,
         rom_banks: 2,
@@ -540,6 +537,14 @@ fn transfer_pak_reads_game_boy_header() {
         },
     )
     .unwrap();
+    (cart, header_copy)
+}
+
+#[test]
+fn transfer_pak_reads_game_boy_header() {
+    use crate::POWER_ON;
+
+    let (cart, header_copy) = synthetic_gb_cart();
 
     // 10 Joybus frames stored in the test cartridge at 0x1000..0x1280.
     let frames = [
