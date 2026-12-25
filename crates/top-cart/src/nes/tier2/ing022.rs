@@ -75,7 +75,8 @@
 //! 2. **`Mesen2`** (commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`):
 //!    `Core/NES/Mappers/Mmc3Variants/MMC3_126.h:1-88`.
 
-use super::{Mirroring, Registers, Tier2Board, mmc3::Mmc3Revision};
+use super::super::mmc3::Mmc3Revision;
+use super::{Mirroring, Registers, Tier2Board};
 
 const LOCK_OUTER: u8 = 0x80;
 const CHR_8K_MODE: u8 = 0x10;
