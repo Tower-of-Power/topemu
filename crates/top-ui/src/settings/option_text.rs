@@ -341,17 +341,14 @@ mod tests {
                 .iter()
                 .find(|row| top_host_api::clock::is_start_key(&row.key))
                 .unwrap();
-            with_locale(LocaleSnapshot::source(), || {
-                assert_eq!(option_label(None, row), "Clock start time");
-                let labels: Vec<_> = row
-                    .values
-                    .iter()
-                    .map(|value| {
-                        value_label(None, row, value).replace(['\u{2068}', '\u{2069}'], "")
-                    })
-                    .collect();
-                assert_eq!(labels, ["Host time", fixed]);
+            let texts = with_locale(&LocaleSnapshot::source(), || {
+                let values = row.values.iter().map(|value| value_label(None, row, value));
+                std::iter::once(option_label(None, row))
+                    .chain(values)
+                    .map(|text| text.replace(['\u{2068}', '\u{2069}'], ""))
+                    .collect::<Vec<_>>()
             });
+            assert_eq!(texts, ["Clock start time", "Host time", fixed]);
         }
     }
 
