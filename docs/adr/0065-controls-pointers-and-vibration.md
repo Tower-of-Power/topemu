@@ -881,11 +881,9 @@ The pair on one plug is one device: two knobs with `Rest::Stays` and two buttons
   is where the older host started.
 - **Settings.** The defaults follow the `a26_bindings` rows (§11, "defaults from an
   older binding table"). A held direction and the mouse turn a knob as fast as
-  before. New: each source has a sensitivity, and a stick places a knob.
+  before, to one percent. New: each source has a sensitivity, and a stick places a knob.
 - **Shared types.** `FamilyRuntime::control_defaults` gets the rows of the older
-  table, empty for a family without one. `AxisBinding::sensitivity` is now 32 bits
-  wide: a knob of 65,536 steps needs 25,000 percent for a held key. The stored
-  form does not change.
+  table, empty for a family without one.
 
 ## Consequences
 

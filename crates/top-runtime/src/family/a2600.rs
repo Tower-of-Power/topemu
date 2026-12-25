@@ -6,7 +6,7 @@
 //!
 //! 1. The rows that the player has for the jack in the older table: left and
 //!    right turn the first knob, up and down the second, `B` and `A` are the
-//!    two buttons. They turn a knob as fast as they did before.
+//!    two buttons. They turn a knob as fast as before, to one percent.
 //! 2. The mouse: across for the first knob, down for the second, and its first
 //!    two buttons. The first jack with paddles has it.
 //! 3. The left stick places the first knob and the right stick the second, on the
@@ -27,11 +27,11 @@ use crate::input::{
     AxisBinding, AxisSource, Binding, Button, HostSource, older_controls, older_pairs,
 };
 
-/// Resistance steps that a held direction turns a knob in each field, in
-/// percent of the plain speed: 1500, about 0.75 s from end to end.
-const HELD: u32 = 25_000;
-/// The same for one count of the mouse: 340.
-const MOUSE: u32 = 34_000;
+/// A held direction, in percent of the plain speed: about 1500 resistance steps
+/// in each field, 0.75 s from end to end.
+const HELD: u16 = 137;
+/// The same for the mouse: about 340 steps for one count.
+const MOUSE: u16 = 531;
 
 // The two devices that only save have no name of their own in the session.
 const SAVE_KEY: u32 = 8;
@@ -103,7 +103,6 @@ impl FamilyRuntime for Atari2600 {
         let turned = |source, sensitivity| AxisBinding {
             source,
             sensitivity,
-            counts: true,
             ..AxisBinding::default()
         };
         let mut row = Vec::new();
@@ -286,6 +285,14 @@ mod tests {
         [input.axes[0], input.axes[1]]
     }
 
+    /// Both knobs of a sample are where they were with the older events, to one
+    /// part in a hundred of a motion of 1500 steps.
+    fn assert_near(input: &DeviceInput, places: [i32; 2]) {
+        for (now, place) in knobs(input).into_iter().zip(places) {
+            assert!(now.abs_diff(place) <= 15, "{now} for {place}");
+        }
+    }
+
     const PADDLES: Controller = Controller::Paddles;
     const STICK: Controller = Controller::Joystick;
 
@@ -307,14 +314,14 @@ mod tests {
             assert_eq!(first.len(), 1);
             assert_eq!((first[0].0, knobs(&first[0].1)), (jack, [32_768; 2]));
             rig.press(Control::Key(right), true);
-            assert_eq!(knobs(&rig.field()[0].1), [34_268, 32_768]);
+            assert_near(&rig.field()[0].1, [34_268, 32_768]);
             rig.press(Control::Key(right), false);
             rig.press(Control::Key(down), true);
-            assert_eq!(knobs(&rig.field()[0].1), [34_268, 34_268]);
+            assert_near(&rig.field()[0].1, [34_268, 34_268]);
             rig.press(Control::Key(down), false);
             rig.mouse([-3, 2], 1);
             let sample = rig.field()[0].1;
-            assert_eq!(knobs(&sample), [34_268 - 1020, 34_268 + 680]);
+            assert_near(&sample, [34_268 - 1020, 34_268 + 680]);
             assert_eq!(sample.actions, 1);
             rig.press(Control::Key(right), true);
             let last = (0..40).filter_map(|_| rig.field().pop()).last().unwrap();
@@ -334,7 +341,7 @@ mod tests {
         rig.input
             .configure(rows.clone(), ProfileBindings::default());
         rig.press(moved, true);
-        assert_eq!(knobs(&rig.field()[0].1)[0], 34_268);
+        assert_near(&rig.field()[0].1, [34_268, 32_768]);
         rig.press(moved, false);
         rig.field();
 

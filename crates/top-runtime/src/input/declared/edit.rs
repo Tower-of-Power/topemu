@@ -345,7 +345,7 @@ pub struct Adjustment {
     /// Percent of travel.
     pub dead_zone: u8,
     /// Percent; 100 is the declared scale.
-    pub sensitivity: u32,
+    pub sensitivity: u16,
     /// A stick turns the control instead of placing it.
     pub turn: bool,
 }
@@ -412,21 +412,19 @@ fn pairs(row: &mut [HostSource]) {
 /// every source. The sensitivity is that of [`adjustment`], and the other
 /// sources keep their ratio to it.
 pub fn adjust(row: &mut [HostSource], to: Adjustment) {
-    let from = adjustment(row).sensitivity;
+    let from = u32::from(adjustment(row).sensitivity);
     if to.sensitivity != 100 {
         pairs(row);
     }
     for source in row {
         if let HostSource::Axis(binding) = source {
             binding.dead_zone = to.dead_zone;
-            let old = binding.sensitivity;
+            let old = u32::from(binding.sensitivity);
             binding.sensitivity = if from == 0 || old == from {
                 to.sensitivity
             } else {
-                let kept = u64::from(old) * u64::from(to.sensitivity) + u64::from(from / 2);
-                u32::try_from(kept / u64::from(from))
-                    .unwrap_or(u32::MAX)
-                    .max(1)
+                let kept = (old * u32::from(to.sensitivity) + from / 2) / from;
+                u16::try_from(kept).unwrap_or(u16::MAX).max(1)
             };
             binding.turn = to.turn;
         }

@@ -138,7 +138,7 @@ pub struct AxisBinding {
     pub dead_zone: u8,
     /// Percent; 100 is the declared scale.
     #[serde(default = "sensitivity")]
-    pub sensitivity: u32,
+    pub sensitivity: u16,
     /// A stick turns the control instead of placing it.
     #[serde(default)]
     pub turn: bool,
@@ -157,7 +157,7 @@ const fn dead_zone() -> u8 {
     STICK_DEAD_ZONE
 }
 
-const fn sensitivity() -> u32 {
+const fn sensitivity() -> u16 {
     100
 }
 
