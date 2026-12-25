@@ -589,6 +589,7 @@ mod state_tests;
 mod tests;
 #[cfg(test)]
 mod tier2_mapper519_tests;
+#[cfg(test)]
 mod tier2_maxi15_tests;
 #[cfg(test)]
 mod tier2_tests;
