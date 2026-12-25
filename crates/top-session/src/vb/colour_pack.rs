@@ -634,9 +634,16 @@ pub(super) mod tests {
         count(&mut one, 0);
         let pack = ColourPack::read(&one).unwrap();
         assert_eq!((pack.is_for(b""), pack.reference), (None, 63));
-        let mut two = b"VBGOCP02".to_vec();
-        two.extend([0; 12]);
-        assert!(ColourPack::read(&two).is_ok());
+        // Version 2 has the tables of version 3 up to the palettes.
+        let mut two = Written {
+            worlds: vec![(5, 31, vec![(0, 0x3)])],
+            ..Written::default()
+        }
+        .bytes();
+        two[7] = b'2';
+        two.truncate(8 + 4 + (4 + 208) + (4 + 12));
+        let pack = ColourPack::read(&two).unwrap();
+        assert_eq!(pack.worlds.get((5, 31)).unwrap().colour(0), Some(3));
         two.pop();
         assert_eq!(ColourPack::read(&two), Err(PackFault::Damaged));
         assert_eq!(ColourPack::read(b"VBGOCP04"), Err(PackFault::Unknown));
@@ -657,6 +664,9 @@ pub(super) mod tests {
         let mut huge = b"VBGOCP01".to_vec();
         huge.extend([0xff; 4]);
         assert_eq!(ColourPack::read(&huge), Err(PackFault::Damaged));
+        let mut large = full().bytes();
+        large.resize(MAX_PACK_BYTES + 1, 0);
+        assert_eq!(ColourPack::read(&large), Err(PackFault::TooLarge));
         for wrong in [
             Written {
                 worlds: vec![(5, 32, Vec::new())],

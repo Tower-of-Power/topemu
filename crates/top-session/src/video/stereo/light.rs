@@ -297,6 +297,7 @@ mod tests {
 
     #[test]
     fn single_views_use_the_tint_and_the_eye_order() {
+        use EyeOrder::{Normal, Swapped};
         use LightTint::{Red, White};
         let left = [0x00ff_0000, 0, 0x00ff_0000, 0x00bc_0000];
         let right = [0, 0x00ff_0000, 0x00bc_0000, 0];
@@ -326,7 +327,6 @@ mod tests {
             join(eyes, 1, view, order, &mut pixels);
             pixels
         };
-        use EyeOrder::{Normal, Swapped};
         assert_eq!(joined(LightView::Left, Normal), eyes[0]);
         assert_eq!(joined(LightView::Left, Swapped), eyes[1]);
         assert_eq!(joined(LightView::Right, Normal), eyes[1]);
