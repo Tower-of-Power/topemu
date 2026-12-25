@@ -299,12 +299,30 @@ fn members(mut mask: u32) -> impl Iterator<Item = usize> {
     })
 }
 
-/// Latest value among the registers of a mask.
+/// Latest value among the registers of a mask. Only the store of a transposed
+/// group reads more than two.
 fn latest(ready: &[u64; 32], mask: u32) -> u64 {
+    if mask == 0 {
+        return 0;
+    }
+    let first = mask.trailing_zeros();
+    let last = mask.ilog2();
+    if mask == 1 << first | 1 << last {
+        return ready[first as usize].max(ready[last as usize]);
+    }
     members(mask).map(|index| ready[index]).max().unwrap_or(0)
 }
 
+/// Sets the registers of a mask. Only the load of a transposed group writes
+/// more than one.
 fn set_ready(ready: &mut [u64; 32], mask: u32, clock: u64) {
+    if mask == 0 {
+        return;
+    }
+    if mask.is_power_of_two() {
+        ready[mask.trailing_zeros() as usize] = clock;
+        return;
+    }
     for index in members(mask) {
         ready[index] = clock;
     }
@@ -335,8 +353,10 @@ impl Decoded {
 #[derive(Clone, Debug)]
 pub struct Program {
     entries: Box<[Decoded]>,
-    /// The instruction that ran last.
-    last: Decoded,
+    /// Where the instruction that ran last is, if its entry still has it.
+    last: usize,
+    /// The instruction that ran last when its entry does not have it.
+    lost: Decoded,
 }
 
 impl Default for Program {
@@ -344,19 +364,40 @@ impl Default for Program {
         let empty = Decoded::new(0);
         Self {
             entries: vec![empty; MEMORY_BYTES / 4].into(),
-            last: empty,
+            last: 0,
+            lost: empty,
         }
     }
 }
 
 impl Program {
-    /// The instruction `word`, which is at `pc`.
-    pub(crate) fn at(&mut self, pc: u32, word: u32) -> Decoded {
-        let entry = &mut self.entries[pc as usize / 4 % (MEMORY_BYTES / 4)];
+    const fn entry(pc: u32) -> usize {
+        pc as usize / 4 % (MEMORY_BYTES / 4)
+    }
+
+    /// The operation of `word`, which is at `pc`.
+    pub(crate) fn at(&mut self, pc: u32, word: u32) -> Op {
+        let entry = &mut self.entries[Self::entry(pc)];
         if entry.word != word {
             *entry = Decoded::new(word);
         }
-        *entry
+        entry.op
+    }
+
+    /// The instruction `last`, which ran last, and the one at `pc`.
+    fn pair(&mut self, last: u32, pc: u32) -> (&Decoded, &Decoded) {
+        let now = Self::entry(pc);
+        let before = core::mem::replace(&mut self.last, now);
+        let kept = self.entries[before].word == last;
+        if !kept && self.lost.word != last {
+            self.lost = Decoded::new(last);
+        }
+        let first = if kept {
+            &self.entries[before]
+        } else {
+            &self.lost
+        };
+        (first, &self.entries[now])
     }
 }
 
@@ -420,21 +461,12 @@ pod_struct!(Timing {
 });
 
 impl Timing {
-    /// Counts the instruction `now` at `pc`. `jumps` tells whether it is a
-    /// branch that is taken. Returns the clocks since the last instruction: 0
-    /// for the second of a pair that does not wait.
-    pub(crate) fn count(
-        &mut self,
-        program: &mut Program,
-        pc: u32,
-        now: &Decoded,
-        jumps: bool,
-    ) -> u32 {
-        if program.last.word != self.last {
-            program.last = Decoded::new(self.last);
-        }
-        let last = core::mem::replace(&mut program.last, *now);
-        let (first, word, now) = (&last.uses, now.word, &now.uses);
+    /// Counts the instruction at `pc`, which [`Program::at`] has seen. `jumps`
+    /// tells whether it is a branch that is taken. Returns the clocks since
+    /// the last instruction: 0 for the second of a pair that does not wait.
+    pub(crate) fn count(&mut self, program: &mut Program, pc: u32, jumps: bool) -> u32 {
+        let (first, now) = program.pair(self.last, pc);
+        let (first, word, now) = (&first.uses, now.word, &now.uses);
         let slot = matches!(self.next, Place::Slot | Place::TakenSlot);
         let target = self.next == Place::Target;
         let pairs = self.open && !slot && first.vector != now.vector && !conflicts(first, now);

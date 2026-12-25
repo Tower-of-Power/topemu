@@ -6,12 +6,14 @@
 //! whether a movie plays. Text that comes from a file is printed escaped.
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
-use top_workbench::{BenchMovie, Console, Manifest, Medium, MovieStart, SeatManifest};
+use top_workbench::{
+    BenchMovie, Console, MAX_MOVIE_FILE_BYTES, Manifest, Medium, MovieStart, SeatManifest,
+};
 
 const USAGE: &str = "Usage:
   top-movie info <movie.topmovie>
@@ -44,9 +46,40 @@ fn run(args: &[OsString]) -> Result<String, String> {
 }
 
 fn read(path: &Path) -> Result<BenchMovie, String> {
-    let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = read_bounded(path, MAX_MOVIE_FILE_BYTES)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     BenchMovie::decode(&bytes)
         .map_err(|error| format!("{}: not a readable movie: {error:?}", path.display()))
+}
+
+fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    if meta.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the movie file is {} bytes, more than the {limit} byte limit",
+                meta.len()
+            ),
+        ));
+    }
+    let hint = usize::try_from(meta.len().min(1024 * 1024)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(hint);
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the movie file exceeds the {limit} byte limit"),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -245,5 +278,18 @@ mod tests {
     fn a_wrong_command_line_shows_the_usage() {
         assert!(run(&[]).unwrap_err().starts_with("Usage:"));
         assert!(run(&["strip".into(), "a".into()]).is_err());
+    }
+
+    #[test]
+    fn an_oversized_movie_file_is_refused_without_reading_it_whole() {
+        let dir = std::env::temp_dir().join(format!("top-movie-size-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("huge.topmovie");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(super::MAX_MOVIE_FILE_BYTES + 1).unwrap();
+        drop(file);
+        let error = super::read(&path).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(error.contains("byte limit"), "{error}");
     }
 }

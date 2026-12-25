@@ -1036,53 +1036,6 @@ pce-bios-unknown = Unbekannter Dump
 # Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
 pce-bios-mismatch = Das ist { $found }
 
-## PC-FX desktop.
-
-# Context: Game menu item and Home button that boot a PC-FX console without a disc inserted. Room: ~24 characters.
-pcfx-start-console = PC-FX (ohne Disc)
-# Context: BIOS settings row and launch-failure text: the PC-FX console BIOS. Room: ~28 characters.
-settings-bios-slot-pcfx-bios = PC-FX-BIOS
-# Context: BIOS settings status when no PC-FX BIOS file is chosen or found. Room: ~20 characters.
-pcfx-bios-needed = Datei fehlt
-# Context: BIOS settings note under the PC-FX BIOS row; says which files are accepted.
-pcfx-bios-accepted = PC-FX-BIOS 1.00, 1 MiB.
-# Context: BIOS settings note and launch refusal for the 1.01 PC-FX BIOS, which cannot boot yet.
-pcfx-bios-unqualified = Das PC-FX-BIOS 1.01 wird noch nicht unterstützt. Wähle BIOS 1.00.
-# Context: BIOS settings note and launch refusal when there is no PC-FX BIOS.
-pcfx-bios-missing = Wähle unter Einstellungen → BIOS ein PC-FX-BIOS.
-# Context: The chosen PC-FX BIOS file has the wrong size; $bytes is its size.
-pcfx-bios-size = Diese Datei hat { $bytes } Bytes. Ein PC-FX-BIOS ist 1 MiB groß.
-# Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
-pcfx-bios-unknown = Diese Datei ist kein bekanntes PC-FX-BIOS.
-# Context: The chosen console BIOS file is the ROM of the PC-FXGA expansion card for PCs, which has its own row.
-pcfx-bios-fxga = Dies ist das ROM der PC-FXGA-Karte. Wähle es in der Zeile PC-FXGA-BIOS.
-# Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
-pcfx-bios-scsi = Dies ist das FX-SCSI-ROM, nicht das Konsolen-BIOS.
-# Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
-pcfx-bios-unreadable = Die BIOS-Datei konnte nicht gelesen werden: { $error }
-# Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
-pcfx-disc-foreign = Eine Disc dieses Sets gehört zu einem anderen System.
-# Context: BIOS settings row: the PC-FXGA card ROM. Room: ~28 characters.
-settings-bios-slot-pcfx-fxga = PC-FXGA-BIOS
-# Context: BIOS settings status when no PC-FXGA card ROM is chosen; the file is optional. Room: ~20 characters.
-pcfx-fxga-optional = Nicht angegeben
-# Context: BIOS settings note under the PC-FXGA BIOS row; says which files are accepted and when they are needed.
-pcfx-fxga-accepted = ROM der PC-FXGA-Karte, 1 MiB. Nötig für PC-FXGA-Discs und -Programme.
-# Context: BIOS settings note and launch refusal when there is no PC-FXGA card ROM.
-pcfx-fxga-missing = Wähle unter Einstellungen → BIOS ein PC-FXGA-BIOS.
-# Context: The chosen PC-FXGA card ROM file has the wrong size; $bytes is its size.
-pcfx-fxga-size = Diese Datei hat { $bytes } Bytes. Das PC-FXGA-BIOS ist 1 MiB groß.
-# Context: The chosen file is not the recognised PC-FXGA card ROM.
-pcfx-fxga-unknown = Diese Datei ist kein bekanntes PC-FXGA-BIOS.
-# Context: The chosen PC-FXGA card ROM file is a console BIOS.
-pcfx-fxga-console = Dies ist das Konsolen-BIOS, nicht das ROM der PC-FXGA-Karte.
-# Context: The file chosen as PC-FXGA card ROM belongs to the FX-SCSI adapter; FX-SCSI is its product name.
-pcfx-fxga-scsi = Dies ist das FX-SCSI-ROM, nicht das ROM der PC-FXGA-Karte.
-# Context: Launch refusal for a PC-FXGA program (.ex or .huexe) that cannot be loaded; $error is the technical reason.
-pcfx-exe-invalid = Das PC-FXGA-Programm konnte nicht geladen werden: { $error }
-# Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
-pcfx-export-live = Wähle eine andere Datei. In diese speichert die Konsole ihr Backup-RAM.
-
 # Context: BIOS settings row: firmware of the NEC module for the Pioneer LaserActive. Product name. Room: ~44 characters.
 settings-bios-slot-pce-nec-pac = LaserActive NEC-PAC
 # Context: BIOS settings row and launch-failure text: LaserActive NEC PAC firmware. Room: one line.
