@@ -185,13 +185,29 @@ fn save_files_with(
 
 type FirmwareDigests = ([u8; 32], Option<[u8; 32]>);
 
+#[derive(Clone, Copy)]
+enum InspectedSystem {
+    Unchecked,
+    Missing,
+    Found(TdoEntry),
+}
+
+impl InspectedSystem {
+    const fn entry(self) -> Option<TdoEntry> {
+        match self {
+            Self::Found(entry) => Some(entry),
+            Self::Unchecked | Self::Missing => None,
+        }
+    }
+}
+
 /// Resolves 3DO slot paths for the library using the same helpers as a launch,
 /// caching the BIOS folder scan and firmware digests so scanning N discs does
 /// not reread firmware once per game. Call off the UI thread.
 pub(crate) struct SlotLookup {
     folder: PathBuf,
     scanned: Option<Vec<(TdoEntry, PathBuf)>>,
-    inspected_system: Option<Option<TdoEntry>>,
+    inspected_system: InspectedSystem,
     digests: HashMap<(TdoModel, Option<PathBuf>, Option<PathBuf>), Option<FirmwareDigests>>,
 }
 
@@ -204,7 +220,7 @@ impl SlotLookup {
         Self {
             folder,
             scanned: None,
-            inspected_system: None,
+            inspected_system: InspectedSystem::Unchecked,
             digests: HashMap::new(),
         }
     }
@@ -220,7 +236,7 @@ impl SlotLookup {
         Self {
             folder: PathBuf::new(),
             scanned: Some(Vec::new()),
-            inspected_system: Some(None),
+            inspected_system: InspectedSystem::Missing,
             digests,
         }
     }
@@ -232,7 +248,13 @@ impl SlotLookup {
     fn profile(&mut self, config: &Config, game: &str) -> (&'static str, TdoModel, TdoProfile) {
         let inspected = &mut self.inspected_system;
         profile_with(config, game, |path| {
-            *inspected.get_or_insert_with(|| inspect(path).ok().flatten())
+            if matches!(*inspected, InspectedSystem::Unchecked) {
+                *inspected = inspect(path)
+                    .ok()
+                    .flatten()
+                    .map_or(InspectedSystem::Missing, InspectedSystem::Found);
+            }
+            inspected.entry()
         })
     }
 
@@ -1010,7 +1032,10 @@ mod tests {
 
         let unused = SlotLookup::new(&config, &folders);
         assert!(unused.scanned.is_none());
-        assert!(unused.inspected_system.is_none());
+        assert!(matches!(
+            unused.inspected_system,
+            InspectedSystem::Unchecked
+        ));
 
         let mut lookup =
             SlotLookup::with_firmware_digests(TdoModel::PanasonicFz1Usa, [0x11; 32], None);

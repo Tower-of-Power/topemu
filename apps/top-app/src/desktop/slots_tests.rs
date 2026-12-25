@@ -133,6 +133,7 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
 #[test]
 fn tdo_thumbnail_and_continue_use_the_selected_profile_and_ignore_the_other() {
     use std::time::{Duration, UNIX_EPOCH};
+    use super::library_details::save_files;
 
     let root = tempfile::tempdir().unwrap();
     let folders = Folders::legacy(root.path().to_owned());
@@ -148,101 +149,46 @@ fn tdo_thumbnail_and_continue_use_the_selected_profile_and_ignore_the_other() {
     let write = |path: &Path, bytes: &[u8], seconds| {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
-            .unwrap();
+        fs::File::options().write(true).open(path).unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
     };
     let latest = |config: &top_runtime::config::Config| {
-        super::recent_saves::latest_save_thumbnails(
-            &[(GameId(9), files(config).slots.to_vec())],
-            1,
-        )
-        .pop()
-        .unwrap()
-        .latest
+        super::recent_saves::latest_save_thumbnails(&[(GameId(9), files(config).slots.to_vec())], 1)
+            .pop().unwrap().latest
     };
 
-    // Invalid 3DO keys never resolve through library_details::save_files.
-    assert!(
-        super::library_details::save_files(
-            &folders,
-            &config,
-            "tdo-disc-../invalid",
-            None,
-            false,
-            None,
-        )
-        .is_none()
-    );
-    assert!(
-        super::library_details::save_files(
-            &folders,
-            &config,
-            top_runtime::content_key::TDO_EMPTY,
-            None,
-            false,
-            None,
-        )
-        .is_none()
-    );
-    // Cartridge systems remain unchanged.
+    // Invalid 3DO keys never resolve; cartridge systems remain unchanged.
+    assert!(save_files(&folders, &config, "tdo-disc-../invalid", None, false, None).is_none());
+    assert!(save_files(&folders, &config, top_runtime::content_key::TDO_EMPTY, None, false, None).is_none());
     assert_eq!(
-        super::library_details::save_files(
-            &folders,
-            &config,
-            &md_key,
-            Some(top_content::Family::MegaDrive),
-            false,
-            None,
-        )
-        .unwrap()
-        .save,
-        folders
-            .library_save_files(&config, &md_key)
-            .unwrap()
-            .save
+        save_files(&folders, &config, &md_key, Some(top_content::Family::MegaDrive), false, None)
+            .unwrap().save,
+        folders.library_save_files(&config, &md_key).unwrap().save
     );
 
     let exact_bytes = top_session::wrap_slot(1, [0; 32], "Exact slot", None, b"exact").unwrap();
     let play_bytes = top_session::wrap_slot(2, [0; 32], "Play slot", None, b"play").unwrap();
     let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+    let profile_key = top_session::TDO_EXECUTION_KEY;
 
     // Default profile is Play: an Exact slot alone shows neither thumbnail nor Continue.
-    config
-        .options
-        .insert(top_session::TDO_EXECUTION_KEY.into(), "exact".into());
+    config.options.insert(profile_key.into(), "exact".into());
     let exact = files(&config);
     write(&exact.slots[slot.index()], &exact_bytes, 10);
     assert_eq!(latest(&config).unwrap().slot, slot);
     assert_eq!(latest(&config).unwrap().thumbnail.size, [width, height]);
-
-    config
-        .options
-        .insert(top_session::TDO_EXECUTION_KEY.into(), "play".into());
+    config.options.insert(profile_key.into(), "play".into());
     assert!(latest(&config).is_none());
 
     // A Play slot appears under Play, while Exact still sees only its own slot.
     let play = files(&config);
-    assert_eq!(
-        play.slots[later.index()]
-            .parent()
-            .unwrap()
-            .file_name()
-            .unwrap(),
-        "tdo-play"
-    );
+    assert_eq!(play.slots[later.index()].parent().unwrap().file_name().unwrap(), "tdo-play");
     write(&play.slots[later.index()], &play_bytes, 30);
     let play_latest = latest(&config).unwrap();
-    assert_eq!(play_latest.slot, later);
-    assert_eq!(play_latest.unix_seconds, Some(30));
+    assert_eq!((play_latest.slot, play_latest.unix_seconds), (later, Some(30)));
     assert_eq!(play_latest.thumbnail.size, [width, height]);
 
-    config
-        .options
-        .insert(top_session::TDO_EXECUTION_KEY.into(), "exact".into());
+    config.options.insert(profile_key.into(), "exact".into());
     assert_eq!(latest(&config).unwrap().slot, slot);
     fs::remove_file(&exact.slots[slot.index()]).unwrap();
     assert!(latest(&config).is_none());

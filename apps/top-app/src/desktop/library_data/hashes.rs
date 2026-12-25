@@ -691,6 +691,16 @@ mod tests {
 
     #[test]
     fn tdo_library_save_marks_follow_the_selected_profile_and_leave_cartridges_unchanged() {
+        fn make_saves<'a>(folders: &'a Folders, config: &'a Config) -> Saves<'a> {
+            let mut saves = Saves::read(folders, config);
+            saves.tdo = crate::launch::tdo::SlotLookup::with_firmware_digests(
+                top_content::firmware::tdo::TdoModel::PanasonicFz1Usa,
+                [0x11; 32],
+                None,
+            );
+            saves
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(dir.path().to_owned());
         let mut config = Config::default();
@@ -714,15 +724,6 @@ mod tests {
         fs::create_dir_all(md_files.save.parent().unwrap()).unwrap();
         fs::write(&md_files.save, b"battery").unwrap();
 
-        fn make_saves<'a>(folders: &'a Folders, config: &'a Config) -> Saves<'a> {
-            let mut saves = Saves::read(folders, config);
-            saves.tdo = crate::launch::tdo::SlotLookup::with_firmware_digests(
-                top_content::firmware::tdo::TdoModel::PanasonicFz1Usa,
-                [0x11; 32],
-                None,
-            );
-            saves
-        }
         let write_slot = |path: &Path, bytes: &[u8]| {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
