@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Savestate file framing, configuration identity, and mounted-media digests
+//! for `System<Md>`.
+//!
+//! [`System::mounted_media`] reports every mounted medium and firmware image in
+//! a stable order: console-slot cartridge, fitted pass-through cartridge, Power
+//! Base Converter card, TMSS boot ROM, SVP internal ROM. The underlying
+//! `Configuration.media` vector keeps its historical insertion order for
+//! savestate identity and [`System::content_hash`].
 use super::{Board, Md, MdIsland, MdMachine, MdScalars, System, chips, pbc};
 use crate::md::{BUSREQ, MAIN_CLOCK, MAIN_CONFIG, SOUND_CLOCK, scheduler::Mode};
 use alloc::{sync::Arc, vec::Vec};
@@ -23,6 +31,35 @@ impl Put for ConfigBytes {
     }
 }
 
+/// Role of a mounted medium or firmware image in a Mega Drive machine.
+///
+/// Variants are ordered in the canonical order returned by
+/// [`System::mounted_media`]: console-slot cartridge, fitted pass-through
+/// cartridge, Power Base Converter card, TMSS boot ROM, SVP internal ROM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum MdMediumRole {
+    /// Cartridge in the console slot (also the base ROM of an XBAND or lock-on
+    /// unit, and an SMS cartridge in the Power Base Converter).
+    Cartridge,
+    /// Cartridge fitted to the pass-through edge of the console-slot unit
+    /// (an XBAND game or a lock-on top cartridge).
+    FittedCartridge,
+    /// Sega Card mounted in the Power Base Converter card slot.
+    Card,
+    /// Console TMSS boot ROM firmware.
+    Tmss,
+    /// SVP coprocessor internal ROM firmware.
+    Svp,
+}
+
+/// Digest and byte length of one mounted medium or firmware image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdMedium {
+    pub role: MdMediumRole,
+    pub sha256: [u8; 32],
+    pub len: u64,
+}
+
 pub(super) struct Configuration {
     board: ConfigBytes,
     pcb: ConfigBytes,
@@ -31,6 +68,7 @@ pub(super) struct Configuration {
     tables: [u8; 32],
     svp_clock: Option<[u8; 1]>,
     media: Vec<Medium>,
+    media_roles: Vec<MdMediumRole>,
     pbc: Option<PbcIdentity>,
     fitted: Option<Fitted>,
 }
@@ -104,18 +142,21 @@ impl Configuration {
         tmss: &[u8],
         irom: &[u8],
     ) -> Self {
-        let media = [
-            Some(rom),
-            (!tmss.is_empty()).then_some(tmss),
-            (!irom.is_empty()).then_some(irom),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|bytes| Medium {
-            hash: Sha256::digest(bytes).into(),
-            len: bytes.len() as u64,
-        })
-        .collect();
+        let mut media = Vec::new();
+        let mut media_roles = Vec::new();
+        for (role, image) in [
+            (MdMediumRole::Cartridge, Some(rom)),
+            (MdMediumRole::Tmss, (!tmss.is_empty()).then_some(tmss)),
+            (MdMediumRole::Svp, (!irom.is_empty()).then_some(irom)),
+        ] {
+            if let Some(bytes) = image {
+                media.push(Medium {
+                    hash: Sha256::digest(bytes).into(),
+                    len: bytes.len() as u64,
+                });
+                media_roles.push(role);
+            }
+        }
         let mut straps = ConfigBytes::default();
         board.put(&mut straps);
         let mut cartridge = ConfigBytes::default();
@@ -132,6 +173,7 @@ impl Configuration {
                 .map(|hacks| hacks.legacy_bits().to_be_bytes()),
             tables: table_fingerprints(),
             media,
+            media_roles,
             pbc: None,
             fitted: None,
         }
@@ -141,6 +183,11 @@ impl Configuration {
         let mut straps = ConfigBytes::default();
         board.put(&mut straps);
         let payload = mounted.media.cart.identity();
+        let role = if mounted.is_card {
+            MdMediumRole::Card
+        } else {
+            MdMediumRole::Cartridge
+        };
         Self {
             svp_clock: None,
             board: straps,
@@ -154,6 +201,7 @@ impl Configuration {
                 hash: payload.sha256,
                 len: payload.bytes
             }],
+            media_roles: alloc::vec![role],
             fitted: None,
             pbc: Some(PbcIdentity {
                 ticks: chips::ticks_per_second(board.pal).to_be_bytes(),
@@ -191,6 +239,22 @@ impl Configuration {
             hash: Sha256::digest(rom).into(),
             len: rom.len() as u64,
         });
+        self.media_roles.push(MdMediumRole::FittedCartridge);
+    }
+
+    pub(super) fn mounted_media(&self) -> Vec<MdMedium> {
+        let mut list: Vec<MdMedium> = self
+            .media_roles
+            .iter()
+            .zip(&self.media)
+            .map(|(&role, medium)| MdMedium {
+                role,
+                sha256: medium.hash,
+                len: medium.len,
+            })
+            .collect();
+        list.sort_by_key(|medium| medium.role);
+        list
     }
 
     /// Fingerprint of a machine with a cartridge on the edge of another.
@@ -817,6 +881,16 @@ impl System<Md> {
     #[must_use]
     pub fn content_hash(&self) -> [u8; 32] {
         self.machine().content_hash()
+    }
+
+    /// Mounted media and firmware images in stable order: console-slot
+    /// cartridge, fitted pass-through cartridge, Power Base Converter card,
+    /// TMSS boot ROM, SVP internal ROM.
+    ///
+    /// Does not change [`Self::content_hash`] or any savestate identity.
+    #[must_use]
+    pub fn mounted_media(&self) -> Vec<MdMedium> {
+        self.machine().mounted_media()
     }
 
     /// Allocate once per configuration. Reserve extra directory entries only

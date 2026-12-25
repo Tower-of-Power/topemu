@@ -140,8 +140,11 @@ pub struct ShellStatus<'a> {
     pub board: Option<&'a BoardReading<'a>>,
     /// The running game's controller has a keypad, offered on screen.
     pub keypad: bool,
-    /// The running machine has switches or knobs that stay, offered on screen.
+    /// The running machine has controls on its case, offered on screen.
     pub console_panel: bool,
+    /// The buttons on the console's case that start a game, with what presses
+    /// them, while the player has not used them.
+    pub start_buttons: Option<&'a str>,
     /// An Atari 5200 game is running: joystick calibration is offered.
     pub stick_calibration: bool,
     /// Why the chosen shader preset was turned off, if it was. View has
@@ -388,6 +391,12 @@ pub(super) fn chips(
         .collect();
     {
         let out = &mut out;
+        if let Some(buttons) = status
+            .start_buttons
+            .filter(|_| model.background.is_none() && model.game.is_some_and(|game| !game.paused))
+        {
+            out.push(start_chip(buttons));
+        }
         media_chips(out, &status);
         // "Ready" would contradict a launch in progress.
         if (scan.is_none() || model.game.is_some()) && (launching.is_none() || model.game.is_some())
@@ -621,6 +630,19 @@ fn debug_status(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
             t!("shell-chip-debugger-armed-description"),
             Tone::Warning,
         );
+    }
+}
+
+/// The buttons on the console's own case, which the player cannot know from the
+/// picture. It does not say that the console waits for one: nothing knows that.
+fn start_chip(buttons: &str) -> Chip {
+    Chip {
+        kind: Kind::Start,
+        label: t!("shell-chip-start-buttons", buttons = buttons),
+        short: Some(t!("shell-chip-start-buttons-short")),
+        description: t!("shell-chip-start-buttons-description"),
+        tone: Tone::Primary,
+        command: Some(super::ShellCommand::ToggleConsolePanel),
     }
 }
 
@@ -900,6 +922,8 @@ enum Kind {
     Host,
     FastForward,
     Speed,
+    /// The buttons of the case that start a game.
+    Start,
     Saves,
     /// Stands for the chips that left. It never leaves itself.
     More,

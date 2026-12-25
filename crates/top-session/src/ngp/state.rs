@@ -305,10 +305,9 @@ impl NgpSession {
             .map_or(0, |history| history.available(self.cut()))
     }
 
-    /// Step back `fields` retained fields. The durable writer keeps ordinary
-    /// confirmation only if the restored cut holds the images it holds
-    /// already; any other rewind detaches both images (ADR-0019 "One host
-    /// writer", item 4).
+    /// Step back `fields` retained fields. Stays on this session's own lineage
+    /// so the durable writer keeps confirming saves (ADR-0019 "One host
+    /// writer", item 4, amended 2026-12-25).
     ///
     /// # Errors
     /// Refuses an unavailable cut, an active claim or a damaged history.
@@ -321,20 +320,9 @@ impl NgpSession {
         history.rewind(&mut self.system, fields)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
-        let restored = self.system.ngp_capture(self.anchor);
-        let lineage = match &self.saves {
-            Some(saves)
-                if saves
-                    .newest()
-                    .is_some_and(|held| held.same_content(&restored)) =>
-            {
-                Lineage::Retained {
-                    cut: self.system.cut().edge,
-                }
-            }
-            _ => Lineage::Foreign,
-        };
-        self.restore_lineage(lineage);
+        if let Some(saves) = &mut self.saves {
+            saves.confirm_restored(&self.system, self.anchor);
+        }
         Ok(())
     }
 }
