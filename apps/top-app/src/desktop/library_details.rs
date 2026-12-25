@@ -136,7 +136,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         ..SidebarFacts::default()
                     },
                     SidebarData::Saves => running_files
-                        .or_else(|| save_files(&folders, &config, key, family, pbc))
+                        .or_else(|| save_files(&folders, &config, key, family, pbc, Some(&source)))
                         .map_or_else(SidebarFacts::default, |files| SidebarFacts {
                             memory_cards: family
                                 .and_then(|family| {
@@ -212,6 +212,7 @@ pub(super) fn save_files(
     key: &str,
     family: Option<Family>,
     pbc: bool,
+    source: Option<&Source>,
 ) -> Option<GameFiles> {
     if family == Some(Family::Jaguar) || crate::launch::jag::cd_game_key(key) {
         return crate::launch::jag::library_save_files(folders, config, key);
@@ -229,6 +230,9 @@ pub(super) fn save_files(
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         Some(Family::Psx) => Some(crate::launch::psx::save_files(folders, config, key)),
+        Some(Family::Gamecom) => Some(crate::launch::gamecom::library_files(
+            folders, config, key, source,
+        )),
         Some(Family::Odyssey) => Some(crate::launch::odyssey::save_files(folders, config, key)),
         Some(Family::Channelf) => Some(crate::launch::channelf::save_files(folders, config, key)),
         Some(Family::N64) => Some(crate::launch::n64::save_files(folders, config, key)),

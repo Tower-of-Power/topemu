@@ -29,8 +29,9 @@
 //!   `WOFFSET8`/`WOFFSET10` row headers, `SKIPX`, row DMA length bounds),
 //!   unpacked 1/2/4/6/8/16 bpp (`WOFFSET8`/`WOFFSET10`), and 16 bpp plus
 //!   sub-16 bpp `LRFORM` paired-row decoding (`U-1029`), with resumable
-//!   per-packet / per-pixel timing. Reserved `BPP` (`0`, `7`) and reserved
-//!   `PRE0.LINEAR == 1` at 1/2/4/6 bpp (`U-1030`) finish cleanly without
+//!   per-packet / per-pixel timing. `BPP` `0` decodes
+//!   as 1 bpp. Reserved `BPP` `7` and reserved
+//!   `PRE0.LINEAR == 1` below 8 bpp (`U-1030`) finish cleanly without
 //!   drawing.
 //! - **Implemented here in CEL3 (`#640`):** full `PIXC` (`PPMPC`) pixel
 //!   processor (`LDPPMP`, `POVER` `00` per-pixel / `01` reserved fallback to
@@ -295,6 +296,8 @@ const PRE0_BPP_MASK: u32 = 0x7;
 const PRE1_NOSWAP: u32 = 1 << 14;
 const PRE1_LRFORM: u32 = 1 << 11;
 
+/// Decodes as [`BPP_1`] (spec note 6, U-1030).
+const BPP_0: u32 = 0;
 const BPP_1: u32 = 1;
 const BPP_2: u32 = 2;
 const BPP_4: u32 = 3;
@@ -2116,7 +2119,8 @@ impl Madam {
         }
     }
 
-    /// Decodes a coded (1/2/4/6/8/16 bpp via `PLUT`/`PLUTA`) or uncoded (8/16 bpp)
+    /// Decodes a coded (1/2/4/6/8/16 bpp via `PLUT`/`PLUTA`, depth code 0 as
+    /// 1 bpp) or uncoded (8/16 bpp)
     /// source sample to RGB555, `V`/`H` subposition bits, and per-channel AMV
     /// factors (`1..=8`, spec note 6).
     fn decode_sample_raw(&self, raw: u16) -> DecodedPixel {
@@ -2362,7 +2366,7 @@ const fn resolve_ccb_ptr(after_field: u32, raw: u32, absolute: bool) -> u32 {
 
 const fn bpp_bit_width(bpp: u32) -> Option<u8> {
     match bpp {
-        BPP_1 => Some(1),
+        BPP_0 | BPP_1 => Some(1),
         BPP_2 => Some(2),
         BPP_4 => Some(4),
         BPP_6 => Some(6),
@@ -2377,7 +2381,7 @@ const fn is_supported_format(pre0: u32) -> bool {
     if (pre0 & PRE0_LINEAR) != 0 {
         bpp == BPP_8 || bpp == BPP_16
     } else {
-        matches!(bpp, BPP_1 | BPP_2 | BPP_4 | BPP_6 | BPP_8 | BPP_16)
+        matches!(bpp, BPP_0 | BPP_1 | BPP_2 | BPP_4 | BPP_6 | BPP_8 | BPP_16)
     }
 }
 
@@ -2520,7 +2524,7 @@ fn plut_index(bpp: u32, flags: u32, raw: u16) -> usize {
     let pluta = flags & ccb_flags::PLUTA_MASK;
     let raw32 = u32::from(raw);
     let idx = match bpp {
-        BPP_1 => ((pluta & 0x0F) << 1) | (raw32 & 0x01),
+        BPP_0 | BPP_1 => ((pluta & 0x0F) << 1) | (raw32 & 0x01),
         BPP_2 => ((pluta & 0x0E) << 1) | (raw32 & 0x03),
         BPP_4 => ((pluta & 0x08) << 1) | (raw32 & 0x0F),
         _ => raw32 & 0x1F,
@@ -2530,7 +2534,7 @@ fn plut_index(bpp: u32, flags: u32, raw: u16) -> usize {
 
 const fn plut_word_count(bpp: u32) -> usize {
     match bpp {
-        BPP_1 | BPP_2 => 4,
+        BPP_0 | BPP_1 | BPP_2 => 4,
         BPP_4 => 8,
         _ => 16,
     }

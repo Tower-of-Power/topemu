@@ -788,6 +788,7 @@ pub(crate) fn shell_status<'a>(
         mdplus: None,
         pce_saves: [false; 3],
         ereader: false,
+        memory_cards: false,
         recording_seconds: None,
         speed: (!status.paused).then_some(SpeedReading {
             ratio: status.speed,
@@ -801,13 +802,7 @@ pub(crate) fn shell_status<'a>(
         events_open: false,
         audio_enhanced: status.audio_enhanced,
         rewind_fields: status.rewind_fields,
-        rewind_seconds: status
-            .content_rate
-            .filter(|_| status.rewind_storage.0 > 0 || status.rewind_memory_limited)
-            .map(|rate| {
-                let fields = u32::try_from(status.rewind_fields).unwrap_or(u32::MAX);
-                f64::from(fields) * rate.denominator.get() as f64 / rate.numerator as f64
-            }),
+        rewind_seconds: status.rewind_seconds(),
         rewind_memory_limited: status.rewind_memory_limited,
         rewinding: status.rewinding,
         rejoining: false,

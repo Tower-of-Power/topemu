@@ -501,9 +501,9 @@ fn settings_window_opens_from_the_toolbar() {
             rewind_enabled: true,
             rewind_seconds: 10,
             maximum_seconds: 60,
-            estimated_mib: 96,
-            budget_mib: 256,
-            memory_limited: false,
+            rewind_mib: 512,
+            memory_choices: &[128, 256, 512, 1024, 2048, 4096],
+            rewind_line: top_ui::settings::RewindLine::Full { used_mib: 140 },
             fast_forward_speed: Some(4),
             rewind_controller: None,
         }),
@@ -4857,12 +4857,13 @@ fn neogeo_system_menu_gallery() {
     assert_eq!(manager.len(), 1, "one Memory card & cabinet item");
 }
 
-/// Every state of a memory card row, alone and in the Saves tab.
+/// Every state of a memory card row, in the window over a game and in the Saves
+/// tab.
 #[test]
 fn memory_cards_gallery() {
     use top_ui::{
         game_list::{SidebarData, SidebarFacts, ViewMode},
-        memory_cards::{Contents, File, Pick, Slot, rows},
+        memory_cards::{CardsWindow, Contents, File, Pick, Slot},
     };
 
     let file = |title: &str, blocks| File {
@@ -4897,13 +4898,15 @@ fn memory_cards_gallery() {
     others[1].contents =
         Contents::Refused("This card cannot be used. Its file has the wrong size.".into());
 
+    let mut window = CardsWindow::default();
+    window.set_open(true);
     for (name, slots) in [("memory-cards", &slots), ("memory-cards-refused", &others)] {
         let mut gallery = gallery();
         gallery.page([], |ui| {
-            rows(ui, slots);
+            window.show(ui.ctx(), slots);
         });
         let state = gallery.see().page([], |ui| {
-            rows(ui, slots);
+            window.show(ui.ctx(), slots);
         });
         state.node(Role::Label, "Memory card slot 1");
         state.node(Role::Button, "Import…");

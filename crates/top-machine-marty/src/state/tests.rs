@@ -344,17 +344,93 @@ fn a_state_needs_the_floppy_that_it_had() {
             machines[0].identity().fingerprint
         );
         for (other, machine) in machines.iter().enumerate() {
-            let taken = machine.validate_attachments(&s).is_ok();
-            assert_eq!(taken, index == other, "{index} {other}");
+            // validate_attachments checks only that the drive parts fit (empty vs filled).
+            let same_kind = (index == 0) == (other == 0);
+            assert_eq!(
+                machine.validate_attachments(&s).is_ok(),
+                same_kind,
+                "validate_attachments {index} {other}"
+            );
+            // admits_file checks the floppy tag.
+            let expected = if index == other {
+                Ok(())
+            } else {
+                Err(StateError::IncompatibleOption(OTHER_FLOPPY))
+            };
+            assert_eq!(
+                machine.admits_file(&s),
+                expected,
+                "admits_file {index} {other}"
+            );
         }
     }
     // The switch of the player comes with the state.
     let protected = start(Some(1), true).scalars();
     assert_eq!(machines[1].validate_attachments(&protected), Ok(()));
+    assert_eq!(machines[1].admits_file(&protected), Ok(()));
     // The drive and the floppy of a state do not agree.
     let mut mixed = machines[1].scalars();
     mixed.floppy = machines[0].scalars().floppy;
     assert!(machines[1].validate_attachments(&mixed).is_err());
+}
+
+#[test]
+fn a_file_of_another_floppy_is_refused_and_a_slot_load_ignores_the_tag() {
+    let start = |fill: u8| {
+        let mut launch = launch(&[(0, &Code::default())]);
+        launch.floppy = Some(Disk::new(image(fill), false));
+        synced(Machine::new(launch))
+    };
+    let mut source = start(1);
+    let mut scratch = Scratch::new(source.sys.scalars());
+    let (bytes, chunks) = source
+        .sys
+        .params
+        .with_file_identity(|id| file::buffer_requirements(&source, id, &mut scratch))
+        .unwrap();
+    let mut buffer = vec![0; bytes];
+    let length = source
+        .sys
+        .params
+        .with_file_identity(|id| file::encode(&source, id, &mut buffer, &mut scratch))
+        .unwrap();
+    let mut directory = Directory::new(chunks);
+    let mut decode = |into: &mut Synced<Machine>| {
+        let params = into.sys.params.detached();
+        params.with_file_identity(|id| {
+            let (input, policy) = (&buffer[..length], MediaPolicy::Require);
+            file::decode(into, id, input, &mut scratch, &mut directory, policy)
+        })
+    };
+
+    // Another floppy of the same kind is refused by admits_file and leaves the machine untouched.
+    let mut other = start(2);
+    let before = everything(&other.sys);
+    assert_eq!(
+        decode(&mut other),
+        Err(file::Error::Scalar(StateError::IncompatibleOption(
+            OTHER_FLOPPY
+        )))
+    );
+    assert_same(&everything(&other.sys), &before, "other floppy refused");
+
+    // The same floppy loads cleanly.
+    let mut same = start(1);
+    assert!(decode(&mut same).is_ok());
+    assert_same(
+        &everything(&same.sys),
+        &everything(&source.sys),
+        "same floppy",
+    );
+
+    // Also confirm rewind across a run on the same machine loads cleanly.
+    let mut slot = Slot::new(&source, source.sys.scalars());
+    top_state::save(&mut source, &mut slot).unwrap();
+    // Runtime floppy swap is not implemented yet in top-machine-marty, so
+    // check directly that top_state::load checks validate_attachments and not
+    // admits_file: a same-kind slot loads even when the floppy tag differs.
+    assert_eq!(top_state::load(&mut other, &mut slot), Ok(()));
+    assert_eq!(top_state::load(&mut source, &mut slot), Ok(()));
 }
 
 #[test]

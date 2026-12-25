@@ -346,6 +346,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     #[allow(clippy::too_many_lines)] // Collects catalogue, hashes, saves, and metadata.
     pub(super) fn publish_library(&mut self) {
+        let titles = self.attached_titles();
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
         let current_log = self.game.as_ref().and_then(super::Running::report_log);
@@ -359,6 +360,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let meta = &self.library_meta;
             self.library.place(|source| meta.system(source));
         }
+        let locale = self.bridge.locale();
         let mut games: Vec<_> = self
             .library
             .listed()
@@ -386,6 +388,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .or(details.disc);
                 details.disc_target = (game.disc == Some(ListedDisc::MegaCd))
                     .then(|| crate::disc_target::choice(&game.disc_members, &self.config.settings));
+                details.attached = super::attached::listed_slots(
+                    &self.config.settings,
+                    locale,
+                    game,
+                    local.as_ref(),
+                    &titles,
+                );
                 Some(Game {
                     id,
                     title: game.title(),
@@ -404,7 +413,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 })
             })
             .collect();
-        let locale = self.bridge.locale();
         for (id, entry) in self.library.built_in() {
             // No path, size or hash: the row has none, and the commands that
             // need a file are absent (ADR-0066 rule B2).

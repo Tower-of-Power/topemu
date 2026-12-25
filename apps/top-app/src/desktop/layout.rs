@@ -520,6 +520,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(model) = &neogeo_model {
                 neogeo_action = self.neogeo_manager.show(ui.ctx(), model);
             }
+            let cards = &mut self.memory_cards;
+            if let Some(action) = cards.window.show(ui.ctx(), &cards.rows) {
+                output.commands.push(ShellCommand::MemoryCard(None, action));
+            }
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
             }
@@ -1005,6 +1009,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Some(DialogOutcome::FindDisc(source)) => self.find_moved_disc(source),
             Some(DialogOutcome::LocateFile(source)) => self.locate_missing = Some(source),
             Some(DialogOutcome::RemoveFromLibrary(source)) => self.remove_missing_file(&source),
+            Some(DialogOutcome::ChooseAttached(action)) => self.replace_attached(action),
+            Some(DialogOutcome::StartWithoutAttached(action)) => {
+                self.start_without_attached(&action);
+            }
             None => {}
         }
         if let Some(action) = neogeo_action {
@@ -1288,6 +1296,9 @@ fn status_bar<'a>(
                 std::array::from_fn(|i| files[i].is_some())
             });
         model.ereader = game.is_some_and(|game| game.ereader);
+        model.memory_cards = game.is_some_and(|game| {
+            game.hosted.is_none() && super::memory_cards::has_slots(game.family)
+        });
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));
@@ -1626,14 +1637,22 @@ fn show_dialog(
     let secondary = mega_cd
         .clone()
         .filter(|_| shown.cartridge_action.is_some())
-        .or(remove);
+        .or(remove)
+        .or_else(|| {
+            let attached = shown.attached.as_ref();
+            attached.map(|_| top_i18n::t!("error-action-start-without"))
+        });
     let action = shown
         .cartridge_action
         .as_ref()
         .map(|(_, _, choice)| choice.label())
         .or(mega_cd)
         .or(find_disc)
-        .or(locate);
+        .or(locate)
+        .or_else(|| {
+            let attached = shown.attached.as_ref().filter(|attached| attached.choose);
+            attached.map(|_| top_i18n::t!("error-action-choose-attached"))
+        });
     let answer = notice::ask(
         ui,
         &Message {
@@ -1656,7 +1675,8 @@ fn show_dialog(
                     dialog
                         .missing_file
                         .map(|missing| DialogOutcome::RemoveFromLibrary(missing.source))
-                });
+                })
+                .or_else(|| dialog.attached.map(DialogOutcome::StartWithoutAttached));
         }
         Answer::Done => *dialog = None,
         Answer::Action(opener) => {
@@ -1676,7 +1696,8 @@ fn show_dialog(
                         dialog
                             .missing_file
                             .map(|missing| DialogOutcome::LocateFile(missing.source))
-                    });
+                    })
+                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached));
             }
         }
     }
