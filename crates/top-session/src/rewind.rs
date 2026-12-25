@@ -374,6 +374,7 @@ impl crate::NgcdSession {
             history.set_limits(byte_limit, field_limit);
         } else {
             self.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
+            self.recovery = None;
         }
         true
     }
