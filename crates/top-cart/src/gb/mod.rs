@@ -379,6 +379,17 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use top_state::Pod;
 
+/// What a guest's write did to a cartridge with a clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockWrite {
+    /// Nothing that a save has to hold at once.
+    Nothing,
+    /// It changed saved data: memory, an alarm or a control bit.
+    Data,
+    /// It loaded the counters of the time or the date (ADR-0069 K3).
+    Date,
+}
+
 pub use facts::{
     Classification, Fact, POCKET_SONAR_ROM_BYTES, POCKET_SONAR_SHA1, classify, inventory, lookup,
 };

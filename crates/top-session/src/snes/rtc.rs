@@ -17,6 +17,10 @@ use super::SnesSession;
 const NTSC_HZ: NonZeroU64 = NonZeroU64::new(21_477_273).unwrap();
 const PAL_HZ: NonZeroU64 = NonZeroU64::new(21_281_370).unwrap();
 
+pub(super) const fn master_hz(pal: bool) -> NonZeroU64 {
+    if pal { PAL_HZ } else { NTSC_HZ }
+}
+
 /// The clock at the end of a retained field, or after a load.
 #[derive(Clone, Copy)]
 struct Confirmed {
@@ -60,6 +64,9 @@ impl SnesSession {
     pub(super) fn restored_rtc(&mut self, other_session: bool) {
         self.rtc.pending = None;
         self.rtc.replaced |= other_session;
+        if let Some(saves) = self.sgb_saves.as_mut().filter(|_| other_session) {
+            saves.clock.replaced();
+        }
         self.confirm_rtc();
     }
 
@@ -89,11 +96,7 @@ impl SnesSession {
         if !clock.dirty.dirty && !force {
             return None;
         }
-        let rate = if self.debug.system.snes_board().pal() {
-            PAL_HZ
-        } else {
-            NTSC_HZ
-        };
+        let rate = master_hz(self.debug.system.snes_board().pal());
         let write = SnesRtcWrite {
             record: clock.record,
             stamp: base.stamp(utc, clock.cut, rate),
