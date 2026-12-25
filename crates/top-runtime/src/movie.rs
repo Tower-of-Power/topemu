@@ -296,6 +296,20 @@ mod tests {
             let mismatch = Mismatch::Boot(key.into());
             assert_eq!(compare(&first, &other), Err(mismatch));
         }
+        // The option binds in a movie too.
+        let mut fixed = seat(1_000, 0);
+        fixed.entries.push(Entry {
+            id: "gba.rtc".into(),
+            ..first
+                .entries
+                .iter()
+                .find(|e| entry_binds(e))
+                .unwrap()
+                .clone()
+        });
+        assert_eq!(seat_identity(&first), seat_identity(&fixed));
+        let mismatch = Mismatch::Entry("gba.rtc".into());
+        assert_eq!(compare(&first, &fixed), Err(mismatch));
         // A console without a clock has the identity that it had.
         assert_eq!(seat_identity(&first), seat_identity(&row()));
     }

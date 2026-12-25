@@ -85,7 +85,8 @@ impl ClockStart {
     }
 
     /// The pairs of the boot record of a movie: [`BOOT_START`], then one
-    /// [`BOOT_AWAY`] for each row of `away`. A family adds them to its own.
+    /// [`BOOT_AWAY`] for each row of `away`, in its order, which
+    /// [`Self::from_boot`] checks. A family adds them to its own.
     ///
     /// | Key | Value, big-endian |
     /// | --- | --- |
@@ -354,13 +355,14 @@ mod tests {
         boot.extend(clock);
         boot.push(("straps".into(), vec![]));
         assert_eq!(ClockStart::from_boot(&boot), Ok(Some(start.clone())));
-        for source in [ClockSource::Fixed, ClockSource::Entered] {
-            start.source = source;
-            start.away.clear();
-            assert_eq!(
-                ClockStart::from_boot(&start.to_boot()),
-                Ok(Some(start.clone()))
-            );
+        for (source, number) in [(ClockSource::Fixed, 2), (ClockSource::Entered, 3)] {
+            for now in [CivilTime::MIN, CivilTime::Y2000, CivilTime::MAX] {
+                (start.source, start.now) = (source, now);
+                let boot = start.to_boot();
+                let bytes = [&[number][..], &now.seconds().to_be_bytes()].concat();
+                assert_eq!(boot[0].1, bytes);
+                assert_eq!(ClockStart::from_boot(&boot), Ok(Some(start.clone())));
+            }
         }
     }
 
@@ -376,7 +378,11 @@ mod tests {
             vec![start(&[4, 0, 0, 0, 0, 0, 0, 0, 0])],
             vec![start(&[0xff; 9])],
             vec![start(&[1, 0xff, 0, 0, 0, 0, 0, 0, 0])],
+            vec![start(&[&good[..], &[0]].concat())],
             vec![away("cartridge", 8)],
+            vec![("clock.other".into(), vec![])],
+            vec![start(&good), ("clock.".into(), vec![])],
+            vec![start(&good), away("cartridge", 9)],
             vec![start(&good), start(&good)],
             vec![start(&good), away("cartridge", 7)],
             vec![start(&good), away("", 8)],
@@ -395,13 +401,20 @@ mod tests {
             "clock.start",
             "clock.away.console",
             "gba.rtc",
+            "ngp.rtc",
             "ngp.rtc_seed",
             "neogeo_rtc",
         ] {
             assert!(is_start_key(key), "{key}");
         }
         // Whether a cartridge has a clock, and rates, make another machine.
-        for key in ["gba.clock", "jag_clock_scale", "tdo.clock", "seed", "rtc"] {
+        for key in [
+            "gba.clock",
+            "jag_clock_scale",
+            "tdo_arm_clock",
+            "seed",
+            "rtc",
+        ] {
             assert!(!is_start_key(key), "{key}");
         }
     }
