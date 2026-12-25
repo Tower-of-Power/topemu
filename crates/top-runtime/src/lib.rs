@@ -80,7 +80,7 @@ pub use ngp_desktop::{
     NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
 };
 pub use observe::{PacketIdentity, SharedObservation};
-pub use pacing::vsync_interval;
+pub use pacing::{RefreshActivity, vsync_interval};
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use rewind_worker::{CaptureKind, RewindActivity};
@@ -425,23 +425,68 @@ impl CdTrayStatus {
 }
 
 /// What the ports hold at the published cut, and the levels of the devices that
-/// declare their controls. Units in a socket are not in it.
+/// declare their controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PortStatus {
     pub devices: [Option<u32>; Self::PORTS],
     pub levels: [Option<top_host_api::controls::DeviceInput>; Self::PORTS],
+    /// What the sockets of the device in each port hold, socket 1 first. A
+    /// unit behind another unit is not here.
+    pub units: [[Option<u32>; Self::SOCKETS]; Self::PORTS],
     pub console: Option<top_host_api::controls::DeviceInput>,
+    /// The declared control that the host pointer drives.
+    pub pointer: Option<HostPointer>,
+}
+
+/// What the host pointer is for the machine: the first pointer that a device in
+/// a port declares, by port (ADR-0065 §4.1). A device in a later port with the
+/// same role and surface gets the same samples. A gun of the older events is
+/// not here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostPointer {
+    pub port: u32,
+    pub role: top_host_api::controls::PointerRole,
+    pub surface: top_host_api::controls::Surface,
+}
+
+impl HostPointer {
+    /// The pointer of `controls`, for a device in `port`. The second pointer
+    /// of a device has no host pointer yet.
+    #[must_use]
+    pub fn of(port: u32, controls: &top_host_api::DeviceControls) -> Option<Self> {
+        controls.controls.iter().find_map(|control| {
+            if let top_host_api::controls::ControlKind::Pointer {
+                index: 0,
+                role,
+                surface,
+            } = control.kind
+            {
+                Some(Self {
+                    port,
+                    role,
+                    surface,
+                })
+            } else {
+                None
+            }
+        })
+    }
 }
 
 impl PortStatus {
     /// The most ports that a session is asked for.
     const PORTS: usize = 8;
+    /// The most sockets of one device.
+    const SOCKETS: usize = 8;
 
     #[must_use]
     pub fn read(ports: &dyn top_host_api::PortSet) -> Self {
         use top_host_api::DevicePath;
         let mut status = Self {
             console: ports.device_state(DevicePath::CONSOLE),
+            pointer: (0..)
+                .take(Self::PORTS)
+                .find_map(|port| HostPointer::of(port, ports.controls(DevicePath::port(port))?)),
             ..Self::default()
         };
         for (port, (device, levels)) in (0..).zip(status.devices.iter_mut().zip(&mut status.levels))
@@ -449,12 +494,26 @@ impl PortStatus {
             *device = ports.device(port);
             *levels = ports.device_state(DevicePath::port(port));
         }
+        for (port, units) in (0..).zip(&mut status.units) {
+            for (socket, unit) in (1..).zip(units) {
+                *unit = ports.socket_device(DevicePath {
+                    port,
+                    sockets: [socket, 0, 0],
+                });
+            }
+        }
         status
     }
 
-    /// The device in a port of the console.
+    /// The device in a port of the console, or in a socket of that device.
     #[must_use]
     pub fn device(&self, path: top_host_api::DevicePath) -> Option<u32> {
+        if let [socket, 0, 0] = path.sockets
+            && let Some(socket) = usize::from(socket).checked_sub(1)
+        {
+            let units = self.units.get(usize::try_from(path.port).ok()?)?;
+            return *units.get(socket)?;
+        }
         *self.devices.get(Self::port(path)?)?
     }
 
@@ -489,8 +548,10 @@ pub struct Status {
     pub port_two_device: Option<u32>,
     /// Every port, and where the declared controls are.
     pub ports: PortStatus,
-    /// Port 0 takes a contact pointer (a touch panel).
-    pub contact_pointer: bool,
+    /// What the controllers of the host do for the motors of the machine at
+    /// the published cut. The levels stay while the game is paused, and the
+    /// host silences its controllers then.
+    pub rumble: input::HostRumble,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.

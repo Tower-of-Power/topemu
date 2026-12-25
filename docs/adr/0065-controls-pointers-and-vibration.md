@@ -295,6 +295,21 @@ pub enum Surface {
 - P6. `Gun` has no nested path. No system on the list needs a pointer behind a
   multitap. The first that does takes a new tag with a `DevicePath`.
 
+Note of 2026-12-24, from step 6:
+
+- The first port whose device declares a pointer with index 0 says how the host
+  pointer is sampled. The desktop reads its role and surface from
+  `Status::ports.pointer`. A device in a later port with the same role and
+  surface gets the same samples, so one mouse still feeds two guns (P3).
+- `RuntimeSession::contact_pointer` is gone. The Game.com was its only user; it
+  now declares its keys and its stylus on port 0. Its `Pad` event stays for
+  older callers, and a movie gets the same record from either event.
+- The families that do not declare their guns keep the older path and its device
+  names in `gun.rs`. Each moves when it declares its devices.
+- Not here yet: the player's own choice of port, a second pointer moved by a
+  stick, and a row for the pointer on the Controls page. No declared device has
+  a use for them now.
+
 **4.2 A light probe is an axis, not a pointer.** The Odyssey rifle has no
 connection to the raster: it measures light. Its device declares an `Absolute`
 axis with `Hint::Light`, from 0 (dark) to 65535 (the brightest source). The
@@ -317,7 +332,7 @@ Notes of 2026-12-24, from step 7:
   key: the first player's pad has the same button. The player can bind one.
 - A key or button bound to `light` is the binding "Aim at a lamp".
 - An overlay is not measured: it is not in the guest's pixels.
-- On a bench a probe sees no picture until step 8.
+- On a bench a probe measures the last picture of its own seat (step 8).
 
 **4.3 Relative pointers** (a mouse, a trackball) are `Relative` slots. The
 desktop captures the host mouse while a relative control is bound to it, as
@@ -383,8 +398,7 @@ Note of 2026-12-24, from step 3:
   Intellivision declare their sticks, disc and buttons, and keep their twelve keys
   off the desktop until ADR-0067 step 2; the Odyssey is fully declared; Game.com
   and Odyssey² declare nothing and stay on the older path whole.
-- Until step 6 a pointer still arrives as `Gun` in every field: for each port
-  that declares a pointer, and for port 0 of a session with a contact pointer.
+- A pointer still arrives as `Gun` in every field.
 
 ### 6. Determinism, movies and rewind
 
@@ -432,6 +446,25 @@ declaration, so one knob can drive two different machines. `PadMap` still acts
 on pad ids, now action bits 0 to 15. Motion adds up per seat until its turn, and
 a held seat accepts nothing, as today.
 
+Note of 2026-12-25, on step 8. `Route` and its bytes in files and movies did not
+change: a route already names a host player and a port of a seat, and a seat of
+any family gets that same form. The runtime maps the buttons, sticks and
+triggers of the player through the bindings or the declaration of the seat.
+`PadMap` moves buttons only, never a stick. The travel recorded for a stick
+stays with its controller, in whatever slot a route puts it.
+Sticks and their travel exist for the first four controllers only, as before.
+`InputRouter::events_for` makes finished pad events for a headless host whose
+seats all take pads; the desktop does not use it.
+
+Note of 2026-12-25, on step 9. `PortSet::socket_device` answers what a socket
+holds now, by its id in `socket_devices`, and `Status::ports` has the units in
+the sockets of the eight ports. A unit behind another unit is not in it. The
+PlayStation takes its memory cards out with `Attach`. The Nintendo 64 takes any
+pak out, plugs a Rumble Pak in, and plugs or unplugs a controller. A unit with
+data goes in with `Insert` only: there that is the Controller Pak, and later the
+Transfer Pak with its cartridge. Each is one more id for the same socket, so
+neither `socket_device` nor the status changes for it.
+
 ### 8. Output to the host
 
 ```rust
@@ -453,6 +486,15 @@ Level::Rumble { at: DevicePath, motor: RumbleMotor, strength: u16 }   // was `po
   interface silence it. Output is never recorded and never read by a machine.
 - V5. `Level::Led` stays. It serves the light of the PlayStation's analogue
   mode.
+
+Note of 2026-12-25, on step 5. The runtime publishes the strength by host
+controller in `Status::rumble`, and the desktop only applies it. The controller
+of a device is the first one that its bindings name; a pack has the one of the
+pad that holds it. A player without a controller feels nothing, except the first
+player of a system with an older layout: that one keeps controller 0 while
+nobody else plays with it. On a bench the router says which host player
+holds each controller slot of a seat, and a seat that waits drives none. Only the game on screen 1 vibrates, as before. The
+strength setting of §11 with its test is not in step 5.
 
 ### 9. Where this ends and #3341 begins
 
@@ -561,7 +603,7 @@ Note of 2026-12-24, on step 4b:
   in the next sample. A movie holds the device event, as for a stick.
 - Test mode also lights the rows of the sticks and triggers that are held.
 - The status reports the device and the levels of eight ports, not two. A unit
-  in a socket is not in it: that comes with `Attach`, in step 9.
+  in a socket is in it since step 9.
 - The Controllers screen of the living room has no **Adjust**. The settings
   window has it.
 
@@ -679,8 +721,8 @@ control. *Still lacks:* the session, which waits for the two views of ADR-0063.
 byte, so a host stick at its end does not give a value that no game expects. No
 unknown is filed for that range here: the N64 family files one when it writes
 its declaration, and this ADR is not a source for the number.
-*Still lacks:* a measured range, `Attach` for a pak changed during play (G6),
-and the Rumble Pak (JOY-05).
+*Still lacks:* a measured range, and `Insert` for a pak with data during play
+(G6).
 
 **Others that need no more than this:** the Intellivision disc (two axes; the
 session makes 16 directions of them), CD-i (`Relative` mouse, `Position` tablet,
@@ -733,18 +775,14 @@ came with step 3.
   does; 5, which changes `Level::Rumble` in `top-bus` under the Game Boy
   families; and 8, the bench. Step 1 needs none.
 
-Note of 2026-12-24, on what is next. Steps 1 to 4 and 7 are done (#3884, #3923,
-#3939, #4043, #4128 and #4251). The other steps have not started, and nothing
-here depends on their order except where the list above says so.
+Note of 2026-12-25, on what is next. Steps 1 to 9 are done, in the
+order 1 to 4, 7, 6, 5, 8 and 9. The other steps have not started, and nothing here
+depends on their order except where the list above says so.
 
-- **Step 6 is next** when this work goes on. Until then a pointer still arrives
-  as `Gun` (§5).
-- **Step 5** gives a declared motor a host. The PlayStation and the Nintendo
-  64 declare motors that need it.
-- **Step 8** lets a light probe see a picture on a bench. Until then it is dark
-  there.
-- **Step 9** also brings a unit in a socket into `Status::ports`, which holds
-  the ports and the console only.
+- **Step 10 is next:** the older families, one at a time, each only after it is
+  on the ADR-0042 container.
+- **Left from step 9:** the recorded movie where a pak goes out and in is one of a
+  test machine. A Nintendo 64 movie waits until that family is on the container.
 
 ## Consequences
 

@@ -543,7 +543,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (Some(Pending::ExportMemoryCard(_)), Err(_)) => {
                         self.report(t!("memory-cards-export-empty"));
                     }
-                    (Some(Pending::MemoryCardOut), _) => {}
                     (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify(t!("pce-save-exported"), 2.),
@@ -587,8 +586,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         self.report(message);
                     }
                     (_, Ok(Reply::Movie(movie))) => self.save_movie(&movie),
-                    // Nothing was recording any more when the game closed.
-                    (
+                    // The answer to the card that goes in counts. Nothing was
+                    // recording any more when the game closed.
+                    (Some(Pending::MemoryCardOut), _)
+                    | (
                         Some(Pending::MovieAtClose),
                         Err(CommandError::Movie(MovieRefusal::Idle)),
                     ) => {}
@@ -825,24 +826,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Event::RewindCaptureFailed(error) => self.report(format!("Rewind failed: {error:?}")),
             Event::HardwareFrameUnsupported => {
                 self.report("The presenter cannot draw the core's hardware frame.");
-            }
-            Event::Levels(levels) => {
-                let mut low = 0u16;
-                let mut high = 0u16;
-                for level in levels {
-                    if let top_host_api::Level::Rumble {
-                        port: 0,
-                        motor,
-                        strength,
-                    } = level
-                    {
-                        match motor {
-                            top_host_api::RumbleMotor::Strong => low = low.max(strength),
-                            top_host_api::RumbleMotor::Weak => high = high.max(strength),
-                        }
-                    }
-                }
-                self.rumble = (low, high);
             }
             Event::Effect(effect) => match effect.kind {
                 EffectKind::Message(message) => {

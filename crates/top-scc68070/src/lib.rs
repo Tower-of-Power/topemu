@@ -3,8 +3,8 @@
 //!
 //! ## Used in
 //!
-//! Philips CD-i players (every Philips board generation up to Mono-IV). Not
-//! wired into a machine yet.
+//! Philips CD-i players (every Philips board generation up to Mono-IV). Wired
+//! into `top-machine-cdi` alongside `top_m68000::Cpu<Scc68070>` (ADR-0054).
 //!
 //! ## Overview
 //!
@@ -15,7 +15,7 @@
 //!
 //! This crate models what the chip has around the processor. The processor
 //! itself is the machine's `top-m68000`, and the points where the two differ
-//! are listed under "Needs the 68070 profile". The areas at a glance:
+//! are listed under "Status of the 68070 profile". The areas at a glance:
 //!
 //! | Area | MC68000 | SCC68070 | Module |
 //! |---|---|---|---|
@@ -37,26 +37,26 @@
 //! [`decode`] state the processor differences as constants and pure
 //! functions; nothing executes them.
 //!
-//! ## Needs the 68070 profile
+//! ## Status of the 68070 profile
 //!
-//! The machine starts with plain MC68000 behaviour. Each line below is a
-//! known difference that a processor profile in `top-m68000` has to supply.
-//! All are official \[1] unless marked.
+//! `top-machine-cdi` runs `top_m68000::Cpu<Scc68070>` (ADR-0054). Each line
+//! below is a known difference from the MC68000 that the profile and the
+//! family's bus code supply. All are official \[1] unless marked.
 //!
-//! | # | Difference | Source |
-//! |---|---|---|
-//! | P1 | Every exception except bus and address error pushes four words: SR, PC, and a format word `vector * 4` with format `0` | \[1] §5.9, Fig. 14; [`frame`] |
-//! | P2 | Bus and address error push 17 words with format `F` and the special status word, not the MC68000's seven | \[1] §5.10, Fig. 14, Table 4; [`frame`]; internal words [U-4600] |
-//! | P3 | `RTE` reads the format word: `0` pops 4 words, `F` pops 17, any other raises vector 14 | \[1] §5.9; [`frame`] |
-//! | P4 | `RTE` from format `F` reruns the faulted cycle unless bit 15 of the status word is set | \[1] §5.10; [`frame`] |
-//! | P5 | `BERR` with `HALT` reruns a cycle without an exception | \[1] §5.6, §5.10; [`frame`] quirk 4 |
-//! | P6 | Own clock count per instruction and addressing mode; 7 clocks for the shortest instruction, constant `MULS`, `MULU` and `DIVU` | \[1] Tables 11–23; [`timing`]; gaps [U-4603] |
-//! | P7 | Own exception times: interrupt 65, `TRAP` 52, illegal, privilege and trace 55, address error 158, zero divide 64 + EA | \[1] Tables 11–23; [`timing`] |
-//! | P8 | `CLR` to memory does not read first | inferred from its time in \[1]; [`timing`] |
-//! | P9 | One clock more per external bus cycle while the MMU is enabled | \[1]; [`timing`] quirk 1 |
-//! | P10 | `RESET` takes 154 clocks, holds the pin for 146, and resets the on-chip devices | \[1] §5.9; [`timing`] |
-//! | P11 | 32-bit addresses inside the chip: bits 31–30 = `10` in supervisor mode select the on-chip devices, so the upper byte of an address must reach the bus owner | \[1] §5.12; [`map`] |
-//! | P12 | Autovectors of the external pins are 25–31 as on the MC68000, but on-chip sources use `56 + level` without an external acknowledge cycle | \[1] §5.7; [`interrupts`] |
+//! | # | Difference | Source | Status |
+//! |---|---|---|---|
+//! | P1 | Every exception except bus and address error pushes four words: SR, PC, and a format word `vector * 4` with format `0` | \[1] §5.9, Fig. 14; [`frame`] | done (`top-m68000`, #4052) |
+//! | P2 | Bus and address error push 17 words with format `F` and the special status word, not the MC68000's seven | \[1] §5.10, Fig. 14, Table 4; [`frame`]; internal words [U-4600] | done (`top-m68000`, #4217) |
+//! | P3 | `RTE` reads the format word: `0` pops 4 words, `F` pops 17, any other raises vector 14 | \[1] §5.9; [`frame`] | done (`top-m68000`, #4052, #4217; `RR` clear deferred as P4) |
+//! | P4 | `RTE` from format `F` reruns the faulted cycle unless bit 15 of the status word is set | \[1] §5.10; [`frame`] | deferred (ADR-0054 §5; raises vector 14 and reports via `Sink::refused_rerun`, #4249) |
+//! | P5 | `BERR` with `HALT` reruns a cycle without an exception | \[1] §5.6, §5.10; [`frame`] quirk 4 | family bus; not driven on Mono-I (`top-machine-cdi` note 21) |
+//! | P6 | Own clock count per instruction and addressing mode; 7 clocks for the shortest instruction, constant `MULS`, `MULU` and `DIVU` | \[1] Tables 11–23; [`timing`]; gaps [U-4603] | done (`top-m68000`, #4140; `JMP (An)` and `RTS` run 1 clock long, `scc68070.long.txt`) |
+//! | P7 | Own exception times: interrupt 65, `TRAP` 52, illegal, privilege and trace 55, address error 158, zero divide 64 + EA | \[1] Tables 11–23; [`timing`] | done (`top-m68000`, #4140) |
+//! | P8 | `CLR` to memory does not read first | inferred from its time in \[1]; [`timing`] | done (`top-m68000`, #4052) |
+//! | P9 | One clock more per external bus cycle while the MMU is enabled | \[1]; [`timing`] quirk 1 | done (`top-machine-cdi`, #4039) |
+//! | P10 | `RESET` takes 154 clocks, holds the pin for 146, and resets the on-chip devices | \[1] §5.9; [`timing`] | done (`top-m68000`, #4052; `top-machine-cdi`) |
+//! | P11 | 32-bit addresses inside the chip: bits 31–30 = `10` in supervisor mode select the on-chip devices, so the upper byte of an address must reach the bus owner | \[1] §5.12; [`map`] | done (`top-m68000`, #4052; `top-machine-cdi`) |
+//! | P12 | Autovectors of the external pins are 25–31 as on the MC68000, but on-chip sources use `56 + level` without an external acknowledge cycle | \[1] §5.7; [`interrupts`] | done (`top-machine-cdi`) |
 //!
 //! Not known: where the bus cycles sit inside an instruction's time
 //! ([U-4601]) and whether `MOVE` from SR is privileged ([U-4602]). No

@@ -39,21 +39,23 @@ pub use top_core::gamecom::{Cartridge, CartridgeError, Firmware, Model};
 use top_core::{
     Slot, System,
     gamecom::{
-        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, Inputs, Key, Machine, Media, Pointer,
-        PowerOnError, TICKS_PER_SECOND,
+        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, Inputs, Machine, Media, Pointer, PowerOnError,
+        TICKS_PER_SECOND,
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, DeviceFault, Diagnostic, EnhancementClass,
-    EventError, ExecutionPhase, FrameOutputs, FrameRef, GunGeometry, HostEvent, HostEventKind,
-    IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionCategory, OptionDef,
-    OptionSet, OptionValue, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
-    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DeviceControls, DeviceFault, DeviceInput,
+    DevicePath, Diagnostic, EnhancementClass, EventError, ExecutionPhase, FrameOutputs, FrameRef,
+    GunGeometry, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch, PortDevice, PortSet,
+    Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext,
+    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    controls::admit_device,
 };
 
 use crate::{PauseHandle, md::NoMemory, system::stopped};
 
+pub mod devices;
 mod movie;
 mod present;
 mod state;
@@ -74,7 +76,8 @@ const HZ: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
 const WIDTH: u32 = 200;
 const HEIGHT: u32 = 160;
 const PCM_RATE: Ratio = ratio(48_000, 1);
-const PAD: u32 = 1;
+/// The one device of port 0.
+pub const GAMECOM_CONSOLE: u32 = 1;
 
 const CAPS: SessionCaps = SessionCaps {
     probe: false,
@@ -250,7 +253,7 @@ impl GamecomSession {
             },
             options: gamecom_option_schema(),
             ports: [PortDevice {
-                id: PAD,
+                id: GAMECOM_CONSOLE,
                 label: "Game.com keys and touch screen".into(),
             }],
             pause: PauseHandle::default(),
@@ -365,27 +368,16 @@ impl GamecomSession {
     }
 }
 
-/// The key under each bit of the host's pad.
-const PAD_KEYS: [(u8, Key); 12] = [
-    (0, Key::B),
-    (1, Key::D),
-    (2, Key::Menu),
-    (3, Key::Pause),
-    (4, Key::Up),
-    (5, Key::Down),
-    (6, Key::Left),
-    (7, Key::Right),
-    (8, Key::A),
-    (9, Key::C),
-    (10, Key::Sound),
-    (11, Key::Power),
-];
-
 fn keys(buttons: u16) -> u16 {
-    PAD_KEYS
+    devices::KEYS
         .iter()
         .filter(|(bit, _)| buttons & (1 << bit) != 0)
         .fold(0, |keys, (_, key)| keys | key.mask())
+}
+
+/// The keys of the actions of a `Device` event, which have the bits of the pad.
+fn action_keys(actions: u32) -> u16 {
+    keys(u16::try_from(actions & 0xffff).unwrap_or_default())
 }
 
 impl CoreSession for GamecomSession {
@@ -438,6 +430,10 @@ impl CoreSession for GamecomSession {
                 return Ok(());
             }
             HostEventKind::Pad { port: 0, buttons } => Input::Keys(keys(buttons)),
+            HostEventKind::Device { path, input } => {
+                admit_device(&*self, cut, event.at, path, &input)?;
+                Input::Keys(action_keys(input.actions))
+            }
             HostEventKind::Gun {
                 port: 0,
                 secondary: false,
@@ -603,13 +599,29 @@ impl PortSet for GamecomSession {
         if port == 0 { &self.ports } else { &[] }
     }
     fn device(&self, port: u32) -> Option<u32> {
-        (port == 0).then_some(PAD)
+        (port == 0).then_some(GAMECOM_CONSOLE)
     }
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if port == 0 && device == PAD {
+        if port == 0 && device == GAMECOM_CONSOLE {
             Ok(())
         } else {
             Err(ControlError::Unsupported)
         }
+    }
+
+    fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        (path == DevicePath::port(0)).then_some(&devices::CONSOLE)
+    }
+
+    fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
+        self.controls(path)?;
+        let held = self.inputs();
+        Some(DeviceInput {
+            actions: devices::KEYS
+                .iter()
+                .filter(|(_, key)| held.held(*key))
+                .fold(0, |actions, (bit, _)| actions | 1 << bit),
+            ..DeviceInput::default()
+        })
     }
 }

@@ -1,0 +1,91 @@
+# The merge gate
+
+A pull request is ready to merge when the checks of `.github/workflows/ci.yml`
+are green on its merge with `main`. GitHub Actions runs them for every pull
+request, forks included, on the merge commit of the branch and `main`.
+Nobody has to build or test the workspace on their own machine for the gate.
+
+## What runs
+
+| Check | What it proves |
+| --- | --- |
+| `prepare` | Finds out whether the change needs the jobs that compile, and assembles the open Mega Drive firmware for them. |
+| `format, lints and locks` | `cargo fmt`, the architecture and hack-registry lint, translations, the unknowns ledger, spec extracts, generated tables, CPU action revisions and savestate schemas against `main`, and the tests of the tools. |
+| `clippy, workspace (Linux)` | `cargo clippy --workspace --all-targets`, warnings denied. |
+| `build the tests` | Compiles every test once, with the counters that some tests read. Every test job below runs from this build. It also runs the tests that cargo-nextest cannot list and the documentation tests. |
+| `tests n/6` | Every other test of the workspace, split over the shards. |
+| `tests with assembled programs` | The tests that need a program built from `testroms/`: 32X boot, the desktop app without a display, the OpenGL shaders in software. |
+| `tests, quarantine (does not block)` | The tests of `tools/ci/quarantine.txt`. |
+| `gate` | Fails unless every check above, except the quarantine, passed or had nothing to do. |
+
+`gate` is the check to look at, and the only one to require in a branch rule.
+GitHub counts a skipped job as a success, also when it was skipped because the
+job before it failed. `gate` tells the two apart.
+
+A pull request is checked on one platform, Linux x86-64. A `v*` tag also runs
+the type-check of the other targets, the measurement build of the core and the
+tests on Windows and macOS.
+
+The libretro scripts (`tools/libretro-*`) are not part of the gate while that
+port is on hold. The unit tests of its crates still run.
+
+## Drafts
+
+A draft runs only `prepare`, `format, lints and locks` and
+`clippy, workspace (Linux)`. It has no `gate`: its last check is called
+`draft, tests not run`. Open the pull request as a draft, and mark it as ready
+when those checks are green. That starts a full run. Going back to a draft does
+not stop a run; the next push does.
+
+Closing or merging a pull request cancels its run.
+
+## Changes to text only
+
+A pull request that changes only Markdown, files under `docs/` or translations
+skips the jobs that compile. Their names still report. A text file that Rust
+code reads counts as code, and so does `locales/en-US/`: see
+`tools/ci/needs-code.sh`.
+
+## Adding a check
+
+Compiling is what the gate spends its time on. A `cargo` call with other
+features or other packages than the shared test build compiles the shared
+crates again. Put a new test in the workspace, or run it from the archive that
+`build the tests` makes.
+
+A test is stopped after ten minutes. `.config/nextest.toml` lists the longest
+tests: they start first and have 30 minutes.
+
+## Before you push
+
+Run `cargo fmt --all -- --check` and the focused tests that help you. The
+checks do the rest. A new push cancels the run of the previous one, so push
+when you want an answer.
+
+If `main` moved and the change could conflict in meaning, update the branch: a
+green run proves the merge with the `main` of that time.
+
+## When a check fails
+
+Fix the cause in the pull request. Do not run a failed job again until it
+passes. If `main` itself is red, say so in the pull request and link the issue.
+
+A test that fails for a reason outside the change can go in
+`tools/ci/quarantine.txt`, with an open issue. It then runs in the job that
+does not block. The pull request that fixes the test removes the line. Do not
+delete such a test or mark it `#[ignore]`.
+
+## Tests that need external media
+
+The runners have no ROM, BIOS or disc image, and none may be added to the
+repository, a cache or an artifact. A test that needs one is either marked
+`#[ignore]` with the reason, or prints a line that says it skipped and returns.
+The test runner has no result for the second kind and counts it as passed, so
+each test job lists those tests in its summary. The gate therefore does not
+prove anything that depends on external media. If your change needs such a
+test, run it where the media is and give the result in the pull request.
+
+## Caches and artifacts
+
+Only a run of `main` saves a build cache. A pull request reads it and cannot
+change it. The jobs use no secret and a read-only token.

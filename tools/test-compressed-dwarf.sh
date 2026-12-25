@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
+# Usage: tools/test-compressed-dwarf.sh [<folder>]
+# With a folder, only assemble the fixtures there: the pull request checks run
+# the test from a build they already have.
 set -euo pipefail
 export TOP_DWARF_FIXTURES
-TOP_DWARF_FIXTURES=$(mktemp -d)
-trap 'rm -rf "$TOP_DWARF_FIXTURES"' EXIT
+if (($#)); then
+    mkdir -p "$1"
+    TOP_DWARF_FIXTURES=$(cd "$1" && pwd)
+else
+    TOP_DWARF_FIXTURES=$(mktemp -d)
+    trap 'rm -rf "$TOP_DWARF_FIXTURES"' EXIT
+fi
 (
     cd "$TOP_DWARF_FIXTURES"
     # Distinct source lines make .debug_line large enough for objcopy to compress.
@@ -20,4 +28,4 @@ trap 'rm -rf "$TOP_DWARF_FIXTURES"' EXIT
         m68k-elf-objcopy --compress-debug-sections="$fmt" plain "$fmt"
     done
 )
-cargo test --locked -p top-probe --test symbols compressed_dwarf_preserves_symtab -- --ignored --exact
+(($#)) || cargo test --locked -p top-probe --test symbols compressed_dwarf_preserves_symtab -- --ignored --exact
