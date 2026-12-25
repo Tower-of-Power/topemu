@@ -308,7 +308,7 @@ pub(crate) fn file_error(error: file::Error) -> StateError {
 #[derive(Default)]
 pub(crate) struct X32CdStates {
     file: Option<S32xCdFileTools>,
-    pub(crate) rewind: Option<crate::cd_rewind::CdRing>,
+    pub(crate) rewind: Option<crate::cd_rewind::CdHistory<S32xCdMachine>>,
     pub(crate) undo: Option<(Slot<S32xCdMachine>, u64)>,
 }
 
@@ -470,7 +470,7 @@ impl NativeSession<S32xCd> {
 pub(crate) struct MdStates {
     file: Option<MdFileTools>,
     pub(crate) scratch: Scratch<MdMachine>,
-    pub(crate) rewind: Option<crate::rewind::Ring>,
+    pub(crate) rewind: Option<crate::history::History<MdMachine>>,
     bytes: Vec<u8>,
     pub(crate) undo: Option<(Slot<MdMachine>, u64)>,
 }
@@ -745,7 +745,7 @@ impl NativeSession<Md> {
 pub(crate) struct CdStates {
     file: Option<CdFileTools>,
     pub(crate) scratch: Scratch<CdMachine>,
-    pub(crate) rewind: Option<crate::cd_rewind::CdRing>,
+    pub(crate) rewind: Option<crate::cd_rewind::CdHistory<CdMachine>>,
     bytes: Vec<u8>,
     pub(crate) undo: Option<(Slot<CdMachine>, u64)>,
 }
@@ -1414,7 +1414,8 @@ impl crate::GgPairSession {
     }
 }
 pub(crate) struct MarsStates<const PEER: bool> {
-    pub(crate) rewind: Option<crate::rewind::Ring<crate::cd_rewind::FieldPicture>>,
+    pub(crate) rewind:
+        Option<crate::cd_rewind::CdHistory<top_core::S32xMachine<false, true, PEER>>>,
     file: Option<top_core::S32xFileTools<false, true, PEER>>,
     pub(crate) scratch: Scratch<top_core::S32xMachine<false, true, PEER>>,
     bytes: Vec<u8>,
