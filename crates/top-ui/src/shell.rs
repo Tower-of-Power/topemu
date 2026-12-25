@@ -381,6 +381,8 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Show or hide the memory cards of the running game.
+    ToggleMemoryCards,
     /// Change or copy a memory card of a library game, or of the running one.
     MemoryCard(Option<GameId>, crate::memory_cards::Action),
     /// Choose a card file for the running e-Reader.
@@ -443,6 +445,8 @@ pub enum ShellCommand {
     XbandPicker(crate::xband::Answer),
     Disc(Option<GameId>, crate::game_list::DiscChoice),
     DiscTarget(GameId, crate::game_list::DiscTargetChoice),
+    /// Put something in a slot of a listed game.
+    Attach(GameId, usize, crate::game_list::AttachChoice),
     /// Show the folder picker and add the folders to the library.
     AddLibraryFolder,
     /// Save the interface language and switch to it (ADR-0023).
@@ -567,6 +571,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::RemoveFromRecents(id) => ShellCommand::RemoveFromRecents(id),
         GameListCommand::Disc(id, choice) => ShellCommand::Disc(Some(id), choice),
         GameListCommand::DiscTarget(id, target) => ShellCommand::DiscTarget(id, target),
+        GameListCommand::Attach(id, slot, choice) => ShellCommand::Attach(id, slot, choice),
         GameListCommand::AddFolder => ShellCommand::AddLibraryFolder,
         GameListCommand::Refresh => ShellCommand::RefreshLibrary,
         GameListCommand::Language(language) => ShellCommand::SetLanguage(language),
@@ -2525,6 +2530,15 @@ impl Shell {
                         if present {
                             pce_save_items(ui, save, out);
                         }
+                    }
+                    if model.status.memory_cards {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-memory-cards"),
+                            true,
+                            ShellCommand::ToggleMemoryCards,
+                            out,
+                        );
                     }
                     if model.status.ereader {
                         menu_item(

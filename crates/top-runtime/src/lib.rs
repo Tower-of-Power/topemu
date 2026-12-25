@@ -38,6 +38,8 @@ pub mod meganet;
 pub mod megasd;
 pub mod mld;
 pub mod movie;
+pub mod neogeo_desktop;
+pub mod neogeo_store;
 pub mod nes;
 pub mod ngp_desktop;
 pub mod ngp_store;
@@ -56,6 +58,7 @@ pub mod save_media;
 pub mod save_names;
 pub mod save_units;
 mod session;
+mod store_worker;
 pub use session::Inspected;
 pub mod snes;
 pub mod tdo;
@@ -76,6 +79,8 @@ pub use io_worker::{
     save_prepared_ngcd_card_if_blank,
 };
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
+pub use neogeo_desktop::NeoGeoDesktop;
+pub use neogeo_store::NeoGeoStore;
 pub use ngp_desktop::{
     CartridgeFacts as NgpCartridgeFacts, CartridgeProblem as NgpCartridgeProblem, ConsoleOff,
     NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
@@ -226,6 +231,10 @@ pub enum Command {
     /// Copy the last confirmed contents of a declared save medium, in the plain
     /// form that other programs read (ADR-0070 B5).
     ExportSave(top_host_api::SaveId),
+    /// *Keep these saves* (ADR-0070 T5): a medium that no longer goes to its
+    /// file takes it again, with the present contents. What the file has goes
+    /// to the backups first. An attached medium stays as it is.
+    KeepSave(top_host_api::SaveId),
     /// Present card strips to the GBA e-Reader, one per scan, in order.
     SwipeGbaCards(Vec<top_session::gba::cards::Swipe>),
     Rewind {
@@ -1110,18 +1119,15 @@ impl Runtime {
 
     /// Start a native Neo Geo AES/MVS cartridge session.
     ///
-    /// Persistence uses the multi-key sealed stores of
-    /// `top_session::neogeo_persist` (`NPCB`, `NPMD`, `NPBR`, `NPGM`), managed
-    /// through [`NeoGeoSession::save_write`] and
-    /// [`NeoGeoSession::acknowledge_save`], so the single-file legacy worker is
-    /// disabled here.
+    /// The session writes its cabinet, its card and its calendar itself
+    /// ([`neogeo_desktop`]), so the workers for single files have nothing to do.
     ///
     /// # Errors
     /// Reports audio validation errors or any error returned by `create`.
     pub fn spawn_neogeo(
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
-        create: impl FnOnce() -> io::Result<top_session::NeoGeoSession> + Send + 'static,
+        create: impl FnOnce() -> io::Result<NeoGeoDesktop> + Send + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
         Self::spawn_with_auxiliary(clock, None, None, options, move |_, _| create())
     }
