@@ -196,17 +196,11 @@ pub fn from_manifest(
     let [console] = &row.consoles[..] else {
         return Err(ReplayLaunchError::Unsupported);
     };
-    let boot = |key: &str| {
-        console
-            .boot
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.as_slice())
-    };
-    let config = decode_config(&boot).ok_or(ReplayLaunchError::Unsupported)?;
-    let forced_standard =
-        decode_flag(boot(FORCED_STANDARD)).ok_or(ReplayLaunchError::Unsupported)?;
-    let patched_rom = decode_flag(boot(PATCHED_ROM)).ok_or(ReplayLaunchError::Unsupported)?;
+    let config = decode_config(&console.boot).ok_or(ReplayLaunchError::Unsupported)?;
+    let forced_standard = decode_flag(boot_value(&console.boot, FORCED_STANDARD))
+        .ok_or(ReplayLaunchError::Unsupported)?;
+    let patched_rom = decode_flag(boot_value(&console.boot, PATCHED_ROM))
+        .ok_or(ReplayLaunchError::Unsupported)?;
     let mut settings = *user;
     settings.config = config;
     settings.forced_standard = forced_standard;
@@ -225,7 +219,7 @@ pub fn from_manifest(
         ([medium], [bios_row], A2600Media::Supercharger { tape, bios })
             if medium.role == TAPE && bios_row.role == BIOS && console.durable.is_empty() =>
         {
-            if !matches!(boot(TAPE_KIND), Some([_])) {
+            if !matches!(boot_value(&console.boot, TAPE_KIND), Some([_])) {
                 return Err(ReplayLaunchError::Unsupported);
             }
             A2600Session::new_supercharger(settings, tape, bios.into(), NonZeroU64::MIN)
@@ -239,25 +233,32 @@ pub fn from_manifest(
     Ok(session)
 }
 
-fn decode_config(boot: &dyn Fn(&str) -> Option<&[u8]>) -> Option<Config> {
-    let standard = decode_standard(boot(STANDARD)?)?;
-    let scheme = std::str::from_utf8(boot(SCHEME)?)
+fn boot_value<'a>(boot: &'a [(String, Vec<u8>)], key: &str) -> Option<&'a [u8]> {
+    boot.iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_slice())
+}
+
+fn decode_config(boot: &[(String, Vec<u8>)]) -> Option<Config> {
+    let get = |key: &str| boot_value(boot, key);
+    let standard = decode_standard(get(STANDARD)?)?;
+    let scheme = std::str::from_utf8(get(SCHEME)?)
         .ok()
         .and_then(Scheme::from_id)?;
-    let seed = u64::from_be_bytes(boot(SEED)?.try_into().ok()?);
-    let boot_banks = match boot(BOOT_BANKS)? {
+    let seed = u64::from_be_bytes(get(SEED)?.try_into().ok()?);
+    let boot_banks = match get(BOOT_BANKS)? {
         [0] => BootBanks::Documented,
         [1] => BootBanks::Seeded,
         _ => return None,
     };
-    let &[game] = boot(GAME)? else {
+    let &[game] = get(GAME)? else {
         return None;
     };
-    let revision = decode_revision(boot(REVISION)?)?;
-    let &[colour, left_diff, right_diff] = boot(SWITCHES)? else {
+    let revision = decode_revision(get(REVISION)?)?;
+    let &[colour, left_diff, right_diff] = get(SWITCHES)? else {
         return None;
     };
-    let &[left_code, right_code] = boot(CONTROLLERS)? else {
+    let &[left_code, right_code] = get(CONTROLLERS)? else {
         return None;
     };
     let controllers = [
@@ -275,9 +276,9 @@ fn decode_config(boot: &dyn Fn(&str) -> Option<&[u8]>) -> Option<Config> {
         left_difficulty_a: decode_bool(left_diff)?,
         right_difficulty_a: decode_bool(right_diff)?,
         controllers,
-        eeprom_slot: decode_req_bool(boot(EEPROM_SLOT)?)?,
-        fast_tape_load: decode_req_bool(boot(FAST_TAPE_LOAD)?)?,
-        elf_fast: decode_req_bool(boot(ELF_FAST)?)?,
+        eeprom_slot: decode_req_bool(get(EEPROM_SLOT)?)?,
+        fast_tape_load: decode_req_bool(get(FAST_TAPE_LOAD)?)?,
+        elf_fast: decode_req_bool(get(ELF_FAST)?)?,
     })
 }
 
