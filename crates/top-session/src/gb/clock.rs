@@ -157,7 +157,7 @@ impl CartClock {
         let config = cart.config();
         let known = (self.opened || !config.battery)
             && (self.start.is_some() || !config.mapper.has_rtc_clock());
-        known.then(|| CartStart {
+        known.then_some(CartStart {
             save: self.save.as_deref(),
             clock: self.start.as_ref(),
         })
