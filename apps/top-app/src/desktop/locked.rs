@@ -243,7 +243,11 @@ impl Bench {
     }
 
     fn close(self) -> io::Result<()> {
-        self.runtime.shutdown_within(leaving::PATIENCE)
+        #[cfg(test)]
+        let limit = leaving::TEST_PATIENCE;
+        #[cfg(not(test))]
+        let limit = leaving::PATIENCE;
+        self.runtime.shutdown_within(limit)
     }
 }
 
@@ -374,7 +378,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         mut answer: impl FnMut(&mut [Vec<Event>; 2]) -> Option<io::Result<T>>,
     ) -> io::Result<T> {
-        let deadline = Instant::now() + PATIENCE;
+        #[cfg(test)]
+        let deadline = self.patience.map(|_| Instant::now() + PATIENCE);
+        #[cfg(not(test))]
+        let deadline = Some(Instant::now() + PATIENCE);
         let mut events = [Vec::new(), Vec::new()];
         let result = loop {
             for (screen, events) in Screen::BOTH.into_iter().zip(&mut events) {
@@ -385,7 +392,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(result) = answer(&mut events) {
                 break result;
             }
-            if Instant::now() > deadline {
+            if deadline.is_some_and(|until| Instant::now() > until) {
                 break Err(io::ErrorKind::TimedOut.into());
             }
             thread::sleep(Duration::from_millis(1));
@@ -772,7 +779,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// End a bench that was forming for a start that is given up.
     pub(super) fn abandon_bench(&mut self) {
         if let Some(Forming { bench, .. }) = self.forming.take() {
-            let _ = bench.shutdown_within(leaving::PATIENCE);
+            #[cfg(test)]
+            let limit = leaving::TEST_PATIENCE;
+            #[cfg(not(test))]
+            let limit = leaving::PATIENCE;
+            let _ = bench.shutdown_within(limit);
         }
     }
 

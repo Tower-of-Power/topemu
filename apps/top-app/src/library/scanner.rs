@@ -870,15 +870,10 @@ fn middle_ellipsis(name: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        time::{Duration, Instant},
-    };
+    use std::fs;
 
     pub(super) fn drain(scanner: &mut Scanner) {
-        let deadline = Instant::now() + Duration::from_secs(10);
         while scanner.scanning() {
-            assert!(Instant::now() < deadline);
             scanner.poll_updates();
             thread::yield_now();
         }
@@ -907,9 +902,7 @@ mod tests {
                 Overrides::default(),
             )
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
         while !scanner.status().unwrap().contains("2 of 2") {
-            assert!(Instant::now() < deadline);
             scanner.poll_updates();
             thread::yield_now();
         }

@@ -97,6 +97,17 @@ pub struct CartClock {
     base: Option<ClockBase>,
     /// The host's time, as last told.
     utc: Option<u64>,
+    /// Whether [`Self::open`] or [`Self::reopen`] read the save, and what it
+    /// read. A linked session has no other record of the save it started with.
+    opened: bool,
+    save: Option<Box<[u8]>>,
+}
+
+/// What one cartridge of a linked session started with.
+#[derive(Clone, Copy, Debug)]
+pub struct CartStart<'a> {
+    pub save: Option<&'a [u8]>,
+    pub clock: Option<&'a ClockStart>,
 }
 
 impl CartClock {
@@ -112,7 +123,44 @@ impl CartClock {
     ) -> Result<(Option<DurableImport>, Self), CartError> {
         let mut import = file.map(|file| seat.import(file)).transpose()?;
         let clock = Self::start(seat, file, import.as_mut(), choice)?;
-        Ok((import, clock))
+        Ok((import, clock.with_save(file)))
+    }
+
+    /// Import a save and start the clock from the record of a movie. The
+    /// host's time is not read.
+    ///
+    /// # Errors
+    /// Refuses a machine that has run, a damaged save, and a clock that
+    /// rejects the start.
+    pub fn reopen(
+        seat: &mut impl CartSeat,
+        file: Option<&[u8]>,
+        start: Option<ClockStart>,
+    ) -> Result<Self, CartError> {
+        file.map(|file| seat.import(file)).transpose()?;
+        let clock = start.map(|start| Self::from_record(seat, start));
+        Ok(clock.transpose()?.unwrap_or_default().with_save(file))
+    }
+
+    fn with_save(self, file: Option<&[u8]>) -> Self {
+        Self {
+            opened: true,
+            save: file.map(Into::into),
+            ..self
+        }
+    }
+
+    /// What `cart` started with. `None` if nobody knows: its save or its clock
+    /// did not come through this type.
+    #[must_use]
+    pub fn cart_start(&self, cart: &GbCart) -> Option<CartStart<'_>> {
+        let config = cart.config();
+        let known = (self.opened || !config.battery)
+            && (self.start.is_some() || !config.mapper.has_rtc_clock());
+        known.then_some(CartStart {
+            save: self.save.as_deref(),
+            clock: self.start.as_ref(),
+        })
     }
 
     /// Start the clock of a cartridge whose save was imported.

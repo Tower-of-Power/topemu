@@ -27,6 +27,8 @@ pub(super) const fn advances_by_field(family: top_content::Family) -> bool {
             | Family::Sc3000
             | Family::NeoGeo
             | Family::NeoGeoCd
+            | Family::Pcfx
+            | Family::Tdo
             | Family::NeoGeoPocket
             | Family::NeoGeoPocketColor
             | Family::GameBoy
