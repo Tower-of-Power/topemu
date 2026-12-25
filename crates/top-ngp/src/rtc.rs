@@ -21,7 +21,7 @@
 //! (ADR-0069 K3). The guest cannot read it.
 use crate::TICKS_PER_SECOND;
 use top_state::{MemBlock, Pod, StateError, Stateful};
-use top_time::civil::CivilTime;
+use top_time::civil::{CivilTime, ClockAct};
 
 /// The calendar of `date` in `$91–97` layout: BCD year, month, day, hour,
 /// minute and second, then the leap counter over the weekday. The console keeps
@@ -246,6 +246,18 @@ impl Rtc {
             self.fields[5] = 0;
             seconds -= to_edge;
             self.minute();
+        }
+    }
+    /// Change the calendar at `cut`, as the player asked for it. The control
+    /// and the alarm stay. A second set begins now.
+    pub fn change(&mut self, act: ClockAct, cut: u64) {
+        match act {
+            ClockAct::Set(date) => {
+                self.fields = calendar(date);
+                self.next = cut.saturating_add(TICKS_PER_SECOND);
+                self.date_writes = self.date_writes.wrapping_add(1);
+            }
+            ClockAct::Advance(seconds) => self.elapse(seconds),
         }
     }
     fn tick(&mut self) {
@@ -881,5 +893,29 @@ mod tests {
         let mut bad = rtc;
         bad.control = 1;
         assert_eq!(Rtc::validate(&bad, &()), Err(StateError::InvalidScalar));
+    }
+
+    #[test]
+    fn the_player_sets_the_date_or_advances_over_the_alarm() {
+        let mut rtc = Rtc::new(FIXED);
+        // Every day at 00:01.
+        rtc.write(0x99, 0);
+        rtc.write(0x9a, 1);
+        rtc.write(0x90, 3);
+        let date = CivilTime::new(1_709_251_199).unwrap();
+        rtc.change(ClockAct::Set(date), 1_000);
+        assert_eq!(
+            (rtc.calendar(), rtc.next, rtc.date_writes()),
+            (calendar(date), 1_000 + TICKS_PER_SECOND, 1)
+        );
+        assert_eq!((rtc.armed(), rtc.line()), (true, false));
+        rtc.change(ClockAct::Advance(61), 1_000);
+        assert_eq!(rtc.calendar(), [0x24, 0x03, 0x01, 0, 0x01, 0, 0x05]);
+        assert_eq!((rtc.line(), rtc.date_writes()), (true, 1));
+        // A stopped calendar stands.
+        rtc.write(0x90, 0);
+        let stopped = rtc;
+        rtc.change(ClockAct::Advance(100), 1_000);
+        assert_eq!(rtc, stopped);
     }
 }

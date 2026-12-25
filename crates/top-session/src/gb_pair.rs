@@ -23,12 +23,13 @@ pub use top_core::{
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, Effect, EffectKind, EffectSink, EnhancementClass,
-    EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, GB_PRINTER_MAX_HEIGHT,
-    GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue, PixelFormat,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId,
-    StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, Effect, EffectKind, EffectSink,
+    EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef,
+    GB_PRINTER_MAX_HEIGHT, GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind,
+    IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef,
+    OptionSet, OptionValue, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
+    StateToken, Time, VideoOut, controls::admit_path,
 };
 use top_state::Scratch;
 
@@ -553,6 +554,16 @@ impl GbPairSession {
                 self.system
                     .gb_pair_set_cable(connected)
                     .map_err(|_| EventError::Refused)
+            }
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), Some(at), *path)?;
+                let seat = GbSeat::ALL
+                    .into_iter()
+                    .find(|seat| *path == DevicePath::port(*seat as u32))
+                    .ok_or(EventError::Unsupported)?;
+                self.system
+                    .gb_pair_change_clock(seat, *act)
+                    .map_err(event_error)
             }
             _ => Err(EventError::Unsupported),
         }

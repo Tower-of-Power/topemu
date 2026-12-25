@@ -37,19 +37,20 @@ use top_core::{
     },
     profile::{Callbacks, Hooks, SampleState, Stage},
 };
-use top_host_api::clock::ClockSource;
+use top_host_api::clock::{ClockAct, ClockSource};
 use top_host_api::{
     AddressSpace, Aperture, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
-    DeviceFault, Diagnostic, Effect, EffectKind, EnhancementClass, EventError, ExecutionPhase,
-    FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MemoryDescriptor, MemoryMap, Message, MessageLevel, MessageTarget, MessageType, OptionCategory,
-    OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat, PortDevice, PortSet, Probe,
-    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext, StateError,
-    StateSink, StateSource, StateToken, StopReason, Time, VideoOut, VideoStandard,
+    DeviceFault, DevicePath, Diagnostic, Effect, EffectKind, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MemoryDescriptor, MemoryMap, Message, MessageLevel, MessageTarget,
+    MessageType, OptionCategory, OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    VideoStandard, controls::admit_path,
 };
 
 use crate::{
-    FrameDigests, IntegrityClaim, NeoGeoSaves, NeoGeoStart, NgcdPresentation, Pcm,
+    FrameDigests, IntegrityClaim, MovieInput, NeoGeoSaves, NeoGeoStart, NgcdPresentation, Pcm,
     debug::neo::NeoDebugger,
     neogeo_persist::{BiosChangeNotice, Confirm, Notice, Outcome},
     neogeo_saves::RtcSeed,
@@ -438,7 +439,7 @@ pub struct NeoGeoMovieEntry {
     pub cut: Time,
     /// The board-grid tick the input takes effect at.
     pub at: Time,
-    pub input: Input,
+    pub input: MovieInput<Input>,
 }
 
 /// An input recording for a Neo Geo cartridge session (ADR-0021 D8/D9).
@@ -500,7 +501,12 @@ impl NeoGeoMovie {
                 core::cmp::Ordering::Less => return Err(EventError::Past),
                 core::cmp::Ordering::Greater => break,
                 core::cmp::Ordering::Equal => {
-                    session.submit_input_inner(entry.at, entry.input, false)?;
+                    match entry.input {
+                        MovieInput::Board(input) => {
+                            session.submit_input_inner(entry.at, input, false)?;
+                        }
+                        MovieInput::Clock(act) => session.change_clock(act, false)?,
+                    }
                     *cursor += 1;
                 }
             }
@@ -1258,7 +1264,25 @@ impl NeoGeoSession {
         let cut = self.cut();
         self.system.submit_neogeo(at, input).map_err(event_error)?;
         if record && let Some(movie) = &mut self.movie {
-            movie.entries.push(NeoGeoMovieEntry { cut, at, input });
+            movie.entries.push(NeoGeoMovieEntry {
+                cut,
+                at,
+                input: MovieInput::Board(input),
+            });
+        }
+        Ok(())
+    }
+
+    fn change_clock(&mut self, act: ClockAct, record: bool) -> Result<(), EventError> {
+        let cut = self.cut();
+        self.system.neogeo_change_clock(act).map_err(event_error)?;
+        self.cold_boot_invalidated = true;
+        if record && let Some(movie) = &mut self.movie {
+            movie.entries.push(NeoGeoMovieEntry {
+                cut,
+                at: cut,
+                input: MovieInput::Clock(act),
+            });
         }
         Ok(())
     }
@@ -1694,6 +1718,16 @@ impl CoreSession for NeoGeoSession {
             }
             HostEventKind::Option { key, .. } if key == NEOGEO_CROP_304_KEY => Ok(()),
             HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, Input::Reset),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), ev.at, path)?;
+                if self.integrity_claim.is_some() {
+                    return Err(EventError::Refused);
+                }
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                self.change_clock(act, true)
+            }
             _ => Err(EventError::Unsupported),
         }
     }

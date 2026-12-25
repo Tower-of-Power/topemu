@@ -20,7 +20,7 @@ use alloc::{string::String, vec::Vec};
 use core::num::NonZeroU64;
 
 use crate::{DevicePath, Time};
-pub use top_time::civil::{Civil, CivilTime};
+pub use top_time::civil::{Civil, CivilTime, ClockAct};
 
 /// One reading of the host, taken by the frontend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,18 +38,6 @@ impl HostInstant {
         let seconds = self.utc.saturating_add_signed(self.offset_seconds.into());
         CivilTime::new(seconds).unwrap_or(CivilTime::MAX)
     }
-}
-
-/// A change of a clock while the machine runs, as the player asked for it
-/// (ADR-0069 A5). It is the payload of
-/// [`HostEventKind::Clock`](crate::HostEventKind::Clock).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ClockAct {
-    /// Set the date. The other registers stay. A counter without a date
-    /// refuses it.
-    Set(CivilTime),
-    /// Go on as if this many seconds had passed with the power off.
-    Advance(u64),
 }
 
 /// Where the date of a start came from. The numbers are the movie's.

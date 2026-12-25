@@ -19,11 +19,12 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
-    FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue, PixelFormat,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue,
+    PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
     StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
+    controls::admit_path,
 };
 use top_state::Scratch;
 
@@ -430,6 +431,16 @@ impl GbQuadSession {
                 self.system.gb_quad_reset().map_err(event_error)
             }
             HostEventKind::Option { key, value } if at == self.cut() => self.set_option(key, value),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), Some(at), *path)?;
+                let seat = GbQuadSeat::ALL
+                    .into_iter()
+                    .find(|seat| *path == DevicePath::port(*seat as u32))
+                    .ok_or(EventError::Unsupported)?;
+                self.system
+                    .gb_quad_change_clock(seat, *act)
+                    .map_err(event_error)
+            }
             _ => Err(EventError::Unsupported),
         }
     }

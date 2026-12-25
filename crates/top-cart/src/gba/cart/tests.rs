@@ -680,6 +680,39 @@ fn rtc_rolls_over_with_emulated_time_only() {
 }
 
 #[test]
+fn the_player_changes_the_calendar_of_a_running_machine() {
+    let mut cart = rtc_cart(leap_day());
+    // Seven master cycles into the sixth second. The first date is younger
+    // than the machine.
+    let late = GbaCut::new(5 * SECOND + 7 * 375);
+    for seconds in [946_684_800, 1_709_211_909, 4_139_078_401] {
+        let date = CivilTime::new(seconds).unwrap();
+        assert!(cart.change_clock(late, ClockAct::Set(date)));
+        let set = RtcSeed {
+            control: leap_day().control,
+            ..RtcSeed::from_civil(date)
+        };
+        assert_eq!(cart.rtc_at(late), Some(set));
+        let last = cart
+            .rtc_at(GbaCut::new(late.edge() + SECOND - 375))
+            .unwrap();
+        assert_eq!(last.second, set.second);
+        assert_eq!(
+            cart.rtc_at(GbaCut::new(late.edge() + SECOND)),
+            Some(set.advanced_by(1))
+        );
+        // More than a century, and a power-off longer than any calendar.
+        for away in [90_061, 4_000_000_000] {
+            let before = cart.rtc_at(late).unwrap();
+            assert!(cart.change_clock(late, ClockAct::Advance(away)));
+            assert_eq!(cart.rtc_at(late), Some(before.advanced_by(away)));
+        }
+        cart.change_clock(late, ClockAct::Advance(u64::MAX));
+        assert!(cart.rtc_at(late).unwrap().is_valid());
+    }
+}
+
+#[test]
 fn rtc_calendar_arithmetic() {
     // 2000-01-01 was a Saturday, 2024-02-29 a Thursday.
     let date = |seconds| RtcSeed::from_civil(CivilTime::new(seconds).unwrap());

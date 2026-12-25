@@ -43,8 +43,8 @@ use top_core::{
     },
 };
 use top_host_api::{
-    CoreInfo, DebugError, EventError, ExecutionPhase, HostEventKind, Level, PortDevice, StateError,
-    Time, clock::ClockStart,
+    CoreInfo, DebugError, DevicePath, EventError, ExecutionPhase, HostEventKind, Level, PortDevice,
+    StateError, Time, clock::ClockStart,
 };
 
 use crate::{FrameDigests, IntegrityClaim, IntegrityGate, debug::gb_apu::ApuTap};
@@ -372,6 +372,17 @@ impl GbSession {
                 }
                 self.system.gb_set_camera_frame(pixels);
                 return Ok(());
+            }
+            // The movie of a verification brings its own.
+            HostEventKind::Clock {
+                path: DevicePath::CONSOLE,
+                act,
+            } => {
+                let changed = self.system.gb_change_clock(act);
+                if changed.is_ok() {
+                    self.gate.invalidate_cold_boot();
+                }
+                changed
             }
             _ => return Err(EventError::Unsupported),
         };

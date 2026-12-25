@@ -542,7 +542,7 @@ use top_cart::snes::{
     VerifiedBsxBaseRom, classify_bsx_broadcast, verify_bsx_base_rom_with_hasher,
 };
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
-use top_time::civil::CivilTime;
+use top_time::civil::{CivilTime, ClockAct};
 
 use crate::{
     Board,
@@ -677,6 +677,15 @@ pub const fn receiver_tick_cycles(board: Board) -> u64 {
     if board.pal() { 21_281 } else { 21_477 }
 }
 
+/// Whole seconds from master edge 0.
+fn seconds_run(now_master: u64, pal: bool) -> u64 {
+    if pal {
+        now_master / 21_281_370
+    } else {
+        u64::try_from(u128::from(now_master) * 11 / 236_250_000).unwrap_or(u64::MAX)
+    }
+}
+
 /// Format the 22-byte offline channel-0 clock reply (note 7). `start` is the
 /// date at master edge 0. After the year 9999 the date is zero.
 ///
@@ -688,11 +697,7 @@ pub fn format_clock_packet(start: CivilTime, now_master: u64, pal: bool) -> [u8;
     out[4] = 0x10;
     out[5] = 0x01;
     out[6] = 0x01;
-    let ran = if pal {
-        now_master / 21_281_370
-    } else {
-        u64::try_from(u128::from(now_master) * 11 / 236_250_000).unwrap_or(u64::MAX)
-    };
+    let ran = seconds_run(now_master, pal);
     if let Some(now) = CivilTime::new(start.seconds().saturating_add(ran)) {
         let date = now.civil();
         out[10] = date.second;
@@ -1601,6 +1606,20 @@ impl BsxCartridge {
             *byte = cell.unwrap_or(0);
         }
         CivilTime::new(u64::from_le_bytes(seconds)).unwrap_or(CivilTime::MAX)
+    }
+
+    /// Change the date of the receiver as the player asked for it. `false`
+    /// without a receiver. It keeps its place inside the second, and it holds no
+    /// date before 1970 at master edge 0.
+    pub fn change_clock(&mut self, act: ClockAct, now_master: u64, pal: bool) -> bool {
+        let start = match act {
+            ClockAct::Set(date) => date.seconds().saturating_sub(seconds_run(now_master, pal)),
+            ClockAct::Advance(seconds) => self.clock_start().seconds().saturating_add(seconds),
+        };
+        let start = CivilTime::new(start).unwrap_or(CivilTime::MAX);
+        self.clock
+            .as_mut()
+            .is_some_and(|clock| clock.write(0, &start.seconds().to_le_bytes()))
     }
 
     #[must_use]

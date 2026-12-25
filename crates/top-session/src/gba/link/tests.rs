@@ -8,7 +8,10 @@ use top_core::gba::{
     cart::{Overrides, SaveHardware},
     resolve_gba_firmware,
 };
-use top_host_api::StateContext;
+use top_host_api::{
+    StateContext,
+    clock::{CivilTime, ClockAct},
+};
 
 use super::*;
 
@@ -212,12 +215,12 @@ fn refused_movie_admissions_leave_the_whole_slice_unpublished() {
             events: (0..65)
                 .map(|seq| GbaLinkMovieEvent {
                     admitted_at: admission,
-                    input: GbaInputEvent {
+                    mutation: GbaLinkMutation::Input(GbaInputEvent {
                         at: admission,
                         seat: SeatId(1),
                         seq,
                         input: keys(1),
-                    },
+                    }),
                 })
                 .collect(),
         };
@@ -230,5 +233,44 @@ fn refused_movie_admissions_leave_the_whole_slice_unpublished() {
         assert_eq!(system.cut().edge(), 0);
         assert!(system.confirmed_output().is_none());
         assert_eq!(system.save_bytes(StateContext::SameBinary).unwrap(), before);
+    });
+}
+
+#[test]
+fn a_clock_change_belongs_to_one_console_and_replays() {
+    on_large_stack(|| {
+        let date = CivilTime::new(1_709_211_909).unwrap();
+        let mut system = launch(&[1, 2]);
+        system.start_recording().unwrap();
+        system.run_slice().unwrap().unwrap();
+        let other = system.system.gba_link_rtc(SeatId(0));
+        system.change_clock(SeatId(1), ClockAct::Set(date)).unwrap();
+        assert_eq!(
+            system.system.gba_link_rtc(SeatId(1)),
+            Some(RtcSeed::from_civil(date))
+        );
+        assert_eq!(system.system.gba_link_rtc(SeatId(0)), other);
+        assert_eq!(
+            system.change_clock(SeatId(2), ClockAct::Advance(1)),
+            Err(EventError::Unsupported)
+        );
+        system.run_slice().unwrap().unwrap();
+        let movie = system.finish_recording().unwrap();
+        assert_eq!(movie.events.len(), 1);
+        let movie = GbaLinkMovie::decode(&movie.encode().unwrap()).unwrap();
+
+        let mut replay = launch(&[1, 2]);
+        replay.start_playback(movie).unwrap();
+        assert_eq!(
+            replay.change_clock(SeatId(1), ClockAct::Advance(1)),
+            Err(EventError::Refused)
+        );
+        while !replay.playback_finished() {
+            replay.run_slice().unwrap().unwrap();
+        }
+        assert_eq!(
+            replay.save_bytes(StateContext::File).unwrap(),
+            system.save_bytes(StateContext::File).unwrap()
+        );
     });
 }

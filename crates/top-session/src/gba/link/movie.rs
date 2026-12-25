@@ -3,17 +3,18 @@
 
 use alloc::vec::Vec;
 use top_core::gba::{GbaCut, GbaInput, GbaInputEvent, GbaLinkExt, GbaLinkStateExt, SeatId};
+use top_host_api::clock::ClockAct;
 
 use super::{
     super::{
         GbaCartInputs,
-        movie::{Reader, put_cold, valid_cold},
+        movie::{Reader, put_clock, put_cold, valid_cold},
     },
     GbaLinkSession, GbaLinkSessionError as Error, GbaLinkTopology, MAX_SEATS,
 };
 use crate::state::positional_error;
 
-const MAGIC: &[u8; 8] = b"GBLKMOV\x01";
+const MAGIC: &[u8; 8] = b"GBLKMOV\x02";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GbaLinkMovieManifest {
@@ -24,9 +25,16 @@ pub struct GbaLinkMovieManifest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GbaLinkMutation {
+    Input(GbaInputEvent),
+    /// The player changed the clock of one console's Game Pak (ADR-0069 A5).
+    Clock(SeatId, ClockAct),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GbaLinkMovieEvent {
     pub admitted_at: GbaCut,
-    pub input: GbaInputEvent,
+    pub mutation: GbaLinkMutation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,10 +66,19 @@ impl GbaLinkMovie {
         bytes.extend(self.end.edge().to_le_bytes());
         for entry in &self.events {
             bytes.extend(entry.admitted_at.edge().to_le_bytes());
-            bytes.extend(entry.input.at.edge().to_le_bytes());
-            bytes.push(entry.input.seat.0);
-            bytes.extend(entry.input.seq.to_le_bytes());
-            bytes.extend(entry.input.input.to_record());
+            match entry.mutation {
+                GbaLinkMutation::Input(input) => {
+                    bytes.push(0);
+                    bytes.extend(input.at.edge().to_le_bytes());
+                    bytes.push(input.seat.0);
+                    bytes.extend(input.seq.to_le_bytes());
+                    bytes.extend(input.input.to_record());
+                }
+                GbaLinkMutation::Clock(seat, act) => {
+                    bytes.extend([1, seat.0]);
+                    put_clock(&mut bytes, act);
+                }
+            }
         }
         Ok(bytes)
     }
@@ -89,12 +106,19 @@ impl GbaLinkMovie {
         while !reader.0.is_empty() {
             events.push(GbaLinkMovieEvent {
                 admitted_at: GbaCut::new(reader.u64().map_err(map)?),
-                input: GbaInputEvent {
-                    at: GbaCut::new(reader.u64().map_err(map)?),
-                    seat: SeatId(reader.byte().map_err(map)?),
-                    seq: reader.u64().map_err(map)?,
-                    input: GbaInput::from_record(reader.take().map_err(map)?)
-                        .ok_or(Error::InvalidMovie)?,
+                mutation: match reader.byte().map_err(map)? {
+                    0 => GbaLinkMutation::Input(GbaInputEvent {
+                        at: GbaCut::new(reader.u64().map_err(map)?),
+                        seat: SeatId(reader.byte().map_err(map)?),
+                        seq: reader.u64().map_err(map)?,
+                        input: GbaInput::from_record(reader.take().map_err(map)?)
+                            .ok_or(Error::InvalidMovie)?,
+                    }),
+                    1 => GbaLinkMutation::Clock(
+                        SeatId(reader.byte().map_err(map)?),
+                        reader.clock().map_err(map)?,
+                    ),
+                    _ => return Err(Error::InvalidMovie),
                 },
             });
         }
@@ -123,20 +147,22 @@ impl GbaLinkMovie {
         let mut admission = GbaCut::new(0);
         let mut last_input = [None; MAX_SEATS];
         for entry in &self.events {
-            let GbaInputEvent { at, seat, seq, .. } = entry.input;
+            if entry.admitted_at < admission || entry.admitted_at > self.end {
+                return Err(Error::InvalidMovie);
+            }
+            admission = entry.admitted_at;
+            let GbaInputEvent { at, seat, seq, .. } = match entry.mutation {
+                GbaLinkMutation::Input(input) => input,
+                GbaLinkMutation::Clock(seat, _) if usize::from(seat.0) < count => continue,
+                GbaLinkMutation::Clock(..) => return Err(Error::InvalidMovie),
+            };
             let order = (at, seq);
             let last = last_input[..count]
                 .get_mut(usize::from(seat.0))
                 .ok_or(Error::InvalidMovie)?;
-            if entry.admitted_at < admission
-                || entry.admitted_at > self.end
-                || at < entry.admitted_at
-                || at.edge() == u64::MAX
-                || last.is_some_and(|last| order <= last)
-            {
+            if at < admission || at.edge() == u64::MAX || last.is_some_and(|last| order <= last) {
                 return Err(Error::InvalidMovie);
             }
-            admission = entry.admitted_at;
             *last = Some(order);
         }
         Ok(())
@@ -242,10 +268,13 @@ impl Playback {
             let cut = session.cut();
             let entry = self.movie.events.get(self.next);
             if let Some(entry) = entry.filter(|entry| entry.admitted_at == cut) {
-                session
-                    .system
-                    .queue_gba_link_input(entry.input)
-                    .map_err(Error::Input)?;
+                match entry.mutation {
+                    GbaLinkMutation::Input(input) => session.system.queue_gba_link_input(input),
+                    GbaLinkMutation::Clock(seat, act) => {
+                        session.system.gba_link_change_clock(seat, act)
+                    }
+                }
+                .map_err(Error::Input)?;
                 self.next += 1;
                 continue;
             }

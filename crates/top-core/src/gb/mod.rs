@@ -52,7 +52,10 @@ use top_sm83::{Completion, Dormant, Effect, Inputs, Kind, Proposal, Registers, S
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Slot, StateError, Stateful, Synced, file::PowerOn,
 };
-use top_time::{DomainId, GbTimebase, Time, civil::CivilTime};
+use top_time::{
+    DomainId, GbTimebase, Time,
+    civil::{CivilTime, ClockAct},
+};
 
 use crate::{
     Composition, Exec, Execution, Inspect, MachineOwner, Play, Resource, ResourceTable, Rewind,
@@ -851,6 +854,18 @@ impl GbExt for System<Gb> {
         }
         seed_cart(self, |cart| cart.advance_rtc_offline(elapsed_seconds));
         Ok(())
+    }
+
+    fn gb_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError> {
+        self.access(&KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |m| {
+                m.cart
+                    .change_clock(act)
+                    .then_some(())
+                    .ok_or(SubmitError::Invalid)
+            },
+        )
     }
 
     fn gb_confirm_saved(&mut self, generation: u64) -> bool {
