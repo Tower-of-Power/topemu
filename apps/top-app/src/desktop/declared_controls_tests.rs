@@ -320,7 +320,12 @@ fn a_mixed_page_edits_the_rows_of_each_port() {
     assert_eq!(stored(&app), [tilt]);
 
     // A button on an older row stays in the older table.
-    let older = |app: &Desktop| app.config.settings.bindings(Layout::Atari2600).to_vec();
+    let older = |app: &Desktop| -> Vec<String> {
+        let rows = app.config.settings.bindings(Layout::Atari2600);
+        let mut rows: Vec<_> = rows.iter().map(|row| format!("{row:?}")).collect();
+        rows.sort(); // A reset puts its rows at the end.
+        rows
+    };
     let untouched = older(&app);
     app.capture(at(0, 0), Control::Gamepad(0, input::Button::X));
     let changed = older(&app);
