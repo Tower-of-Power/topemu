@@ -282,10 +282,10 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
     assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
     let hash_after_1 = session.state_hash().unwrap();
     assert!(session.capture_rewind().unwrap().is_some());
-    // One cut: the mirror, which holds only the pages that were ever written.
+    // One cut: the mirror, without the pages that still have their origin.
     let (cuts, bytes, limited) = session.rewind_storage();
     assert_eq!((cuts, limited), (1, false));
-    assert!((1..=session.positional_len()).contains(&bytes), "{bytes}");
+    assert!((1..session.positional_len()).contains(&bytes), "{bytes}");
 
     assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
     let _ = session.capture_rewind().unwrap();
@@ -314,13 +314,25 @@ fn rewind_restores_exact_state_and_refuses_under_integrity_claim() {
     assert_eq!(claimed.rewind(1), Err(StateError::Refused));
 }
 
+/// Compared here, so that a failure does not print two whole states.
+fn holds(session: &mut NeoGeoSession, state: &[u8]) -> bool {
+    let mut image = vec![0; session.positional_len()];
+    let scratch = &mut session.states.scratch;
+    session
+        .system
+        .save_neogeo_positional(&mut image, scratch)
+        .unwrap();
+    image == state
+}
+
 /// ADR-0071 step 5: the ring that the history replaces reaches the same states.
 #[test]
-fn history_and_old_ring_agree_at_every_cut() {
-    for mut session in [
-        boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
-        boot_aes(),
-    ] {
+fn history_and_old_ring_agree() {
+    for board in [Board::Mvs, Board::Aes] {
+        let mut session = match board {
+            Board::Mvs => boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
+            Board::Aes => boot_aes(),
+        };
         let len = session.positional_len();
         assert!(session.configure_rewind(64 * len, 20));
         let mut ring: crate::rewind::Ring = crate::rewind::Ring::new(64 * len, 20);
@@ -349,7 +361,7 @@ fn history_and_old_ring_agree_at_every_cut() {
             assert_eq!(available, ring.available(live));
             assert_eq!(session.rewind(available + 1), Err(StateError::Invalid));
             assert_eq!(session.rewind(0), Err(StateError::Invalid));
-            let fields = 1 + round * 5 % available;
+            let fields = 1 + (round * 5) % available;
             let mut expected = Vec::new();
             ring.restore_cut(live, fields, |image| {
                 expected.extend_from_slice(image);
@@ -357,14 +369,7 @@ fn history_and_old_ring_agree_at_every_cut() {
             })
             .unwrap();
             session.rewind(fields).unwrap();
-            let mut image = vec![0; len];
-            let scratch = &mut session.states.scratch;
-            session
-                .system
-                .save_neogeo_positional(&mut image, scratch)
-                .unwrap();
-            // Compared here, so that a failure does not print two whole states.
-            assert!(image == expected);
+            assert!(holds(&mut session, &expected));
         }
     }
 }
