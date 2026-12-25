@@ -1076,37 +1076,6 @@ fn a_clock_event_is_admitted_at_the_cut_by_a_session_with_a_clock() {
 }
 
 #[test]
-fn a_recorded_clock_change_replays_even_in_a_verification() {
-    let mut file = vec![0; 32];
-    file.extend(tama5_footer(EPOCH));
-    let open = || {
-        let mut session = boot(0xfd, 0, false);
-        session.import_save(&file, host(EPOCH)).unwrap();
-        session
-    };
-    let mut record = open();
-    record.begin_movie().unwrap();
-    run(&mut record, ExecutionPhase::Retained);
-    let date = CivilTime::new(EPOCH + 86_400).unwrap();
-    record.push_event(clock(ClockAct::Set(date))).unwrap();
-    record.push_event(clock(ClockAct::Advance(90))).unwrap();
-    run(&mut record, ExecutionPhase::Retained);
-    let movie = record.finish_movie().unwrap();
-    assert_eq!(movie.entries.len(), 2);
-
-    let mut replay = open();
-    movie.restore_start(&mut replay).unwrap();
-    replay.gate.enter(IntegrityClaim::Verify);
-    let mut cursor = 0;
-    for _ in 0..2 {
-        movie.replay_due(&mut replay, &mut cursor).unwrap();
-        run(&mut replay, ExecutionPhase::Retained);
-    }
-    assert_eq!(cursor, 2);
-    assert_eq!(evidence(&mut replay), evidence(&mut record));
-}
-
-#[test]
 fn a_date_of_the_player_takes_the_host_time_of_its_moment() {
     let mut session = boot(0xfd, 0, false);
     session.start_clock(host(EPOCH)).unwrap();

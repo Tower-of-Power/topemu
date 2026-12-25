@@ -9,8 +9,11 @@ use top_core::{
     gb::{BootSource, GbCartConfig, GbConfig, GbExt, GbProfile, MONO_BOOT_LEN, MapperKind},
 };
 use top_host_api::{
-    GB_CAMERA_PIXELS, HostEvent, HostEventKind, Time,
-    clock::{BOOT_AWAY, BOOT_START, ClockChoice, ClockSource, ClockStart, HostInstant},
+    DevicePath, GB_CAMERA_PIXELS, HostEvent, HostEventKind, Time,
+    clock::{
+        BOOT_AWAY, BOOT_START, CivilTime, ClockAct, ClockChoice, ClockSource, ClockStart,
+        HostInstant,
+    },
 };
 use top_session::GbSession;
 use top_workbench::DigestScheme;
@@ -496,6 +499,44 @@ fn rtc_cartridge_replays_same_digest_with_different_host_start() {
     let fresh_end = state(&mut fresh_rec);
     let fresh_movie = fresh_rec.stop();
     assert_eq!(replay_gb(&fresh_movie, media), (REPRODUCED, fresh_end));
+}
+
+#[test]
+fn tama5_clock_change_event_records_and_replays() {
+    let bytes = rom(0xfd, 0, 0, &[0x18, 0xfe]);
+    let media = GbMedia {
+        cartridge: &bytes,
+        boot: &[],
+    };
+    let clock = VirtualClock::default();
+    let mut session = boot_dmg(&bytes);
+    session
+        .start_clock(ClockChoice::Host(HostInstant {
+            utc: EPOCH,
+            offset_seconds: 0,
+        }))
+        .unwrap();
+    let mut recorder = rig(&clock, session, None);
+    record_gb(&mut recorder);
+    recorder.run(1);
+    let date = CivilTime::new(EPOCH + 86_400).unwrap();
+    for act in [ClockAct::Set(date), ClockAct::Advance(90)] {
+        send_event(
+            &mut recorder,
+            HostEvent {
+                at: None,
+                kind: HostEventKind::Clock {
+                    path: DevicePath::CONSOLE,
+                    act,
+                },
+            },
+        );
+    }
+    recorder.run(1);
+    let end = state(&mut recorder);
+    let movie = recorder.stop();
+    assert_eq!(movie.log.records().len(), 2);
+    assert_eq!(replay_gb(&movie, media), (REPRODUCED, end));
 }
 
 #[test]
