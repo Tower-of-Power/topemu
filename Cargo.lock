@@ -3242,7 +3242,7 @@ dependencies = [
 
 [[package]]
 name = "top-app"
-version = "0.0.43-dev"
+version = "0.0.44-dev"
 dependencies = [
  "crc32fast",
  "embed-resource",
@@ -3948,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.43-dev"
+version = "0.0.44-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
