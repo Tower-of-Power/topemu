@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MPL-2.0
+# Synthetic C-11 (#3508) decimal edge-case vectors (invalid digits, carry/borrow,
+# Z preservation, and 16-bit adjustment wrap).
+# All entries are project-authored; no external vector data is included.
+
+case bcd_abcd_invalid_low_nibble
+group bcd
+confidence single-source
+note kernel/bcd.rs quirk 2 (WinUAE 07491870): low nibble > 9 adds 6
+kernel abcd 0F 10 0006 25 0000
+
+case bcd_abcd_invalid_high_nibble
+group bcd
+confidence single-source
+note kernel/bcd.rs quirk 2 (WinUAE 07491870): 0xA0 triggers +0x60 and C/X
+kernel abcd A0 00 000A 00 0011
+
+case bcd_abcd_ff_with_extend
+group bcd
+confidence single-source
+note kernel/bcd.rs quirk 2 (WinUAE 07491870): 0xFF + 0 + X wraps to 0x66
+kernel abcd FF 00 0016 66 0011
+
+case bcd_sbcd_invalid_low_nibble
+group bcd
+confidence single-source
+note kernel/bcd.rs quirk 2 (WinUAE 07491870): borrow after low correction sets C/X
+kernel sbcd 0F 10 0006 FB 0019
+
+case bcd_nbcd_zero_clears_nvc_keeps_z
+group bcd
+confidence official
+note M68000PM p.4-141: NBCD 0 with X=0 preserves Z and clears N/V/C
+kernel nbcd 00 000F 00 0004
+
+case bcd_nbcd_one
+group bcd
+confidence official
+note M68000PM p.4-141: NBCD 1 yields 0x99 with N, X, C set
+kernel nbcd 01 0004 99 0019
+
+case bcd_pack_adjust_carry
+group bcd
+confidence official
+note M68000PM p.4-157: adjustment added before taking low nibbles
+kernel pack 000F 00F1 10
+
+case bcd_unpack_adjust_wrap
+group bcd
+confidence official
+note M68000PM p.4-196: 16-bit adjustment wraps after expanding nibbles
+kernel unpack FF F0F1 0000
