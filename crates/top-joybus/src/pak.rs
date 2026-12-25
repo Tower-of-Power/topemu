@@ -81,6 +81,7 @@ impl ControllerPak {
     }
 }
 
+const _: () = assert!(crate::MAX_CONTROLLER_PAK_BANKS == 62);
 pod_struct!(ControllerPak { 1 => bank: u8 => 0..62 });
 
 impl ControllerPak {

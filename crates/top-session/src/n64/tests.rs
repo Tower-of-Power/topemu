@@ -497,39 +497,59 @@ fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
 
 #[test]
 fn a_test_program_writes_and_reads_two_controller_pak_banks() {
-    let mut program = Program(Vec::new());
-    program.memory();
-    // Announce the pak so reads and writes are accepted.
-    program.joybus(&[1, 3, 0x00, 0xff, 0xff, 0xff]);
-    // Write 0x11 to bank 0 block 0x0020 (address word 0x0020 -> check 0x15 -> 0x00, 0x35).
+    fn frame(command: &[u8]) -> [u8; 64] {
+        let mut frame = [0; 64];
+        frame[..command.len()].copy_from_slice(command);
+        frame[command.len()] = 0xfe;
+        frame[63] = 1;
+        frame
+    }
+
     let mut write_bank0 = [0x11; 38];
     write_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
-    program.joybus(&write_bank0);
-    // Switch to bank 1 by writing 0x01 to 0x8000 (address word 0x8000 -> check 0x01 -> 0x80, 0x01).
     let mut select_bank1 = [0x01; 38];
     select_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
-    program.joybus(&select_bank1);
-    // Write 0x22 to bank 1 block 0x0020.
     let mut write_bank1 = [0x22; 38];
     write_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
-    program.joybus(&write_bank1);
-    // Read bank 1 block 0x0020 and copy the answer to RDRAM 0x6000.
-    let mut read_bank1 = [0; 38];
-    read_bank1[..5].copy_from_slice(&[3, 33, 0x02, 0x00, 0x35]);
-    program.joybus(&read_bank1);
-    program.store(0x0480_0000, 0x6000);
-    program.store(0x0480_0004, 0x1fc0_07c0);
-    program.wait();
-    // Switch back to bank 0 and read block 0x0020 to RDRAM 0x6040.
+    let mut read_block = [0; 38];
+    read_block[..5].copy_from_slice(&[3, 33, 0x02, 0x00, 0x35]);
     let mut select_bank0 = [0x00; 38];
     select_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
-    program.joybus(&select_bank0);
-    program.joybus(&read_bank1);
-    program.store(0x0480_0000, 0x6040);
-    program.store(0x0480_0004, 0x1fc0_07c0);
-    program.wait();
+    let frames = [
+        frame(&[1, 3, 0x00, 0xff, 0xff, 0xff]), // 0: announce pak
+        frame(&write_bank0),                    // 1: bank 0[0x0020] = 0x11
+        frame(&select_bank1),                   // 2: select bank 1
+        frame(&write_bank1),                    // 3: bank 1[0x0020] = 0x22
+        frame(&read_block),                     // 4: read bank 1[0x0020] -> 0x6100
+        frame(&select_bank0),                   // 5: select bank 0
+        frame(&read_block),                     // 6: read bank 0[0x0020] -> 0x6180
+    ];
 
-    let mut two_bank_boot = boot(program.cartridge());
+    let mut program = Program(Vec::new());
+    program.memory();
+    // Copy all frames from cartridge ROM 0x1000_1000 to RDRAM 0x5000 via PI DMA.
+    program.store(0x0460_0000, 0x5000);
+    program.store(0x0460_0004, 0x1000_1000);
+    program.store(0x0460_000c, u32::try_from(frames.len() * 64 - 1).unwrap());
+    program.load(T1, 0xa460_0010);
+    program.0.extend([0x8d28_0000, 0x3108_0001, 0x1500_fffd, 0]);
+    for index in 0..frames.len() {
+        let offset = u32::try_from(index * 64).unwrap();
+        program.store(0x0480_0000, 0x5000 + offset);
+        program.store(0x0480_0010, 0x1fc0_07c0);
+        program.wait();
+        program.store(0x0480_0000, 0x6000 + offset);
+        program.store(0x0480_0004, 0x1fc0_07c0);
+        program.wait();
+    }
+
+    let mut image = program.cartridge();
+    for (index, bytes) in frames.iter().enumerate() {
+        let start = 0x1000 + index * 64;
+        image[start..start + 64].copy_from_slice(bytes);
+    }
+
+    let mut two_bank_boot = boot(image);
     two_bank_boot.cards[0] = Some(vec![0; 2 * CONTROLLER_PAK_BYTES]);
     let mut session = N64Session::boot(two_bank_boot, NonZeroU64::MIN).unwrap();
     run(&mut session);
@@ -537,9 +557,9 @@ fn a_test_program_writes_and_reads_two_controller_pak_banks() {
     assert_eq!(session.system().machine().stop(), None);
 
     let ram = session.system().machine().board().ram.bytes();
-    // The 32-byte payload starts at offset 5 of the joybus frame.
-    assert_eq!(&ram[0x6005..0x6005 + 32], &[0x22; 32]);
-    assert_eq!(&ram[0x6045..0x6045 + 32], &[0x11; 32]);
+    // The 32-byte payload starts at offset 5 of each 64-byte reply frame.
+    assert_eq!(&ram[0x6105..0x6105 + 32], &[0x22; 32]);
+    assert_eq!(&ram[0x6185..0x6185 + 32], &[0x11; 32]);
 
     let pak = session.controller_pak(0).unwrap();
     assert_eq!(pak.len(), 2 * CONTROLLER_PAK_BYTES);

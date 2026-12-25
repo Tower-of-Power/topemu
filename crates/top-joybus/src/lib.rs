@@ -138,7 +138,7 @@ pub use pak::{Connector, ControllerPak, RumblePak};
 /// Bytes in one pak block.
 pub const PAK_BLOCK_BYTES: usize = 32;
 
-/// Bytes in one Controller Pak bank (`doc-verified` \[1]).
+/// Bytes in one Controller Pak bank (`doc-verified` \[5]).
 pub const CONTROLLER_PAK_BYTES: usize = 32 * 1024;
 
 /// Maximum number of 32 KiB banks in a multi-bank Controller Pak
