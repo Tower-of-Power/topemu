@@ -175,17 +175,16 @@ pub fn open(
 #[cfg(test)]
 pub(crate) mod tests {
     use top_content::firmware::gamecom::SYSTEM_LEN;
-    use top_host_api::{CoreSession as _, StateContext, StateSource};
+    use top_host_api::{StateContext, StateSource};
 
     use super::*;
     use crate::{RuntimeSession as _, save_media, tests::Scratch};
 
-    /// Firmware with this program at the reset address, and then HALT.
-    fn media(program: &[u8]) -> Media {
+    /// Firmware with HALT at the reset address.
+    fn media() -> Media {
         let mut internal = vec![0xff; 0x1000];
-        internal[0x20..][..program.len()].copy_from_slice(program);
         // HALT, then BR T back to it.
-        internal[0x20 + program.len()..][..3].copy_from_slice(&[0xf1, 0xd8, 0xfd]);
+        internal[0x20..][..3].copy_from_slice(&[0xf1, 0xd8, 0xfd]);
         Media {
             internal_rom: internal.into(),
             system_rom: vec![0; 0x4_0000].into(),
@@ -193,13 +192,13 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn console(program: &[u8]) -> GamecomSession {
-        start(Model::Original, None, program).session
+    pub(crate) fn console() -> GamecomSession {
+        start(Model::Original, None).session
     }
 
-    fn start(model: Model, dir: Option<&Path>, program: &[u8]) -> Console {
+    fn start(model: Model, dir: Option<&Path>) -> Console {
         let dir = dir.map(Path::to_owned);
-        open(model, media(program), GamecomPalette::Grey, dir).unwrap()
+        open(model, media(), GamecomPalette::Grey, dir).unwrap()
     }
 
     /// Writes what waits and switches the console off.
@@ -221,8 +220,9 @@ pub(crate) mod tests {
     fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.ends_with(".sav"))
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "sav"))
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
             .collect();
         names.sort();
         names
@@ -231,11 +231,11 @@ pub(crate) mod tests {
     #[test]
     fn a_console_keeps_its_memory_and_another_model_has_its_own() {
         let dir = Scratch::new();
-        off(start(Model::Original, Some(&dir.0), &[]));
+        off(start(Model::Original, Some(&dir.0)));
         assert_eq!(names(&dir.0), [""; 0], "a first image makes no file");
 
         for (model, fill) in [(Model::Original, 1), (Model::PocketPro, 2)] {
-            let mut console = start(model, Some(&dir.0), &[]);
+            let mut console = start(model, Some(&dir.0));
             save(&mut console, fill);
             off(console);
         }
@@ -246,17 +246,17 @@ pub(crate) mod tests {
                 "gamecom-extended-ram-pocket-pro.sav"
             ]
         );
-        let console = start(Model::Original, Some(&dir.0), &[]);
+        let console = start(Model::Original, Some(&dir.0));
         assert_eq!(console.session.extended_ram(), [1; 0x2000]);
         off(console);
 
         let holder = Holder::Console(super::console(Model::Original));
         let files = save_files("gamecom", GAMECOM_SAVES, 0, holder).unwrap();
         assert!(save_media::reset(&dir.0, &files).unwrap());
-        let console = start(Model::Original, Some(&dir.0), &[]);
+        let console = start(Model::Original, Some(&dir.0));
         assert_eq!(console.session.extended_ram(), [0; 0x2000], "as new");
         off(console);
-        let console = start(Model::PocketPro, Some(&dir.0), &[]);
+        let console = start(Model::PocketPro, Some(&dir.0));
         assert_eq!(console.session.extended_ram(), [2; 0x2000]);
         off(console);
 
@@ -264,7 +264,7 @@ pub(crate) mod tests {
         std::fs::write(&path, [0; 12]).unwrap();
         let refused = open(
             Model::PocketPro,
-            media(&[]),
+            media(),
             GamecomPalette::Grey,
             Some(dir.0.clone()),
         );
@@ -277,12 +277,12 @@ pub(crate) mod tests {
     #[test]
     fn a_state_loads_whatever_the_console_keeps_and_leaves_the_file() {
         let dir = Scratch::new();
-        let mut old = console(&[]);
+        let mut old = console();
         let state = crate::session::save_file(&mut old).unwrap();
-        let mut console = start(Model::Original, Some(&dir.0), &[]);
+        let mut console = start(Model::Original, Some(&dir.0));
         save(&mut console, 5);
         off(console);
-        let mut console = start(Model::Original, Some(&dir.0), &[]);
+        let mut console = start(Model::Original, Some(&dir.0));
         let source = StateSource::Bytes(&state);
         console
             .core()
@@ -291,7 +291,7 @@ pub(crate) mod tests {
         assert_eq!(console.session.extended_ram(), [0; 0x2000]);
         assert!(console.session.saves().detached(EXTENDED_RAM).is_some());
         off(console);
-        let console = start(Model::Original, Some(&dir.0), &[]);
+        let console = start(Model::Original, Some(&dir.0));
         assert_eq!(console.session.extended_ram(), [5; 0x2000]);
         off(console);
     }

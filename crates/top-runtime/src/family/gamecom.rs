@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn the_memory_is_declared_as_the_console_has_it() {
         check_saves("gamecom", SAVES).unwrap();
-        let session = crate::launch::gamecom::tests::console(&[]);
+        let session = crate::launch::gamecom::tests::console();
         let ram = session.extended_ram();
         assert_eq!(
             SAVES[0].size,
