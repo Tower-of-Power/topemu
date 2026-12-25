@@ -158,6 +158,104 @@ fn scanned_headers_and_sparse_homebrew_reach_the_library() {
     }
 }
 
+#[test]
+fn library_refresh_clears_search_and_filters_only_when_requested() {
+    use top_ui::{
+        UiEvent,
+        accesskit::{Action, ActionRequest, TreeId},
+        game_list::{Column, Sort, System, ViewMode},
+    };
+
+    let scratch = Scratch::new("library-refresh-filters");
+    let roms = scratch.0.join("roms");
+    fs::create_dir(&roms).unwrap();
+    write_library_cartridges(&roms);
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config.settings.add_content_path(roms);
+    app.shell.library.view.system = System::MegaDrive;
+    app.shell.library.view.mode = ViewMode::List;
+    let sort = Sort {
+        column: Column::Region,
+        descending: false,
+    };
+    app.shell.library.view.all_sort = sort;
+    rescan(&mut app);
+
+    let click = |frame: &UiFrame, name| sms_ui_click(frame.accessibility.as_ref().unwrap(), name);
+    let focus = |id| {
+        UiEvent::Accessibility(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        })
+    };
+    let (frame, _) = pass(&mut app, Vec::new());
+    pass(&mut app, click(&frame, "Filters"));
+    let (frame, _) = pass(&mut app, Vec::new());
+    pass(&mut app, click(&frame, "Japan"));
+    pass(
+        &mut app,
+        [true, false]
+            .map(|pressed| UiEvent::Key {
+                key: top_ui::Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: top_ui::Modifiers::NONE,
+            })
+            .into(),
+    );
+    let (frame, _) = pass(&mut app, Vec::new());
+    pass(
+        &mut app,
+        vec![focus(library_focus_target(&frame, "Filter"))],
+    );
+    let (frame, _) = pass(&mut app, vec![UiEvent::Text("harbor".into())]);
+    pass(&mut app, vec![focus(row(&frame, "harbor"))]);
+
+    let assert_list = |frame: &UiFrame, search, count, japan| {
+        let field = library_focus_target(frame, "Filter");
+        let nodes = &frame.accessibility.as_ref().unwrap().nodes;
+        let search_node = nodes.iter().find(|(id, _)| *id == field).unwrap();
+        assert_eq!(search_node.1.value().unwrap_or_default(), search);
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.value().or(node.label()) == Some(count))
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Remove Japan filter")),
+            japan
+        );
+    };
+    // A folder-triggered rescan publishes new rows through the normal scan path.
+    rescan(&mut app);
+    let (frame, _) = pass(&mut app, Vec::new());
+    assert_list(&frame, "harbor", "1 of 7 games", true);
+    let selected = app.shell.library.details_request().unwrap().0;
+
+    let (_, commands) = pass(
+        &mut app,
+        click(&frame, "Refresh library and clear the search"),
+    );
+    assert_eq!(commands, [ShellCommand::RefreshLibrary]);
+    app.refresh_library_from_user();
+    assert!(app.library.scanning());
+    wait_for("the manual refresh", || {
+        app.poll_choices();
+        !app.library.scanning()
+    });
+    let (frame, _) = pass(&mut app, Vec::new());
+    assert_list(&frame, "", "7 games", false);
+    assert_eq!(app.shell.library.details_request().unwrap().0, selected);
+    assert_eq!(app.shell.library.view.system, System::MegaDrive);
+    assert_eq!(app.shell.library.view.mode, ViewMode::List);
+    assert_eq!(app.shell.library.view.all_sort, sort);
+}
+
 /// Astra's case (reference 341): Beta has the keyboard, a rescan lists Alpha
 /// ahead of it, and Enter arrives on the pass that shows the new list.
 /// Beta starts, because a row's ID names its file. A file the rescan
@@ -478,7 +576,7 @@ fn library_shoulders_follow_physical_tab_through_the_shell() {
         "Filter",
         "Filters",
         "Table view",
-        "Refresh library",
+        "Refresh library and clear the search",
         "System",
         "Title",
         "Region",

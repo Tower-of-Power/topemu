@@ -643,6 +643,13 @@ impl GameList {
         self.tv_revision = self.tv_revision.wrapping_add(1);
     }
 
+    /// Clear the search and filter choices for a manual refresh.
+    pub fn clear_filters(&mut self) {
+        self.filter.text.clear();
+        self.filter.facets = filters::Filters::default();
+        self.changed = true;
+    }
+
     pub(crate) fn select_initial_game(&mut self) {
         if self.focus.row().is_none() {
             self.refresh();
@@ -2263,7 +2270,7 @@ impl GameList {
         design::focus_ring(ui, &response);
         let response = match reason {
             Some(reason) => response.on_disabled_hover_text(reason),
-            None => response.on_hover_text(t!("library-refresh-library.tooltip")),
+            None => response.on_hover_text(name),
         };
         response.clicked().then_some(GameListCommand::Refresh)
     }

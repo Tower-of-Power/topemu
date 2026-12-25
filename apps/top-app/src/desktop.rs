@@ -2046,7 +2046,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             ShellCommand::AddLibraryFolder => self.browse_folders(window),
             ShellCommand::SetLanguage(language) => self.set_language(language),
-            ShellCommand::RefreshLibrary => self.refresh_library(),
+            ShellCommand::RefreshLibrary => self.refresh_library_from_user(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
