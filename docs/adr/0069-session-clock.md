@@ -531,6 +531,18 @@ There is one row per clock. The slug is that of `FamilyDecl::key`. The row is no
 holds a `DevicePath` and a `CivilTime`. ADR-0070's list of media is on the same
 trait, and the role ties a medium's clock part to its clock row.
 
+The trait method is the contract. Five systems have a clock and no row in the
+runtime's list of families yet: Game Boy, Game Boy Advance, SNES, Neo Geo and Neo Geo
+Pocket. A private table beside that list answers for them, with clocks only, and a
+test fails when a family is in both. The table ends with step 10 of ADR-0065. The
+desktop asks one function, which looks at the trait first.
+
+A row says which clocks a system **can** have. The running session says what it
+**has**: one reading for each clock, with its path, how it started (the source, the
+seconds away and the notice of `resolve`) and its present date or count. A Game Boy
+cartridge can have a date or a counter, so the reading decides whether the date can
+be set.
+
 ## 9. Order of work
 
 "Turn" means that the step touches shared desktop, runtime or movie files and asks
