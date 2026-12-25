@@ -1090,11 +1090,7 @@ fn verify_takes_its_input_from_the_movie_only() {
         pixels: Box::new([7; GB_CAMERA_PIXELS]),
     };
     let set = clock(ClockAct::Set(CivilTime::Y2000)).kind;
-    for (mut session, kind) in [
-        (boot(0xfd, 0, false), set),
-        (boot(0x22, 0, false), tilt),
-        (boot_camera_rom(), picture),
-    ] {
+    let only_fed = |mut session: GbSession, kind: HostEventKind| {
         for claim in [IntegrityClaim::Hardcore, IntegrityClaim::Verify] {
             session.gate.enter(claim);
             assert_eq!(
@@ -1105,7 +1101,10 @@ fn verify_takes_its_input_from_the_movie_only() {
         let hold = VerifyHold::mint();
         session.feed_verified(&hold, event(kind)).unwrap();
         session.leave_verify(hold);
-    }
+    };
+    only_fed(boot(0xfd, 0, false), set);
+    only_fed(boot(0x22, 0, false), tilt);
+    only_fed(boot_camera_rom(), picture);
 
     let mut session = boot(3, 3, false);
     // The handover start has no official boot ROM.

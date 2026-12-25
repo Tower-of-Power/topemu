@@ -1705,47 +1705,66 @@ impl Driver<'_> {
         Ok(())
     }
 
-    /// Hand an event to the machine and update what follows it.
-    fn admit(&mut self, event: HostEvent, source: Source) -> Result<(), EventError> {
+    /// Carry out an event that changes at the boundary where the session stands
+    /// and is not for its queue. `None` for any other event.
+    fn admit_here(&mut self, event: &HostEvent, source: Source) -> Option<Result<(), EventError>> {
+        let under_claim = source == Source::Log && self.movie.hold().is_some();
+        let here = event.at.is_none_or(|at| at == self.session.cut());
+        match &event.kind {
+            HostEventKind::PortDevice { .. } | HostEventKind::Cheats { .. } if !here => {
+                Some(Err(EventError::Unsupported))
+            }
+            HostEventKind::PortDevice { port, device } => {
+                let plugged = if under_claim {
+                    self.feed(event.clone(), source)
+                } else {
+                    self.set_port_device(*port, *device)
+                };
+                if plugged.is_ok() {
+                    self.observe_devices();
+                }
+                Some(plugged)
+            }
+            // None were on at the start, and the movie turns none on.
+            HostEventKind::Cheats { codes } if under_claim => Some(if codes.is_empty() {
+                Ok(())
+            } else {
+                Err(EventError::Refused)
+            }),
+            HostEventKind::Cheats { codes } => {
+                let Some(patches) = crate::movie::patches(codes) else {
+                    return Some(Err(EventError::Unsupported));
+                };
+                let support = self.set_cheats(patches);
+                self.reopen_rewind();
+                Some(if support == top_cheats::Support::NONE {
+                    Err(EventError::Unsupported)
+                } else {
+                    Ok(())
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Give an event to the session: a record of a movie under the claim with
+    /// the hold of the claim, and everything else as live input.
+    fn feed(&mut self, event: HostEvent, source: Source) -> Result<(), EventError> {
         let hold = match source {
             Source::Live => None,
             Source::Log => self.movie.hold(),
         };
-        // These two change at the boundary where the session stands.
-        let here = event.at.is_none_or(|at| at == self.session.cut());
-        match &event.kind {
-            HostEventKind::PortDevice { .. } | HostEventKind::Cheats { .. } if !here => {
-                return Err(EventError::Unsupported);
-            }
-            HostEventKind::PortDevice { port, device } => {
-                if let Some(hold) = hold {
-                    let gate = self.session.verify_gate().ok_or(EventError::Refused)?;
-                    gate.feed_verified(hold, event)?;
-                } else {
-                    self.set_port_device(*port, *device)?;
-                }
-                self.observe_devices();
-                return Ok(());
-            }
-            // None were on at the start, and the movie turns none on.
-            HostEventKind::Cheats { codes } if hold.is_some() => {
-                return if codes.is_empty() {
-                    Ok(())
-                } else {
-                    Err(EventError::Refused)
-                };
-            }
-            HostEventKind::Cheats { codes } => {
-                let patches = crate::movie::patches(codes).ok_or(EventError::Unsupported)?;
-                let support = self.set_cheats(patches);
-                self.reopen_rewind();
-                return if support == top_cheats::Support::NONE {
-                    Err(EventError::Unsupported)
-                } else {
-                    Ok(())
-                };
-            }
-            _ => {}
+        let Some(hold) = hold else {
+            return self.session.core().push_event(event);
+        };
+        let gate = self.session.verify_gate().ok_or(EventError::Refused)?;
+        gate.feed_verified(hold, event)
+    }
+
+    /// Hand an event to the machine and update what follows it.
+    fn admit(&mut self, event: HostEvent, source: Source) -> Result<(), EventError> {
+        if let Some(result) = self.admit_here(&event, source) {
+            return result;
         }
         let redraw = matches!(&event.kind, HostEventKind::Option { key, .. }
             if self.session.core().options().redraws_held_picture(key));
@@ -1774,14 +1793,7 @@ impl Driver<'_> {
             _ => false,
         };
         let before = self.session.cut();
-        // The commands above did not change the deck.
-        match hold {
-            None => self.session.core().push_event(event)?,
-            Some(hold) => {
-                let gate = self.session.verify_gate().ok_or(EventError::Refused)?;
-                gate.feed_verified(hold, event)?;
-            }
-        }
+        self.feed(event, source)?;
         if unit_change {
             self.end_rewind_history();
         }
