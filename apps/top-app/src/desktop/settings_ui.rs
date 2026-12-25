@@ -388,6 +388,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::RewindSeconds(seconds) => {
                 self.playback_edit(playback::REWIND_SECONDS, seconds.to_string());
             }
+            SettingsEdit::RewindMemory(mib) => {
+                self.playback_edit(playback::REWIND_MEMORY, mib.to_string());
+            }
             SettingsEdit::FastForwardSpeed(cap) => {
                 self.playback_edit(
                     playback::FAST_FORWARD_SPEED,

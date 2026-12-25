@@ -49,6 +49,7 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod render_pool;
+mod rewind_guard;
 mod rewind_worker;
 pub use render_pool::render_pool;
 pub mod save_media;
@@ -83,6 +84,7 @@ pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::{RefreshActivity, vsync_interval};
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
+pub use rewind_guard::RewindState;
 pub use rewind_worker::{CaptureKind, RewindActivity};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
@@ -379,22 +381,34 @@ impl FastForwardSpeed {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaybackConfig {
-    pub rewind_enabled: bool,
+    /// `None` leaves it to the console (ADR-0071 §5.4).
+    pub rewind_enabled: Option<bool>,
     pub rewind_seconds: u32,
+    /// The most memory for stored machine state, pictures and ring entries.
+    pub rewind_bytes: usize,
     pub fast_forward_speed: FastForwardSpeed,
 }
 
 impl PlaybackConfig {
-    /// Budget for stored machine state, picture buffers, and ring entries.
-    pub const REWIND_BYTES: usize = 512 * 1024 * 1024;
+    pub const REWIND_BYTES: usize = 512 << 20;
+    /// The values that a player can choose for `rewind_bytes`, in MiB.
+    pub const REWIND_MIB: [usize; 6] = [128, 256, 512, 1024, 2048, 4096];
     pub const MAX_REWIND_SECONDS: u32 = 120;
+
+    /// Whether rewind can be on in a game that has not started: no console of
+    /// today is off by default.
+    #[must_use]
+    pub fn may_rewind(&self) -> bool {
+        self.rewind_enabled.unwrap_or(true)
+    }
 }
 
 impl Default for PlaybackConfig {
     fn default() -> Self {
         Self {
-            rewind_enabled: true,
+            rewind_enabled: None,
             rewind_seconds: 10,
+            rewind_bytes: Self::REWIND_BYTES,
             fast_forward_speed: FastForwardSpeed::Unlimited,
         }
     }
@@ -536,6 +550,20 @@ impl PortStatus {
     }
 }
 
+impl Status {
+    /// How far back the rewind history goes. `None` without a history.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Shown with one decimal.
+    pub fn rewind_seconds(&self) -> Option<f64> {
+        let rate = self.content_rate?;
+        let held = self.rewind_storage.0 > 0 || self.rewind_memory_limited;
+        held.then(|| {
+            let cuts = self.rewind_fields as f64 * f64::from(self.rewind_spacing.max(1));
+            cuts * rate.denominator.get() as f64 / rate.numerator as f64
+        })
+    }
+}
+
 // Independent readings of one moment, not states of one machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -604,6 +632,9 @@ pub struct Status {
     /// Number and bytes of retained cuts, including the keyframe prefix.
     pub rewind_storage: (usize, usize),
     pub rewind_memory_limited: bool,
+    pub rewind_state: RewindState,
+    /// How many fields lie between two retained cuts. Zero without a history.
+    pub rewind_spacing: u32,
     /// Stays at zero on a bench, whose seats share one history.
     pub rewind_activity: RewindActivity,
     pub fast_forward: Option<FastForwardSpeed>,

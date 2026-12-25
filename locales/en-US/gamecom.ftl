@@ -53,3 +53,10 @@ control-gamecom-pause = Pause
 control-gamecom-sound = Sound
 # Context: Name of a control of the Game.com: the key printed Power. Room: ~28 characters.
 control-gamecom-power = Power
+
+## Second cartridge slot.
+
+# Context: Name of the Game.com's second cartridge slot, on the game's page (group library-attached) and inside launch-failure text. Room: ~24 characters.
+library-slot-gamecom-second = Second cartridge slot
+# Context: Launch-failure reason: the game was set up with a second cartridge, but the Pocket Pro has only one slot; $slot is library-slot-gamecom-second. Room: a paragraph.
+error-gamecom-no-slot = The Game.com Pocket Pro has one cartridge slot. Take the cartridge out of “{ $slot }” on the game's page, or choose the Game.com as the console.

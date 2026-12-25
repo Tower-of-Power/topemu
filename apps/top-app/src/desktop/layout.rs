@@ -1005,6 +1005,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Some(DialogOutcome::FindDisc(source)) => self.find_moved_disc(source),
             Some(DialogOutcome::LocateFile(source)) => self.locate_missing = Some(source),
             Some(DialogOutcome::RemoveFromLibrary(source)) => self.remove_missing_file(&source),
+            Some(DialogOutcome::ChooseAttached(action)) => self.replace_attached(action),
+            Some(DialogOutcome::StartWithoutAttached(action)) => {
+                self.start_without_attached(&action);
+            }
             None => {}
         }
         if let Some(action) = neogeo_action {
@@ -1626,14 +1630,22 @@ fn show_dialog(
     let secondary = mega_cd
         .clone()
         .filter(|_| shown.cartridge_action.is_some())
-        .or(remove);
+        .or(remove)
+        .or_else(|| {
+            let attached = shown.attached.as_ref();
+            attached.map(|_| top_i18n::t!("error-action-start-without"))
+        });
     let action = shown
         .cartridge_action
         .as_ref()
         .map(|(_, _, choice)| choice.label())
         .or(mega_cd)
         .or(find_disc)
-        .or(locate);
+        .or(locate)
+        .or_else(|| {
+            let attached = shown.attached.as_ref().filter(|attached| attached.choose);
+            attached.map(|_| top_i18n::t!("error-action-choose-attached"))
+        });
     let answer = notice::ask(
         ui,
         &Message {
@@ -1656,7 +1668,8 @@ fn show_dialog(
                     dialog
                         .missing_file
                         .map(|missing| DialogOutcome::RemoveFromLibrary(missing.source))
-                });
+                })
+                .or_else(|| dialog.attached.map(DialogOutcome::StartWithoutAttached));
         }
         Answer::Done => *dialog = None,
         Answer::Action(opener) => {
@@ -1676,7 +1689,8 @@ fn show_dialog(
                         dialog
                             .missing_file
                             .map(|missing| DialogOutcome::LocateFile(missing.source))
-                    });
+                    })
+                    .or_else(|| dialog.attached.map(DialogOutcome::ChooseAttached));
             }
         }
     }

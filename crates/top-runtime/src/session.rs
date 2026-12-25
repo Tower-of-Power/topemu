@@ -60,6 +60,18 @@ impl Inspected {
 /// Rewind services shared by native cartridge sessions.
 pub trait RuntimeRewind {
     fn integrity_mode(&self) -> bool;
+    /// Whether rewind is on while the player has not chosen. A new console with
+    /// more than 4 MiB of memory blocks answers no until its measured row
+    /// passes (ADR-0071 §5.4 and §5.5).
+    fn rewind_by_default(&self) -> bool {
+        true
+    }
+    /// Whether the session keeps the cut of each field inside its own run, so
+    /// that [`Self::capture_rewind`] has nothing left to do. Such captures
+    /// cannot be spaced (ADR-0071 §5.3).
+    fn captures_itself(&self) -> bool {
+        false
+    }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool;
     fn disable_rewind(&mut self);
     fn rewind_available(&self) -> usize;
@@ -79,11 +91,14 @@ const fn no_integrity_gate<T>(_: &T) -> bool {
 }
 
 macro_rules! runtime_rewind {
-    ($session:ty, $integrity:expr $(, const $profile:ident: bool)?) => {
+    ($session:ty, $integrity:expr $(, const $profile:ident: bool)? $(, itself: $own:literal)?) => {
         impl $(<const $profile: bool>)? RuntimeRewind for $session {
             fn integrity_mode(&self) -> bool {
                 $integrity(self)
             }
+            $(fn captures_itself(&self) -> bool {
+                $own
+            })?
             fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
                 <$session>::configure_rewind(self, bytes, fields)
             }
@@ -149,7 +164,8 @@ runtime_rewind!(
 );
 runtime_rewind!(
     top_session::SnesSession,
-    top_session::SnesSession::integrity_mode
+    top_session::SnesSession::integrity_mode,
+    itself: true
 );
 
 runtime_rewind!(
@@ -158,6 +174,9 @@ runtime_rewind!(
 );
 
 impl RuntimeRewind for top_session::mld::MldSession {
+    fn captures_itself(&self) -> bool {
+        true
+    }
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -1510,6 +1529,9 @@ impl RuntimeSession for top_session::A2600Session {
 }
 
 impl RuntimeRewind for top_session::A2600Session {
+    fn captures_itself(&self) -> bool {
+        true
+    }
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
@@ -2329,14 +2351,6 @@ impl RuntimeSession for top_session::GbSession {
     }
 }
 
-/// Rewind points the memory budget holds, besides the present one.
-fn a5200_rewind_limit(session: &top_session::A5200Session) -> usize {
-    use top_core::a5200::A5200StateExt;
-
-    (crate::PlaybackConfig::REWIND_BYTES / session.machine().a5200_positional_len().max(1))
-        .saturating_sub(1)
-}
-
 impl RuntimeSession for top_session::A5200Session {
     fn core(&mut self) -> &mut dyn CoreSession {
         self
@@ -2397,13 +2411,16 @@ impl RuntimeSession for top_session::A5200Session {
 }
 
 impl RuntimeRewind for top_session::A5200Session {
+    fn captures_itself(&self) -> bool {
+        true
+    }
+
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
 
-    fn configure_rewind(&mut self, _: usize, fields: usize) -> bool {
-        let fields = fields.min(a5200_rewind_limit(self));
-        fields != 0 && top_session::A5200Session::configure_rewind(self, fields).is_ok()
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        fields != 0 && self.configure_rewind_within(bytes, fields).is_ok()
     }
 
     fn disable_rewind(&mut self) {
@@ -2417,7 +2434,7 @@ impl RuntimeRewind for top_session::A5200Session {
 
     fn rewind_storage(&self) -> (usize, usize, bool) {
         let (cuts, bytes) = top_session::A5200Session::rewind_storage(self);
-        (cuts, bytes, cuts > a5200_rewind_limit(self))
+        (cuts, bytes, self.rewind_memory_limited())
     }
 
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
@@ -2525,14 +2542,16 @@ impl RuntimeSession for top_session::A8Session {
 }
 
 impl RuntimeRewind for top_session::A8Session {
+    fn captures_itself(&self) -> bool {
+        true
+    }
+
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
     }
 
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
-        let limit = (bytes / self.positional_size().max(1)).saturating_sub(1);
-        let fields = fields.min(limit);
-        fields != 0 && top_session::A8Session::configure_rewind(self, fields).is_ok()
+        fields != 0 && self.configure_rewind_within(bytes, fields).is_ok()
     }
 
     fn disable_rewind(&mut self) {
@@ -2545,7 +2564,7 @@ impl RuntimeRewind for top_session::A8Session {
 
     fn rewind_storage(&self) -> (usize, usize, bool) {
         let (cuts, bytes) = top_session::A8Session::rewind_storage(self);
-        (cuts, bytes, false)
+        (cuts, bytes, self.rewind_memory_limited())
     }
 
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
@@ -3147,6 +3166,9 @@ impl RuntimeSession for top_session::NesSession {
 }
 
 impl RuntimeRewind for top_session::NesSession {
+    fn captures_itself(&self) -> bool {
+        true
+    }
     fn integrity_mode(&self) -> bool {
         top_session::NesSession::integrity_mode(self)
     }
