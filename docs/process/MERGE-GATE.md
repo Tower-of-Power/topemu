@@ -37,6 +37,10 @@ A draft runs only `prepare`, `format, lints and locks` and
 when those checks are green. That starts a full run. Going back to a draft does
 not stop a run; the next push does.
 
+If a job of a draft fails, that last check is skipped, because it has nothing to
+add. The last check of a cancelled run does not start, so the run ends at once
+and the next run of the pull request can begin.
+
 Closing or merging a pull request cancels its run.
 
 ## Changes to text only
@@ -133,3 +137,36 @@ test, run it where the media is and give the result in the pull request.
 
 Only a run of `main` saves a build cache. A pull request reads it and cannot
 change it. The jobs use no secret and a read-only token.
+
+The cache of the test build grows, because each run adds what it compiled and
+nothing removes the older crates. A run of `main` deletes a build above 15 GB
+unpacked, compiles everything and says so in its summary: `cache dropped at N GB,
+cold build`. A new build is 9 GB unpacked and 2.2 GB packed. One run adds up to
+6 GB unpacked. So a saved build has at most about 21 GB, which is below 5 GB
+packed. The clippy cache has 0.4 GB, grows slowly and starts empty each week, so
+it has no limit. Two caches of each kind normally fit in the 10 GB GitHub keeps for
+the repository. Above that, GitHub deletes the cache that was not read for the
+longest time.
+
+### Folders that a build script watches
+
+Cargo compiles again what is newer than the build, and a checkout makes every
+file and folder new. `tools/ci/target_times.py` gives an old time to each file
+that has the same content as in the cached build. It does the same for a folder
+that a build script watches, when the full list of names and content hashes under
+the folder is the same. These are the folders:
+
+| Crate | Folder |
+|---|---|
+| `top-families` | `crates/top-families/src/family`, `crates/top-families/src/listed` |
+| `top-i18n` | `locales` |
+| `top-music` | `firmware/md-sound`, `firmware/ngcd-sound`, `firmware/sms-sound` |
+| `top-rcheevos` | `crates/top-rcheevos/vendor/rcheevos` |
+| `top-state` | `schemas` |
+
+If a build script starts to watch another folder (`cargo:rerun-if-changed`), add
+the folder to `WATCHED` in that script and to this table. If there is no record of
+the cached build, or it is from another compiler, everything compiles.
+
+After the build, the job fails in two cases: a folder of the table changed and its
+crate did not compile, or a build script watches a folder that is not in `WATCHED`.

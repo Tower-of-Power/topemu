@@ -7,9 +7,9 @@
 //!    it ran to is not one. With the picture off, fields go on.
 //! 2. **Picture.** See [`present`].
 //! 3. **Reset.** [`ResetKind::Soft`] is a short press of the button. The
-//!    processor starts again half a second later. A console that started
-//!    without a boot ROM refuses it. [`ResetKind::PowerOn`] leaves the
-//!    cartridge, its save memory, the controllers and their paks in place.
+//!    processor starts again half a second later, on both boot paths.
+//!    [`ResetKind::PowerOn`] leaves the cartridge, its save memory, the
+//!    controllers and their paks in place.
 //! 4. **Start.** A controller is in the first port, with a Controller Pak.
 //! 5. **Media.** See [`saves`]. The host gets them through a [`SaveSet`].
 //! 6. **Rewind** is not offered. The state holds all of main memory, 4 or
