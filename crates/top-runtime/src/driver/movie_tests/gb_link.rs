@@ -308,7 +308,9 @@ fn gb_pair_refuses_a_movie_that_would_miss_something() {
 fn open_quad(roms: [&[u8]; 2], save: &[u8], options: Dmg07Options) -> LinkedGbQuad {
     let [first, mut third] = roms.map(handover);
     let (_, clock) = CartClock::open(&mut third, Some(save), HOST).unwrap();
-    let seats = [Some(first), None, Some(third), None];
+    let mut seats: [Option<System<Gb>>; 4] = std::array::from_fn(|_| None);
+    seats[0] = Some(first);
+    seats[2] = Some(third);
     let system = System::<GbQuad>::gb_quad_from_seats(seats, options, NonZeroU64::MIN).unwrap();
     let mut quad = GbQuadSession::from_gb_quad_system(system);
     quad.set_clock(GbQuadSeat::C, clock);

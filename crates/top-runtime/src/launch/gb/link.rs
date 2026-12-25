@@ -28,6 +28,7 @@ use top_core::{
     System,
     gb::{BootClass, Gb, GbCart, GbPairExt, GbParameters, GbQuadExt},
 };
+use top_host_api::clock::ClockStart;
 use top_session::{
     gb::{CartClock, CartStart},
     gb_pair::{
@@ -146,7 +147,7 @@ fn linked_row(
     let machine = (parameters.profile, parameters.seed, parameters.boot_class);
     let mut row = console_row(machine, firmware, cart, start.save)?;
     row.boot
-        .extend(start.clock.into_iter().flat_map(|clock| clock.to_boot()));
+        .extend(start.clock.into_iter().flat_map(ClockStart::to_boot));
     row.ports = vec![port];
     Some(row)
 }
@@ -256,7 +257,7 @@ pub fn from_quad_movie(
     let options = Dmg07Options {
         attached: boot_byte(first, DMG07)?,
     };
-    let mut seats = [const { None }; 4];
+    let mut seats: [Option<System<Gb>>; 4] = std::array::from_fn(|_| None);
     let mut clocks = Vec::new();
     for (console, &media) in row.consoles.iter().zip(media) {
         let seat = GbQuadSeat::ALL
