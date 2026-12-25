@@ -472,19 +472,6 @@ pub fn encode<S: Stateful>(
     Ok(())
 }
 
-/// Encode a Positional keyframe and return the delta mark for that image.
-///
-/// # Errors
-/// Refuses a short output or a provisional cut.
-pub fn positional_checkpoint<S: Stateful>(
-    machine: &mut Synced<S>,
-    out: &mut [u8],
-    scratch: &mut Scratch<S>,
-) -> Result<Pending, StateError> {
-    encode(machine, Form::Positional, out, scratch)?;
-    Ok(Pending(machine.advance()))
-}
-
 fn put_cut(cut: Time, w: &mut impl Put) {
     (cut.domain as u8).put(w);
     cut.edge.put(w);
@@ -545,53 +532,6 @@ fn put_positional_prefix<S: Stateful>(
     put_cut(machine.cut, w);
     machine.sys.save_scalars(&mut scratch.0);
     machine.sys.put_positional(&scratch.0, w);
-}
-
-/// Write positional replacement ranges, each a big-endian offset and length
-/// followed by the replacement bytes. The base must be the Positional image
-/// corresponding to the consumer's cursor. A new cursor supplies all bytes.
-///
-/// # Errors
-/// Refuses a provisional cut before writing anything.
-///
-/// # Panics
-/// Panics if a machine changes its validated block layout.
-pub fn positional_delta<S: Stateful>(
-    machine: &mut Synced<S>,
-    cursor: &Cursor,
-    out: &mut impl Put,
-    scratch: &mut Scratch<S>,
-) -> Result<Pending, StateError> {
-    machine.canonical()?;
-    let mut offset = HEADER + machine.sys.positional_scalar_len();
-    put_range(out, 0, offset);
-    put_positional_prefix(machine, scratch, out);
-    machine.sys.blocks(|block| {
-        let wire_len = block.wire_len().expect("validated block layout");
-        let pages = || dirty_pages(block, *cursor, machine.lineage);
-        if block.class() == MemClass::MediaBacked {
-            // Its cells are packed by a bitmap, so one dirty page can shift
-            // every following byte of the wire block.
-            if pages().next().is_some() {
-                put_range(out, offset, wire_len);
-                block.put(out);
-            }
-        } else {
-            for (page, bytes) in pages() {
-                put_range(out, offset + page * PAGE, bytes.len());
-                out.put(bytes);
-            }
-        }
-        offset += wire_len;
-    });
-    Ok(Pending(machine.advance()))
-}
-
-fn put_range(out: &mut impl Put, offset: usize, len: usize) {
-    u32::try_from(offset)
-        .expect("validated wire length")
-        .put(out);
-    u32::try_from(len).expect("validated wire length").put(out);
 }
 
 /// # Errors
@@ -1150,67 +1090,6 @@ mod tests {
         bytes[patch] = 0b10;
         decode(&mut dest, Form::Positional, &bytes, &mut scratch).unwrap();
         assert_eq!(dest.sys.ram.bytes(), source.sys.ram.bytes());
-    }
-
-    /// F14: ranges from `positional_delta`, laid over the checkpoint image,
-    /// give the image a fresh encode writes. A media-backed block repeats
-    /// its whole wire form, because its bitmap moves every later byte.
-    #[test]
-    fn positional_delta_ranges_rebuild_the_current_image() {
-        struct Ranges(Vec<u8>);
-        impl Put for Ranges {
-            fn put(&mut self, bytes: &[u8]) {
-                self.0.extend_from_slice(bytes);
-            }
-        }
-        fn apply(image: &mut [u8], mut ranges: &[u8]) {
-            while !ranges.is_empty() {
-                let field =
-                    |at: usize| u32::from_be_bytes(ranges[at..at + 4].try_into().unwrap()) as usize;
-                let (offset, len) = (field(0), field(4));
-                image[offset..offset + len].copy_from_slice(&ranges[8..8 + len]);
-                ranges = &ranges[8 + len..];
-            }
-        }
-
-        let len = 2 * PAGE + 17;
-        for (block, whole) in [
-            (three_pages(), false),
-            (
-                MemBlock::media_backed(RAM, vec![0xC4; len].into_boxed_slice()),
-                true,
-            ),
-        ] {
-            let mut live = machine(1, 1, block);
-            let mut scratch = Scratch::new(Scalars::default());
-            let mut image = vec![0; size_bound(&live)];
-            let mut cursor = Cursor::default();
-            let mark = positional_checkpoint(&mut live, &mut image, &mut scratch).unwrap();
-            ack(&mut cursor, mark);
-
-            assert!(live.sys.ram.set(PAGE + 3, 0x5A));
-            live.sys.st.counter = 7;
-            live.cut = Time::md(40);
-            let mut ranges = Ranges(Vec::new());
-            let mark = positional_delta(&mut live, &cursor, &mut ranges, &mut scratch).unwrap();
-            ack(&mut cursor, mark);
-            // The prefix, then one page or the whole media block.
-            let body = if whole {
-                live.sys.ram.wire_len().unwrap()
-            } else {
-                PAGE
-            };
-            assert_eq!(ranges.0.len(), 8 + HEADER + Scalars::WIRE_LEN + 8 + body);
-            apply(&mut image, &ranges.0);
-            let mut expected = vec![0; size_bound(&live)];
-            encode(&live, Form::Positional, &mut expected, &mut scratch).unwrap();
-            assert_eq!(image, expected, "media-backed: {whole}");
-
-            // Nothing written since the mark: only the prefix.
-            let mut ranges = Ranges(Vec::new());
-            positional_delta(&mut live, &cursor, &mut ranges, &mut scratch).unwrap();
-            assert_eq!(ranges.0.len(), 8 + HEADER + Scalars::WIRE_LEN);
-        }
     }
 
     /// A consumer that copies everything, with no stamps (ADR-0003 §13, test 4).

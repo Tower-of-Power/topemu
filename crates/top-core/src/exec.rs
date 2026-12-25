@@ -6,9 +6,7 @@ use top_bus::{
     Apply, Class, CycleReq, CycleStatus, Event, Flow, Observer, ProbeEvent, Reservation,
     work::{Serial, Workers},
 };
-use top_state::{
-    Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced, UndoRecord,
-};
+use top_state::{HashCache, Scratch, Slot, StateError, Stateful, Synced, UndoRecord};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
 use crate::{
@@ -3656,34 +3654,6 @@ impl<C: Composition> System<C> {
         let mut scratch = self.state_scratch();
         let cache = HashCache::new(&self.machine, &mut scratch);
         (scratch, cache)
-    }
-
-    /// Encode a Positional keyframe and return the mark for subsequent deltas.
-    ///
-    /// # Errors
-    /// Refuses a short output or a provisional cut.
-    pub fn positional_checkpoint(
-        &mut self,
-        out: &mut [u8],
-        scratch: &mut Scratch<C::Machine>,
-    ) -> Result<Pending, StateError> {
-        self.check_state_support()?;
-        top_state::positional_checkpoint(&mut self.machine, out, scratch)
-    }
-
-    /// Offer the F2 dirty pages and scalars as replacement ranges in a
-    /// Positional image. The mark is acknowledged just like a typed delta.
-    ///
-    /// # Errors
-    /// Refuses a provisional cut.
-    pub fn positional_delta(
-        &mut self,
-        cursor: &Cursor,
-        out: &mut impl Put,
-        scratch: &mut Scratch<C::Machine>,
-    ) -> Result<Pending, StateError> {
-        self.check_state_support()?;
-        top_state::positional_delta(&mut self.machine, cursor, out, scratch)
     }
 
     pub(crate) fn check_state_support(&self) -> Result<(), StateError> {
