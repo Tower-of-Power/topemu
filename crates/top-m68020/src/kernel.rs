@@ -6,4 +6,5 @@ pub mod bcd;
 pub mod bit;
 pub mod bitfield;
 pub mod data_move;
+pub mod logic;
 pub mod muldiv;
