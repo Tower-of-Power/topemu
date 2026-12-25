@@ -5,7 +5,10 @@ use top_host_api::{
     DevicePath,
     clock::{CivilTime, ClockAct, ClockNotice, ClockOrigin, ClockReading, ClockSource, ClockValue},
 };
-use top_runtime::launch::gba::{GBA_CLOCK_KEY, GBA_RTC_KEY};
+use top_runtime::{
+    Reply,
+    launch::gba::{GBA_CLOCK_KEY, GBA_RTC_KEY},
+};
 use top_ui::clock::Action;
 
 use super::*;

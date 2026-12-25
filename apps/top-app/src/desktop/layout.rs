@@ -241,6 +241,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             board.as_ref(),
         );
         status_model.saves_detached = saves_detached;
+        status_model.clock = self.game.is_some() && self.clocks.any();
         self.presenter.neogeo_crop_304 = self
             .game
             .as_ref()
@@ -1313,7 +1314,6 @@ fn status_bar<'a>(
         model.memory_cards = game.is_some_and(|game| {
             game.hosted.is_none() && super::memory_cards::has_slots(game.family)
         });
-        model.clock = game.is_some() && self.clocks.any();
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));
