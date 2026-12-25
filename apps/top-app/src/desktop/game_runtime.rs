@@ -533,7 +533,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (Some(Pending::ExportMemoryCard(_)), Err(_)) => {
                         self.report(t!("memory-cards-export-empty"));
                     }
-                    (Some(Pending::MemoryCardOut), _) => {}
                     (Some(Pending::ExportPceSave(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify(t!("pce-save-exported"), 2.),
@@ -577,8 +576,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         self.report(message);
                     }
                     (_, Ok(Reply::Movie(movie))) => self.save_movie(&movie),
-                    // Nothing was recording any more when the game closed.
-                    (
+                    // The answer to the card that goes in counts. Nothing was
+                    // recording any more when the game closed.
+                    (Some(Pending::MemoryCardOut), _)
+                    | (
                         Some(Pending::MovieAtClose),
                         Err(CommandError::Movie(MovieRefusal::Idle)),
                     ) => {}
