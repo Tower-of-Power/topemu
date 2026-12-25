@@ -1933,13 +1933,13 @@ impl Lspc {
             6 => {
                 self.state
                     .raster
-                    .mode_write_with_stop(self.grid, at, value, self.state.timer_stop)
+                    .mode_write_with_stop(self.grid, at, value, self.state.timer_stop);
             }
             8 => self.state.raster.timer_high(value),
             10 => {
                 self.state
                     .raster
-                    .timer_low_with_stop(self.grid, at, value, self.state.timer_stop)
+                    .timer_low_with_stop(self.grid, at, value, self.state.timer_stop);
             }
             12 => return value,
             14 => {
