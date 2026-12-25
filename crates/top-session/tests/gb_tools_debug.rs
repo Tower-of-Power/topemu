@@ -761,7 +761,7 @@ fn mapper_panel_gates_rom_only_and_mbc3_rtc_capabilities() {
     )
     .unwrap();
     let mut save = vec![0; 8192];
-    save.extend(encode_mbc3_rtc([12, 34, 5, 7, 0], [0; 5], 1));
+    save.extend(encode_mbc3_rtc([12, 34, 5, 7, 0], [0; 5], 1_700_000_000));
     s_mbc3
         .import_save(&save, ClockChoice::Fixed(CivilTime::Y2000))
         .unwrap();
