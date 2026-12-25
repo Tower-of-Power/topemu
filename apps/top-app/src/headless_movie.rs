@@ -78,8 +78,8 @@ pub(crate) fn run(rom: &Path, args: &[OsString]) -> io::Result<()> {
             Ok(())
         }
         Job::Play { movie, verify } => {
-            let bytes = read_file(movie)?;
-            let movie = BenchMovie::decode(&bytes).map_err(|error| {
+            let movie_bytes = read_file(movie)?;
+            let movie = BenchMovie::decode(&movie_bytes).map_err(|error| {
                 io::Error::other(format!("The file is not a readable movie: {error:?}"))
             })?;
             judge(&play(&bytes, movie)?, verify)
