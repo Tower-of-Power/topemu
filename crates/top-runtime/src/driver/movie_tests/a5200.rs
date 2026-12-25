@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Movies of the Atari 5200: power-on recording and replay, mutants, timed
+//! Trak-Ball reports at a turn boundary (ADR-0042 L3), and manifest refusals.
+use top_core::{
+    a5200::{Config, Device, FirmwareRole, Model, OPEN_BIOS},
+    cartridge::a5200::resolve,
+};
+use top_host_api::{TrackballInput, a5200::ControllerInput};
+use top_session::{A5200Seed, A5200Session};
+
+use super::*;
+use crate::launch::a5200::{A5200Media, FIRMWARE_ROLE, JACKS, MODEL, from_movie};
+
+const PROGRAM: &[u8] = &[
+    0x78, 0xa9, 0x28, 0x8d, 0x1a, 0xc0, 0xe6, 0x80, 0x4c, 0x06, 0xb0,
+];
+
+fn cartridge() -> [u8; 4096] {
+    let mut image = [0; 4096];
+    image[..PROGRAM.len()].copy_from_slice(PROGRAM);
+    image
+}
+
+fn test_bios() -> [u8; 2048] {
+    let mut bios = [0; 2048];
+    bios[0x7fa..].copy_from_slice(&[0, 0xb0, 0, 0xb0, 0, 0xb0]);
+    bios
+}
+
+fn console(
+    image: &[u8],
+    config: Config,
+    role: FirmwareRole,
+    firmware: Option<&[u8]>,
+    seed: A5200Seed,
+) -> A5200Session {
+    let resolved = resolve(image, None).unwrap();
+    A5200Session::boot(&resolved, config, role, firmware, seed, NonZeroU64::MIN).unwrap()
+}
+
+fn send(rig: &mut Rig<'_>, event: HostEvent) {
+    rig.driver.command(Command::Input(event)).unwrap();
+}
+
+fn pad_event(at: Option<Time>, port: u8, keys: u16, lower_fire: bool) -> HostEvent {
+    HostEvent {
+        at,
+        kind: HostEventKind::Atari5200(ControllerInput {
+            port,
+            axes: [128; 2],
+            keys,
+            lower_fire,
+            upper_fire: false,
+        }),
+    }
+}
+
+fn session_point(rig: &mut Rig<'_>) -> (Time, u64) {
+    let session = &mut rig.driver.session;
+    (session.cut(), session.state_hash().unwrap())
+}
+
+fn replay(movie: &BenchMovie, media: A5200Media<'_>) -> (MovieEvent, (Time, u64)) {
+    let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
+    let clock = VirtualClock::default();
+    let mut player = rig(&clock, from_movie(&movie, media).unwrap(), None);
+    player.play(&movie).unwrap();
+    (player.paused_by(), session_point(&mut player))
+}
+
+#[test]
+fn a_recording_from_power_on_replays_and_rejects_mutants() {
+    let image = cartridge();
+    let media = A5200Media {
+        cartridge: &image,
+        firmware: None,
+    };
+    let clock = VirtualClock::default();
+    let mut rig = rig(
+        &clock,
+        console(
+            &image,
+            Config::default(),
+            FirmwareRole::Open,
+            None,
+            A5200Seed::Default,
+        ),
+        None,
+    );
+    rig.record();
+    rig.run(2);
+    send(
+        &mut rig,
+        HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(ResetKind::Soft),
+        },
+    );
+    rig.run(2);
+    send(&mut rig, pad_event(None, 0, 1, false));
+    send(&mut rig, pad_event(None, 0, 2, true));
+    rig.run(2);
+    let end = session_point(&mut rig);
+    let movie = rig.stop();
+    assert_eq!((movie.end, movie.log.records().len()), (6, 3));
+    assert_eq!(replay(&movie, media), (REPRODUCED, end));
+
+    let with = |order: &[usize]| {
+        let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
+        let mut recorder = Recorder::new(manifest, start, ANCHOR_INTERVAL).unwrap();
+        for turn in 0..movie.end {
+            for &index in order {
+                let record = &movie.log.records()[index];
+                if let Record::Input { seat, event, .. } = record
+                    && record.turn() == turn
+                {
+                    recorder.input(*seat, Time::md(0), event.clone());
+                }
+            }
+            recorder.end_turn();
+        }
+        let last = movie.anchors.last().unwrap().seats.clone();
+        recorder.finish(Some(last)).unwrap()
+    };
+    assert_eq!(replay(&with(&[0, 1, 2]), media), (REPRODUCED, end));
+    for order in [&[0, 1][..], &[0, 2, 1][..]] {
+        assert!(matches!(
+            replay(&with(order), media).0,
+            MovieEvent::Diverged(_)
+        ));
+    }
+}
+
+#[test]
+fn trackball_movie_records_buttons_and_zero_motion_with_equal_tick_order() {
+    let image = cartridge();
+    let bios = test_bios();
+    let mut config = Config::default();
+    config.jacks[0] = Device::Trackball;
+    let seed = A5200Seed::Host(17);
+    let clock = VirtualClock::default();
+    let mut rig = rig(
+        &clock,
+        console(&image, config, FirmwareRole::Testboot, Some(&bios), seed),
+        None,
+    );
+    rig.record();
+    // All timed events are admitted at the turn boundary (ADR-0042 L3).
+    send(&mut rig, pad_event(Some(Time::md(120)), 0, 1, false));
+    send(
+        &mut rig,
+        HostEvent {
+            at: Some(Time::md(120)),
+            kind: HostEventKind::Trackball {
+                port: 0,
+                input: TrackballInput {
+                    delta: [18, -9],
+                    buttons: 3,
+                },
+            },
+        },
+    );
+    send(
+        &mut rig,
+        HostEvent {
+            at: Some(Time::md(10_060)),
+            kind: HostEventKind::Trackball {
+                port: 0,
+                input: TrackballInput::default(),
+            },
+        },
+    );
+    rig.run(2);
+    let end = session_point(&mut rig);
+    let movie = rig.stop();
+    assert_eq!((movie.end, movie.log.records().len()), (2, 3));
+    let media = A5200Media {
+        cartridge: &image,
+        firmware: Some(&bios),
+    };
+    assert_eq!(replay(&movie, media), (REPRODUCED, end));
+}
+
+#[test]
+fn jacks_model_and_firmware_mismatch_refuse_replay() {
+    let image = cartridge();
+    let config = Config {
+        jacks: [
+            Device::Masterplay,
+            Device::Wico,
+            Device::Trackball,
+            Device::Disconnected,
+        ],
+        ..Config::default()
+    };
+    let clock = VirtualClock::default();
+    let mut recorder = rig(
+        &clock,
+        console(&image, config, FirmwareRole::Open, None, A5200Seed::Default),
+        None,
+    );
+    recorder.record();
+    recorder.run(1);
+    let movie = recorder.stop();
+
+    let cases = [
+        (
+            Config::default(),
+            FirmwareRole::Open,
+            None,
+            Mismatch::Boot(JACKS.into()),
+        ),
+        (
+            Config {
+                model: Model::UniversalTwoPort,
+                ..config
+            },
+            FirmwareRole::Open,
+            None,
+            Mismatch::Boot(MODEL.into()),
+        ),
+        (
+            config,
+            FirmwareRole::Testboot,
+            Some(OPEN_BIOS.as_slice()),
+            Mismatch::Boot(FIRMWARE_ROLE.into()),
+        ),
+    ];
+    for (other_config, role, firmware, mismatch) in cases {
+        let mut other = rig(
+            &clock,
+            console(&image, other_config, role, firmware, A5200Seed::Default),
+            None,
+        );
+        let before = session_point(&mut other);
+        let result = other.play(&movie);
+        assert_eq!(refusal(result), MovieRefusal::Mismatch(mismatch));
+        assert_eq!(session_point(&mut other), before);
+    }
+}

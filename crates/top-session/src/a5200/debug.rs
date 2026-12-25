@@ -53,12 +53,9 @@ impl A5200Session {
     /// through `CoreSession::probe` never ends a claim implicitly.
     ///
     /// # Errors
-    /// Refuses while run-ahead or an ordinary movie playback is active.
+    /// Refuses while run-ahead is active.
     pub fn open_debugger(&mut self) -> Result<&mut dyn Probe, DebugError> {
-        if self.staging.ahead.is_some()
-            || self.staging.playback.is_some()
-                && self.active_integrity_claim() != Some(crate::IntegrityClaim::Verify)
-        {
+        if self.staging.ahead.is_some() {
             return Err(DebugError::Refused);
         }
         if self.active_integrity_claim().is_some() {
@@ -77,10 +74,7 @@ impl A5200Session {
     }
 
     pub(super) fn admit_debug(&self) -> Result<(), DebugError> {
-        if self.integrity_gate.forced
-            || self.staging.ahead.is_some()
-            || self.staging.playback.is_some()
-        {
+        if self.integrity_gate.forced || self.staging.ahead.is_some() {
             return Err(DebugError::Refused);
         }
         Ok(())
