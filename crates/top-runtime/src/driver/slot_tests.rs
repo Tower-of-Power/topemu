@@ -177,7 +177,7 @@ fn saving_right_after_loading_a_slot_keeps_its_picture() {
     second
         .command(Command::Input(HostEvent {
             at: None,
-            kind: HostEventKind::Reset(top_host_api::ResetKind::Soft),
+            kind: HostEventKind::Reset(top_host_api::ResetKind::PowerOn),
         }))
         .unwrap();
     assert!(second.loaded_thumb.is_none());
