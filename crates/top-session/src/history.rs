@@ -151,6 +151,24 @@ pub(crate) struct History<S: Stateful, P = SealedPicture> {
     counters: RewindCounters,
 }
 
+/// The slot from which a run that stops goes back to its start (ADR-0071 §3.3).
+/// A confirmed run uses the mirror, which already holds nearly all of it. A
+/// hidden run, or one without rewind, needs a slot of its own.
+pub(crate) fn recovery_point<'a, C: Composition, P: RewindPicture>(
+    history: &'a mut Option<History<C::Machine, P>>,
+    own: &'a mut Option<Box<Slot<C::Machine>>>,
+    system: &System<C>,
+    confirmed: bool,
+) -> &'a mut Slot<C::Machine> {
+    match history {
+        Some(history) if confirmed => {
+            *own = None;
+            history.recovery()
+        }
+        _ => own.get_or_insert_with(|| Box::new(system.slot())),
+    }
+}
+
 impl<S: Stateful, P: RewindPicture> History<S, P> {
     pub(crate) fn new<C: Composition<Machine = S>>(
         system: &System<C>,
@@ -181,6 +199,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     /// what changed since the last one.
     pub(crate) fn forget(&mut self) {
         self.newest = None;
+        self.mirror.release();
         self.steps.clear();
         self.held = 0;
         self.dropped = 0;
@@ -195,6 +214,15 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         self.mirror = system.slot();
     }
 
+    /// The mirror, for saves of confirmed cuts between two captures. The newest
+    /// kept cut stays within reach (M2).
+    pub(crate) fn recovery(&mut self) -> &mut Slot<S> {
+        if self.newest.is_some() {
+            self.mirror.hold();
+        }
+        &mut self.mirror
+    }
+
     /// Kept cuts, oldest first.
     pub(crate) fn cuts(&self) -> impl DoubleEndedIterator<Item = Time> {
         let older = self.steps.iter().map(|step| step.cut.at);
@@ -204,6 +232,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     /// Bytes of host memory that the history takes.
     fn bytes(&self) -> usize {
         self.mirror.committed_pages() * PAGE
+            + self.mirror.held_bytes()
             + self.newest.as_ref().map_or(0, Cut::picture_len)
             + self.held
     }
@@ -499,6 +528,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         system: &mut System<C>,
         mut steps: usize,
     ) -> Result<(Time, Option<Arc<P>>), StateError> {
+        self.mirror.release();
         while steps > 0 {
             let last = self.pop_newest()?;
             let (len, way) = last.longest(steps);

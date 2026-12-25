@@ -26,8 +26,8 @@ use top_host_api::{
 
 use crate::{
     FrameDigests, IntegrityClaim, NgcdPresentation, Pcm, SaveWrite, WriteAck,
-    debug::neo::NeoDebugger, persistence::SaveRam, settings::fired_video_hack_titles,
-    system::stopped,
+    debug::neo::NeoDebugger, history::recovery_point, persistence::SaveRam,
+    settings::fired_video_hack_titles, system::stopped,
 };
 
 mod debug;
@@ -275,7 +275,8 @@ pub struct NgcdReplayIdentity {
 pub struct NgcdSession {
     pub(crate) system: System<Ngcd>,
     pub(crate) states: Box<state::States>,
-    recovery: Box<Slot<NgcdMachine>>,
+    /// The recovery point of a run that cannot use the mirror of the history.
+    recovery: Option<Box<Slot<NgcdMachine>>>,
     /// Endpoint check for an armed run, allocated on the first one.
     endpoint: Option<Box<Slot<NgcdMachine>>>,
     pub(crate) debug: NeoDebugger,
@@ -423,7 +424,7 @@ impl NgcdSession {
         };
         Self {
             states: Box::new(state::States::new(&system)),
-            recovery: Box::new(system.slot()),
+            recovery: None,
             endpoint: None,
             debug: NeoDebugger::default(),
             saves: SaveRam::new(&initial_card),
@@ -757,6 +758,12 @@ impl NgcdSession {
             capture: &mut self.pcm,
             sink: (ctl.audio && !has_preview).then_some(&mut *sink),
         };
+        let recovery = recovery_point(
+            &mut self.states.rewind,
+            &mut self.recovery,
+            &self.system,
+            !self.speculative,
+        );
         let played = if self.debug.armed() {
             let endpoint = self
                 .endpoint
@@ -764,14 +771,14 @@ impl NgcdSession {
             debug_play(
                 &mut self.system,
                 &mut self.debug,
-                (&mut self.recovery, endpoint),
+                (recovery, endpoint),
                 target,
                 &mut audio,
             )
         } else {
             play(
                 &mut self.system,
-                &mut self.recovery,
+                recovery,
                 target,
                 &mut audio,
                 self.profiling,
@@ -844,18 +851,36 @@ impl NgcdSession {
     fn predict(&mut self, depth: NonZeroU8) -> bool {
         let prediction = self.prediction.get_or_insert_with(|| {
             Box::new(Prediction {
-                slot: self.system.slot(),
+                slot: None,
                 picture: Picture::new(),
             })
         });
-        if self.system.save(&mut prediction.slot).is_err() {
+        // One hidden field starts at the confirmed cut, so its recovery point is
+        // that cut too, and one slot serves both. A further field starts at a
+        // hidden cut, which the mirror must not hold (ADR-0071 M1).
+        let one = depth.get() == 1;
+        let point = recovery_point(
+            &mut self.states.rewind,
+            &mut self.recovery,
+            &self.system,
+            one,
+        );
+        let mut confirmed = if one {
+            prediction.slot = None;
+            None
+        } else {
+            let slot = prediction.slot.get_or_insert_with(|| self.system.slot());
+            Some(slot)
+        };
+        let slot = confirmed.as_deref_mut().unwrap_or(&mut *point);
+        if self.system.save(slot).is_err() {
             return false;
         }
         self.system.suspend_diagnostics(true);
         let complete = (0..depth.get()).all(|_| {
             next_field(self.system.cut()).is_some_and(|target| {
                 matches!(
-                    self.system.run_until(&mut Play, target, &mut self.recovery),
+                    self.system.run_until(&mut Play, target, &mut *point),
                     top_core::RunOutcome::Reached(cut) if cut == target
                 )
             })
@@ -866,7 +891,7 @@ impl NgcdSession {
                 .render(self.system.ngcd_video(), field_info(self.system.cut()));
         }
         self.system
-            .load(&mut prediction.slot)
+            .load(confirmed.unwrap_or(point))
             .expect("restore native NGCD prediction");
         self.system.suspend_diagnostics(false);
         complete
@@ -1136,7 +1161,8 @@ impl MemoryMap for NgcdSession {
 }
 
 struct Prediction {
-    slot: Slot<NgcdMachine>,
+    /// The confirmed cut, while more than one hidden field runs.
+    slot: Option<Slot<NgcdMachine>>,
     picture: Picture,
 }
 

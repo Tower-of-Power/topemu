@@ -297,22 +297,16 @@ fn restored_partial_field_matches_straight_execution_and_rejects_bad_states() {
     }
     let (reference, _) = field(&mut uninterrupted, ExecutionPhase::Retained);
     let mut pcm = Audio::default();
+    let mut recovery = straight.new_slot();
     play(
         &mut straight.system,
-        &mut straight.recovery,
+        &mut recovery,
         Time::ngcd(at.edge - 1),
         &mut pcm,
         None,
     )
     .unwrap();
-    play(
-        &mut straight.system,
-        &mut straight.recovery,
-        at,
-        &mut pcm,
-        None,
-    )
-    .unwrap();
+    play(&mut straight.system, &mut recovery, at, &mut pcm, None).unwrap();
     assert_eq!(pcm.0.len(), 400);
     assert_eq!(straight.tray(), (false, Some(0)));
     let positional = save(&mut straight, StateContext::SameBinary);
@@ -322,9 +316,10 @@ fn restored_partial_field_matches_straight_execution_and_rejects_bad_states() {
         .unwrap();
     for session in [&mut straight, &mut restored] {
         let mut single = Audio::default();
+        let mut recovery = session.new_slot();
         play(
             &mut session.system,
-            &mut session.recovery,
+            &mut recovery,
             Time::ngcd(at.edge + 1),
             &mut single,
             None,
@@ -947,6 +942,85 @@ fn history_reaches_the_saved_states() {
         let (cut, state) = saved.last().unwrap();
         assert_eq!(session.cut(), *cut);
         assert!(holds(&mut session, state));
+    }
+}
+
+/// Strict hardware rules, and a program that counts in work RAM until a button
+/// is down. It then starts a DMA that those rules stop.
+fn strict_boot() -> NgcdSession {
+    let mut system = vec![0; SYSTEM_ROM_LEN];
+    system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    let code: [u16; 33] = [
+        0x23fc, 0x0000, 0x0800, 0x00ff, 0x0064, // move.l #$800,$ff0064
+        0x23fc, 0x0000, 0x0000, 0x00ff, 0x0068, // move.l #0,$ff0068
+        0x23fc, 0x0000, 0x0001, 0x00ff, 0x0070, // move.l #1,$ff0070
+        0x33fc, 0xffcd, 0x00ff, 0x007e, // move.w #$ffcd,$ff007e
+        0x52b9, 0x0010, 0x0000, // count: addq.l #1,$100000
+        0x1039, 0x0030, 0x0000, // move.b $300000,d0
+        0x0c00, 0x00ff, // cmpi.b #$ff,d0
+        0x67ee, // beq.s count
+        0x13fc, 0x0040, 0x00ff, 0x0061, // move.b #$40,$ff0061
+        0x60fe, // bra.s *
+    ];
+    for (bytes, word) in system[0x100..].chunks_exact_mut(2).zip(code) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    let firmware = Firmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap();
+    let strict = top_core::VideoHacks::STRICT;
+    NgcdSession::from_ngcd_system(
+        System::ngcd_boot_with_hypotheses(PROFILE, firmware, None, NonZeroU64::MIN, strict)
+            .unwrap(),
+    )
+}
+
+/// ADR-0071 step 7: the mirror is also where a stopped run starts again, and
+/// the confirmed cut of the hidden field. None of that shows in a state.
+#[test]
+fn a_fault_in_a_hidden_field_leaves_the_mirror_and_the_history() {
+    let outcome = |ahead, rewind| {
+        let mut session = strict_boot();
+        session.set_run_ahead(NonZeroU8::new(ahead));
+        if rewind {
+            assert!(session.enable_rewind(64 * session.positional_len()));
+        }
+        let mut pcm = Audio::default();
+        let mut saved = Vec::new();
+        for next in 1..=4 {
+            // The button goes down in the field after the fourth.
+            if next == 4 {
+                pad(&mut session, Time::ngcd(4 * Grid::FIELD), 0, 1);
+            }
+            let result = debug_field(&mut session, &mut pcm);
+            assert_eq!(result, RunOutcome::FrameDone, "field {next}, ahead {ahead}");
+            let states = &session.states;
+            assert_eq!(session.recovery.is_some(), !rewind || ahead > 1);
+            assert_eq!(states.rewind.is_some(), rewind);
+            saved.push(save(&mut session, StateContext::SameInstance));
+            assert_eq!(session.capture_rewind().unwrap().is_some(), rewind);
+        }
+        let RunOutcome::Stopped(reason) = debug_field(&mut session, &mut pcm) else {
+            panic!("the DMA did not stop the fifth field")
+        };
+        assert!(!reason.device_errors.is_empty());
+        assert!(reason.cut.edge > 4 * Grid::FIELD && reason.cut.edge < 5 * Grid::FIELD);
+        let stopped = save(&mut session, StateContext::SameInstance);
+        if rewind {
+            assert_eq!(session.rewind_available(), 4);
+            session.rewind(1).unwrap();
+            assert!(holds(&mut session, &saved[3]));
+            // The way back is the same after a second stop at the same place.
+            let again = debug_field(&mut session, &mut pcm);
+            assert!(matches!(again, RunOutcome::Stopped(again) if again.cut == reason.cut));
+            assert!(holds(&mut session, &stopped));
+            session.rewind(3).unwrap();
+            assert!(holds(&mut session, &saved[1]));
+        }
+        (reason.cut, saved, stopped)
+    };
+    let plain = outcome(0, false);
+    for (ahead, rewind) in [(1, false), (2, false), (0, true), (1, true), (2, true)] {
+        // Compared here, so that a failure does not print whole states.
+        assert!(outcome(ahead, rewind) == plain, "ahead {ahead}, {rewind}");
     }
 }
 
