@@ -105,7 +105,7 @@ encrypted and unencrypted cartridges (official, \[2\] p. 32). No other value was
   cartridge can fail with an intact block.
 - **A header that is `$FF` throughout** is the unencrypted test cartridge above. It names no width or entry. Both
   Stubulator ROMs start such a program with `MEMCON1` = `$1865` and a jump to `$802000`, without reading the
-  header (read, Stubulator '93 and '94). An open ROM should do the same (U-2833).
+  header, if a controller button is held at power-on (read, Stubulator '93 and '94). An open ROM should do the same (U-2833).
 - How the block is computed is deliberately not described. **An open ROM does not run it**, and must not
   reject a cartridge because the block is missing, blank or wrong.
 - **Limit.** A few non-commercial cartridges carry a short block, 2 to 9 records, whose own GPU program is
