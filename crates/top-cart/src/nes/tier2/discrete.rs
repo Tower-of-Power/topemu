@@ -198,6 +198,7 @@ impl Tier2Board {
             121 | 195 | 199 => self.mmc3_board_prg_bank(slot, count),
             12 | 187 | 191 | 194 | 245 => self.mmc3_wiring_prg_bank(slot, count),
             224 | 268 => self.aa6023_prg_bank(slot),
+            126 | 422 | 534 => self.ing022_prg_bank(slot, count),
             32 if regs.mode != 0 && slot == 2 => usize::from(regs.prg[0]),
             32 if regs.mode != 0 && slot == 0 => count - 2,
             32 | 33 | 48 | 88 | 154 if slot == 2 => count - 2,
