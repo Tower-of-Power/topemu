@@ -568,4 +568,50 @@ mod tests {
         assert_eq!(w.confirm(6, cap(2, 2, 2)), Confirm::Queued);
         assert_eq!(w.next_job().unwrap().cabinet.as_ref().unwrap().backup[0], 2);
     }
+
+    #[test]
+    fn confirm_restored_handles_queued_future_in_flight_and_matching_cuts() {
+        let committed = |id: u64| {
+            let mut expected = Expected {
+                cabinet: Some((CabinetId([1; 16]), id)),
+                cards: BTreeMap::new(),
+                cart_rams: BTreeMap::new(),
+            };
+            expected.cards.insert(CardId([2; 16]), id);
+            Outcome::Committed(Committed { id, expected })
+        };
+
+        // 1. Queued future save is dropped when rewinding back to durable.
+        let mut w = Writer::new(Expected::default(), DurableBaseline::default());
+        assert_eq!(w.confirm(10, cap(1, 2, 1)), Confirm::Queued);
+        let id = w.next_job().unwrap().id;
+        assert!(w.complete(id, committed(1)));
+        assert_eq!(w.confirm(20, cap(2, 2, 2)), Confirm::Queued);
+        assert_eq!(
+            w.confirm_restored(10, cap(1, 2, 1)),
+            Confirm::Skipped(Skipped::Clean)
+        );
+        assert!(w.next_job().is_none());
+
+        // 2. Rewind to a cut equal to the queued image writes it once.
+        assert_eq!(w.confirm(20, cap(2, 2, 2)), Confirm::Queued);
+        assert_eq!(w.confirm_restored(20, cap(2, 2, 2)), Confirm::Queued);
+        let job = w.next_job().unwrap();
+        assert_eq!(job.cabinet.as_ref().unwrap().backup[0], 2);
+        let id = job.id;
+        assert!(w.complete(id, committed(2)));
+        assert!(w.next_job().is_none());
+
+        // 3. In-flight offer stays in flight; restored image queues behind it.
+        assert_eq!(w.confirm(30, cap(3, 2, 3)), Confirm::Queued);
+        let flight_id = w.next_job().unwrap().id;
+        assert_eq!(w.confirm_restored(20, cap(2, 2, 2)), Confirm::Queued);
+        assert_eq!(w.next_job().unwrap().id, flight_id);
+        assert!(w.complete(flight_id, committed(3)));
+        let restored = w.next_job().unwrap();
+        assert_eq!(restored.cabinet.as_ref().unwrap().backup[0], 2);
+        let restored_id = restored.id;
+        assert!(w.complete(restored_id, committed(4)));
+        assert!(w.next_job().is_none());
+    }
 }

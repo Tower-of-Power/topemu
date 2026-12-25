@@ -1722,6 +1722,26 @@ mod tests {
         assert!(rew.save_write(LynxSeat::A, EEPROM).is_none());
         assert!(rew.save_write(LynxSeat::A, NVRAM).is_none());
 
+        // Rewind while offers are in flight: after they ack, the next offers restore disk.
+        let mut inflight = launch(2, LynxSeat::A);
+        let cold_inflight = inflight.save_state().unwrap();
+        inflight
+            .submit_contacts(LynxSeat::A, inflight.cut(), 1, false)
+            .unwrap();
+        inflight.run_frame(&mut sink).unwrap();
+        let e2p_id = inflight.save_write(LynxSeat::A, EEPROM).unwrap().id();
+        let nvram_id = inflight.save_write(LynxSeat::A, NVRAM).unwrap().id();
+        inflight.rewind(&cold_inflight).unwrap();
+        assert!(inflight.take_save_notice().is_none());
+        assert!(inflight.acknowledge_save(LynxSeat::A, EEPROM, e2p_id, WriteAck::Complete));
+        assert!(inflight.acknowledge_save(LynxSeat::A, NVRAM, nvram_id, WriteAck::Complete));
+        flush(&mut inflight, EEPROM, &mut e2p_image);
+        flush(&mut inflight, NVRAM, &mut nvram_image);
+        assert_eq!(e2p_image, initial_e2p);
+        assert_eq!(nvram_image, initial_nvram);
+        assert!(inflight.save_write(LynxSeat::A, EEPROM).is_none());
+        assert!(inflight.save_write(LynxSeat::A, NVRAM).is_none());
+
         let raw = vec![0x11; 65_536];
         let other_cart = resolve(&raw, ResolveOptions::default()).unwrap();
         let boots = LynxSeat::ALL.into_iter().map(|seat| {

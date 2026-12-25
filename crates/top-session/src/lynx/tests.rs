@@ -535,6 +535,47 @@ fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
 }
 
 #[test]
+fn lynx_rewind_with_in_flight_offer_writes_restored_image_next() {
+    let image = bll(&battery_program());
+    let cart = resolve(&image, battery_options()).unwrap();
+    let mut session = LynxSession::boot(
+        &cart,
+        LynxConfig::default(),
+        None,
+        LynxInitialSaves {
+            eeprom: Some(&[0x22]),
+            nvram: Some(&[0x33]),
+        },
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let (e2p, nvram) = (LynxSaveStore::Eeprom, LynxSaveStore::Nvram);
+    assert!(session.configure_rewind(4 * 1024 * 1024, 8));
+    field(&mut session, &mut Output::default());
+    assert!(session.capture_rewind().unwrap().is_some());
+
+    pad(&mut session, 1 << 8);
+    field(&mut session, &mut Output::default());
+    let e2p_flight = session.save_write(e2p).unwrap().id();
+    let nvram_flight = session.save_write(nvram).unwrap().id();
+
+    // Rewind while the future offers are in flight, then complete them.
+    session.rewind(1).unwrap();
+    assert!(session.take_save_notice().is_none());
+    assert!(session.acknowledge_save(e2p, e2p_flight, WriteAck::Complete));
+    assert!(session.acknowledge_save(nvram, nvram_flight, WriteAck::Complete));
+
+    // Next offers replace disk with the restored images.
+    let mut e2p_image = session.persisted_save(e2p).to_vec();
+    let mut nvram_image = session.persisted_save(nvram).to_vec();
+    flush_lynx_save(&mut session, e2p, &mut e2p_image);
+    flush_lynx_save(&mut session, nvram, &mut nvram_image);
+    assert_eq!((e2p_image[0], nvram_image[0]), (0x22, 0x33));
+    assert!(session.save_write(e2p).is_none() && session.save_write(nvram).is_none());
+}
+
+#[test]
 fn lynx_cheats_patch_ram_and_physical_rom_and_validate_the_index() {
     let bytes = vec![0x11; 65_536];
     let cart = resolve(&bytes, ResolveOptions::default()).unwrap();

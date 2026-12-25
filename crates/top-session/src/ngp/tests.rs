@@ -699,27 +699,15 @@ fn a_speculative_field_keeps_the_timeline_off_the_writer_until_a_restore() {
 
 #[test]
 fn rewind_steps_back_exactly_and_keeps_saves_attached() {
-    use top_core::ngp::persist::ProfileBody;
-
     let game = game();
-    let (mut store, loaded) = empty_store(&game);
-    let key = cartridge_key(Some(&game)).unwrap();
-    let boot = || {
-        boot_with(
-            Model::Ngpc,
-            bios(false),
-            self::game(),
-            host(NOW),
-            Some(&loaded),
-        )
-    };
-    let read_work_byte = |store: &mut Store<MemFiles>, offset: usize| {
-        let loaded = store.load(Model::Ngpc as u8, key).unwrap();
-        let (body, _) = ProfileBody::open(loaded.profile.as_deref().unwrap()).unwrap();
-        body.work[offset]
-    };
-
-    let mut s = boot();
+    let (_, loaded) = empty_store(&game);
+    let mut s = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        host(NOW),
+        Some(&loaded),
+    );
     assert!(!s.enable_rewind(1024), "the state must fit the limit");
     assert!(s.enable_rewind(1 << 28));
     retained(&mut s);
@@ -739,10 +727,27 @@ fn rewind_steps_back_exactly_and_keeps_saves_attached() {
     assert!(!s.saves_mut().unwrap().detached());
     retained(&mut s);
     assert_eq!(s.state_hash().unwrap(), second_hash);
+}
 
-    // Save -> rewind -> restored image on disk -> second save on disk ->
-    // external File load still detaches with a notice once.
-    let mut d = boot();
+#[test]
+fn rewind_keeps_ngp_saves_attached_and_replaces_queued_future() {
+    use top_core::ngp::persist::ProfileBody;
+
+    let game = game();
+    let (mut store, loaded) = empty_store(&game);
+    let key = cartridge_key(Some(&game)).unwrap();
+    let read_work_byte = |store: &mut Store<MemFiles>, offset: usize| {
+        let loaded = store.load(Model::Ngpc as u8, key).unwrap();
+        let (body, _) = ProfileBody::open(loaded.profile.as_deref().unwrap()).unwrap();
+        body.work[offset]
+    };
+    let mut d = boot_with(
+        Model::Ngpc,
+        bios(false),
+        self::game(),
+        host(NOW),
+        Some(&loaded),
+    );
     assert!(d.enable_rewind(1 << 28));
     retained(&mut d);
     d.capture_rewind().unwrap().unwrap();
@@ -773,12 +778,26 @@ fn rewind_steps_back_exactly_and_keeps_saves_attached() {
     d.rewind(1).unwrap();
     assert!(!d.saves_mut().unwrap().detached());
     assert!(d.take_save_notice().is_none());
-    d.set_cheats(top_cheats::Patches::new());
-    retained(&mut d);
     assert_eq!(d.system.ngp_memory(NgpMemory::Work)[0x10], 0x00);
+    // Restored image is queued at once on rewind, before the next field runs.
     assert_eq!(
         d.saves_mut().unwrap().writer().pump(&mut store),
         Ok(Pumped::Committed)
+    );
+    assert_eq!(read_work_byte(&mut store, 0x10), 0x00);
+
+    // Rewinding with a queued future save drops it; nothing is written.
+    d.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamByte {
+            address: 0x4010,
+            value: 0x66,
+        },
+    ]));
+    retained(&mut d);
+    d.rewind(1).unwrap();
+    assert_eq!(
+        d.saves_mut().unwrap().writer().pump(&mut store),
+        Ok(Pumped::Idle)
     );
     assert_eq!(read_work_byte(&mut store, 0x10), 0x00);
 

@@ -320,9 +320,9 @@ impl NgpSession {
         history.rewind(&mut self.system, fields)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
-        self.restore_lineage(Lineage::Retained {
-            cut: self.system.cut().edge,
-        });
+        if let Some(saves) = &mut self.saves {
+            saves.confirm_restored(&self.system, self.anchor);
+        }
         Ok(())
     }
 }
