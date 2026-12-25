@@ -231,6 +231,10 @@ pub enum Command {
     /// Copy the last confirmed contents of a declared save medium, in the plain
     /// form that other programs read (ADR-0070 B5).
     ExportSave(top_host_api::SaveId),
+    /// *Keep these saves* (ADR-0070 T5): a medium that no longer goes to its
+    /// file takes it again, with the present contents. What the file has goes
+    /// to the backups first. An attached medium stays as it is.
+    KeepSave(top_host_api::SaveId),
     /// Present card strips to the GBA e-Reader, one per scan, in order.
     SwipeGbaCards(Vec<top_session::gba::cards::Swipe>),
     Rewind {

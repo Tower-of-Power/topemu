@@ -1174,6 +1174,22 @@ impl Driver<'_> {
         result
     }
 
+    /// Gives a detached medium its file again. The next poll writes it, and a
+    /// file that another session still has detaches it once more.
+    fn keep_save(&mut self, id: top_host_api::SaveId) -> Result<(), CommandError> {
+        let unsupported = || CommandError::State(StateError::Unsupported);
+        let set = self.session.saves().ok_or_else(unsupported)?;
+        let image = set.image(id).ok_or_else(unsupported)?.to_vec();
+        if set.detached(id).is_none() {
+            return Ok(());
+        }
+        if self.media.is_some() && set.keep(id, &image) {
+            Ok(())
+        } else {
+            Err(unsupported())
+        }
+    }
+
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
         self.session
             .presenter_session()
@@ -1350,6 +1366,7 @@ impl Driver<'_> {
                     .map(|image| Reply::State(image.to_vec()))
                     .ok_or(CommandError::State(StateError::Unsupported));
             }
+            Command::KeepSave(id) => self.keep_save(id)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::CapturePcfxAudioCd(enable) => self

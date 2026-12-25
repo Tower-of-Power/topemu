@@ -2811,6 +2811,56 @@ impl RuntimeSession for top_session::GamecomSession {
     }
 }
 
+impl RuntimeSession for crate::launch::gamecom::Console {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.session
+    }
+
+    fn cut(&self) -> Time {
+        self.session.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::GamecomSession::ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.session.slot_ready()
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(self.session.pause_handle())
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.session.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 0)
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        Some(top_session::GamecomSession::gun_geometry())
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        Some(self.session.retained_picture())
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.session)
+    }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
+    }
+
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
+    }
+}
+
 impl RuntimeSession for top_session::ColecoSession {
     fn core(&mut self) -> &mut dyn CoreSession {
         self
