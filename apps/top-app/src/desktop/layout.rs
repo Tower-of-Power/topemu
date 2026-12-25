@@ -207,6 +207,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let now = self.clock.now().as_secs_f64();
         let covered =
             (self.notice.as_ref()).is_some_and(|(_, until)| until.is_finite() && *until > now);
+        let saves_detached = !self.active_kept_apart().1.is_empty();
         let running = self.running_ids();
         self.detached_saves.update(now, covered, running);
         let notice = if let Some((message, until)) = self.detached_saves.shown() {
@@ -239,6 +240,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &hacks,
             board.as_ref(),
         );
+        status_model.saves_detached = saves_detached;
         self.presenter.neogeo_crop_304 = self
             .game
             .as_ref()

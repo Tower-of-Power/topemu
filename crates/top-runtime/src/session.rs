@@ -2849,48 +2849,6 @@ impl RuntimeRewind for top_session::LynxSession {
     }
 }
 
-impl RuntimeSession for top_session::GamecomSession {
-    fn core(&mut self) -> &mut dyn CoreSession {
-        self
-    }
-
-    fn cut(&self) -> Time {
-        top_session::GamecomSession::cut(self)
-    }
-
-    fn ticks_per_second(&self) -> NonZeroU64 {
-        top_session::GamecomSession::ticks_per_second()
-    }
-
-    fn slot_ready(&self) -> bool {
-        top_session::GamecomSession::slot_ready(self)
-    }
-
-    fn pause_handle(&mut self) -> Option<PauseHandle> {
-        Some(top_session::GamecomSession::pause_handle(self))
-    }
-
-    fn active_lines(&self) -> Option<u32> {
-        Some(self.av_info().height)
-    }
-
-    fn port_one_device(&self) -> Option<u32> {
-        top_host_api::PortSet::device(self, 0)
-    }
-
-    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
-        Some(top_session::GamecomSession::gun_geometry())
-    }
-
-    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
-        Some(self.retained_picture())
-    }
-
-    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(self)
-    }
-}
-
 impl RuntimeSession for crate::launch::gamecom::Console {
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
