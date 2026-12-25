@@ -2457,21 +2457,7 @@ impl RuntimeSession for top_session::A8Session {
         if self.port_one_device() != gun && self.port_two_device() != gun {
             return None;
         }
-        let picture = self.retained_picture()?;
-        // The aim covers the displayable window: the whole picture, or its
-        // place inside the full raster.
-        let [beam_width, beam_height] = crate::input::A8_GUN_BEAM;
-        let shown = [u32::from(beam_width) * 2, u32::from(beam_height)];
-        let origin = if picture.width > shown[0] {
-            [68, 8]
-        } else {
-            [0, 0]
-        };
-        Some(top_host_api::GunGeometry {
-            source: [picture.width, picture.height],
-            active: [origin[0], origin[1], shown[0], shown[1]],
-            beam: crate::input::A8_GUN_BEAM,
-        })
+        self.gun_geometry()
     }
 
     fn cut(&self) -> Time {

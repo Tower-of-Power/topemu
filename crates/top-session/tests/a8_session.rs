@@ -869,6 +869,52 @@ fn verify_checks_dispatch_and_movie_entry_is_atomic() {
     );
 }
 
+/// A crop moves the picture's left edge, not the spot on the screen.
+#[test]
+fn the_light_gun_hits_the_same_spot_under_every_crop() {
+    for (crop, source, active, beam) in [
+        (A8Crop::Active, [336, 240], [0, 0, 336, 240], [168, 240]),
+        (A8Crop::Overscan, [376, 240], [0, 0, 376, 240], [188, 240]),
+        (
+            A8Crop::FullRaster,
+            [456, 262],
+            [68, 8, 376, 240],
+            [188, 240],
+        ),
+    ] {
+        let mut machine = session(VideoStandard::Ntsc);
+        machine.set_crop(crop);
+        machine
+            .push_events(&[attach(151, 1, a8::Controller::LightGun)])
+            .unwrap();
+        frame(&mut machine);
+        let geometry = machine.gun_geometry().unwrap();
+        assert_eq!(
+            (geometry.source, geometry.active, geometry.beam),
+            (source, active, beam),
+            "{crop:?}"
+        );
+        // The centre of every picture is colour clock 128.
+        machine
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Gun {
+                    port: 1,
+                    secondary: false,
+                    input: GunInput {
+                        x: geometry.beam[0] / 2,
+                        y: 120,
+                        offscreen: false,
+                        buttons: 1,
+                    },
+                },
+            })
+            .unwrap();
+        frame(&mut machine);
+        assert_eq!(pen(&machine), [128 + 43, 130 / 2], "{crop:?}");
+    }
+}
+
 #[test]
 fn cheats_apply_to_guest_ram_and_the_selected_rom_bank_and_replace_atomically() {
     use top_cheats::{Patch, Patches};

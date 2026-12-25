@@ -11,11 +11,11 @@ use top_core::a8::{
     Direction, GuestLevel, Joystick, Paddle, Xg1Levels,
 };
 use top_host_api::{
-    DeviceControls, DeviceInput, DevicePath, EventError, GunInput,
+    DeviceControls, DeviceInput, DevicePath, EventError, GunGeometry, GunInput,
     controls::{ControlKind, ControlSpec, Hint, PointerRole, Rest, Surface},
 };
 
-use super::A8Session;
+use super::{A8Crop, A8Session};
 
 pub const A8_EMPTY: u32 = 0;
 pub const A8_JOYSTICK: u32 = 1;
@@ -226,6 +226,31 @@ pub(super) fn levels(
     };
     levels.push(GuestLevel::Controller(ControllerInput { port, change }));
     Ok(())
+}
+
+/// Colour clocks of the gun's window that `crop` hides on the left. A pointer
+/// on the picture counts from the first clock it shows.
+pub(super) fn gun_crop(crop: A8Crop) -> u16 {
+    let first = crop.bounds(0).0.start / 2;
+    u16::try_from(first)
+        .unwrap_or_default()
+        .saturating_sub(GUN_ORIGIN[0])
+}
+
+/// Where `crop` shows the gun's window in a picture of this size.
+pub(super) fn gun_geometry(crop: A8Crop, source: [u32; 2]) -> GunGeometry {
+    let [width, height] = A8_GUN_BEAM;
+    let beam = [width - 2 * gun_crop(crop), height];
+    let [x, y] = if crop == A8Crop::FullRaster {
+        [2 * u32::from(GUN_ORIGIN[0]), u32::from(GUN_ORIGIN[1])]
+    } else {
+        [0, 0]
+    };
+    GunGeometry {
+        source,
+        active: [x, y, 2 * u32::from(beam[0]), u32::from(beam[1])],
+        beam,
+    }
 }
 
 pub(super) fn gun(port: u32, input: GunInput) -> Result<GuestLevel, EventError> {

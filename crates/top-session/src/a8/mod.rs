@@ -453,6 +453,15 @@ impl A8Session {
         Some(self.settings.shaped(frame))
     }
 
+    /// Where the light gun can aim in the presented picture.
+    /// `CoreSession::push_event` adds what the crop hides on the left.
+    #[must_use]
+    pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let picture = self.retained_picture()?;
+        let source = [picture.width, picture.height];
+        Some(controls::gun_geometry(self.settings.crop, source))
+    }
+
     /// Whether the keyboard peripheral is attached.
     #[must_use]
     pub fn keyboard_connected(&self) -> bool {
@@ -874,12 +883,18 @@ impl CoreSession for A8Session {
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
     }
-    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+    fn push_event(&mut self, mut event: HostEvent) -> Result<(), EventError> {
         // Presentation options never reach the machine or a recording.
         if let HostEventKind::Option { key, value } = &event.kind
             && let Some(result) = self.set_live_option(key, value)
         {
             return result;
+        }
+        // The machine and a recording get the aim without the crop.
+        if let HostEventKind::Gun { input, .. } = &mut event.kind {
+            input.x = input
+                .x
+                .saturating_add(controls::gun_crop(self.settings.crop));
         }
         let cut = self.cut();
         let at = event.at.unwrap_or(cut);
