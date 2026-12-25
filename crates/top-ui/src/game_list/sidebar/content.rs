@@ -10,8 +10,8 @@ use super::{HERO_HEIGHT, Model, Output, Sidebar, THUMB_HEIGHT, Tab, chevron};
 use crate::{
     design::{self, Button, Chip, DARK, Elevation, Skeleton, Tone, space, text},
     game_list::{
-        AddedPack, CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameId, GameListCommand,
-        SidebarVariant, System, cover, disc_actions, format_size,
+        AddedPack, AttachChoice, CartridgeHashes, Compatibility, DiscTargetChoice, Game, GameId,
+        GameListCommand, SidebarVariant, System, cover, disc_actions, format_size,
         media::{self, ImageVariant},
         system_color,
     },
@@ -78,12 +78,14 @@ impl Panel<'_> {
             Tab::Details => {
                 let target = self.disc_system(ui, model.game);
                 command = command.or(target);
+                let attach = self.attached(ui, model);
+                command = command.or(attach);
                 select_version = self.details(ui, model);
             }
             Tab::Soundtrack => self.soundtrack(ui, model),
             Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
             Tab::Cheats => cheats(ui, model),
-            Tab::Saves => self.saves(ui, model),
+            Tab::Saves => command = command.or_else(|| self.saves(ui, model)),
         }
         self.controls.extend(more);
         self.controls.extend(fold.enabled().then_some(fold.id));
@@ -494,6 +496,52 @@ impl Panel<'_> {
         chosen
     }
 
+    /// The "Attached" group: one line for each slot beside the game's own.
+    fn attached(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
+        let game = model.game;
+        if game.details.attached.is_empty() || game.details.missing {
+            return None;
+        }
+        let mut chosen = None;
+        ui.label(text::label(t!("library-attached")));
+        for (index, slot) in game.details.attached.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let label = ui.label(text::help(t!(slot.label)));
+                let nothing = t!("library-attached-nothing");
+                let current = slot.current.as_deref();
+                let combo = egui::ComboBox::from_id_salt(self.id.with(("attached", index)))
+                    .selected_text(current.unwrap_or(&nothing))
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        let mut row = |ui: &mut Ui, selected, name: &str, choice| {
+                            if ui.selectable_label(selected, name).clicked() {
+                                chosen = Some(choice);
+                                // A key or a screen reader does not close it.
+                                ui.close();
+                            }
+                        };
+                        row(
+                            ui,
+                            current.is_none(),
+                            &nothing,
+                            (index, AttachChoice::Nothing),
+                        );
+                        for (id, title) in model.attachable {
+                            let selected = current == Some(title.as_str());
+                            row(ui, selected, title, (index, AttachChoice::Game(*id)));
+                        }
+                        let file = t!("library-attached-file");
+                        row(ui, false, &file, (index, AttachChoice::File));
+                    });
+                let response = combo.response.labelled_by(label.id);
+                self.register(ui, &response, false);
+            });
+        }
+        ui.label(text::help(t!("library-attached-help")));
+        ui.add_space(space::XS);
+        chosen.map(|(index, choice)| GameListCommand::Attach(game.id, index, choice))
+    }
+
     fn details(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<crate::game_list::GameId> {
         let game = model.game;
         let mut select_version = None;
@@ -813,15 +861,17 @@ impl Panel<'_> {
         action
     }
 
-    fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) {
+    fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
         let Some(facts) = model.facts else {
             ui.label(text::help(t!("library-saves-checking")));
-            return;
+            return None;
         };
-        ui.label(t!(
-            "library-saves-ram",
-            value = facts.save_ram.as_deref().unwrap_or("—")
-        ));
+        if facts.memory_cards.is_empty() {
+            ui.label(t!(
+                "library-saves-ram",
+                value = facts.save_ram.as_deref().unwrap_or("—")
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             for (index, slot) in facts.slots.iter().enumerate() {
                 ui.vertical(|ui| {
@@ -840,6 +890,16 @@ impl Panel<'_> {
                 });
             }
         });
+        if facts.memory_cards.is_empty() {
+            return None;
+        }
+        ui.add_space(space::MD);
+        ui.label(text::section(t!("memory-cards-title")));
+        let (action, controls) = crate::memory_cards::rows(ui, &facts.memory_cards);
+        for control in controls {
+            self.register(ui, &control, false);
+        }
+        action.map(|action| GameListCommand::MemoryCard(model.game.id, action))
     }
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod attached;
 mod bios;
 mod desktop;
 mod diagnostic_log;

@@ -188,7 +188,7 @@ fn start(
 ) -> io::Result<(Runtime, FrameReceiver)> {
     let options = RuntimeOptions {
         playback: PlaybackConfig {
-            rewind_enabled: false,
+            rewind_enabled: Some(false),
             ..PlaybackConfig::default()
         },
         bench: place,

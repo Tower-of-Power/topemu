@@ -691,6 +691,7 @@ pub(crate) fn resolve(
         bytes,
         bytes.len() as u64,
         system_choice(config, key),
+        top_content::intv::declared(source, bytes.len() as u64),
     )
 }
 
@@ -1734,6 +1735,7 @@ pub(crate) fn stage_pce_patched(
         &bytes,
         bytes.len() as u64,
         Some(family.key()),
+        None,
     )
     .map_err(|error| {
         Refusal::new(

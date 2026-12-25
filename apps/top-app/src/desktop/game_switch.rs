@@ -52,6 +52,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             problem.summary,
             problem.detail
         ));
+        let slots = problem.attached_slots();
+        let attached =
+            key.clone()
+                .filter(|_| !slots.is_empty())
+                .map(|key| super::attached::Action {
+                    key,
+                    slots,
+                    locator: locator.clone(),
+                    choose: problem.attached_file_helps(),
+                });
         let action = if problem.choose_board {
             key.map(|key| (key, name.clone(), CartridgeChoice::Board))
         } else {
@@ -74,6 +84,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             mega_cd_retry,
             find_disc,
             missing_file,
+            attached,
             ..Dialog::launch_failure(super::LaunchFailure {
                 game: Some(name),
                 problem,
@@ -322,7 +333,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         drop(cheats_span);
         let achievements_span = staged.trace.step("achievements_prepare");
-        let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+        let rewind_enabled = playback::config(&self.config.settings).may_rewind();
         // A game on a bench earns no achievements (ADR-0040 §2.9).
         // Neither does a movie.
         if on_bench || staged.movie().is_some() {
@@ -1195,6 +1206,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.a8_type_prompt = None;
         self.a8 = super::a8::A8Desk::default();
         self.console_panel.close();
+        self.drop_card_rows();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;

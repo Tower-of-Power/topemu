@@ -9,6 +9,7 @@ description = "Seiko S-3511A serial real-time clock for TopEmu"
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 
 [lints]
 workspace = true

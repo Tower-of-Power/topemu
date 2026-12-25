@@ -58,7 +58,7 @@ pub(crate) const SAVES: &[SaveDecl] = &[SaveDecl {
     first: FirstImage::Fill(0),
 }];
 
-const SLOTS: &[UnitSlot] = &[
+pub(crate) const SLOTS: &[UnitSlot; 2] = &[
     UnitSlot {
         at: card_id(0),
         device: MEMORY_CARD,

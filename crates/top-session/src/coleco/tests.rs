@@ -587,3 +587,45 @@ fn a_console_without_firmware_is_refused() {
     };
     assert!(ColecoSession::boot(boot, NonZeroU64::MIN).is_err());
 }
+
+#[test]
+fn both_profiles_report_their_exact_field_rates_and_profile() {
+    const fn gcd(mut a: u64, mut b: u64) -> u64 {
+        while b != 0 {
+            let rem = a % b;
+            a = b;
+            b = rem;
+        }
+        a
+    }
+
+    for (video, field_ticks, reduced_num, reduced_den) in [
+        (
+            VideoStandard::Ntsc,
+            2_688_120_u64,
+            3_579_545_u64,
+            59_736_u64,
+        ),
+        (VideoStandard::Pal, 3_211_380_u64, 3_579_545_u64, 71_364_u64),
+    ] {
+        let mut session = session(video);
+        assert_eq!(
+            session.profile(),
+            BoardProfile::new(Model::ColecoVision, video)
+        );
+        let info = session.av_info();
+        assert_eq!((info.width, info.height), (284, 192));
+        assert_eq!(info.fps.numerator, 161_079_525);
+        assert_eq!(info.fps.denominator.get(), field_ticks);
+        let divisor = gcd(info.fps.numerator, info.fps.denominator.get());
+        assert_eq!(
+            (
+                info.fps.numerator / divisor,
+                info.fps.denominator.get() / divisor
+            ),
+            (reduced_num, reduced_den)
+        );
+        run(&mut session);
+        assert_eq!(session.cut().edge, field_ticks);
+    }
+}

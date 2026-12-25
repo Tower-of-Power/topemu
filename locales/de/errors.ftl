@@ -506,3 +506,22 @@ error-overlay-not-plain = `md-checksum` braucht ein einfaches ROM-Abbild. Dieses
 error-overlay-no-checksum = `md-checksum` braucht eine gerade Länge und Platz für den Modul-Header. Das Ergebnis hat { $length } Bytes.
 # Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
 error-overlay-other-result = Das Ergebnis ist nicht das, was dieses Overlay erwartet. Das ROM oder die Dateien des Pakets haben sich geändert. Erwartet: { $expected }, erhalten: { $found }.
+
+## Media attached to a game (ADR-0066).
+
+# Context: Launch-failure reason: media attached to this game were not found; $media lists them, each on its own line as error-attached-medium. Buttons: error-action-choose-attached and error-action-start-without. Room: a paragraph and the list.
+error-attached-missing =
+    Dieses Spiel wurde mit Medien eingerichtet, die nicht in der Bibliothek sind:
+    { $media }
+    Wählen Sie die Datei oder starten Sie ohne sie. Der Start ohne sie leert den Schacht.
+# Context: One medium in error-attached-missing; $slot is the slot's name, $size a plain number, $digest hexadecimal, $scheme tells a SHA-256 of the whole file from a fingerprint of a disc. Room: two lines.
+error-attached-medium = { $slot }, { $size } Bytes, { $scheme ->
+        [fingerprint] Fingerabdruck
+       *[sha256] SHA-256
+    } { $digest }
+# Context: Launch-failure reason: the stored setting that says what is in this slot cannot be read; $slot is the slot's name. Room: a paragraph.
+error-attached-unreadable = Die Einstellung für „{ $slot }“ ist nicht lesbar. Wählen Sie auf der Seite des Spiels erneut, was darin steckt.
+# Context: Launch-failure dialog button: open a file dialog for the missing medium. Room: ~20 characters.
+error-action-choose-attached = Datei wählen…
+# Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
+error-action-start-without = Ohne sie starten

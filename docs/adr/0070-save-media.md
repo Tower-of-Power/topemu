@@ -356,6 +356,20 @@ player saves, and the state from a minute ago names a card that no longer exists
   | card A | card A, with newer contents | loads; the medium is detached (T4) |
 
   The desktop can offer to do it in one step: put the card in, then load.
+
+  The place for this check is one hook, `FileMachine::admits_file` in `top-state`,
+  and neither a session nor the runtime writes a check of its own. A machine
+  compares the tags of the state with those in its sockets there and refuses with
+  `IncompatibleOption`. The session then calls `SaveSet::same_units`, which only
+  finds the socket and the tag for the text (`StateError::OtherUnit`). Every load
+  of a state file asks the hook, also one that the same run saved into a slot.
+  Going back to a snapshot in memory (rewind, run-ahead) does not ask: a change of
+  unit has ended that history (U13).
+
+  `Stateful::validate_attachments` is another question. It asks whether this machine
+  has the parts that the state needs, such as the sensor of a cartridge. Snapshots in
+  memory ask it too, and no change of a card makes such a state fit. After a refusal
+  by `admits_file` the player can put the other card in and load again.
 - **T4. A load that brings other save data detaches.** If the working image after
   the load is not the confirmed image, the medium is **detached**: the game goes
   on with the bytes of the state, the file stays as it is, and the player is told
@@ -781,11 +795,14 @@ no longer reach their file, and why (#4220).
 The PlayStation is the first family that declares its saves (#4231) and the first
 with units that go in and out during play (#4281): two games share a card, a state
 with other cards is refused, and the runtime imports and exports the raw form.
-Step 8 lacks its desktop part: the choice of the card for a slot (U7), the titles,
-and the commands for import and export.
+The desktop part of step 8 is one list of slots in two places: the Saves tab of a
+library game, and a window over the running one, where a change goes to the console
+at once (U7, U9). A file to import or export is the raw form. Not there yet: to
+delete, copy or move a single save on a card, the write-protect switch, and the
+offer of T3 to put the right card in.
 
-**Next step.** The desktop part of step 8, then 6, with *Keep these saves*: until
-it exists the message can only advise a saved state. Step 10b of ADR-0066 has the
+**Next step.** Step 6, with *Keep these saves*: until it exists the message can
+only advise a saved state. Step 10b of ADR-0066 has the
 `Insert` it waited for. Step 5 belongs to the thread of the WonderSwan.
 
 ## 5. Consequences

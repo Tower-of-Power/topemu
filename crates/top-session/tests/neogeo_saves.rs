@@ -9,7 +9,7 @@
 //! - retry after every publication step (member writes, manifest before/after rename)
 //! - run-ahead speculative rollback (discarded speculation never publishes)
 //! - BIOS-change migration policy (Keep, `FreshGeneration`, `NewCabinet`)
-//! - RTC battery continuity, reset behaviour, Fixed/Host/Sealed replay
+//! - RTC battery continuity and reset behaviour; the clock of ADR-0069
 use core::num::NonZeroU64;
 use top_core::neogeo::prelude::*;
 use top_core::{
@@ -17,36 +17,20 @@ use top_core::{
     neogeo::{
         Board, CART_RAM_8K_BYTES, CartRamProfile, Cartridge, Firmware, Fit, Input, NeoGeo,
         board::MEMCARD_BYTES,
-        rtc::{Calendar, RtcPolicy},
+        rtc::{self, Calendar, Upd4990a},
     },
 };
+use top_host_api::clock::{CivilTime, ClockChoice, ClockSource, HostInstant};
 use top_session::{
-    NeoGeoOpenRequest, NeoGeoRtcChoice, NeoGeoSaves, neogeo_cart_ram_boot, neogeo_open_saves,
+    NEOGEO_FIXED_CLOCK as FIXED, NeoGeoOpenRequest, NeoGeoSaves, neogeo_cart_ram_boot,
+    neogeo_open_saves,
     neogeo_persist::{
-        BiosChangePolicy, CabinetId, CardBody, CardId, CartRamKey, Confirm, Lineage, MemFiles,
-        Notice, Outcome, Pumped, Skipped, Store,
+        BiosChangePolicy, CabinetBody, CabinetId, CardBody, CardId, CartRamKey, Confirm, Lineage,
+        MemFiles, Notice, Outcome, Pumped, Skipped, Store,
     },
 };
 
 const NOW: u64 = 1_800_000_000;
-const BASE_CAL: Calendar = Calendar {
-    year: 26,
-    month: 12,
-    weekday: 5,
-    day: 18,
-    hour: 12,
-    minute: 0,
-    second: 0,
-};
-const OTHER_CAL: Calendar = Calendar {
-    year: 31,
-    month: 1,
-    weekday: 3,
-    day: 1,
-    hour: 0,
-    minute: 0,
-    second: 0,
-};
 const CAB_1: CabinetId = CabinetId([0x11; 16]);
 const CAB_2: CabinetId = CabinetId([0x22; 16]);
 const CARD_A: CardId = CardId([0xaa; 16]);
@@ -130,6 +114,41 @@ fn cart(backup_off: u32, backup_val: u8, card_off: u32, card_val: u8) -> Cartrid
     }
 }
 
+fn host(utc: u64) -> ClockChoice {
+    ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: 0,
+    })
+}
+
+fn date(seconds: u64) -> Calendar {
+    Calendar::new(CivilTime::new(seconds).unwrap())
+}
+
+/// As [`cart`], and it sends the calendar the command that sets the time. The
+/// shift register is empty, so that is the first date of the chip.
+fn set_date_cart(backup_off: u32, backup_val: u8) -> Cartridge {
+    let mut game = cart(backup_off, backup_val, 0, 0);
+    let mut code = Vec::new();
+    let mut port = |byte: u8| {
+        code.extend([0x13fc, u16::from(byte), 0x0038, 0x0051]); // MOVE.B #byte,$380051
+    };
+    for bit in 0..rtc::COMMAND_BITS {
+        let data = rtc::CMD_TIME_SET >> bit & 1;
+        port(data);
+        port(data | rtc::RTC_CLK);
+    }
+    port(0);
+    port(rtc::RTC_STB);
+    port(0);
+    code.extend([0x4ef9, 0x0000, 0x0600]); // JMP $000600
+    words(&mut game.p, 0x400, &code);
+    // The program of `cart` runs anywhere.
+    game.p.copy_within(0x100..0x200, 0x600);
+    words(&mut game.p, 0x100, &[0x4ef9, 0x0000, 0x0400]); // JMP $000400
+    game
+}
+
 struct Harness {
     system: System<NeoGeo>,
     saves: NeoGeoSaves,
@@ -144,7 +163,7 @@ fn open_session(
     bios_tag: u8,
     cabinet_id: Option<CabinetId>,
     card_id: Option<CardId>,
-    rtc: NeoGeoRtcChoice,
+    clock: ClockChoice,
     bios_policy: BiosChangePolicy,
     cartridge: Cartridge,
 ) -> Harness {
@@ -159,7 +178,7 @@ fn open_session(
         cabinet_id,
         card_id,
         loaded: &loaded,
-        rtc,
+        clock,
         bios_policy,
         fit: Fit::default(),
         dips: 0xff,
@@ -208,10 +227,7 @@ fn aba_old_state_restore_leaves_b_cabinet_and_card_byte_identical() {
         1,
         Some(CAB_1),
         Some(CARD_A),
-        NeoGeoRtcChoice::Host {
-            now: NOW,
-            calendar: BASE_CAL,
-        },
+        host(NOW),
         BiosChangePolicy::Keep,
         cart(0x00, 0xaa, 0x00, 0x11),
     );
@@ -230,10 +246,7 @@ fn aba_old_state_restore_leaves_b_cabinet_and_card_byte_identical() {
         1,
         Some(CAB_1),
         Some(CARD_A),
-        NeoGeoRtcChoice::Host {
-            now: NOW + 10,
-            calendar: OTHER_CAL,
-        },
+        host(NOW + 10),
         BiosChangePolicy::Keep,
         cart(0x01, 0xbb, 0x01, 0x22),
     );
@@ -266,10 +279,7 @@ fn aba_old_state_restore_leaves_b_cabinet_and_card_byte_identical() {
         1,
         Some(CAB_1),
         Some(CARD_A),
-        NeoGeoRtcChoice::Host {
-            now: NOW + 30,
-            calendar: OTHER_CAL,
-        },
+        host(NOW + 30),
         BiosChangePolicy::Keep,
         cart(0x02, 0x00, 0x02, 0x00),
     );
@@ -278,6 +288,47 @@ fn aba_old_state_restore_leaves_b_cabinet_and_card_byte_identical() {
         &[0xaa, 0xbb]
     );
     assert_eq!(&reloaded.system.neogeo_card_bytes()[..2], &[0x11, 0x22]);
+}
+
+fn state_file(system: &System<NeoGeo>) -> Vec<u8> {
+    let mut scratch = system.state_scratch();
+    let (size, _) = system.neogeo_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system.save_neogeo_file(&mut file, &mut scratch).unwrap();
+    file.truncate(len);
+    file
+}
+
+fn load_state(system: &mut System<NeoGeo>, file: &[u8]) -> bool {
+    let mut scratch = system.state_scratch();
+    system
+        .load_neogeo_file(file, &mut scratch, &mut top_state::file::Directory::new(64))
+        .is_ok()
+}
+
+#[test]
+fn a_state_of_a_first_session_loads_in_a_later_one() {
+    let mut store = Store::new(MemFiles::default());
+    let open = |store: &mut Store<MemFiles>, now| {
+        open_session(
+            store,
+            Board::Mvs,
+            1,
+            Some(CAB_1),
+            None,
+            host(now),
+            BiosChangePolicy::Keep,
+            cart(0x00, 0xaa, 0x00, 0x00),
+        )
+    };
+    let mut first = open(&mut store, NOW);
+    run_to(&mut first.system, 100_000);
+    let state = state_file(&first.system);
+    assert_eq!(first.saves.confirm(&first.system, NOW), Confirm::Queued);
+    assert_eq!(first.saves.writer().pump(&mut store), Ok(Pumped::Committed));
+    let mut second = open(&mut store, NOW + 3_600);
+    assert!(load_state(&mut second.system, &state));
+    assert_eq!(second.system.neogeo_rtc(), first.system.neogeo_rtc());
 }
 
 #[test]
@@ -289,7 +340,7 @@ fn eject_swap_reinsert_write_protect_and_export_manage_multiple_cards() {
         1,
         None,
         Some(CARD_A),
-        NeoGeoRtcChoice::Fixed(BASE_CAL),
+        FIXED,
         BiosChangePolicy::Keep,
         cart(0x00, 0x00, 0x00, 0x41),
     );
@@ -354,7 +405,7 @@ fn stale_concurrent_writers_detach_every_key_on_conflict() {
         1,
         Some(CAB_1),
         Some(CARD_A),
-        NeoGeoRtcChoice::Fixed(BASE_CAL),
+        FIXED,
         BiosChangePolicy::Keep,
         cart(0x00, 0xa1, 0x00, 0xa2),
     );
@@ -364,7 +415,7 @@ fn stale_concurrent_writers_detach_every_key_on_conflict() {
         1,
         Some(CAB_1),
         Some(CARD_A),
-        NeoGeoRtcChoice::Fixed(BASE_CAL),
+        FIXED,
         BiosChangePolicy::Keep,
         cart(0x00, 0xb1, 0x00, 0xb2),
     );
@@ -392,7 +443,7 @@ fn retry_after_each_publication_step_keeps_captured_anchor_and_commits_once() {
             1,
             Some(CAB_1),
             Some(CARD_A),
-            NeoGeoRtcChoice::Fixed(BASE_CAL),
+            host(NOW),
             BiosChangePolicy::Keep,
             cart(0x00, 0x5a, 0x00, 0x6b),
         );
@@ -428,7 +479,7 @@ fn run_ahead_speculative_rollback_never_publishes_speculation() {
         1,
         Some(CAB_1),
         Some(CARD_A),
-        NeoGeoRtcChoice::Fixed(BASE_CAL),
+        FIXED,
         BiosChangePolicy::Keep,
         cart(0x00, 0x77, 0x00, 0x88),
     );
@@ -464,7 +515,7 @@ fn bios_change_policies_keep_fresh_generation_and_new_cabinet() {
         1,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Fixed(BASE_CAL),
+        FIXED,
         BiosChangePolicy::Keep,
         cart(0x00, 0x33, 0x00, 0x00),
     );
@@ -480,17 +531,15 @@ fn bios_change_policies_keep_fresh_generation_and_new_cabinet() {
         2,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Host {
-            now: NOW + 60,
-            calendar: OTHER_CAL,
-        },
+        host(NOW + 60),
         BiosChangePolicy::Keep,
         cart(0x00, 0x33, 0x00, 0x00),
     );
     assert!(kept.bios_change.is_some());
     assert_eq!(kept.system.neogeo_backup().unwrap()[0], 0x33);
-    assert_eq!(kept.rtc_seed.unwrap().policy, RtcPolicy::Retained);
-    assert_eq!(kept.rtc_seed.unwrap().applied_off_seconds, 60);
+    // The first session had a fixed date, so there is no clock to keep.
+    assert_eq!(kept.rtc_seed.unwrap().applied_off_seconds, 0);
+    assert_eq!(kept.rtc_seed.unwrap().start_calendar, date(NOW + 60));
     run_to(&mut kept.system, 100_000);
     assert_eq!(
         kept.saves.confirm(&kept.system, NOW + 60),
@@ -505,7 +554,7 @@ fn bios_change_policies_keep_fresh_generation_and_new_cabinet() {
         2,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Fixed(BASE_CAL),
+        FIXED,
         BiosChangePolicy::FreshGeneration,
         cart(0x04, 0x44, 0x00, 0x00),
     );
@@ -526,7 +575,7 @@ fn bios_change_policies_keep_fresh_generation_and_new_cabinet() {
         3,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Fixed(BASE_CAL),
+        FIXED,
         BiosChangePolicy::NewCabinet(CAB_2),
         cart(0x05, 0x55, 0x00, 0x00),
     );
@@ -545,7 +594,7 @@ fn bios_change_policies_keep_fresh_generation_and_new_cabinet() {
 }
 
 #[test]
-fn rtc_battery_continuity_handles_off_time_backwards_clock_and_sealed_replay() {
+fn rtc_battery_continuity_handles_reset_off_time_and_backwards_clock() {
     let mut store = Store::new(MemFiles::default());
     let mut s1 = open_session(
         &mut store,
@@ -553,14 +602,11 @@ fn rtc_battery_continuity_handles_off_time_backwards_clock_and_sealed_replay() {
         1,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Host {
-            now: NOW,
-            calendar: BASE_CAL,
-        },
+        host(NOW),
         BiosChangePolicy::Keep,
         cart(0x00, 0x01, 0x00, 0x00),
     );
-    assert_eq!(s1.rtc_seed.unwrap().policy, RtcPolicy::Virgin);
+    assert_eq!(s1.rtc_seed.unwrap().start_calendar, date(NOW));
     run_to(&mut s1.system, 100_000);
     // Soft reset inside a session preserves the battery-backed RTC chip.
     let rtc_before_reset = s1.system.neogeo_rtc().unwrap();
@@ -575,26 +621,20 @@ fn rtc_battery_continuity_handles_off_time_backwards_clock_and_sealed_replay() {
     assert_eq!(s1.saves.confirm(&s1.system, NOW), Confirm::Queued);
     assert_eq!(s1.saves.writer().pump(&mut store), Ok(Pumped::Committed));
 
-    // Reopen 3,600 s later with an unrelated host calendar: advances stored
-    // calendar by 1 hour and never overwrites it with OTHER_CAL.
+    // Reopen 3,600 s later: the stored calendar goes on by one hour.
     let s2 = open_session(
         &mut store,
         Board::Mvs,
         1,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Host {
-            now: NOW + 3_600,
-            calendar: OTHER_CAL,
-        },
+        host(NOW + 3_600),
         BiosChangePolicy::Keep,
         cart(0x00, 0x01, 0x00, 0x00),
     );
     let seed = s2.rtc_seed.unwrap();
-    assert_eq!(seed.policy, RtcPolicy::Retained);
     assert_eq!(seed.applied_off_seconds, 3_600);
-    assert_eq!(seed.start_calendar.year, BASE_CAL.year);
-    assert_eq!(seed.start_calendar.hour, BASE_CAL.hour + 1);
+    assert_eq!(seed.start_calendar, date(NOW + 3_600));
 
     // Host clock moving backwards applies 0 elapsed seconds.
     let s3 = open_session(
@@ -603,28 +643,153 @@ fn rtc_battery_continuity_handles_off_time_backwards_clock_and_sealed_replay() {
         1,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Host {
-            now: NOW - 500,
-            calendar: OTHER_CAL,
-        },
+        host(NOW - 500),
         BiosChangePolicy::Keep,
         cart(0x00, 0x01, 0x00, 0x00),
     );
     assert_eq!(s3.rtc_seed.unwrap().applied_off_seconds, 0);
+}
 
-    // Sealed replay reproduces the exact seed without touching host time.
-    let replay = open_session(
-        &mut store,
+/// Opens `CAB_1` with no card.
+fn open_cabinet(store: &mut Store<MemFiles>, clock: ClockChoice, cartridge: Cartridge) -> Harness {
+    open_session(
+        store,
         Board::Mvs,
         1,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Sealed(seed),
+        clock,
         BiosChangePolicy::Keep,
-        cart(0x00, 0x01, 0x00, 0x00),
+        cartridge,
+    )
+}
+
+fn saved_cabinet(store: &mut Store<MemFiles>) -> CabinetBody {
+    let bytes = store.load(Some(CAB_1), None, &[]).unwrap().cabinet.unwrap();
+    CabinetBody::open(&bytes).unwrap().0
+}
+
+fn save(session: &mut Harness, store: &mut Store<MemFiles>, utc: u64) {
+    assert_eq!(session.saves.confirm(&session.system, utc), Confirm::Queued);
+    assert_eq!(session.saves.writer().pump(store), Ok(Pumped::Committed));
+}
+
+#[test]
+fn a_new_cabinet_has_local_time_and_a_kept_one_does_not_move_by_the_zone() {
+    let zone = |utc, offset_seconds| {
+        ClockChoice::Host(HostInstant {
+            utc,
+            offset_seconds,
+        })
+    };
+    let mut store = Store::new(MemFiles::default());
+    let mut first = open_cabinet(&mut store, zone(NOW, 7_200), cart(0, 1, 0, 0));
+    assert_eq!(first.rtc_seed.unwrap().start_calendar, date(NOW + 7_200));
+    run_to(&mut first.system, 100_000);
+    save(&mut first, &mut store, NOW);
+    for offset in [-18_000, 0, 7_200, 32_400] {
+        let next = open_cabinet(&mut store, zone(NOW + 60, offset), cart(0, 1, 0, 0));
+        assert_eq!(next.rtc_seed.unwrap().start_calendar, date(NOW + 7_260));
+    }
+}
+
+#[test]
+fn a_pause_is_made_up_for_and_a_stamp_is_never_in_the_future() {
+    let mut store = Store::new(MemFiles::default());
+    let mut paused = open_cabinet(&mut store, host(NOW), cart(0, 1, 0, 0));
+    run_to(&mut paused.system, 100_000);
+    // Two hours on the wall, less than a second in the machine.
+    save(&mut paused, &mut store, NOW + 7_200);
+    assert_eq!(saved_cabinet(&mut store).anchor, NOW);
+    let mut fast = open_cabinet(&mut store, host(NOW + 7_300), cart(0, 2, 0, 0));
+    assert_eq!(fast.rtc_seed.unwrap().start_calendar, date(NOW + 7_300));
+    // Three seconds in the machine, one on the wall.
+    run_to(
+        &mut fast.system,
+        3 * Board::Mvs.grid().ticks_per_second() + 1_000,
     );
-    assert_eq!(replay.rtc_seed, Some(seed));
-    assert_eq!(replay.system.neogeo_rtc(), Some(seed.rtc));
+    save(&mut fast, &mut store, NOW + 7_301);
+    let kept = saved_cabinet(&mut store);
+    assert_eq!(kept.anchor, NOW + 7_301);
+    assert_eq!(
+        Upd4990a::from_battery_bytes(&kept.rtc).unwrap().calendar(),
+        date(NOW + 7_303)
+    );
+}
+
+#[test]
+fn a_date_that_the_guest_sets_is_saved_with_the_time_it_was_set_at() {
+    let mut store = Store::new(MemFiles::default());
+    let mut first = open_cabinet(&mut store, host(NOW), cart(0, 1, 0, 0));
+    run_to(&mut first.system, 100_000);
+    save(&mut first, &mut store, NOW);
+    // Same backup RAM, but the guest sets its date after a pause of two hours.
+    let mut second = open_cabinet(&mut store, host(NOW + 10), set_date_cart(0, 1));
+    run_to(&mut second.system, 200_000);
+    assert_eq!(second.system.neogeo_rtc().unwrap().date_writes(), 1);
+    save(&mut second, &mut store, NOW + 7_210);
+    let kept = saved_cabinet(&mut store);
+    assert_eq!(kept.anchor, NOW + 7_210);
+    let chip = Upd4990a::from_battery_bytes(&kept.rtc).unwrap();
+    assert_eq!(chip.calendar(), Calendar::MIN);
+    // A date that only ticks is not written again.
+    run_to(&mut second.system, 300_000);
+    assert_eq!(
+        second.saves.confirm(&second.system, NOW + 7_211),
+        Confirm::Skipped(Skipped::Clean)
+    );
+}
+
+#[test]
+fn a_fixed_date_leaves_the_saved_clock_as_it_was() {
+    let mut store = Store::new(MemFiles::default());
+    let mut first = open_cabinet(&mut store, host(NOW), cart(0, 1, 0, 0));
+    run_to(&mut first.system, 100_000);
+    save(&mut first, &mut store, NOW);
+    let before = saved_cabinet(&mut store);
+    let mut fixed = open_cabinet(&mut store, FIXED, cart(1, 2, 0, 0));
+    assert_eq!(fixed.rtc_seed.unwrap().start_calendar, date(1_767_225_600));
+    run_to(&mut fixed.system, 100_000);
+    save(&mut fixed, &mut store, NOW + 500);
+    let after = saved_cabinet(&mut store);
+    assert_eq!(after.backup[..2], [1, 2]);
+    assert_eq!((after.anchor, after.rtc), (before.anchor, before.rtc));
+}
+
+#[test]
+fn a_cabinet_with_no_saved_clock_takes_the_time_of_the_host() {
+    let mut store = Store::new(MemFiles::default());
+    let mut fixed = open_cabinet(&mut store, FIXED, cart(0, 1, 0, 0));
+    run_to(&mut fixed.system, 100_000);
+    save(&mut fixed, &mut store, NOW);
+    assert_eq!(saved_cabinet(&mut store).anchor, 0);
+    let next = open_cabinet(&mut store, host(NOW + 5), cart(0, 1, 0, 0));
+    assert_eq!(next.system.neogeo_backup().unwrap()[0], 1);
+    let seed = next.rtc_seed.unwrap();
+    assert_eq!(
+        (seed.start_calendar, seed.applied_off_seconds),
+        (date(NOW + 5), 0)
+    );
+}
+
+#[test]
+fn an_entered_date_replaces_the_saved_one_and_goes_on_from_there() {
+    let mut store = Store::new(MemFiles::default());
+    let mut first = open_cabinet(&mut store, host(NOW), cart(0, 1, 0, 0));
+    run_to(&mut first.system, 100_000);
+    save(&mut first, &mut store, NOW);
+    let typed = 1_000_000_000;
+    let clock = ClockChoice::Entered(CivilTime::new(typed).unwrap());
+    let mut entered = open_cabinet(&mut store, clock, cart(0, 1, 0, 0));
+    let seed = entered.rtc_seed.unwrap();
+    assert_eq!(
+        (seed.source, seed.start_calendar),
+        (ClockSource::Entered, date(typed))
+    );
+    run_to(&mut entered.system, 100_000);
+    save(&mut entered, &mut store, NOW + 50);
+    let next = open_cabinet(&mut store, host(NOW + 110), cart(0, 1, 0, 0));
+    assert_eq!(next.rtc_seed.unwrap().start_calendar, date(typed + 60));
 }
 
 #[test]
@@ -639,7 +804,7 @@ fn open_refuses_cabinet_on_aes_same_new_cabinet_id_and_future_generation() {
         cabinet_id: Some(CAB_1),
         card_id: None,
         loaded: &loaded,
-        rtc: NeoGeoRtcChoice::Fixed(BASE_CAL),
+        clock: FIXED,
         bios_policy: BiosChangePolicy::Keep,
         fit: Fit::default(),
         dips: 0xff,
@@ -654,7 +819,7 @@ fn open_refuses_cabinet_on_aes_same_new_cabinet_id_and_future_generation() {
         1,
         Some(CAB_1),
         None,
-        NeoGeoRtcChoice::Fixed(BASE_CAL),
+        FIXED,
         BiosChangePolicy::Keep,
         cart(0x00, 0x12, 0x00, 0x00),
     );
@@ -669,7 +834,7 @@ fn open_refuses_cabinet_on_aes_same_new_cabinet_id_and_future_generation() {
         cabinet_id: Some(CAB_1),
         card_id: None,
         loaded: &loaded,
-        rtc: NeoGeoRtcChoice::Fixed(BASE_CAL),
+        clock: FIXED,
         bios_policy: BiosChangePolicy::NewCabinet(CAB_1),
         fit: Fit::default(),
         dips: 0xff,
@@ -692,7 +857,7 @@ fn open_refuses_cabinet_on_aes_same_new_cabinet_id_and_future_generation() {
         cabinet_id: None,
         card_id: Some(CARD_A),
         loaded: &bad_loaded,
-        rtc: NeoGeoRtcChoice::Fixed(BASE_CAL),
+        clock: FIXED,
         bios_policy: BiosChangePolicy::Keep,
         fit: Fit::default(),
         dips: 0xff,
@@ -772,7 +937,7 @@ fn open_cart_ram_session(
         cabinet_id,
         card_id: None,
         loaded: &loaded,
-        rtc: NeoGeoRtcChoice::Fixed(BASE_CAL),
+        clock: FIXED,
         bios_policy: BiosChangePolicy::Keep,
         fit: Fit::default(),
         dips: 0xff,

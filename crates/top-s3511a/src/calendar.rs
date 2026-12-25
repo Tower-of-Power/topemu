@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_state::Pod;
+use top_time::civil::Civil;
+
+const CENTURY_DAYS: u64 = 36_525;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Calendar {
@@ -41,13 +44,86 @@ impl Calendar {
         test: false,
     };
 
-    const fn days_in_month(self) -> u8 {
-        match self.month {
+    const fn days_in(year: u8, month: u8) -> u8 {
+        match month {
             4 | 6 | 9 | 11 => 30,
-            2 if self.year % 4 == 0 => 29,
+            2 if year % 4 == 0 => 29,
             2 => 28,
             _ => 31,
         }
+    }
+
+    const fn days_in_month(self) -> u8 {
+        Self::days_in(self.year, self.month)
+    }
+
+    pub(super) const fn valid(self) -> bool {
+        self.year < 100
+            && self.month >= 1
+            && self.month <= 12
+            && self.day >= 1
+            && self.day <= self.days_in_month()
+            && self.weekday < 7
+            && self.hour < 24
+            && self.minute < 60
+            && self.second < 128
+    }
+
+    pub(super) const fn minute_of_day(self) -> u64 {
+        (self.hour as u64) * 60 + (self.minute as u64)
+    }
+
+    fn day_index(self) -> u64 {
+        let year = u64::from(self.year);
+        let prior_months: u64 = (1..self.month)
+            .map(|month| u64::from(Self::days_in(self.year, month)))
+            .sum();
+        year * 365 + year.div_ceil(4) + prior_months + u64::from(self.day) - 1
+    }
+
+    fn set_day_index(&mut self, day_index: u64) {
+        let mut year = day_index / 1461 * 4;
+        let mut rest = day_index % 1461;
+        if rest >= 366 {
+            rest -= 366;
+            year += 1 + rest / 365;
+            rest %= 365;
+        }
+        self.year = u8::try_from(year).unwrap_or(0);
+        let mut month = 1;
+        while rest >= u64::from(Self::days_in(self.year, month)) {
+            rest -= u64::from(Self::days_in(self.year, month));
+            month += 1;
+        }
+        self.month = month;
+        self.day = u8::try_from(rest + 1).unwrap_or(1);
+    }
+
+    /// Advance by `whole_minutes` from a minute boundary (`second == 0`).
+    pub(super) fn advance_minutes(&mut self, whole_minutes: u64) {
+        let cur_min = self.minute_of_day();
+        let day_rem = whole_minutes % 1440;
+        let add_days = whole_minutes / 1440 + (cur_min + day_rem) / 1440;
+        let new_min = (cur_min + day_rem) % 1440;
+        self.hour = u8::try_from(new_min / 60).unwrap_or(0);
+        self.minute = u8::try_from(new_min % 60).unwrap_or(0);
+        if add_days > 0 {
+            self.weekday = u8::try_from((u64::from(self.weekday) + add_days % 7) % 7).unwrap_or(0);
+            let index = (self.day_index() + add_days % CENTURY_DAYS) % CENTURY_DAYS;
+            self.set_day_index(index);
+        }
+    }
+
+    /// Replace date and time from a Gregorian civil date in 2000–9999.
+    /// Preserves the factory test flag.
+    pub(super) fn set_civil(&mut self, civil: Civil) {
+        self.year = u8::try_from(civil.year % 100).unwrap_or(0);
+        self.month = civil.month;
+        self.day = civil.day;
+        self.weekday = civil.weekday;
+        self.hour = civil.hour;
+        self.minute = civil.minute;
+        self.second = bcd(civil.second);
     }
 
     fn next_month(&mut self) {
@@ -124,7 +200,7 @@ impl Calendar {
     }
 }
 
-const fn decimal(value: u8) -> Option<u8> {
+pub(super) const fn decimal(value: u8) -> Option<u8> {
     let tens = value >> 4;
     let ones = value & 0xf;
     if tens < 10 && ones < 10 {
