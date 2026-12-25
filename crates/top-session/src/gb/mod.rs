@@ -163,14 +163,6 @@ impl GbSession {
         self.system.state().schema_digest()
     }
 
-    /// Whether a peripheral without a `HostEventKind` wire tag is active
-    /// (Barcode Boy or Pocket Sonar; follow-up #4417).
-    #[must_use]
-    pub fn has_unrecordable_peripheral(&self) -> bool {
-        self.barcode_boy_attached()
-            || self.system.gb_cart().config().mapper == top_core::gb::MapperKind::PocketSonar
-    }
-
     /// Initial imported save bytes (before clock catch-up), or encoded current
     /// battery bytes when modified without an import; `None` for batteryless
     /// or pristine cartridges.
@@ -435,7 +427,8 @@ impl GbSession {
     }
 
     /// An event from the player or, if `fed`, from the movie of a verification.
-    /// Under a claim only that movie brings motion, a picture or a clock change.
+    /// Under a claim only that movie brings motion, a picture, a card, an echo or a clock
+    /// change.
     fn accept_event(&mut self, event: &HostEvent, fed: bool) -> Result<(), EventError> {
         let accepted_at = self.cut();
         let at = event.at.unwrap_or(accepted_at);
@@ -458,6 +451,8 @@ impl GbSession {
             HostEventKind::Clock { .. }
                 | HostEventKind::GbTilt { seat: 0, .. }
                 | HostEventKind::GbCameraFrame { seat: 0, .. }
+                | HostEventKind::GbBarcodeSwipe { .. }
+                | HostEventKind::GbSonarProfile { .. }
         );
         if sensor && !fed {
             self.gate.check()?;
@@ -492,6 +487,13 @@ impl GbSession {
                 self.system.gb_set_camera_frame(pixels);
                 return Ok(());
             }
+            HostEventKind::GbBarcodeSwipe { seat, digits } => {
+                self.system
+                    .gb_submit_barcode_swipe(at, seat, digits.ascii())
+            }
+            HostEventKind::GbSonarProfile { seat, ref samples } => self
+                .system
+                .gb_submit_sonar_profile(at, seat, samples.as_slice()),
             HostEventKind::Clock {
                 path: DevicePath::CONSOLE,
                 act,

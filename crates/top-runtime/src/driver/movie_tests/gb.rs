@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies of standalone Game Boy and Game Boy Color sessions: power-on record
 //! and replay, dropped/reordered mutants, Pocket Camera and MBC7 tilt events,
-//! boot ROM SHA-256 identity, and refusals for RTC and unrecordable
-//! peripherals (ADR-0042 §4 step 12, §2.13).
+//! Barcode Boy cards and Pocket Sonar profiles, boot ROM SHA-256 identity, and
+//! refusals for RTC (ADR-0042 §4 step 12, §2.13).
 use sha2::{Digest as _, Sha256};
 use top_core::{
     System,
@@ -14,15 +14,16 @@ use top_host_api::{
         BOOT_AWAY, BOOT_START, CivilTime, ClockAct, ClockChoice, ClockSource, ClockStart,
         HostInstant,
     },
+    gb::{BarcodeDigits, SonarSamples},
 };
 use top_session::GbSession;
 use top_workbench::DigestScheme;
 
 use super::*;
 use crate::launch::gb::{
-    BOOT_CLASS, BOOT_ROM, CARTRIDGE, FIXED_CLOCK, GbDesktop, GbLaunchParams, GbLcdCorrection,
-    GbMedia, GbPalette, GbPresentation, GbScreen, PROFILE, SEED, from_manifest, from_movie,
-    inspect_cartridge, parse_custom_palette,
+    BARCODE_BOY, BOOT_CLASS, BOOT_ROM, CARTRIDGE, FIXED_CLOCK, GbDesktop, GbLaunchParams,
+    GbLcdCorrection, GbMedia, GbPalette, GbPresentation, GbScreen, PROFILE, ReplayLaunchError,
+    SEED, from_manifest, from_movie, inspect_cartridge, parse_custom_palette,
 };
 
 const EPOCH: u64 = 1_700_000_000;
@@ -538,35 +539,149 @@ fn tama5_clock_change_event_records_and_replays() {
     assert_eq!(replay_gb(&movie, media), (REPRODUCED, end));
 }
 
+/// Find the reader, take the 30 bytes of one card into `$C010`, then spin.
+fn read_card() -> Vec<u8> {
+    let mut program = vec![0x21, 0x00, 0xc0]; // LD HL,$C000
+    for tx in [0x10, 0x07, 0x10, 0x07] {
+        program.extend([0xaf, 0xe0, 0x0f]); // Clear IF.
+        program.extend([0x3e, tx, 0xe0, 0x01, 0x3e, 0x81, 0xe0, 0x02]); // Send.
+        program.extend([0xf0, 0x0f, 0xcb, 0x5f, 0x28, 0xfa]); // Wait for IF.3.
+        program.extend([0xf0, 0x01, 0x22]); // LD (HL+),SB
+    }
+    program.extend([0x21, 0x10, 0xc0, 0x06, 30]); // LD HL,$C010; LD B,30
+    program.extend([0xaf, 0xe0, 0x0f, 0x3e, 0x80, 0xe0, 0x02]); // Receive.
+    program.extend([0xf0, 0x0f, 0xcb, 0x5f, 0x28, 0xfa]);
+    program.extend([0xf0, 0x01, 0x22, 0x05, 0x20, 0xed]); // Next byte.
+    program.extend([0x18, 0xfe]);
+    program
+}
+
+fn swipe(at: Option<Time>, digits: &[u8]) -> HostEvent {
+    let digits = BarcodeDigits::new(digits).unwrap();
+    HostEvent {
+        at,
+        kind: HostEventKind::GbBarcodeSwipe { seat: 0, digits },
+    }
+}
+
 #[test]
-fn barcode_boy_and_pocket_sonar_refuse_recording() {
-    let bytes = rom(0, 0, 0, &[0x18, 0xfe]);
+fn barcode_boy_movie_replays_its_cards() {
+    let bytes = rom(0, 0, 0, &read_card());
+    let media = GbMedia {
+        cartridge: &bytes,
+        boot: &[],
+    };
     let clock = VirtualClock::default();
+    let record = |cards: &[(Option<Time>, &[u8])]| {
+        let mut session = boot_dmg(&bytes);
+        session.attach_barcode_boy().unwrap();
+        let mut recorder = rig(&clock, session, None);
+        record_gb(&mut recorder);
+        recorder.run(1);
+        for (at, card) in cards {
+            send_event(&mut recorder, swipe(*at, card));
+        }
+        recorder.run(9);
+        (state(&mut recorder), recorder.stop())
+    };
+    let card = b"4907892052024";
+    // The second card comes while the reader still sends the first one. The
+    // guest never sees it.
+    let late = Some(Time::gb(400_000));
+    let (end, movie) = record(&[(None, card), (late, b"0001234567890")]);
+    assert_eq!(movie.log.records().len(), 2);
+    assert_eq!(replay_gb(&movie, media), (REPRODUCED, end));
+    assert_ne!(record(&[(None, b"0001234567890"), (late, card)]).0, end);
 
-    let mut barcode = boot_dmg(&bytes);
-    assert!(barcode.manifest_consoles().is_some());
-    barcode.attach_barcode_boy().unwrap();
-    assert!(barcode.manifest_consoles().is_none());
-    let mut rig_barcode = rig(&clock, barcode, None);
+    // The guest has the card in its memory.
+    let mut session = boot_dmg(&bytes);
+    session.attach_barcode_boy().unwrap();
+    let mut live = rig(&clock, session, None);
+    live.run(1);
+    send_event(&mut live, swipe(None, card));
+    live.run(9);
+    let memory = live.driver.session.core().memory().view(0).unwrap();
+    assert_eq!(memory[0x10], 0x02);
+    assert_eq!(&memory[0x11..0x1e], card);
+    assert_eq!(&memory[0x20..0x2d], card);
+
+    // Without either record the machine ends elsewhere.
+    for order in [&[1][..], &[0][..], &[][..]] {
+        let (event, _) = replay_gb(&rebuild_movie(&movie, order), media);
+        assert!(
+            matches!(&event, MovieEvent::Diverged(at) if at.at.turns == movie.end),
+            "{order:?}: {event:?}"
+        );
+    }
+
+    // The manifest names the reader.
+    let mut bare = rig(&clock, boot_dmg(&bytes), None);
     assert_eq!(
-        refusal(rig_barcode.movie(MovieCommand::RecordFromPowerOn {
-            system: "gb".into(),
-        })),
-        MovieRefusal::CannotRecord
+        refusal(bare.play(&movie)),
+        MovieRefusal::Mismatch(Mismatch::Boot(BARCODE_BOY.into()))
     );
-
-    let mut detached = boot_dmg(&bytes);
-    detached.attach_barcode_boy().unwrap();
-    detached.detach_barcode_boy().unwrap();
-    assert!(detached.manifest_consoles().is_some());
-
-    let mut sonar = boot_sonar(&[0x18, 0xfe]);
-    assert!(sonar.manifest_consoles().is_none());
-    let mut rig_sonar = rig(&clock, sonar, None);
-    assert_eq!(
-        refusal(rig_sonar.movie(MovieCommand::RecordFromPowerOn {
-            system: "gb".into(),
-        })),
-        MovieRefusal::CannotRecord
+    let Manifest::Bound { mut seats, .. } = movie.manifest else {
+        panic!("expected bound manifest");
+    };
+    assert!(
+        from_manifest(&seats[0], media)
+            .unwrap()
+            .barcode_boy_attached()
     );
+    let boot = &mut seats[0].consoles[0].boot;
+    let reader = boot.iter_mut().find(|(key, _)| key == BARCODE_BOY).unwrap();
+    reader.1 = vec![0];
+    assert!(matches!(
+        from_manifest(&seats[0], media).err(),
+        Some(ReplayLaunchError::Unsupported)
+    ));
+}
+
+#[test]
+fn pocket_sonar_movie_replays_its_profiles() {
+    // Ping and copy four samples to WRAM, for ever.
+    let mut program = Vec::new();
+    guest_write(&mut program, 0x6000, 1);
+    let again = program.len();
+    guest_write(&mut program, 0x4000, 1);
+    guest_write(&mut program, 0x4000, 0);
+    for low in 0..4 {
+        program.extend([0xfa, 0x00, 0xa0, 0xea, low, 0xc0]);
+    }
+    let back = again.wrapping_sub(program.len() + 2).to_le_bytes()[0];
+    program.extend([0x18, back]);
+    let profile = |samples: &[u8]| HostEvent {
+        at: None,
+        kind: HostEventKind::GbSonarProfile {
+            seat: 0,
+            samples: SonarSamples::new(samples).unwrap(),
+        },
+    };
+    let sonar = boot_sonar(&program);
+    let bytes = sonar.system().gb_cart().rom().to_vec();
+    let media = GbMedia {
+        cartridge: &bytes,
+        boot: &[],
+    };
+    let clock = VirtualClock::default();
+    let mut recorder = rig(&clock, sonar, None);
+    record_gb(&mut recorder);
+    send_event(&mut recorder, profile(&[0x87, 1, 2, 3]));
+    recorder.run(2);
+    send_event(&mut recorder, profile(&[0x91, 5, 6, 0]));
+    recorder.run(2);
+    let memory = recorder.driver.session.core().memory().view(0).unwrap();
+    assert_eq!(memory[..4], [0x91, 5, 6, 0]);
+    let end = state(&mut recorder);
+    let movie = recorder.stop();
+    assert_eq!(movie.log.records().len(), 2);
+    assert_eq!(replay_gb(&movie, media), (REPRODUCED, end));
+
+    for order in [&[0][..], &[1][..]] {
+        let (event, _) = replay_gb(&rebuild_movie(&movie, order), media);
+        assert!(
+            matches!(event, MovieEvent::Diverged(_)),
+            "{order:?}: {event:?}"
+        );
+    }
 }

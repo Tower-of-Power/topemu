@@ -657,7 +657,6 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     ]);
 
     let mut record = boot_sonar_program(&sonar_program);
-    assert!(record.has_unrecordable_peripheral());
     // Invalid length (>256) and wrong seat are rejected atomically.
     assert_eq!(
         record.submit_sonar_profile(None, 0, &[0x07; 257]),
@@ -680,14 +679,12 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     // Barcode Boy session attach, timestamp resolution, checkpoint,
     // save_bytes/load_bytes, and rewind preservation.
     let mut bc = boot(0, 0, false);
-    assert!(!bc.has_unrecordable_peripheral());
     assert_eq!(
         bc.submit_barcode_swipe(None, 0, b"4907892052024"),
         Err(EventError::Unsupported)
     );
     bc.attach_barcode_boy().unwrap();
     assert!(bc.barcode_boy_attached());
-    assert!(bc.has_unrecordable_peripheral());
     assert!(bc.configure_rewind(2_000_000, 8));
     let future = Time::gb(100_000);
     assert_eq!(
@@ -711,7 +708,6 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
 
     bc.detach_barcode_boy().unwrap();
     assert!(!bc.barcode_boy_attached());
-    assert!(!bc.has_unrecordable_peripheral());
     bc.load_bytes(StateContext::File, &saved).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
@@ -720,6 +716,53 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     bc.restore_checkpoint(&mut checkpoint).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
+}
+
+/// Without a reader the hash is that of the machine alone, as it was before
+/// the reader was part of it.
+#[test]
+fn the_state_hash_covers_the_barcode_boy_only_while_it_is_attached() {
+    let machine = |session: &mut GbSession| {
+        let (mut scratch, mut cache) = session.system.hash_tools();
+        session.system.state_hash(&mut scratch, &mut cache).unwrap()
+    };
+    let mut plain = boot(0, 0, false);
+    let mut reader = boot(0, 0, false);
+    reader.attach_barcode_boy().unwrap();
+    for _ in 0..3 {
+        assert_eq!(plain.state_hash().unwrap(), machine(&mut plain));
+        assert_ne!(reader.state_hash().unwrap(), machine(&mut reader));
+        run(&mut plain, ExecutionPhase::Retained);
+        run(&mut reader, ExecutionPhase::Retained);
+    }
+
+    // This program never talks to the reader, so a card changes nothing else.
+    let (before, inside) = (reader.state_hash().unwrap(), machine(&mut reader));
+    reader
+        .submit_barcode_swipe(None, 0, b"4907892052024")
+        .unwrap();
+    assert_eq!(machine(&mut reader), inside);
+    let queued = reader.state_hash().unwrap();
+    assert_ne!(queued, before);
+
+    // The card that waits comes back with a rewind, a checkpoint and a file.
+    assert!(reader.configure_rewind(16 << 20, 8));
+    assert!(reader.capture_rewind().unwrap().is_some());
+    let mut checkpoint = reader.checkpoint().unwrap();
+    let file = reader.save_bytes(StateContext::File).unwrap();
+    run(&mut reader, ExecutionPhase::Retained);
+    assert_ne!(reader.state_hash().unwrap(), queued);
+    reader.rewind(1).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
+    run(&mut reader, ExecutionPhase::Retained);
+    reader.restore_checkpoint(&mut checkpoint).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
+    run(&mut reader, ExecutionPhase::Retained);
+    reader.load_bytes(StateContext::File, &file).unwrap();
+    assert_eq!(reader.state_hash().unwrap(), queued);
+
+    reader.detach_barcode_boy().unwrap();
+    assert_eq!(reader.state_hash().unwrap(), machine(&mut reader));
 }
 
 #[test]
@@ -1079,7 +1122,7 @@ fn a_clock_event_is_admitted_at_the_cut_by_a_session_with_a_clock() {
 fn verify_takes_its_input_from_the_movie_only() {
     use crate::verify::{VerifyGate as _, VerifyHold, proof::only_the_movie_reaches};
     let event = |kind| HostEvent { at: None, kind };
-    // The movie brings the clock, the motion and the picture too.
+    // The movie also brings what the peripherals see.
     let tilt = HostEventKind::GbTilt {
         seat: 0,
         x: 100,
@@ -1105,6 +1148,15 @@ fn verify_takes_its_input_from_the_movie_only() {
     only_fed(boot(0xfd, 0, false), set);
     only_fed(boot(0x22, 0, false), tilt);
     only_fed(boot_camera_rom(), picture);
+    let mut reader = boot(0, 0, false);
+    reader.attach_barcode_boy().unwrap();
+    let digits = top_host_api::gb::BarcodeDigits::new(b"4902776804927").unwrap();
+    only_fed(reader, HostEventKind::GbBarcodeSwipe { seat: 0, digits });
+    let samples = top_host_api::gb::SonarSamples::new(&[1, 2, 3]).unwrap();
+    only_fed(
+        boot_sonar_program(&[0x18, 0xfe]),
+        HostEventKind::GbSonarProfile { seat: 0, samples },
+    );
 
     let mut session = boot(3, 3, false);
     // The handover start has no official boot ROM.

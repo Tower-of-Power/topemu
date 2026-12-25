@@ -527,6 +527,7 @@ fn setup<S: RuntimeSession + 'static>(
     let mut driver = Driver {
         clock,
         performance: None,
+        sample_guard: crate::performance::SampleGuard::default(),
         diagnostics: None,
         account: FieldAccount::default(),
         counted: crate::RewindActivity::default(),
@@ -636,6 +637,8 @@ enum Cheats {
 struct Driver<'a> {
     recording: Option<crate::performance::recording::Sink>,
     performance: Option<crate::performance::Live>,
+    /// Outlives the panel, so that opening it again does not slow the game again.
+    sample_guard: crate::performance::SampleGuard,
     diagnostics: Option<Box<Capture>>,
     account: FieldAccount,
     /// The rewind counts when the present field started.
@@ -2080,6 +2083,7 @@ impl Driver<'_> {
         if let Some(live) = &mut self.performance {
             *live = crate::performance::Live::default();
         }
+        self.sample_guard.interrupt();
         self.speed.reset(now, cut.edge);
         self.status.cut = cut;
         self.status.deadline = None;
@@ -2390,7 +2394,7 @@ impl Driver<'_> {
             .replace(now)
             .map(|prev| now.duration_since(prev));
         let idle = std::mem::take(&mut live.idle);
-        let sample = live.index % SAMPLE_PERIOD == 0;
+        let sample = live.index % SAMPLE_PERIOD == 0 && self.sample_guard.allows();
         live.index = live.index.wrapping_add(1);
         let previous = live.closed.take();
         let instructions = self.recording.is_none();
@@ -2412,6 +2416,7 @@ impl Driver<'_> {
         };
         let plain_instructions = meter.instructions.map(|n| n[root as usize]);
         let emulation = now.elapsed();
+        self.sample_guard.note(sample, emulation, self.field_period);
         self.io.video.timing = Some(crate::performance::FieldTiming { emulation, idle });
         if sample && let Some(sink) = &self.recording {
             sink.push(crate::performance::recording::Row::Sample(
