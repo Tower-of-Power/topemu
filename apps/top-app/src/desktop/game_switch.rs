@@ -11,7 +11,7 @@ use top_host_api::{SaveDecl, saves::SaveOwner};
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
-    input::{self, Input},
+    input::{self, Declares, Input},
 };
 use top_ui::{
     debugger::{Debugger, View},
@@ -19,10 +19,10 @@ use top_ui::{
     shell::SlotNumber,
 };
 
+#[cfg(not(test))]
+use super::leaving::PATIENCE;
 use super::{
-    CartridgeChoice, Desktop, Dialog, Running,
-    leaving::PATIENCE,
-    performance, playback, slots,
+    CartridgeChoice, Desktop, Dialog, Running, performance, playback, slots,
     starting::{After, Order, Queued, Setup, Start, Starting},
 };
 use crate::{
@@ -858,8 +858,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         audio_config.output.muted |= !audible;
         let layout = if staged.is_libretro() {
             input::Layout::Libretro
-        } else if staged.pcfx().is_some() {
-            input::Layout::PcFx
         } else {
             super::controls::input_layout_or_default(Some(staged.hardware_family()))
         };
@@ -883,7 +881,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         ));
         if !staged.is_libretro() {
             let family = staged.hardware_family();
-            input = input.declares(self.families.iter().any(|(listed, _)| *listed == family));
+            let runtime = self.families.iter().find(|(listed, _)| *listed == family);
+            input = input.declares(runtime.map_or_else(Declares::default, |(_, of)| of.declares()));
             input.set_discrete_board(matches!(
                 staged.family,
                 top_content::Family::Sc3000 | top_content::Family::Sg1000
@@ -1028,11 +1027,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // The core may wait for room in the event queue before it reaches
         // the hold, so keep draining while waiting.
         let mut events = Vec::new();
+        #[cfg(test)]
+        let limit = self.patience;
+        #[cfg(not(test))]
+        let limit = Some(PATIENCE);
         let asked = Instant::now();
         let result = loop {
             match reply.recv_timeout(Duration::from_millis(2)) {
                 Ok(result) => break result,
-                Err(mpsc::RecvTimeoutError::Timeout) if asked.elapsed() > PATIENCE => {
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if limit.is_some_and(|patience| asked.elapsed() > patience) =>
+                {
                     // If the core goes on after all, it takes the hold first.
                     if !game.paused() {
                         let _ = game.send_pause(Command::Resume, false);
@@ -1237,6 +1242,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.a8_type_prompt = None;
         self.a8 = super::a8::A8Desk::default();
         self.console_panel.close();
+        self.start_hint = super::declared_controls::StartHint::default();
         self.drop_card_rows();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;

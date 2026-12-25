@@ -178,6 +178,7 @@ pub enum Rest {
 
 pub enum Hint {
     Pad(u8),                          // a libretro joypad id, 0 to 15
+    Starts(u8),                       // the same, on the case: needed to start a game
     SecondPad(Direction),
     Stick { index: u8, axis: Axis },  // the two axes of one index are a pair
     Trigger(Side),
@@ -393,12 +394,40 @@ Note of 2026-12-24, from step 3:
   source alone, a control would lose either its key or its controller button.
 - `AxisSource::Pointer` comes with the pointer step (6). A `Gun` sample is in the
   units of the machine, not a host fraction, so it needs the size of the surface.
-- A session that declares any device takes all its input through this latch. No
-  family needs a mix of declared and older devices now: ColecoVision and
-  Intellivision declare their sticks, disc and buttons, and keep their twelve keys
-  off the desktop until ADR-0067 step 2; the Odyssey is fully declared; Game.com
-  and Odyssey² declare nothing and stay on the older path whole.
+- A family that declares all its devices takes all its input through this latch.
+  Note of 2026-12-25: a family can also declare some of them, as below.
 - A pointer still arrives as `Gun` in every field.
+
+Note of 2026-12-25, on ports of both kinds (`rt/input/mixed.rs`). Some families
+have many devices, and only a few of them gain from a declaration. Such a family
+says so with `FamilyRuntime::keeps_older_controls`, and its devices move one at a
+time:
+
+- A port whose plugged device declares controls goes through the declared latch.
+  Every other port goes through the family's older layout. Both read one poll of
+  the host.
+- "The device declares controls" is what the session answers from
+  `PortSet::controls` for that port at the cut of the field. When the device is
+  swapped during play, the port moves to the other latch at the same cut as the
+  `PortDevice` event.
+- The events of one field come out in port order, those of the console first,
+  whichever latch made them. So a recording does not depend on which ports are
+  declared. The keys of ADR-0067 follow them all, as before.
+- One device has the mouse: the one in the first port that takes it. The light
+  under the pointer is measured once for the field, for both latches.
+- When the session refuses an event, the later ones wait too, and both latches
+  send what is missing in the next field.
+- While no plugged device declares controls, the older layout reads the whole
+  machine, and its events are those of before, byte for byte.
+
+A device that moves to a declaration keeps the choices that the player made for
+its older layout. Its **defaults** come from the rows of the older binding table
+while no row of §11 is stored for the control: a source of "defaults from an
+older binding table", which any family can name for a device. Nothing is written
+until the player changes a declared row. From then on that row wins, and the
+older rows no longer reach the control. This is a transition. It ends for a
+family when its other devices are declared too, and its older table is read once
+like that of the Atari 5200. It comes with the first device that needs it.
 
 ### 6. Determinism, movies and rewind
 
@@ -607,6 +636,20 @@ Note of 2026-12-24, on step 4b:
 - The Controllers screen of the living room has no **Adjust**. The settings
   window has it.
 
+Note of 2026-12-25, on buttons of the case (#4456). Some consoles choose and
+start a game with momentary buttons on the case, as the Channel F does. Their
+rows have `Hint::Starts(id)`: the defaults of `Hint::Pad(id)`, and the fact that
+a player needs the button before a game runs. The desktop reads nothing else.
+When a row of the case has it, the Console controls window also has the
+momentary buttons of the case, each with what presses it on the host, if any,
+and `Command::SetControl` with a value other than 0 presses one for four fields.
+The event is that of any other press, so a movie holds it. A chip in the status
+bar names the start buttons from the start of a game until the player has
+pressed one and then moves a controller. It says what the console has, not that
+it waits for one, and nothing is drawn over the game. It is not in fullscreen or
+in the living room, which have no status bar: there the window is in the quick
+menu.
+
 Note of 2026-12-25, on the strength of vibration. The Controls page has a slider
 and a **Test** button in the section of a device with a motor, and in that of a
 device whose socket takes a unit with one. The key names the unit and its place:
@@ -616,6 +659,15 @@ before it takes the strongest one. A family lists such a socket in
 layout has no device key, so the vibration of a Game Boy or Game Boy Advance
 cartridge has no strength setting until its pad is declared. The living room has
 none either.
+
+Note of 2026-12-25, on a family with ports of both kinds (§5). Its page is the
+one from before. Only a port whose device has declared controls changes: it shows
+the rows of the declaration, with **Adjust**, in the same section and under the
+same device setting. A capture, a reset and "use the setting for every game" go
+to the rows of their own port. When a player gets another controller, or two
+players swap, both kinds of row of that port follow. The peripheral picker stays
+that of the older page, so a declared device has its rows there while it is in
+the port. The pages of the other systems do not change.
 
 ### 12. The systems, written out
 
@@ -800,6 +852,13 @@ Nothing here depends on their order except where the list above says so.
   | Atari 2600, for the paddles | Nothing. The port device is a host event since step 10 of ADR-0042, and a movie with paddles plugged in during play replays. Its paddles are not on the declared controls yet |
   | 3DO | Its profile tag on main, then its row of step 12 of ADR-0042 |
 
+- **The Atari paddles are two pull requests.** The first is the latch for ports of
+  both kinds and its page (notes in §5 and §11), with test devices and no family
+  on it. Its proof: the latched events of every older layout are equal before and
+  after; the other pages stay the same; one bench controller drives a declared
+  port and an older one; a movie with both kinds of port in one field replays to
+  the same state. The second declares the paddles of the Atari 2600. The paddles
+  of the Atari 7800, the Master System and the NES can use the same latch later.
 - **Left from step 9:** the recorded movie where a pak goes out and in is one of a
   test machine. A Nintendo 64 movie waits until that family is on the container.
 

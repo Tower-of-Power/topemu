@@ -124,7 +124,8 @@ pub use manifest::{
 };
 pub use movie::{
     BENCH_MOVIE_LAYOUT, BENCH_MOVIE_MAGIC, BENCH_MOVIE_V2, BENCH_MOVIE_V2_LAYOUT,
-    BENCH_MOVIE_VERSION, BenchMovie, MovieDefect, MovieStart, PlayError,
+    BENCH_MOVIE_VERSION, BenchMovie, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, MovieDefect,
+    MovieStart, PlayError,
 };
 pub use player::{Cue, Divergence, Outcome, Player};
 pub use recorder::{ANCHOR_INTERVAL, Recorder};

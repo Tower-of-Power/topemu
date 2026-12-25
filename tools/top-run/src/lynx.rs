@@ -20,8 +20,8 @@ use top_runtime::{
     Command, CommandError, Event, MonotonicClock, NullAudioDevice, Reply, Runtime, RuntimeOptions,
     atomic_replace,
     firmware::Slot,
-    launch::lynx::{LynxMedia, check_verify_movie, from_movie},
-    movie::{BenchMovie, MovieCommand, MovieEvent, Outcome},
+    launch::lynx::{LynxMedia, from_movie},
+    movie::{BenchMovie, MovieCommand, MovieEvent, Outcome, Verification},
 };
 use top_session::{IntegrityClaim, LynxInitialSaves, LynxSaveStore, LynxSession, WriteAck};
 
@@ -298,14 +298,10 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
 }
 
 fn play_movie(opts: &Options, image: &[u8], path: &Path) -> Result<(), String> {
-    let bytes = super::read(path)?;
+    let bytes = top_runtime::movie::read_file(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     let movie = BenchMovie::decode(&bytes).map_err(|error| format!("Lynx movie: {error:?}"))?;
-    // The runner's check, until `top_runtime::movie` enters
-    // `IntegrityClaim::Verify` (ADR-0042 V6, #4397).
     let verify = opts.claim == Some(IntegrityClaim::Verify);
-    if verify {
-        check_verify_movie(&movie).map_err(|error| format!("Lynx verify: {error}"))?;
-    }
     let boot = opts
         .boot
         .as_deref()
@@ -325,23 +321,30 @@ fn play_movie(opts: &Options, image: &[u8], path: &Path) -> Result<(), String> {
         .map_err(|error| std::io::Error::other(error.to_string()))
     })?;
     let turns = movie.end.saturating_sub(movie.start.turns());
-    machine.send(Command::Movie(MovieCommand::Play {
-        movie: Box::new(movie),
-        unchecked: false,
+    let movie = Box::new(movie);
+    machine.send(Command::Movie(if verify {
+        MovieCommand::Verify { movie }
+    } else {
+        MovieCommand::Play {
+            movie,
+            unchecked: false,
+        }
     }))?;
     for _ in 0..opts.fields.min(turns) {
         machine.send(Command::RunField)?;
         if let Some(event) = machine.paused.take() {
+            let verified = machine.verified();
             machine.shutdown()?;
-            return judge_movie(&event, verify);
+            return judge_movie(&event, verify, verified);
         }
     }
     if turns <= opts.fields {
         // Process Cue::End without executing an extra guest field.
         machine.send(Command::RunField)?;
         if let Some(event) = machine.paused.take() {
+            let verified = machine.verified();
             machine.shutdown()?;
-            return judge_movie(&event, verify);
+            return judge_movie(&event, verify, verified);
         }
     }
     machine.shutdown()?;
@@ -409,8 +412,16 @@ fn record_movie(opts: Options, image: &[u8], out_path: &Path) -> Result<(), Stri
     Ok(())
 }
 
-fn judge_movie(event: &MovieEvent, verify: bool) -> Result<(), String> {
+/// `verified`: the runtime held the claim to the end of the movie.
+fn judge_movie(event: &MovieEvent, verify: bool, verified: bool) -> Result<(), String> {
     match event {
+        MovieEvent::Ended(Outcome::Reproduced) if verify && !verified => {
+            Err("Lynx movie: the claim did not hold to the end".into())
+        }
+        MovieEvent::Ended(Outcome::Reproduced) if verify => {
+            println!("movie: verified");
+            Ok(())
+        }
         MovieEvent::Ended(Outcome::Reproduced) => {
             println!("movie: reproduced");
             Ok(())
@@ -418,11 +429,7 @@ fn judge_movie(event: &MovieEvent, verify: bool) -> Result<(), String> {
         MovieEvent::Ended(Outcome::Unchecked) => {
             println!("movie: unchecked");
             if verify {
-                Err(
-                    "the runner's check, until top_runtime::movie enters IntegrityClaim::Verify \
-                     (ADR-0042 V6, #4397): nothing confirms the whole movie"
-                        .into(),
-                )
+                Err("Lynx movie: nothing confirms the whole movie".into())
             } else {
                 Ok(())
             }
@@ -486,6 +493,11 @@ impl Machine {
                 _ => {}
             }
         }
+    }
+
+    fn verified(&self) -> bool {
+        let movie = self.runtime.status().movie;
+        movie.is_some_and(|movie| movie.verification == Some(Verification::Verified))
     }
 
     fn shutdown(self) -> Result<(), String> {
@@ -603,5 +615,16 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_reproduced_movie_is_verified_only_under_the_claim() {
+        let reproduced = MovieEvent::Ended(Outcome::Reproduced);
+        assert!(judge_movie(&reproduced, false, false).is_ok());
+        assert!(judge_movie(&reproduced, true, true).is_ok());
+        assert!(judge_movie(&reproduced, true, false).is_err());
+        let unchecked = MovieEvent::Ended(Outcome::Unchecked);
+        assert!(judge_movie(&unchecked, false, false).is_ok());
+        assert!(judge_movie(&unchecked, true, false).is_err());
     }
 }

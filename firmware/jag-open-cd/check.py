@@ -31,6 +31,7 @@ REGISTERS = {
 }
 STACK, RETURN, BUTCH = 0x200000, 0x5000, 0xDFFF00
 ERR_FLAG, POINTER = 0x3E00, 0x3074
+GOOD, BAD = 1, 0  # the sense of revision 4.05
 
 # Sessions as (first track, [track starts], lead-out), times as (m, s, f).
 GAME = [
@@ -105,10 +106,13 @@ class Drive:
         elif offset in (4, 6) and size == 2:
             if offset == 4:
                 self.enabled = bool(value & 1)
+        elif offset == 0 and size == 4:
+            self.butch = value
         elif offset == 4 and size == 4:
             self.enabled = bool(value & 0x10000)
-        elif offset == 2 and size == 2:
-            self.butch = value
+        elif offset in (0, 2) and size == 2:
+            keep = 0xFFFF << 8 * offset
+            self.butch = self.butch & keep | value << 8 * (2 - offset)
         elif offset == 0x12 and size == 2:
             self.serial = value & 15
         else:
@@ -176,6 +180,9 @@ class Machine:
     def long(self, address):
         return int.from_bytes(self.uc.mem_read(address, 4), "big")
 
+    def flag(self):
+        return int.from_bytes(self.uc.mem_read(ERR_FLAG, 2), "big")
+
     def sent(self):
         words, self.drive.sent = self.drive.sent, []
         return words
@@ -209,13 +216,13 @@ def check(image):
         made = Machine(image, disc)
         made.call("setup")
         assert made.sent() == [0x7001]
-        assert made.drive.serial == 1 and made.drive.butch == 0
+        assert made.drive.serial == 1 and made.drive.butch == 0x180000
         return made
 
     m = machine()
     for d0, word in enumerate((0x1501, 0x1502, 0x1509, 0x150A)):
         m.call("mode", d0=0xFFFF0000 | d0)
-        assert m.sent() == [word] and m.long(ERR_FLAG) == 0
+        assert m.sent() == [word] and m.flag() == GOOD
 
     commands = {
         "stop": 0x0200, "mute": 0x5100, "umute": 0x51FF, "paus": 0x0400, "upaus": 0x0500,
@@ -226,15 +233,17 @@ def check(image):
             m.call(name, d0=0xFFFF0000 | wait, d1=0x00010001)
             assert m.sent() == [word]
             assert len(m.drive.replies) == 1 - wait, name
-            m.call("ack")
-            assert m.long(ERR_FLAG) == 0 and not m.drive.replies
+            if not wait:
+                m.call("ack")
+            # The drive accepts a pause and a release with $0400.
+            expected = BAD if name in ("paus", "upaus") else GOOD
+            assert m.flag() == expected and not m.drive.replies
 
-    m.call("osamp", d0=0)
-    assert m.sent() == [0x7001] and m.long(ERR_FLAG) == 0
-    m.call("osamp", d0=1)
-    assert m.sent() == [] and m.long(ERR_FLAG) != 0
+    for d0, word in enumerate((0x7001, 0x7002, 0x7003, 0x7003)):
+        m.call("osamp", d0=0xFFFF0000 | d0)
+        assert m.sent() == [word] and m.flag() == GOOD
 
-    m.drive.serial = 0b1101
+    m.drive.serial = 0b1001
     m.call("jeri", d0=0xFFFF0100)
     assert m.drive.serial == 0b1111
     m.call("jeri", d0=0xFFFF0000)
@@ -245,12 +254,12 @@ def check(image):
     m.call("read", d0=0x8002250C, a0=0x8000)
     assert m.sent() == [0x1002, 0x1125, 0x120C] and len(m.drive.replies) == 1
     m.call("ack")
-    assert m.long(ERR_FLAG) == 0
+    assert m.flag() == GOOD
     m.call("ptr")
     assert m.uc.reg_read(REGISTERS["a0"]) == 0x7FFC
     assert m.uc.reg_read(REGISTERS["a1"]) == 0
     m.call("read", d0=0x0002250C, a0=0x8000)
-    assert m.sent() == [] and m.long(ERR_FLAG) != 0
+    assert m.sent() == [] and m.flag() == BAD
     for name in ("init", "initm", "initf"):
         m.call(name, a0=0xF03000)
         assert m.long(POINTER) == 0
@@ -258,14 +267,12 @@ def check(image):
     # A seek whose reply arrives after the program went on.
     m.call("read", d0=0x80000200, a0=0x8000)
     m.call("stop", d0=1)
-    assert m.long(ERR_FLAG) == 0 and not m.drive.replies
+    assert m.flag() == GOOD and not m.drive.replies
 
-    # Errors must show at every width.
     m = machine(None)
     m.call("read", d0=0x80000200, a0=0x8000)
     m.call("ack")
-    flag = m.uc.mem_read(ERR_FLAG, 4)
-    assert flag[0] and any(flag[:2]) and any(flag)
+    assert m.flag() == BAD
 
     music = [(1, [(0, 2, 0), (4, 0, 74)], (70, 30, 5))]
     full = [(1, [(n // 60, n % 60, n % 75) for n in range(2, 101)], (74, 0, 0))]
@@ -278,7 +285,7 @@ def check(image):
         words = [op << 8 | n for n in range(len(disc)) for op in (0x03, 0x14)]
         assert m.sent() == [*words, 0x0300 | len(disc)]
         m.call("stop", d0=1)
-        assert m.long(ERR_FLAG) == 0
+        assert m.flag() == GOOD
 
     m = machine(None)
     m.allowed = range(0x2C00, 0x3000)

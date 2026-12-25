@@ -4,3 +4,6 @@ options nec.pcfx pcfx_fxbmp=off pcfx.port1=pad pcfx.port2=none shader=off
 bios nec.pcfx pcfx.bios pcfx.fxga
 bios-row pcfx.bios "PC-FX BIOS"
 bios-row pcfx.fxga "PC-FXGA BIOS"
+family pcfx nec.pcfx layout=PcFx recording=pcfx disc=pcfx
+files pcfx old/games/<key>/save.ram old/games/<key>/slot-1.topstate
+play pcfx cheats=None advance=debugger

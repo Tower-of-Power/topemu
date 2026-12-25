@@ -22,10 +22,10 @@
 //!    A device with a light probe gets the light at that pointer as a level of
 //!    its own sample ([`Input::observe_light`]).
 //! 6. The declared keys of a device are read in [`keys`], beside its controls.
-//! 7. The host can place a control that stays, or set a latching switch, from a
-//!    panel ([`Input::set_control`]). It acts with the next sample, and a source
-//!    moves the control again from there. After a load, what was asked before it
-//!    is forgotten.
+//! 7. The host can place a control that stays, set a latching switch, or press a
+//!    button for [`TAP_FIELDS`] fields, from a panel ([`Input::set_control`]).
+//!    It acts with the next sample, and a source moves the control again from
+//!    there. After a load, what was asked before it is forgotten.
 //!
 //! # Default bindings
 //!
@@ -49,8 +49,8 @@ use top_host_api::{
 };
 
 use super::{
-    Button, Control, HOST_BUTTONS, Input, Layout, Port, STICK_DEAD_ZONE, StickCalibration, Sticks,
-    Triggers, apply_change, calibration::PADS,
+    Button, Control, ControlChange, HOST_BUTTONS, Input, Layout, Port, STICK_DEAD_ZONE,
+    StickCalibration, Sticks, Triggers, apply_change, calibration::PADS,
 };
 use crate::HostPointer;
 
@@ -78,6 +78,11 @@ const MOUSE_SWEEP: f64 = 1024.0;
 const MOUSE_TURN: f64 = 200.0;
 /// What a position moved by the mouse keeps in each field without motion.
 const MOUSE_RETURN: f64 = 0.875;
+/// Fields that a button pressed on a panel stays down: a click has no length of
+/// its own. The firmware of the Channel F sees a press of one field at its
+/// prompt (measured, 1 to 6 and 30 fields). Four, as on the panels of the Atari
+/// consoles, also reach a program that polls in every second or third field.
+const TAP_FIELDS: u8 = 4;
 /// An action turns on at this part of the travel.
 const PRESS: f64 = 0.5;
 /// It turns off below this one.
@@ -458,10 +463,7 @@ impl Seat {
                         .flat_map(|keys| keys.keys)
                         .map(|key| key.hint),
                 )
-                .filter_map(|hint| match hint {
-                    Hint::Pad(id) => HOST_BUTTONS.get(usize::from(id)).copied(),
-                    _ => None,
-                })
+                .filter_map(|hint| HOST_BUTTONS.get(usize::from(hint.pad()?)).copied())
                 .collect(),
         }
     }
@@ -567,7 +569,7 @@ fn defaults(
                 Hint::Pad(0) if light => {
                     row.push(HostSource::Axis(AxisSource::PointerPress.into()));
                 }
-                Hint::Pad(id) => {
+                Hint::Pad(id) | Hint::Starts(id) => {
                     if let Some(&button) = HOST_BUTTONS.get(usize::from(id)) {
                         row = seat.button(button);
                     }
@@ -874,6 +876,8 @@ struct Device {
     latched: u32,
     /// What a panel asked for, by place in the declaration, for the next sample.
     asked: BTreeMap<usize, i32>,
+    /// Fields left to the buttons that a panel pressed, by place too.
+    tapped: BTreeMap<usize, u8>,
     /// Take the positions from the machine before the next sample.
     stale: bool,
 }
@@ -891,6 +895,7 @@ impl Device {
             held: [0.0; AXES],
             latched: 0,
             asked: BTreeMap::new(),
+            tapped: BTreeMap::new(),
             stale: true,
         }
     }
@@ -977,8 +982,16 @@ impl Device {
     fn answer(&mut self) {
         for (place, value) in std::mem::take(&mut self.asked) {
             match self.controls.controls[place].kind {
-                ControlKind::Action { bit, .. } => {
+                ControlKind::Action {
+                    bit,
+                    latching: true,
+                } => {
                     self.latched = (self.latched & !(1 << bit)) | (u32::from(value != 0) << bit);
+                }
+                ControlKind::Action { .. } => {
+                    if value != 0 {
+                        self.tapped.insert(place, TAP_FIELDS);
+                    }
                 }
                 ControlKind::Absolute {
                     slot, low, high, ..
@@ -994,6 +1007,13 @@ impl Device {
     fn sample(&mut self, host: &Host<'_>) -> DeviceInput {
         self.answer();
         let mut input = DeviceInput::default();
+        self.tapped.retain(|&place, fields| {
+            if let ControlKind::Action { bit, .. } = self.controls.controls[place].kind {
+                input.actions |= 1 << bit;
+            }
+            *fields -= 1;
+            *fields != 0
+        });
         for (control, lines) in self.controls.controls.iter().zip(&mut self.lines) {
             match control.kind {
                 ControlKind::Action { bit, latching } => {
@@ -1202,6 +1222,39 @@ impl State {
         self.devices.is_empty()
     }
 
+    /// Whether the device in this port has controls.
+    pub(super) fn holds(&self, port: u32) -> bool {
+        self.devices
+            .iter()
+            .any(|device| device.path == DevicePath::port(port))
+    }
+
+    /// The first port with a device that takes the mouse.
+    pub(super) fn mouse_port(&self) -> Option<u32> {
+        self.devices
+            .iter()
+            .filter(|device| device.path.port != DevicePath::CONSOLE.port)
+            .find(|device| {
+                device.lines.iter().flatten().any(|line| {
+                    matches!(line.source, HostSource::Axis(binding)
+                        if matches!(binding.source, AxisSource::Mouse(_) | AxisSource::MouseButton(_)))
+                })
+            })
+            .map(|device| device.path.port)
+    }
+
+    /// The host pointer, when a probe already took the sample of this field.
+    pub(super) fn aim(&self) -> Option<GunInput> {
+        self.probe.map(|probe| probe.aim)
+    }
+
+    /// The session has this sample.
+    pub(super) fn accept(&mut self, path: DevicePath, input: DeviceInput) {
+        if let Some(device) = self.devices.iter_mut().find(|device| device.path == path) {
+            device.accept(input);
+        }
+    }
+
     pub(super) fn bind(&mut self, bindings: &DeclaredBindings) {
         if self.bindings != *bindings {
             self.bindings.clone_from(bindings);
@@ -1246,6 +1299,7 @@ impl State {
         for device in &mut self.devices {
             device.stale = true;
             device.asked.clear();
+            device.tapped.clear();
         }
         self.keys.loaded();
     }
@@ -1309,6 +1363,18 @@ impl State {
     }
 }
 
+/// The controls that went down in these changes, released again or not.
+pub(super) fn edges(mut held: BTreeSet<Control>, changes: &[ControlChange]) -> BTreeSet<Control> {
+    let mut edges = BTreeSet::new();
+    for &change in changes {
+        if change.pressed && !held.contains(&change.control) {
+            edges.insert(change.control);
+        }
+        apply_change(&mut held, change);
+    }
+    edges
+}
+
 /// Whether one of the devices measures the light of the picture.
 pub(crate) fn sees_picture(seen: &[Declared]) -> bool {
     seen.iter()
@@ -1349,17 +1415,17 @@ impl Input {
         self.declared.probe = Some(Probe { light, aim });
     }
 
-    /// Put a control that stays at `value`, in the units of the machine, or set
-    /// a latching switch to on or off. Another control, or a path without that
+    /// Put a control that stays at `value`, in the units of the machine, set a
+    /// latching switch to on or off, or press a button for [`TAP_FIELDS`]
+    /// fields when `value` is not 0. Another control, or a path without that
     /// control, does nothing.
     pub(crate) fn set_control(&mut self, path: DevicePath, key: &str, value: i32) {
         let mut devices = self.declared.devices.iter_mut();
         if let Some(device) = devices.find(|device| device.path == path)
-            && let Some(place) = device
-                .controls
-                .controls
-                .iter()
-                .position(|control| control.key == key && stays(control.kind))
+            && let Some(place) = device.controls.controls.iter().position(|control| {
+                control.key == key
+                    && (stays(control.kind) || matches!(control.kind, ControlKind::Action { .. }))
+            })
         {
             device.asked.insert(place, value);
         }
@@ -1374,20 +1440,29 @@ impl Input {
         &mut self,
         field: u64,
         cut: Time,
+        push: impl FnMut(HostEvent) -> Result<(), EventError>,
+        sample: impl FnMut(DevicePath, &mut DeviceInput, bool) -> bool,
+    ) -> Result<(), EventError> {
+        let held = self.pressed.clone();
+        self.provider.poll(field, &mut |change| {
+            apply_change(&mut self.pressed, change);
+        });
+        let edges = edges(held, &self.provider.changes);
+        self.sample_declared(&edges, cut, push, sample)
+    }
+
+    /// One sample of every declared device, after the poll of the field.
+    pub(super) fn sample_declared(
+        &mut self,
+        edges: &BTreeSet<Control>,
+        cut: Time,
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
         mut sample: impl FnMut(DevicePath, &mut DeviceInput, bool) -> bool,
     ) -> Result<(), EventError> {
-        let mut edges = BTreeSet::new();
-        self.provider.poll(field, &mut |change| {
-            if change.pressed && !self.pressed.contains(&change.control) {
-                edges.insert(change.control);
-            }
-            apply_change(&mut self.pressed, change);
-        });
         let probe = self.declared.probe.take();
         let host = Host {
             pressed: &self.pressed,
-            edges: &edges,
+            edges,
             sticks: self.provider.sticks(),
             triggers: self.provider.triggers(),
             mouse: self.provider.mouse(),

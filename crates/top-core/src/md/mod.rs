@@ -94,9 +94,10 @@ mod guest;
 mod machine;
 mod pbc;
 pub use machine::{
-    FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMemoryRegion, MdOptions,
-    MdOutput, MdScalars, RamImport, RamImportError, RenderError, SvpClockMultiplier,
-    VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
+    FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMedium, MdMediumRole,
+    MdMemoryRegion, MdOptions, MdOutput, MdScalars, RamImport, RamImportError, RenderError,
+    SvpClockMultiplier, VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations,
+    cartridge_ticks_per_ms,
 };
 pub use pbc::{PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia};
 mod scheduler;

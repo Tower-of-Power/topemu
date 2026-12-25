@@ -250,8 +250,10 @@ impl LynxSession {
         let history = self.states.history.as_mut();
         let history = history.ok_or(StateError::Unsupported)?;
         let picture = history.rewind(&mut self.system, fields)?;
-        self.detach_if_changed();
         self.after_restore();
+        if !self.detached && self.active_integrity_claim() != Some(crate::IntegrityClaim::Verify) {
+            self.saves.confirm_restored(&mut self.system);
+        }
         // A damaged picture loses only itself: the machine state is intact.
         if let Some(stored) = picture.filter(|stored| stored.about.1 == self.presentation) {
             let _ = self.picture.restore(&stored);
