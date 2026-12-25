@@ -431,8 +431,13 @@ impl NesSession {
             return Err(DebugError::InvalidTarget);
         }
         self.attach_debug()?;
-        self.run_native_debug(horizon, true)
-            .map_err(|_| DebugError::Unavailable)
+        let unavailable = |_| DebugError::Unavailable;
+        let result = self.run_native_debug(horizon, true).map_err(unavailable)?;
+        if result.frame_cut {
+            // The host does not see this field end.
+            self.capture_rewind_for_worker().map_err(unavailable)?;
+        }
+        Ok(result)
     }
 
     fn ensure_debug_anchor(&mut self, from: Time) -> Result<(), StateError> {
@@ -466,7 +471,7 @@ impl NesSession {
         observe_faults: bool,
     ) -> Result<NesFrameRun<NesStop>, StateError> {
         if self.cut() == self.opening {
-            self.capture_rewind()?;
+            self.open_rewind()?;
             if horizon.domain == self.opening.domain && horizon.edge > self.opening.edge {
                 self.apply_cheats_at_cut();
             }
@@ -557,7 +562,6 @@ impl NesSession {
         if result.frame_cut {
             self.complete_field(false);
             self.apply_nes_freezes();
-            self.capture_rewind()?;
         }
         Ok(result)
     }
@@ -1752,6 +1756,25 @@ mod tests {
         assert!(log[0].freeze);
         assert_eq!(log[0].changes[0].before, 0x42);
         assert_eq!(session.system().peek_cpu(7), 0);
+    }
+
+    #[test]
+    fn a_debugger_run_keeps_the_fields_that_end_inside_it() {
+        let mut plain = program();
+        let mut cuts = vec![(plain.cut(), plain.state_hash().unwrap())];
+        let mut session = program();
+        session.configure_rewind(1 << 20, 8).unwrap();
+        for _ in 0..3 {
+            plain.run_frame().unwrap();
+            cuts.push((plain.cut(), plain.state_hash().unwrap()));
+            let target = tick(&session);
+            assert!(session.nes_debug_continue(target).unwrap().frame_cut);
+        }
+        assert_eq!(session.rewind_available(), 3);
+        for &cut in cuts.iter().rev().skip(1) {
+            session.rewind(1).unwrap();
+            assert_eq!((session.cut(), session.state_hash().unwrap()), cut);
+        }
     }
 
     #[test]

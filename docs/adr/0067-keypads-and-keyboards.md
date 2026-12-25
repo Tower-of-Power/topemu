@@ -527,14 +527,14 @@ accepts today, with the same result**. A frozen event gets no new user.
 | `AtariKeypad` (16) | Frozen | Jaguar in step 12. ColecoVision and Intellivision accept both from step 2. Atari 2600 and 7800 on request |
 | `AtariCompuMateKey`, `…Modifiers` (18, 19) | Frozen, stay | On request |
 | `NeoGeoMahjong` (21) | Frozen, stays | On request; it would gain the panel |
-| `Atari5200` (33), its `keys` | Frozen | With the family's move to `Device` (ADR-0065 step 10), in one pull request |
+| `Atari5200` (33), its `keys` | Frozen | Done with the family's move to `Device` (ADR-0065 step 10) |
 | `Atari8Bit` (34), its keys | Frozen, stay | When the XEGS gets a desktop entry |
 | `JagTapKeypad` (38) | Frozen | Jaguar in step 12 |
 | `SaturnLeds` (9) | Stays | It is not a key: it tells the keyboard its lock lights |
 
 | Command | Decision |
 | --- | --- |
-| `Odyssey2Keyboard`, `JagKeypad`, `A5200Keypad` | Replaced by `PanelKeys { path, down: KeySet }`. Each is deleted when its family moves |
+| `Odyssey2Keyboard`, `JagKeypad`, `A5200Keypad` | Replaced by `PanelKeys { path, down: KeySet }`. Each is deleted when its family moves; `A5200Keypad` is gone |
 
 A command is what the panel tells the latch. It is not in a movie, so deleting one
 breaks nothing. `PanelKeys` has the same place in the movie door as the three
@@ -632,7 +632,7 @@ same codes, selected by the option that selects the keyboard.
 | System | Declaration when it moves | What the player gains |
 | --- | --- | --- |
 | Jaguar | `jag-keypad`: codes 0 to 11 in the order `1 2 3 4 5 6 7 8 9 * 0 #`, Pad, quick, `hint` L, R and X on 4, 6 and 9. Team Tap: sockets of the path | Panel and card for the pads behind a tap, which have none today; the picker |
-| Atari 5200 | `a5200-keypad`: codes 0 to 14 as `a5200::Key`, with Start 3, Pause 7, Reset 11. Pad, quick, tap 4 | Bindable keys: today they are fixed, and only jack 1 has them. The picker for four players |
+| Atari 5200 | `a5200-keypad`: codes 0 to 14 as `a5200::Key`, with Start 3, Pause 7, Reset 11. Pad, quick, tap 4 | Done: bindable keys, and with several keypads the number row plays the first and the numeric keypad the second (§4.3). Before, they were fixed and only jack 1 had them. Left: the picker for four players |
 | Saturn (its own console) | `saturn-keyboard`: the codes of `api/keyboard.rs`, Wide, serial. A new device, so `Keys` from the start | A keyboard at all |
 | Saturn keyboard on the Mega Drive | The same table | The panel; layout by character. On request |
 | SC-3000 | `sc-keyboard`: row × 16 + bit, and `$70` for RESET, as the saved bindings have them. Wide, levels, none quick | The panel: today it has none. Layout by character |
@@ -668,7 +668,7 @@ runtime files and asks the guardian first.
 | 10 | Odyssey² moves; its command, its arms and its profile are deleted | Yes, deletions | An old movie plays to the same hash; an old and a new recording of the same keys reach the same state; old bindings still work |
 | 11 | SC-3000 moves | Yes, deletions | The same |
 | 12 | Jaguar, with the Team Tap | Yes, deletions | The same, and a keypad behind a tap |
-| 13+ | Atari 5200 with ADR-0065's step for it; others on request | Yes | The family's movies are on the ADR-0042 container first |
+| 13+ | Atari 5200 with ADR-0065's step for it (done); others on request | Yes | The family's movies are on the ADR-0042 container first |
 
 - **A ColecoVision or Intellivision game can be started from its keypad:** in a
   test or a tool after step 2; **by a player after step 4a**, once the family has

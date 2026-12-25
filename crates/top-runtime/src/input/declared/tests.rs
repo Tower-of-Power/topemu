@@ -765,6 +765,11 @@ fn a_binding_reads_back_the_same() {
             .into()
         }),
         HostSource::Axis(AxisSource::Mouse(Axis::Y).into()),
+        HostSource::Axis(AxisBinding {
+            digital: true,
+            counts: true,
+            ..AxisSource::Mouse(Axis::X).into()
+        }),
     ] {
         let text = serde_json::to_string(&source).unwrap();
         assert_eq!(
@@ -772,6 +777,82 @@ fn a_binding_reads_back_the_same() {
             source,
             "{text}"
         );
+    }
+}
+
+/// Rows of the other families, as files have them, are written the same: a new
+/// setting that is off leaves no mark.
+#[test]
+fn a_row_of_an_older_file_is_written_the_same() {
+    for text in [
+        r#"{"Key":4}"#,
+        r#"{"Gamepad":[1,"L2"]}"#,
+        r#"{"source":{"Stick":{"slot":0,"stick":"Left","axis":"X"}},"invert":true,"dead_zone":25,"sensitivity":60,"turn":true}"#,
+        r#"{"source":{"Trigger":{"slot":2,"side":"Right"}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
+        r#"{"source":{"Mouse":"Y"},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false,"counts":true}"#,
+        r#"{"source":{"Stick":{"slot":0,"stick":"Left","axis":"X"}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false,"digital":true}"#,
+        r#"{"source":{"Controls":{"low":{"Key":80},"high":null}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
+        r#"{"source":"PointerLight","invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
+    ] {
+        let source: HostSource = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&source).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_mouse_in_counts_leaves_a_spring_where_it_is() {
+    let mut rig = Rig::bound(
+        &[(PORT, &EVERY)],
+        &[(
+            "input.every.0.stick",
+            r#"[{"source":{"Controls":{"low":{"Key":80},"high":null}}},
+                {"source":{"Mouse":"X"},"counts":true,"sensitivity":200}]"#,
+        )],
+    );
+    rig.field();
+    rig.desk.0.lock().unwrap().mouse = [10, 0];
+    assert_eq!(rig.state().axes[0], 148);
+    rig.desk.0.lock().unwrap().mouse = [-20, 0];
+    assert_eq!(rig.state().axes[0], 108);
+    for _ in 0..80 {
+        rig.field();
+    }
+    assert_eq!(rig.state_now().axes[0], 108);
+    // A held direction wins, and the mouse's place is there again after it.
+    rig.press(Control::Key(80), true);
+    assert_eq!(rig.state().axes[0], 0);
+    rig.press(Control::Key(80), false);
+    assert_eq!(rig.state().axes[0], 108);
+}
+
+#[test]
+fn a_family_that_declares_sends_nothing_with_empty_ports() {
+    let desk = Desk::default();
+    let mut input = Input::new(desk, Vec::new()).declares(true);
+    let sent = input.latch(0, Time::default(), [None; 2], |event| panic!("{event:?}"));
+    assert_eq!(sent, Ok(()));
+}
+
+#[test]
+fn a_digital_stick_only_has_the_ends() {
+    let mut rig = Rig::bound(
+        &[(PORT, &EVERY)],
+        &[(
+            "input.every.0.stick",
+            r#"{"source":{"Stick":{"slot":0,"stick":"Left","axis":"X"}},"dead_zone":0,"digital":true}"#,
+        )],
+    );
+    for (raw, place) in [
+        (0, 128),
+        (16_000, 128),
+        (17_000, 255),
+        (i16::MAX, 255),
+        (-16_000, 128),
+        (-17_000, 0),
+        (i16::MIN, 0),
+    ] {
+        rig.desk.0.lock().unwrap().sticks[0][0] = raw;
+        assert_eq!(rig.state().axes[0], place, "{raw}");
     }
 }
 

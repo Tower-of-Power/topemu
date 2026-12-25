@@ -13,9 +13,7 @@ use crate::session::RuntimeRewind;
 /// Work and storage of the rewind history, for the log, the recorder and
 /// benchmarks. The counts only grow while the same history is in use.
 ///
-/// The history's own counts are those of the newest capture. A session that
-/// keeps plain snapshots instead of a compressed history (Atari 5200 and XEGS)
-/// reports `cuts` and `bytes` alone.
+/// The history's own counts are those of the newest capture.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RewindActivity {
