@@ -611,6 +611,7 @@ pub(crate) fn stage(
     };
     let ports = ports(config, &key);
     let guest_faults = option(config, &key, FAULTS) == Some("on");
+    let source_kind = board_source(config, &key);
     Ok(Staged {
         trace: trace.clone(),
         discovery: None,
@@ -624,7 +625,7 @@ pub(crate) fn stage(
         board: BoardStatus {
             short: model,
             full: detail,
-            source: board_source(config, &key),
+            source: source_kind,
             sms_profile: None,
         },
         svp_cartridge_boot: false,
@@ -830,23 +831,24 @@ mod tests {
 
     #[test]
     fn board_source_follows_explicit_model_choice() {
+        use super::super::BoardSource;
         let mut config = Config::default();
-        assert_eq!(board_source(&config, "game"), super::BoardSource::Detected);
+        assert_eq!(board_source(&config, "game"), BoardSource::Detected);
         config.options.insert(FIRMWARE.into(), "folder".into());
-        assert_eq!(board_source(&config, "game"), super::BoardSource::Detected);
+        assert_eq!(board_source(&config, "game"), BoardSource::Detected);
         config.options.insert(MODEL.into(), "unknown".into());
-        assert_eq!(board_source(&config, "game"), super::BoardSource::Detected);
+        assert_eq!(board_source(&config, "game"), BoardSource::Detected);
         config
             .options
             .insert(MODEL.into(), "fz10-europe-anvil".into());
-        assert_eq!(board_source(&config, "game"), super::BoardSource::Explicit);
+        assert_eq!(board_source(&config, "game"), BoardSource::Explicit);
         config.options.remove(MODEL);
         config
             .game_options
             .entry("game".into())
             .or_default()
             .insert(MODEL.into(), "sanyo-try-japan".into());
-        assert_eq!(board_source(&config, "game"), super::BoardSource::Explicit);
-        assert_eq!(board_source(&config, "other"), super::BoardSource::Detected);
+        assert_eq!(board_source(&config, "game"), BoardSource::Explicit);
+        assert_eq!(board_source(&config, "other"), BoardSource::Detected);
     }
 }

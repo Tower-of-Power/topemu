@@ -729,15 +729,15 @@ mod tests {
     fn board_source_follows_how_the_board_was_selected() {
         assert_eq!(
             board_source(PcfxBoard::Console, false),
-            super::BoardSource::Detected
+            super::super::BoardSource::Detected
         );
         assert_eq!(
             board_source(PcfxBoard::Fxga, false),
-            super::BoardSource::Catalogue
+            super::super::BoardSource::Catalogue
         );
         assert_eq!(
             board_source(PcfxBoard::Fxga, true),
-            super::BoardSource::Header
+            super::super::BoardSource::Header
         );
     }
 

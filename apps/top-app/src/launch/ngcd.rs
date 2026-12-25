@@ -1016,6 +1016,7 @@ pub(crate) fn stage(
         "2" => std::num::NonZeroU8::new(2),
         _ => None,
     });
+    let board = board_status(&resolved, &drive, notes, board_source(config, &key));
     Ok(Staged {
         trace: trace.clone(),
         discovery: None,
@@ -1026,7 +1027,7 @@ pub(crate) fn stage(
         locator: source.clone().into(),
         key,
         files,
-        board: board_status(&resolved, &drive, notes, board_source(config, &key)),
+        board,
         svp_cartridge_boot: false,
         family: top_content::Family::NeoGeoCd,
         disc_targets: Vec::new(),

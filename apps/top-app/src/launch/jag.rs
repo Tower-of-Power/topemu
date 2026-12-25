@@ -1194,6 +1194,7 @@ pub(super) fn stage_cartridge(
         saves.join("jag-cd-butch2-memory-track-absent.srm"),
     ];
     debug_assert_eq!(resolution.family, top_content::Family::Jaguar);
+    let board_source = cartridge_board_source(config, &key, resolution);
     staged(
         config,
         folders,
@@ -1207,7 +1208,7 @@ pub(super) fn stage_cartridge(
             sideload,
             save_paths,
             discs: Arc::from([]),
-            board_source: cartridge_board_source(config, &key, resolution),
+            board_source,
         },
     )
 }
