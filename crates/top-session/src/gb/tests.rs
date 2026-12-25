@@ -116,6 +116,7 @@ fn run_ahead_and_rewind_leave_retained_evidence_unchanged() {
     for _ in 0..4 {
         run(&mut reference, ExecutionPhase::Retained);
         run(&mut ahead, ExecutionPhase::Retained);
+        assert!(ahead.capture_rewind().unwrap().is_some());
         let sample = evidence(&mut reference);
         assert_eq!(evidence(&mut ahead), sample);
         digests.push(sample);
@@ -703,8 +704,10 @@ fn barcode_and_sonar_peripheral_validation_and_state_round_trip() {
     let saved = bc.save_bytes(StateContext::File).unwrap();
     let mut checkpoint = bc.checkpoint().unwrap();
     run(&mut bc, ExecutionPhase::Retained);
+    bc.capture_rewind().unwrap().unwrap();
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 0);
     run(&mut bc, ExecutionPhase::Retained);
+    bc.capture_rewind().unwrap().unwrap();
     bc.rewind(2).unwrap();
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
@@ -966,6 +969,7 @@ fn a_prediction_and_a_rewind_do_not_write_a_clock_that_ticked() {
     session.set_run_ahead(1).unwrap();
     for _ in 0..70 {
         run(&mut session, ExecutionPhase::Retained);
+        session.capture_rewind().unwrap().unwrap();
     }
     assert_eq!(
         session.system().gb_cart().rtc_snapshot().unwrap().live[0],

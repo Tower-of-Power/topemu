@@ -499,7 +499,7 @@ impl GbSession {
         self.unconfirmed |= phase == ExecutionPhase::Speculative;
         if self.capture.start.is_complete() && self.capture.start.start_edge() == self.cut().edge {
             if phase == ExecutionPhase::Retained {
-                self.checkpoint_rewind();
+                self.open_rewind();
             }
             if horizon.domain == self.cut().domain && horizon.edge > self.cut().edge {
                 apply_cheats(&mut self.system, &self.cheats);
@@ -531,7 +531,6 @@ impl GbSession {
                 ));
                 if !self.unconfirmed {
                     self.confirm_save();
-                    self.checkpoint_rewind();
                     self.refresh_levels(true);
                 }
             }
@@ -602,11 +601,12 @@ impl GbSession {
         self.levels.extend(level);
     }
 
-    fn checkpoint_rewind(&mut self) {
+    /// Keep the cut at which a run starts, if no cut is kept yet.
+    fn open_rewind(&mut self) {
         if self
             .rewind
             .as_ref()
-            .is_some_and(|history| !history.ends_at(self.cut()))
+            .is_some_and(crate::history::History::is_empty)
         {
             let _ = self.capture_rewind();
         }

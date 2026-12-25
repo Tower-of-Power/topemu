@@ -431,8 +431,13 @@ impl NesSession {
             return Err(DebugError::InvalidTarget);
         }
         self.attach_debug()?;
-        self.run_native_debug(horizon, true)
-            .map_err(|_| DebugError::Unavailable)
+        let unavailable = |_| DebugError::Unavailable;
+        let result = self.run_native_debug(horizon, true).map_err(unavailable)?;
+        if result.frame_cut {
+            // The host does not see this field end.
+            self.capture_rewind_for_worker().map_err(unavailable)?;
+        }
+        Ok(result)
     }
 
     fn ensure_debug_anchor(&mut self, from: Time) -> Result<(), StateError> {
@@ -466,7 +471,7 @@ impl NesSession {
         observe_faults: bool,
     ) -> Result<NesFrameRun<NesStop>, StateError> {
         if self.cut() == self.opening {
-            self.capture_rewind()?;
+            self.open_rewind()?;
             if horizon.domain == self.opening.domain && horizon.edge > self.opening.edge {
                 self.apply_cheats_at_cut();
             }
@@ -557,7 +562,6 @@ impl NesSession {
         if result.frame_cut {
             self.complete_field(false);
             self.apply_nes_freezes();
-            self.capture_rewind()?;
         }
         Ok(result)
     }

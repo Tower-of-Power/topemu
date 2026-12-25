@@ -247,7 +247,8 @@ impl GbSession {
         self.rewind.as_ref().map_or((0, 0, false), History::usage)
     }
 
-    /// Offer the newest captured entry for host-side compression.
+    /// Keep the present cut and offer it for host-side compression. The host
+    /// calls this after each field that it wants in the history.
     ///
     /// # Errors
     /// Refuses invalid machine state during snapshot capture.
