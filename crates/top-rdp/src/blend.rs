@@ -143,7 +143,7 @@ impl Selectors {
         let sum = |channel: usize| p[channel] * first + m[channel] * (second + 1);
         if divided {
             // Both are below 32, so the denominator has four bits.
-            let quotients = &QUOTIENTS[((first >> 2) + (second >> 2) + 1 & 15) as usize];
+            let quotients = &QUOTIENTS[(((first >> 2) + (second >> 2) + 1) & 15) as usize];
             core::array::from_fn(|channel| {
                 i32::from(quotients[(sum(channel) >> 2) as usize % NUMERATORS])
             })

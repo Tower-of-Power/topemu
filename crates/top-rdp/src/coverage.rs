@@ -57,11 +57,11 @@ impl Line {
         // The samples of a pixel are in its four quarters.
         let from = left
             .iter()
-            .fold(i32::MIN, |from, edge| from.max(edge + 1 >> 1));
+            .fold(i32::MIN, |from, edge| from.max((edge + 1) >> 1));
         let to = right
             .iter()
-            .fold(i32::MAX, |to, edge| to.min(edge + 1 >> 1));
-        from + 3 >> 2..to >> 2
+            .fold(i32::MAX, |to, edge| to.min((edge + 1) >> 1));
+        (from + 3) >> 2..to >> 2
     }
 
     /// Coverage of pixel `x`, where `inside` comes from [`Line::inside`].

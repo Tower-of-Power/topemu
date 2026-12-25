@@ -104,7 +104,7 @@ pub(crate) const fn clamp9(value: i32) -> i32 {
 
 /// Reads a nine-bit A, B or D input (rule 2): the upper quarter is negative.
 const fn extend(value: i32) -> i32 {
-    (value + 0x80 & 0x1ff) - 0x80
+    ((value + 0x80) & 0x1ff) - 0x80
 }
 
 /// Sign-extends a nine-bit value.
