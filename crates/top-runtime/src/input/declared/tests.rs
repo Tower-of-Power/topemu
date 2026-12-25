@@ -534,17 +534,18 @@ fn a_pointer_still_arrives_as_a_gun_beside_the_device() {
     let every: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &PLAIN), (second, &EVERY)];
     let two: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &EVERY), (second, &EVERY)];
     let other: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &EVERY), (second, &TABLET)];
-    for (devices, ports) in [
-        (every, &[1][..]),
+    for (devices, sampled, ports) in [
+        (every, 2, &[1][..]),
         // One host pointer feeds two guns.
-        (two, &[0, 1]),
-        // The units of the first mean nothing to a device of another kind.
-        (other, &[0]),
-        (&every[..1], &[]),
+        (two, 2, &[0, 1]),
+        // The units of the first mean nothing to a device of another kind, and
+        // a device that is only a pointer has no sample of its own.
+        (other, 1, &[0]),
+        (&every[..1], 1, &[]),
     ] {
         let mut rig = Rig::new(devices);
         rig.desk.0.lock().unwrap().gun = Some(aim);
-        assert_eq!(rig.field().len(), devices.len());
+        assert_eq!(rig.field().len(), sampled);
         rig.desk.0.lock().unwrap().gun = None;
         assert_eq!(rig.field(), []);
         // Without a host pointer it is offscreen, not where it was.
