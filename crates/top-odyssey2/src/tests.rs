@@ -390,11 +390,11 @@ fn a_cartridge_speech_rom_ends_at_its_length() {
     ] {
         assert_eq!(roms.byte(address), byte, "{address:04x}");
     }
-    let full = [5; CARTRIDGE_SPEECH_MAX_LEN];
+    static FULL: [u8; CARTRIDGE_SPEECH_MAX_LEN] = [5; CARTRIDGE_SPEECH_MAX_LEN];
     let roms = VoiceRoms {
         internal: &[],
         module: &[],
-        cartridge: &full,
+        cartridge: &FULL,
     };
     assert_eq!(roms.byte(0x7fff), 0);
     assert_eq!(roms.byte(0x8000), 5);
