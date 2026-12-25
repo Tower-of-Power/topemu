@@ -36,7 +36,7 @@ const USAGE: &str = "usage:
 
 const EXTENSIONS: &[&str] = &[
     "bin", "md", "gen", "smd", "mdx", "sms", "gg", "32x", "sg", "sg1000", "sc", "sc3000", "a26",
-    "a78", "sf",
+    "a78", "sf", "tgc", "o2",
 ];
 
 /// The SSP1601 internal program ROM, 1024 words.
@@ -763,9 +763,14 @@ fn identify_run(
         bios_boot,
         script,
     );
-    let configuration =
+    let configuration = if matches!(route, Route::Declared(_)) {
+        // `run::declared` reads no other setting.
+        let options = (fields, black_fields, silent_below);
+        serde_json::to_vec(&("declared-sweep-v1", &sha256, family, &details, options))
+    } else {
         serde_json::to_vec(&("sms-sweep-v2", &sha256, family, &details, emulated_options))
-            .map_err(|error| error.to_string())?;
+    }
+    .map_err(|error| error.to_string())?;
     let run_key = format!("{:x}", Sha256::digest(configuration));
     Ok(OutputIdentity::Family {
         sha256,
