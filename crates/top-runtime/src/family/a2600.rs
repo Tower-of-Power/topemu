@@ -10,7 +10,8 @@
 //! 2. The mouse: across for the first knob, down for the second, and its first
 //!    two buttons. The first jack with paddles has it.
 //! 3. The left stick places the first knob and the right stick the second, on the
-//!    controller that the player's rows name for the jack.
+//!    controller that the player's rows name for the jack. Both do it from side to
+//!    side: a knob turns to the left and to the right, and each hand has one.
 
 use top_host_api::{
     DeviceControls, DevicePath,
@@ -28,9 +29,10 @@ use crate::input::{
 };
 
 /// A held direction, in percent of the plain speed: about 1500 resistance steps
-/// in each field, 0.75 s from end to end.
+/// in each field, 0.75 s from end to end. 65,536 steps in 60 fields are 1092.
 const HELD: u16 = 137;
-/// The same for the mouse: about 340 steps for one count.
+/// The same for the mouse: about 340 steps for one count. 65,536 steps in 1024
+/// counts are 64.
 const MOUSE: u16 = 531;
 
 // The two devices that only save have no name of their own in the session.
@@ -327,6 +329,18 @@ mod tests {
             let last = (0..40).filter_map(|_| rig.field().pop()).last().unwrap();
             assert_eq!(last.1.axes[0], 65_535);
         }
+    }
+
+    /// With paddles in both jacks, the mouse turns those of the first one.
+    #[test]
+    fn the_mouse_turns_the_paddles_of_one_jack() {
+        let mut rig = Rig::new([PADDLES, PADDLES]);
+        assert_eq!(rig.field().len(), 2);
+        rig.mouse([10, 0], 1);
+        let samples = rig.field();
+        assert_eq!(samples.len(), 1);
+        assert_eq!((samples[0].0, samples[0].1.actions), (0, 1));
+        assert_near(&samples[0].1, [36_168, 32_768]);
     }
 
     /// A row of the older table drives the knob until the paddle has a row of

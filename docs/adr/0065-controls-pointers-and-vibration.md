@@ -878,7 +878,8 @@ The pair on one plug is one device: two knobs with `Rest::Stays` and two buttons
   them in either jack, and compares the state.
 - **Where a knob starts.** The machine starts a jack without a sample, at the
   lowest resistance. The session names the middle until the first sample, which
-  is where the older host started.
+  is where the older host started. The desktop sends that sample in the first
+  field, so a state has the place of the knobs.
 - **Settings.** The defaults follow the `a26_bindings` rows (§11, "defaults from an
   older binding table"). A held direction and the mouse turn a knob as fast as
   before, to one percent. New: each source has a sensitivity, and a stick places a knob.

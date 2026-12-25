@@ -1273,6 +1273,9 @@ fn the_paddles_of_a_jack_take_a_declared_sample() {
     assert!(send(&mut session, device(sample([0, 65_536], 0))).is_err());
     run(&mut session);
     assert_eq!(session.ports().device_state(path), Some(first));
+    let mut saved = Vec::new();
+    let ctx = StateContext::SameInstance;
+    session.save_state(ctx, &mut saved).unwrap();
     let older = HostEventKind::AtariPaddles {
         port: 1,
         resistance: [7, 8],
@@ -1282,6 +1285,8 @@ fn the_paddles_of_a_jack_take_a_declared_sample() {
     run(&mut session);
     let second = sample([7, 8], 1);
     assert_eq!(session.ports().device_state(path), Some(second));
+    session.load_state(ctx, StateSource::Bytes(&saved)).unwrap();
+    assert_eq!(session.ports().device_state(path), Some(first));
 
     let joystick = u32::from(Controller::Joystick.code());
     session.set_device(1, joystick).unwrap();
