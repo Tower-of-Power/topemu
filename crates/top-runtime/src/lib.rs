@@ -80,7 +80,7 @@ pub use ngp_desktop::{
     NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
 };
 pub use observe::{PacketIdentity, SharedObservation};
-pub use pacing::vsync_interval;
+pub use pacing::{RefreshActivity, vsync_interval};
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use rewind_worker::{CaptureKind, RewindActivity};

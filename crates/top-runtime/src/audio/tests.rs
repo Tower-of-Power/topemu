@@ -449,14 +449,14 @@ fn the_band_follows_the_learned_slowdown_and_leaving_requires_a_continuous_hold(
         .expect("the default hold is longer than one test tick");
     // The one-second speed alone never moves the band (issue #230).
     audio.observe_speed(tick, Some(0.5), false, &PcmQueue::default());
-    assert_eq!(audio.status().band, Dynamic);
+    assert_eq!(audio.band, Dynamic);
     audio.band = PitchChanging;
     let mut time = tick;
     let mut check = |slowdown: f64, advance, expected| {
         time += advance;
         audio.slowdown = slowdown;
         audio.observe_speed(time, Some(1.0), false, &PcmQueue::default());
-        assert_eq!(audio.status().band, expected, "{time:?}, {slowdown}");
+        assert_eq!(audio.band, expected, "{time:?}, {slowdown}");
     };
     check(0.25, tick, PitchChanging);
     check(QUIET_SLOWDOWN, tick, PitchChanging);
@@ -468,6 +468,40 @@ fn the_band_follows_the_learned_slowdown_and_leaving_requires_a_continuous_hold(
     check(REFOLLOW * 0.75, almost, Recovering);
     check(REFOLLOW * 0.75, tick, Dynamic);
     assert!(audio.slowdown <= 0.0);
+}
+
+#[test]
+fn the_status_reports_the_pitch_that_can_be_heard_and_not_the_law() {
+    use AudioBand::{Dynamic, PitchChanging, Recovering};
+    let settings = AudioConfig::default();
+    let mut audio = Audio::new(
+        Box::<NullAudioDevice>::default(),
+        settings,
+        AudioFamily::Sega8Bit,
+    );
+    audio.discontinuity(false);
+    let mut at = |time: u64, band, stretch: f64, expected| {
+        audio.band = band;
+        audio.clock = Duration::from_millis(time);
+        audio.note_pitch(1.0 / (1.0 + stretch));
+        assert_eq!(audio.status().band, expected, "{time} ms, {stretch}");
+    };
+    // The law is at work, and what it does cannot be heard.
+    at(0, PitchChanging, 0.002, Dynamic);
+    // The most that fill control may do alone, in both directions.
+    at(1, PitchChanging, MAX_CORRECTION, Dynamic);
+    at(2, Dynamic, -MAX_CORRECTION, Dynamic);
+    // Past it the report starts with the field.
+    at(3, PitchChanging, 0.0051, PitchChanging);
+    // Between the two limits it goes on.
+    at(400, PitchChanging, 0.004, PitchChanging);
+    at(500, Dynamic, 0.002, Recovering);
+    // The hold starts again after a field above the lower limit.
+    at(600, PitchChanging, 0.0035, PitchChanging);
+    at(700, Recovering, 0.001, Recovering);
+    at(949, Recovering, 0.001, Recovering);
+    at(950, Recovering, 0.001, Dynamic);
+    assert!(audio.correction.abs() < f64::EPSILON);
 }
 
 /// Frames per device pull to try.

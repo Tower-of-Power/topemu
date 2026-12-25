@@ -777,7 +777,9 @@ impl Driver<'_> {
                 }
                 continue;
             } else {
-                self.run(false);
+                if self.make_up_field(now) {
+                    self.run(false);
+                }
                 continue;
             }
             if let (Some(start), Some(live)) = (waiting, &mut self.performance) {
@@ -936,7 +938,16 @@ impl Driver<'_> {
                     }
                 }
                 Ok(Message::Presented(ticket, feedback)) => {
-                    self.vsync.presented(ticket, feedback, self.field_period);
+                    if self.vsync.presented(ticket, feedback, self.field_period)
+                        && let Some((refresh, content)) = self.refresh.zip(self.status.content_rate)
+                    {
+                        self.vsync.refreshed(
+                            self.clock.now(),
+                            refresh,
+                            content,
+                            &mut self.io.video.refresh,
+                        );
+                    }
                 }
                 Ok(Message::ReadEvents(reply)) => {
                     let packet = self
@@ -2074,8 +2085,33 @@ impl Driver<'_> {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// Run the field that a missed refresh owes, if any, just before the next
+    /// one. Commands wait until both are done, so nothing sees a machine whose
+    /// picture was held back. Returns whether the next field runs at once:
+    /// the made-up one can stop the machine or end synchronized pacing.
+    fn make_up_field(&mut self, now: Duration) -> bool {
+        if self.status.pacing != PacingMode::Vsync
+            || self.stepping.is_some()
+            || self.gdb_stepping()
+            || !self.vsync.make_up(now)
+        {
+            return true;
+        }
+        self.io.video.refresh.made_up += 1;
+        self.run_turn(false, true);
+        let next = !self.status.paused && self.status.pacing == PacingMode::Vsync;
+        if !next {
+            self.io.video.show_held();
+        }
+        next
+    }
+
     fn run(&mut self, single: bool) {
+        self.run_turn(single, false);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_turn(&mut self, single: bool, made_up: bool) {
         if !self.begin_turn() {
             return;
         }
@@ -2125,13 +2161,16 @@ impl Driver<'_> {
             self.publish_status();
         }
         let ticket = started
-            .filter(|_| !av_changed && matches!(outcome, RunOutcome::FrameDone))
+            .filter(|_| !made_up && !av_changed && matches!(outcome, RunOutcome::FrameDone))
             .map(|start| {
                 self.ticket = self.ticket.wrapping_add(1);
                 self.vsync.posted(self.ticket, start);
                 self.ticket
             });
         match packet {
+            Delivery::Packet(packet) if made_up && matches!(outcome, RunOutcome::FrameDone) => {
+                self.io.video.hold(packet, self.session.active_lines());
+            }
             Delivery::Packet(packet) => {
                 let measuring = self.recording.is_some() || self.diagnostics.is_some();
                 self.io.video.input = input.map(|input| FieldInput {
@@ -2215,6 +2254,8 @@ impl Driver<'_> {
             }
             self.report_audio();
             self.publish_status();
+            let cost = self.clock.now().saturating_sub(self.field_start.0);
+            self.vsync.ran(cost);
         }
     }
 
@@ -2600,9 +2641,14 @@ impl Driver<'_> {
             .speed
             .sample(now, edge, self.session.ticks_per_second_ratio());
         self.status.deadline = None;
+        self.io.video.refresh.pacing = self.status.pacing;
+        self.io.video.refresh.display_mhz = self
+            .refresh
+            .map(|rate| rate.numerator.saturating_mul(1000) / rate.denominator.get());
         if self.status.pacing == PacingMode::Vsync
             && now.saturating_sub(self.anchored) >= Duration::from_secs(1)
             && self.status.speed > VSYNC_SPEED_LIMIT
+            && !self.vsync.made_up_lately(now)
         {
             // The swap is not blocking (vsync forced off by the driver, or a
             // compositor that never throttles). The shell follows
