@@ -299,7 +299,9 @@ Each of these is a later ticket or a checklist line of the epic:
 
 ### 9. Play profile
 
-*Added 2026-12-25. Nothing of it is implemented.*
+*Added 2026-12-25 and accepted the same day by the architecture guardian under
+the owner's delegation, read whole at `78c8069fb`. Nothing of it is
+implemented.*
 
 Play takes the size of its steps from the family's reference emulator, ares
 \[A]. It uses the same chip models as Exact and drives them differently. It is
@@ -425,7 +427,9 @@ before that is corrected, so the correction comes first.
 
 Play becomes the default of the desktop when the four checks pass and the 99th
 percentile of the race scene is under 12.5 ms per field on the target machine,
-through the real runtime with rewind on.
+through the real runtime with rewind on. The target machine and the 12.5 ms are
+those of the performance plan. Until then the desktop offers Play as an option
+of the game's settings, off by default, as it did for the 3DO.
 
 #### Order
 
