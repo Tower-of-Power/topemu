@@ -452,6 +452,7 @@ any family gets that same form. The runtime maps the buttons, sticks and
 triggers of the player through the bindings or the declaration of the seat.
 `PadMap` moves buttons only, never a stick. The travel recorded for a stick
 stays with its controller, in whatever slot a route puts it.
+Sticks and their travel exist for the first four controllers only, as before.
 `InputRouter::events_for` makes finished pad events for a headless host whose
 seats all take pads; the desktop does not use it.
 

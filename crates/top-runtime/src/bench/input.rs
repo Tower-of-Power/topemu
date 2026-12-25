@@ -736,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_machine_with_a_probe_pays_for_a_picture() {
+    fn a_machine_without_a_probe_asks_for_no_picture() {
         assert!(!crate::input::sees_picture(&declared_devices(&Jack(
             &PADDLE
         ))));
