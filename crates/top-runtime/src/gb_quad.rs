@@ -252,6 +252,10 @@ impl<I: InputProvider> LinkedGbQuad<I> {
 }
 
 impl<I: InputProvider> RuntimeSession for LinkedGbQuad<I> {
+    fn clock_readings(&self) -> Vec<top_host_api::clock::ClockReading> {
+        self.session.clock_readings()
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
     }

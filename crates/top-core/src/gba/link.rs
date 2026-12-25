@@ -307,7 +307,11 @@ impl GbaLinkMachine {
         for i in indices::<REVERSE>(self.seats.len()) {
             let seat = &mut self.seats[i];
             let shift = shift && seat.sio_running(edge);
-            signals[i] = seat.devices.sio.receive(pins[i], shift);
+            signals[i] = seat.devices.sio.receive(
+                top_time::gba::MasterCycle(seat.board.tick),
+                pins[i],
+                shift,
+            );
         }
         signals
     }

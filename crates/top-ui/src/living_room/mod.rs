@@ -184,6 +184,8 @@ pub enum LivingRoomHook {
     FirstRunDone,
     /// Search the library for the failed game's moved disc.
     FindDisc,
+    /// Start the failed game without the file that is wrong.
+    StartWithout,
     /// A recovery screen closed without another answer.
     RecoveryClosed,
     /// Give a player of the running game the controller that pressed
@@ -1009,6 +1011,10 @@ impl LivingRoom {
             Choice::FindDisc => {
                 self.close_recovery();
                 out.hooks.push(LivingRoomHook::FindDisc);
+            }
+            Choice::StartWithout => {
+                self.close_recovery();
+                out.hooks.push(LivingRoomHook::StartWithout);
             }
             Choice::Back => {
                 let media = matches!(self.recovery, Some(Recovery::MediaChoice { .. }));
