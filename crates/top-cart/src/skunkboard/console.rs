@@ -150,7 +150,7 @@ pub(super) fn queue_input_line(board: &mut Skunkboard, raw: &[u8]) -> Result<(),
         % MAX_INPUT_LINES;
     let mut record = [0u8; INPUT_SLOT_LEN];
     record[0] = u8::try_from(line.len()).expect("validated against MAX_LINE_LEN");
-    record[1..1 + line.len()].copy_from_slice(&line);
+    record[1..=line.len()].copy_from_slice(&line);
     let wrote = store.write_aux(slot * INPUT_SLOT_LEN, &record);
     debug_assert!(wrote);
     board.state.input_count += 1;
@@ -186,7 +186,7 @@ impl Skunkboard {
             let slot = usize::from(self.state.input_head);
             if let Some(record) = store.aux_bytes(slot * INPUT_SLOT_LEN, INPUT_SLOT_LEN) {
                 let len = usize::from(record[0]).min(MAX_LINE_LEN);
-                out.extend_from_slice(&record[1..1 + len]);
+                out.extend_from_slice(&record[1..=len]);
             }
             self.state.input_head =
                 u8::try_from((slot + 1) % MAX_INPUT_LINES).expect("slot fits in u8");
@@ -499,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn attached_host_files_serve_input_and_sequential_files() {
+    fn attached_host_files_serve_queued_input_lines() {
         let (mut board, _) = started();
         let files_id = MemId {
             path: [6, 1, 0, 0],
@@ -509,9 +509,7 @@ mod tests {
             board.queue_input_line(b"unattached"),
             Err(HostFileError::NotAttached)
         );
-        let initial = HostFileImage::from_entries(&[("seed.txt", b"hello skunk".as_slice())])
-            .expect("valid seed");
-        board.attach_host_files(files_id, &initial);
+        board.attach_host_files(files_id, &HostFileImage::empty());
         assert!(board.state().host_files_attached());
         board.queue_input_line(b"first").unwrap();
         board.queue_input_line(b"second").unwrap();
@@ -520,73 +518,75 @@ mod tests {
             Err(HostFileError::InvalidInputLine)
         );
 
-        // ReadLine consumes queued lines in FIFO order, then returns empty NUL.
-        send(&mut board, 0, &[0xff, 0xff, 0, 2]);
-        board.advance(1000);
-        assert_eq!(board.status(1), 6);
-        assert_eq!(&board.ram.bytes()[BUFFERS[1]..BUFFERS[1] + 6], b"first\0");
-        board.set_status(1, 0);
-        board.advance(2000);
+        for (step, expected) in [
+            (1000, b"first\0".as_slice()),
+            (3000, b"second\0".as_slice()),
+            (5000, b"\0".as_slice()),
+        ] {
+            send(&mut board, 0, &[0xff, 0xff, 0, 2]);
+            board.advance(step);
+            assert_eq!(usize::from(board.status(1)), expected.len());
+            assert_eq!(
+                &board.ram.bytes()[BUFFERS[1]..BUFFERS[1] + expected.len()],
+                expected
+            );
+            board.set_status(1, 0);
+            board.advance(step + 1000);
+        }
+    }
 
-        send(&mut board, 0, &[0xff, 0xff, 0, 2]);
-        board.advance(3000);
-        assert_eq!(board.status(1), 7);
-        assert_eq!(&board.ram.bytes()[BUFFERS[1]..BUFFERS[1] + 7], b"second\0");
-        board.set_status(1, 0);
-        board.advance(4000);
-
-        send(&mut board, 0, &[0xff, 0xff, 0, 2]);
-        board.advance(5000);
-        assert_eq!(board.status(1), 1);
-        assert_eq!(board.ram.bytes()[BUFFERS[1]], 0);
-        board.set_status(1, 0);
-        board.advance(6000);
+    #[test]
+    fn attached_host_files_serve_sequential_files() {
+        let (mut board, _) = started();
+        let files_id = MemId {
+            path: [6, 1, 0, 0],
+            key: 18,
+        };
+        let initial = HostFileImage::from_entries(&[("seed.txt", b"hello skunk".as_slice())])
+            .expect("valid seed");
+        board.attach_host_files(files_id, &initial);
 
         // Open preloaded file (path prefix stripped per Skunkboard spec) and read sequentially.
         let mut open = vec![0xff, 0xff, 0, 4];
         open.extend_from_slice(b"C:\\tmp/seed.txt\0");
         send(&mut board, 0, &open);
-        board.advance(7000);
+        board.advance(1000);
 
-        send(&mut board, 0, &[0xff, 0xff, 0, 6]);
-        board.set_status(0, 5);
-        board.advance(8000);
-        assert_eq!(board.status(1), 5);
-        assert_eq!(&board.ram.bytes()[BUFFERS[1]..BUFFERS[1] + 5], b"hello");
-        board.set_status(1, 0);
-        board.advance(9000);
-
-        send(&mut board, 0, &[0xff, 0xff, 0, 6]);
-        board.set_status(0, 16);
-        board.advance(10_000);
-        assert_eq!(board.status(1), 6);
-        assert_eq!(&board.ram.bytes()[BUFFERS[1]..BUFFERS[1] + 6], b" skunk");
-        board.set_status(1, 0);
-        board.advance(11_000);
+        for (step, want, expected) in [
+            (2000, 5_u16, b"hello".as_slice()),
+            (4000, 16_u16, b" skunk".as_slice()),
+        ] {
+            send(&mut board, 0, &[0xff, 0xff, 0, 6]);
+            board.set_status(0, want);
+            board.advance(step);
+            assert_eq!(usize::from(board.status(1)), expected.len());
+            assert_eq!(
+                &board.ram.bytes()[BUFFERS[1]..BUFFERS[1] + expected.len()],
+                expected
+            );
+            board.set_status(1, 0);
+            board.advance(step + 1000);
+        }
 
         // Create and write a new file, then close and export.
         let mut create = vec![0xff, 0xff, 0, 3];
         create.extend_from_slice(b"out.bin\0");
         send(&mut board, 0, &create);
-        board.advance(12_000);
+        board.advance(6000);
 
-        let mut write = vec![0xff, 0xff, 0, 5];
-        write.extend_from_slice(b"abc");
-        send(&mut board, 0, &write);
-        board.advance(13_000);
-
-        let mut write2 = vec![0xff, 0xff, 0, 5];
-        write2.extend_from_slice(b"123");
-        send(&mut board, 0, &write2);
-        board.advance(14_000);
+        for (step, chunk) in [(7000, b"abc".as_slice()), (8000, b"123".as_slice())] {
+            let mut write = vec![0xff, 0xff, 0, 5];
+            write.extend_from_slice(chunk);
+            send(&mut board, 0, &write);
+            board.advance(step);
+        }
 
         send(&mut board, 0, &[0xff, 0xff, 0, 7]);
-        board.advance(15_000);
+        board.advance(9000);
 
         assert!(board.state().file_generation() >= 3);
-        let exported = board.export_files().unwrap();
         assert_eq!(
-            exported,
+            board.export_files().unwrap(),
             vec![
                 (alloc::string::String::from("out.bin"), b"abc123".to_vec()),
                 (
@@ -595,13 +595,13 @@ mod tests {
                 ),
             ]
         );
-        assert!(board.state().valid_at(15_000, 1_000_000));
+        assert!(board.state().valid_at(9000, 1_000_000));
 
         // Traversal/dot name is rejected and leaves no file open.
         let mut bad = vec![0xff, 0xff, 0, 3];
         bad.extend_from_slice(b"..\0");
         send(&mut board, 0, &bad);
-        board.advance(16_000);
+        board.advance(10_000);
         assert_eq!(board.export_files().unwrap().len(), 2);
     }
 }

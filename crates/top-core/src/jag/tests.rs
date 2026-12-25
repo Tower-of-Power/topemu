@@ -970,25 +970,8 @@ fn a_gamedrive_answers_its_link_and_shows_every_bank() {
 }
 
 /// Authored Skunkboard program that prints text, reads a queued host input
-/// line, reads a preloaded file, writes a new file, and survives mid-run
-/// Slot/File savestate restores in both Exact and Play profiles.
-#[test]
-fn skunkboard_host_files_and_input_work_across_profiles_and_saves() {
-    use super::{ExecutionProfile, HostFileImage};
-
-    #[derive(Default)]
-    struct Text(Vec<u8>);
-    impl top_bus::av::FrameSink for Text {
-        fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
-        fn debug_log(&mut self, _: u64, _: Option<u8>, text: &[u8]) {
-            self.0.extend_from_slice(text);
-        }
-    }
-    struct Silent;
-    impl top_bus::av::AudioSink for Silent {
-        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
-    }
-
+/// line, reads a preloaded file, and creates/writes a new file.
+fn skunkboard_files_firmware() -> Firmware {
     let mut code = Vec::new();
     let store = |code: &mut Vec<u8>, writes: &[(u32, u16)]| {
         for (addr, value) in writes {
@@ -1009,6 +992,14 @@ fn skunkboard_host_files_and_input_work_across_profiles_and_saves() {
         code.extend_from_slice(&0x0080_0000_u32.to_be_bytes());
         code.extend_from_slice(&[0x66, 0xee]); // BNE to the address write
     };
+    let send_block = |code: &mut Vec<u8>, words: &[u16], len: u16| {
+        wait(code, 0x27ea, 0xffff);
+        store(code, &[(0x00c0_0000, 0x1800)]);
+        for &word in words {
+            store(code, &[(0x0080_0000, word)]);
+        }
+        store(code, &[(0x00c0_0000, 0x27ea), (0x0080_0000, len)]);
+    };
 
     // Configure memory map and release Skunkboard controller into HPI mode.
     store(
@@ -1021,62 +1012,20 @@ fn skunkboard_host_files_and_input_work_across_profiles_and_saves() {
         ],
     );
     // 1. Print "SKUNK\0".
-    wait(&mut code, 0x27ea, 0xffff);
-    store(
-        &mut code,
-        &[
-            (0x00c0_0000, 0x1800),
-            (0x0080_0000, 0x534b),
-            (0x0080_0000, 0x554e),
-            (0x0080_0000, 0x4b00),
-            (0x00c0_0000, 0x27ea),
-            (0x0080_0000, 6),
-        ],
-    );
+    send_block(&mut code, &[0x534b, 0x554e, 0x4b00], 6);
     // 2. ReadLine -> expect "GO\0" (length 3) in buffer 1 ($2800).
-    wait(&mut code, 0x27ea, 0xffff);
-    store(
-        &mut code,
-        &[
-            (0x00c0_0000, 0x1800),
-            (0x0080_0000, 0xffff),
-            (0x0080_0000, 2),
-            (0x00c0_0000, 0x27ea),
-            (0x0080_0000, 4),
-        ],
-    );
+    send_block(&mut code, &[0xffff, 2], 4);
     wait(&mut code, 0x37ea, 3);
     store(&mut code, &[(0x00c0_0000, 0x2800)]);
     copy(&mut code, 0x0080_0000, 0x0000_1000);
     store(&mut code, &[(0x00c0_0000, 0x37ea), (0x0080_0000, 0)]);
     // 3. Open "seed.txt" and read 4 bytes ("JAG!") into $1002..$1006.
-    wait(&mut code, 0x27ea, 0xffff);
-    store(
+    send_block(
         &mut code,
-        &[
-            (0x00c0_0000, 0x1800),
-            (0x0080_0000, 0xffff),
-            (0x0080_0000, 4),
-            (0x0080_0000, 0x7365), // "se"
-            (0x0080_0000, 0x6564), // "ed"
-            (0x0080_0000, 0x2e74), // ".t"
-            (0x0080_0000, 0x7874), // "xt"
-            (0x0080_0000, 0x0000),
-            (0x00c0_0000, 0x27ea),
-            (0x0080_0000, 13),
-        ],
+        &[0xffff, 4, 0x7365, 0x6564, 0x2e74, 0x7874, 0x0000],
+        13,
     );
-    wait(&mut code, 0x27ea, 0xffff);
-    store(
-        &mut code,
-        &[
-            (0x00c0_0000, 0x1800),
-            (0x0080_0000, 0xffff),
-            (0x0080_0000, 6),
-            (0x00c0_0000, 0x27ea),
-            (0x0080_0000, 4),
-        ],
-    );
+    send_block(&mut code, &[0xffff, 6], 4);
     wait(&mut code, 0x37ea, 4);
     store(&mut code, &[(0x00c0_0000, 0x2800)]);
     copy(&mut code, 0x0080_0000, 0x0000_1002);
@@ -1084,44 +1033,9 @@ fn skunkboard_host_files_and_input_work_across_profiles_and_saves() {
     copy(&mut code, 0x0080_0000, 0x0000_1004);
     store(&mut code, &[(0x00c0_0000, 0x37ea), (0x0080_0000, 0)]);
     // 4. Create "out.txt", write "OK", close, mark $1006 = $600D, spin.
-    wait(&mut code, 0x27ea, 0xffff);
-    store(
-        &mut code,
-        &[
-            (0x00c0_0000, 0x1800),
-            (0x0080_0000, 0xffff),
-            (0x0080_0000, 3),
-            (0x0080_0000, 0x6f75), // "ou"
-            (0x0080_0000, 0x742e), // "t."
-            (0x0080_0000, 0x7478), // "tx"
-            (0x0080_0000, 0x7400), // "t\0"
-            (0x00c0_0000, 0x27ea),
-            (0x0080_0000, 12),
-        ],
-    );
-    wait(&mut code, 0x27ea, 0xffff);
-    store(
-        &mut code,
-        &[
-            (0x00c0_0000, 0x1800),
-            (0x0080_0000, 0xffff),
-            (0x0080_0000, 5),
-            (0x0080_0000, 0x4f4b), // "OK"
-            (0x00c0_0000, 0x27ea),
-            (0x0080_0000, 6),
-        ],
-    );
-    wait(&mut code, 0x27ea, 0xffff);
-    store(
-        &mut code,
-        &[
-            (0x00c0_0000, 0x1800),
-            (0x0080_0000, 0xffff),
-            (0x0080_0000, 7),
-            (0x00c0_0000, 0x27ea),
-            (0x0080_0000, 4),
-        ],
-    );
+    send_block(&mut code, &[0xffff, 3, 0x6f75, 0x742e, 0x7478, 0x7400], 12);
+    send_block(&mut code, &[0xffff, 5, 0x4f4b], 6);
+    send_block(&mut code, &[0xffff, 7], 4);
     wait(&mut code, 0x27ea, 0xffff);
     store(&mut code, &[(0x0000_1006, 0x600d)]);
     code.extend_from_slice(&[0x60, 0xfe]);
@@ -1130,7 +1044,27 @@ fn skunkboard_host_files_and_input_work_across_profiles_and_saves() {
     let mut rom = firmware.console.bytes.to_vec();
     rom[0x100..0x100 + code.len()].copy_from_slice(&code);
     firmware.console = Image::new(&rom);
+    firmware
+}
 
+#[test]
+fn skunkboard_host_files_and_input_work_across_profiles_and_saves() {
+    use super::{ExecutionProfile, HostFileImage};
+
+    #[derive(Default)]
+    struct Text(Vec<u8>);
+    impl top_bus::av::FrameSink for Text {
+        fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
+        fn debug_log(&mut self, _: u64, _: Option<u8>, text: &[u8]) {
+            self.0.extend_from_slice(text);
+        }
+    }
+    struct Silent;
+    impl top_bus::av::AudioSink for Silent {
+        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
+    }
+
+    let firmware = skunkboard_files_firmware();
     let initial = HostFileImage::from_entries(&[("seed.txt", b"JAG!".as_slice())]).unwrap();
     let start = |with_files: bool, execution| {
         let board = super::Cartridge::skunkboard(&[0; 0x2000]).unwrap();
@@ -1197,25 +1131,8 @@ fn skunkboard_host_files_and_input_work_across_profiles_and_saves() {
 }
 
 /// Authored GameDrive program that prints text via GDBIOS 26, reads a
-/// preloaded file, creates and writes a new file, reads back its contents,
-/// and survives Slot/File savestate restores in both Exact and Play profiles.
-#[test]
-fn gamedrive_host_files_and_text_work_across_profiles_and_saves() {
-    use super::{ExecutionProfile, HostFileImage};
-
-    #[derive(Default)]
-    struct Text(Vec<u8>);
-    impl top_bus::av::FrameSink for Text {
-        fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
-        fn debug_log(&mut self, _: u64, _: Option<u8>, text: &[u8]) {
-            self.0.extend_from_slice(text);
-        }
-    }
-    struct Silent;
-    impl top_bus::av::AudioSink for Silent {
-        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
-    }
-
+/// preloaded file, creates and writes a new file, and reads it back.
+fn gamedrive_files_firmware() -> Firmware {
     let store = |code: &mut Vec<u8>, addr: u32, value: u16| {
         code.extend_from_slice(&[0x33, 0xfc]);
         code.extend_from_slice(&value.to_be_bytes());
@@ -1246,26 +1163,20 @@ fn gamedrive_host_files_and_text_work_across_profiles_and_saves() {
     let mut code = Vec::new();
     store(&mut code, 0x00f0_0000, 0x001b);
     store(&mut code, 0x00f0_0002, 0x100c);
-    // 1. Print "GD-OK" via GDBIOS 26.
     move_a0(&mut code, 0x00e0_0800);
     jsr_gdbios(&mut code, 26);
-    // 2. Check card present (fn 9) -> store D0 at $1000.
     jsr_gdbios(&mut code, 9);
     code.extend_from_slice(&[0x23, 0xc0, 0x00, 0x00, 0x10, 0x00]); // MOVE.L D0,$1000
-    // 3. Open "sub/in.txt" for read (mode 1), handle -> D2 (expected 0).
     move_a0(&mut code, 0x00e0_0810);
     move_d0(&mut code, 1);
     jsr_gdbios(&mut code, 10);
     code.extend_from_slice(&[0x24, 0x00]); // MOVE.L D0,D2
-    // Read 4 bytes into $1010.
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
     move_a0(&mut code, 0x0000_1010);
     move_d1(&mut code, 4);
     jsr_gdbios(&mut code, 13);
-    // Close handle D2.
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
     jsr_gdbios(&mut code, 11);
-    // 4. Create "sub/out.bin" (mode 2 | 8 = 10), write "DATA" (4 bytes), close.
     move_a0(&mut code, 0x00e0_0820);
     move_d0(&mut code, 0x0a);
     jsr_gdbios(&mut code, 10);
@@ -1276,7 +1187,6 @@ fn gamedrive_host_files_and_text_work_across_profiles_and_saves() {
     jsr_gdbios(&mut code, 14);
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
     jsr_gdbios(&mut code, 11);
-    // 5. Re-open "sub/out.bin" (mode 1), seek to +1, read 3 bytes into $1014, close.
     move_a0(&mut code, 0x00e0_0820);
     move_d0(&mut code, 1);
     jsr_gdbios(&mut code, 10);
@@ -1290,7 +1200,6 @@ fn gamedrive_host_files_and_text_work_across_profiles_and_saves() {
     jsr_gdbios(&mut code, 13);
     code.extend_from_slice(&[0x20, 0x02]); // MOVE.L D2,D0
     jsr_gdbios(&mut code, 11);
-    // Done marker at $1018.
     store(&mut code, 0x0000_1018, 0x600d);
     code.extend_from_slice(&[0x60, 0xfe]);
 
@@ -1304,6 +1213,27 @@ fn gamedrive_host_files_and_text_work_across_profiles_and_saves() {
     let block = top_cart::gamedrive::gdbios::block();
     rom[0x1000..0x1000 + block.len()].copy_from_slice(&block);
     firmware.console = Image::new(&rom);
+    firmware
+}
+
+#[test]
+fn gamedrive_host_files_and_text_work_across_profiles_and_saves() {
+    use super::{ExecutionProfile, HostFileImage};
+
+    #[derive(Default)]
+    struct Text(Vec<u8>);
+    impl top_bus::av::FrameSink for Text {
+        fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
+        fn debug_log(&mut self, _: u64, _: Option<u8>, text: &[u8]) {
+            self.0.extend_from_slice(text);
+        }
+    }
+    struct Silent;
+    impl top_bus::av::AudioSink for Silent {
+        fn push(&mut self, _: top_bus::av::PcmBatch<'_>) {}
+    }
+
+    let firmware = gamedrive_files_firmware();
 
     let initial = HostFileImage::from_entries(&[("sub/in.txt", b"CARD".as_slice())]).unwrap();
     let image = vec![0; 0x2000];

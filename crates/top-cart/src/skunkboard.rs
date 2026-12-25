@@ -441,13 +441,7 @@ impl State {
         let files_ok = self.files.valid()
             && usize::from(self.input_head) < MAX_INPUT_LINES
             && usize::from(self.input_count) <= MAX_INPUT_LINES
-            && if !self.files.attached {
-                self.open_slot == console::NO_FILE
-                    && !self.open_write
-                    && self.open_pos == 0
-                    && self.input_head == 0
-                    && self.input_count == 0
-            } else {
+            && if self.files.attached {
                 self.poll.is_some()
                     && if self.open_slot == console::NO_FILE {
                         !self.open_write && self.open_pos == 0
@@ -455,6 +449,12 @@ impl State {
                         self.open_slot < self.files.file_count
                             && (self.open_pos as usize) <= DATA_LEN
                     }
+            } else {
+                self.open_slot == console::NO_FILE
+                    && !self.open_write
+                    && self.open_pos == 0
+                    && self.input_head == 0
+                    && self.input_count == 0
             };
         timed
             && polled

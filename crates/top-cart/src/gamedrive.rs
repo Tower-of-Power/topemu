@@ -356,7 +356,14 @@ impl State {
             && self.info_pos <= self.info_len
             && usize::from(self.info_len) <= gdbios::LONG_INFO_LEN
             && (usize::from(self.name_len) <= MAX_NAME_LEN || self.name_len == u8::MAX)
-            && if !self.files.attached {
+            && if self.files.attached {
+                self.handles.iter().all(|h| match h.kind {
+                    0 => h.slot == 0 && h.mode == 0 && h.pos == 0,
+                    1 => h.slot < self.files.file_count && (h.pos as usize) <= DATA_LEN,
+                    2 => usize::from(h.slot) <= MAX_NAME_LEN && (h.pos as usize) <= MAX_FILES,
+                    _ => false,
+                })
+            } else {
                 self.name_len == 0
                     && self.xfer_kind == 0
                     && self.xfer_handle == 0
@@ -367,13 +374,6 @@ impl State {
                         .handles
                         .iter()
                         .all(|h| h.kind == 0 && h.slot == 0 && h.mode == 0 && h.pos == 0)
-            } else {
-                self.handles.iter().all(|h| match h.kind {
-                    0 => h.slot == 0 && h.mode == 0 && h.pos == 0,
-                    1 => h.slot < self.files.file_count && (h.pos as usize) <= DATA_LEN,
-                    2 => usize::from(h.slot) <= MAX_NAME_LEN && (h.pos as usize) <= MAX_FILES,
-                    _ => false,
-                })
             };
         self.pages.iter().all(|&bank| bank < 16)
             && self.control & !(SELECT | REQUEST) == 0

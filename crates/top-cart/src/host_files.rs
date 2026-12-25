@@ -317,12 +317,7 @@ impl HostFiles {
     }
 
     pub(crate) fn find(&self, state: &HostFilesState, path: &str) -> Option<u8> {
-        for slot in 0..state.file_count {
-            if self.entry(slot).is_some_and(|e| e.name == path) {
-                return Some(slot);
-            }
-        }
-        None
+        (0..state.file_count).find(|&slot| self.entry(slot).is_some_and(|e| e.name == path))
     }
 
     /// Create a brand-new empty file; returns `None` if it already exists or
