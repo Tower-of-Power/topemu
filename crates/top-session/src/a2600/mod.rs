@@ -35,13 +35,14 @@ use top_core::{
     av::{self, Field, FieldWriter, PixelCode, SourceLine, SourceSpan},
 };
 use top_host_api::{
-    AddressSpace, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, Effect,
-    EffectKind, EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef,
-    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
-    MemoryMap, Message, MessageLevel, MessageTarget, MessageType, OptionCategory, OptionDef,
-    OptionSet, OptionValue, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
-    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
-    StateToken, TapeKey, TapeStatus, Time, VideoOut,
+    AddressSpace, AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError,
+    DeviceControls, DeviceInput, DevicePath, Effect, EffectKind, EnhancementClass, EventError,
+    ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, Message, MessageLevel,
+    MessageTarget, MessageType, OptionCategory, OptionDef, OptionSet, OptionValue, PixelFormat,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId,
+    StateContext, StateError, StateSink, StateSource, StateToken, TapeKey, TapeStatus, Time,
+    VideoOut,
 };
 use top_state::{HashCache, Scratch, StateHash};
 
@@ -56,6 +57,7 @@ use crate::{
 mod chips;
 #[cfg(test)]
 mod chips_tests;
+mod controls;
 mod debug;
 mod launch;
 mod present;
@@ -65,6 +67,7 @@ mod source;
 mod tests;
 mod timeline;
 
+pub use controls::A2600_PADDLE_PAIR;
 pub use launch::{A2600Facts, a2600_settings};
 use present::{AutoCrop, Grid, Phosphor, Picture, WIDTH};
 pub use present::{Crop, Layout, Persistence, Window};
@@ -386,6 +389,8 @@ pub struct A2600Session {
     /// attach when it runs, but a sample queued behind it must already be for
     /// the new device.
     pending_attach: Option<(u64, [Controller; 2])>,
+    /// The jacks whose paddles have a place from the host or from a state.
+    paddles_placed: [bool; 2],
     cheats_active: bool,
     cheats: top_cheats::Patches,
     /// Rules and steps of the debugger.
@@ -526,6 +531,7 @@ impl A2600Session {
             claim: None,
             cold_boot_invalidated: false,
             pending_attach: None,
+            paddles_placed: [false; 2],
             cheats_active: settings.patched_rom,
             cheats: top_cheats::Patches::new(),
             debug: Box::new(crate::debug::a2600::A2600Debugger::new()),
@@ -908,6 +914,7 @@ impl A2600Session {
         self.partial = None;
         self.debug.timeline_changed(self.system.cut());
         self.pending_attach = None;
+        self.paddles_placed = [true; 2];
         self.digests = None;
         self.last_field = None;
         self.shown.info = None;
@@ -1500,9 +1507,10 @@ impl CoreSession for A2600Session {
         let at = ev.at.unwrap_or_else(|| self.cut());
         let stamped = HostEvent {
             at: Some(at),
-            kind: ev.kind.clone(),
+            kind: self.older_event(ev.at, &ev.kind)?,
         };
         submit_a2600_input(&mut self.system, &stamped)?;
+        self.note_paddles(&stamped.kind);
         if let HostEventKind::AtariAttach { port, device } = stamped.kind
             && stamped.at == Some(self.system.cut())
             && let Some(controller) = Controller::from_code(device)
@@ -1765,6 +1773,14 @@ impl PortSet for A2600Session {
         let controllers = self.controllers();
         let port = usize::try_from(port).ok()?;
         controllers.get(port).map(|c| u32::from(c.code()))
+    }
+
+    fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        self.paddle_jack(path).map(|_| &A2600_PADDLE_PAIR)
+    }
+
+    fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
+        self.paddle_state(path)
     }
 
     /// Plug a device in at the current cut. The attach is a timestamped,

@@ -30,11 +30,12 @@ use top_session::NEOGEO_FIXED_CLOCK;
 
 use crate::{
     config::Config,
-    input::{Declares, HostSource},
+    input::{Binding, Declares, HostSource},
     launch::{gb, gba},
     ngp_desktop, save_names, snes,
 };
 
+mod a2600;
 mod a5200;
 mod a8;
 mod channelf;
@@ -52,6 +53,7 @@ pub(crate) use vb::SAVES as VB_SAVES;
 
 /// The families that answer here. The others keep the mapping page they have.
 pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
+    (Family::Atari2600, &a2600::Atari2600),
     (Family::Atari5200, &a5200::Atari5200),
     (Family::Atari8Bit, &a8::Atari8Bit),
     (Family::Channelf, &channelf::Channelf),
@@ -77,12 +79,15 @@ pub trait FamilyRuntime: Sync {
     }
 
     /// Defaults that a family preserves from its earlier desktop controls.
+    /// `older` is the player's table of those controls. A device can follow its
+    /// rows until the player sets one of its own (ADR-0065 §5).
     fn control_defaults(
         &self,
         _path: DevicePath,
         _device: &DeviceControls,
         _control: &ControlSpec,
         _first_of_kind: bool,
+        _older: &[Binding],
     ) -> Option<Vec<HostSource>> {
         None
     }

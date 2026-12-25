@@ -23,7 +23,7 @@ use top_i18n::t;
 use crate::design::{self, Button, DARK, Dialog, radius, space, stroke, text};
 
 /// The range of the sensitivity, in percent.
-const SENSITIVITY: std::ops::RangeInclusive<u16> = 10..=400;
+const SENSITIVITY: std::ops::RangeInclusive<u32> = 10..=400;
 /// The range of the dead zone, in percent of the travel.
 const DEAD_ZONE: std::ops::RangeInclusive<u8> = 0..=90;
 /// The height of the bar.
@@ -42,7 +42,7 @@ pub struct AdjustModel<'a> {
     pub one_way: bool,
     /// The control's own stick is away from its rest.
     pub moving: bool,
-    pub sensitivity: u16,
+    pub sensitivity: u32,
     /// `None` when no stick or trigger drives the control.
     pub dead_zone: Option<u8>,
     /// Whether the stick turns the control. `None` when there is no choice.
@@ -56,7 +56,7 @@ pub struct AdjustModel<'a> {
 /// What the player asked for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdjustAction {
-    Sensitivity(u16),
+    Sensitivity(u32),
     DeadZone(u8),
     Turn(bool),
     Reverse,
@@ -68,7 +68,7 @@ pub enum AdjustAction {
 /// The dialog's own state: the sliders that the pointer holds.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Adjust {
-    sensitivity: Option<u16>,
+    sensitivity: Option<u32>,
     dead_zone: Option<u8>,
 }
 

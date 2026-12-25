@@ -32,11 +32,11 @@ use super::{
 pub const A5200_JACKS: u8 = 4;
 
 /// Percent for a mouse count that moves the stick by two of its 256 places.
-const MOUSE_STICK: u16 = 200;
+const MOUSE_STICK: u32 = 200;
 /// Percent for a mouse count that rolls the ball by four counts.
-const MOUSE_BALL: u16 = 36;
+const MOUSE_BALL: u32 = 36;
 /// Percent for a held direction that rolls the ball by 40 counts in a field.
-const KEY_BALL: u16 = 53;
+const KEY_BALL: u32 = 53;
 
 /// How the host steers the stick of a jack.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -121,7 +121,7 @@ fn directions(
     pad: &[Binding],
     jack: u8,
     axis: Axis,
-    sensitivity: u16,
+    sensitivity: u32,
 ) -> impl Iterator<Item = HostSource> {
     let (low, high) = match axis {
         Axis::X => (Button::Left, Button::Right),

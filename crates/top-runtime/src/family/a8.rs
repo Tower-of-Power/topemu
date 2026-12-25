@@ -64,6 +64,7 @@ impl FamilyRuntime for Atari8Bit {
         device: &DeviceControls,
         control: &ControlSpec,
         first_of_kind: bool,
+        _older: &[Binding],
     ) -> Option<Vec<HostSource>> {
         use Button::{A, B, Down, Left, Right, Select, Start, Up, X};
 
@@ -164,7 +165,7 @@ mod tests {
                 continue;
             }
             let row = Atari8Bit
-                .control_defaults(DevicePath::port(0), &PADDLES, control, true)
+                .control_defaults(DevicePath::port(0), &PADDLES, control, true, &[])
                 .unwrap();
             assert_eq!(row.len(), 3, "the pad, the keys and the mouse");
             for source in row {

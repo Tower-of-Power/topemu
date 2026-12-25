@@ -49,7 +49,7 @@ use top_host_api::{
 };
 
 use super::{
-    Button, Control, ControlChange, HOST_BUTTONS, Input, Layout, Port, STICK_DEAD_ZONE,
+    Binding, Button, Control, ControlChange, HOST_BUTTONS, Input, Layout, Port, STICK_DEAD_ZONE,
     StickCalibration, Sticks, Triggers, apply_change, calibration::PADS,
 };
 use crate::HostPointer;
@@ -138,7 +138,7 @@ pub struct AxisBinding {
     pub dead_zone: u8,
     /// Percent; 100 is the declared scale.
     #[serde(default = "sensitivity")]
-    pub sensitivity: u16,
+    pub sensitivity: u32,
     /// A stick turns the control instead of placing it.
     #[serde(default)]
     pub turn: bool,
@@ -157,7 +157,7 @@ const fn dead_zone() -> u8 {
     STICK_DEAD_ZONE
 }
 
-const fn sensitivity() -> u16 {
+const fn sensitivity() -> u32 {
     100
 }
 
@@ -535,13 +535,57 @@ fn first_of_kind(devices: &[Declared], device: &Declared) -> bool {
         .is_some_and(|first| first.path == device.path)
 }
 
-/// The default sources of every control, in declaration order.
+/// What the rows of an older binding table give one control of the device in
+/// `port`: a pair for each two controls that push its axis to one end and the
+/// other. Every pair is `like` this one. It is for the defaults of a device
+/// whose family still has such a table (ADR-0065 §5).
+pub(crate) fn older_pairs(
+    older: &[Binding],
+    port: u32,
+    [low, high]: [Button; 2],
+    like: AxisBinding,
+) -> Vec<HostSource> {
+    let mut pairs = Vec::new();
+    for pads in [true, false] {
+        let mut ends = [low, high].map(|button| {
+            older_controls(older, port, button)
+                .filter(move |control| matches!(control, Control::Gamepad(..)) == pads)
+        });
+        loop {
+            let [low, high] = ends.each_mut().map(Iterator::next);
+            if low.is_none() && high.is_none() {
+                break;
+            }
+            pairs.push(HostSource::Axis(AxisBinding {
+                source: AxisSource::Controls { low, high },
+                ..like
+            }));
+        }
+    }
+    pairs
+}
+
+/// The controls that an older binding table has for one button of `port`.
+pub(crate) fn older_controls(
+    older: &[Binding],
+    port: u32,
+    button: Button,
+) -> impl Iterator<Item = Control> {
+    older
+        .iter()
+        .filter(move |row| row.port as u32 == port && row.button == button)
+        .map(|row| row.control)
+}
+
+/// The default sources of every control, in declaration order. `older` is the
+/// older binding table of the family, for a device that still follows it.
 fn defaults(
     path: DevicePath,
     controls: &DeviceControls,
     keys: Option<&DeviceKeys>,
     player: u8,
     first: bool,
+    older: &[Binding],
 ) -> Vec<Vec<HostSource>> {
     let mut seat = Seat::new(controls, keys, player);
     let left_stick = controls
@@ -554,10 +598,9 @@ fn defaults(
         .controls
         .iter()
         .map(|control| {
-            if let Some(row) = crate::family::FAMILIES
-                .iter()
-                .find_map(|(_, family)| family.control_defaults(path, controls, control, first))
-            {
+            if let Some(row) = crate::family::FAMILIES.iter().find_map(|(_, family)| {
+                family.control_defaults(path, controls, control, first, older)
+            }) {
                 return row;
             }
             let mut row = Vec::new();
@@ -902,8 +945,20 @@ impl Device {
             && self.player == player
     }
 
-    fn bind(&mut self, bindings: &DeclaredBindings) {
-        let defaults = defaults(self.path, self.controls, self.keys, self.player, self.first);
+    fn defaults(&self, older: &[Binding]) -> Vec<Vec<HostSource>> {
+        let Self {
+            path,
+            controls,
+            keys,
+            player,
+            first,
+            ..
+        } = *self;
+        defaults(path, controls, keys, player, first, older)
+    }
+
+    fn bind(&mut self, bindings: &DeclaredBindings, older: &[Binding]) {
+        let defaults = self.defaults(older);
         self.lines = self
             .controls
             .controls
@@ -1190,6 +1245,8 @@ pub(super) struct State {
     devices: Vec<Device>,
     keys: keys::State,
     bindings: DeclaredBindings,
+    /// The older binding table, which some defaults follow.
+    older: Vec<Binding>,
     /// Set for one sample, when a device has a probe.
     probe: Option<Probe>,
     controllers: Controllers,
@@ -1239,9 +1296,23 @@ impl State {
         if self.bindings != *bindings {
             self.bindings.clone_from(bindings);
             for device in &mut self.devices {
-                device.bind(&self.bindings);
+                device.bind(&self.bindings, &self.older);
             }
             self.keys.bind(&self.bindings);
+        }
+    }
+
+    /// Follow the older binding table. Only a device whose defaults come from it
+    /// is bound again.
+    pub(super) fn follow(&mut self, older: &[Binding]) {
+        if self.older == older {
+            return;
+        }
+        let old = std::mem::replace(&mut self.older, older.to_vec());
+        for device in &mut self.devices {
+            if device.defaults(&old) != device.defaults(&self.older) {
+                device.bind(&self.bindings, &self.older);
+            }
         }
     }
 
@@ -1308,7 +1379,7 @@ impl State {
                 self.devices.push(known.unwrap_or_else(|| {
                     let mut device =
                         Device::new(seen, controls, player, first_of_kind(devices, seen));
-                    device.bind(&self.bindings);
+                    device.bind(&self.bindings, &self.older);
                     device
                 }));
             }
@@ -1316,23 +1387,10 @@ impl State {
         for (device, (seen, ..)) in self.devices.iter_mut().zip(seen) {
             let first = first_of_kind(devices, seen);
             if first != device.first {
-                let old = defaults(
-                    device.path,
-                    device.controls,
-                    device.keys,
-                    device.player,
-                    device.first,
-                );
-                let new = defaults(
-                    device.path,
-                    device.controls,
-                    device.keys,
-                    device.player,
-                    first,
-                );
+                let old = device.defaults(&self.older);
                 device.first = first;
-                if old != new {
-                    device.bind(&self.bindings);
+                if old != device.defaults(&self.older) {
+                    device.bind(&self.bindings, &self.older);
                 }
             }
             if device.stale {

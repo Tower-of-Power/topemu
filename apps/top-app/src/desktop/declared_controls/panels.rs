@@ -219,7 +219,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             &stored(&self.config.settings, scope.game.as_deref()),
             section.port.path,
             controls,
-            &Self::declared_defaults(&self.declared_sections(scope), section),
+            &Self::declared_defaults(&scope.older[1], &self.declared_sections(scope), section),
         )
     }
 
@@ -379,7 +379,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .iter()
             .filter_map(|&section| {
                 let controls = section.device().controls?;
-                let defaults = Self::declared_defaults(&sections, section);
+                let defaults = Self::declared_defaults(&scope.older[1], &sections, section);
                 let path = section.port.path;
                 Some((path, sources(&rows, path, controls, &defaults)))
             })

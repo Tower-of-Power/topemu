@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Axis, AxisBinding, AxisSource, Button, Control, ControlKind, Controllers, Declared,
+    Axis, AxisBinding, AxisSource, Binding, Button, Control, ControlKind, Controllers, Declared,
     DeclaredBindings, DeviceControls, DevicePath, Host, HostSource, Probe, Reading, Rest, Side,
     Sticks, Triggers, defaults, first_of_kind, players,
 };
@@ -136,11 +136,13 @@ pub fn default_key_sources(
 }
 
 /// The default sources of each control of the device at `path`, when `plugged`
-/// are the devices of the machine. Empty for a path that declares no controls.
+/// are the devices of the machine and `older` is the family's older binding
+/// table. Empty for a path that declares no controls.
 #[must_use]
 pub fn default_sources(
     plugged: &[(DevicePath, &DeviceDecl)],
     path: DevicePath,
+    older: &[Binding],
 ) -> Vec<Vec<HostSource>> {
     let devices = found(plugged);
     devices
@@ -154,6 +156,7 @@ pub fn default_sources(
                 device.keys,
                 player,
                 first_of_kind(&devices, device),
+                older,
             ))
         })
         .unwrap_or_default()
@@ -342,7 +345,7 @@ pub struct Adjustment {
     /// Percent of travel.
     pub dead_zone: u8,
     /// Percent; 100 is the declared scale.
-    pub sensitivity: u16,
+    pub sensitivity: u32,
     /// A stick turns the control instead of placing it.
     pub turn: bool,
 }
@@ -409,19 +412,21 @@ fn pairs(row: &mut [HostSource]) {
 /// every source. The sensitivity is that of [`adjustment`], and the other
 /// sources keep their ratio to it.
 pub fn adjust(row: &mut [HostSource], to: Adjustment) {
-    let from = u32::from(adjustment(row).sensitivity);
+    let from = adjustment(row).sensitivity;
     if to.sensitivity != 100 {
         pairs(row);
     }
     for source in row {
         if let HostSource::Axis(binding) = source {
             binding.dead_zone = to.dead_zone;
-            let old = u32::from(binding.sensitivity);
+            let old = binding.sensitivity;
             binding.sensitivity = if from == 0 || old == from {
                 to.sensitivity
             } else {
-                let kept = (old * u32::from(to.sensitivity) + from / 2) / from;
-                u16::try_from(kept).unwrap_or(u16::MAX).max(1)
+                let kept = u64::from(old) * u64::from(to.sensitivity) + u64::from(from / 2);
+                u32::try_from(kept / u64::from(from))
+                    .unwrap_or(u32::MAX)
+                    .max(1)
             };
             binding.turn = to.turn;
         }
