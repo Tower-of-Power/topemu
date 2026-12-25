@@ -70,6 +70,14 @@ impl CaptureGuard {
         self.every
     }
 
+    /// One more slow capture ends the second slow window in a row.
+    #[cfg(test)]
+    pub(crate) fn nearly_slow(&mut self) {
+        self.captures = Self::WINDOW - 1;
+        self.slow = self.captures;
+        self.slow_windows = 1;
+    }
+
     /// A field has ended. Returns whether to capture its cut.
     pub(crate) fn field(&mut self) -> bool {
         self.passed += 1;

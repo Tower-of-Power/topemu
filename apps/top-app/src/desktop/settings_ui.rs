@@ -1160,16 +1160,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
-        // The controllers in an Atari 5200's jacks are read at start; how the
-        // host drives them applies now.
-        if changed_key.starts_with("a5200.port") {
-            if let Some(game) = &mut self.game
-                && game.family == Family::Atari5200
-                && scope.as_ref().is_none_or(|key| key == &game.key)
-            {
-                let sticks = launch::a5200::sticks(&self.config.settings, &game.key);
-                game.core.send(Command::A5200Sticks(sticks))?;
-            }
+        // The controllers in an Atari 5200's jacks are read at start.
+        if launch::a5200::PORT_KEYS.contains(&changed_key.as_str()) {
             return Ok(());
         }
         // What is plugged into the XEGS changes while it runs.

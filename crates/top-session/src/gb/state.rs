@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
+use sha2::{Digest as _, Sha256};
 use top_core::{
     Slot, System,
     gb::{
@@ -64,6 +65,10 @@ pub(super) fn horizon(cut: Time) -> Time {
 impl GbSession {
     /// Hash the canonical machine state at the current cut.
     ///
+    /// The Barcode Boy lies outside the machine's state tree. While one is
+    /// attached, the hash also covers its record, the one that follows the
+    /// machine in a savestate. Without one it is the hash of the machine.
+    ///
     /// # Errors
     /// Refuses unregistered or invalid machine state.
     pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
@@ -71,9 +76,24 @@ impl GbSession {
             .states
             .hash
             .get_or_insert_with(|| self.system.hash_tools().1);
-        self.system
+        let machine = self
+            .system
             .state_hash(&mut self.states.scratch, hash)
-            .map_err(positional_error)
+            .map_err(positional_error)?;
+        if !self.system.gb_barcode_boy_attached() {
+            return Ok(machine);
+        }
+        let mut reader = [0; BARCODE_STATE_LEN];
+        self.system
+            .gb_encode_barcode_boy(&mut reader)
+            .map_err(positional_error)?;
+        let digest = Sha256::new()
+            .chain_update(machine.to_be_bytes())
+            .chain_update(reader)
+            .finalize();
+        Ok(digest[..8]
+            .iter()
+            .fold(0, |hash, &byte| (hash << 8) | StateHash::from(byte)))
     }
 
     /// Take a private checkpoint including the retained A/V prefix.
@@ -213,7 +233,6 @@ impl GbSession {
         self.saves.detach();
         self.rewind = None;
         self.barcode_rewind.clear();
-        self.movie = None;
         self.gate.invalidate_cold_boot();
         self.restored();
     }
@@ -248,7 +267,8 @@ impl GbSession {
         self.rewind.as_ref().map_or((0, 0, false), History::usage)
     }
 
-    /// Offer the newest captured entry for host-side compression.
+    /// Keep the present cut and offer it for host-side compression. The host
+    /// calls this after each field that it wants in the history.
     ///
     /// # Errors
     /// Refuses invalid machine state during snapshot capture.
@@ -301,7 +321,6 @@ impl GbSession {
                 .gb_restore_barcode_boy(&state)
                 .map_err(positional_error)?;
         }
-        self.movie = None;
         self.gate.invalidate_cold_boot();
         self.restored();
         // The restored cart compares its battery data with the last queued image.

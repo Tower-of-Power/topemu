@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Bit-exact Play-mode scheduler fast path for SNES (`SnesAvStage` with `()`,
-//! empty `DebugRequest`, no Super Game Boy, and no external latch).
+//! Bit-exact Play-mode scheduler fast path for SNES (`SnesAvStage` with the `()`
+//! observer, empty `DebugRequest`, no Super Game Boy, and no external latch).
 //!
 //! Combines six semantics-preserving optimizations:
 //! 1. Concrete `DirectVideoSink` scanline run batching (eliminates per-pixel
@@ -27,12 +27,22 @@
 //! CPU segment, and the S-APU meets it there, because the sample takes the mute
 //! state of the S-DSP. A sample or a data byte that the host cannot give ends
 //! the run at the same cut as in the reference loop.
+//!
+//! The performance panel measures this loop, not the reference loop: a field
+//! with profiling hooks runs the same code. A stage opens once per batch, never
+//! per master clock: the S-PPU and the S-DSP at each catch-up, the S-SMP at each
+//! of its cycles, the S-CPU at each segment. The rest is the enclosing
+//! `Scheduler` stage: the master events, DMA, the output mixer, the cartridge
+//! chips, and the few S-CPU cycles that such an event splits. The work counts
+//! are those of the reference loop. Empty hooks erase all of it.
 
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use top_cart::snes::Msu1ReadError;
 use top_time::{SnesTimebase, Time};
 use top_w65c816::{CycleCompletion, CycleKind, Dormant, InterruptLines};
+
+use crate::profile::{Hooks, Stage};
 
 use super::{
     SnesSample,
@@ -85,7 +95,8 @@ struct Msu1Fault {
     settled: bool,
 }
 
-struct PlayBus<'a, 'b, 'w> {
+struct PlayBus<'a, 'b, 'w, H> {
+    hooks: H,
     grid: SnesTimebase,
     audio: AudioClock,
     pal: bool,
@@ -100,9 +111,15 @@ struct PlayBus<'a, 'b, 'w> {
     pcm_stereo: &'a mut Vec<[i16; 2]>,
 }
 
-impl PlayBus<'_, '_, '_> {
+impl<H: Hooks> PlayBus<'_, '_, '_, H> {
     fn catch_up_ppu(&mut self, m: &mut Machine, target_master: u64) {
         if self.ppu_master < target_master {
+            let _ppu = self.hooks.scope(Stage::SnesPpu);
+            // Every line is a whole number of four-clock groups, so one line
+            // start gives the phase of the dots of the whole interval.
+            let dots = |edge: u64| (edge - self.ppu_line_start).div_ceil(4);
+            self.hooks
+                .work(Stage::SnesPpu, dots(target_master) - dots(self.ppu_master));
             m.state.ppu.catch_up_to(
                 &mut self.ppu_raster,
                 &m.ppu_ram,
@@ -124,6 +141,7 @@ impl PlayBus<'_, '_, '_> {
                 m.state.apu,
                 end_apu,
                 &mut output(self.pcm, self.pcm_stereo, &mut m.state.msu1),
+                self.hooks,
             );
             m.state.apu = end_apu;
         }
@@ -150,6 +168,7 @@ impl PlayBus<'_, '_, '_> {
                 self.audio,
                 a_tie,
                 &mut output(self.pcm, self.pcm_stereo, &mut m.state.msu1),
+                self.hooks,
             );
             m.state.apu = a_tie + 1;
             Some(a_tie)
@@ -275,14 +294,16 @@ impl PlayBus<'_, '_, '_> {
             return;
         }
         if m.cart.nec_target(address).is_some() {
+            let _chip = self.hooks.scope(Stage::Scheduler);
             m.catch_up_nec(Time::snes_master(edge));
         } else if cx4_host_window(address) {
+            let _chip = self.hooks.scope(Stage::Scheduler);
             m.catch_up_cx4(Time::snes_master(edge));
         }
     }
 }
 
-impl BusAccess for PlayBus<'_, '_, '_> {
+impl<H: Hooks> BusAccess for PlayBus<'_, '_, '_, H> {
     const WANTS_METADATA: bool = false;
 
     fn read(&mut self, m: &mut Machine, beat: BusBeat) -> u8 {
@@ -515,36 +536,37 @@ impl Machine {
         k
     }
 
-    fn run_cpu_segment(
+    fn run_cpu_segment<H: Hooks>(
         &mut self,
         now: u64,
         target_master: u64,
         pal: bool,
-        bus: &mut PlayBus<'_, '_, '_>,
+        bus: &mut PlayBus<'_, '_, '_, H>,
     ) -> bool {
         let seg_len = self.next_master_event(now, target_master, pal);
         if seg_len == 0 {
             return false;
         }
         let seg_end = now + seg_len;
+        let _cpu = bus.hooks.scope(Stage::SnesCpu);
         match (self.state.sa1.is_some(), self.state.gsu.is_some()) {
             (false, false) if self.state.cx4.is_some() => {
-                self.run_cpu_segment_mode::<CO_CX4>(now, seg_end, pal, bus)
+                self.run_cpu_segment_mode::<CO_CX4, H>(now, seg_end, pal, bus)
             }
-            (false, false) => self.run_cpu_segment_mode::<CO_PLAIN>(now, seg_end, pal, bus),
-            (true, false) => self.run_cpu_segment_mode::<CO_SA1>(now, seg_end, pal, bus),
-            (false, true) => self.run_cpu_segment_mode::<CO_GSU>(now, seg_end, pal, bus),
+            (false, false) => self.run_cpu_segment_mode::<CO_PLAIN, H>(now, seg_end, pal, bus),
+            (true, false) => self.run_cpu_segment_mode::<CO_SA1, H>(now, seg_end, pal, bus),
+            (false, true) => self.run_cpu_segment_mode::<CO_GSU, H>(now, seg_end, pal, bus),
             (true, true) => false,
         }
     }
 
     #[allow(clippy::too_many_lines)]
-    fn run_cpu_segment_mode<const MODE: u8>(
+    fn run_cpu_segment_mode<const MODE: u8, H: Hooks>(
         &mut self,
         now: u64,
         seg_end: u64,
         pal: bool,
-        bus: &mut PlayBus<'_, '_, '_>,
+        bus: &mut PlayBus<'_, '_, '_, H>,
     ) -> bool {
         let m0 = now;
         let h0 = self.state.raster.h;
@@ -610,12 +632,14 @@ impl Machine {
                             && let (Some(sa1), Some(iram)) =
                                 (&mut self.state.sa1, &mut self.sa1_iram)
                         {
+                            let _chip = bus.hooks.scope(Stage::Scheduler);
                             sa1.tick_batch_play(&mut self.cart, iram, co_t, t_strobe + 1, pal);
                             co_t = t_strobe + 1;
                         } else if MODE == CO_GSU
                             && let (Some(gsu), Some(mut chip_bus)) =
                                 (&mut self.state.gsu, self.cart.gsu_bus_mut())
                         {
+                            let _chip = bus.hooks.scope(Stage::Scheduler);
                             gsu.tick_n(&mut chip_bus, t_strobe + 1 - co_t);
                             co_t = t_strobe + 1;
                         }
@@ -641,6 +665,7 @@ impl Machine {
 
             let lines = if MODE == CO_SA1 {
                 if let (Some(sa1), Some(iram)) = (&mut self.state.sa1, &mut self.sa1_iram) {
+                    let _chip = bus.hooks.scope(Stage::Scheduler);
                     sa1.tick_batch_play(&mut self.cart, iram, co_t, t_end + 1, pal);
                 }
                 co_t = t_end + 1;
@@ -649,18 +674,21 @@ impl Machine {
                 if let (Some(gsu), Some(mut chip_bus)) =
                     (&mut self.state.gsu, self.cart.gsu_bus_mut())
                 {
+                    let _chip = bus.hooks.scope(Stage::Scheduler);
                     gsu.tick_n(&mut chip_bus, t_end - co_t);
                 }
                 let pre_lines = self.lines();
                 if let (Some(gsu), Some(mut chip_bus)) =
                     (&mut self.state.gsu, self.cart.gsu_bus_mut())
                 {
+                    let _chip = bus.hooks.scope(Stage::Scheduler);
                     gsu.tick_n(&mut chip_bus, 1);
                 }
                 co_t = t_end + 1;
                 pre_lines
             } else {
                 if MODE == CO_CX4 {
+                    let _chip = bus.hooks.scope(Stage::Scheduler);
                     self.catch_up_cx4(Time::snes_master(t_end));
                 }
                 self.lines()
@@ -744,12 +772,14 @@ impl Machine {
         }
         if MODE == CO_SA1 && co_t < t {
             if let (Some(sa1), Some(iram)) = (&mut self.state.sa1, &mut self.sa1_iram) {
+                let _chip = bus.hooks.scope(Stage::Scheduler);
                 sa1.tick_batch_play(&mut self.cart, iram, co_t, t, pal);
             }
         } else if MODE == CO_GSU
             && co_t < t
             && let (Some(gsu), Some(mut chip_bus)) = (&mut self.state.gsu, self.cart.gsu_bus_mut())
         {
+            let _chip = bus.hooks.scope(Stage::Scheduler);
             gsu.tick_n(&mut chip_bus, t - co_t);
         }
         let final_h = h0 + u16::try_from(t - m0).unwrap_or(0);
@@ -762,19 +792,22 @@ impl Machine {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(super) fn run_play_fast(
+    pub(super) fn run_play_fast<H: Hooks>(
         &mut self,
         target: Time,
         video: &mut DirectVideoSink<'_, '_>,
         pcm: &mut Vec<SnesSample>,
         pcm_stereo: &mut Vec<[i16; 2]>,
+        hooks: H,
     ) -> Result<Time, (Time, Msu1ReadError)> {
         let grid = self.board.clocks();
         let Some((target_master, target_apu)) = grid.frontiers(target) else {
             return Ok(target);
         };
         let pal = self.board.pal();
+        let retired = self.state.retired;
         let mut bus = PlayBus {
+            hooks,
             grid,
             audio: AudioClock::new(self.board),
             pal,
@@ -817,7 +850,7 @@ impl Machine {
                 bus.audio.change(&mut self.state.mixer, at, [0; 2]);
                 let tied_edge = if tied {
                     let a = self.state.apu;
-                    let _ = self.apu.tick(&mut self.state.apu_phase, a, None, ());
+                    let _ = self.apu.tick(&mut self.state.apu_phase, a, None, hooks);
                     self.state.apu = a + 1;
                     Some(a)
                 } else {
@@ -1007,6 +1040,8 @@ impl Machine {
                 &mut output(bus.pcm, bus.pcm_stereo, &mut self.state.msu1),
             );
         }
+        // A segment retires many instructions: count them once.
+        hooks.work(Stage::SnesCpu, self.state.retired.wrapping_sub(retired));
         match fault {
             None => Ok(cut),
             Some(fault) => Err((cut, fault.error)),

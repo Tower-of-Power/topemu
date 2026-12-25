@@ -188,10 +188,10 @@ impl NesSession {
             .map_or(0, |history| history.available(self.cut()))
     }
 
-    pub(super) fn capture_rewind(&mut self) -> Result<(), StateError> {
-        let cut = self.cut();
-        if let Some(history) = self.rewind.as_mut().filter(|h| !h.ends_at(cut)) {
-            history.capture(&mut self.system, None)?;
+    /// Keep the cut at which a run starts, if no cut is kept yet.
+    pub(super) fn open_rewind(&mut self) -> Result<(), StateError> {
+        if self.rewind.as_ref().is_some_and(History::is_empty) {
+            self.capture_rewind_for_worker()?;
         }
         Ok(())
     }
