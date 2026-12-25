@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Waixing VRC4e clone boards with mixed CHR-ROM and 2 KiB CHR-RAM:
+//! Waixing `VRC4e` clone boards with mixed CHR-ROM and 2 KiB CHR-RAM:
 //! iNES mappers `253` and `252`.
 //!
 //! # Used in
 //!
-//! Unlicensed Chinese RPG/strategy localizations on Waixing VRC4e clone PCBs
+//! Unlicensed Chinese RPG/strategy localizations on Waixing `VRC4e` clone PCBs
 //! (`tier2::Tier2Board`, `NESC` version 13 without layout changes).
 //!
 //! # Overview
@@ -25,7 +25,7 @@
 //! $8000–$8FFF  W  PRG bank 0 at $8000–$9FFF (8 KiB)
 //! $9000–$9FFF  W  Nametable mirroring (bits 1..0: 0=V, 1=H, 2=1A, 3=1B)
 //! $A000–$AFFF  W  PRG bank 1 at $A000–$BFFF (8 KiB)
-//! $B000–$EFFF  W  1 KiB CHR banks 0–7 (mask $F00C; VRC4e split low/high nibbles)
+//! $B000–$EFFF  W  1 KiB CHR banks 0–7 (mask $F00C; `VRC4e` split low/high nibbles)
 //!                   slot = ((((addr & $08) | (addr >> 8)) >> 3) + 2) & 7
 //!                   addr & $04 == 0: low nibble (bits 3..0)
 //!                   addr & $04 != 0: high nibble (bits 7..4 of low byte, plus bits 11..8 from value >> 4)
@@ -57,10 +57,10 @@
 //!      by `3` per `M2` cycle and adding `341` on `<= 0`) or direct CPU-cycle
 //!      mode (`control & 4 != 0`), with `enable_after_ack` (`control & 1`).
 //! 5. **Address decode (`single-source` \[1]\[2]\[3]).** Decoding full
-//!    VRC4e windows (`$8000–$8FFF`, `$9000–$9FFF`, `$A000–$AFFF`,
+//!    `VRC4e` windows (`$8000–$8FFF`, `$9000–$9FFF`, `$A000–$AFFF`,
 //!    `$B000–$EFFF` masked `$F00C`, `$F000–$F00C` masked `$F00C`) covers both
 //!    the exact addresses in `Mesen2` (`$8010`, `$9400`, `$A010`) and standard
-//!    VRC4e mirrors (`U-3497`).
+//!    `VRC4e` mirrors (`U-3497`).
 //! 6. **Power-on and reset (`TopEmu policy`).** Registers start at `0`
 //!    (`Vertical` mirroring, `force_chr_rom = false`). Soft console reset
 //!    clears the IRQ counter/prescaler while preserving bank latches,
