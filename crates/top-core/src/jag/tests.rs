@@ -1511,6 +1511,59 @@ fn local_risc_program(variant: Variant, words: &[u16], registers: &[(u8, u32)]) 
     sys
 }
 
+/// The Play schedule keeps a wave table load inside the DSP's batch. The
+/// loaded data and the stop must match the Exact schedule.
+#[test]
+fn play_schedule_loads_the_wave_table_with_exact_data() {
+    const EXPECTED: [u32; 2] = [0x1234_5678, 0x9abc_def1];
+
+    fn run(execution: super::ExecutionProfile) -> ([u32; 2], bool) {
+        let mut fitted = firmware(Profile::default());
+        fitted.console.bytes[0x100..0x102].copy_from_slice(&[0x60, 0xfe]); // BRA.S to itself.
+        fitted.console = Image::new(&fitted.console.bytes);
+        let mut wave = [0_u8; 0x1000];
+        wave[0..4].copy_from_slice(&EXPECTED[0].to_be_bytes());
+        wave[4..8].copy_from_slice(&EXPECTED[1].to_be_bytes());
+        fitted.wave = Image::new(&wave);
+        let mut sys = power_on_with_profile(fitted, None, execution);
+        let period = sys.jag_timebase().system_period().get();
+        let machine = &mut sys.machine.sys;
+        let words: [u16; 4] = [
+            41 << 10 | 1,          // LOAD (r0),r1 from the wave table.
+            2 << 10 | 4 << 5,      // ADDQ #4,r0.
+            41 << 10 | 2,          // LOAD (r0),r2.
+            47 << 10 | 4 << 5 | 3, // STORE r3,(r4), stop the DSP.
+        ];
+        for (index, word) in (0..).zip(words) {
+            mmio(
+                &mut machine.board,
+                &mut machine.bus,
+                Variant::Dsp.sram_base() + 2 * index,
+                word,
+                CycleKind::Write,
+                0,
+            );
+        }
+        let dsp = &mut machine.board.jerry.dsp;
+        for (reg, value) in [(0, 0xf1_d000), (3, 0), (4, 0xf1_a114)] {
+            dsp.set_register(0, reg, value);
+        }
+        assert!(dsp.write_local(Variant::Dsp.control_base() + 0x14, 1));
+        let mut slot = sys.slot();
+        let cut = Time::jag(256 * period);
+        assert_eq!(
+            sys.run_until(&mut Play, cut, &mut slot),
+            RunOutcome::Reached(cut)
+        );
+        let dsp = &sys.machine.sys.board.jerry.dsp;
+        ([dsp.registers(0)[1], dsp.registers(0)[2]], dsp.running())
+    }
+
+    let exact = run(super::ExecutionProfile::Exact);
+    assert_eq!(exact, (EXPECTED, false));
+    assert_eq!(run(super::ExecutionProfile::Play), exact);
+}
+
 fn lockstep_each_system_clock(
     make: fn() -> System<Jag>,
     clocks: u64,

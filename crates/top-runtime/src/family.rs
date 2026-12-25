@@ -25,8 +25,9 @@ use std::{collections::BTreeSet, io, ptr};
 
 use top_content::Family;
 use top_host_api::{
-    DeviceControls, DeviceKeys, DevicePath, OptionDef, PortSet, SaveDecl, SaveId,
-    clock::{ClockChoice, ClockDecl, ClockKind},
+    DeviceControls, DeviceKeys, DevicePath, EnhancementClass, OptionDef, OptionValue, PortSet,
+    SaveDecl, SaveId,
+    clock::{CivilTime, ClockChoice, ClockDecl, ClockKind},
     controls::ControlSpec,
     saves::{SaveForm, SaveOwner},
 };
@@ -225,6 +226,45 @@ pub fn clocks(family: Family) -> &'static [ClockDecl] {
         .iter()
         .find(|(listed, _)| *listed == family)
         .map_or(&[], |(_, clocks)| clocks)
+}
+
+/// The date where the option "fixed" starts the clock of a family.
+#[must_use]
+pub fn fixed_clock(family: Family) -> Option<CivilTime> {
+    clocks(family).iter().find_map(|clock| match clock.kind {
+        ClockKind::Date { fixed } => Some(fixed),
+        ClockKind::Counter => None,
+    })
+}
+
+/// The option under `key` that says how the clock of a family starts, for its
+/// list of options. It acts at the next start (ADR-0069 §8).
+///
+/// # Panics
+/// Panics for a family whose clock has no date to start from.
+#[must_use]
+pub fn clock_start_option(key: &str, family: Family) -> OptionDef {
+    let fixed = fixed_clock(family).expect("a clock with a date").civil();
+    let value = |key: &str, label: String| OptionValue {
+        key: key.into(),
+        label,
+    };
+    OptionDef {
+        key: key.into(),
+        label: "Clock start time".into(),
+        description: "Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.".into(),
+        category: Some("general".into()),
+        values: vec![
+            value("host", "Host time".into()),
+            value(
+                "fixed",
+                format!("Fixed ({:04}-{:02}-{:02})", fixed.year, fixed.month, fixed.day),
+            ),
+        ],
+        default: "host".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
 }
 
 /// The clocks of the families that have no row in [`FAMILIES`] yet. A family
