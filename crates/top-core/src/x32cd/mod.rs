@@ -815,7 +815,7 @@ impl S32xCdFirmware {
 pub type S32xCd = md::TowerOf<S32xUnit, MegaCdUnit>;
 
 // 0x32434401 is reserved for the complete C4b contract.
-const BEHAVIOUR_EPOCH: u32 = 0x3243_440a;
+const BEHAVIOUR_EPOCH: u32 = 0x3243_440b;
 const PROFILE_CONTRACT: &[u8] = b"32X CD; unwired SCI; default X grid; C4.1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -63,7 +63,7 @@ fn writers_program(md: bool) -> ([Box<[u8]>; 2], Vec<u8>) {
     )
 }
 
-fn dma_writer() -> Box<[u8]> {
+fn dma_writer(dest: u32, chcr: u32) -> Box<[u8]> {
     let mut code = vec![0, 0, 0, 8, 6, 3, 0xf0, 0];
     let mut pool = Vec::new();
     for (addr, value, long) in [
@@ -72,9 +72,9 @@ fn dma_writer() -> Box<[u8]> {
         (0x4034, 9, false),
         (0x4036, 10, false),
         (0xffff_ff90, 0x0600_1000, true),
-        (0xffff_ff94, 0x2000_4034, true),
+        (0xffff_ff94, dest, true),
         (0xffff_ff98, 3, true),
-        (0xffff_ff9c, 0x18e1, true),
+        (0xffff_ff9c, chcr, true),
         (0xffff_ffb0, 1, true),
         (0x4030, 0x185, false),
     ] {
@@ -95,15 +95,33 @@ fn dma_writer() -> Box<[u8]> {
     code.into()
 }
 
-fn dma(id: u64) -> System<S32x> {
-    let mut system = interrupt_machine(id, [dma_writer(), irq_writer(&[(0, 0x4000, 1)])], false);
-    // Numbered big-endian stereo pairs in the master payload.
+fn dma_with(id: u64, dest: u32, chcr: u32, payload: &[u8]) -> System<S32x> {
+    let mut system = interrupt_machine(
+        id,
+        [dma_writer(dest, chcr), irq_writer(&[(0, 0x4000, 1)])],
+        false,
+    );
     system.machine.sys.blocks_mut(|block| {
         if block.id().path == *b"X32 " && block.id().key == 1 {
-            assert!(block.write(0x1000, &[0, 30, 0, 60, 0, 60, 0, 120, 0, 90, 0, 180]));
+            assert!(block.write(0x1000, payload));
         }
     });
     system
+}
+
+fn dma(id: u64) -> System<S32x> {
+    // Numbered big-endian stereo pairs in the master payload.
+    dma_with(
+        id,
+        0x2000_4034,
+        0x18e1,
+        &[0, 30, 0, 60, 0, 60, 0, 120, 0, 90, 0, 180],
+    )
+}
+
+fn dma_word(id: u64) -> System<S32x> {
+    // Channel-1 word pattern (TS=01, CHCR $14E1) targeting the Mono pulse port.
+    dma_with(id, 0x2000_4038, 0x14e1, &[0, 30, 0, 60, 0, 90])
 }
 
 fn capture<X: Exec>(sys: &mut System<S32x>, exec: &mut X, at: u64, out: &mut Audio)
@@ -196,7 +214,7 @@ fn check_irq(
     }
 }
 
-fn check(make: impl Fn(u64) -> System<S32x>, expected: &[[u16; 2]], dreq: bool) {
+fn check(make: impl Fn(u64) -> System<S32x>, expected: &[[u16; 2]], dreq: bool) -> Trace {
     let mut fast = make(1);
     let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
     let mut whole = Audio::default();
@@ -280,6 +298,7 @@ fn check(make: impl Fn(u64) -> System<S32x>, expected: &[[u16; 2]], dreq: bool) 
         .filter(|p| p.0 < END)
         .collect();
     assert_eq!(pins, expected_pins);
+    trace.obs
 }
 
 #[test]
@@ -295,6 +314,248 @@ fn live_pwm_numbered_stereo_overflow_and_hold() {
 #[test]
 fn live_pwm_channel_one_stereo() {
     check(dma, &[[8, 9], [29, 59], [59, 119], [89, 179]], true);
+}
+
+#[test]
+fn live_pwm_channel_one_word() {
+    let trace = check(dma_word, &[[8, 9], [29, 29], [59, 59], [89, 89]], true);
+    let writes: Vec<_> = trace
+        .cycles
+        .iter()
+        .filter_map(|&(master, event)| match event {
+            Event::Cycle {
+                kind: CycleKind::Write,
+                addr: 0x2000_4038,
+                grant,
+                effect,
+                data,
+                ..
+            } if master == MasterSlot::MasterDmac as u8 => Some((effect - grant, data)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes, [(21, 30), (21, 60), (21, 90)]);
+}
+
+fn edge_status_reader(cycle: u16) -> Box<[u8]> {
+    let mut code = vec![0, 0, 0, 8, 6, 3, 0xf0, 0];
+    let mut pool = Vec::new();
+    let load = |code: &mut Vec<u8>, pool: &mut Vec<_>, reg: u16, value: u32| {
+        pool.push((code.len(), value));
+        emit(code, &[0xd000 | reg << 8]);
+    };
+    for (addr, value) in [
+        (0x4032, u32::from(cycle)),
+        (0x4034, 10),
+        (0x4034, 20),
+        (0x4034, 30),
+        (0x4030, 0x0105),
+    ] {
+        load(&mut code, &mut pool, 1, addr);
+        load(&mut code, &mut pool, 0, value);
+        emit(&mut code, &[0x2101]);
+    }
+    load(&mut code, &mut pool, 1, 0x4034);
+    for _ in 0..24 {
+        emit(&mut code, &[0x6010]); // MOV.B @R1,R0
+    }
+    emit(&mut code, &[0x001b, 0x0009]); // SLEEP; NOP
+    if code.len() & 3 != 0 {
+        emit(&mut code, &[0x0009]);
+    }
+    for (pc, literal) in pool {
+        code[pc + 1] = u8::try_from((code.len() - ((pc + 4) & !3)) / 4).unwrap();
+        code.extend(literal.to_be_bytes());
+    }
+    code.into()
+}
+
+#[test]
+fn live_pwm_status_read_on_period_edge_sees_pre_pop_occupancy() {
+    let mut hit = false;
+    for cycle in 15..=40 {
+        let mut md = Vec::new();
+        emit(&mut md, &[0x4e72, 0x2700]);
+        let mut sys =
+            interrupt_machine_md(1, [edge_status_reader(cycle), irq_writer(&[])], false, md);
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sys, &mut trace, 4_000);
+        let edge = trace.obs.pulses[0].0;
+        let reads: Vec<_> = trace
+            .obs
+            .cycles
+            .iter()
+            .filter_map(|&(_, event)| match event {
+                Event::Cycle {
+                    addr: 0x4034,
+                    kind: CycleKind::Read,
+                    effect,
+                    data,
+                    ..
+                } => Some((effect, data)),
+                _ => None,
+            })
+            .collect();
+        if let Some(&(_, data)) = reads.iter().find(|&&(effect, _)| effect == edge) {
+            assert_eq!(
+                data, 0x80,
+                "cycle {cycle}: edge read at {edge} must report pre-pop FULL"
+            );
+            assert!(
+                reads
+                    .iter()
+                    .any(|&(effect, value)| effect > edge && value == 0),
+                "cycle {cycle}: a later read must observe FULL cleared after the pop"
+            );
+            hit = true;
+            break;
+        }
+    }
+    assert!(
+        hit,
+        "no tested cycle placed a status read on the period edge"
+    );
+}
+
+#[test]
+fn live_z80_reads_pwm_status_and_control() {
+    // Bank 0x142 selects $A10000..$A17FFF. Read Cycle ($A15132/$33) and
+    // Left/Right/Mono status ($A15134/$36/$38) into Z80 RAM $0100..$0105.
+    let mut z80 = Vec::new();
+    for (i, addr) in [0xd132u16, 0xd133, 0xd134, 0xd136, 0xd138]
+        .into_iter()
+        .enumerate()
+    {
+        let [lo, hi] = addr.to_le_bytes();
+        z80.extend([0x3a, lo, hi, 0x32, u8::try_from(i).unwrap(), 0x01]);
+    }
+    let make = |id| {
+        let mut md = Vec::new();
+        store(&mut md, 0xa1_5132, 0x0123, true);
+        for word in [10, 20, 30] {
+            store(&mut md, 0xa1_5134, word, true);
+        }
+        emit(&mut md, &z80_bank_writer(0x142, &z80));
+        interrupt_machine_md(id, [irq_writer(&[]), irq_writer(&[])], false, md)
+    };
+    let end = 80_000;
+    let mut exact = make(1);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    trace.steps = NonZeroU32::MIN;
+    run(&mut exact, &mut trace, end);
+    assert_eq!(
+        &exact.machine.sys.md.sound_ram()[0x100..0x105],
+        &[0x01, 0x23, 0x80, 0x40, 0x80]
+    );
+    let z80_reads: Vec<_> = trace
+        .obs
+        .applies
+        .iter()
+        .filter_map(|&(storage, apply)| {
+            (storage == Storage::X32AdapterControl as u16
+                && apply.source == top_bus::SourceId::Master(MasterSlot::Z80 as u8))
+            .then_some((apply.addr, apply.at.edge, apply.sampled))
+        })
+        .collect();
+    assert_eq!(
+        z80_reads
+            .iter()
+            .map(|&(addr, _, data)| (addr, data))
+            .collect::<Vec<_>>(),
+        [
+            (0xd132, 0x01),
+            (0xd133, 0x23),
+            (0xd134, 0x80),
+            (0xd136, 0x40),
+            (0xd138, 0x80),
+        ]
+    );
+    let mut play = make(2);
+    let mut slot = play.slot();
+    let mut cuts: Vec<_> = z80_reads
+        .iter()
+        .flat_map(|&(_, edge, _)| [edge - 100, edge - 45, edge - 1, edge, edge + 1])
+        .collect();
+    cuts.push(end);
+    cuts.sort_unstable();
+    cuts.dedup();
+    for cut in cuts {
+        run(&mut play, &mut Play, cut);
+        play.save(&mut slot).unwrap();
+        play.load(&mut slot).unwrap();
+    }
+    assert_eq!(hash(&mut play), hash(&mut exact));
+}
+
+#[test]
+fn live_vdp_dma_reads_pwm_status_and_control() {
+    let make = |id| {
+        let mut md = Vec::new();
+        store(&mut md, 0xa1_5132, 0x0123, true);
+        for word in [10, 20, 30] {
+            store(&mut md, 0xa1_5134, word, true);
+        }
+        // Enable VDP DMA from $A15132 (word address $50A899), 4 words into
+        // VRAM $0000: Cycle ($A15132), Left ($A15134), Right ($A15136), Mono ($A15138).
+        for value in [
+            0x8114u16, 0x8f02, 0x9304, 0x9400, 0x9599, 0x96a8, 0x9750, 0x4000, 0x0080,
+        ] {
+            store(&mut md, 0xc0_0004, value, true);
+        }
+        emit(&mut md, &[0x60fe]);
+        interrupt_machine_md(id, [irq_writer(&[]), irq_writer(&[])], false, md)
+    };
+    let end = 20_000;
+    let mut exact = make(1);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    trace.steps = NonZeroU32::MIN;
+    run(&mut exact, &mut trace, end);
+    let mut vram = [0u8; 8];
+    exact.machine.sys.md.blocks(|block| {
+        if block.id().path == *b"VDP " && block.id().key == 1 {
+            vram.copy_from_slice(&block.bytes()[..8]);
+        }
+    });
+    let words: [u16; 4] =
+        core::array::from_fn(|i| u16::from_le_bytes([vram[2 * i], vram[2 * i + 1]]));
+    assert_eq!(words, [0x0123, 0x8000, 0x4000, 0x8000]);
+    let dma_reads: Vec<_> = trace
+        .obs
+        .applies
+        .iter()
+        .filter_map(|&(storage, apply)| {
+            (storage == Storage::X32AdapterControl as u16
+                && apply.source == top_bus::SourceId::Master(MasterSlot::MdVdpDma as u8))
+            .then_some((apply.addr, apply.at.edge, apply.sampled))
+        })
+        .collect();
+    assert_eq!(
+        dma_reads
+            .iter()
+            .map(|&(addr, _, data)| (addr, data))
+            .collect::<Vec<_>>(),
+        [
+            (0xa1_5132, 0x0123),
+            (0xa1_5134, 0x8000),
+            (0xa1_5136, 0x4000),
+            (0xa1_5138, 0x8000),
+        ]
+    );
+    let mut play = make(2);
+    let mut slot = play.slot();
+    let mut cuts: Vec<_> = dma_reads
+        .iter()
+        .flat_map(|&(_, edge, _)| [edge - 10, edge - 1, edge, edge + 1])
+        .collect();
+    cuts.push(end);
+    cuts.sort_unstable();
+    cuts.dedup();
+    for cut in cuts {
+        run(&mut play, &mut Play, cut);
+        play.save(&mut slot).unwrap();
+        play.load(&mut slot).unwrap();
+    }
+    assert_eq!(hash(&mut play), hash(&mut exact));
 }
 
 // Single-source (ares), reference 603. A real synthetic SH-2 writes the offset-binary

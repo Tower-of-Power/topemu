@@ -627,7 +627,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
     let files = [S32xCdProfile::Exact, S32xCdProfile::Play]
         .map(|profile| x32cd_file(&x32cd_fixture(true, profile, false)));
     for file in &files {
-        assert_eq!(image_epoch(file).unwrap(), 0x3243_440a);
+        assert_eq!(image_epoch(file).unwrap(), 0x3243_440b);
     }
     let rows = chunk_rows(&files[0]);
     assert_eq!(

@@ -3586,10 +3586,15 @@ impl crate::md::AdapterWindow<'_, false> {
             if req.master == super::MasterSlot::M68000 as u8 {
                 grant_md_comm(record, req, at)
             } else {
-                let timing = open_cart(req, at);
-                let (_, charged) = md.cd_timing(&req, at);
+                let (timing, charged) = if super::video::selects(address, false) {
+                    let (_, charged) = md.cd_timing(&req, at);
+                    (open_cart(req, at), charged)
+                } else {
+                    md.cd_timing(&req, at)
+                };
                 *record = Transaction::posted(req);
-                let target = super::video::storage(address, false).expect("MD-side VDP read");
+                let target = super::video::storage(address, false)
+                    .unwrap_or(crate::Storage::X32AdapterControl);
                 assert!(record.grant(target as u16, timing, charged));
                 timing
             }
