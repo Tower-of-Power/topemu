@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 extern crate std;
 
-use super::{BitOrder, NonZeroU32, Pod, S3511a};
+use super::{BitOrder, NonZeroU32, Options, Pod, S3511a, Seed};
 use std::vec::Vec;
 use top_state::Put;
 
@@ -15,6 +15,10 @@ impl Put for Wire {
 }
 
 const SECOND: u64 = 65_536;
+const RATE: NonZeroU32 = match NonZeroU32::new(65_536) {
+    Some(rate) => rate,
+    None => unreachable!(),
+};
 const MSB: BitOrder = BitOrder::MostSignificantFirst;
 const LSB: BitOrder = BitOrder::LeastSignificantFirst;
 
