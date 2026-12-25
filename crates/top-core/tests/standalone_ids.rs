@@ -1940,7 +1940,7 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 6));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 7));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1956,7 +1956,7 @@ fn gba_standalone_board_identity() {
             (*b"AGBP", 1),
             (*b"GBAC", 1),
             (*b"GBAF", 1),
-            (*b"GBAI", 1),
+            (*b"GBAI", 2),
             (*b"GBAR", 2)
         ]
     );

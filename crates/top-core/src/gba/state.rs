@@ -35,7 +35,7 @@ use super::{
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 6;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 7;
 const BOARD: [u8; 4] = *b"GBAB";
 const BOARD_VERSION: u16 = 6;
 const DMA: [u8; 4] = *b"GBAD";
@@ -45,6 +45,7 @@ const CHEATS_VERSION: u16 = 2;
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
 const FIRMWARE: [u8; 4] = *b"GBAF";
 const SERIAL: [u8; 4] = *b"GBAI";
+const SERIAL_VERSION: u16 = 2;
 /// Present only on boards with the Video Pak mapper, so other machines keep
 /// their layout and identity.
 const VIDEO_PAK: [u8; 4] = *b"GBAX";
@@ -122,7 +123,7 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 11] {
         (AgbApu::CHUNK, AgbApu::VERSION, file::layout::<AgbApu>()),
         (CART, 1, file::layout::<CartScalars>()),
         (FIRMWARE, 1, file::layout::<Firmware>()),
-        (SERIAL, 1, file::layout::<Sio>()),
+        (SERIAL, SERIAL_VERSION, file::layout::<Sio>()),
         (CHEATS, CHEATS_VERSION, file::layout::<Cheats>()),
     ]
 }
@@ -459,7 +460,7 @@ impl Stateful for Machine {
         top_state::describe_instance::<AgbApu, W>(AgbApu::CHUNK, w);
         descriptor::<CartScalars, W>(CART, 1, w);
         descriptor::<Firmware, W>(FIRMWARE, 1, w);
-        descriptor::<Sio, W>(SERIAL, 1, w);
+        descriptor::<Sio, W>(SERIAL, SERIAL_VERSION, w);
         descriptor::<Cheats, W>(CHEATS, CHEATS_VERSION, w);
     }
 
@@ -714,7 +715,7 @@ impl FileMachine for Machine {
         instance(v, AgbApu::CHUNK, AgbApu::VERSION, &mut s.psg)?;
         instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)?;
         instance(v, FIRMWARE, 1, &mut s.firmware)?;
-        instance(v, SERIAL, 1, &mut s.sio)?;
+        instance(v, SERIAL, SERIAL_VERSION, &mut s.sio)?;
         instance(v, CHEATS, CHEATS_VERSION, &mut s.cheats)?;
         if let Some(mapper) = &mut s.video_pak {
             instance(v, VIDEO_PAK, VIDEO_PAK_VERSION, mapper)?;

@@ -1295,7 +1295,10 @@ impl Machine {
     ) {
         let (mut serial, cart_irq) = self.begin_edge(edge, out, true);
         let shift = self.stage_sio_clock(edge);
-        let wire = self.devices.sio.resolve_detached(shift);
+        let wire = self
+            .devices
+            .sio
+            .resolve_detached(MasterCycle(self.board.tick), shift);
         serial.serial_irq |= wire.serial_irq;
         serial.gpio_si_wake |= wire.gpio_si_wake;
         if !freezes.is_empty()
@@ -1305,7 +1308,10 @@ impl Machine {
             self.apply_debug_freezes(edge, freezes, &mut trace);
         }
         let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace, pwm);
-        let wire = self.devices.sio.resolve_detached(false);
+        let wire = self
+            .devices
+            .sio
+            .resolve_detached(MasterCycle(self.board.tick), false);
         self.post_sio(edge, wire, phase.oscillator);
         self.finish_edge(&phase, &mut trace);
     }
@@ -1581,7 +1587,10 @@ impl Machine {
                     self.devices.sio.external(pins);
                     if detached {
                         let shift = self.sio_running(edge);
-                        let signal = self.devices.sio.resolve_detached(shift);
+                        let signal = self
+                            .devices
+                            .sio
+                            .resolve_detached(MasterCycle(self.board.tick), shift);
                         serial.serial_irq |= signal.serial_irq;
                         serial.gpio_si_wake |= signal.gpio_si_wake;
                     }
