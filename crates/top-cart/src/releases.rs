@@ -119,7 +119,7 @@ mod tests {
             Family::Lynx,
         ] {
             assert_eq!(
-                is_catalogued_release(family, &[0x5a; 0x8000]),
+                is_catalogued_release(family, &alloc::vec![0x5a; 0x8000]),
                 Some(false),
                 "{family:?}"
             );
