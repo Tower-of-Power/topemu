@@ -126,6 +126,8 @@ pub struct SidebarFacts {
     pub board: Option<String>,
     pub save_ram: Option<String>,
     pub slots: [Option<SidebarSlot>; 10],
+    /// The slots for memory cards that the game's console has.
+    pub memory_cards: Vec<crate::memory_cards::Slot>,
     pub variants: Vec<SidebarVariant>,
     pub refused_packs: Vec<RefusedPack>,
     /// The game is one that packs can be added to.

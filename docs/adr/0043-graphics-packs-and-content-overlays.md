@@ -1680,6 +1680,7 @@ and never converts one. A foreign pack is not an envelope of §2: it has no
    that was loaded.
    - In the Packs folder, a pack for another game is not used for this one, as
      with any pack.
+     A file without a key is never used there, whatever its name.
    - Beside the ROM, a file with the ROM's name says which game the player
      means. If its key disagrees, the pack is refused and the player is told.
      If the format allows a file without a key, the name is enough.

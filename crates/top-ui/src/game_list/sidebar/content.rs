@@ -85,7 +85,7 @@ impl Panel<'_> {
             Tab::Soundtrack => self.soundtrack(ui, model),
             Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
             Tab::Cheats => cheats(ui, model),
-            Tab::Saves => self.saves(ui, model),
+            Tab::Saves => command = command.or_else(|| self.saves(ui, model)),
         }
         self.controls.extend(more);
         self.controls.extend(fold.enabled().then_some(fold.id));
@@ -861,15 +861,17 @@ impl Panel<'_> {
         action
     }
 
-    fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) {
+    fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
         let Some(facts) = model.facts else {
             ui.label(text::help(t!("library-saves-checking")));
-            return;
+            return None;
         };
-        ui.label(t!(
-            "library-saves-ram",
-            value = facts.save_ram.as_deref().unwrap_or("—")
-        ));
+        if facts.memory_cards.is_empty() {
+            ui.label(t!(
+                "library-saves-ram",
+                value = facts.save_ram.as_deref().unwrap_or("—")
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             for (index, slot) in facts.slots.iter().enumerate() {
                 ui.vertical(|ui| {
@@ -888,6 +890,16 @@ impl Panel<'_> {
                 });
             }
         });
+        if facts.memory_cards.is_empty() {
+            return None;
+        }
+        ui.add_space(space::MD);
+        ui.label(text::section(t!("memory-cards-title")));
+        let (action, controls) = crate::memory_cards::rows(ui, &facts.memory_cards);
+        for control in controls {
+            self.register(ui, &control, false);
+        }
+        action.map(|action| GameListCommand::MemoryCard(model.game.id, action))
     }
 }
 

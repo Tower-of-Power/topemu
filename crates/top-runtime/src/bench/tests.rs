@@ -881,10 +881,16 @@ fn a_held_rewind_goes_to_the_start_and_the_same_run_follows() {
         panic!("no log")
     };
 
+    // Both machines ran for half a second, and so far the history goes back.
+    let span = rig.bench.state().rewind_span.unwrap();
+    let half = Duration::from_millis(500);
+    assert!(span.abs_diff(half) < Duration::from_millis(50), "{span:?}");
+
     rig.run(BenchCommand::RewindHold(true));
     while rig.bench.state().rewind != Some(0) {
         thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(rig.bench.state().rewind_span, Some(Duration::ZERO));
     rig.run(BenchCommand::RewindHold(false));
     assert_eq!(rig.fields(), [0, 0]);
     assert!(rig.bench.state().paused);

@@ -225,6 +225,8 @@ pub enum GameListCommand {
     /// Choose a local patch file for this game.
     ApplyPatchFile(GameId),
     GameSettings(GameId),
+    /// Change or copy a card of [`SidebarFacts::memory_cards`].
+    MemoryCard(GameId, crate::memory_cards::Action),
     Reveal(GameId),
     LinkGameGears(GameId),
     Launch(GameId),

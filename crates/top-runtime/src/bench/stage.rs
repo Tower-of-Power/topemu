@@ -1627,6 +1627,8 @@ impl<'a> Stage<'a> {
                 PacingMode::Timer
             };
             if let Some(machine) = machine {
+                let levels = machine.session.core().levels().unwrap_or_default();
+                port.shown.rumble = self.controls.rumble(usize::from(seat.0), levels);
                 port.publish(machine);
             }
         }
@@ -1640,6 +1642,7 @@ impl<'a> Stage<'a> {
             fast_forward: self.fast_forward,
             identity: self.identity,
             rewind,
+            rewind_span: self.history.span(),
             rewinding: self.rewinding,
             speed: self.speed,
             deadline: self.deadline,
