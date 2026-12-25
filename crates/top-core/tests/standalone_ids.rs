@@ -1234,9 +1234,11 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
         System::neogeo_boot_cabinet(Board::Mvs, firmware, Some(cartridge), boot, INSTANCE).unwrap()
     };
     let board = Board::Mvs;
+    // Ten fields still cross the ~8-field watchdog period with margin on both
+    // sides while keeping the unoptimized CI run well under two minutes.
     let end = Time {
         domain: board.domain(),
-        edge: 40 * 1_536_000_000 / 10,
+        edge: 10 * board.grid().field(),
     };
     let runs = KINDS.map(|kind| {
         let mut system = build(&boot());
