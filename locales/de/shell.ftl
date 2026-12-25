@@ -354,6 +354,114 @@ shell-menu-import-memory-base = Memory Base 128 importieren…
 shell-menu-export-memory-base = Memory Base 128 exportieren…
 # Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
 shell-menu-scan-ereader-card = e-Reader-Karte einlesen…
+# Context: Game menu and command palette item: shows which memory card is in each slot of the console. Room: ~24 characters.
+shell-menu-memory-cards = Speicherkarten…
+# Context: Heading of the memory cards of a game, in the Saves tab and as a window title. Room: ~24 characters.
+memory-cards-title = Speicherkarten
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, the card that all games of the console share in this slot. Room: ~28 characters.
+memory-cards-shared = Gemeinsame Karte
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, the shared card of another slot; $slot is its name, such as "Memory card slot 2". Room: ~40 characters.
+memory-cards-shared-of = Gemeinsame Karte · { $slot }
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, nothing in the slot. Room: ~28 characters.
+memory-cards-none = Keine Karte
+# Context: Memory cards of a game (Saves tab and the window over the game): choice, makes an empty card and puts it in. Room: ~28 characters.
+memory-cards-new = Neue Karte für dieses Spiel
+# Context: Memory cards of a game (Saves tab and the window over the game): shown in place of a title when the chosen card is not known. Room: ~28 characters.
+memory-cards-missing = Unbekannte Karte
+# Context: Memory cards of a game (Saves tab and the window over the game): a card without a title; $number is an 8-digit hexadecimal identifier. Room: ~28 characters.
+memory-cards-numbered = Karte { $number }
+# Context: Memory cards of a game (Saves tab and the window over the game): button, reads a card from a file and puts it in. Room: ~14 characters.
+memory-cards-import = Importieren…
+# Context: Memory cards of a game (Saves tab and the window over the game): button, writes a copy of the card to a file. Room: ~14 characters.
+memory-cards-export = Exportieren…
+# Context: Memory cards of a game (Saves tab and the window over the game): below a new card, which the game or the console formats. Room: one line.
+memory-cards-unformatted = Neue Karte. Noch ist nichts darauf gespeichert.
+# Context: Memory cards of a game (Saves tab and the window over the game): how full the card is; $used and $free are counts of blocks, the unit of the console. Room: one line.
+memory-cards-blocks = Blöcke: { $used } belegt, { $free } frei
+# Context: Memory cards of a game (Saves tab and the window over the game): one save on the card; $title is the name that its game gave it, $blocks its size in blocks. Room: one line, cut at the end.
+memory-cards-file = { $title } · { $blocks }
+# Context: Memory cards of a game (Saves tab): button, deletes the chosen save from the card after a question. Room: ~14 characters.
+memory-cards-delete = Löschen…
+# Context: Memory cards of a game (Saves tab): button, copies the chosen save to the card named above it. Room: ~14 characters.
+memory-cards-copy = Kopieren
+# Context: Memory cards of a game (Saves tab): button, moves the chosen save to the card named above it after a question. Room: ~14 characters.
+memory-cards-move = Verschieben…
+# Context: Memory cards of a game (Saves tab): label of the list of cards that the chosen save can be copied or moved to. Room: ~28 characters.
+memory-cards-other-card = Kopieren oder verschieben nach
+# Context: Memory cards of a game (Saves tab): asked before a save is deleted; $title is the name of the save. Room: a paragraph.
+memory-cards-delete-question = „{ $title }“ von dieser Karte löschen? Vorher kommt eine Kopie der ganzen Karte zu den Sicherungen.
+# Context: Memory cards of a game (Saves tab): button that deletes the save, below memory-cards-delete-question. Room: ~14 characters.
+memory-cards-delete-confirm = Löschen
+# Context: Memory cards of a game (Saves tab): asked before a save is moved; $title is the name of the save, $card the title of the other card. Room: a paragraph.
+memory-cards-move-question = „{ $title }“ auf „{ $card }“ verschieben? Danach ist der Spielstand nicht mehr auf dieser Karte. Vorher kommen Kopien beider Karten zu den Sicherungen.
+# Context: Memory cards of a game (Saves tab): button that moves the save, below memory-cards-move-question. Room: ~14 characters.
+memory-cards-move-confirm = Verschieben
+# Context: Memory cards of a game (Saves tab): message after a save was deleted. Room: one line.
+memory-cards-file-deleted = Spielstand gelöscht
+# Context: Memory cards of a game (Saves tab): message after a save was copied. Room: one line.
+memory-cards-file-copied = Spielstand kopiert
+# Context: Memory cards of a game (Saves tab): message after a save was moved. Room: one line.
+memory-cards-file-moved = Spielstand verschoben
+# Context: Memory cards of a game (Saves tab): message, the card is in the console of a game that runs, so it does not change. Room: a paragraph.
+memory-cards-busy = Ein laufendes Spiel benutzt diese Karte. Schließe das Spiel und versuche es noch einmal.
+# Context: Memory cards of a game (Saves tab): message, the card changed since its saves were listed. Room: a paragraph.
+memory-cards-file-gone = Dieser Spielstand ist nicht mehr auf der Karte. Sieh dir die Liste noch einmal an.
+# Context: Memory cards of a game (Saves tab): message, the other card has a save with the same name. Room: a paragraph.
+memory-cards-file-there = Die andere Karte hat diesen Spielstand schon. Lösche ihn dort zuerst.
+# Context: Memory cards of a game (Saves tab): message, a card is new, and a game or the console formats it at the first save. Room: a paragraph.
+memory-cards-file-new-card = Die andere Karte ist neu. Speichere zuerst aus einem Spiel darauf, damit sie formatiert wird.
+# Context: Memory cards of a game (Saves tab): message, the save does not fit; $needed and $free are counts of blocks, the unit of the console. Room: a paragraph.
+memory-cards-file-full = Die andere Karte ist zu voll. Der Spielstand braucht { $needed } Blöcke, und { $free } sind frei.
+# Context: Memory cards of a game (Saves tab): message, the card or the save on it is damaged, so nothing was changed. Room: a paragraph.
+memory-cards-file-damaged = Die Karte oder dieser Spielstand ist beschädigt. Es wurde nichts geändert.
+# Context: Memory cards of a game (Saves tab and the window over the game): the card's own file does not have the size of a card. Room: a paragraph.
+memory-cards-damaged = Diese Karte kann nicht benutzt werden. Ihre Datei hat die falsche Größe.
+# Context: Memory cards of a game (Saves tab and the window over the game): the stored choice for the slot cannot be read. Room: a paragraph.
+memory-cards-setting = Die für diesen Steckplatz gewählte Karte ist unbekannt. Wähle eine andere.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the chosen card is already in another slot; $slot is that slot's name. Room: a paragraph.
+memory-cards-in-use = Diese Karte steckt bereits in: { $slot }. Eine Karte kann nur in einem Steckplatz sein.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the running console did not take the card; $slot is the slot's name. Room: a paragraph.
+memory-cards-refused = Die Karte konnte nicht gewechselt werden in: { $slot }.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the file to import has another size than a card; $found and $expected are counts of bytes. Room: a paragraph.
+memory-cards-import-size = Diese Datei ist keine Speicherkarte für diese Konsole. Sie hat { $found } Bytes, eine Karte hat { $expected }.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the file to import has the size of a card and other contents. Room: a paragraph.
+memory-cards-import-other = Diese Datei ist keine Speicherkarte für diese Konsole. Die Größe stimmt, aber der Inhalt ist keine Karte.
+# Context: Memory cards of a game (Saves tab and the window over the game): message after a copy of the card was written. Room: one line.
+memory-cards-exported = Speicherkarte exportiert
+# Context: Memory cards of a game (Saves tab and the window over the game): message, the copy cannot go into the folder of the program's own saves. Room: a paragraph.
+memory-cards-export-live = Wähle einen anderen Ordner als den für Spielstände. Dort liegen die Karten, die TopEmu benutzt.
+# Context: Memory cards of a game (Saves tab and the window over the game): message, a copy was asked for a slot without a card, or with a card that has no file yet. Room: a paragraph.
+memory-cards-export-empty = In diesem Steckplatz gibt es keine Karte zum Exportieren, oder es ist noch nichts darauf gespeichert.
+# Context: Message: a state was saved with other memory cards in the console; $number is the state's slot. Room: a paragraph.
+memory-cards-state = Slot { $number } wurde mit anderen Speicherkarten in der Konsole gespeichert.
+# Context: Message: a state was saved while a memory card slot was empty; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-empty = Slot { $number } wurde ohne Karte gespeichert in: { $slot }. Nimm die Karte heraus und lade erneut.
+# Context: Message: a state was saved with another memory card; $number is the state's slot, $card the title of the card, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-other = Slot { $number } wurde mit der Karte „{ $card }“ gespeichert in: { $slot }. Setze diese Karte ein und lade erneut.
+# Context: Message: a state was saved with a memory card that is no longer there; $number is the state's slot, $slot the name of the card slot. Room: a paragraph.
+memory-cards-state-missing = Slot { $number } wurde mit einer Karte gespeichert, die nicht mehr da ist, in: { $slot }.
+# Context: Button below memory-cards-state-other: puts that memory card in and loads the state. Room: ~24 characters.
+memory-cards-state-put-in = Einlegen und laden
+# Context: Button below memory-cards-state-empty: takes the memory card out and loads the state. Room: ~24 characters.
+memory-cards-state-take-out = Entnehmen und laden
+# Context: Game menu and command palette item, only while the saves of the game no longer reach their file: writes the present ones to it. save-detached-loaded and save-detached-replaced quote it. Room: ~28 characters.
+shell-menu-keep-saves = Diese Speicherdaten behalten
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: nothing is in it yet. Room: one line.
+console-memory-new = Wie neu. Darin ist noch nichts gespeichert.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: what it is. Room: two lines.
+console-memory-shared = Diesen Speicher behält die Konsole. Alle ihre Spiele teilen ihn.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, asks before it erases. Room: ~20 characters.
+console-memory-reset = Zurücksetzen…
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: the question before the reset, above console-memory-confirm and console-memory-cancel. Room: a paragraph.
+console-memory-question = Löschen, was diese Konsole für alle ihre Spiele behält? Eine Kopie kommt in die Sicherungen. Daten in Modulen, auf Karten und in Zuständen bleiben.
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, erases it. Room: ~14 characters.
+console-memory-confirm = Löschen
+# Context: Saves tab of a library game, the memory that the console itself keeps for all its games: button, leaves it as it is. Room: ~14 characters.
+console-memory-cancel = Abbrechen
+# Context: Message after the memory of a console was erased. Room: one line.
+console-memory-done = Der Speicher der Konsole ist wie neu
+# Context: Message: the memory of a console cannot be erased while a game runs on it. Room: a paragraph.
+console-memory-in-use = Ein laufendes Spiel benutzt diesen Speicher. Schließe das Spiel und versuche es dann erneut.
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP exportieren…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -372,6 +480,10 @@ shell-menu-toolbar-fullscreen = Im Vollbild erscheint die Werkzeugleiste immer z
 shell-menu-cheats = Cheats
 # Context: View menu check item, Developer view only, that shows or hides the performance panel. Room: ~16 characters.
 shell-menu-performance = Leistung
+# Context: Game menu submenu for local link cable sessions.
+shell-menu-link-consoles = Konsolen verbinden
+# Context: Command palette action. $console is the console name. Room: ~30 characters.
+shell-palette-link-console = { $console } verbinden
 # Context: Game menu item that links two Game Gears by their link cable, each with a cartridge. Room: ~24 characters.
 shell-menu-link-game-gears = Zwei Game Gears verbinden
 # Context: Game menu submenu while two Game Gears are linked: which one's sound plays. Room: ~16 characters.
@@ -716,10 +828,20 @@ shell-chip-accuracy-workarounds-description = Der Emulator hat Näherungen für 
 shell-chip-idle-description = Es läuft kein Spiel.
 # Context: Status line chip, Developer view, with no game running. Room: ~10 characters.
 shell-chip-ready = Bereit
+# Context: Status line chip on a console whose games start with buttons on its own case. It must be true at any moment, so it does not say that the console waits. $buttons lists them with the key that presses each, as in "Time (1): A · Start (4): Enter". Choosing the chip opens the Console controls window. Room: ~50 characters besides the list.
+shell-chip-start-buttons = Konsolentasten: { $buttons }
+# Context: The same chip in a narrow window. Room: ~24 characters.
+shell-chip-start-buttons-short = Konsolentasten
+# Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
+shell-chip-start-buttons-description = Die Konsole startet ihre Spiele mit den Tasten am Gehäuse. Auswählen, um „Konsolenregler“ zu öffnen: Dort stehen alle Belegungen, und die Maus drückt die Tasten.
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = Pausiert
 # Context: Description of the Paused chip. Room: one sentence.
 shell-chip-paused-description = Das Spiel ist pausiert.
+# Context: Description of the status line chip Waiting (shell-compare-waiting) under one of two machines that run side by side. Room: one sentence.
+shell-chip-waiting-description = Dieser Bildschirm wartet, während der andere läuft.
+# Context: Last status line chip of a narrow bar; $count is how many more chips had no room. Its tooltip lists them. Room: ~4 characters.
+shell-chip-more = +{ $count }
 # Context: Status line chip: the emulation speed; $percent is a whole percentage with its sign ("98 %"). Room: ~12 characters.
 shell-chip-speed = Tempo { $percent }
 # Context: Description of the speed chip at full speed; $percent as in the chip. Room: one sentence.
@@ -734,6 +856,8 @@ shell-chip-speed-measuring-description = Tempo wird gemessen.
 shell-chip-audio-muted = Ton stumm
 # Context: Description of Audio muted when sound playback is off. Room: one sentence.
 shell-chip-audio-off-description = Die Tonwiedergabe ist aus.
+# Context: Description of Audio muted under one of two machines that run side by side, while only the other one is heard. Room: one sentence.
+shell-chip-audio-other-screen-description = Stumm: Der Ton kommt vom anderen Bildschirm.
 # Context: Description of Audio muted while rewinding. Room: one sentence.
 shell-chip-audio-rewind-description = Beim Zurückspulen ist der Ton stumm.
 # Context: Description of Audio muted while paused or starting. Room: one sentence.
@@ -885,6 +1009,8 @@ shell-slots-field = Halbbild { $field }
 
 ## Compare view (UX-B1). Screen 1 is the running game, screen 2 the second game beside it.
 
+# Context: What a screen reader says for the status bar under one of the two pictures; $screen is 1 or 2. Read by screen readers only.
+shell-compare-status = Status von Bildschirm { $screen }
 # Context: What a screen reader says for the compare view's middle column. Read by screen readers only.
 shell-compare-region = Vergleichsbefehle
 # Context: Name and tooltip of the screen button of the screen that has the controllers and audio; $screen is 1 or 2. Room: one line.
@@ -2225,8 +2351,12 @@ console-panel-off = Aus
 console-panel-center = Mitte
 # Context: Console controls window, accessible name of "Center". $control is the knob. Read by screen readers only.
 console-panel-center-for = { $control } in die Mitte stellen
+# Context: One button in the list of shell-chip-start-buttons. $button is its name on the console, $key the key or controller button that presses it. Room: ~16 characters.
+console-panel-button-key = { $button }: { $key }
 # Context: Console controls window, help for players using a gamepad. South and East are button positions. Room: two lines.
 console-panel-pad-hint = Hoch und runter wählt, links und rechts ändert. Die untere Taste schaltet oder stellt mittig. Die rechte schließt.
+# Context: Same help when the window has only buttons to press. Room: two lines.
+console-panel-pad-hint-buttons = Hoch und runter wählt. Die untere Taste drückt. Die rechte schließt.
 # Context: Console controls window, while a recorded movie plays. Room: one line.
 console-panel-movie = Der Film stellt diese Regler ein.
 # Context: Joystick calibration, step 1. Room: two lines.
@@ -2983,8 +3113,6 @@ debug-jag-fault-jag-eeprom-protected = Ein Programmierbefehl erreichte ein schre
 
 ## Game Boy Advance link desk (ADR-0034 D14).
 
-# Context: Library button: opens the desk that links two to four Game Boy Advances.
-gba-link-open = Game Boy Advance verbinden…
 # Context: Heading of the Game Boy Advance link desk.
 gba-link-title = Game-Boy-Advance-Verbindung
 # Context: Button: leave the link desk.

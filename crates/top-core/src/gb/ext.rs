@@ -15,7 +15,10 @@ use top_state::{
     Scratch, StateError,
     file::{Error, LoadReport},
 };
-use top_time::Time;
+use top_time::{
+    Time,
+    civil::{CivilTime, ClockAct},
+};
 
 use super::{
     ApuInspection, ArbitrationStrobe, BarcodeBoy, BarcodeBoyState, BootClass, BootRole, CartError,
@@ -217,11 +220,7 @@ pub trait GbExt: Sized {
     ///
     /// # Errors
     /// Rejects a noninitial or provisional cut or an invalid durable format.
-    fn gb_import_durable(
-        &mut self,
-        data: &[u8],
-        host_epoch: Option<u64>,
-    ) -> Result<DurableImport, CartError>;
+    fn gb_import_durable(&mut self, data: &[u8]) -> Result<DurableImport, CartError>;
 
     /// Import initial SRAM with mapper-specific normalization.
     ///
@@ -235,11 +234,24 @@ pub trait GbExt: Sized {
     /// Rejects a noninitial cut, a missing RTC or an invalid phase.
     fn gb_set_rtc_start(&mut self, start: RtcSnapshot) -> Result<(), CartError>;
 
-    /// Apply the session's normalized offline delta at the initial cut.
+    /// Set the clock to a date at the initial cut, if it has dates.
+    ///
+    /// # Errors
+    /// Rejects a noninitial cut.
+    fn gb_set_rtc_date(&mut self, date: CivilTime) -> Result<(), CartError>;
+
+    /// Apply the seconds that the clock was away, at the initial cut.
     ///
     /// # Errors
     /// Rejects a noninitial cut or a cartridge without an RTC.
     fn gb_advance_rtc_offline(&mut self, elapsed_seconds: u64) -> Result<(), CartError>;
+
+    /// Change the clock of the cartridge at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run, one without a clock, and a
+    /// date for a clock that has none.
+    fn gb_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError>;
 
     /// Forward confirmation from the owner of the durable writer.
     fn gb_confirm_saved(&mut self, generation: u64) -> bool;
@@ -526,6 +538,13 @@ pub trait GbPairExt: Sized {
     #[must_use]
     fn gb_pair_cart(&self, seat: GbSeat) -> &GbCart;
 
+    /// Change the clock of one console's cartridge at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run, one without a clock, and a
+    /// date for a clock that has none.
+    fn gb_pair_change_clock(&mut self, seat: GbSeat, act: ClockAct) -> Result<(), SubmitError>;
+
     fn gb_pair_confirm_saved(&mut self, seat: GbSeat, generation: u64) -> bool;
 
     #[must_use]
@@ -608,6 +627,13 @@ pub trait GbQuadExt: Sized {
 
     #[must_use]
     fn gb_quad_cart(&self, seat: GbQuadSeat) -> Option<&GbCart>;
+
+    /// Change the clock of one console's cartridge at the present cut (ADR-0069 A5).
+    ///
+    /// # Errors
+    /// Refuses a machine inside an unfinished run, one without a clock, and a
+    /// date for a clock that has none.
+    fn gb_quad_change_clock(&mut self, seat: GbQuadSeat, act: ClockAct) -> Result<(), SubmitError>;
 
     fn gb_quad_confirm_saved(&mut self, seat: GbQuadSeat, generation: u64) -> bool;
 

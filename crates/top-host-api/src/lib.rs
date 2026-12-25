@@ -13,6 +13,7 @@ pub mod clock;
 pub mod controls;
 mod debug;
 mod entries;
+pub mod gb;
 pub mod guest;
 pub mod keyboard;
 pub mod keys;
@@ -266,19 +267,22 @@ pub enum EventError {
     Refused,
 }
 
-/// One complete light-gun sample; offscreen samples cannot stimulate the beam.
+/// The older name of [`PointerInput`].
+pub type GunInput = PointerInput;
+
+/// One complete sample of a pointer. An offscreen gun cannot stimulate the beam.
 ///
 /// A contact pointer (a touch panel and its stylus) uses the same sample, with
 /// the coordinates in the panel's own pixels. Button bit 0 is the contact, and
 /// a lifted pointer is offscreen with no button.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GunInput {
+pub struct PointerInput {
     pub x: u16,
     pub y: u16,
     pub offscreen: bool,
     pub buttons: u8,
 }
-impl Default for GunInput {
+impl Default for PointerInput {
     fn default() -> Self {
         Self {
             x: 0,
@@ -393,6 +397,15 @@ pub enum HostEventKind {
         /// them out (ADR-0069) and a replay takes these.
         away: u64,
     },
+    /// The player changes a clock while the machine runs (ADR-0069 §4). `path`
+    /// is [`DevicePath::CONSOLE`] for the clocks of the console and its
+    /// cartridge, and the path of the device for one in a memory unit. It takes
+    /// effect at the present cut. A session without a clock there answers
+    /// [`EventError::Unsupported`].
+    Clock {
+        path: DevicePath,
+        act: clock::ClockAct,
+    },
     /// An encoded device-to-host PS/2 scan byte.
     Ps2Byte {
         port: u32,
@@ -420,7 +433,7 @@ pub enum HostEventKind {
     /// wire order (Menacer Start/C/A/B, Justifier Start/trigger).
     ///
     /// Also carries a contact pointer (a touch panel), in the device's own
-    /// pixels: see [`GunInput`].
+    /// pixels: see [`PointerInput`].
     Gun {
         port: u32,
         secondary: bool,
@@ -563,6 +576,7 @@ pub enum HostEventKind {
     /// Press a key of the cassette deck at the event tick: the Atari 2600
     /// Supercharger's tape. Movies and netplay record it like any other input.
     AtariTape(TapeKey),
+    /// Retired: decoded, never sent (ADR-0069 §7.3).
     /// Initial normalized RTC seed/anchor at a Game Boy session's start cut
     /// (ADR-0025 §7.1). `seat` is `0` in standalone or `0`/`1` in a linked
     /// pair; `epoch_seconds` is the host-normalized Unix timestamp in seconds
@@ -571,6 +585,7 @@ pub enum HostEventKind {
         seat: u8,
         epoch_seconds: u64,
     },
+    /// Retired: decoded, never sent (ADR-0069 §7.3).
     /// One stamped offline RTC catch-up delta applied on Game Boy reopen
     /// before first guest execution (ADR-0025 §7.1). `elapsed_seconds` is the
     /// clamped non-negative advance and `anchor_seconds` is the resulting
@@ -642,6 +657,18 @@ pub enum HostEventKind {
         port: u32,
         socket: u8,
         rows: [u8; 4],
+    },
+    /// One card swiped through the Barcode Boy on the console `seat`. Refused
+    /// without a reader there.
+    GbBarcodeSwipe {
+        seat: u8,
+        digits: gb::BarcodeDigits,
+    },
+    /// The water column under the Pocket Sonar in the console `seat`, for its
+    /// pings from here on. Refused for another cartridge.
+    GbSonarProfile {
+        seat: u8,
+        samples: gb::SonarSamples,
     },
 }
 
@@ -747,6 +774,12 @@ pub trait PortSet {
     /// The devices that the socket at `path` accepts.
     fn socket_devices(&self, _path: DevicePath) -> &[PortDevice] {
         &[]
+    }
+
+    /// The device that the socket at `path` holds now, by its id in
+    /// [`Self::socket_devices`]. `None` means that there is no such socket.
+    fn socket_device(&self, _path: DevicePath) -> Option<u32> {
+        None
     }
 
     /// The keys of the device now at `path`. `None` means that there is no

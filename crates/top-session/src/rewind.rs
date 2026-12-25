@@ -1,24 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, sync::Arc, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
 
 use top_core::{
-    Composition, Md, System,
-    sms::{GgPairExt, GgPairStateExt},
+    Md,
+    sms::{GgPairExt, GgPairMachine},
 };
 use top_host_api::{StateError, Time};
-use top_state::{Cursor, Put, Scratch, ack};
 
 use crate::{
     NativeSession,
     cd_rewind::FieldPicture,
-    history::{History, Leap, LeapJob},
+    history::{History, Leap, LeapJob, pack, unpack},
     hosted_rewind::{HostedRewindPicture, PackedPicture, StoredPicture},
     sealed::{PackedField, SealedField, SealedPicture},
-    state::positional_error,
 };
 
 const DEFAULT_FIELDS: usize = 600;
-pub(crate) const KEY_INTERVAL: usize = 60;
 
 struct Tag {
     branch: Arc<()>,
@@ -71,6 +68,7 @@ pub struct RewindCapture {
     counters: RewindCounters,
     pack: Pack,
     leap: Option<LeapJob>,
+    every_cut: bool,
 }
 
 /// Packs bytes, or returns `None` when that saves no space.
@@ -128,11 +126,21 @@ impl RewindCapture {
             counters,
             pack,
             leap: None,
+            every_cut: false,
         }
     }
 
     pub(crate) fn with_leap(mut self, leap: Option<LeapJob>) -> Self {
         self.leap = leap;
+        self
+    }
+
+    /// Never give up the cuts up to this one for those further back, for an
+    /// embedder that counts them. Without this call a history that is short of
+    /// memory keeps only every fourth of its old cuts (ADR-0071 §5.2).
+    #[must_use]
+    pub const fn keep_every_cut(mut self) -> Self {
+        self.every_cut = true;
         self
     }
 
@@ -163,7 +171,9 @@ impl RewindCapture {
     pub fn compress(self) -> Option<RewindResult> {
         let packed = (self.pack)(&self.raw);
         let picture = self.picture.as_ref().and_then(RawPicture::pack);
-        let leaps = self.leap.map_or_else(Vec::new, LeapJob::run);
+        let leaps = self
+            .leap
+            .map_or_else(Vec::new, |job| job.run(!self.every_cut));
         let useful = packed.is_some() || picture.is_some() || !leaps.is_empty();
         useful.then_some(RewindResult {
             tag: self.tag,
@@ -215,26 +225,10 @@ impl Payload {
     pub(crate) fn unpack(&self) -> Result<Cow<'_, [u8]>, StateError> {
         match self {
             Self::Raw(bytes) => Ok(Cow::Borrowed(bytes)),
-            Self::Packed(bytes, len) => unpack(bytes, *len).map(Cow::Owned),
+            Self::Packed(bytes, len) => {
+                unpack(bytes, *len).map(|bytes| Cow::Owned(bytes.into_vec()))
+            }
         }
-    }
-}
-
-struct Entry<P> {
-    cut: Time,
-    index: u64,
-    distance: usize,
-    payload: Payload,
-    picture: Option<Arc<P>>,
-}
-
-impl<P: RewindPicture> Entry<P> {
-    fn len(&self) -> usize {
-        core::mem::size_of::<Self>() + self.payload.len() + self.picture_len()
-    }
-
-    fn picture_len(&self) -> usize {
-        self.picture.as_ref().map_or(0, |p| p.retained_bytes())
     }
 }
 
@@ -256,288 +250,11 @@ pub(crate) trait RewindPicture {
 }
 
 /// The history of two linked Game Gears, with one picture of both screens.
-pub(crate) type PairRing = Ring<StoredPicture<top_host_api::FieldInfo>>;
-
-pub(crate) struct Ring<P = SealedPicture> {
-    entries: VecDeque<Entry<P>>,
-    cursor: Cursor,
-    branch: Arc<()>,
-    key_next: bool,
-    bytes: usize,
-    byte_limit: usize,
-    field_limit: usize,
-    hidden: usize,
-    memory_limited: bool,
-    counters: RewindCounters,
-}
-
-impl<P: RewindPicture> Ring<P> {
-    pub(crate) fn new(byte_limit: usize, field_limit: usize) -> Self {
-        Self {
-            entries: VecDeque::new(),
-            cursor: Cursor::default(),
-            branch: Arc::new(()),
-            key_next: true,
-            bytes: 0,
-            byte_limit,
-            field_limit,
-            hidden: 0,
-            memory_limited: false,
-            counters: RewindCounters::default(),
-        }
-    }
-
-    pub(crate) fn resize_limits(&mut self, bytes: usize, fields: usize) {
-        self.byte_limit = bytes;
-        self.field_limit = fields;
-        while self.bytes > self.byte_limit {
-            self.evict_for_memory();
-            if self.entries.is_empty() {
-                self.fork();
-            }
-        }
-        self.trim_length();
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-        self.bytes = 0;
-        self.counters.picture_bytes = 0;
-        self.hidden = 0;
-        self.memory_limited = false;
-        self.fork();
-    }
-
-    pub(crate) fn usage(&self) -> (usize, usize, bool) {
-        (
-            self.entries.len(),
-            self.payload_bytes(),
-            self.memory_limited,
-        )
-    }
-
-    pub(crate) const fn payload_bytes(&self) -> usize {
-        self.bytes
-    }
-
-    fn fork(&mut self) {
-        self.branch = Arc::new(());
-        self.cursor = Cursor::default();
-        self.key_next = true;
-    }
-
-    fn evict_group(&mut self) {
-        while let Some(entry) = self.entries.pop_front() {
-            let len = entry.len();
-            self.bytes -= len;
-            self.counters.picture_bytes -= entry.picture_len();
-            self.counters.evicted(len);
-            self.hidden = self.hidden.saturating_sub(1);
-            if self.entries.front().is_none_or(|next| next.distance == 0) {
-                break;
-            }
-        }
-    }
-
-    /// Drop the cuts newer than `target`, which becomes the newest.
-    fn drop_newer(&mut self, target: usize) {
-        for entry in self.entries.drain(target + 1..) {
-            self.bytes -= entry.len();
-            self.counters.picture_bytes -= entry.picture_len();
-        }
-    }
-
-    fn fits(&self, len: usize) -> bool {
-        len <= self.byte_limit - self.bytes
-    }
-
-    fn trim_length(&mut self) {
-        // Keep the keyframe prefix if the oldest available cut is a delta.
-        // The extra cuts are internal and stay within the byte budget.
-        self.hidden = self
-            .hidden
-            .max(self.entries.len().saturating_sub(self.field_limit + 1));
-        while self
-            .entries
-            .get(self.hidden)
-            .is_some_and(|entry| entry.distance < self.hidden)
-        {
-            self.evict_group();
-        }
-        if self.entries.len() - self.hidden > self.field_limit {
-            self.memory_limited = false;
-        }
-    }
-
-    fn evict_for_memory(&mut self) {
-        self.evict_group();
-        self.memory_limited |= self.entries.len() - self.hidden < self.field_limit;
-    }
-
-    pub(crate) fn capture<C: Composition>(
-        &mut self,
-        system: &mut System<C>,
-        scratch: &mut Scratch<C::Machine>,
-        (index, len): (u64, usize),
-        picture: Option<Arc<P>>,
-    ) -> Result<Option<RewindCapture>, StateError> {
-        let picture_bytes = picture.as_ref().map_or(0, |p| p.retained_bytes());
-        let overhead = core::mem::size_of::<Entry<P>>() + picture_bytes;
-        if len + overhead > self.byte_limit {
-            self.clear();
-            self.memory_limited = true;
-            return Ok(None);
-        }
-        let mut distance = self.entries.back().map_or(0, |last| last.distance + 1);
-        let mut delta = DeltaBytes::new(len);
-        let mut mark = None;
-        if !self.key_next && distance < KEY_INTERVAL {
-            let pending = system
-                .positional_delta(&self.cursor, &mut delta, scratch)
-                .map_err(positional_error)?;
-            if !delta.full {
-                while !self.fits(delta.bytes.len() + overhead)
-                    && self.entries.iter().skip(1).any(|entry| entry.distance == 0)
-                {
-                    self.evict_for_memory();
-                }
-                if self.fits(delta.bytes.len() + overhead) {
-                    mark = Some(pending);
-                }
-            }
-        }
-        let (bytes, mark) = if let Some(mark) = mark {
-            (delta.bytes.into_boxed_slice(), mark)
-        } else {
-            distance = 0;
-            let mut bytes = vec![0; len].into_boxed_slice();
-            let mark = system
-                .positional_checkpoint(&mut bytes, scratch)
-                .map_err(positional_error)?;
-            while !self.fits(len + overhead) {
-                self.evict_for_memory();
-            }
-            (bytes, mark)
-        };
-        let raw = Arc::new(bytes);
-        let unpacked = picture.as_ref().and_then(|picture| picture.unpacked());
-        self.bytes += raw.len() + overhead;
-        self.counters.picture_bytes += picture_bytes;
-        self.counters.captured(distance == 0, raw.len());
-        self.entries.push_back(Entry {
-            cut: system.cut(),
-            index,
-            distance,
-            payload: Payload::Raw(Arc::clone(&raw)),
-            picture,
-        });
-        self.trim_length();
-        ack(&mut self.cursor, mark);
-        self.key_next = false;
-        Ok(Some(RewindCapture {
-            tag: Tag {
-                branch: Arc::clone(&self.branch),
-                cut: system.cut(),
-            },
-            raw,
-            picture: unpacked,
-            counters: self.counters,
-            pack,
-            leap: None,
-        }))
-    }
-
-    /// Replace a raw payload and a raw picture with the worker's packed ones.
-    /// Returns whether either was replaced.
-    pub(crate) fn accept(&mut self, result: RewindResult) -> bool {
-        let Some((cut, payload, picture)) = result.into_parts_for(&self.branch) else {
-            return false;
-        };
-        let Some(entry) = self.entries.iter_mut().rev().find(|e| e.cut == cut) else {
-            return false;
-        };
-        let before = entry.len();
-        let picture_before = entry.picture_len();
-        let mut replaced = false;
-        if let Some(packed) = payload
-            && let Payload::Raw(raw) = &entry.payload
-        {
-            entry.payload = Payload::Packed(Arc::new(packed), raw.len());
-            replaced = true;
-        }
-        if let Some(packed) = picture
-            && let Some(small) = entry
-                .picture
-                .as_ref()
-                .and_then(|picture| picture.with_packed(packed))
-        {
-            entry.picture = Some(Arc::new(small));
-            replaced = true;
-        }
-        // Both parts are only ever replaced by smaller ones.
-        self.bytes -= before - entry.len();
-        self.counters.picture_bytes -= picture_before - entry.picture_len();
-        replaced
-    }
-
-    pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {
-        let entry = self.entries.back()?;
-        let Payload::Raw(raw) = &entry.payload else {
-            return None;
-        };
-        Some(RewindCapture {
-            tag: Tag {
-                branch: Arc::clone(&self.branch),
-                cut: entry.cut,
-            },
-            raw: Arc::clone(raw),
-            picture: entry.picture.as_ref().and_then(|p| p.unpacked()),
-            counters: self.counters,
-            pack,
-            leap: None,
-        })
-    }
-
-    pub(crate) fn ends_at(&self, cut: Time) -> bool {
-        self.entries.back().is_some_and(|entry| entry.cut == cut)
-    }
-
-    pub(crate) fn available(&self, cut: Time) -> usize {
-        (self.entries.len() - self.hidden - usize::from(self.ends_at(cut))).min(self.field_limit)
-    }
-
-    /// Validate the reconstruction and its consumer before truncating history.
-    pub(crate) fn restore_cut(
-        &mut self,
-        cut: Time,
-        fields: usize,
-        load: impl FnOnce(&[u8]) -> Result<(), StateError>,
-    ) -> Result<(u64, Option<Arc<P>>), StateError> {
-        if fields == 0 || fields > self.available(cut) {
-            return Err(StateError::Invalid);
-        }
-        let target = self.entries.len() - usize::from(self.ends_at(cut)) - fields;
-        load(&self.restore(target)?)?;
-        let entry = &self.entries[target];
-        let restored = (entry.index, entry.picture.clone());
-        self.drop_newer(target);
-        self.fork();
-        Ok(restored)
-    }
-
-    fn restore(&self, target: usize) -> Result<Vec<u8>, StateError> {
-        let key = target - self.entries[target].distance;
-        let mut image = self.entries[key].payload.unpack()?.into_owned();
-        for entry in self.entries.range(key + 1..=target) {
-            apply_delta(&mut image, &entry.payload.unpack()?)?;
-        }
-        Ok(image)
-    }
-}
+pub(crate) type PairHistory = History<GgPairMachine, StoredPicture<top_host_api::FieldInfo>>;
 
 impl NativeSession<Md> {
-    /// Start a fresh rewind ring with at most this many stored payload bytes
-    /// and 600 fields of history. Returns false if a keyframe exceeds the limit.
+    /// Start a fresh history of at most this many bytes and 600 fields. Returns
+    /// false if one state exceeds the limit.
     /// The caller can capture the current cut immediately if it is a boundary.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
         if !self.configure_rewind(byte_limit, DEFAULT_FIELDS) {
@@ -547,33 +264,20 @@ impl NativeSession<Md> {
         true
     }
 
-    /// Start a ring bounded by payload bytes and the number of older cuts.
+    /// Set the byte and older-cut limits, and keep the history that fits them.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.positional_len() + core::mem::size_of::<Entry<SealedPicture>>() > byte_limit
-            || self.check_load().is_err()
-        {
+        if self.positional_len() >= byte_limit || self.check_load().is_err() {
             return false;
         }
-        if let Some(ring) = &mut self.staging.states.rewind
-            && ring.byte_limit == byte_limit
-        {
-            let oldest = ring.entries.get(ring.hidden).map(|entry| entry.cut);
-            let field_limit = field_limit.min(usize::MAX - 1);
-            let increase = field_limit.saturating_sub(ring.field_limit);
-            ring.hidden = ring.hidden.saturating_sub(increase);
-            ring.field_limit = field_limit;
-            ring.trim_length();
-            if oldest.is_some_and(|cut| {
-                ring.entries
-                    .get(ring.hidden)
-                    .is_none_or(|entry| entry.cut.edge > cut.edge)
-            }) {
+        if let Some(history) = &mut self.staging.states.rewind {
+            let oldest = history.cuts().next();
+            history.set_limits(byte_limit, field_limit);
+            if history.cuts().next() != oldest {
                 self.staging.debug.reset_writers(self.cut());
             }
-            return true;
+        } else {
+            self.staging.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
         }
-        self.clear_rewind();
-        self.staging.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
         true
     }
 
@@ -583,10 +287,10 @@ impl NativeSession<Md> {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.staging.states.rewind {
-            let evicted = !ring.entries.is_empty();
-            ring.clear();
-            if evicted {
+        if let Some(history) = &mut self.staging.states.rewind {
+            let dropped = history.cuts().next().is_some();
+            history.forget();
+            if dropped {
                 self.staging.debug.reset_writers(self.cut());
             }
         }
@@ -596,17 +300,8 @@ impl NativeSession<Md> {
     /// budget has shortened the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.staging
-            .states
-            .rewind
-            .as_ref()
-            .map_or((0, 0, false), |ring| {
-                (
-                    ring.entries.len(),
-                    ring.payload_bytes(),
-                    ring.memory_limited,
-                )
-            })
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current field boundary once. The capture is immediately
@@ -622,26 +317,15 @@ impl NativeSession<Md> {
         let picture = self
             .sealed_video()
             .map(|field| Arc::new(SealedPicture::Raw(field)));
-        let len = self.positional_len();
-        let states = &mut self.staging.states;
-        let Some(ring) = &mut states.rewind else {
+        let Some(history) = &mut self.staging.states.rewind else {
             return Ok(None);
         };
-        if ring.entries.back().is_some_and(|last| last.cut == cut) {
+        if history.ends_at(cut) {
             return Ok(None);
         }
-        let oldest = ring.entries.get(ring.hidden).map(|entry| entry.cut);
-        let result = ring.capture(
-            &mut self.system,
-            &mut states.scratch,
-            (self.next_index, len),
-            picture,
-        );
-        if oldest.is_some_and(|old| {
-            ring.entries
-                .get(ring.hidden)
-                .is_none_or(|entry| entry.cut.edge > old.edge)
-        }) {
+        let oldest = history.cuts().next();
+        let result = history.capture_numbered(&mut self.system, self.next_index, picture);
+        if oldest.is_some() && history.cuts().next() != oldest {
             self.staging.debug.reset_writers(cut);
         }
         result
@@ -653,20 +337,14 @@ impl NativeSession<Md> {
             .states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
     /// Retained boundaries strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let Some(ring) = &self.staging.states.rewind else {
-            return 0;
-        };
-        let live_is_last = ring
-            .entries
-            .back()
-            .is_some_and(|last| last.cut == self.cut());
-        (ring.entries.len() - ring.hidden - usize::from(live_is_last)).min(ring.field_limit)
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Move to the requested older cut and discard newer entries. From a
@@ -676,31 +354,11 @@ impl NativeSession<Md> {
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.check_load()?;
-        let older = self.rewind_available();
-        if fields == 0 || fields > older {
-            return Err(StateError::Invalid);
-        }
-        let live_is_last = self
-            .staging
-            .states
-            .rewind
-            .as_ref()
-            .and_then(|ring| ring.entries.back())
-            .is_some_and(|last| last.cut == self.cut());
         let states = &mut self.staging.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let target = ring.entries.len() - usize::from(live_is_last) - fields;
-        let image = ring.restore(target)?;
-        self.system
-            .decode(&image, &mut states.scratch)
-            .map_err(positional_error)?;
-        self.next_index = ring.entries[target].index;
-        let picture = ring.entries[target]
-            .picture
-            .as_ref()
-            .and_then(|picture| picture.restore());
-        ring.drop_newer(target);
-        ring.fork();
+        let history = states.rewind.as_mut().ok_or(StateError::Invalid)?;
+        let picture = history.rewind(&mut self.system, fields)?;
+        self.next_index = history.index();
+        let picture = picture.and_then(|picture| picture.restore());
         states.undo = None;
         self.integrity_gate.invalidate_cold_boot();
         self.restored_rewind_timeline();
@@ -729,6 +387,7 @@ impl crate::NgcdSession {
             history.set_limits(byte_limit, field_limit);
         } else {
             self.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
+            self.recovery = None;
         }
         true
     }
@@ -889,109 +548,8 @@ impl crate::NeoGeoSession {
     }
 }
 
-// A patch no smaller than a keyframe gets discarded without growing past
-// the keyframe's size. Its Delta mark is never acknowledged.
-struct DeltaBytes {
-    bytes: Vec<u8>,
-    limit: usize,
-    full: bool,
-}
-
-impl DeltaBytes {
-    const fn new(limit: usize) -> Self {
-        Self {
-            bytes: Vec::new(),
-            limit,
-            full: false,
-        }
-    }
-}
-
-impl Put for DeltaBytes {
-    fn put(&mut self, bytes: &[u8]) {
-        self.full |= bytes.len() >= self.limit - self.bytes.len();
-        if !self.full {
-            self.bytes.extend_from_slice(bytes);
-        }
-    }
-}
-
-fn apply_delta(image: &mut [u8], mut bytes: &[u8]) -> Result<(), StateError> {
-    while !bytes.is_empty() {
-        let (header, rest) = bytes.split_first_chunk::<8>().ok_or(StateError::Invalid)?;
-        let (offset, len) = header.split_at(4);
-        let offset = u32::from_be_bytes(offset.try_into().unwrap()) as usize;
-        let len = u32::from_be_bytes(len.try_into().unwrap()) as usize;
-        let (patch, rest) = rest.split_at_checked(len).ok_or(StateError::Invalid)?;
-        let (_, tail) = image
-            .split_at_mut_checked(offset)
-            .ok_or(StateError::Invalid)?;
-        let dest = tail.get_mut(..len).ok_or(StateError::Invalid)?;
-        dest.copy_from_slice(patch);
-        bytes = rest;
-    }
-    Ok(())
-}
-
-// Packets carry 1–128 bytes. The high bit selects a repeat of the next byte;
-// otherwise the packet copies that many literals.
-pub(crate) fn pack(raw: &[u8]) -> Option<Box<[u8]>> {
-    let repeat = |at: usize| {
-        raw[at..]
-            .iter()
-            .take(128)
-            .take_while(|&&b| b == raw[at])
-            .count()
-    };
-    let mut packed = Vec::new();
-    let mut at = 0;
-    while at < raw.len() {
-        let run = repeat(at);
-        if run >= 4 {
-            packed.extend([u8::try_from(run - 1).unwrap() | 0x80, raw[at]]);
-            at += run;
-        } else {
-            let start = at;
-            at += 1;
-            while at < raw.len() && at - start < 128 && repeat(at) < 4 {
-                at += 1;
-            }
-            packed.push(u8::try_from(at - start - 1).unwrap());
-            packed.extend_from_slice(&raw[start..at]);
-        }
-        if packed.len() >= raw.len() {
-            return None;
-        }
-    }
-    Some(packed.into_boxed_slice())
-}
-
-pub(crate) fn unpack(mut bytes: &[u8], len: usize) -> Result<Vec<u8>, StateError> {
-    let mut raw = Vec::with_capacity(len);
-    while let Some((&header, rest)) = bytes.split_first() {
-        let count = usize::from(header & 0x7f) + 1;
-        if count > len - raw.len() {
-            return Err(StateError::Invalid);
-        }
-        if header & 0x80 != 0 {
-            let (&byte, rest) = rest.split_first().ok_or(StateError::Invalid)?;
-            raw.resize(raw.len() + count, byte);
-            bytes = rest;
-        } else {
-            let (literal, rest) = rest.split_at_checked(count).ok_or(StateError::Invalid)?;
-            raw.extend_from_slice(literal);
-            bytes = rest;
-        }
-    }
-    if raw.len() == len {
-        Ok(raw)
-    } else {
-        Err(StateError::Invalid)
-    }
-}
-
 impl crate::GgPairSession {
-    /// Start a fresh rewind ring budgeted for whole-pair checkpoints.
+    /// Start a fresh rewind history budgeted for whole-pair checkpoints.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
         if !self.configure_rewind(byte_limit, DEFAULT_FIELDS) {
             return false;
@@ -1003,19 +561,13 @@ impl crate::GgPairSession {
     /// Set the byte and older-cut limits, and keep the history that fits.
     /// Refuses limits that cannot hold one state, and a closed integrity gate.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.gate.forced
-            || field_limit == 0
-            || self.positional_len()
-                + core::mem::size_of::<Entry<StoredPicture<top_host_api::FieldInfo>>>()
-                > byte_limit
-        {
+        if self.gate.forced || field_limit == 0 || self.positional_len() >= byte_limit {
             return false;
         }
-        let field_limit = field_limit.min(usize::MAX - 1);
-        if let Some(ring) = &mut self.states.rewind {
-            ring.resize_limits(byte_limit, field_limit);
+        if let Some(history) = &mut self.states.rewind {
+            history.set_limits(byte_limit, field_limit);
         } else {
-            self.states.rewind = Some(Ring::new(byte_limit, field_limit));
+            self.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
         }
         true
     }
@@ -1027,21 +579,21 @@ impl crate::GgPairSession {
     /// Retained cuts strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let ring = self.states.rewind.as_ref();
-        ring.map_or(0, |ring| ring.available(self.cut()))
+        let history = self.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Retained cuts and their size, including pictures, plus whether the byte
     /// limit has shortened the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        let ring = self.states.rewind.as_ref();
-        ring.map_or((0, 0, false), Ring::usage)
+        let history = self.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.states.rewind {
+            history.forget();
         }
     }
 
@@ -1052,25 +604,19 @@ impl crate::GgPairSession {
     /// Refuses a provisional or incompatible state.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
-        let len = self.positional_len();
-        let Some(info) = crate::system::pair_interval(cut, self.system.gg_field_origin())
-            .filter(|info| info.complete && !self.presentation.stopped_mid_field())
-        else {
+        if crate::system::pair_interval(cut, self.system.gg_field_origin())
+            .is_none_or(|info| !info.complete || self.presentation.stopped_mid_field())
+        {
+            return Ok(None);
+        }
+        let Some(history) = &mut self.states.rewind else {
             return Ok(None);
         };
-        let Some(ring) = &mut self.states.rewind else {
-            return Ok(None);
-        };
-        if ring.entries.back().is_some_and(|last| last.cut == cut) {
+        if history.ends_at(cut) {
             return Ok(None);
         }
         let picture = self.presentation.store().map(Arc::new);
-        ring.capture(
-            &mut self.system,
-            &mut self.states.scratch,
-            (info.index, len),
-            picture,
-        )
+        history.capture(&mut self.system, picture)
     }
 
     /// Accept a compressed checkpoint while its rewind branch is live.
@@ -1078,24 +624,19 @@ impl crate::GgPairSession {
         self.states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
-    /// Atomically recover both machines and the cable, then fork the ring. The
+    /// Atomically recover both machines and the cable, then fork the history. The
     /// battery images of that cut become the ones to save.
     ///
     /// # Errors
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.gate.check().map_err(|_| StateError::Refused)?;
-        let cut = self.cut();
-        let states = &mut *self.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let (_, picture) = ring.restore_cut(cut, fields, |image| {
-            self.system
-                .gg_pair_decode(image, &mut states.scratch)
-                .map_err(positional_error)
-        })?;
+        let history = self.states.rewind.as_mut();
+        let history = history.ok_or(StateError::Unsupported)?;
+        let picture = history.rewind(&mut self.system, fields)?;
         self.gate.cold_boot_invalidated = true;
         self.discard_pair_output();
         self.saves.confirm(&self.system);
@@ -1117,8 +658,8 @@ impl crate::GgPairSession {
 }
 
 impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
-    /// Start a fresh rewind ring with at most this many stored payload bytes
-    /// and 600 fields of history. Returns false if a keyframe exceeds the limit.
+    /// Start a fresh history of at most this many bytes and 600 fields. Returns
+    /// false if one state exceeds the limit.
     /// The caller can capture the current cut immediately if it is a boundary.
     pub fn enable_rewind(&mut self, byte_limit: usize) -> bool {
         if !self.configure_rewind(byte_limit, DEFAULT_FIELDS) {
@@ -1128,24 +669,16 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         true
     }
 
-    /// Start a ring bounded by payload bytes and the number of older cuts.
+    /// Set the byte and older-cut limits, and keep the history that fits them.
     pub fn configure_rewind(&mut self, byte_limit: usize, field_limit: usize) -> bool {
-        if self.positional_len() + core::mem::size_of::<Entry<FieldPicture>>() > byte_limit
-            || self.check_load().is_err()
-        {
+        if self.positional_len() >= byte_limit || self.check_load().is_err() {
             return false;
         }
-        if let Some(ring) = &mut self.staging.states.rewind
-            && ring.byte_limit == byte_limit
-        {
-            let field_limit = field_limit.min(usize::MAX - 1);
-            let increase = field_limit.saturating_sub(ring.field_limit);
-            ring.hidden = ring.hidden.saturating_sub(increase);
-            ring.field_limit = field_limit;
-            ring.trim_length();
-            return true;
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.set_limits(byte_limit, field_limit);
+        } else {
+            self.staging.states.rewind = Some(History::new(&self.system, byte_limit, field_limit));
         }
-        self.staging.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
         true
     }
 
@@ -1154,8 +687,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     }
 
     pub(crate) fn clear_rewind(&mut self) {
-        if let Some(ring) = &mut self.staging.states.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.staging.states.rewind {
+            history.forget();
         }
     }
 
@@ -1163,17 +696,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     /// budget has shortened the requested history.
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.staging
-            .states
-            .rewind
-            .as_ref()
-            .map_or((0, 0, false), |ring| {
-                (
-                    ring.entries.len(),
-                    ring.payload_bytes(),
-                    ring.memory_limited,
-                )
-            })
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or((0, 0, false), History::usage)
     }
 
     /// Capture the current field boundary once. The capture is immediately
@@ -1186,26 +710,18 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             return Ok(None);
         }
         let cut = self.cut();
-
-        let ring = self.staging.states.rewind.as_ref();
-        if ring.is_none_or(|r| r.entries.back().is_some_and(|last| last.cut == cut)) {
+        let history = self.staging.states.rewind.as_ref();
+        if history.is_none_or(|history| history.ends_at(cut)) {
             return Ok(None);
         }
         let picture = self
             .native_composite()
             .and_then(|frame| FieldPicture::new(&frame))
             .map(Arc::new);
-        let len = self.positional_len();
-        let states = &mut self.staging.states;
-        let Some(ring) = &mut states.rewind else {
+        let Some(history) = &mut self.staging.states.rewind else {
             return Ok(None);
         };
-        ring.capture(
-            &mut self.system,
-            &mut states.scratch,
-            (self.next_index, len),
-            picture,
-        )
+        history.capture_numbered(&mut self.system, self.next_index, picture)
     }
 
     /// Accept a compressed capture only while its branch and entry are live.
@@ -1214,20 +730,14 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .states
             .rewind
             .as_mut()
-            .is_some_and(|ring| ring.accept(result))
+            .is_some_and(|history| history.accept(result))
     }
 
     /// Retained boundaries strictly before the live cut.
     #[must_use]
     pub fn rewind_available(&self) -> usize {
-        let Some(ring) = &self.staging.states.rewind else {
-            return 0;
-        };
-        let live_is_last = ring
-            .entries
-            .back()
-            .is_some_and(|last| last.cut == self.cut());
-        (ring.entries.len() - ring.hidden - usize::from(live_is_last)).min(ring.field_limit)
+        let history = self.staging.states.rewind.as_ref();
+        history.map_or(0, |history| history.available(self.cut()))
     }
 
     /// Move to the requested older cut and discard newer entries. From a
@@ -1237,30 +747,10 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     /// Refuses a gated load, an unavailable cut, or an invalid image.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.check_load()?;
-        let older = self.rewind_available();
-        if fields == 0 || fields > older {
-            return Err(StateError::Invalid);
-        }
-        let live_is_last = self
-            .staging
-            .states
-            .rewind
-            .as_ref()
-            .and_then(|ring| ring.entries.back())
-            .is_some_and(|last| last.cut == self.cut());
         let states = &mut self.staging.states;
-        let ring = states.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let target = ring.entries.len() - usize::from(live_is_last) - fields;
-        let image = ring.restore(target)?;
-        self.system
-            .decode(&image, &mut states.scratch)
-            .map_err(positional_error)?;
-        let entry = &ring.entries[target];
-        let picture = entry.picture.clone();
-        self.next_index = entry.index;
-
-        ring.drop_newer(target);
-        ring.fork();
+        let history = states.rewind.as_mut().ok_or(StateError::Invalid)?;
+        let picture = history.rewind(&mut self.system, fields)?;
+        self.next_index = history.index();
         states.undo = None;
         self.integrity_gate.invalidate_cold_boot();
         self.restored_timeline();

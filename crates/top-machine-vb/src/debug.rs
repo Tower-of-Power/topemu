@@ -46,7 +46,7 @@ use top_core::{
 use top_time::Time;
 use top_v810::{Beat, BusResult, Event, Grant, Space, Width};
 use top_vb::map::{Region, WORK_RAM_BYTES, decode};
-use top_vip::Target;
+use top_vip::{Target, origin::OriginBlock};
 
 pub use top_v810::{Nvc, NvcCpu};
 pub use top_vb::map::ADDRESS_MASK;
@@ -118,12 +118,22 @@ impl Storage {
 }
 
 /// Passes the output on and keeps the beat of one phase.
-struct Watched<'a, O: ?Sized> {
+struct Watched<'a, O> {
     output: &'a mut O,
     access: Option<(Beat, u32)>,
 }
 
-impl<O: Output + ?Sized> Output for Watched<'_, O> {
+impl<O: Output> Output for Watched<'_, O> {
+    const ORIGINS: bool = O::ORIGINS;
+
+    fn pass(&mut self, pair: u8, vip: &top_vip::Vip) {
+        self.output.pass(pair, vip);
+    }
+
+    fn origins(&mut self, pair: u8, right: bool, block: u8, rows: &OriginBlock) {
+        self.output.origins(pair, right, block, rows);
+    }
+
     fn column(&mut self, column: &top_vip::Column) {
         self.output.column(column);
     }
@@ -379,7 +389,8 @@ where
         if run.pass() == Pass::Ties {
             machine.advance(run, &mut ());
         } else {
-            let mut batches = Batches::new(self.output);
+            let mut untapped = ();
+            let mut batches = Batches::new(self.output, &mut untapped);
             machine.advance(run, &mut batches);
             batches.finish();
         }

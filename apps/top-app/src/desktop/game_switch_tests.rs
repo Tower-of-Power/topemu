@@ -263,6 +263,157 @@ fn a_new_board_is_checked_against_the_save_on_disk() {
     });
     app.close().unwrap();
 }
+
+/// A cartridge that adds one to the first byte of its save at each start.
+fn counting_cartridge(dir: &Path) -> PathBuf {
+    let program: [u16; 8] = [
+        0xbd60, 0x0600, // MOVHI 0x0600, r0, r11
+        0xc0cb, 0x0000, // LD.B 0[r11], r6
+        0x44c1, // ADD 1, r6
+        0xd0cb, 0x0000, // ST.B r6, 0[r11]
+        0x6800, // HALT, which costs a debug build less than a loop
+    ];
+    let mut rom = vec![0; 0x400];
+    for (pair, word) in rom[0x3f0..].as_chunks_mut::<2>().0.iter_mut().zip(program) {
+        *pair = word.to_le_bytes();
+    }
+    write(dir, "count.vb", &rom)
+}
+
+/// A session locks a declared save (ADR-0070 O4). The same cartridge again
+/// gets the file from the console that ran it, and goes on saving to it.
+#[test]
+fn a_restart_takes_over_a_locked_save() {
+    let scratch = Scratch::new("desktop-locked-save");
+    let mut app = desktop(&scratch.0.join("config"));
+    let cartridge = counting_cartridge(&scratch.0);
+    for starts in 1..=3 {
+        wait_for("the start", || {
+            app.open(&cartridge).unwrap();
+            // A busy computer can answer too late: the game then runs on, and
+            // the player tries again. A save that stays locked leaves no game.
+            let refused = app.dialog.take().is_some();
+            assert!(app.game.is_some());
+            !refused
+        });
+        let save = game(&mut app).files.save.clone();
+        wait_for("the save of this start", || {
+            fs::read(&save).is_ok_and(|bytes| bytes[0] == starts)
+        });
+    }
+    // How soon the last console ends is not under test.
+    let _ = app.close();
+}
+
+/// A state with other saves leaves the file alone until the player keeps them
+/// (ADR-0070 T4, T5).
+#[test]
+fn keep_these_saves_writes_the_saves_of_a_loaded_state() {
+    let scratch = Scratch::new("desktop-keep-saves");
+    let mut app = desktop(&scratch.0.join("config"));
+    let cartridge = counting_cartridge(&scratch.0);
+    let slot = SlotNumber::new(1).unwrap();
+    let pump = |app: &mut Desktop| {
+        let mut events = Vec::new();
+        game(app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+    };
+    // What the menu item follows.
+    let apart = |app: &Desktop| !app.active_kept_apart().1.is_empty();
+    // The last start finds the notice of the one before, which is not its own.
+    for starts in 1..=3 {
+        wait_for("the start", || {
+            app.open(&cartridge).unwrap();
+            app.dialog.take().is_none()
+        });
+        let save = game(&mut app).files.save.clone();
+        wait_for("the save of this start", || {
+            pump(&mut app);
+            fs::read(&save).is_ok_and(|bytes| bytes[0] == starts)
+        });
+        assert!(!apart(&app));
+        if starts == 1 {
+            app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+            wait_for("the state", || {
+                pump(&mut app);
+                game(&mut app).slots[slot.index()].is_some()
+            });
+            continue;
+        }
+        app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+        wait_for("the notice", || {
+            pump(&mut app);
+            apart(&app)
+        });
+        let kept = fs::read(&save).unwrap()[0];
+        assert_eq!(kept, starts, "the file keeps its saves");
+    }
+    let save = game(&mut app).files.save.clone();
+
+    app.keep_saves().unwrap();
+    wait_for("the kept save", || {
+        pump(&mut app);
+        fs::read(&save).is_ok_and(|bytes| bytes[0] == 1)
+    });
+    wait_for("the answer", || {
+        pump(&mut app);
+        !apart(&app)
+    });
+    let _ = app.close();
+}
+
+/// ADR-0070 B4: a save file of a wrong size is named, and the running game goes
+/// on. The player can start without it, and it stays until they keep the new
+/// saves.
+#[test]
+fn a_game_starts_without_a_save_that_does_not_fit() {
+    let scratch = Scratch::new("desktop-unfit-save");
+    let mut app = desktop(&scratch.0.join("config"));
+    let before = write(&scratch.0, "before.vb", &[0; 0x400]);
+    app.open(&before).unwrap();
+    let running = game(&mut app).id;
+    let cartridge = counting_cartridge(&scratch.0);
+    let source = top_content::Source::file(&cartridge);
+    let save = app.stage(source).unwrap().files.save.clone();
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::write(&save, [7; 12]).unwrap();
+
+    app.open(&cartridge).unwrap();
+    let dialog = app.dialog.take().expect("the refusal");
+    assert!(dialog.lines.concat().contains(save.to_str().unwrap()));
+    assert_eq!(game(&mut app).id, running, "the running game goes on");
+
+    app.start_without_save(dialog.without_save.expect("the offer"));
+    assert!(app.dialog.is_none());
+    let pump = |app: &mut Desktop| {
+        let mut events = Vec::new();
+        game(app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+    };
+    wait_for("the notice", || {
+        pump(&mut app);
+        !app.active_kept_apart().1.is_empty()
+    });
+    assert_eq!(game(&mut app).files.save, save);
+    assert_eq!(fs::read(&save).unwrap(), [7; 12]);
+
+    app.keep_saves().unwrap();
+    wait_for("the kept save", || {
+        pump(&mut app);
+        fs::read(&save).is_ok_and(|bytes| bytes.len() == 0x2000)
+    });
+    let backups = fs::read_dir(save.with_file_name("backups")).unwrap();
+    let copies: Vec<_> = backups
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(copies, [[7; 12]]);
+    let _ = app.close();
+}
+
 /// Hold the running game's core at a command boundary until the
 /// returned sender is dropped or sent to, as a busy core would be. The
 /// core gives up after a while, so a switch that never lets it go fails

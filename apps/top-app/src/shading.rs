@@ -270,6 +270,7 @@ pub(crate) struct DesktopOptions {
     vb: VideoOptions,
     /// The page of a system without options of its own.
     plain: VideoOptions,
+    n64: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
@@ -368,6 +369,7 @@ impl Default for DesktopOptions {
             categories: vec![video_category.clone()],
             shader_context: None,
         };
+        let n64 = n64_options(&shader, video_category.clone());
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
@@ -443,6 +445,7 @@ impl Default for DesktopOptions {
             psx,
             vb,
             plain,
+            n64,
             ngp,
             neogeo,
             snes,
@@ -624,6 +627,18 @@ fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
 /// `PlayStation` settings: the console region and the shader.
 fn psx_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::psx::options();
+    categories.push(video_category);
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Nintendo 64 settings: the console, the cartridge and the four ports.
+fn n64_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = crate::launch::n64::options();
     categories.push(video_category);
     rows.push(shader.clone());
     VideoOptions {
@@ -896,7 +911,14 @@ impl DesktopOptions {
         ) = match system {
             System::Atari2600 => (&self.a2600, Layout::Atari2600, None, None, false),
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
-            System::Atari5200 => (&self.a5200, Layout::Atari5200, None, None, false),
+            // The page declares its ports, so the layout is never read.
+            System::Atari5200 => (
+                &self.a5200,
+                crate::launch::coleco::stand_in_layout(),
+                None,
+                None,
+                false,
+            ),
             System::Coleco => (
                 &self.plain,
                 crate::launch::coleco::stand_in_layout(),
@@ -984,13 +1006,14 @@ impl DesktopOptions {
             System::Intellivision => (&self.intv, Layout::Gamecom, None, None, false),
             System::Psx => (&self.psx, Layout::Gamecom, None, None, false),
             System::VirtualBoy => (&self.vb, Layout::Gamecom, None, None, false),
+            System::N64 => (&self.n64, Layout::Gamecom, None, None, false),
             System::PcEngine | System::SuperGrafx => {
                 (&self.pce, Layout::PcEngine, None, None, false)
             }
             System::PcEngineCd | System::PcEngineLd => {
                 (&self.pce_cd, Layout::PcEngine, None, None, false)
             }
-            System::Atari8Bit => (&self.a8, Layout::Atari8Bit, None, None, false),
+            System::Atari8Bit => (&self.a8, Layout::Gamecom, None, None, false),
             System::All => (&self.md, Layout::MegaDrive, None, None, false),
             // The layout is borrowed, as in `input_layout`.
             _ => {
@@ -1140,7 +1163,7 @@ pub(crate) fn interlace_chosen(
         Some(
             System::MegaDrive | System::MegaCd | System::S32x | System::X32Cd | System::MegaLd,
         ) => (top_session::INTERLACE_KEY, Interlace::Bob),
-        Some(System::Tdo) => (INTERLACE_TDO, Interlace::Single),
+        Some(System::Tdo) => (INTERLACE_TDO, Interlace::Weave),
         Some(System::Snes) => (INTERLACE_SNES, Interlace::Weave),
         _ => return Interlace::Single,
     };

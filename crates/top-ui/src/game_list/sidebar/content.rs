@@ -85,7 +85,7 @@ impl Panel<'_> {
             Tab::Soundtrack => self.soundtrack(ui, model),
             Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
             Tab::Cheats => cheats(ui, model),
-            Tab::Saves => self.saves(ui, model),
+            Tab::Saves => command = command.or_else(|| self.saves(ui, model)),
         }
         self.controls.extend(more);
         self.controls.extend(fold.enabled().then_some(fold.id));
@@ -133,9 +133,8 @@ impl Panel<'_> {
                     if let Some(console) = &game.details.console_badge {
                         Chip::new(console, Tone::Accent).small().show(ui);
                     }
-                    if game.details.sgb_enhanced {
-                        let sgb = t!("library-badge-sgb-enhanced");
-                        Chip::new(&sgb, Tone::Accent).small().show(ui);
+                    if let Some(flag) = game.details.flag_badge() {
+                        Chip::new(&flag, Tone::Accent).small().show(ui);
                     }
                     if let Some(year) = game.details.year {
                         ui.label(text::help(year.to_string()));
@@ -516,6 +515,8 @@ impl Panel<'_> {
                         let mut row = |ui: &mut Ui, selected, name: &str, choice| {
                             if ui.selectable_label(selected, name).clicked() {
                                 chosen = Some(choice);
+                                // A key or a screen reader does not close it.
+                                ui.close();
                             }
                         };
                         row(
@@ -612,9 +613,44 @@ impl Panel<'_> {
                 ui.add(egui::Label::new(text::help(line)).wrap());
             }
         }
+        self.other_names(ui, model);
         self.technical(ui, model);
         self.developer_notes(ui, model);
         select_version
+    }
+
+    /// The names of the other releases, and the file that the name shown took
+    /// the place of (ADR-0066 rule N4).
+    fn other_names(&self, ui: &mut Ui, model: &Model<'_>) {
+        if model.names.is_empty() {
+            return;
+        }
+        let details = &model.game.details;
+        let mut rows: Vec<(String, &str)> = model
+            .names
+            .iter()
+            .filter(|name| Some(name.region) != model.name_region)
+            .map(|name| (name.region.label(), name.name.as_str()))
+            .collect();
+        // Inside an archive the title is the name of the member.
+        let file = details
+            .file
+            .as_deref()
+            .filter(|_| details.archive.is_none())
+            .and_then(|file| std::path::Path::new(file).file_name()?.to_str());
+        if !details.built_in {
+            rows.push((t!("library-field-file"), file.unwrap_or(model.source_title)));
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(label, name)| (label.as_str(), Some(*name)))
+            .collect();
+        ui.add_space(space::MD);
+        ui.label(text::label(t!("library-details-names")));
+        details_grid(ui, self.id.with("names grid"), &rows);
     }
 
     /// Codes, paths, hashes and the board, folded under "Technical": closed
@@ -859,15 +895,22 @@ impl Panel<'_> {
         action
     }
 
-    fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) {
+    fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
         let Some(facts) = model.facts else {
             ui.label(text::help(t!("library-saves-checking")));
-            return;
+            return None;
         };
-        ui.label(t!(
-            "library-saves-ram",
-            value = facts.save_ram.as_deref().unwrap_or("—")
-        ));
+        let width = ui.available_width();
+        // The memory of a cartridge. A console that has its own shows a dash for it
+        // only beside a file.
+        if facts.memory_cards.is_empty()
+            && (facts.console_memories.is_empty() || facts.save_ram.is_some())
+        {
+            ui.label(t!(
+                "library-saves-ram",
+                value = facts.save_ram.as_deref().unwrap_or("—")
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             for (index, slot) in facts.slots.iter().enumerate() {
                 ui.vertical(|ui| {
@@ -886,6 +929,36 @@ impl Panel<'_> {
                 });
             }
         });
+        // The question of one game is not asked for the next.
+        let (reset, controls) = ui
+            .push_id(model.game.id, |ui| {
+                // The slots above can be wider than the page.
+                ui.set_max_width(width);
+                crate::console_memory::rows(ui, &facts.console_memories)
+            })
+            .inner;
+        for control in controls {
+            self.register(ui, &control, false);
+        }
+        if let Some(index) = reset {
+            return Some(GameListCommand::ResetMemory(model.game.id, index));
+        }
+        if facts.memory_cards.is_empty() {
+            return None;
+        }
+        ui.add_space(space::MD);
+        ui.label(text::section(t!("memory-cards-title")));
+        // The file chosen in one game is not chosen in the next.
+        let (action, controls) = ui
+            .push_id(model.game.id, |ui| {
+                ui.set_max_width(width);
+                crate::memory_cards::rows(ui, &facts.memory_cards, true)
+            })
+            .inner;
+        for control in controls {
+            self.register(ui, &control, false);
+        }
+        action.map(|action| GameListCommand::MemoryCard(model.game.id, action))
     }
 }
 

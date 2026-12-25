@@ -7,11 +7,11 @@ use top_host_api::{
     ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
     MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue,
     PortDevice, PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken,
+    StateError, StateSink, StateSource, StateToken, clock::ClockSource, controls::admit_path,
 };
 
 use super::{
-    GbLcdCorrection, GbMovieEntry, GbPalette, GbSession,
+    GbLcdCorrection, GbPalette, GbSession,
     video::{HEIGHT, PCM_RATE, WIDTH, ratio},
 };
 
@@ -81,19 +81,15 @@ impl CoreSession for GbSession {
             return self.set_option(key, value);
         }
         if matches!(event.kind, HostEventKind::GbCameraFrame { .. })
-            && self.movie.is_none()
             && self.system.gb_cart().config().mapper != top_core::gb::MapperKind::Camera
         {
             return Err(EventError::Unsupported);
         }
-        self.dispatch(at, &event.kind)?;
-        if let Some(movie) = &mut self.movie {
-            movie.entries.push(GbMovieEntry {
-                accepted_at,
-                at,
-                kind: event.kind,
-            });
+        if let HostEventKind::Clock { path, .. } = event.kind {
+            admit_path(accepted_at, event.at, path)?;
+            self.gate.check()?;
         }
+        self.dispatch(at, &event.kind)?;
         Ok(())
     }
 
@@ -142,8 +138,15 @@ impl CoreSession for GbSession {
             ("gb.firmware_role".into(), role.id().into()),
             ("gb.firmware_class".into(), format!("{firmware:?}")),
             ("gb.firmware_sha1".into(), sha1),
-            ("gb.rtc_epoch".into(), format!("{}", self.rtc.anchor())),
         ];
+        if let Some(start) = self.clock_start() {
+            let source = match start.source {
+                ClockSource::Host => "host",
+                ClockSource::Fixed => "fixed",
+                ClockSource::Entered => "entered",
+            };
+            options.push(("clock.start".into(), source.into()));
+        }
         options.extend(
             [PALETTE, CORRECTION, BLEND, RUN_AHEAD]
                 .into_iter()

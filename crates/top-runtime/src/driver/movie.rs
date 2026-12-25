@@ -240,10 +240,15 @@ impl Driver<'_> {
     /// Load a state file. During a movie it must be one that was saved on its
     /// timeline, and the movie goes on from there.
     pub(super) fn load_state(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
-        let bytes =
-            slot_file(bytes).map_err(|error| CommandError::Load(GuardError::Load(error)))?;
+        let refused = |error| CommandError::Load(GuardError::Load(error));
+        let slot = crate::slot::open(bytes).map_err(refused)?;
+        let bytes = slot_file(&slot).map_err(refused)?;
+        let thumb = top_session::inspect_slot(&slot, &mut top_session::Directory::new(128))
+            .ok()
+            .map(|info| info.thumbnail_rgb.to_vec());
         let Some(movie) = self.movie.movie() else {
             self.load_file(bytes)?;
+            self.loaded_thumb = thumb;
             self.after_load();
             return Ok(());
         };
@@ -266,6 +271,7 @@ impl Driver<'_> {
         });
         if !same || !self.movie.move_to(anchor.at) {
             crate::session::restore(&mut *self.session, &before).map_err(CommandError::Load)?;
+            self.loaded_thumb = None;
             self.after_load();
             self.configure_rewind();
             return Err(MovieRefusal::OffTimeline.into());
@@ -273,6 +279,7 @@ impl Driver<'_> {
         self.follow_movie_cheats();
         // The history before the load is of another stretch of the timeline.
         self.configure_rewind();
+        self.loaded_thumb = thumb;
         Ok(())
     }
 
@@ -317,9 +324,14 @@ impl Driver<'_> {
         {
             crate::diagnostic_log(&format!("movie anchor: {error:?}"));
         }
-        crate::session::listable(&mut *self.session, label, bytes)
-            .map(Reply::State)
-            .map_err(CommandError::State)
+        crate::session::listable_with_thumb(
+            &mut *self.session,
+            label,
+            bytes,
+            self.loaded_thumb.as_deref(),
+        )
+        .map(Reply::State)
+        .map_err(CommandError::State)
     }
 
     /// Whether the machine is the movie's (V1). True if it is, but for the law,

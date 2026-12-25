@@ -38,6 +38,8 @@ pub mod meganet;
 pub mod megasd;
 pub mod mld;
 pub mod movie;
+pub mod neogeo_desktop;
+pub mod neogeo_store;
 pub mod nes;
 pub mod ngp_desktop;
 pub mod ngp_store;
@@ -49,13 +51,16 @@ pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod render_pool;
+mod rewind_guard;
 mod rewind_worker;
 pub use render_pool::render_pool;
 pub mod save_media;
 pub mod save_names;
 pub mod save_units;
 mod session;
+mod store_worker;
 pub use session::Inspected;
+pub mod slot;
 pub mod snes;
 pub mod start;
 pub mod tdo;
@@ -76,14 +81,17 @@ pub use io_worker::{
     save_prepared_ngcd_card_if_blank,
 };
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
+pub use neogeo_desktop::NeoGeoDesktop;
+pub use neogeo_store::NeoGeoStore;
 pub use ngp_desktop::{
     CartridgeFacts as NgpCartridgeFacts, CartridgeProblem as NgpCartridgeProblem, ConsoleOff,
     NgpDesktop, NgpLaunch, cartridge as ngp_cartridge, inspect_cartridge as ngp_inspect_cartridge,
 };
 pub use observe::{PacketIdentity, SharedObservation};
-pub use pacing::vsync_interval;
+pub use pacing::{RefreshActivity, vsync_interval};
 pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
+pub use rewind_guard::RewindState;
 pub use rewind_worker::{CaptureKind, RewindActivity};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
@@ -101,7 +109,7 @@ pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
-    NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
+    NEOGEO_FIXED_CLOCK, NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
     NEOGEO_MEMCARD_BYTES, NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY,
     NEOGEO_RUN_AHEAD_KEY, NES_FAMILY_TRAINER_A, NES_FAMILY_TRAINER_B, NES_FOUR_SCORE, NES_HORI_4P,
     NES_JOYPAD, NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_PAD_A, NES_POWER_PAD_B,
@@ -109,17 +117,16 @@ pub use top_session::{
     NeoGeoAvailability, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoBootError, NeoGeoCabinetBoot,
     NeoGeoCalendar, NeoGeoCardBoot, NeoGeoCardSlot, NeoGeoControllerKind, NeoGeoFirmware,
     NeoGeoFirmwareClass, NeoGeoFit, NeoGeoInput, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoOpenError,
-    NeoGeoOpenRequest, NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcChoice, NeoGeoRtcOrigin,
-    NeoGeoRtcPolicy, NeoGeoRtcSeed, NeoGeoSaves, NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a,
-    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNeoGeoSettings,
-    ResolvedNgcdSettings, SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY,
-    SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SNES_XBAND_KEYBOARD, SNES_XBAND_OFFLINE_MODEM_KEY,
-    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie,
-    SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch,
-    SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input,
-    SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, neogeo_open_saves,
-    neogeo_option_schema, nes_option_schema, ngcd_card_filename, snes_option_schema,
-    snes_pad_from_host_buttons,
+    NeoGeoOpenRequest, NeoGeoPeripherals, NeoGeoReplayIdentity, NeoGeoRtcSeed, NeoGeoSaves,
+    NeoGeoSession, NeoGeoStart, NeoGeoUpd4990a, NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession,
+    ResolvedNeoGeoSettings, ResolvedNgcdSettings, SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD,
+    SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY, SNES_RUN_AHEAD_KEY, SNES_XBAND_KEYBOARD,
+    SNES_XBAND_OFFLINE_MODEM_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass,
+    SnesInputEvent, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
+    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
+    SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
+    SnesSession, neogeo_open_saves, neogeo_option_schema, nes_option_schema, ngcd_card_filename,
+    snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use video::{FrameReceiver, PictureActivity};
 
@@ -173,11 +180,6 @@ pub enum Command {
     },
     /// Press or flip an Atari 2600 console switch from the next field cut.
     Console(input::ConsoleAction),
-    /// The keys the Atari 5200 on-screen keypad holds on one jack.
-    A5200Keypad {
-        port: u8,
-        keys: u16,
-    },
     /// The keys the Jaguar on-screen keypad holds on one port, one bit per
     /// key in [`input::JAG_KEYPAD_LEGENDS`] order.
     JagKeypad {
@@ -193,15 +195,14 @@ pub enum Command {
         path: top_host_api::DevicePath,
         down: top_host_api::KeySet,
     },
-    /// Put a declared control that stays at a value of the machine, or set a
-    /// latching switch, from the next field.
+    /// Put a declared control that stays at a value of the machine, set a
+    /// latching switch, or press a button for a few fields with a value other
+    /// than 0, from the next field.
     SetControl {
         path: top_host_api::DevicePath,
         control: &'static str,
         value: i32,
     },
-    /// How the host drives the Atari 5200 jacks, from the next field.
-    A5200Sticks([input::A5200Stick; input::A5200_JACKS]),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
     NeoGeoCabinet(NeoGeoCabinetAction),
     Save {
@@ -226,6 +227,14 @@ pub enum Command {
     /// Copy the last confirmed contents of a declared save medium, in the plain
     /// form that other programs read (ADR-0070 B5).
     ExportSave(top_host_api::SaveId),
+    /// Read every clock of the machine, for the player. The answer is
+    /// [`Reply::Clocks`]. A change is a
+    /// [`HostEventKind::Clock`](top_host_api::HostEventKind::Clock).
+    ReadClocks,
+    /// *Keep these saves* (ADR-0070 T5): a medium that no longer goes to its
+    /// file takes it again, with the present contents. What the file has goes
+    /// to the backups first. An attached medium stays as it is.
+    KeepSave(top_host_api::SaveId),
     /// Present card strips to the GBA e-Reader, one per scan, in order.
     SwipeGbaCards(Vec<top_session::gba::cards::Swipe>),
     Rewind {
@@ -272,6 +281,8 @@ pub enum Reply {
     /// Which cheat patch kinds the session can apply.
     Cheats(top_cheats::Support),
     State(Vec<u8>),
+    /// Empty for a machine without a clock.
+    Clocks(Vec<top_host_api::clock::ClockReading>),
     Rule(RuleId),
     /// The cut the pause was admitted at. Status may have moved on by the
     /// time the reply is read.
@@ -381,22 +392,34 @@ impl FastForwardSpeed {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaybackConfig {
-    pub rewind_enabled: bool,
+    /// `None` leaves it to the console (ADR-0071 §5.4).
+    pub rewind_enabled: Option<bool>,
     pub rewind_seconds: u32,
+    /// The most memory for stored machine state, pictures and ring entries.
+    pub rewind_bytes: usize,
     pub fast_forward_speed: FastForwardSpeed,
 }
 
 impl PlaybackConfig {
-    /// Budget for stored machine state, picture buffers, and ring entries.
-    pub const REWIND_BYTES: usize = 512 * 1024 * 1024;
+    pub const REWIND_BYTES: usize = 512 << 20;
+    /// The values that a player can choose for `rewind_bytes`, in MiB.
+    pub const REWIND_MIB: [usize; 6] = [128, 256, 512, 1024, 2048, 4096];
     pub const MAX_REWIND_SECONDS: u32 = 120;
+
+    /// Whether rewind can be on in a game that has not started: no console of
+    /// today is off by default.
+    #[must_use]
+    pub fn may_rewind(&self) -> bool {
+        self.rewind_enabled.unwrap_or(true)
+    }
 }
 
 impl Default for PlaybackConfig {
     fn default() -> Self {
         Self {
-            rewind_enabled: true,
+            rewind_enabled: None,
             rewind_seconds: 10,
+            rewind_bytes: Self::REWIND_BYTES,
             fast_forward_speed: FastForwardSpeed::Unlimited,
         }
     }
@@ -426,23 +449,68 @@ impl CdTrayStatus {
 }
 
 /// What the ports hold at the published cut, and the levels of the devices that
-/// declare their controls. Units in a socket are not in it.
+/// declare their controls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PortStatus {
     pub devices: [Option<u32>; Self::PORTS],
     pub levels: [Option<top_host_api::controls::DeviceInput>; Self::PORTS],
+    /// What the sockets of the device in each port hold, socket 1 first. A
+    /// unit behind another unit is not here.
+    pub units: [[Option<u32>; Self::SOCKETS]; Self::PORTS],
     pub console: Option<top_host_api::controls::DeviceInput>,
+    /// The declared control that the host pointer drives.
+    pub pointer: Option<HostPointer>,
+}
+
+/// What the host pointer is for the machine: the first pointer that a device in
+/// a port declares, by port (ADR-0065 §4.1). A device in a later port with the
+/// same role and surface gets the same samples. A gun of the older events is
+/// not here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostPointer {
+    pub port: u32,
+    pub role: top_host_api::controls::PointerRole,
+    pub surface: top_host_api::controls::Surface,
+}
+
+impl HostPointer {
+    /// The pointer of `controls`, for a device in `port`. The second pointer
+    /// of a device has no host pointer yet.
+    #[must_use]
+    pub fn of(port: u32, controls: &top_host_api::DeviceControls) -> Option<Self> {
+        controls.controls.iter().find_map(|control| {
+            if let top_host_api::controls::ControlKind::Pointer {
+                index: 0,
+                role,
+                surface,
+            } = control.kind
+            {
+                Some(Self {
+                    port,
+                    role,
+                    surface,
+                })
+            } else {
+                None
+            }
+        })
+    }
 }
 
 impl PortStatus {
     /// The most ports that a session is asked for.
     const PORTS: usize = 8;
+    /// The most sockets of one device.
+    const SOCKETS: usize = 8;
 
     #[must_use]
     pub fn read(ports: &dyn top_host_api::PortSet) -> Self {
         use top_host_api::DevicePath;
         let mut status = Self {
             console: ports.device_state(DevicePath::CONSOLE),
+            pointer: (0..)
+                .take(Self::PORTS)
+                .find_map(|port| HostPointer::of(port, ports.controls(DevicePath::port(port))?)),
             ..Self::default()
         };
         for (port, (device, levels)) in (0..).zip(status.devices.iter_mut().zip(&mut status.levels))
@@ -450,12 +518,26 @@ impl PortStatus {
             *device = ports.device(port);
             *levels = ports.device_state(DevicePath::port(port));
         }
+        for (port, units) in (0..).zip(&mut status.units) {
+            for (socket, unit) in (1..).zip(units) {
+                *unit = ports.socket_device(DevicePath {
+                    port,
+                    sockets: [socket, 0, 0],
+                });
+            }
+        }
         status
     }
 
-    /// The device in a port of the console.
+    /// The device in a port of the console, or in a socket of that device.
     #[must_use]
     pub fn device(&self, path: top_host_api::DevicePath) -> Option<u32> {
+        if let [socket, 0, 0] = path.sockets
+            && let Some(socket) = usize::from(socket).checked_sub(1)
+        {
+            let units = self.units.get(usize::try_from(path.port).ok()?)?;
+            return *units.get(socket)?;
+        }
         *self.devices.get(Self::port(path)?)?
     }
 
@@ -479,6 +561,20 @@ impl PortStatus {
     }
 }
 
+impl Status {
+    /// How far back the rewind history goes. `None` without a history.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Shown with one decimal.
+    pub fn rewind_seconds(&self) -> Option<f64> {
+        let rate = self.content_rate?;
+        let held = self.rewind_storage.0 > 0 || self.rewind_memory_limited;
+        held.then(|| {
+            let cuts = self.rewind_fields as f64 * f64::from(self.rewind_spacing.max(1));
+            cuts * rate.denominator.get() as f64 / rate.numerator as f64
+        })
+    }
+}
+
 // Independent readings of one moment, not states of one machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -490,8 +586,10 @@ pub struct Status {
     pub port_two_device: Option<u32>,
     /// Every port, and where the declared controls are.
     pub ports: PortStatus,
-    /// Port 0 takes a contact pointer (a touch panel).
-    pub contact_pointer: bool,
+    /// What the controllers of the host do for the motors of the machine at
+    /// the published cut. The levels stay while the game is paused, and the
+    /// host silences its controllers then.
+    pub rumble: input::HostRumble,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.
@@ -545,6 +643,9 @@ pub struct Status {
     /// Number and bytes of retained cuts, including the keyframe prefix.
     pub rewind_storage: (usize, usize),
     pub rewind_memory_limited: bool,
+    pub rewind_state: RewindState,
+    /// How many fields lie between two retained cuts. Zero without a history.
+    pub rewind_spacing: u32,
     /// Stays at zero on a bench, whose seats share one history.
     pub rewind_activity: RewindActivity,
     pub fast_forward: Option<FastForwardSpeed>,
@@ -1020,18 +1121,15 @@ impl Runtime {
 
     /// Start a native Neo Geo AES/MVS cartridge session.
     ///
-    /// Persistence uses the multi-key sealed stores of
-    /// `top_session::neogeo_persist` (`NPCB`, `NPMD`, `NPBR`, `NPGM`), managed
-    /// through [`NeoGeoSession::save_write`] and
-    /// [`NeoGeoSession::acknowledge_save`], so the single-file legacy worker is
-    /// disabled here.
+    /// The session writes its cabinet, its card and its calendar itself
+    /// ([`neogeo_desktop`]), so the workers for single files have nothing to do.
     ///
     /// # Errors
     /// Reports audio validation errors or any error returned by `create`.
     pub fn spawn_neogeo(
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
-        create: impl FnOnce() -> io::Result<top_session::NeoGeoSession> + Send + 'static,
+        create: impl FnOnce() -> io::Result<NeoGeoDesktop> + Send + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
         Self::spawn_with_auxiliary(clock, None, None, options, move |_, _| create())
     }

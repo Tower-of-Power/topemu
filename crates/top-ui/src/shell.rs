@@ -73,7 +73,9 @@ use crate::design;
 use crate::game_list::{ConsoleBoot, GameId, GameList, GameListCommand};
 use crate::motion::Motion;
 pub use audience::Audience;
-pub use compare::{CompareCommand, CompareModel, CompareSide, Controllers, LockedTime, Screen};
+pub use compare::{
+    CompareCommand, CompareModel, CompareSide, Controllers, LockedTime, Screen, SideStatus,
+};
 pub use console::{ConsoleReading, ConsoleSwitch};
 pub use palette::{
     CommandPalette, PALETTE_SHORTCUT, PaletteAction, PaletteEntry, PaletteOutcome, PaletteSection,
@@ -141,6 +143,10 @@ pub struct ShellModel<'a> {
     pub debug_modified: bool,
     pub game: Option<RunningGame<'a>>,
     pub status: ShellStatus<'a>,
+    /// While two machines run side by side ([`Shell::set_compare`]), what the
+    /// status bar of each one reads. [`Self::status`] still answers for the
+    /// commands.
+    pub sides: Option<&'a [SideStatus<'a>; 2]>,
     pub integer_scaling: bool,
     /// Fullscreen state reported by the host window.
     pub fullscreen: bool,
@@ -316,22 +322,23 @@ pub fn launching_label(launching: &Launching) -> String {
     }
 }
 
-/// The guest diagnostics the running game has reported (frontend.md,
-/// "Guest diagnostics"). Nothing pauses the game or takes the input: the
-/// Developer view shows the newest card as a toast, and every view lists
-/// the cards in the game's Details as notes for developers.
+/// The guest diagnostics the running game has reported. Nothing pauses the
+/// game or takes the input: every view lists the cards in the game's Details
+/// as notes for developers, and the Developer view shows the newest one of
+/// the player's own build as a toast.
 #[derive(Debug)]
 struct GuestNotes {
     /// The game that reported them. The toast never outlives its game.
     game: GameId,
     cards: Vec<GuestCard>,
     /// The Developer view's toast shows the newest card until it is closed.
+    /// Never set for a card that is only a note.
     toast: bool,
     copied_until: f64,
 }
 
-/// A known homebrew mistake that real hardware rejects (frontend.md,
-/// "Guest diagnostics"). The developer card's title, explanation and prompt.
+/// A known homebrew mistake that real hardware rejects: the developer card's
+/// title, explanation and prompt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuestCard {
     pub title: String,
@@ -374,6 +381,14 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Show or hide the memory cards of the running game.
+    ToggleMemoryCards,
+    /// Change or copy a memory card of a library game, or of the running one.
+    MemoryCard(Option<GameId>, crate::memory_cards::Action),
+    /// Factory reset of a memory of a library game's console.
+    ResetMemory(GameId, usize),
+    /// Write the saves of the running game to their files again.
+    KeepSaves,
     /// Choose a card file for the running e-Reader.
     ScanEreaderCard,
     ExportPcfxCard,
@@ -413,6 +428,9 @@ pub enum ShellCommand {
     VolumeDown,
     Launch(GameId),
     RemoveFromRecents(GameId),
+    LinkGameBoys,
+    LinkAtariLynxes,
+    LinkGameBoyAdvances,
     LinkGameGears(Option<GameId>),
     GgView(GgView),
     MarsView(top_host_api::S32xView),
@@ -551,6 +569,8 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::AddPack(id) => ShellCommand::AddPack(id),
         GameListCommand::RemovePack(id, index) => ShellCommand::RemovePack(id, index),
         GameListCommand::GameSettings(id) => ShellCommand::OpenLibraryGameSettings(id),
+        GameListCommand::MemoryCard(id, action) => ShellCommand::MemoryCard(Some(id), action),
+        GameListCommand::ResetMemory(id, index) => ShellCommand::ResetMemory(id, index),
         GameListCommand::Reveal(id) => ShellCommand::RevealLibraryGame(id),
         GameListCommand::Launch(id) => ShellCommand::Launch(id),
         GameListCommand::RemoveFromRecents(id) => ShellCommand::RemoveFromRecents(id),
@@ -1458,13 +1478,36 @@ impl Shell {
             };
             self.toolbar(ui, &toolbar, &mut output);
         }
-        let chips = status::chips(
-            &model,
-            self.slot,
-            self.library.scan_progress(),
-            self.launching.as_ref(),
-            self.library.game_count(),
-        );
+        let chips = |model: &ShellModel<'_>| {
+            status::chips(
+                model,
+                self.slot,
+                self.library.scan_progress(),
+                self.launching.as_ref(),
+                self.library.game_count(),
+            )
+        };
+        // Two machines have a bar each, under their pictures.
+        let bars = (in_front.zip(model.sides))
+            .filter(|_| self.compare.is_some())
+            .map(|(game, sides)| {
+                sides.map(|side| {
+                    chips(&ShellModel {
+                        debug_modified: side.debug_modified,
+                        game: Some(RunningGame {
+                            paused: side.paused,
+                            ..game
+                        }),
+                        status: side.status,
+                        ..model
+                    })
+                })
+            });
+        let chips = if bars.is_some() {
+            Vec::new()
+        } else {
+            chips(&model)
+        };
         // The Player view's bar lists only exceptions: with none, the
         // picture takes its room too (F3).
         if !chips.is_empty() {
@@ -1538,14 +1581,7 @@ impl Shell {
                 }
                 output.game_rect = Some(physical_rect(ui, available));
                 if self.compare.is_some() {
-                    self.compare_view(
-                        ui,
-                        available,
-                        model.integer_scaling,
-                        true,
-                        model.audience,
-                        &mut output,
-                    );
+                    self.compare_view(ui, available, &model, true, bars, &mut output);
                 } else {
                     output.video_rect = draw_game(
                         ui,
@@ -1897,14 +1933,7 @@ impl Shell {
         output.game_only = true;
         output.game_rect = Some(physical_rect(ui, area));
         if self.compare.is_some() {
-            self.compare_view(
-                ui,
-                area,
-                model.integer_scaling,
-                false,
-                model.audience,
-                output,
-            );
+            self.compare_view(ui, area, model, false, None, output);
             output.game_rect = Some(physical_rect(ui, area));
         } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(ui, area, Some(video), model.integer_scaling, None);
@@ -1965,14 +1994,7 @@ impl Shell {
         }
 
         if self.compare.is_some() && model.game.is_some() {
-            self.compare_view(
-                ui,
-                area,
-                model.integer_scaling,
-                true,
-                model.audience,
-                output,
-            );
+            self.compare_view(ui, area, model, true, None, output);
         } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(
                 ui,
@@ -2390,7 +2412,7 @@ impl Shell {
                             disc_items(ui, disc, (open, count, selected), out);
                         });
                     }
-                    self.gg_system_menu(ui, model, out);
+                    self.console_link_menu(ui, model, out);
                     let selected = model
                         .game
                         .is_none()
@@ -2513,6 +2535,24 @@ impl Shell {
                         if present {
                             pce_save_items(ui, save, out);
                         }
+                    }
+                    if model.status.memory_cards {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-memory-cards"),
+                            true,
+                            ShellCommand::ToggleMemoryCards,
+                            out,
+                        );
+                    }
+                    if model.status.saves_detached {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-keep-saves"),
+                            true,
+                            ShellCommand::KeepSaves,
+                            out,
+                        );
                     }
                     if model.status.ereader {
                         menu_item(
@@ -2821,20 +2861,41 @@ impl Shell {
         }
     }
 
-    fn gg_system_menu(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    fn console_link_items(&self, model: &ShellModel<'_>) -> [(String, bool, ShellCommand); 4] {
         let selected = self
             .library
             .selected_game_gear()
             .filter(|_| model.game.is_none());
-        if model.status.can_link_gg || selected.is_some() {
-            menu_item(
-                ui,
-                &t!("shell-menu-link-game-gears"),
-                true,
+        let handhelds = model.status.can_link_handhelds;
+        [
+            (t!("gb-link-menu"), handhelds, ShellCommand::LinkGameBoys),
+            (
+                t!("lynx-link-menu"),
+                handhelds,
+                ShellCommand::LinkAtariLynxes,
+            ),
+            (
+                t!("gba-link-menu"),
+                handhelds,
+                ShellCommand::LinkGameBoyAdvances,
+            ),
+            (
+                t!("shell-menu-link-game-gears"),
+                model.status.can_link_gg || selected.is_some(),
                 ShellCommand::LinkGameGears(selected),
-                out,
-            );
-        }
+            ),
+        ]
+    }
+
+    fn console_link_menu(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+        let items = self.console_link_items(model);
+        ui.add_enabled_ui(items.iter().any(|(_, enabled, _)| *enabled), |ui| {
+            ui.menu_button(t!("shell-menu-link-consoles"), |ui| {
+                for (label, enabled, command) in items {
+                    menu_item(ui, &label, enabled, command, out);
+                }
+            });
+        });
         if let Some(linked) = model.status.linked_gg {
             ui.menu_button(t!("shell-menu-audio-focus"), |ui| {
                 for (seat_b, label) in [
@@ -3272,20 +3333,35 @@ impl Shell {
 }
 
 impl Shell {
-    /// Add `game`'s guest diagnostic. Nothing pauses the game or takes the
-    /// input (UX-A1, plan §2.5 D1): the Developer view shows it as a toast
-    /// with Copy prompt, and every view lists it in the game's Details
-    /// under "Notes for developers".
+    /// Add the guest diagnostic of `game`, an image that looks like the
+    /// player's own build. Nothing pauses the game or takes the input (UX-A1,
+    /// plan §2.5 D1): the Developer view shows it as a toast with Copy
+    /// prompt, and every view lists it in the game's Details under "Notes for
+    /// developers".
+    ///
+    /// The host decides what an own build is. For a system without a release
+    /// catalogue that takes symbols or source beside the image: any other
+    /// build there goes through [`Self::note_guest_diagnostic`].
     pub fn show_guest_diagnostic(&mut self, game: GameId, card: GuestCard) {
+        self.add_guest_diagnostic(game, card, true);
+    }
+
+    /// Add the guest diagnostic of `game`, which may be a released game: the
+    /// note in its Details, and nothing over the picture in any view.
+    pub fn note_guest_diagnostic(&mut self, game: GameId, card: GuestCard) {
+        self.add_guest_diagnostic(game, card, false);
+    }
+
+    fn add_guest_diagnostic(&mut self, game: GameId, card: GuestCard, toast: bool) {
         self.library.add_developer_note(game, card.clone());
         if let Some(notes) = self.guest.as_mut().filter(|notes| notes.game == game) {
             notes.cards.push(card);
-            notes.toast = true;
+            notes.toast = toast;
         } else {
             self.guest = Some(GuestNotes {
                 game,
                 cards: vec![card],
-                toast: true,
+                toast,
                 copied_until: 0.,
             });
         }
@@ -3315,10 +3391,20 @@ impl Shell {
             .map(|notes| (notes.game, notes.cards.as_slice()))
     }
 
-    /// The Developer view's toast for the newest guest diagnostic: its
-    /// explanation, the prompt offer, Copy prompt and Close. Not modal; the
-    /// game keeps running and keeps its input. The Player view draws
-    /// nothing over the game: its note waits in the game's Details.
+    /// The card the Developer view's toast shows until it is closed.
+    #[must_use]
+    pub fn guest_toast_card(&self) -> Option<&GuestCard> {
+        self.guest
+            .as_ref()
+            .filter(|notes| notes.toast)
+            .and_then(|notes| notes.cards.last())
+    }
+
+    /// The Developer view's toast for the newest guest diagnostic of the
+    /// player's own build: its explanation, the prompt offer, Copy prompt and
+    /// Close. Not modal; the game keeps running and keeps its input. A
+    /// released game and the Player view get nothing over the picture: the
+    /// note waits in the game's Details.
     fn guest_toast(&mut self, ui: &mut Ui, area: egui::Rect, audience: Audience) {
         if !audience.is_developer() {
             return;

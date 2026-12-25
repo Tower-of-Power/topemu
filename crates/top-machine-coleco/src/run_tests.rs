@@ -251,6 +251,143 @@ fn the_video_interrupt_arrives_once_per_field() {
     }
 }
 
+/// Records transitions of the video chip's `/NMI` line (`run::NMI_RESOURCE`).
+#[derive(Default)]
+struct NmiEdges(Vec<(u64, bool)>);
+
+impl Observer for NmiEdges {
+    type Reason = Infallible;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+
+    fn apply(&mut self, resource: u16, apply: &Apply) {
+        if resource == 4 {
+            self.0.push((apply.at.edge, apply.written != 0));
+        }
+    }
+
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Infallible> {
+        Flow::Continue
+    }
+}
+
+impl Rewind for NmiEdges {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.0.len()
+    }
+
+    fn rewind(&mut self, mark: &usize) {
+        self.0.truncate(*mark);
+    }
+}
+
+/// Enables the video frame interrupt and runs a 20-clock `INC HL; JR -3` loop.
+/// Each NMI increments `$7000`, snapshots `HL` to `$7002..$7003`, clears `HL`,
+/// reads `$BF` to release `/NMI`, and returns.
+fn line_counting_firmware() -> Firmware {
+    image(&[
+        (
+            0,
+            &[
+                0x31, 0x00, 0x74, // $00: LD SP,$7400
+                0xaf, // $03: XOR A
+                0x32, 0x00, 0x70, // $04: LD ($7000),A
+                0x21, 0x00, 0x00, // $07: LD HL,$0000
+                0x3e, 0xe0, 0xd3, 0xbf, // $0A: register 1 = $E0 (display + frame IRQ)
+                0x3e, 0x81, 0xd3, 0xbf, // $0E:
+                0x23, // $12: INC HL (7 clocks with fetch wait)
+                0x18, 0xfd, // $13: JR $0012 (13 clocks with fetch wait)
+            ],
+        ),
+        (
+            0x66,
+            &[
+                0xf5, // $66: PUSH AF
+                0x3a, 0x00, 0x70, // $67: LD A,($7000)
+                0x3c, // $6A: INC A
+                0x32, 0x00, 0x70, // $6B: LD ($7000),A
+                0x7d, // $6E: LD A,L
+                0x32, 0x02, 0x70, // $6F: LD ($7002),A
+                0x7c, // $72: LD A,H
+                0x32, 0x03, 0x70, // $73: LD ($7003),A
+                0x21, 0x00, 0x00, // $76: LD HL,$0000
+                0xdb, 0xbf, // $79: IN A,($BF)
+                0xf1, // $7B: POP AF
+                0xed, 0x45, // $7C: RETN
+            ],
+        ),
+    ])
+}
+
+#[test]
+fn synthetic_program_counts_lines_and_interrupts_per_field_in_both_profiles() {
+    let firmware = line_counting_firmware();
+    let mut loop_counts = [0_u16; 2];
+    for (slot, (video, expected_lines)) in [
+        (VideoStandard::Ntsc, 262_u16),
+        (VideoStandard::Pal, 313_u16),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let config = Config {
+            profile: BoardProfile::new(Model::ColecoVision, video),
+            ..Config::default()
+        };
+        let mut system = power_on(config, &firmware);
+        let mut recovery = system.slot();
+        let mut trace = Inspect::trace(NmiEdges::default(), TableKind::Exact);
+        let end = Time::md(4 * video.field_ticks());
+        assert_eq!(
+            system.run_until(&mut trace, end, &mut recovery),
+            RunOutcome::Reached(end)
+        );
+
+        let rising: Vec<u64> = trace
+            .obs
+            .0
+            .iter()
+            .filter_map(|&(tick, high)| high.then_some(tick))
+            .collect();
+        let falling = trace.obs.0.iter().filter(|&&(_, high)| !high).count();
+
+        assert_eq!(rising.len(), 4, "{video:?} rising edges");
+        assert_eq!(falling, 4, "{video:?} falling edges");
+        assert_eq!(ram(&system, 0), 4, "{video:?} guest NMI count");
+        assert_eq!(rising[0], timing::FRAME_INTERRUPT_TICK, "{video:?}");
+        for pair in rising.windows(2) {
+            let delta = pair[1] - pair[0];
+            assert_eq!(delta, video.field_ticks(), "{video:?} field ticks");
+            assert_eq!(
+                delta / u64::from(timing::LINE_TICKS),
+                u64::from(expected_lines),
+                "{video:?} lines per field"
+            );
+        }
+        assert_eq!(
+            system.machine().board().video().next_dot(),
+            (4 * video.field_ticks(), 0, 0),
+            "{video:?} wrap"
+        );
+        assert!(!system.machine().board().nmi_asserted());
+
+        // Guest loop count over a full field: (lines * 228 - handler) / 20.
+        // Handler is 11 (NMI ack) + 133 (instructions) = 144 clocks.
+        let seen = u16::from_le_bytes([ram(&system, 2), ram(&system, 3)]);
+        let expected = u16::try_from((u64::from(expected_lines) * 228 - 144) / 20).unwrap();
+        assert!(
+            seen.abs_diff(expected) <= 2,
+            "{video:?}: saw {seen} iterations, expected ~{expected}"
+        );
+        loop_counts[slot] = seen;
+    }
+    // 51 extra PAL lines at 228 clocks/line and 20 clocks/iteration ≈ 581.
+    assert!((580..=583).contains(&(loop_counts[1] - loop_counts[0])));
+}
+
 #[test]
 fn a_turning_roller_interrupts_the_processor() {
     let config = Config {

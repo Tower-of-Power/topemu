@@ -9,11 +9,16 @@
 //! | --- | --- |
 //! | ports 0 to 3 | nothing, or the controller |
 //! | socket 1 of a port | the pak in the controller. Only a Rumble Pak has something to declare: its motor |
-//! | console | the reset button, if the console started with a boot ROM |
+//! | console | the reset button |
+//!
+//! `Attach` changes a port or a connector while the machine runs. It does not
+//! plug a Controller Pak in: that has data, and `Insert` for it waits until a
+//! pak of this console is a unit with a tag (ADR-0070 §2.4). The option of the
+//! port plugs in the pak of that port, as the setting of the game does.
 
 use alloc::vec::Vec;
 
-use top_core::n64::{CONNECTOR, HostError, N64Ext, Pak, button};
+use top_core::n64::{CONNECTOR, N64Ext, button};
 use top_host_api::{
     ControlError, DeviceControls, DeviceInput, DevicePath, EventError, Level, PortDevice, PortSet,
     RumbleMotor, Time,
@@ -35,6 +40,15 @@ pub const N64_NO_PAK: u32 = 0;
 pub const N64_CONTROLLER_PAK: u32 = 1;
 /// A pak with a motor.
 pub const N64_RUMBLE_PAK: u32 = 2;
+
+/// A port with what the controller in it holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PortChoice {
+    Nothing,
+    Controller,
+    ControllerPak,
+    RumblePak,
+}
 
 /// How far a stick goes from the centre in each direction: two thirds of what
 /// its byte can hold (`top_joybus::Controller`).
@@ -153,7 +167,7 @@ fn actions(word: u16) -> u32 {
 }
 
 /// The connector of the controller in a port.
-const fn connector(port: u32) -> DevicePath {
+pub(super) const fn connector(port: u32) -> DevicePath {
     DevicePath {
         port,
         sockets: [CONNECTOR, 0, 0],
@@ -210,14 +224,28 @@ impl N64Session {
         done.map_err(|_| EventError::Refused)
     }
 
-    /// Plugs a pak into the controller in a port, or takes it out.
-    ///
-    /// # Errors
-    /// Refuses a port without a controller.
-    pub fn set_pak(&mut self, port: u32, pak: Option<Pak<'_>>) -> Result<(), HostError> {
-        self.system.n64_set_pak(connector(port), pak)?;
-        self.read_motors();
-        Ok(())
+    /// Changes what is in a port or in the connector of its controller. What is
+    /// there already stays.
+    pub(super) fn attach(&mut self, path: DevicePath, device: u32) -> Result<(), EventError> {
+        let port = path.port;
+        if port >= PORTS {
+            return Err(EventError::Unsupported);
+        }
+        let done = if path == DevicePath::port(port) {
+            if !matches!(device, N64_NOTHING | N64_CONTROLLER) {
+                return Err(EventError::Unsupported);
+            }
+            self.set_device(port, device)
+        } else {
+            self.socket_device(path).ok_or(EventError::Unsupported)?;
+            let choice = match device {
+                N64_NO_PAK => PortChoice::Controller,
+                N64_RUMBLE_PAK => PortChoice::RumblePak,
+                _ => return Err(EventError::Unsupported),
+            };
+            self.choose(port, choice)
+        };
+        done.map_err(|_| EventError::Refused)
     }
 
     /// The contents of the Controller Pak in a port, if there is one.
@@ -234,7 +262,7 @@ impl N64Session {
         self.levels.extend((0..PORTS).filter_map(|port| {
             let on = machine.motor(connector(port))?;
             Some(Level::Rumble {
-                port,
+                at: connector(port),
                 motor: RumbleMotor::Strong,
                 strength: if on { u16::MAX } else { 0 },
             })
@@ -262,6 +290,7 @@ impl PortSet for N64Session {
             return Err(ControlError::Invalid);
         }
         if device != before {
+            self.collect_cards();
             self.system
                 .n64_set_controller(DevicePath::port(port), device == N64_CONTROLLER)
                 .map_err(|_| ControlError::Invalid)?;
@@ -287,6 +316,18 @@ impl PortSet for N64Session {
             &self.paks
         } else {
             &[]
+        }
+    }
+
+    fn socket_device(&self, path: DevicePath) -> Option<u32> {
+        if path.port >= PORTS || path != connector(path.port) {
+            return None;
+        }
+        match self.choice(path.port) {
+            PortChoice::Nothing => None,
+            PortChoice::Controller => Some(N64_NO_PAK),
+            PortChoice::ControllerPak => Some(N64_CONTROLLER_PAK),
+            PortChoice::RumblePak => Some(N64_RUMBLE_PAK),
         }
     }
 

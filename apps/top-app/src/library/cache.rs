@@ -74,7 +74,12 @@ impl Dependency {
     }
 
     pub(super) fn unchanged(&self) -> bool {
-        self.stamp.is_some() && self.stamp == Self::stamp(&self.path)
+        self.stamp.is_some() && self.same()
+    }
+
+    /// For a file that need not exist: also whether it is still absent.
+    pub(super) fn same(&self) -> bool {
+        self.stamp == Self::stamp(&self.path)
     }
 }
 
@@ -84,6 +89,9 @@ pub(super) struct FileEntry {
     pub revision: [u8; 32],
     pub build: String,
     pub dependencies: Vec<Dependency>,
+    /// The description that may lie beside a cartridge (ADR-0066 rule B4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar: Option<Dependency>,
     pub automatic_companion: bool,
     pub games: Vec<Listed>,
 }
@@ -244,6 +252,9 @@ pub(super) struct Details {
     xband: bool,
     #[serde(default)]
     sgb_enhanced: bool,
+    // Only written when set, so that other rows keep their stored form.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_boot_header: bool,
     recent_only: bool,
     missing: bool,
     // A row of the build, which never comes from a scan.
@@ -251,6 +262,11 @@ pub(super) struct Details {
     built_in: bool,
     #[serde(skip)]
     box_contents: Option<String>,
+    // Worked out when the row is shown (ADR-0066 rule N7).
+    #[serde(skip)]
+    name_regions: &'static [top_ui::game_list::NameRegion],
+    #[serde(skip)]
+    names: Vec<top_ui::game_list::RegionName>,
     #[serde(with = "badge")]
     disc: Option<DiscBadge>,
     // Filled from the settings when the library is published.

@@ -18,6 +18,10 @@ pub struct Mmu {
     /// MMU0 was written: the internal ROM is off.
     #[id(2)]
     pub external_boot: bool,
+    /// The next opcode byte after the first write to MMU0 is still
+    /// prefetched from internal ROM (data sheet p. 46).
+    #[id(3)]
+    pub boot_prefetch: bool,
 }
 
 impl Mmu {
@@ -25,14 +29,33 @@ impl Mmu {
     pub const RESET: Self = Self {
         registers: [0; 5],
         external_boot: false,
+        boot_prefetch: false,
     };
 }
 
 impl Mmu {
-    /// Write one register.
+    /// Write one register. The first write to MMU0 disables the internal
+    /// ROM and arms the one-byte prefetch overlap so the next opcode fetch
+    /// from `1000h..1FFFh` still reads internal ROM.
     pub fn write(&mut self, window: usize, value: u8) {
         self.registers[window] = value;
-        self.external_boot |= window == 0;
+        if window == 0 && !self.external_boot {
+            self.external_boot = true;
+            self.boot_prefetch = true;
+        }
+    }
+
+    /// Consume the pending one-byte internal-ROM prefetch, returning
+    /// whether the caller should read internal ROM for this opcode fetch.
+    pub fn take_boot_prefetch(&mut self) -> bool {
+        core::mem::take(&mut self.boot_prefetch)
+    }
+
+    /// Clear any pending one-byte internal-ROM prefetch without using it.
+    pub fn clear_boot_prefetch(&mut self) {
+        if self.boot_prefetch {
+            self.boot_prefetch = false;
+        }
     }
 
     /// The address on the external bus for a CPU address, or `None` where

@@ -24,7 +24,7 @@ pub(super) struct Slot {
 
 impl Slot {
     pub fn read(path: &Path) -> io::Result<Option<Self>> {
-        let bytes = match fs::read(path) {
+        let bytes = match top_runtime::slot::read_front(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),

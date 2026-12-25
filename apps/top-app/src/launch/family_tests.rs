@@ -187,3 +187,21 @@ fn the_settings_page_has_both_rows() {
         ]
     );
 }
+
+#[test]
+fn only_the_memory_of_the_chosen_console_has_to_fit() {
+    use top_session::gamecom::EXTENDED_RAM_LEN;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gamecom-extended-ram-original.sav");
+    assert!(UnfitSave::find(&file, EXTENDED_RAM_LEN).unwrap().is_none());
+    std::fs::write(&file, [0; 12]).unwrap();
+    assert!(UnfitSave::find(&file, EXTENDED_RAM_LEN).unwrap().is_some());
+    let pocket = dir.path().join("gamecom-extended-ram-pocket-pro.sav");
+    assert!(
+        UnfitSave::find(&pocket, EXTENDED_RAM_LEN)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::write(&file, [0; EXTENDED_RAM_LEN]).unwrap();
+    assert!(UnfitSave::find(&file, EXTENDED_RAM_LEN).unwrap().is_none());
+}

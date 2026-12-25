@@ -449,14 +449,14 @@ fn the_band_follows_the_learned_slowdown_and_leaving_requires_a_continuous_hold(
         .expect("the default hold is longer than one test tick");
     // The one-second speed alone never moves the band (issue #230).
     audio.observe_speed(tick, Some(0.5), false, &PcmQueue::default());
-    assert_eq!(audio.status().band, Dynamic);
+    assert_eq!(audio.band, Dynamic);
     audio.band = PitchChanging;
     let mut time = tick;
     let mut check = |slowdown: f64, advance, expected| {
         time += advance;
         audio.slowdown = slowdown;
         audio.observe_speed(time, Some(1.0), false, &PcmQueue::default());
-        assert_eq!(audio.status().band, expected, "{time:?}, {slowdown}");
+        assert_eq!(audio.band, expected, "{time:?}, {slowdown}");
     };
     check(0.25, tick, PitchChanging);
     check(QUIET_SLOWDOWN, tick, PitchChanging);
@@ -468,6 +468,39 @@ fn the_band_follows_the_learned_slowdown_and_leaving_requires_a_continuous_hold(
     check(REFOLLOW * 0.75, almost, Recovering);
     check(REFOLLOW * 0.75, tick, Dynamic);
     assert!(audio.slowdown <= 0.0);
+}
+
+#[test]
+fn the_status_reports_the_pitch_that_can_be_heard_and_not_the_law() {
+    use AudioBand::{Dynamic, PitchChanging, Recovering};
+    let settings = AudioConfig::default();
+    let mut audio = Audio::new(
+        Box::<NullAudioDevice>::default(),
+        settings,
+        AudioFamily::Sega8Bit,
+    );
+    audio.discontinuity(false);
+    let mut at = |time: u64, band, stretch: f64, expected| {
+        audio.band = band;
+        audio.clock = Duration::from_millis(time);
+        audio.note_pitch(1.0 / (1.0 + stretch));
+        assert_eq!(audio.status().band, expected, "{time} ms, {stretch}");
+    };
+    // The law is at work, and what it does cannot be heard.
+    at(0, PitchChanging, 0.002, Dynamic);
+    // The most that fill control may do alone, in both directions.
+    at(1, PitchChanging, MAX_CORRECTION, Dynamic);
+    at(2, Dynamic, -MAX_CORRECTION, Dynamic);
+    // Past it the report starts with the field.
+    at(3, PitchChanging, 0.0051, PitchChanging);
+    // Between the two limits it goes on.
+    at(400, PitchChanging, 0.004, PitchChanging);
+    at(500, Dynamic, 0.002, Recovering);
+    // The hold starts again after a field above the lower limit.
+    at(600, PitchChanging, 0.0035, PitchChanging);
+    at(700, Recovering, 0.001, Recovering);
+    at(949, Recovering, 0.001, Recovering);
+    at(950, Recovering, 0.001, Dynamic);
 }
 
 /// Frames per device pull to try.
@@ -562,6 +595,44 @@ fn uneven_fields_at_full_speed_never_move_the_band_or_drop_audio() {
         assert!(lowest < play.audio.config.dynamic_threshold, "{lowest}");
         let status = play.audio.status();
         assert_eq!(play.band_changes, 0, "{pull}");
+        assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}");
+    }
+}
+
+/// A 60.0988 Hz console on a 60 Hz display runs at 99.84 % for good. Fill
+/// control covers that alone.
+#[test]
+fn a_console_locked_to_a_slower_display_keeps_its_pitch() {
+    const PER_FIELD: f64 = 48_000.0 / 60.098_8;
+    const REFRESH: Duration = Duration::from_nanos(16_666_667);
+    let samples = vec![[4000, -3000]; 801];
+    for pull in PULL_SIZES {
+        let mut play = Loop::new(pull);
+        let mut produced = 0;
+        for field in 1..=60 * 60_u32 {
+            // The field is ready 7.8 ms after the refresh.
+            play.now = REFRESH * field + ms(78);
+            let mut end = produced;
+            while f64::from(end) < PER_FIELD * f64::from(field) {
+                end += 1;
+            }
+            play.pcm = pcm(
+                SOURCE_RATE,
+                &samples[..usize::try_from(end - produced).unwrap()],
+            );
+            produced = end;
+            let period = Duration::from_secs(1) * pull / RATE.get();
+            while period * (play.pulls + 1) <= play.now {
+                play.output.pull(&mut play.pull);
+                play.pulls += 1;
+            }
+            play.audio
+                .observe_speed(play.now, Some(60.0 / 60.098_8), false, &play.pcm);
+            play.audio.submit(Some(60.0 / 60.098_8), &play.pcm);
+            let status = play.audio.status();
+            assert_eq!(status.band, AudioBand::Dynamic, "{pull}, field {field}");
+        }
+        let status = play.audio.status();
         assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}");
     }
 }

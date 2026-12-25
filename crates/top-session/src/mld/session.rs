@@ -22,8 +22,9 @@ use super::{Completion, Evidence, Fault, Output, Projection, Request, Worker};
 use crate::{
     Capture, CdSwap, CdSwapMovie, CdSwapReplayError, EffectJournal, IntegrityClaim, MdSettings,
     NativeSession, RewindCapture, RewindResult, SaveStoreId, SaveWrite, WriteAck,
+    history::History,
     md::{event_error, md_buttons, md_port},
-    rewind::{RewindPicture, Ring},
+    rewind::RewindPicture,
     state::positional_error,
 };
 
@@ -35,7 +36,7 @@ pub use integrity::{Checkpoint, CheckpointMismatch, ClaimError, ReplayError, Rep
 pub struct MldSession {
     cd: NativeSession<MdCd>,
     prediction: Option<Box<Prediction>>,
-    rewind: Option<Ring<RewindField>>,
+    rewind: Option<History<CdMachine, RewindField>>,
     retained_field: Option<(Time, FieldOutput)>,
     journal: EffectJournal,
     depth: Option<NonZeroU8>,
@@ -48,7 +49,8 @@ pub struct MldSession {
 }
 
 struct Prediction {
-    slot: Slot<CdMachine>,
+    /// The confirmed cut, when the mirror of the history cannot hold it.
+    slot: Option<Slot<CdMachine>>,
     capture: Capture,
     output: MdOutput,
 }
@@ -224,7 +226,7 @@ impl MldSession {
 
     #[must_use]
     pub fn rewind_storage(&self) -> (usize, usize, bool) {
-        self.rewind.as_ref().map_or((0, 0, false), Ring::usage)
+        self.rewind.as_ref().map_or((0, 0, false), History::usage)
     }
 
     #[must_use]
@@ -338,8 +340,8 @@ impl MldSession {
     }
 
     fn user_load(&mut self) {
-        if let Some(ring) = &mut self.rewind {
-            ring.clear();
+        if let Some(history) = &mut self.rewind {
+            history.forget();
         }
         self.cd.staging.swap_movie = None;
         self.restored();
@@ -365,18 +367,25 @@ impl MldSession {
             return Err(ControlError::Refused);
         }
         self.depth = depth;
+        self.cd.staging.recovery = None;
         if depth.is_none() {
             self.prediction = None;
         }
         Ok(())
     }
 
-    /// Enable automatic field checkpoints within the given byte and field limits.
+    /// Keep a rewind history within the given byte and field limits. The host
+    /// adds the cut of each field with [`Self::capture_rewind`].
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         if self.claim.is_some() || fields == 0 || bytes <= self.cd.positional_len() {
             return false;
         }
-        self.rewind = Some(Ring::new(bytes, fields.min(usize::MAX - 1)));
+        if let Some(history) = &mut self.rewind {
+            history.set_limits(bytes, fields);
+        } else {
+            self.rewind = Some(History::new(&self.cd.system, bytes, fields));
+            self.cd.staging.recovery = None;
+        }
         true
     }
 
@@ -388,22 +397,16 @@ impl MldSession {
     pub fn rewind_available(&self) -> usize {
         self.rewind
             .as_ref()
-            .map_or(0, |ring| ring.available(self.cut()))
+            .map_or(0, |history| history.available(self.cut()))
     }
 
     /// # Errors
     /// Refuses a gated load, an unavailable cut or an invalid reconstruction.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         self.cd.check_load()?;
-        let cut = self.cut();
-        let ring = self.rewind.as_mut().ok_or(StateError::Unsupported)?;
-        let (index, field) = ring.restore_cut(cut, fields, |bytes| {
-            self.cd
-                .system
-                .decode_cd(bytes, &mut self.cd.staging.states.scratch)
-                .map_err(positional_error)
-        })?;
-        self.cd.next_index = index;
+        let history = self.rewind.as_mut().ok_or(StateError::Unsupported)?;
+        let field = history.rewind(&mut self.cd.system, fields)?;
+        self.cd.next_index = history.index();
         self.restored();
         let mark = field.as_ref().and_then(|field| field.swap_mark);
         if let Some(movie) = &mut self.cd.staging.swap_movie {
@@ -433,12 +436,25 @@ impl MldSession {
         ));
     }
 
-    fn checkpoint_rewind(&mut self) {
+    /// Keep the present cut, if it is one between two fields. A cut that is
+    /// kept already gives its job for the worker again.
+    ///
+    /// # Errors
+    /// Refuses an invalid checkpoint. The history keeps its earlier cuts.
+    pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
-        let len = self.cd.positional_len();
-        let Some(ring) = &mut self.rewind else { return };
-        if ring.ends_at(cut) {
-            return;
+        let ended = self
+            .retained_field
+            .as_ref()
+            .is_some_and(|(at, _)| *at == cut);
+        if cut.edge != 0 && !ended && !self.cd.at_field_boundary() {
+            return Ok(None);
+        }
+        let Some(history) = &mut self.rewind else {
+            return Ok(None);
+        };
+        if history.ends_at(cut) {
+            return Ok(history.latest_capture());
         }
         let swap_mark = self
             .cd
@@ -452,23 +468,14 @@ impl MldSession {
             .filter(|(at, _)| *at == cut)
             .map_or_else(FieldOutput::default, |(_, output)| output.clone());
         let field = RewindField { output, swap_mark };
-        // A provisional cut cannot enter history. The ring keeps its prior
-        // checkpoint and cursor if encoding the new one fails.
-        let _ = ring.capture(
-            &mut self.cd.system,
-            &mut self.cd.staging.states.scratch,
-            (self.cd.next_index, len),
-            Some(Arc::new(field)),
-        );
-    }
-
-    pub fn take_rewind_capture(&mut self) -> Option<RewindCapture> {
-        // The ring already owns the raw latest checkpoint.
-        self.rewind.as_ref()?.latest_capture()
+        let index = self.cd.next_index;
+        history.capture_numbered(&mut self.cd.system, index, Some(Arc::new(field)))
     }
 
     pub fn accept_rewind(&mut self, result: RewindResult) -> bool {
-        self.rewind.as_mut().is_some_and(|ring| ring.accept(result))
+        self.rewind
+            .as_mut()
+            .is_some_and(|history| history.accept(result))
     }
 
     pub fn begin_swap_movie(&mut self) {
@@ -570,7 +577,10 @@ impl MldSession {
         phase: ExecutionPhase,
         audio: &mut dyn AudioSink,
         effects: &mut dyn EffectSink,
+        from_mirror: bool,
     ) -> RunOutcome {
+        let history = self.rewind.as_mut().filter(|_| from_mirror);
+        let mirror = history.map(History::recovery);
         self.journal.run_with(
             self.cd.next_index,
             phase,
@@ -579,20 +589,34 @@ impl MldSession {
                 audio,
                 effects,
             },
-            |frame| self.cd.run_frame(ctl, frame),
+            |frame| self.cd.run_field(ctl, mirror, frame),
         )
     }
 
     fn predict(&mut self, depth: NonZeroU8) -> Option<Request> {
         let mut state = self.prediction.take().unwrap_or_else(|| {
             Box::new(Prediction {
-                slot: self.cd.system.slot(),
+                slot: None,
                 capture: Capture::new(),
                 output: MdOutput::default(),
             })
         });
         let mut packet = None;
-        if self.cd.system.save(&mut state.slot).is_ok() {
+        // One hidden field starts at the confirmed cut, so its recovery point is
+        // that cut too, and one slot serves both. A further field starts at a
+        // hidden cut, which the mirror must not hold (ADR-0071 M1). Nothing may
+        // write the machine between this save and the hidden run: such a write
+        // would enter the confirmed cut. This session takes no cheats.
+        let from_mirror = depth.get() == 1 && self.rewind.is_some();
+        if from_mirror {
+            state.slot = None;
+        }
+        let history = self.rewind.as_mut().filter(|_| from_mirror);
+        let slot = match history {
+            Some(history) => history.recovery(),
+            None => state.slot.get_or_insert_with(|| self.cd.system.slot()),
+        };
+        if self.cd.system.save(slot).is_ok() {
             let index = self.cd.next_index;
             mem::swap(&mut self.cd.capture, &mut state.capture);
             mem::swap(&mut self.cd.staging.output, &mut state.output);
@@ -606,17 +630,19 @@ impl MldSession {
                     audio_never_needed: false,
                     phase: ExecutionPhase::Speculative,
                 };
-                if self.run_pass(ctl, ctl.phase, &mut Discard, &mut Discard)
+                if self.run_pass(ctl, ctl.phase, &mut Discard, &mut Discard, from_mirror)
                     != RunOutcome::FrameDone
                 {
                     break;
                 }
                 packet = self.take_mld_request();
             }
-            self.cd
-                .system
-                .load(&mut state.slot)
-                .expect("retained PAC Slot");
+            let confirmed = match &mut state.slot {
+                Some(slot) => slot,
+                None => self.rewind.as_mut().expect("the history").recovery(),
+            };
+            let restored = self.cd.system.load(confirmed);
+            restored.expect("retained PAC Slot");
             self.cd.next_index = index;
             self.cd.staging.partial = None;
             self.journal.discard();
@@ -699,16 +725,17 @@ impl CoreSession for MldSession {
         }
 
         let retained = ctl.phase == ExecutionPhase::Retained;
-        let record = retained && self.rewind.is_some();
-        if record && (self.cut().edge == 0 || self.cd.at_field_boundary()) {
-            self.checkpoint_rewind();
+        if retained && self.rewind.as_ref().is_some_and(History::is_empty) {
+            // Without this cut there is no way back to a load. A cut that
+            // cannot be saved leaves the history empty.
+            let _ = self.capture_rewind();
         }
         let depth = self
             .run_ahead_depth()
             .filter(|_| ctl.video && retained && self.cd.staging.partial.is_none());
         let result = self.run_pass(
             RunControl {
-                // Keep the retained picture for a rewind ring enabled at
+                // Keep the retained picture for a rewind history enabled at
                 // this cut, including after headless play or a prediction.
                 video: ctl.video || retained,
                 ..ctl
@@ -716,14 +743,12 @@ impl CoreSession for MldSession {
             ctl.phase,
             out.audio,
             out.effects,
+            retained,
         );
         let mut picture = self.take_mld_request();
         if result == RunOutcome::FrameDone {
             if retained {
                 self.remember_field(picture.clone());
-                if record {
-                    self.checkpoint_rewind();
-                }
             }
             if let Some(depth) = depth {
                 picture = self.predict(depth).or(picture);

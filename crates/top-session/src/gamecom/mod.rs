@@ -25,37 +25,43 @@
 //!    and stops again on every further run until a reset.
 //! 6. **Firmware.** [`GamecomFirmware`] accepts the two images by length and
 //!    SHA-1 and names the ones that are missing. There is no replacement.
+//! 7. **Console memory.** The extended RAM is a declared save medium of the
+//!    console (`saves.rs`, U-4451).
 //!
 //! # Not here yet
 //!
-//! A debugger, cheats, run-ahead and an integrity claim. The extended RAM
-//! lives in the state file only (U-4451).
+//! A debugger, cheats, run-ahead and an integrity claim.
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use sha1::{Digest, Sha1};
-pub use top_core::gamecom::{Cartridge, CartridgeError, Firmware, Model};
+pub use top_core::gamecom::{Cartridge, CartridgeError, EXTENDED_RAM_LEN, Firmware, Model};
 use top_core::{
     Slot, System,
     gamecom::{
-        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, Inputs, Key, Machine, Media, Pointer,
-        PowerOnError, TICKS_PER_SECOND,
+        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, Inputs, Machine, Media, Pointer, PowerOnError,
+        TICKS_PER_SECOND,
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, DeviceFault, Diagnostic, EnhancementClass,
-    EventError, ExecutionPhase, FrameOutputs, FrameRef, GunGeometry, HostEvent, HostEventKind,
-    IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionCategory, OptionDef,
-    OptionSet, OptionValue, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
-    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DeviceControls, DeviceFault, DeviceInput,
+    DevicePath, Diagnostic, EnhancementClass, EventError, ExecutionPhase, FrameOutputs, FrameRef,
+    GunGeometry, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch, PortDevice, PortSet,
+    Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext,
+    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    controls::admit_device,
 };
 
-use crate::{HostedRewindRing, PauseHandle, md::NoMemory, system::stopped};
+use crate::{PauseHandle, md::NoMemory, save_set::SaveSet, system::stopped};
 
+pub use saves::EXTENDED_RAM;
+
+pub mod devices;
 mod movie;
 mod present;
+mod saves;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -74,7 +80,8 @@ const HZ: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
 const WIDTH: u32 = 200;
 const HEIGHT: u32 = 160;
 const PCM_RATE: Ratio = ratio(48_000, 1);
-const PAD: u32 = 1;
+/// The one device of port 0.
+pub const GAMECOM_CONSOLE: u32 = 1;
 
 const CAPS: SessionCaps = SessionCaps {
     probe: false,
@@ -128,6 +135,27 @@ impl GamecomFirmware {
                     .collect(),
             )),
         }
+    }
+}
+
+impl GamecomFirmware {
+    /// The firmware with the cartridge of each slot, for a start.
+    ///
+    /// # Errors
+    /// Refuses a cartridge image that no slot takes.
+    pub fn media(self, cartridges: [Option<Box<[u8]>>; 2]) -> Result<Media, GamecomBootError> {
+        let insert = |image: Option<Box<[u8]>>| {
+            image
+                .map(Cartridge::new)
+                .transpose()
+                .map_err(GamecomBootError::Cartridge)
+        };
+        let [first, second] = cartridges;
+        Ok(Media {
+            internal_rom: self.internal,
+            system_rom: self.system,
+            cartridges: [insert(first)?, insert(second)?],
+        })
     }
 }
 
@@ -193,7 +221,8 @@ pub struct GamecomSession {
     options: Vec<OptionDef>,
     ports: [PortDevice; 1],
     pause: PauseHandle,
-    history: HostedRewindRing,
+    saves: SaveSet,
+    history: Option<state::Timeline>,
     recording: Option<GamecomMovie>,
     playback: Option<movie::Playback>,
 }
@@ -212,19 +241,7 @@ impl GamecomSession {
         palette: GamecomPalette,
         instance: NonZeroU64,
     ) -> Result<Self, GamecomBootError> {
-        let insert = |image: Option<Box<[u8]>>| {
-            image
-                .map(Cartridge::new)
-                .transpose()
-                .map_err(GamecomBootError::Cartridge)
-        };
-        let [first, second] = cartridges;
-        let media = Media {
-            internal_rom: firmware.internal,
-            system_rom: firmware.system,
-            cartridges: [insert(first)?, insert(second)?],
-        };
-        Self::boot_media(model, media, palette, instance)
+        Self::boot_media(model, firmware.media(cartridges)?, palette, instance)
     }
 
     /// Switches a console on with images that the caller answers for, such
@@ -238,9 +255,24 @@ impl GamecomSession {
         palette: GamecomPalette,
         instance: NonZeroU64,
     ) -> Result<Self, GamecomBootError> {
-        let system =
-            Gamecom::power_on(model, media, instance).map_err(GamecomBootError::Machine)?;
+        Self::boot_kept(model, media, None, palette, instance)
+    }
+
+    /// Switches on a console that has kept these contents of its extended RAM.
+    ///
+    /// # Errors
+    /// Those of [`Self::boot_media`], and contents of a wrong length.
+    pub fn boot_kept(
+        model: Model,
+        media: Media,
+        extended_ram: Option<&[u8]>,
+        palette: GamecomPalette,
+        instance: NonZeroU64,
+    ) -> Result<Self, GamecomBootError> {
+        let system = Gamecom::power_on_kept(model, media, extended_ram, instance)
+            .map_err(GamecomBootError::Machine)?;
         Ok(Self {
+            saves: saves::set(system.machine()),
             recovery: system.slot(),
             system,
             video: present::Picture::new(palette),
@@ -254,11 +286,11 @@ impl GamecomSession {
             },
             options: gamecom_option_schema(),
             ports: [PortDevice {
-                id: PAD,
+                id: GAMECOM_CONSOLE,
                 label: "Game.com keys and touch screen".into(),
             }],
             pause: PauseHandle::default(),
-            history: HostedRewindRing::new(0, 0),
+            history: None,
             recording: None,
             playback: None,
         })
@@ -369,27 +401,16 @@ impl GamecomSession {
     }
 }
 
-/// The key under each bit of the host's pad.
-const PAD_KEYS: [(u8, Key); 12] = [
-    (0, Key::B),
-    (1, Key::D),
-    (2, Key::Menu),
-    (3, Key::Pause),
-    (4, Key::Up),
-    (5, Key::Down),
-    (6, Key::Left),
-    (7, Key::Right),
-    (8, Key::A),
-    (9, Key::C),
-    (10, Key::Sound),
-    (11, Key::Power),
-];
-
 fn keys(buttons: u16) -> u16 {
-    PAD_KEYS
+    devices::KEYS
         .iter()
         .filter(|(bit, _)| buttons & (1 << bit) != 0)
         .fold(0, |keys, (_, key)| keys | key.mask())
+}
+
+/// The keys of the actions of a `Device` event, which have the bits of the pad.
+fn action_keys(actions: u32) -> u16 {
+    keys(u16::try_from(actions & 0xffff).unwrap_or_default())
 }
 
 impl CoreSession for GamecomSession {
@@ -442,6 +463,10 @@ impl CoreSession for GamecomSession {
                 return Ok(());
             }
             HostEventKind::Pad { port: 0, buttons } => Input::Keys(keys(buttons)),
+            HostEventKind::Device { path, input } => {
+                admit_device(&*self, cut, event.at, path, &input)?;
+                Input::Keys(action_keys(input.actions))
+            }
             HostEventKind::Gun {
                 port: 0,
                 secondary: false,
@@ -480,6 +505,9 @@ impl CoreSession for GamecomSession {
                 rate: PCM_RATE,
                 frames: pcm,
             });
+        }
+        if ctl.phase != ExecutionPhase::Speculative {
+            self.confirm_extended_ram();
         }
         if let Err(stop) = result {
             return RunOutcome::Stopped(stop);
@@ -607,13 +635,29 @@ impl PortSet for GamecomSession {
         if port == 0 { &self.ports } else { &[] }
     }
     fn device(&self, port: u32) -> Option<u32> {
-        (port == 0).then_some(PAD)
+        (port == 0).then_some(GAMECOM_CONSOLE)
     }
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if port == 0 && device == PAD {
+        if port == 0 && device == GAMECOM_CONSOLE {
             Ok(())
         } else {
             Err(ControlError::Unsupported)
         }
+    }
+
+    fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        (path == DevicePath::port(0)).then_some(&devices::CONSOLE)
+    }
+
+    fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
+        self.controls(path)?;
+        let held = self.inputs();
+        Some(DeviceInput {
+            actions: devices::KEYS
+                .iter()
+                .filter(|(_, key)| held.held(*key))
+                .fold(0, |actions, (bit, _)| actions | 1 << bit),
+            ..DeviceInput::default()
+        })
     }
 }

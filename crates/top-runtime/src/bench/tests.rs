@@ -416,12 +416,15 @@ fn a_seat_answers_a_save_that_can_be_listed_and_loads_it() {
     let mut directory = top_session::Directory::new(128);
     let info = top_session::inspect_slot(&slot, &mut directory).unwrap();
     assert_eq!((info.label, info.field), ("Level 2", saved[1] - 1));
-    for _ in 0..4 {
-        rig.run(BenchCommand::Step);
+    let packed = crate::slot::seal_above(0, &slot).into_owned();
+    for file in [slot, packed] {
+        for _ in 0..4 {
+            rig.run(BenchCommand::Step);
+        }
+        assert_ne!(rig.fields()[1], saved[1]);
+        player.command(Command::Load(file)).unwrap();
+        assert_eq!(rig.fields()[1], saved[1]);
     }
-    assert_ne!(rig.fields()[1], saved[1]);
-    player.command(Command::Load(slot)).unwrap();
-    assert_eq!(rig.fields()[1], saved[1]);
 }
 
 /// Keep the bench inside a read of this seat until the sender is used.
@@ -578,7 +581,10 @@ fn no_handle_changes_a_machine_before_both_loads() {
         }
         assert!(player.port_one().is_empty());
     };
-    rig.run(BenchCommand::SetRewindSeconds(10));
+    rig.run(BenchCommand::SetRewind {
+        seconds: 10,
+        bytes: PlaybackConfig::REWIND_BYTES,
+    });
     assert_eq!(rig.bench.state().rewind, None);
     rig.players.iter().for_each(refused);
     rig.players[0].command(state_at(9)).unwrap();
@@ -881,10 +887,16 @@ fn a_held_rewind_goes_to_the_start_and_the_same_run_follows() {
         panic!("no log")
     };
 
+    // Both machines ran for half a second, and so far the history goes back.
+    let span = rig.bench.state().rewind_span.unwrap();
+    let half = Duration::from_millis(500);
+    assert!(span.abs_diff(half) < Duration::from_millis(50), "{span:?}");
+
     rig.run(BenchCommand::RewindHold(true));
     while rig.bench.state().rewind != Some(0) {
         thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(rig.bench.state().rewind_span, Some(Duration::ZERO));
     rig.run(BenchCommand::RewindHold(false));
     assert_eq!(rig.fields(), [0, 0]);
     assert!(rig.bench.state().paused);

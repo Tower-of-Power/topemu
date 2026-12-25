@@ -29,7 +29,7 @@ impl A8Session {
         if self.set_cheats(patches) == Support::NONE {
             return Err(DebugError::InvalidTarget);
         }
-        self.staging.rewind.clear();
+        self.forget_rewind();
         Ok(())
     }
 }

@@ -9,9 +9,60 @@
 //! the program.
 //!
 //! [`REGISTERS`] and [`DEVICES`] are the table of that state. What is not in
-//! it has its reset value, although the boot ROM leaves something else in
-//! most of the other processor registers (U-5164). Nothing here is taken from
-//! the boot ROM itself.
+//! it has its reset value on a cold start, although the boot ROM leaves
+//! something else in most of the other processor registers (U-5164). Nothing
+//! here is taken from the boot ROM itself.
+//!
+//! # Warm start (reset button / NMI)
+//!
+//! 1. **Reset type register.** The boot ROM passes the reset type in register
+//!    21 (`s5`), read from bit 17 of the PIF info word at `0xBFC0_07E4`
+//!    (`PIF_RAM[0x25]` bit 1, [`crate::pif::info::RESET`]): `0` after power-on,
+//!    `1` after the reset button triggers a non-maskable interrupt
+//!    (`consensus` \[17]\[19]\[20]).
+//! 2. **Low-memory boot words.** Neither the PIF nor the first two boot stages
+//!    write `0x8000_0300..0x8000_035B` (`osTvType`, `osRomType`, `osRomBase`,
+//!    `osResetType`, `osCicId`, `osVersion`, `osMemSize`, `osAppNMIBuffer`):
+//!    main memory is not even initialized yet on a cold start. Those words are
+//!    written by the cartridge's own boot code (IPL3) from registers 19 to 23
+//!    (`doc-verified` \[17], `boot/ipl3.c:278,330-339,371-378`).
+//! 3. **PIF RAM and lockout chip.** On reset the PIF warns the processor,
+//!    sends the reset command to the lockout chip, waits about 500 ms for the
+//!    chip to acknowledge and for the player to release the button, disables
+//!    ROM lockout (making the boot ROM visible again), pulses NMI, and
+//!    restarts its boot loop without zeroing PIF RAM or re-reading the chip's
+//!    checksum (`doc-verified` \[6]\[19], `cmodel.c:502-503,555-581`). The
+//!    `boot::ACQUIRE_CHECKSUM` swap restores the guest's pre-reset bytes in
+//!    `0x25` (lower half), `0x26..0x28` and `0x32..0x38`; the other bytes of
+//!    PIF RAM stay untouched, `0x3f` is cleared after `boot::RUN_CHECKSUM`,
+//!    the joybus frame is reset at `boot::ROM_LOCKOUT`, and the 5-second
+//!    `boot::TERMINATE` window starts again (`doc-verified` \[19],
+//!    `cmodel.c:464-551`).
+//! 4. **Processor and preserved state.** The NMI records `ErrorEPC` and sets
+//!    `ERL`, `BEV` and `SR`; the boot ROM then writes `Status = 0x3400_0000`
+//!    (clearing those three bits) and `Config = 0x0006_e463`, sets
+//!    [`REGISTERS`] and registers 19 to 23, and jumps to [`ENTRY`]
+//!    (`doc-verified` \[18], "IPL1"; `reference` \[20],
+//!    `interrupt.c:433-464`, `bootrom_hle.c:63-105,144-150`). `ErrorEPC`,
+//!    `Count`, `Compare`, `Cause`, TLB, caches, FPU registers, signal
+//!    processor instruction memory, the RDRAM interface and all of RDRAM
+//!    (including `osMemSize` and `osAppNMIBuffer`) are left intact by the
+//!    first two boot stages (`doc-verified` \[17]\[19],
+//!    `boot/ipl3.c:270-278,330-339`, `cmodel.c:522-533`). Note that
+//!    `mupen64plus-core` zeroes `Cause` and `Count` in `interrupt.c:443,447`
+//!    \[20], whereas `libdragon` clears them in IPL3 itself \[17].
+//! 5. **Devices and cartridge boot code.** The first two stages halt the
+//!    signal processor and clear its interrupt, reset the peripheral interface
+//!    and clear its interrupt, blank the video interface and clear its
+//!    interrupt, clear the audio buffer registers, reload domain 1 timing from
+//!    the first cartridge header word, and copy the cartridge's boot code
+//!    back into signal processor data memory (`doc-verified` \[18], "IPL1" and
+//!    "IPL2"). On hardware the first stage spins until the signal processor
+//!    is halted and its DMA is idle before proceeding; [`warm_enter`] writes
+//!    [`DEVICES`] directly (as `bootrom_hle.c:67-86` does \[20]), which
+//!    agrees for programs that halt the signal processor after the warning.
+//!    Other register values left by the boot ROM remain U-5164, PIF timing
+//!    remains U-5166, and RSP power-up state remains U-5123.
 
 use top_vr4300::{Cpu, Register};
 
@@ -141,6 +192,42 @@ pub fn enter(
     header: [u8; 4],
     boot_code: &[u8; BOOT_CODE_BYTES],
 ) {
+    setup(cpu, board, standard, cic, header, boot_code, false);
+    // PIF RAM is zero again by now (rule 2 of [`crate::pif`]), with the command
+    // byte that the last command of the boot ROM cleared.
+    board.pif.power_on_checked(cic);
+}
+
+/// Completes a warm start (reset button / NMI) without the boot ROM, after
+/// [`Cpu::non_maskable_interrupt`] and [`crate::pif::Pif::pass`] or
+/// [`crate::pif::Pif::release`] have triggered a restart.
+///
+/// Reads the reset flag from the PIF info word, finishes the PIF handshake
+/// without clearing PIF RAM, reloads the peripheral timings and cartridge boot
+/// code, sets the documented registers with register 21 (`s5`) from the reset
+/// flag, and leaves `ErrorEPC`, `Count`, `Compare`, `Cause`, TLB, caches, FPU
+/// registers, instruction memory and RDRAM intact.
+pub fn warm_enter(
+    cpu: &mut Cpu,
+    board: &mut Board,
+    standard: Standard,
+    cic: Cic,
+    header: [u8; 4],
+    boot_code: &[u8; BOOT_CODE_BYTES],
+) {
+    let reset = board.pif.warm_boot_checked();
+    setup(cpu, board, standard, cic, header, boot_code, reset);
+}
+
+fn setup(
+    cpu: &mut Cpu,
+    board: &mut Board,
+    standard: Standard,
+    cic: Cic,
+    header: [u8; 4],
+    boot_code: &[u8; BOOT_CODE_BYTES],
+    reset: bool,
+) {
     for (register, value) in CONTROL {
         cpu.cp0.write(register, value);
     }
@@ -157,7 +244,7 @@ pub fn enter(
         Standard::Mpal => 2,
     };
     let seed = cic.seed();
-    let values = [0, television, 0, u64::from(seed), 1];
+    let values = [0, television, u64::from(reset), u64::from(seed), 1];
     cpu.registers.gpr[19..24].copy_from_slice(&values);
     cpu.registers.pc = ENTRY;
 
@@ -177,7 +264,4 @@ pub fn enter(
     }
 
     board.signal.data[BOOT_CODE_OFFSET..].copy_from_slice(boot_code);
-    // PIF RAM is zero again by now (rule 2 of [`crate::pif`]), with the command
-    // byte that the last command of the boot ROM cleared.
-    board.pif.power_on_checked(cic);
 }

@@ -1,106 +1,57 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Seiko Instruments S-3511A three-wire real-time clock.
+//! Seed and calendar record for the Seiko Instruments S-3511A real-time clock.
 //!
 //! ## Used in
 //!
-//! RTC Game Paks including Pokémon Ruby/Sapphire/Emerald, Boktai and Sennen
-//! Kazoku. GPIO wiring is described in [`super::gpio`]. \[1]\[2]\[3]
+//! RTC Game Paks composed with [`top_s3511a::S3511a`] in `top_core::gba`.
+//! GPIO wiring is described in [`super::gpio`]. \[1]\[2]\[3]
 //!
 //! ## Overview
 //!
-//! A battery-backed calendar advances independently of the serial clock.
-//! In TopEmu initialize calendar time from a session-supplied epoch/calendar
-//! and advance it by emulated time (16,777,216 master cycles per second).
-//! The read command snapshots a consistent value for the entire transfer.
-//! The Game Pak IRQ signal is separate from the GPIO data lines. \[1]\[2]
+//! The S-3511A serial state machine lives in `top-s3511a` and is composed
+//! beside `top-cart` inside `top-core/src/gba/` because `tools/arch_lint.py`
+//! forbids `chip -> chip` dependencies. This module keeps [`RtcSeed`] for
+//! cold start inputs, session trailers, movies and netplay.
 //!
-//! ## Register / port map
+//! ## Verified wire command order
 //!
-//! GPIO bit 0 is SCK, bit 1 is bidirectional SIO, and bit 2 is active-high
-//! CS. The command column is the canonical byte as sent MSB first. Payload
-//! bytes always transfer LSB first. \[1]\[2]\[3]
+//! Pins arrive in time order as `0, 1, 1, 0, C2, C1, C0, RW` (`RW = 1` reads),
+//! matching Seiko's S-3511A datasheet directly. \[1]\[2]\[3]\[4]\[5]
 //!
-//! | Register index | Write / read command | Bytes | Meaning |
-//! |---:|---|---:|---|
-//! | 0 | 60 / 61 | 0 | Force reset strobe |
-//! | 1 | 62 / 63 | 0 in baseline | Undocumented |
-//! | 2 | 64 / 65 | 7 | Year, month, day, weekday, hour, minute, second |
-//! | 3 | 66 / 67 | 0 | Force IRQ strobe |
-//! | 4 | 68 / 69 | 1 | Control/status |
-//! | 5 | 6A / 6B | 0 in baseline | Undocumented |
-//! | 6 | 6C / 6D | 3 | Hour, minute, second |
-//! | 7 | 6E / 6F | 0 in baseline | Free/undocumented |
+//! | Wire arrival (`C2:C1:C0`) | MSB-first byte (W/R) | Seiko datasheet | Old GBA label |
+//! |---|---|---|---|
+//! | `000` | `60 / 61` | Reset (either dir) | `ForceReset` (0) |
+//! | `001` | `62 / 63` | Status (1 byte) | `Control` (4) |
+//! | `010` | `64 / 65` | Date/time (7 bytes) | `DateTime` (2) |
+//! | `011` | `66 / 67` | Time (3 bytes) | `Time` (6) |
+//! | `100` | `68` | INT write (2 bytes) | Unused (1) |
+//! | `101` | `6A / 6B` | Unassigned | Unused (5) |
+//! | `110` | `6C / 6D` | Factory TEST start | `ForceIRQ` (3) |
+//! | `111` | `6E / 6F` | Factory TEST end | `Free` (7) |
 //!
-//! ## Behaviour and quirks
+//! The earlier GBA table appeared reversed because NanoBoyAdvance and mGBA
+//! shift arriving command bits LSB-first into a byte and extract bits 6:4,
+//! turning wire order `C2:C1:C0` into `C0:C1:C2`. \[2]\[4] Mesen2 shifts
+//! command bits MSB-first and uses Seiko's numbering directly. \[5] The
+//! whole-byte reverse heuristic in NanoBoyAdvance (`data >> 4 == 6`) is not
+//! used by mGBA, Mesen2 or the datasheet, and is omitted in `top-s3511a`.
 //!
-//! 1. **Framing and edges (single-source NanoBoyAdvance, \[2]\[4]).**
-//!    Set SCK/SIO/CS to output (direction 7h). Start with CS low and SCK
-//!    high, then assert CS. This starts a new command. Keep CS high through
-//!    the packet. Present SIO before each SCK rising edge and clock eight
-//!    command bits. Interpreted MSB first, the command is 60h plus twice
-//!    the register index plus one for a read. If first bit is captured in
-//!    bit 0, the equivalent is low nibble 6h, bits 6:4 register and bit 7
-//!    read. NanoBoyAdvance also recognizes a captured upper nibble 6h by
-//!    reversing that byte first, including its precedence if both nibbles
-//!    are 6h. Example: the ordinary sequence 01101001 is control read;
-//!    the first-bit-in-bit-0 representation is 96h. Capture data writes
-//!    one bit at a time on SCK rising edges, low bit of each byte first.
-//!    For reads release SIO (direction 5h) after the command, then clock
-//!    each reply bit and read it while SCK is high. NanoBoyAdvance changes
-//!    SIO on SCK rising, mGBA on falling. CS low ends/aborts the packet.
-//!    Baseline SIO reads as zero with CS low. Extra clocks after the
-//!    payload have no documented useful effect (U-2660).
-//! 2. **Control (single-source NanoBoyAdvance, hardware differences in
-//!    \[1]\[2]).** Bits 1, 3, 5 and 6 are writable and read back. Bit 1
-//!    is associated with IRQ duty/hold and bit 5 has unknown purpose. Bit
-//!    3 enables minute IRQ mode on the chip (30-second duty documented).
-//!    Bit 6 selects 24-hour mode. Bit 7 is the hardware power-loss flag,
-//!    cleared by reading control per GBATEK. Bits 0, 2 and 4 read as zero.
-//!    Baseline powers up with 40h set, latches but does not schedule bit 3,
-//!    and keeps power-loss zero. Hardware battery short reports 82h.
-//! 3. **Date/time and strobes (single-source NanoBoyAdvance, documented
-//!    variations, \[1]\[2]\[4]\[5]).** The calendar bytes are packed
-//!    BCD, most significant nibble tens, least significant units. Year
-//!    00–99 denotes 2000–2099 in host conversion, month 01–12, day 01–31
-//!    subject to month/leap year, weekday 00–06 (Sunday zero), minute and
-//!    second 00–59. In 24-hour mode NanoBoyAdvance returns 00–23 BCD.
-//!    Hardware documentation uses hour bit 7 as PM in 12-hour mode,
-//!    while Mesen2 sets it in both modes. NanoBoyAdvance uses hour modulo
-//!    12 and folds the afternoon flag into the pre-BCD integer (OR 40h
-//!    before BCD conversion). For example 13:xx returns 65h in 12-hour
-//!    mode there, versus 81h with the documented bit-7 encoding. Keep
-//!    the baseline byte rule for differential comparison.
+//! ## Hour bit 7 (PM flag)
 //!
-//!    Force-reset write clears control bits in NanoBoyAdvance and preserves
-//!    its clock source. Force-IRQ write raises the Game Pak IRQ once.
-//!    Date/time and time writes consume the required bytes with no calendar
-//!    effect in NanoBoyAdvance. Mesen2 accepts those writes. Hardware
-//!    reset clears date/time to zero except day/month to 01h and may
-//!    strobe on either direction. Unsupported-register reads and reads of
-//!    write strobes have no stable reference behavior (U-2660). Use no
-//!    side effect in the baseline. GBATEK reports `FFh` for unused commands,
-//!    suitable as idle high for an unsupported reply while selected.
-//!
-//! ## Independent test vectors
-//!
-//! 1. Start at 2024-02-29 Thursday 13:05:09 in 24-hour mode. Send bits
-//!    01100101 with CS high, then read 56 bits with SIO released. The bytes
-//!    decoded LSB first are 24 02 29 04 13 05 09h. The first eight wire bits
-//!    are 00100100. A 6Dh read instead returns 13 05 09h. Advance a second
-//!    mid-transfer and require the in-flight response to retain 09h.
-//! 2. Write 68h then payload bits 01010100 (2Ah LSB first). Read back with
-//!    69h, expecting 2Ah. A time read at 13:05:09 now starts with 65h on
-//!    the NBA contract. Write 60h with no payload, and read control as 00h.
-//! 3. Send seven command bits, drop CS, then start a full 66h command.
-//!    There is exactly one Game Pak IRQ. Idle with CS low yields SIO=0.
-//! 4. Starting at 2024-02-29 Thursday 23:59:59, advance 16,777,216 cycles.
-//!    Date/time read in 24-hour mode returns 24 03 01 05 00 00 00h.
+//! Seiko's datasheet sets hour bit 7 from noon in both 12-hour and 24-hour
+//! modes and ignores bit 7 on 24-hour writes. Mesen2 matches this in both
+//! modes and masks `hour & 0x3F` when decoding BCD digits. \[5]
+//! NanoBoyAdvance omits bit 7 in 24-hour mode and folds `+64` pre-BCD in
+//! 12-hour mode (`13:xx` -> `65h`), while mGBA omits bit 7 in both modes.
+//! \[2]\[4] `top-s3511a` follows the datasheet. [`RtcSeed::calendar_bytes`]
+//! keeps the legacy session-trailer encoding while
+//! [`RtcSeed::from_calendar_bytes`] accepts both bit 7 and `+64` in 12-hour
+//! mode and masks `hour & 0x3F` in 24-hour mode.
 //!
 //! ## Known unknowns
 //!
-//! - U-2660 — Exact PM flag/mode, write and reset semantics, unused
-//!   registers, signal race/windows, and periodic IRQ timing. Use the
-//!   defined baseline for observable behavior and emulated time.
+//! - U-2660 — GBA-vs-datasheet divergences (including command `0x6C`
+//!   force-IRQ strobe, single-source GBA behaviour).
 //!
 //! ## References
 //!
@@ -109,15 +60,16 @@
 //! 2. [NanoBoyAdvance], `src/nba/src/hw/rom/gpio/rtc.cc:19–239` and
 //!    `src/nba/include/nba/rom/gpio/rtc.hh:30–36,56–66,94–103`.
 //! 3. [NanoBoyAdvance], `src/platform/core/src/game_db.cc:20–26,42–43,59–68` (RTC boards).
-//! 4. [mGBA], `src/gba/cart/gpio.c:159–327`.
-//! 5. [Mesen2], `Core/GBA/Cart/GbaRtc.cpp:78–159,161–235`.
+//! 4. [mGBA], `src/gba/cart/gpio.c:159–327` and
+//!    `include/mgba/internal/gba/cart/gpio.h:35–48`.
+//! 5. [Mesen2], `Core/GBA/Cart/GbaRtc.cpp:25–53,78–235,293–340` and
+//!    `Core/GBA/Cart/GbaRtc.h:27–37`.
 //!
 //! [NanoBoyAdvance]: https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
 
-use top_state::Pod;
-use top_time::{GbaCut, GbaTimebase, civil::CivilTime};
+use top_time::civil::CivilTime;
 
 const SECONDS_PER_DAY: u64 = 86_400;
 /// Days in 2000 through 2099, after which the two-digit year repeats.
@@ -125,10 +77,6 @@ const CENTURY_DAYS: u64 = 36_525;
 const MASTER_PER_SECOND: u32 = 16_777_216;
 const CONTROL_WRITABLE: u8 = 0x6a;
 const CONTROL_24_HOUR: u8 = 0x40;
-
-const SCK: u8 = 1;
-const SIO: u8 = 2;
-const CS: u8 = 4;
 
 /// Calendar, control and subsecond phase at power-on. A session captures this
 /// from the host before construction; the core never reads a clock.
@@ -324,224 +272,5 @@ impl RtcSeed {
             subsecond: 0,
         };
         seed.is_valid().then_some(seed)
-    }
-}
-
-/// Serial packet position.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-#[repr(u8)]
-pub enum RtcStage {
-    #[default]
-    Command = 0,
-    Write = 1,
-    Read = 2,
-    /// Selected with nothing to send: SIO idles high.
-    Float = 3,
-    /// A finished write or strobe: the chip drives nothing.
-    Ignore = 4,
-}
-
-/// Battery calendar and serial interface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub struct Rtc {
-    /// Seconds since 2000 at power-on.
-    #[id(1)]
-    origin: u64,
-    /// Master cycles into that second.
-    #[id(2)]
-    phase: u32,
-    #[id(3)]
-    weekday_bias: u8,
-    #[id(4)]
-    control: u8,
-    #[id(5)]
-    stage: RtcStage,
-    #[id(6)]
-    selected: bool,
-    #[id(7)]
-    clock: bool,
-    #[id(8)]
-    output: bool,
-    #[id(9)]
-    command: u8,
-    #[id(10)]
-    bits: u8,
-    #[id(11)]
-    data: [u8; 7],
-}
-
-const fn payload_bytes(command: u8) -> u8 {
-    match command >> 1 & 7 {
-        2 => 7,
-        4 => 1,
-        6 => 3,
-        _ => 0,
-    }
-}
-
-impl Rtc {
-    /// Interface at power-on with no calendar, as on a board without an RTC.
-    /// [`Self::new`] sets the calendar and control of a fitted chip.
-    pub(super) const COLD: Self = Self {
-        // 2000-01-01 with no control bit set.
-        origin: 0,
-        phase: 0,
-        weekday_bias: 0,
-        control: 0,
-        // CS is low, so the interface waits for a command and drives
-        // nothing. This is also the state [`Self::deselect`] restores.
-        stage: RtcStage::Command,
-        selected: false,
-        clock: false,
-        output: false,
-        command: 0,
-        bits: 0,
-        data: [0; 7],
-    };
-
-    pub(super) fn new(seed: RtcSeed) -> Self {
-        let origin = seed.seconds();
-        let days = origin / SECONDS_PER_DAY;
-        Self {
-            origin,
-            phase: seed.subsecond,
-            weekday_bias: low_byte((u64::from(seed.weekday) + 7 - days % 7) % 7),
-            control: seed.control,
-            ..Self::COLD
-        }
-    }
-
-    pub(super) fn valid(&self) -> bool {
-        let bits = match self.stage {
-            RtcStage::Command => self.bits < 8,
-            RtcStage::Write | RtcStage::Read => self.bits < payload_bytes(self.command) * 8,
-            RtcStage::Float | RtcStage::Ignore => true,
-        };
-        bits && self.phase < MASTER_PER_SECOND
-            && self.weekday_bias < 7
-            && self.control & !CONTROL_WRITABLE == 0
-    }
-
-    fn elapsed_edges(&self, at: GbaCut) -> u64 {
-        at.edge()
-            .saturating_add(u64::from(self.phase) * GbaTimebase::MASTER_CYCLE)
-    }
-
-    /// The running calendar at a cut.
-    pub(super) fn now(&self, at: GbaCut) -> RtcSeed {
-        let edges = self.elapsed_edges(at);
-        let total = self.origin + edges / GbaTimebase::TICKS_PER_SECOND;
-        let weekday = (total / SECONDS_PER_DAY + u64::from(self.weekday_bias)) % 7;
-        let subsecond = edges % GbaTimebase::TICKS_PER_SECOND / GbaTimebase::MASTER_CYCLE;
-        let [a, b, c, d, ..] = subsecond.to_le_bytes();
-        RtcSeed {
-            control: self.control,
-            subsecond: u32::from_le_bytes([a, b, c, d]),
-            ..RtcSeed::default()
-        }
-        .at_seconds(total, low_byte(weekday))
-    }
-
-    /// Console reset releases CS. The battery calendar keeps running.
-    pub(super) fn deselect(&mut self) {
-        self.stage = RtcStage::Command;
-        self.selected = false;
-        self.clock = false;
-        self.output = false;
-        self.command = 0;
-        self.bits = 0;
-        self.data = [0; 7];
-    }
-
-    /// The GPIO levels this chip drives.
-    pub(super) const fn drive(&self) -> u8 {
-        if self.selected && self.output { SIO } else { 0 }
-    }
-
-    /// Sample new pin levels. Returns true for a Game Pak IRQ strobe.
-    pub(super) fn pins(&mut self, at: GbaCut, pins: u8) -> bool {
-        let clock = pins & SCK != 0;
-        if pins & CS == 0 {
-            self.deselect();
-            self.clock = clock;
-            return false;
-        }
-        if !self.selected {
-            self.deselect();
-            self.selected = true;
-            self.clock = clock;
-            return false;
-        }
-        let rising = clock && !self.clock;
-        self.clock = clock;
-        if !rising {
-            return false;
-        }
-        let input = pins & SIO != 0;
-        match self.stage {
-            RtcStage::Command => {
-                self.command = self.command << 1 | u8::from(input);
-                self.bits += 1;
-                if self.bits == 8 {
-                    return self.execute(at);
-                }
-            }
-            RtcStage::Write => {
-                self.data[usize::from(self.bits / 8)] |= u8::from(input) << (self.bits % 8);
-                self.bits += 1;
-                if self.bits == payload_bytes(self.command) * 8 {
-                    // Calendar writes are consumed without effect (U-2660).
-                    if self.command >> 1 & 7 == 4 {
-                        self.control = self.data[0] & CONTROL_WRITABLE;
-                    }
-                    self.stage = RtcStage::Ignore;
-                }
-            }
-            RtcStage::Read => {
-                let byte = self.data[usize::from(self.bits / 8)];
-                self.output = byte >> (self.bits % 8) & 1 != 0;
-                self.bits += 1;
-                if self.bits == payload_bytes(self.command) * 8 {
-                    self.stage = RtcStage::Float;
-                }
-            }
-            RtcStage::Float => self.output = true,
-            RtcStage::Ignore => {}
-        }
-        false
-    }
-
-    fn execute(&mut self, at: GbaCut) -> bool {
-        // A packet sent in reverse bit order is recognized by its low nibble.
-        if self.command & 0x0f == 6 {
-            self.command = self.command.reverse_bits();
-        }
-        self.bits = 0;
-        self.stage = RtcStage::Ignore;
-        if self.command >> 4 != 6 {
-            return false;
-        }
-        let register = self.command >> 1 & 7;
-        let read = self.command & 1 != 0;
-        match (register, read) {
-            (0, false) => self.control = 0,
-            (3, false) => return true,
-            (2 | 4 | 6, false) => self.stage = RtcStage::Write,
-            (2 | 4 | 6, true) => {
-                let calendar = self.now(at).calendar_bytes();
-                match register {
-                    2 => self.data = calendar,
-                    4 => self.data[0] = self.control,
-                    _ => self.data[..3].copy_from_slice(&calendar[4..]),
-                }
-                self.stage = RtcStage::Read;
-            }
-            (_, true) => {
-                self.stage = RtcStage::Float;
-                self.output = true;
-            }
-            (_, false) => {}
-        }
-        false
     }
 }

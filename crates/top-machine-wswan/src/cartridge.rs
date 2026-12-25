@@ -16,7 +16,7 @@ use top_wswan::{
     eeprom::{self, Part},
     flash::{self, Flash},
     map::port,
-    rtc::{Clock, Interface},
+    rtc::{Interface, new_clock},
 };
 
 /// Smallest image that can start: one 64 KiB bank.
@@ -205,7 +205,7 @@ impl Cartridge {
                 let memory = cleared(part.bytes());
                 (part, SerialEeprom::new(eeprom::Port::new(), false, memory))
             }),
-            rtc: Interface::new((mapper == Mapper::Bandai2003).then(Clock::default)),
+            rtc: Interface::new((mapper == Mapper::Bandai2003).then(new_clock)),
             flash: None,
             now: 0,
         }

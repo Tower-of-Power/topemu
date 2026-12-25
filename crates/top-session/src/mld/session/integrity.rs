@@ -326,6 +326,7 @@ impl MldSession {
             ExecutionPhase::Retained,
             &mut Discard,
             &mut pending,
+            false,
         );
         let picture = self.take_mld_request();
         if let Err(mismatch) = self.check_checkpoint(expected) {
@@ -428,10 +429,14 @@ mod tests {
     }
 
     fn session(instance: NonZeroU64) -> MldSession {
+        session_with(instance, &[0x60, 0xfe])
+    }
+
+    fn session_with(instance: NonZeroU64, program: &[u8]) -> MldSession {
         let mut bytes = vec![0; CD_BIOS_LEN];
         bytes[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
         bytes[0x70..0x72].copy_from_slice(&[0xff, 0xff]);
-        bytes[0x200..0x202].copy_from_slice(&[0x60, 0xfe]);
+        bytes[0x200..0x200 + program.len()].copy_from_slice(program);
         MldSession::from_authored_pac(
             Mode2Config {
                 board: Board::EARLY_NTSC,
@@ -560,6 +565,51 @@ mod tests {
             assert_eq!(mismatch.actual_cut, record.cut());
             assert_eq!(mismatch.expected, missing);
             assert_eq!(mismatch.actual_evidence, record.evidence());
+        }
+    }
+
+    /// ADR-0071 step 7: the mirror is where a stopped confirmed run starts again,
+    /// and the confirmed cut of one hidden field.
+    #[test]
+    fn a_fault_in_a_hidden_field_leaves_the_history() {
+        let outcome = |ahead, rewind| {
+            let program = crate::cd_rewind::tests::fault_program();
+            let mut s = session_with(NonZeroU64::MIN, &program);
+            s.set_run_ahead_depth(NonZeroU8::new(ahead)).unwrap();
+            if rewind {
+                assert!(s.configure_rewind(64 << 20, 100));
+            }
+            let mut hashes = Vec::new();
+            for next in 1..=4 {
+                assert_eq!(run(&mut s), RunOutcome::FrameDone, "field {next}, {ahead}");
+                assert_eq!(s.cd.staging.recovery.is_some(), !rewind || ahead > 1);
+                let slot = s.prediction.as_ref().map(|state| state.slot.is_some());
+                assert_eq!(slot, (ahead > 0).then_some(!rewind || ahead > 1));
+                // After the hidden fields, as the driver does it.
+                assert_eq!(s.capture_rewind().unwrap().is_some(), rewind);
+                hashes.push(s.state_hash().unwrap());
+            }
+            let RunOutcome::Stopped(reason) = run(&mut s) else {
+                panic!("the access did not stop the fifth field")
+            };
+            assert!(!reason.device_errors.is_empty());
+            let stopped = s.state_hash().unwrap();
+            if rewind {
+                // The cut at power-on and the ends of four fields.
+                assert_eq!(s.rewind_available(), 5);
+                s.rewind(1).unwrap();
+                assert_eq!(s.state_hash().unwrap(), hashes[3]);
+                let again = run(&mut s);
+                assert!(matches!(again, RunOutcome::Stopped(again) if again.cut == reason.cut));
+                assert_eq!(s.state_hash().unwrap(), stopped);
+                s.rewind(4).unwrap();
+                assert_eq!(s.state_hash().unwrap(), hashes[0]);
+            }
+            (reason.cut, hashes, stopped)
+        };
+        let plain = outcome(0, false);
+        for (ahead, rewind) in [(1, false), (2, false), (0, true), (1, true), (2, true)] {
+            assert_eq!(outcome(ahead, rewind), plain, "ahead {ahead}, {rewind}");
         }
     }
 

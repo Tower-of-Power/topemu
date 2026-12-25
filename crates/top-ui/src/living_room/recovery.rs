@@ -42,6 +42,8 @@ pub enum Recovery {
         message: String,
         /// The game's paired disc is gone and the host can search for it.
         find_disc: bool,
+        /// The host can start the game without the file that is wrong.
+        start_without: bool,
     },
     /// The host is searching for a moved disc. It updates the message with
     /// [`super::LivingRoom::set_working`]; leaving the screen cancels.
@@ -67,6 +69,7 @@ pub(super) enum Choice {
     Media(usize),
     Launch(GameId),
     FindDisc,
+    StartWithout,
     Back,
 }
 
@@ -118,11 +121,15 @@ pub(super) fn choices(recovery: &Recovery) -> Vec<(String, Choice)> {
             .chain(std::iter::once(back))
             .collect(),
         Recovery::LaunchError {
-            game, find_disc, ..
+            game,
+            find_disc,
+            start_without,
+            ..
         } => find_disc
             .then(|| (t!("md-find-disc"), Choice::FindDisc))
             .into_iter()
             .chain(game.map(|game| (t!("living-room-retry"), Choice::Launch(game))))
+            .chain(start_without.then(|| (t!("error-action-start-without"), Choice::StartWithout)))
             .chain([(t!("living-room-choose-file"), Choice::File), back])
             .collect(),
         Recovery::Working { .. } => vec![(t!("dialog-cancel"), Choice::Back)],

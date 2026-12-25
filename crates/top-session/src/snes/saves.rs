@@ -11,17 +11,17 @@ use alloc::{string::String, vec::Vec};
 use core::fmt::Write as _;
 use sha2::{Digest, Sha256};
 use top_core::{
-    gb::{CartError, DurableImport, DurableSnapshot, GbCart},
+    gb::{CartError, DurableImport},
     snes::{Snes, SnesDebugExt, SnesExt},
 };
-use top_host_api::Time;
+use top_host_api::{Time, clock::ClockChoice};
 
 use crate::{
-    gb::{GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode},
+    gb::{CartClock, GbEepromOrder, GbSaveWrite, encode_save, gb_eeprom_decode},
     persistence::{SaveRam, SaveWrite, WriteAck},
 };
 
-use super::SnesSession;
+use super::{SnesSession, rtc::master_hz};
 
 /// Durable-storage-qualified SRAM identity, independent of machine identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,28 +82,22 @@ impl SnesSaves {
 
 pub(super) struct SgbSaves {
     key: SnesSaveKey,
-    baseline: Option<DurableSnapshot>,
     queued: Option<GbSaveWrite>,
     flight: Option<GbSaveWrite>,
     next_id: u64,
-    needs_anchor_write: bool,
-    rtc_anchor: u64,
-    writer_epoch: Option<u64>,
-    imported: bool,
+    pub(super) clock: CartClock,
+    opened: bool,
 }
 
 impl SgbSaves {
-    pub(super) const fn new(key: SnesSaveKey) -> Self {
+    pub(super) fn new(key: SnesSaveKey) -> Self {
         Self {
             key,
-            baseline: None,
             queued: None,
             flight: None,
             next_id: 0,
-            needs_anchor_write: false,
-            rtc_anchor: 0,
-            writer_epoch: None,
-            imported: false,
+            clock: CartClock::default(),
+            opened: false,
         }
     }
 
@@ -115,7 +109,6 @@ impl SgbSaves {
         let write = GbSaveWrite::new(self.next_id, image);
         self.next_id = self.next_id.wrapping_add(1);
         self.queued = Some(write);
-        self.needs_anchor_write = false;
     }
 
     fn take(&mut self) -> Option<GbSaveWrite> {
@@ -138,18 +131,6 @@ impl SgbSaves {
     }
 }
 
-pub(super) fn encode_sgb_save(
-    cart: &GbCart,
-    snapshot: &DurableSnapshot,
-    epoch: u64,
-) -> Result<Vec<u8>, CartError> {
-    if cart.config().mapper.eeprom_bytes() != 0 {
-        gb_eeprom_encode(&snapshot.sram, GbEepromOrder::Little)
-    } else {
-        snapshot.encode(epoch)
-    }
-}
-
 pub(super) fn initial_sgb_digest(
     system: &top_core::System<Snes>,
     battery_backed: bool,
@@ -160,10 +141,7 @@ pub(super) fn initial_sgb_digest(
     let encoded = system
         .snes_sgb_cart()
         .filter(|cart| cart.config().battery)
-        .and_then(|cart| {
-            let snapshot = crate::gb::initial_snapshot(cart, None)?;
-            encode_sgb_save(cart, &snapshot, 0).ok()
-        });
+        .and_then(|cart| encode_save(cart, &cart.durable_now(), 0).ok());
     Sha256::digest(encoded.as_deref().unwrap_or(&[])).into()
 }
 
@@ -204,74 +182,73 @@ impl SnesSession {
 
     /// Seed durable Super Game Boy cartridge storage at cold boot using the
     /// same codec as [`crate::gb::GbSession::import_save`] (RTC footers, MBC6
-    /// container, MBC7 EEPROM, pure Pocket Camera SRAM, MBC2, plain SRAM).
+    /// container, MBC7 EEPROM, pure Pocket Camera SRAM, MBC2, plain SRAM), and
+    /// start the clock of the cartridge.
     ///
     /// # Errors
-    /// Refuses non-SGB sessions, non-zero cuts, active claims/movies, already
-    /// imported or batteryless media, and malformed durable save data.
+    /// Refuses non-SGB sessions, non-zero cuts, active claims/movies, a
+    /// second import, and malformed durable save data.
     pub fn import_sgb_save(
         &mut self,
         bytes: &[u8],
-        host_epoch: Option<u64>,
+        choice: ClockChoice,
     ) -> Result<DurableImport, CartError> {
-        if self.cut() != Time::snes_master(0)
+        self.open_sgb_save(Some(bytes), choice)?
+            .ok_or(CartError::InvalidImportCut)
+    }
+
+    /// Start the clock of a Super Game Boy cartridge that has no save yet. A
+    /// cartridge without a battery needs none.
+    ///
+    /// # Errors
+    /// Refuses non-zero cuts, active claims/movies and a second start.
+    pub fn start_sgb_clock(&mut self, choice: ClockChoice) -> Result<(), CartError> {
+        if self.sgb_saves.is_some() {
+            self.open_sgb_save(None, choice)?;
+        }
+        Ok(())
+    }
+
+    fn open_sgb_save(
+        &mut self,
+        bytes: Option<&[u8]>,
+        choice: ClockChoice,
+    ) -> Result<Option<DurableImport>, CartError> {
+        let saves = self.sgb_saves.as_mut();
+        let system = &mut self.debug.system;
+        let (Some(saves), Some(cart)) = (saves, system.snes_sgb_cart()) else {
+            return Err(CartError::InvalidImportCut);
+        };
+        if system.cut() != Time::snes_master(0)
             || self.claim.is_some()
             || self.movie.is_some()
-            || !self.has_sgb()
+            || saves.opened
         {
             return Err(CartError::InvalidImportCut);
         }
-        let Some(sgb_saves) = self.sgb_saves.as_ref() else {
-            return Err(CartError::InvalidImportCut);
-        };
-        if sgb_saves.imported || sgb_saves.needs_anchor_write {
-            return Err(CartError::InvalidImportCut);
-        }
-        let config = self
-            .debug
-            .system
-            .snes_sgb_cart()
-            .ok_or(CartError::InvalidImportCut)?
-            .config();
-        if !config.battery {
-            return Err(CartError::InvalidImportCut);
-        }
         let eeprom;
-        let decoded = if config.mapper.eeprom_bytes() == 0 {
-            bytes
-        } else {
-            eeprom = gb_eeprom_decode(bytes, GbEepromOrder::Little)?;
-            eeprom.as_slice()
-        };
-        let footer = &decoded[decoded.len().min(config.ram_bytes)..];
-        let (_, reopen, warning) = crate::gb::normalize(config.mapper, footer, host_epoch);
-        let mut report = self.debug.system.snes_sgb_import_durable(decoded, None)?;
-        let (baseline, digest) = self
-            .debug
-            .system
-            .snes_sgb_cart()
-            .and_then(|cart| {
-                let snapshot = crate::gb::initial_snapshot(cart, Some(decoded))?;
-                let encoded = encode_sgb_save(cart, &snapshot, 0).ok()?;
-                Some((snapshot, Sha256::digest(&encoded).into()))
-            })
-            .unzip();
-        if let Some((elapsed, anchor)) = reopen {
-            self.debug.system.snes_sgb_advance_rtc_offline(elapsed)?;
-            if let Some(saves) = self.sgb_saves.as_mut() {
-                saves.rtc_anchor = anchor;
-                saves.needs_anchor_write = host_epoch.is_some();
+        let decoded = match bytes {
+            Some(bytes) if cart.config().mapper.eeprom_bytes() != 0 => {
+                eeprom = gb_eeprom_decode(bytes, GbEepromOrder::Little)?;
+                Some(eeprom.as_slice())
             }
-            report.anchor = (anchor != 0).then_some(anchor);
-            report.warning = warning;
+            bytes => bytes,
+        };
+        let mut report = decoded
+            .map(|file| system.snes_sgb_import_durable(file))
+            .transpose()?;
+        // The digest names the save, before its clock goes on.
+        if report.is_some()
+            && let Some(cart) = system.snes_sgb_cart()
+            && let Ok(image) = encode_save(cart, &cart.durable_now(), 0)
+        {
+            self.initial_sram_sha256 = Sha256::digest(&image).into();
         }
-        if let Some(saves) = self.sgb_saves.as_mut() {
-            saves.baseline = baseline;
-            saves.imported = true;
+        saves.clock = CartClock::start(system, decoded, report.as_mut(), choice)?;
+        if let Some(cart) = system.snes_sgb_cart() {
+            saves.clock.follow(cart, system.cut());
         }
-        if let Some(digest) = digest {
-            self.initial_sram_sha256 = digest;
-        }
+        saves.opened = true;
         self.clear_rewind();
         self.refresh_identity();
         Ok(report)
@@ -283,28 +260,57 @@ impl SnesSession {
     /// # Errors
     /// Rejects inconsistent flash or EEPROM geometry.
     pub fn export_sgb_save(&self, epoch: u64) -> Result<Option<Vec<u8>>, CartError> {
-        let Some(saves) = self.sgb_saves.as_ref() else {
+        if self.sgb_saves.is_none() {
             return Ok(None);
-        };
+        }
         let Some(cart) = self.debug.system.snes_sgb_cart() else {
             return Ok(None);
         };
         if !cart.config().battery {
             return Ok(None);
         }
-        let snapshot = cart
-            .durable_snapshot()
-            .or_else(|| saves.baseline.clone())
-            .or_else(|| crate::gb::initial_snapshot(cart, None));
-        snapshot
-            .map(|snap| encode_sgb_save(cart, &snap, epoch))
-            .transpose()
+        encode_save(cart, &cart.durable_now(), epoch).map(Some)
     }
 
-    /// Supply the host epoch used in footers of subsequent confirmed SGB writes.
+    /// Tell the host's time now, in UTC seconds. It is for the stamp of the
+    /// next Super Game Boy save only.
     pub fn set_sgb_save_epoch(&mut self, epoch: Option<u64>) {
-        if let Some(saves) = self.sgb_saves.as_mut() {
-            saves.writer_epoch = epoch;
+        if let (Some(saves), Some(utc)) = (self.sgb_saves.as_mut(), epoch) {
+            saves.clock.set_host_time(utc);
+        }
+    }
+
+    /// The session ends: write a Super Game Boy clock that only ticked since
+    /// the last write.
+    pub fn save_sgb_clock(&mut self) {
+        let runs = |saves: &SgbSaves| saves.clock.runs();
+        if self.claim != Some(crate::IntegrityClaim::Verify)
+            && self.sgb_saves.as_ref().is_some_and(runs)
+        {
+            self.write_sgb_save(true);
+        }
+    }
+
+    fn write_sgb_save(&mut self, force: bool) {
+        let system = &mut self.debug.system;
+        let (Some(saves), Some(cart)) = (&mut self.sgb_saves, system.snes_sgb_cart()) else {
+            return;
+        };
+        let cut = system.cut();
+        saves.clock.follow(cart, cut);
+        if !force && !cart.battery_dirty() {
+            return;
+        }
+        let snapshot = cart.durable_now();
+        let image = if cart.config().mapper.eeprom_bytes() != 0 {
+            encode_save(cart, &snapshot, 0)
+        } else {
+            let rate = master_hz(system.snes_board().pal());
+            saves.clock.encode(cart, &snapshot, cut, rate)
+        };
+        if let Ok(image) = image {
+            saves.queue(image);
+            let _ = system.snes_sgb_confirm_saved(snapshot.generation);
         }
     }
 
@@ -359,28 +365,7 @@ impl SnesSession {
         if let Some(saves) = &mut self.saves {
             saves.confirm(self.debug.system.snes_sram());
         }
-        if let Some(saves) = &mut self.sgb_saves {
-            let confirmed = self.debug.system.snes_sgb_cart().and_then(|cart| {
-                let dirty = cart.dirty_generation();
-                if dirty.is_none() && !saves.needs_anchor_write {
-                    return None;
-                }
-                let snapshot = cart
-                    .durable_snapshot()
-                    .or_else(|| saves.baseline.clone())
-                    .or_else(|| crate::gb::initial_snapshot(cart, None))?;
-                let epoch = saves.writer_epoch.unwrap_or(saves.rtc_anchor);
-                let image = encode_sgb_save(cart, &snapshot, epoch).ok()?;
-                Some((dirty, snapshot, image))
-            });
-            if let Some((dirty, snapshot, image)) = confirmed {
-                saves.queue(image);
-                if let Some(generation) = dirty {
-                    let _ = self.debug.system.snes_sgb_confirm_saved(generation);
-                }
-                saves.baseline = Some(snapshot);
-            }
-        }
+        self.write_sgb_save(false);
         if let (Some(xband_saves), Some(xband_sram)) =
             (&mut self.xband_saves, self.debug.system.snes_xband_sram())
         {

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use top_host_api::controls::{ControlSpec, PointerRole, Surface, admit_device};
 use top_host_api::{
-    ControlError, GunInput, PixelFormat, PortDevice, Ratio, RumbleMotor, TrackballInput,
+    ControlError, GunInput, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, TrackballInput,
 };
 
 use super::super::{ControlChange, InputProvider, ProfileBindings};
@@ -146,6 +146,11 @@ impl PortSet for Machine {
         } else {
             &[]
         }
+    }
+    /// Every device has an empty second socket.
+    fn socket_device(&self, path: DevicePath) -> Option<u32> {
+        let device = DevicePath::port(path.port);
+        (path.sockets == [2, 0, 0] && self.devices.contains_key(&device)).then_some(0)
     }
 }
 
@@ -504,6 +509,24 @@ fn a_mouse_moves_a_spring_that_returns() {
     assert_eq!(rig.state_now().axes[0], 128);
 }
 
+static TABLET: DeviceControls = DeviceControls {
+    key: "test-tablet",
+    controls: &[ControlSpec {
+        key: "place",
+        label: "Place",
+        kind: ControlKind::Pointer {
+            index: 0,
+            role: PointerRole::Position,
+            surface: Surface::Own {
+                width: 400,
+                height: 320,
+            },
+        },
+        hint: Hint::None,
+    }],
+    motors: &[],
+};
+
 #[test]
 fn a_pointer_still_arrives_as_a_gun_beside_the_device() {
     let aim = GunInput {
@@ -514,25 +537,99 @@ fn a_pointer_still_arrives_as_a_gun_beside_the_device() {
     };
     let second = DevicePath::port(1);
     let every: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &PLAIN), (second, &EVERY)];
-    let plain = &every[..1];
-    for (devices, contact, port) in [
-        (every, false, Some(1)),
-        (plain, true, Some(0)),
-        (plain, false, None),
+    let two: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &EVERY), (second, &EVERY)];
+    let other: &[(DevicePath, &'static DeviceControls)] = &[(PORT, &EVERY), (second, &TABLET)];
+    for (devices, sampled, ports) in [
+        (every, 2, &[1][..]),
+        // One host pointer feeds two guns.
+        (two, 2, &[0, 1]),
+        // The units of the first mean nothing to a device of another kind, and
+        // a device that is only a pointer has no sample of its own.
+        (other, 1, &[0]),
+        (&every[..1], 1, &[]),
     ] {
         let mut rig = Rig::new(devices);
-        rig.input.observe_contact_pointer(contact);
         rig.desk.0.lock().unwrap().gun = Some(aim);
-        assert_eq!(rig.field().len(), devices.len());
+        assert_eq!(rig.field().len(), sampled);
         rig.desk.0.lock().unwrap().gun = None;
         assert_eq!(rig.field(), []);
         // Without a host pointer it is offscreen, not where it was.
-        let expected: Vec<_> = port
+        let expected: Vec<_> = [aim, GunInput::default()]
             .into_iter()
-            .flat_map(|port| [(port, aim), (port, GunInput::default())])
+            .flat_map(|input| ports.iter().map(move |&port| (port, input)))
             .collect();
         assert_eq!(rig.machine.guns, expected);
     }
+}
+
+#[test]
+fn a_motor_drives_the_controller_that_plays_its_device() {
+    let pack = DevicePath {
+        port: 1,
+        sockets: [1, 0, 0],
+    };
+    let mut rig = Rig::new(&[(PORT, &PLAIN), (DevicePath::port(1), &PLAIN), (pack, &PACK)]);
+    rig.field();
+    let level = |at, strength| Level::Rumble {
+        at,
+        motor: RumbleMotor::Strong,
+        strength,
+    };
+    let felt = |rig: &Rig| {
+        let levels = [
+            level(PORT, 5),
+            level(pack, 70),
+            level(DevicePath::port(1), 6),
+        ];
+        rig.input.rumble(&levels).0.map(|[strong, _]| strong)
+    };
+    // The pack is in the second pad, and the stronger of the two wins.
+    assert_eq!(felt(&rig), [5, 70, 0, 0, 0, 0, 0, 0]);
+    // The player's strength is for one unit in one place.
+    let weaker = vibration_key(pack, PACK.key);
+    assert_eq!(weaker, "input.pack.1-1.vibration");
+    rig.rebind(&[(&weaker, "50")]);
+    assert_eq!(felt(&rig), [5, 35, 0, 0, 0, 0, 0, 0]);
+    rig.rebind(&[(&weaker, "0")]);
+    assert_eq!(felt(&rig), [5, 6, 0, 0, 0, 0, 0, 0]);
+    rig.rebind(&[]);
+    assert_eq!(felt(&rig), [5, 70, 0, 0, 0, 0, 0, 0]);
+    // Behind a multitap each pad has a player. A path without a device has
+    // none, also in the first port.
+    let tap = |number| DevicePath {
+        port: 0,
+        sockets: [number, 0, 0],
+    };
+    let mut behind = Rig::new(&[(tap(1), &PLAIN), (tap(2), &PLAIN)]);
+    behind.machine.taps = vec![PORT];
+    behind.field();
+    let levels = [
+        level(tap(1), 1),
+        level(tap(2), 2),
+        level(tap(3), 3),
+        level(PORT, 4),
+    ];
+    let found = behind.input.rumble(&levels).0.map(|[strong, _]| strong);
+    assert_eq!(found, [1, 2, 0, 0, 0, 0, 0, 0]);
+    // The second player takes another controller.
+    let row =
+        |path, control: &str, source: &str| (option_key(path, "plain", control), source.to_owned());
+    let every = |path, source: &str| -> Vec<_> {
+        let controls = PLAIN.controls.iter();
+        controls
+            .map(|control| row(path, control.key, source))
+            .collect()
+    };
+    let rebind = |rig: &mut Rig, rows: Vec<(String, String)>| {
+        let rows: Vec<_> = rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        rig.rebind(&rows);
+    };
+    let pad = r#"{"Gamepad":[3,"A"]}"#;
+    rebind(&mut rig, every(DevicePath::port(1), pad));
+    assert_eq!(felt(&rig), [5, 0, 0, 70, 0, 0, 0, 0]);
+    // A player with keys only has no controller that vibrates.
+    rebind(&mut rig, every(DevicePath::port(1), r#"{"Key":4}"#));
+    assert_eq!(felt(&rig), [5, 0, 0, 0, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -642,7 +739,8 @@ fn other_settings_are_not_declared_rows() {
     for (key, value) in [
         ("input.md6.0.4", r#"{"Key":4}"#),
         ("input.pad_layout_version", "1"),
-        ("input.plain.0.vibration", "50"),
+        ("input.plain.0.vibration", "101"),
+        ("input.plain.0.vibration", "-1"),
         ("input.plain.0.vibration", r#"{"Key":4}"#),
         ("input.plain.0.fire", "nonsense"),
         ("input.plain.0.fire", r#"{"Later":1}"#),
@@ -667,6 +765,11 @@ fn a_binding_reads_back_the_same() {
             .into()
         }),
         HostSource::Axis(AxisSource::Mouse(Axis::Y).into()),
+        HostSource::Axis(AxisBinding {
+            digital: true,
+            counts: true,
+            ..AxisSource::Mouse(Axis::X).into()
+        }),
     ] {
         let text = serde_json::to_string(&source).unwrap();
         assert_eq!(
@@ -674,6 +777,82 @@ fn a_binding_reads_back_the_same() {
             source,
             "{text}"
         );
+    }
+}
+
+/// Rows of the other families, as files have them, are written the same: a new
+/// setting that is off leaves no mark.
+#[test]
+fn a_row_of_an_older_file_is_written_the_same() {
+    for text in [
+        r#"{"Key":4}"#,
+        r#"{"Gamepad":[1,"L2"]}"#,
+        r#"{"source":{"Stick":{"slot":0,"stick":"Left","axis":"X"}},"invert":true,"dead_zone":25,"sensitivity":60,"turn":true}"#,
+        r#"{"source":{"Trigger":{"slot":2,"side":"Right"}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
+        r#"{"source":{"Mouse":"Y"},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false,"counts":true}"#,
+        r#"{"source":{"Stick":{"slot":0,"stick":"Left","axis":"X"}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false,"digital":true}"#,
+        r#"{"source":{"Controls":{"low":{"Key":80},"high":null}},"invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
+        r#"{"source":"PointerLight","invert":false,"dead_zone":15,"sensitivity":100,"turn":false}"#,
+    ] {
+        let source: HostSource = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&source).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_mouse_in_counts_leaves_a_spring_where_it_is() {
+    let mut rig = Rig::bound(
+        &[(PORT, &EVERY)],
+        &[(
+            "input.every.0.stick",
+            r#"[{"source":{"Controls":{"low":{"Key":80},"high":null}}},
+                {"source":{"Mouse":"X"},"counts":true,"sensitivity":200}]"#,
+        )],
+    );
+    rig.field();
+    rig.desk.0.lock().unwrap().mouse = [10, 0];
+    assert_eq!(rig.state().axes[0], 148);
+    rig.desk.0.lock().unwrap().mouse = [-20, 0];
+    assert_eq!(rig.state().axes[0], 108);
+    for _ in 0..80 {
+        rig.field();
+    }
+    assert_eq!(rig.state_now().axes[0], 108);
+    // A held direction wins, and the mouse's place is there again after it.
+    rig.press(Control::Key(80), true);
+    assert_eq!(rig.state().axes[0], 0);
+    rig.press(Control::Key(80), false);
+    assert_eq!(rig.state().axes[0], 108);
+}
+
+#[test]
+fn a_family_that_declares_sends_nothing_with_empty_ports() {
+    let desk = Desk::default();
+    let mut input = Input::new(desk, Vec::new()).declares(true);
+    let sent = input.latch(0, Time::default(), [None; 2], |event| panic!("{event:?}"));
+    assert_eq!(sent, Ok(()));
+}
+
+#[test]
+fn a_digital_stick_only_has_the_ends() {
+    let mut rig = Rig::bound(
+        &[(PORT, &EVERY)],
+        &[(
+            "input.every.0.stick",
+            r#"{"source":{"Stick":{"slot":0,"stick":"Left","axis":"X"}},"dead_zone":0,"digital":true}"#,
+        )],
+    );
+    for (raw, place) in [
+        (0, 128),
+        (16_000, 128),
+        (17_000, 255),
+        (i16::MAX, 255),
+        (-16_000, 128),
+        (-17_000, 0),
+        (i16::MIN, 0),
+    ] {
+        rig.desk.0.lock().unwrap().sticks[0][0] = raw;
+        assert_eq!(rig.state().axes[0], place, "{raw}");
     }
 }
 
@@ -740,7 +919,7 @@ fn a_second_pad_has_the_right_stick_and_free_keys() {
         motors: &[],
     };
     let keys = |player| -> Vec<_> {
-        defaults(PORT, &PADS, None, player)
+        defaults(PORT, &PADS, None, player, true)
             .into_iter()
             .map(|row| {
                 assert!(matches!(row[0], HostSource::Axis(_)));
@@ -777,6 +956,25 @@ fn a_panel_places_what_stays_and_nothing_else() {
 }
 
 #[test]
+fn a_panel_presses_a_button_for_a_few_fields() {
+    let mut rig = Rig::new(&[(PORT, &PLAIN)]);
+    rig.field();
+    rig.input.set_control(PORT, "trigger", 1);
+    for _ in 0..TAP_FIELDS {
+        assert_eq!(rig.state().actions, 1 << 12);
+    }
+    assert_eq!(rig.state().actions, 0);
+    rig.input.set_control(PORT, "trigger", 0);
+    assert_eq!(rig.state().actions, 0);
+
+    // A load forgets the rest of the press.
+    rig.input.set_control(PORT, "trigger", 1);
+    rig.field();
+    rig.input.loaded();
+    assert_eq!(rig.state().actions, 0);
+}
+
+#[test]
 fn a_recorded_travel_belongs_to_one_stick() {
     let mut bindings = DeclaredBindings::default();
     let record = "0,0,-16000,-16000,16000,16000";
@@ -804,6 +1002,11 @@ fn every_port_reports_its_device_and_its_levels() {
     assert_eq!(speed(DevicePath::port(0)), None);
     assert_eq!(status.device(DevicePath::CONSOLE), None);
     assert_eq!(status.device(DevicePath::port(3)), Some(3));
+    let nested = |sockets| DevicePath { port: 3, sockets };
+    assert_eq!(status.device(nested([2, 0, 0])), Some(0));
+    assert_eq!(status.device(nested([1, 0, 0])), None);
+    assert_eq!(status.device(nested([2, 1, 0])), None);
+    assert_eq!(status.levels(nested([2, 0, 0])), None);
 }
 
 /// A picture of one level.
@@ -901,7 +1104,7 @@ fn a_device_without_a_probe_never_asks_for_the_picture() {
 
 #[test]
 fn the_page_names_the_pointer_and_can_clear_it() {
-    let mut rows = defaults(PORT, &PROBE, None, 0);
+    let mut rows = defaults(PORT, &PROBE, None, 0, true);
     assert_eq!(
         edit::moves(&rows[0], edit::Way::High),
         [edit::HostMove::PointerPress]

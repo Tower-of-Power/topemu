@@ -89,19 +89,10 @@ pub struct NeoBackupDebug {
     pub bookkeeping_prefix: [u8; 32],
 }
 
-/// Sealed RTC initialization policy (MVS only).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NeoRtcPolicy {
-    Fixed,
-    Virgin,
-    Retained,
-}
-
 /// Read-only snapshot of the MVS uPD4990A calendar chip at the current cut.
 #[allow(clippy::struct_excessive_bools)] // Independent pin and latch flags.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NeoRtcDebug {
-    pub policy: NeoRtcPolicy,
     pub year: u8,
     pub month: u8,
     pub day: u8,

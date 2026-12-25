@@ -11,7 +11,8 @@ use egui::{
 use top_i18n::t;
 
 use super::{
-    CartridgeHashes, Compat, DatabaseGame, Game, GameId, GameListCommand, LibraryView, media,
+    CartridgeHashes, Compat, DatabaseGame, Game, GameId, GameListCommand, LibraryView, NameRegion,
+    RegionName, media,
 };
 use crate::design::{self, DARK, radius, space};
 
@@ -126,6 +127,10 @@ pub struct SidebarFacts {
     pub board: Option<String>,
     pub save_ram: Option<String>,
     pub slots: [Option<SidebarSlot>; 10],
+    /// The slots for memory cards that the game's console has.
+    pub memory_cards: Vec<crate::memory_cards::Slot>,
+    /// The memories of the game's console itself.
+    pub console_memories: Vec<crate::console_memory::Memory>,
     pub variants: Vec<SidebarVariant>,
     pub refused_packs: Vec<RefusedPack>,
     /// The game is one that packs can be added to.
@@ -190,6 +195,12 @@ pub(super) struct Model<'a> {
     pub game: &'a Game,
     pub state: Option<Compat>,
     pub database: Option<&'a DatabaseGame>,
+    /// The names of the game's releases.
+    pub names: &'a [RegionName],
+    /// The region whose name is the title.
+    pub name_region: Option<NameRegion>,
+    /// The title without regional names.
+    pub source_title: &'a str,
     pub hashes: Option<CartridgeHashes>,
     pub report_log: Option<&'a str>,
     pub facts: Option<&'a SidebarFacts>,

@@ -163,6 +163,21 @@ const PAD_16: ControlSpec = ControlSpec {
     ..action("a", 0)
 };
 
+const STARTS_16: ControlSpec = ControlSpec {
+    hint: Hint::Starts(16),
+    ..action("a", 0)
+};
+
+/// A switch that stays is no button to press.
+const STARTS_LATCHING: ControlSpec = ControlSpec {
+    kind: ControlKind::Action {
+        bit: 0,
+        latching: true,
+    },
+    hint: Hint::Starts(0),
+    ..action("a", 0)
+};
+
 const FAULTS: &[(&[ControlSpec], DeclarationError)] = &[
     (&[action("", 0)], DeclarationError::Key("")),
     (&[action("12", 0)], DeclarationError::Key("12")),
@@ -229,6 +244,8 @@ fn a_faulty_declaration_names_its_control() {
         assert_eq!(device(controls).validate(), Err(E::Range("a")));
     }
     assert_eq!(device(&[PAD_16]).validate(), Err(E::Hint("a")));
+    assert_eq!(device(&[STARTS_16]).validate(), Err(E::Hint("a")));
+    assert_eq!(device(&[STARTS_LATCHING]).validate(), Err(E::Hint("a")));
     let motors = DeviceControls {
         motors: &[RumbleMotor::Weak, RumbleMotor::Weak],
         ..device(&[])
@@ -285,6 +302,7 @@ fn a_family_without_declarations_supports_no_device_event() {
     assert_eq!(Older.controls(path), None);
     assert_eq!(Older.device_state(path), None);
     assert!(Older.socket_devices(path).is_empty());
+    assert_eq!(Older.socket_device(path), None);
     assert_eq!(
         admit_device(&Older, cut, None, path, &RESTING),
         Err(EventError::Unsupported)

@@ -22,7 +22,9 @@ use top_content::{
 };
 use top_host_api::CoreSession;
 
-use crate::{BoxClock, FrameReceiver, Runtime, RuntimeOptions, config::Config};
+use crate::{
+    BoxClock, FrameReceiver, Runtime, RuntimeOptions, config::Config, save_media::SaveFolder,
+};
 
 pub struct StartRequest<'a> {
     pub config: &'a Config,
@@ -82,9 +84,18 @@ pub trait FamilyStart: Send + Sync {
     fn spawn(
         &self,
         clock: BoxClock,
-        save: Option<PathBuf>,
+        saves: Option<SaveFolder>,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)>;
+
+    /// A fixed-size save file in the saves folder whose length should be
+    /// checked before starting (ADR-0070 B4).
+    ///
+    /// # Errors
+    /// Reports an error computing the file name.
+    fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
+        Ok(None)
+    }
 
     /// For logs and the status line.
     fn facts(&self) -> StartFacts;

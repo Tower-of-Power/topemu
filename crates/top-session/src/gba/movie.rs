@@ -8,6 +8,7 @@ use top_core::gba::{
     GBA_MAX_CHEATS, GbaCheatExt, GbaCut, GbaExt, GbaInput, GbaInputEvent, InputError, SeatId,
     cart::RtcSeed,
 };
+use top_host_api::clock::{CivilTime, ClockAct};
 
 use super::{
     GbaCartInputs, GbaCheatError, GbaCheatTarget, GbaCheatWidth, GbaRawPatch, GbaRunError,
@@ -30,6 +31,8 @@ pub enum GbaMutation {
     Input(GbaInputEvent),
     Cheats(Box<[GbaRawPatch]>),
     CheatProgram(Box<[Operation]>),
+    /// The player changed the clock (ADR-0069 A5).
+    Clock(ClockAct),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +104,10 @@ impl GbaMovie {
                         }
                     }
                 }
+                GbaMutation::Clock(act) => {
+                    bytes.push(3);
+                    put_clock(&mut bytes, *act);
+                }
             }
         }
         Ok(bytes)
@@ -155,6 +162,7 @@ impl GbaMovie {
                     }
                     GbaMutation::CheatProgram(operations.into_boxed_slice())
                 }
+                3 => GbaMutation::Clock(reader.clock()?),
                 _ => return Err(GbaMovieError::Invalid),
             };
             events.push(GbaMovieEvent {
@@ -225,10 +233,20 @@ impl GbaMovie {
                         .map_err(|_| GbaMovieError::Invalid)?;
                     last_cheat = Some(admission);
                 }
+                GbaMutation::Clock(_) => {}
             }
         }
         Ok(())
     }
+}
+
+pub(super) fn put_clock(bytes: &mut Vec<u8>, act: ClockAct) {
+    let (tag, seconds) = match act {
+        ClockAct::Set(date) => (1, date.seconds()),
+        ClockAct::Advance(seconds) => (2, seconds),
+    };
+    bytes.push(tag);
+    bytes.extend(seconds.to_le_bytes());
 }
 
 pub(super) fn put_cold(bytes: &mut Vec<u8>, cold: &GbaCartInputs) -> Result<(), GbaMovieError> {
@@ -281,6 +299,16 @@ impl Reader<'_> {
 
     pub(super) fn u64(&mut self) -> Result<u64, GbaMovieError> {
         Ok(u64::from_le_bytes(self.take()?))
+    }
+
+    pub(super) fn clock(&mut self) -> Result<ClockAct, GbaMovieError> {
+        let (tag, seconds) = (self.byte()?, self.u64()?);
+        match tag {
+            1 => CivilTime::new(seconds).map(ClockAct::Set),
+            2 => Some(ClockAct::Advance(seconds)),
+            _ => None,
+        }
+        .ok_or(GbaMovieError::Invalid)
     }
 
     pub(super) fn cold(&mut self) -> Result<GbaCartInputs, GbaMovieError> {
@@ -443,6 +471,10 @@ impl GbaSession {
                             .queue_gba_cheat_program(cut, &program)
                             .map_err(GbaMovieError::Cheats)?;
                     }
+                    GbaMutation::Clock(act) => self
+                        .system
+                        .gba_change_clock(*act)
+                        .map_err(GbaMovieError::Input)?,
                 }
                 if let Some(replay) = &mut self.replay {
                     replay.next += 1;

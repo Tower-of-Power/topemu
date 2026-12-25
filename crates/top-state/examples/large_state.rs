@@ -436,7 +436,7 @@ fn picture(shift: usize, fade: u16) -> Vec<u8> {
     bytes
 }
 
-/// The run-length codec of `top-session` (`rewind::pack`), without its limit.
+/// The run-length codec that `top-session` had before `lz4_flex`, without its limit.
 fn run_length(raw: &[u8]) -> Vec<u8> {
     let repeat = |at: usize| {
         let tail = &raw[at..raw.len().min(at + 128)];

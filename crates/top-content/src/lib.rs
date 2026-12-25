@@ -23,6 +23,12 @@ pub mod vb {
 pub mod channelf {
     pub use top_core::channelf::{Firmware, Image, ImageError, Model, load_cartridge};
 }
+/// The Nintendo 64 cartridge image and its header, shared by every host.
+pub mod n64 {
+    pub use top_cart::n64::{
+        DeclaredSave, Television, declared_save, in_console_order, television,
+    };
+}
 /// Atari 5200 resolver and mounted cartridge, shared by every host.
 pub mod a5200 {
     pub use top_cart::a5200::{
@@ -67,7 +73,8 @@ mod snes_msu1;
 
 pub use archive::{
     ArchiveError, ArchiveFormat, ArchiveScan, CartridgeKind, MAX_ARCHIVE_ENTRIES,
-    MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, read_prefix,
+    MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, jaguar_headerless,
+    read_prefix,
 };
 pub use classify::{DiscClass, classify_disc};
 pub use content_id::{ContentId, MediumId, MediumScheme, Profile};
@@ -98,7 +105,7 @@ pub use identify::{
 };
 pub use locator::{BuiltInId, Locator};
 pub use region::{cartridge_region, preferred_region};
-pub use top_cart::{a8, jaguar, lynx::has_bll_signature};
+pub use top_cart::{a8, jaguar, lynx::has_bll_signature, releases::is_catalogued_release};
 /// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.
 pub use top_music::nsf;
 

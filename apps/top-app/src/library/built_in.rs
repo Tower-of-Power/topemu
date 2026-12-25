@@ -6,7 +6,7 @@
 //! They are never in the scan cache, and they need no library folder.
 use top_content::{BuiltInId, ContentId};
 use top_runtime::config::Config;
-use top_ui::game_list::System;
+use top_ui::game_list::{NameRegion, System};
 
 use crate::{
     folders::Folders,
@@ -26,6 +26,9 @@ pub(crate) struct Entry {
     /// The catalogue message with its name. Two entries with the same content
     /// may differ here (rule L5).
     pub name: &'static str,
+    /// The names it had in some regions, as catalogue messages (ADR-0066
+    /// rule N6).
+    pub names: &'static [(NameRegion, &'static str)],
     /// The catalogue message with what its package held, one line for each
     /// game. `None` shows nothing.
     pub box_contents: Option<&'static str>,
@@ -48,6 +51,7 @@ impl Entry {
 const FAMILIES: &[fn() -> Vec<Entry>] = &[
     crate::launch::channelf::entries,
     crate::launch::odyssey::entries,
+    crate::launch::a8::entries,
 ];
 
 /// Every entry of the build, in the order the families declare them.

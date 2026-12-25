@@ -1191,8 +1191,10 @@ pub enum Level {
     GameGearSpeaker {
         milli: i32,
     },
+    /// A motor of the device at `at`: a pad, or a pack in one of its sockets
+    /// (ADR-0065 §8).
     Rumble {
-        port: u32,
+        at: crate::DevicePath,
         motor: RumbleMotor,
         strength: u16,
     },

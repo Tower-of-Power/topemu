@@ -664,6 +664,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Channelf {
             return self.open_channelf(config.unwrap_or(&defaults), &rom);
         }
+        if resolution.payload.family == top_content::Family::N64 {
+            return self.open_n64(config.unwrap_or(&defaults), &key, &rom);
+        }
         if resolution.payload.family == top_content::Family::VirtualBoy {
             return self.open_vb(config.unwrap_or(&defaults), &key, rom);
         }
@@ -1151,17 +1154,36 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
+    fn open_n64(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: &[u8],
+    ) -> io::Result<()> {
+        let game = crate::launch::n64::headless(config, key, rom)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| Ok(game),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
     fn open_vb(
         &mut self,
         config: &top_runtime::config::Config,
         key: &str,
         rom: Vec<u8>,
     ) -> io::Result<()> {
-        let save = top_runtime::launch::vb::save_filename(&rom);
         self.game = Some(GameRuntime::new(
             crate::launch::vb::VbStart::new(config, key).spawn(
                 MonotonicClock::default(),
-                self.saves.as_ref().map(|saves| saves.join(save)),
+                self.saves.clone(),
                 RuntimeOptions {
                     audio_device: Box::new(NullAudioDevice::default()),
                     ..RuntimeOptions::default()
@@ -1875,8 +1897,8 @@ impl<B: GfxBackend> Runner<'_, B> {
                         reply = Some(result.map_err(|e| io::Error::other(format!("{e:?}")))?);
                     }
                     Event::Stopped(reason) => stop = Some(reason),
-                    // Kept as the desktop keeps it: a note for developers,
-                    // drawn as a toast in the Developer view only.
+                    // A script runs its author's own image, so the card is a
+                    // toast in the Developer view, as for any own build.
                     Event::GuestDiagnostic(diagnostic) => self.shell.show_guest_diagnostic(
                         GameId(0),
                         crate::desktop::guest_card(&diagnostic, None, None),

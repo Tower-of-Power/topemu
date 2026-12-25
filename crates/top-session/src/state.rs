@@ -144,20 +144,38 @@ pub fn wrap_slot(
     picture: Option<FrameRef<'_>>,
     file: &[u8],
 ) -> Result<Vec<u8>, StateError> {
-    let length = u32::try_from(label.len()).map_err(|_| StateError::Invalid)?;
-    let picture = picture
+    let thumbnail_rgb = &picture
         .filter(|frame| frame.width != 0 && frame.height != 0)
         .map_or_else(|| vec![0; PICTURE], thumbnail);
+    let info = SlotInfo {
+        field,
+        content,
+        label,
+        thumbnail_rgb,
+    };
+    envelope(&info, file)
+}
+
+/// An envelope with what a list shows of a slot, and no file. It can stand
+/// before a slot that is packed on disk.
+/// # Errors
+/// Refuses a label too long for the format.
+pub fn slot_front(info: &SlotInfo<'_>) -> Result<Vec<u8>, StateError> {
+    envelope(info, &[])
+}
+
+fn envelope(info: &SlotInfo<'_>, file: &[u8]) -> Result<Vec<u8>, StateError> {
+    let length = u32::try_from(info.label.len()).map_err(|_| StateError::Invalid)?;
     let version = ENVELOPE_VERSION.to_be_bytes();
-    let (field, length) = (field.to_be_bytes(), length.to_be_bytes());
+    let (field, length) = (info.field.to_be_bytes(), length.to_be_bytes());
     let parts: [&[u8]; 8] = [
         ENVELOPE,
         &version,
         &field,
-        &content,
+        &info.content,
         &length,
-        label.as_bytes(),
-        &picture,
+        info.label.as_bytes(),
+        info.thumbnail_rgb,
         file,
     ];
     let size = parts.iter().map(|part| part.len()).sum::<usize>();
@@ -308,7 +326,7 @@ pub(crate) fn file_error(error: file::Error) -> StateError {
 #[derive(Default)]
 pub(crate) struct X32CdStates {
     file: Option<S32xCdFileTools>,
-    pub(crate) rewind: Option<crate::cd_rewind::CdRing>,
+    pub(crate) rewind: Option<crate::cd_rewind::CdHistory<S32xCdMachine>>,
     pub(crate) undo: Option<(Slot<S32xCdMachine>, u64)>,
 }
 
@@ -470,7 +488,7 @@ impl NativeSession<S32xCd> {
 pub(crate) struct MdStates {
     file: Option<MdFileTools>,
     pub(crate) scratch: Scratch<MdMachine>,
-    pub(crate) rewind: Option<crate::rewind::Ring>,
+    pub(crate) rewind: Option<crate::history::History<MdMachine>>,
     bytes: Vec<u8>,
     pub(crate) undo: Option<(Slot<MdMachine>, u64)>,
 }
@@ -745,7 +763,7 @@ impl NativeSession<Md> {
 pub(crate) struct CdStates {
     file: Option<CdFileTools>,
     pub(crate) scratch: Scratch<CdMachine>,
-    pub(crate) rewind: Option<crate::cd_rewind::CdRing>,
+    pub(crate) rewind: Option<crate::cd_rewind::CdHistory<CdMachine>>,
     bytes: Vec<u8>,
     pub(crate) undo: Option<(Slot<CdMachine>, u64)>,
 }
@@ -1045,7 +1063,7 @@ use top_core::sms::{Sms, SmsExt, SmsFileTools, SmsMachine, SmsStateExt};
 
 pub(crate) struct SmsStates {
     pub(crate) scratch: Scratch<SmsMachine>,
-    pub(crate) rewind: Option<crate::sms::SmsRing>,
+    pub(crate) rewind: Option<crate::sms::SmsHistory>,
     file: Option<SmsFileTools>,
     bytes: Vec<u8>,
 }
@@ -1259,7 +1277,7 @@ use top_core::sms::{GgPair, GgPairExt, GgPairFileTools, GgPairMachine, GgPairSta
 
 pub(crate) struct PairStates {
     pub(crate) scratch: Scratch<GgPairMachine>,
-    pub(crate) rewind: Option<crate::rewind::PairRing>,
+    pub(crate) rewind: Option<crate::rewind::PairHistory>,
     cache: top_state::HashCache,
     file: Option<GgPairFileTools>,
     bytes: Vec<u8>,
@@ -1414,7 +1432,8 @@ impl crate::GgPairSession {
     }
 }
 pub(crate) struct MarsStates<const PEER: bool> {
-    pub(crate) rewind: Option<crate::rewind::Ring<crate::cd_rewind::FieldPicture>>,
+    pub(crate) rewind:
+        Option<crate::cd_rewind::CdHistory<top_core::S32xMachine<false, true, PEER>>>,
     file: Option<top_core::S32xFileTools<false, true, PEER>>,
     pub(crate) scratch: Scratch<top_core::S32xMachine<false, true, PEER>>,
     bytes: Vec<u8>,

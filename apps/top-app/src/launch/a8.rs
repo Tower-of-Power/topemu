@@ -2,12 +2,10 @@
 //! Starting the Atari XEGS.
 //!
 //! On the desktop the console starts a cartridge, its built-in game or BASIC.
-//! The two console starts have no file: their source carries one of
-//! [`BUILT_IN_GAME`] and [`BASIC`], so recent games, retries and settings
-//! treat them like any other. A cartridge is read once; when more than one
-//! cartridge type fits it the player chooses, and the choice is saved for the
-//! game. The television standard is fixed at start. The port devices, the
-//! keyboard and the picture change while the game runs.
+//! The two console starts are built-in library entries (ADR-0066 §2.8).
+//! A cartridge is read once. When more than one cartridge type fits, the
+//! player's choice is saved for the game. The television standard is fixed
+//! at start. The port devices, keyboard and picture change while the game runs.
 //!
 //! Scripts and MCP use [`prepare`], the explicit headless launch.
 
@@ -17,7 +15,7 @@ use std::{
 };
 
 use top_content::{
-    Family, FamilyProvenance, FamilyResolution, Source,
+    BuiltInId, ContentId, Family, FamilyProvenance, FamilyResolution, Locator, Profile, Source,
     a8::{self as cart, Scheme},
     firmware::{Folder, Slot},
 };
@@ -29,17 +27,20 @@ use top_i18n::t;
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
+    content_key::{A8_BASIC, A8_BUILT_IN_GAME, is_a8_console},
     input::{A8_EMPTY, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES},
     launch::a8::{
-        FrameDigest, Images, LaunchError, Options, Setup, Start, ToolLaunchError, boot_desktop,
+        FrameDigest, Images, LaunchError, Options, Setup, Sidecars, Start, ToolLaunchError,
+        boot_desktop,
     },
 };
 use top_session::{A8_ASPECT_KEY, A8_CROP_KEY, A8_RUN_AHEAD_KEY, A8Session};
-use top_ui::settings::DataFolder;
+use top_ui::{game_list::System, settings::DataFolder};
 
 use super::{BoardSource, BoardStatus, Launch, Refusal, Staged, a5200::option};
 use crate::{
     folders::{Folders, GameFiles},
+    library::built_in::Entry,
     load_error::{self, Problem},
 };
 
@@ -50,26 +51,30 @@ pub(crate) const PORT_KEYS: [&str; 2] = ["a8.port1", "a8.port2"];
 /// The keyboard peripheral: `auto`, `attached` or `detached`.
 pub(crate) const KEYBOARD_KEY: &str = "a8.keyboard";
 
-/// The source names of the two starts that have no cartridge.
-pub(crate) const BUILT_IN_GAME: &str = "Atari XEGS (built-in game)";
-pub(crate) const BASIC: &str = "Atari XEGS (BASIC)";
-/// Their settings keys.
-pub(crate) const BUILT_IN_GAME_KEY: &str = "a8-empty";
-pub(crate) const BASIC_KEY: &str = "a8-basic";
+/// Permanent ids used by the library to store a player's marks.
+pub(crate) const BUILT_IN_GAME_ID: BuiltInId = BuiltInId::new("a8/built-in-game");
+pub(crate) const BASIC_ID: BuiltInId = BuiltInId::new("a8/basic");
 
-/// Whether `path` names a start with no cartridge, and if so whether it is
-/// BASIC.
-pub(crate) fn console_start(path: &Path) -> Option<bool> {
-    match path.to_str()? {
-        BUILT_IN_GAME => Some(false),
-        BASIC => Some(true),
-        _ => None,
-    }
-}
-
-/// Whether `key` is the settings key of a start with no cartridge.
-pub(crate) fn console_key(key: &str) -> bool {
-    [BUILT_IN_GAME_KEY, BASIC_KEY].contains(&key)
+pub(crate) fn entries() -> Vec<Entry> {
+    let profile = Profile::from_key(System::Atari8Bit.info().key).expect("Atari XEGS profile");
+    [
+        (BUILT_IN_GAME_ID, A8_BUILT_IN_GAME, "a8-start-game-name"),
+        (BASIC_ID, A8_BASIC, "a8-start-basic-name"),
+    ]
+    .into_iter()
+    .map(|(id, key, name)| Entry {
+        id,
+        key: key.into(),
+        name,
+        names: &[],
+        box_contents: None,
+        content: ContentId {
+            profile,
+            media: Vec::new(),
+        },
+        start: stage_console,
+    })
+    .collect()
 }
 
 /// Cartridge types that fit the file, waiting for the player to choose.
@@ -179,8 +184,13 @@ pub(crate) fn port_device(value: Option<&str>) -> u32 {
     }
 }
 
-pub(crate) fn ports(config: &Config, key: &str) -> [u32; 2] {
-    PORT_KEYS.map(|port| port_device(option(config, key, port)))
+pub(crate) fn ports(config: &Config, game: Option<&str>) -> [u32; 2] {
+    PORT_KEYS.map(|port| {
+        let value = game
+            .and_then(|key| option(config, key, port))
+            .or_else(|| config.options.get(port).map(String::as_str));
+        port_device(value)
+    })
 }
 
 /// Whether the keyboard is attached. Left on Automatic, only BASIC gets one.
@@ -188,14 +198,14 @@ pub(crate) fn keyboard(config: &Config, key: &str) -> bool {
     match option(config, key, KEYBOARD_KEY) {
         Some("attached") => true,
         Some("detached") => false,
-        _ => key == BASIC_KEY,
+        _ => key == A8_BASIC,
     }
 }
 
 fn setup(config: &Config, key: &str, start: Start) -> Setup {
     Setup {
         pal: option(config, key, VIDEO_KEY) == Some("pal"),
-        ports: ports(config, key),
+        ports: ports(config, Some(key)),
         keyboard: keyboard(config, key),
         start,
     }
@@ -272,6 +282,7 @@ fn roms(config: &Config, bios_dir: &Path, start: Start) -> Result<Roms, Problem>
 pub(crate) struct A8Start {
     setup: Setup,
     roms: Roms,
+    pub(super) sidecars: Sidecars,
     /// The live picture options, applied before the first field.
     options: Vec<(&'static str, String)>,
 }
@@ -285,6 +296,7 @@ impl A8Start {
         Self {
             setup,
             roms,
+            sidecars: Sidecars::default(),
             options,
         }
     }
@@ -345,7 +357,9 @@ impl A8Start {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let start = self.clone();
         Runtime::spawn_with(clock, None, options, move |_| {
-            start.boot(&bytes).map_err(io::Error::other)
+            let mut session = start.boot(&bytes).map_err(io::Error::other)?;
+            start.sidecars.install(&mut session);
+            Ok(session)
         })
     }
 }
@@ -381,39 +395,46 @@ pub(super) fn stage(
     let setup = setup(config, key, Start::Cartridge { chosen });
     let label = type_label(type_id);
     ready(
-        config, folders, source, key, setup, bytes, label, resolution,
+        config,
+        folders,
+        source.into(),
+        key,
+        setup,
+        bytes,
+        label,
+        resolution,
     )
 }
 
+fn start_for_id(id: BuiltInId) -> Option<Start> {
+    match id {
+        BUILT_IN_GAME_ID => Some(Start::BuiltInGame),
+        BASIC_ID => Some(Start::Basic),
+        _ => None,
+    }
+}
+
 /// Stage the console with no cartridge: its built-in game or BASIC.
-pub(crate) fn stage_console(
-    config: &Config,
-    folders: &Folders,
-    source: &Source,
-    basic: bool,
-) -> Result<Staged, Refusal> {
-    let (key, start, label) = if basic {
-        (BASIC_KEY, Start::Basic, t!("a8-start-basic-name"))
-    } else {
-        (
-            BUILT_IN_GAME_KEY,
-            Start::BuiltInGame,
-            t!("a8-start-game-name"),
-        )
+fn stage_console(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Refusal> {
+    let locator = entry.id.into();
+    let Some(start) = start_for_id(entry.id) else {
+        let problem = Problem::new("This version does not have this title.", entry.id.as_str());
+        return Err(Refusal::of(locator, None, problem));
     };
+    let key = entry.key.as_str();
     let resolution = FamilyResolution {
         family: Family::Atari8Bit,
-        provenance: FamilyProvenance::Extension,
+        provenance: FamilyProvenance::Declaration,
         conflicting_hints: false,
     };
     ready(
         config,
         folders,
-        source,
+        locator,
         key,
         setup(config, key, start),
         Vec::new(),
-        label,
+        t!(entry.name),
         resolution,
     )
 }
@@ -424,24 +445,26 @@ pub(crate) fn stage_console(
 fn ready(
     config: &Config,
     folders: &Folders,
-    source: &Source,
+    locator: Locator,
     key: &str,
     setup: Setup,
     bytes: Vec<u8>,
     label: String,
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
-    let refuse = |problem| Refusal::new(source, Some(key.to_owned()), problem);
+    let refuse = |problem| Refusal::of(locator.clone(), Some(key.to_owned()), problem);
     let roms =
         roms(config, &folders.path(DataFolder::Bios, config), setup.start).map_err(&refuse)?;
-    let start = A8Start::new(config, key, setup, roms);
-    start.boot(&bytes).map_err(|error| {
-        refuse(load_error::from_start(
-            &io::Error::other(error),
-            &source.path,
-        ))
-    })?;
+    let mut start = A8Start::new(config, key, setup, roms);
     let files = save_files(folders, config, key);
+    let file = locator.file();
+    let error_path = file.map_or(files.save.as_path(), |source| source.path.as_path());
+    start
+        .boot(&bytes)
+        .map_err(|error| refuse(load_error::from_start(&io::Error::other(error), error_path)))?;
+    if let Some(source) = file.filter(|source| source.member.is_none()) {
+        start.sidecars = Sidecars::discover(&source.path);
+    }
     let board = BoardStatus {
         short: label.clone(),
         full: label,
@@ -455,7 +478,7 @@ fn ready(
         mdplus_off: None,
         patch_title: None,
         content: Vec::new(),
-        locator: source.clone().into(),
+        locator,
         key: key.to_owned(),
         files,
         board,
@@ -476,7 +499,7 @@ fn ready(
 pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
-    let stem = if console_key(key) {
+    let stem = if is_a8_console(key) {
         key.to_owned()
     } else {
         format!("a8-{key}")
@@ -650,7 +673,6 @@ impl std::error::Error for ToolProblem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_ui::game_list::System;
 
     fn stage_cart(config: &Config, dir: &Path, bytes: Vec<u8>) -> Result<Staged, Refusal> {
         let path = dir.join("cart.car");
@@ -702,28 +724,51 @@ mod tests {
     }
 
     #[test]
+    fn the_console_entries_keep_their_ids_keys_and_starts() {
+        let entries = entries();
+        let declared: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.id.as_str(),
+                    entry.key.as_str(),
+                    start_for_id(entry.id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                ("a8/built-in-game", "a8-empty", Some(Start::BuiltInGame)),
+                ("a8/basic", "a8-basic", Some(Start::Basic)),
+            ]
+        );
+        assert_eq!(entries[0].content, entries[1].content);
+        assert!(entries[0].content.media.is_empty());
+        assert_eq!(start_for_id(BuiltInId::new("a8/unknown")), None);
+    }
+
+    #[test]
     fn a_console_start_without_firmware_says_which_rom_is_missing() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, basic) in [(BUILT_IN_GAME, false), (BASIC, true)] {
-            let source = Source::file(name);
-            assert_eq!(console_start(&source.path), Some(basic));
-            assert_eq!(source.title(), name);
-            let refusal = stage_console(
+        let expected = Problem::a8_firmware_missing(Slot::A8XegsOs);
+        for entry in entries() {
+            let refusal = super::super::stage_located(
                 &Config::default(),
                 &Folders::legacy(dir.path().to_path_buf()),
-                &source,
-                basic,
+                &entry.id.into(),
+                Some(&entry),
+                None,
+                &crate::load_trace::Trace::default(),
             )
             .err()
             .expect("no firmware in an empty folder");
+            assert_eq!(*refusal.locator, Locator::BuiltIn(entry.id));
+            assert_eq!(refusal.key.as_deref(), Some(entry.key.as_str()));
             assert!(refusal.problem.firmware);
-            assert!(
-                refusal.problem.summary.contains("32 KB"),
-                "{}",
-                refusal.problem.summary
-            );
+            assert_eq!(refusal.problem.firmware_system, Some(System::Atari8Bit));
+            assert_eq!(*refusal.problem, expected);
         }
-        assert_eq!(console_start(Path::new("game.car")), None);
     }
 
     #[test]
@@ -740,8 +785,8 @@ mod tests {
             }
         );
         // Left on Automatic, BASIC has a keyboard.
-        assert!(keyboard(&config, BASIC_KEY));
-        assert!(!keyboard(&config, BUILT_IN_GAME_KEY));
+        assert!(keyboard(&config, A8_BASIC));
+        assert!(!keyboard(&config, A8_BUILT_IN_GAME));
 
         config.options.insert(VIDEO_KEY.into(), "pal".into());
         config.options.insert(PORT_KEYS[0].into(), "paddles".into());
@@ -750,10 +795,10 @@ mod tests {
             .insert(PORT_KEYS[1].into(), "lightgun".into());
         config
             .game_options
-            .entry(BASIC_KEY.into())
+            .entry(A8_BASIC.into())
             .or_default()
             .insert(KEYBOARD_KEY.into(), "detached".into());
-        let set = setup(&config, BASIC_KEY, Start::Basic);
+        let set = setup(&config, A8_BASIC, Start::Basic);
         assert!(set.pal);
         assert_eq!(set.ports, [A8_PADDLES, A8_LIGHT_GUN]);
         assert!(!set.keyboard);

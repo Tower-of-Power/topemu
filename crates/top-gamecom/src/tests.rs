@@ -521,6 +521,134 @@ fn internal_rom_can_be_replaced() {
     assert_eq!(read(&mut board), 7);
 }
 
+/// A console whose external system ROM holds `patches` on top of the page
+/// numbers.
+fn console_with_external(
+    program: &[u8],
+    internal_patches: &[(usize, &[u8])],
+    external_patches: &[(usize, &[u8])],
+) -> Board {
+    let mut internal = vec![0xff; 0x1000];
+    for (address, bytes) in [(0x1020, program)].iter().chain(internal_patches) {
+        internal[address - 0x1000..][..bytes.len()].copy_from_slice(bytes);
+    }
+    let mut system: Vec<u8> = (0..32).flat_map(|page| [page; 0x2000]).collect();
+    for (address, bytes) in external_patches {
+        system[*address..][..bytes.len()].copy_from_slice(bytes);
+    }
+    let mut board = Board::new(
+        Model::Original,
+        internal.into_boxed_slice(),
+        system.into_boxed_slice(),
+    )
+    .unwrap();
+    assert_eq!(board.step(1_000_000).unwrap().periods, WARM_UP);
+    board
+}
+
+/// After the first write to MMU0, a following one-byte instruction still
+/// fetches its opcode from internal ROM, and the instruction after it
+/// fetches from external memory (SM8521 data sheet p. 46, issue #4345).
+#[test]
+fn mmu0_prefetch_runs_one_byte_instruction_from_internal_rom() {
+    // MOV 24h, #7; SETC; HALT
+    let program = [set(0x24, 7).as_slice(), &[0xfc, 0xf1]].concat();
+    // External page 7 at 1023h: CLRC; at 1024h: MOV R1, #55h.
+    let mut board =
+        console_with_external(&program, &[], &[(7 * 0x2000 + 0x1023, &[0xfa, 0xc1, 0x55])]);
+    steps(&mut board, 1);
+    assert!(board.memory.registers.mmu.external_boot);
+    assert!(board.memory.registers.mmu.boot_prefetch);
+    assert_eq!(board.cpu.registers().pc, 0x1023);
+
+    // One-byte SETC comes from internal ROM; external CLRC is not executed.
+    steps(&mut board, 1);
+    assert!(!board.memory.registers.mmu.boot_prefetch);
+    assert_ne!(board.cpu.registers().ps1 & top_sm85::flag::C, 0);
+    assert_eq!(board.cpu.registers().pc, 0x1024);
+
+    // The next instruction comes from external ROM page 7.
+    steps(&mut board, 1);
+    assert_eq!(board.memory.ram.bytes()[1], 0x55);
+    assert_eq!(board.cpu.registers().pc, 0x1026);
+}
+
+/// A multi-byte instruction immediately after writing MMU0 gets its opcode
+/// from internal ROM and its operand byte from external memory (issue #4345).
+#[test]
+fn mmu0_prefetch_splits_following_multibyte_instruction() {
+    // MOV 24h, #7; MOV R1, #11h
+    let program = [set(0x24, 7).as_slice(), &[0xc1, 0x11]].concat();
+    // External page 7 at 1023h: MOV R2, #99h.
+    let mut board = console_with_external(&program, &[], &[(7 * 0x2000 + 0x1023, &[0xc2, 0x99])]);
+    steps(&mut board, 1);
+    assert!(board.memory.registers.mmu.boot_prefetch);
+
+    steps(&mut board, 1);
+    assert!(!board.memory.registers.mmu.boot_prefetch);
+    assert_eq!(board.memory.ram.bytes()[1], 0x99);
+    assert_eq!(board.memory.ram.bytes()[2], 0x00);
+    assert_eq!(board.cpu.registers().pc, 0x1025);
+}
+
+/// An interrupt taken right after writing MMU0 discards the prefetched
+/// internal-ROM byte and reads both vector and handler from external memory.
+#[test]
+fn mmu0_prefetch_is_discarded_on_interrupt() {
+    let program = [
+        set(0x1d, 0xf0).as_slice(),
+        &set(0x10, 0x40),
+        &set(0x1f, 0x01),
+        &set(0x24, 7),
+        // Internal 102Ch: SETC (must be discarded when the interrupt fires).
+        &[0xfc],
+    ]
+    .concat();
+    let internal_patches: [(usize, &[u8]); 2] = [
+        (0x1002, &[0x10, 0x90]),
+        // Internal 1080h: CLRC; HALT (must not be fetched).
+        (0x1080, &[0xfa, 0xf1]),
+    ];
+    let external_patches: [(usize, &[u8]); 3] = [
+        (7 * 0x2000 + 0x1002, &[0x10, 0x80]),
+        // External 1080h: SETC; HALT.
+        (7 * 0x2000 + 0x1080, &[0xfc, 0xf1]),
+        (7 * 0x2000 + 0x102c, &[0xff]),
+    ];
+    let mut board = console_with_external(&program, &internal_patches, &external_patches);
+    steps(&mut board, 4);
+    assert!(board.memory.registers.mmu.external_boot);
+    assert!(board.memory.registers.mmu.boot_prefetch);
+    assert_eq!(board.cpu.registers().pc, 0x102c);
+    assert_eq!(board.cpu.registers().ps1 & top_sm85::flag::C, 0);
+
+    board
+        .memory
+        .registers
+        .interrupts
+        .raise(top_sm8521::interrupt::Source::Timer0);
+    steps(&mut board, 1);
+    assert!(!board.memory.registers.mmu.boot_prefetch);
+    assert_eq!(board.cpu.registers().pc, 0x1081);
+    assert_ne!(board.cpu.registers().ps1 & top_sm85::flag::C, 0);
+}
+
+/// Writing MMU0 while executing in a banked window clears the prefetch on
+/// the very next opcode fetch so it never outlives one instruction.
+#[test]
+fn mmu0_write_from_window_clears_prefetch_on_next_opcode() {
+    // Internal 1020h: JMP T, 2000h.
+    let program = [0x98, 0x20, 0x00];
+    // External page 1 (2000h): MOV 24h, #7; NOP.
+    let mut board = console_with_external(&program, &[], &[(0x2000, &[0x58, 7, 0x24, 0xff])]);
+    board.memory.registers.write(0x25, 1);
+    steps(&mut board, 2);
+    assert!(board.memory.registers.mmu.external_boot);
+    assert!(board.memory.registers.mmu.boot_prefetch);
+    steps(&mut board, 1);
+    assert!(!board.memory.registers.mmu.boot_prefetch);
+}
+
 /// HALT ends once for each picture on the LCD interrupt.
 #[test]
 fn one_lcd_interrupt_per_picture() {

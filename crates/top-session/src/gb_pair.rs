@@ -23,16 +23,17 @@ pub use top_core::{
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, Effect, EffectKind, EffectSink, EnhancementClass,
-    EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, GB_PRINTER_MAX_HEIGHT,
-    GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue, PixelFormat,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId,
-    StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, Effect, EffectKind, EffectSink,
+    EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef,
+    GB_PRINTER_MAX_HEIGHT, GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind,
+    IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef,
+    OptionSet, OptionValue, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
+    StateToken, Time, VideoOut, clock::ClockReading, controls::admit_path,
 };
 use top_state::Scratch;
 
-use crate::{FrameDigests, WriteAck, md::event_error, system::stopped};
+use crate::{FrameDigests, WriteAck, gb::CartClock, md::event_error, system::stopped};
 
 mod line;
 mod rewind;
@@ -174,7 +175,7 @@ pub struct GbPairSession {
     mobile_saved: Option<[u8; MEMORY_BYTES]>,
     mobile_writer: Writer,
     writers_detached: bool,
-    writer_epoch: u64,
+    clocks: [CartClock; 2],
     movie: Option<GbPairMovie>,
     prediction: Option<Box<Slot<GbPairMachine>>>,
     rewind: Option<crate::history::History<GbPairMachine>>,
@@ -231,7 +232,7 @@ impl GbPairSession {
             mobile_saved,
             mobile_writer: Writer::default(),
             writers_detached: false,
-            writer_epoch: 0,
+            clocks: Default::default(),
             movie: None,
             prediction: None,
             rewind: None,
@@ -302,8 +303,36 @@ impl GbPairSession {
         save_filename(params.profile, params.cart, digest, seat)
     }
 
-    pub const fn set_save_epoch(&mut self, epoch: u64) {
-        self.writer_epoch = epoch;
+    /// Take over the clock of a seat, as [`CartClock::open`] started it.
+    pub fn set_clock(&mut self, seat: GbSeat, mut clock: CartClock) {
+        clock.replaced();
+        clock.follow(self.system.gb_pair_cart(seat), self.system.cut());
+        self.clocks[seat as usize] = clock;
+    }
+
+    /// The clock of each cartridge that has one, for the player.
+    #[must_use]
+    pub fn clock_readings(&self) -> Vec<ClockReading> {
+        let read = |seat: GbSeat| {
+            let path = DevicePath::port(seat as u32);
+            self.clocks[seat as usize].reading(self.system.gb_pair_cart(seat), path)
+        };
+        GbSeat::ALL.into_iter().filter_map(read).collect()
+    }
+
+    /// Tell the host's time now, in UTC seconds. It is for the stamps of the
+    /// next saves only.
+    pub fn set_save_epoch(&mut self, epoch: u64) {
+        for clock in &mut self.clocks {
+            clock.set_host_time(epoch);
+        }
+    }
+
+    /// The session ends: write a clock that only ticked since the last write.
+    pub fn save_clock(&mut self, seat: GbSeat) {
+        if self.clocks[seat as usize].runs() {
+            self.confirm_save(seat, true);
+        }
     }
 
     pub fn take_save_write(&mut self, seat: GbSeat) -> Option<GbPairSaveWrite> {
@@ -333,17 +362,29 @@ impl GbPairSession {
         self.mobile_writer.acknowledge(id, ack);
     }
 
+    fn confirm_save(&mut self, seat: GbSeat, force: bool) {
+        let cart = self.system.gb_pair_cart(seat);
+        let clock = &mut self.clocks[seat as usize];
+        if self.writers_detached {
+            return;
+        }
+        clock.follow(cart, self.system.cut());
+        if !force && !cart.battery_dirty() {
+            return;
+        }
+        let snapshot = cart.durable_now();
+        if let Ok(bytes) = clock.encode(cart, &snapshot, self.system.cut(), NATIVE_HZ) {
+            self.writers[seat as usize].queue(bytes);
+            let _ = self.system.gb_pair_confirm_saved(seat, snapshot.generation);
+        }
+    }
+
     fn confirm_saves(&mut self) {
         if self.writers_detached {
             return;
         }
         for seat in GbSeat::ALL {
-            if let Some(snapshot) = self.system.gb_pair_cart(seat).durable_snapshot()
-                && let Ok(bytes) = snapshot.encode(self.writer_epoch)
-            {
-                self.writers[seat as usize].queue(bytes);
-                let _ = self.system.gb_pair_confirm_saved(seat, snapshot.generation);
-            }
+            self.confirm_save(seat, false);
         }
         if let Some(memory) = self.system.gb_pair_mobile().map(|mobile| *mobile.memory())
             && self.mobile_saved != Some(memory)
@@ -524,6 +565,16 @@ impl GbPairSession {
                     .gb_pair_set_cable(connected)
                     .map_err(|_| EventError::Refused)
             }
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), Some(at), *path)?;
+                let seat = GbSeat::ALL
+                    .into_iter()
+                    .find(|seat| *path == DevicePath::port(*seat as u32))
+                    .ok_or(EventError::Unsupported)?;
+                self.system
+                    .gb_pair_change_clock(seat, *act)
+                    .map_err(event_error)
+            }
             _ => Err(EventError::Unsupported),
         }
     }
@@ -584,6 +635,9 @@ impl GbPairSession {
             .map_err(state_error)?;
         if let Some(history) = &mut self.rewind {
             history.forget();
+        }
+        for clock in &mut self.clocks {
+            clock.replaced();
         }
         if ctx == StateContext::File {
             self.writers_detached = true;
