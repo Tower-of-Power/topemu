@@ -48,7 +48,7 @@ pub(super) fn folder(path: PathBuf, unfit: Option<&UnfitSave>) -> SaveFolder {
 impl Staged {
     fn unfit(&mut self) -> Option<&mut UnfitSave> {
         match &mut self.launch {
-            Launch::Gamecom(start) => start.unfit.as_mut(),
+            Launch::Family(launch) => launch.unfit.as_mut(),
             Launch::Vb(start) => start.unfit.as_mut(),
             _ => None,
         }

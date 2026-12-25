@@ -92,10 +92,16 @@
 //! 16. The document wants reserved packet bytes refused if they are not
 //!     zero. They are ignored here (choice).
 //!
-//! 17. The disc check leaves the drive in pause if the boot ROM may start the
-//!     disc, a GD-ROM or a CD-ROM XA, and in standby if not. Secondary \[4],
-//!     confidence medium. The meaning of the data it sends is not known;
-//!     zeros here (U-5260).
+//! 17. The disc check (`70` then `71`) leaves the drive in pause if the boot
+//!     ROM may start the disc, a GD-ROM or a CD-ROM XA, and in standby if not.
+//!     Secondary \[4], confidence medium. The `71` reply is 1012 bytes long
+//!     and carries variable-length records: byte 0 of a record is skipped,
+//!     byte 1 is the record length `L`, and byte `L - 1` is the decoded byte.
+//!     The boot ROM's syscall library decodes one byte from record 0 and
+//!     requires bit 4 (`0x10`) to be set (observed in boot ROM 1.01d,
+//!     confidence high). Here record 0 has length 3 with payload `0x1F` for
+//!     GD-ROM and CD-ROM XA discs and `0x00` for other discs; the remaining
+//!     bytes are zero (U-5260).
 //! 18. The boot ROM reads the system version of the mode block before it
 //!     looks at a disc, and gives up unless it is "Rev" or "rev", a space
 //!     and a digit. From the digit it learns what the drive can do.

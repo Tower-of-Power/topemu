@@ -1244,6 +1244,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.console_panel.close();
         self.start_hint = super::declared_controls::StartHint::default();
         self.drop_card_rows();
+        self.clocks = super::game_clock::Clocks::default();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
         self.a7800_board_prompt = None;

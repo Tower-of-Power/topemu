@@ -4,8 +4,8 @@
 |
 | Written from the call list (crates/top-core/src/jag/cd_bios.rs), the CD boot
 | specification (docs/specs/jag/cd-boot.md) and the Butch specification
-| (crates/top-butch/src/lib.rs). README.md lists what is missing and every
-| choice that those documents leave open.
+| (crates/top-butch/src/lib.rs). README.md lists every choice that those
+| documents leave open.
 |
 | No call uses more than 64 bytes of the caller's stack, and none changes a
 | register that is not in its documented list.
@@ -17,9 +17,15 @@
         .equ    DSCNTRL,   0xdfff04
         .equ    DS_DATA,   0xdfff0a
         .equ    I2CNTRL,   0xdfff12
+        .equ    FIFO_A,    0xdfff24
         .equ    SERIAL_ON, 1            | bit masks in I2CNTRL
         .equ    TO_JERRY,  2
         .equ    FIFO_FEED, 4
+        .equ    FIFO_HAVE, 4            | bit number in I2CNTRL low byte
+
+        .equ    G_FLAGS,   0xf02100
+        .equ    GPU_VEC1,  0xf03010
+        .equ    JINTCTRL,  0xf10020
 
         .equ    BOOT_TOC,  0x2c00
         .equ    RECORDS,   128
@@ -55,17 +61,65 @@ table:  bra.w   cd_init
         slot    cd_initf
         slot    cd_switch
 
-        .word   0
+        .globl  variant
+variant:                                | $3072: 0=init, 1=initf, $ff=initm
+        .byte   0
+        .byte   0
         .globl  transfer
-transfer:                               | $3074: the block of the init calls
+transfer:                               | $3074: the GPU block of the init calls
         .long   0
-before: .long   0                       | one longword before the read buffer
+before: .long   0                       | fallback pointer before CD_init
 
-| ---- calls that need the GPU: not written yet ----
+| ---- GPU transfer setup ----
 
 cd_init:
-cd_initm:
+        lea     gpu_init(%pc),%a1
+        move.w  #(gpu_init_end-gpu_init)/4-1,%d0
+        clr.b   variant
+        pea     12.w                    | header bytes before GPU entry
+        bra.s   install_gpu
+
 cd_initf:
+        lea     gpu_initf(%pc),%a1
+        move.w  #(gpu_initf_end-gpu_initf)/4-1,%d0
+        move.b  #1,variant
+        pea     12.w
+        bra.s   install_gpu
+
+cd_initm:
+        lea     gpu_initm(%pc),%a1
+        move.w  #(gpu_initm_end-gpu_initm)/4-1,%d0
+        move.b  #-1,variant
+        pea     24.w
+
+| Copy the GPU block at A1 to A0, point GPU IRQ1 ($F03010) at A0 + header,
+| clear any stale DSA latch, and enable GPU IRQ1 in G_FLAGS.
+| Uses only A1 and D0; preserves A0 and all other registers.
+install_gpu:
+        move.l  %a0,-(%sp)              | (sp)=A0, 4(sp)=header size
+        move.l  %a0,transfer
+1:      move.l  (%a1)+,(%a0)+
+        dbra    %d0,1b
+        move.l  (%sp),%d0
+        add.l   4(%sp),%d0              | entry = A0 + header size
+        move.l  %d0,-(%sp)              | (sp)=entry_hi, 2(sp)=entry_lo
+        move.w  #0x981e,%d0             | MOVEI #entry, R30 (low word first)
+        swap    %d0
+        move.w  2(%sp),%d0
+        move.l  %d0,GPU_VEC1
+        move.w  (%sp),%d0
+        swap    %d0
+        move.w  #0xd3c0,%d0             | JUMP T, (R30)
+        move.l  %d0,GPU_VEC1+4
+        move.l  #0xe400e400,GPU_VEC1+8  | NOP; NOP
+        addq.l  #4,%sp
+        tst.w   DS_DATA
+        tst.l   DSCNTRL
+        move.l  G_FLAGS,%d0
+        ori.l   #0x20,%d0               | enable GPU interrupt 1 (Jerry)
+        move.l  %d0,G_FLAGS
+        movea.l (%sp)+,%a0
+        addq.l  #4,%sp
         rts
 
 | ---- drive commands ----
@@ -109,11 +163,6 @@ cd_osamp:
 command_and_wait:
         bsr.w   start
         bsr.w   cd_ack
-        movem.l (%sp)+,%d0-%d1
-        rts
-
-unsupported:
-        clr.w   err_flag
         movem.l (%sp)+,%d0-%d1
         rts
 
@@ -188,12 +237,16 @@ cd_jeri:
 
 | ---- reads ----
 
+| Input: A0 start, A1 end, D0 bit 31 Just Seek + MSF, D1 marker, D2 circular N.
+| Uses: A2, D1. Preserves D0, D2, A0, A1 and all other registers.
 cd_read:
-        movem.l %d0-%d1,-(%sp)
+        movem.l %d0/%d2,-(%sp)          | 0(sp)=D0 (1=M, 2=S, 3=F), 4(sp)=D2
         move.l  %a0,before
         subq.l  #4,before
         tst.l   %d0
-        bpl.w   unsupported             | data needs the GPU
+        bpl.s   data_read
+
+        | Just Seek: leave acknowledge pending for CD_ack.
         bsr.w   drain
         move.w  #0x1000,%d0
         move.b  1(%sp),%d0
@@ -205,15 +258,82 @@ cd_read:
         move.b  3(%sp),%d0
         moveq   #0x01,%d1
         bsr.w   start
-        movem.l (%sp)+,%d0-%d1
+        movem.l (%sp)+,%d0/%d2
+        rts
+
+data_read:
+        move.l  transfer,%d0
+        bne.s   1f
+        clr.w   err_flag                | no GPU handler installed
+        movem.l (%sp)+,%d0/%d2
+        rts
+
+1:      movea.l %d0,%a2
+        | Mask Butch interrupts (keep high-word controls) and stop FIFO feed.
+        move.l  BUTCH,%d0
+        clr.w   %d0
+        move.l  %d0,BUTCH
+        andi.w  #SERIAL_ON+TO_JERRY+8,I2CNTRL
+        move.w  #0x0101,JINTCTRL        | enable + clear Jerry external IRQ
+
+        | Populate GPU transfer block. Avoid clr.l on GPU RAM: the 68000 writes
+        | the low word first, which mismatches Tom's 16-bit-to-32-bit write latch.
+        move.l  before,(%a2)            | +0 ptr = A0 - 4
+        move.l  %a1,4(%a2)              | +4 end = A1
+        move.l  #0,8(%a2)               | +8 err = 0
+        btst    #7,variant
+        beq.s   2f
+        move.l  #16,12(%a2)             | +12 marker_left = 16
+        move.l  %d1,16(%a2)             | +16 marker = D1
+        moveq   #-1,%d0                 | +20 wrap_mask = $FFFFFFFF (linear)
+        tst.l   %d2
+        beq.s   3f
+        bclr    %d2,%d0                 | circular: !(1 << (D2 & 31))
+3:      move.l  %d0,20(%a2)
+
+2:      | Empty any leftover FIFO words and stale DSA replies.
+4:      btst    #FIFO_HAVE,I2CNTRL+1
+        beq.s   5f
+        tst.l   FIFO_A
+        bra.s   4b
+5:      bsr.w   drain
+        tst.l   DSCNTRL
+        clr.w   pending
+
+        | Arm Butch master + RX_FULL interrupts, then send the seek.
+        move.l  BUTCH,%d0
+        andi.l  #0xffff0000,%d0
+        ori.w   #0x0021,%d0
+        move.l  %d0,BUTCH
+        move.w  #0x1000,%d0
+        move.b  1(%sp),%d0
+        bsr.w   send
+        move.w  #0x1100,%d0
+        move.b  2(%sp),%d0
+        bsr.w   send
+        move.w  #0x1200,%d0
+        move.b  3(%sp),%d0
+        bsr.w   send
+        move.w  #1,err_flag
+        movem.l (%sp)+,%d0/%d2
         rts
 
 cd_uread:
         andi.w  #SERIAL_ON+TO_JERRY+8,I2CNTRL
+        move.l  BUTCH,%d0
+        clr.w   %d0
+        move.l  %d0,BUTCH
         rts
 
 cd_ptr:
-        movea.l before,%a0
+        movea.l transfer,%a0
+        move.l  %a0,%a1
+        cmpa.w  #0,%a0
+        beq.s   1f
+        movea.l (%a0),%a0
+        movea.l 8(%a1),%a1
+        rts
+1:      movea.l before,%a0
         suba.l  %a1,%a1
         rts
 
@@ -300,7 +420,7 @@ durations:
         tst.w   %d5
         beq.s   1f
         clr.l   (%a0)                   | a record the drive did not finish
-1:        lea     5(%a1),%a0
+1:      lea     5(%a1),%a0
         bsr.w   frames
         move.l  %d0,%d4                 | end of the track in hand
         move.w  #RECORDS-1,%d3
@@ -405,3 +525,9 @@ passed: andi.b  #0xfe,%ccr
         rts
 failed: ori.b   #1,%ccr
         rts
+
+| ---- embedded GPU interrupt blocks ----
+
+        .include "gpu_init.inc"
+        .include "gpu_initf.inc"
+        .include "gpu_initm.inc"

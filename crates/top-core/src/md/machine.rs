@@ -1674,8 +1674,20 @@ impl MdMachine {
         exec: &mut crate::Execution<'_, X>,
         to: u64,
     ) {
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE {
+            self.chips.console.work.get_or_insert_with(Default::default);
+        }
         self.chips
             .render_tail::<_, PRO>(exec.exec.md_device_hooks(), to);
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE
+            && let Some(work) = self.chips.console.work.take()
+        {
+            for event in work {
+                exec.measure(event.edge, event.mark);
+            }
+        }
         // Unlike CPU clocks, the passive DMA cursor is not retained by PR 3.
         if self.island.board.state.mode[2] == super::scheduler::Mode::Dormant {
             super::scheduler::Devices::skip(&mut self.chips, 2, to - 1);
@@ -1687,8 +1699,20 @@ impl MdMachine {
     }
 
     pub(crate) fn materialize_adapter<X: Exec>(&mut self, exec: &mut crate::Execution<'_, X>) {
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE {
+            self.chips.console.work.get_or_insert_with(Default::default);
+        }
         self.island
             .materialize(&mut self.chips, exec.exec.md_device_hooks());
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE
+            && let Some(work) = self.chips.console.work.take()
+        {
+            for event in work {
+                exec.measure(event.edge, event.mark);
+            }
+        }
     }
 
     pub(crate) fn run_adapter<X: Exec, const DIRECT: bool, const PRO: bool>(

@@ -702,34 +702,49 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
     }
 }
 
+/// Deadlines folded into X's outward floor alongside the pair and COMM records.
+#[cfg(feature = "serial-measurement")]
+struct XDeadlines {
+    at: u64,
+    query: u64,
+    certified: bool,
+    cart: u64,
+    fifo: Option<u64>,
+    device: u64,
+}
+
 /// X's outward floor as seen at `at`. A select that waits for this
 /// driver's grant was posted earlier, and is due now.
 #[cfg(feature = "serial-measurement")]
 fn measure_x_bound<X: Exec>(
     exec: &mut Execution<'_, X>,
-    at: u64,
     pair: &super::pair::Sh2Pair,
     cycles: [&Transaction; 2],
-    cart: u64,
-    dreq: Option<u64>,
+    deadlines: XDeadlines,
 ) {
     if X::MEASURE {
-        let mut bound = pair.outward_bound();
+        let mut bound = pair.outward_bound(deadlines.certified);
         for cycle in cycles {
-            if let Some(at) = cycle.pending_effect() {
+            if let Some(effect) = cycle.pending_effect() {
                 let req = cycle.req();
                 let fifo = if req.master == super::MasterSlot::M68000 as u8 {
                     super::md_stream_port(req)
                 } else {
                     super::sh_stream_port(req)
                 };
-                bound.include(at, if fifo { Bound::FIFO } else { Bound::COMM });
+                bound.include(effect, if fifo { Bound::FIFO } else { Bound::COMM });
             }
         }
-        bound.include(cart, Bound::CART);
-        bound.include(dreq.unwrap_or(NEVER), Bound::FIFO);
-        bound.edge = bound.edge.max(at);
-        exec.measure(at, Mark::X(bound));
+        let first = super::map::first_beat(cycles[0], deadlines.query);
+        if first != NEVER {
+            let fifo = super::sh_stream_port(cycles[0].req());
+            bound.include(first, if fifo { Bound::FIFO } else { Bound::COMM });
+        }
+        bound.include(deadlines.cart, Bound::CART);
+        bound.include(deadlines.fifo.unwrap_or(NEVER), Bound::FIFO);
+        bound.include(deadlines.device, Bound::DEVICE);
+        bound.edge = bound.edge.max(deadlines.at);
+        exec.measure(deadlines.at, Mark::X(bound));
     }
 }
 
@@ -737,38 +752,42 @@ fn measure_x_bound<X: Exec>(
 /// stay open across the query.
 #[cfg(feature = "serial-measurement")]
 macro_rules! measure_x_floor {
-    ($machine:ident, $exec:ident, $at:expr, $cart:expr) => {
+    ($machine:ident, $exec:ident, $at:expr, $query:expr, $certified:expr, $cart:expr) => {{
+        let query = $query;
         measure_x_bound(
             $exec,
-            $at,
             &$machine.x.pair,
             [$machine.pair_comm_cycle, $machine.comm_cycle],
-            $cart,
-            Some(
-                $machine
+            XDeadlines {
+                at: $at,
+                query,
+                certified: $certified,
+                cart: $cart,
+                fifo: $machine.x.fifo.deadline(),
+                device: $machine
                     .x
-                    .fifo
+                    .pwm
                     .deadline()
-                    .unwrap_or(NEVER)
-                    .min($machine.x.pwm.deadline())
                     .min(if GRID {
                         $machine
                             .x
                             .receiver
                             .deadline()
                             .min($machine.x.receiver.pwm_deadline())
-                            .min($machine.x.receiver.raster_edge($at))
+                            .min($machine.x.receiver.raster_edge(query))
                     } else {
                         NEVER
                     })
                     .min($machine.x.video.fill_edge())
-                    .min($machine.x.video.latch_edge($at))
-                    .min($machine.x.video.raster_edge($at))
+                    .min($machine.x.video.latch_edge(query))
+                    .min($machine.x.video.raster_edge(query))
                     .min($machine.x.video.drain_edge())
-                    .min($machine.x.video.switch_edge($at))
-                    .min(super::map::first_beat($machine.pair_comm_cycle, $at)),
-            ),
+                    .min($machine.x.video.switch_edge(query)),
+            },
         )
+    }};
+    ($machine:ident, $exec:ident, $at:expr, $query:expr, $cart:expr) => {
+        measure_x_floor!($machine, $exec, $at, $query, false, $cart)
     };
 }
 
@@ -923,6 +942,8 @@ struct OwnerPermit {
     end: u64,
     watchdog_wired: bool,
     watchdog: u64,
+    #[cfg(feature = "serial-measurement")]
+    x_bound: Bound,
 }
 
 impl<X: Exec, const GRID: bool, const PRO: bool> super::pair::LocalTargets<X>
@@ -2307,7 +2328,13 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             #[cfg(feature = "x32-bench")]
             count_open_grant(exec, &req, open_cart(req, from), req.addr);
             #[cfg(feature = "serial-measurement")]
-            measure_x_floor!(self, exec, from, self.cart_edge(from, exec));
+            measure_x_floor!(
+                self,
+                exec,
+                from,
+                from.saturating_add(1),
+                self.cart_edge(from, exec)
+            );
             return;
         }
         #[cfg(test)]
@@ -2362,7 +2389,13 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
         );
         self.x.pair.accept_grant(req, timing, exec);
         #[cfg(feature = "serial-measurement")]
-        measure_x_floor!(self, exec, from, self.cart_edge(from, exec));
+        measure_x_floor!(
+            self,
+            exec,
+            from,
+            from.saturating_add(1),
+            self.cart_edge(from, exec)
+        );
     }
 
     fn raise_sources<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
@@ -2662,26 +2695,77 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             video: m.min(video).min(other),
             cart: m.min(cart).min(other),
         };
+        #[cfg(feature = "serial-measurement")]
+        let x_bound = {
+            let mut bound = Bound::UNBOUNDED;
+            if let Some(effect) = self.comm_cycle.pending_effect() {
+                let fifo = if self.comm_cycle.req().master == super::MasterSlot::M68000 as u8 {
+                    super::md_stream_port(self.comm_cycle.req())
+                } else {
+                    super::sh_stream_port(self.comm_cycle.req())
+                };
+                bound.include(effect, if fifo { Bound::FIFO } else { Bound::COMM });
+            }
+            let first = super::map::first_beat(self.pair_comm_cycle, from);
+            if first != NEVER {
+                let fifo = super::sh_stream_port(self.pair_comm_cycle.req());
+                bound.include(first, if fifo { Bound::FIFO } else { Bound::COMM });
+            }
+            if super::map::system_long(self.pair_comm_cycle.req())
+                && let Some(effect) = self.pair_comm_cycle.pending_effect()
+            {
+                let fifo = super::sh_stream_port(self.pair_comm_cycle.req());
+                bound.include(effect, if fifo { Bound::FIFO } else { Bound::COMM });
+            }
+            bound.include(cart, Bound::CART);
+            bound.include(self.x.fifo.deadline().unwrap_or(NEVER), Bound::FIFO);
+            let device = video
+                .min(receiver)
+                .min(self.x.pwm.deadline())
+                .min(next_irq(self.irq_edges))
+                .min(watchdog)
+                .min(self.video_ready(self.comm_cycle, false, from))
+                .min(if local {
+                    NEVER
+                } else {
+                    self.video_ready(self.pair_comm_cycle, true, from)
+                });
+            bound.include(device, Bound::DEVICE);
+            bound.edge = bound.edge.max(from);
+            bound
+        };
         Some(OwnerPermit {
             floors,
             end,
             watchdog_wired,
             watchdog,
+            #[cfg(feature = "serial-measurement")]
+            x_bound,
         })
     }
 
-    fn owner_window<X: Exec>(&mut self, exec: &mut Execution<'_, X>, from: u64) -> Option<u64> {
+    fn owner_window<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        #[cfg(feature = "serial-measurement")] due_x: bool,
+        #[cfg(feature = "serial-measurement")] owner_stop: &mut u64,
+    ) -> Option<u64> {
         let OwnerPermit {
             floors,
             end,
             watchdog_wired,
             watchdog,
+            #[cfg(feature = "serial-measurement")]
+            x_bound,
         } = self.owner_permit(exec, from)?;
         #[cfg(feature = "x32-bench")]
         if X::STRUCTURAL {
             exec.structural(crate::structural::Record::OuterStart(from, false));
         }
         let live_video = self.x.video.drain_edge().min(self.x.video.fill_edge());
+        #[cfg(feature = "serial-measurement")]
+        let pair_edge = self.x.pair.outward_bound(false).edge.max(from);
         let reached = self.x.pair.run_owned(
             exec,
             end,
@@ -2704,6 +2788,19 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
         );
         if reached <= from {
             return None;
+        }
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE && (due_x || pair_edge < reached) {
+            let mut bound = x_bound;
+            if let Some(master) = self.x.pair.post_master() {
+                bound.include(reached - 1, Bound::PAIR | (1 << master));
+            } else if reached < end {
+                bound.include(reached, Bound::DEVICE);
+                *owner_stop = reached;
+            }
+            let mark_at = if due_x { from } else { pair_edge };
+            bound.edge = bound.edge.max(mark_at);
+            exec.measure(mark_at, Mark::X(bound));
         }
         #[cfg(any(debug_assertions, feature = "calendar-verify"))]
         assert!(
@@ -2756,6 +2853,8 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
         // A private empty interval survives passive tails. Any real M entry
         // invalidates it; public cuts, restore and policy changes start cold.
         let mut m_empty_until = from;
+        #[cfg(feature = "serial-measurement")]
+        let mut owner_stop = NEVER;
         while from < bound.min(exec.target) {
             #[cfg(feature = "x32-bench")]
             if X::STRUCTURAL {
@@ -2766,6 +2865,12 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                 exec.structural(crate::structural::Record::Count("cell.md-state.samples", 1));
             }
             let external_irq = self.irq_edges.contains(&Some(from));
+            #[cfg(feature = "serial-measurement")]
+            let due_x = (GRID && self.x.receiver.deadline() == from) || owner_stop == from;
+            #[cfg(feature = "serial-measurement")]
+            if owner_stop <= from {
+                owner_stop = NEVER;
+            }
             if GRID {
                 self.deliver_inputs::<E, _>(exec, from);
             }
@@ -2803,7 +2908,14 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             }
             if !E::SLICES_TIME
                 && !PEER
-                && let Some(end) = self.owner_window(exec, from)
+                && let Some(end) = self.owner_window(
+                    exec,
+                    from,
+                    #[cfg(feature = "serial-measurement")]
+                    due_x,
+                    #[cfg(feature = "serial-measurement")]
+                    &mut owner_stop,
+                )
             {
                 m_empty_until = 0;
                 from = end;
@@ -2857,7 +2969,14 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             };
             let cart = self.cart_edge(from, exec);
             #[cfg(feature = "serial-measurement")]
-            measure_x_floor!(self, exec, from, cart);
+            measure_x_floor!(
+                self,
+                exec,
+                from,
+                from,
+                m_floor > from && !X::OBSERVED && !X::STEPPED && !exec.exact(),
+                cart
+            );
             #[cfg(test)]
             exec.path_hit(SchedulerPath::X32AdapterWindow);
             let effect = self.comm_cycle.pending_effect().unwrap_or(NEVER);
@@ -3179,7 +3298,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                 .unwrap_or_else(|| self.cart_edge(from, exec));
             #[cfg(feature = "serial-measurement")]
             if edge == from {
-                measure_x_floor!(self, exec, from, cart);
+                measure_x_floor!(self, exec, from, from.saturating_add(1), cart);
             }
             #[cfg(feature = "serial-measurement")]
             let occupied = ready
@@ -3335,13 +3454,14 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                         self,
                         exec,
                         cursor,
+                        limit,
                         occupied.filter(|&end| end > cursor).unwrap_or(limit)
                     );
                     continue;
                 }
                 // The granted MD cycle has an X-owned effect from this edge.
                 #[cfg(feature = "serial-measurement")]
-                measure_x_floor!(self, exec, cursor, cart);
+                measure_x_floor!(self, exec, cursor, cursor.saturating_add(1), cart);
                 limit = cursor + 1;
             }
             assert!(window.effect.is_none() && window.grant.is_none());
@@ -3410,7 +3530,13 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             // replacement floor at release, before the next reference tick.
             #[cfg(feature = "serial-measurement")]
             if cart == from {
-                measure_x_floor!(self, exec, from, self.cart_edge(from, exec));
+                measure_x_floor!(
+                    self,
+                    exec,
+                    from,
+                    from.saturating_add(1),
+                    self.cart_edge(from, exec)
+                );
             }
             if GRID {
                 if let Some((master, fm, at)) = fm_written {
@@ -3450,6 +3576,22 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                     crate::RenderError::LegacySchedule,
                 );
                 return from;
+            }
+            #[cfg(feature = "serial-measurement")]
+            if GRID
+                && (fm_written.is_some()
+                    || command_written.is_some()
+                    || reset.is_some()
+                    || changes.timing_changed
+                    || (button && self.map.vres_at == Some(irq_edge)))
+            {
+                measure_x_floor!(
+                    self,
+                    exec,
+                    irq_edge,
+                    irq_edge.saturating_add(1),
+                    self.cart_edge(irq_edge, exec)
+                );
             }
             self.accept_sh_post(exec, from);
             if peer != from {
