@@ -9,9 +9,11 @@
 //!    folder of saves, and [`stored`] finds them.
 //! 2. A file that cannot be read as this format is not written over.
 //! 3. What another version put into the file stays there.
+//! 4. Which unit is in which slot is a setting of the game (U7), stored under
+//!    [`choice_key`]. A value that cannot be read stops the start.
 
 use std::{
-    fs, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -24,9 +26,10 @@ use top_session::save_set::UnitTag;
 
 use crate::{
     content_key::hex,
+    family::UnitSlot,
     io_worker::{at_path, atomic_replace, read_optional},
     save_media::FileSize,
-    save_names::{Holder, NoName, SaveFiles, new_unit, save_files, unit_tag},
+    save_names::{Holder, NoName, SaveFiles, default_unit, new_unit, save_files, unit_tag},
 };
 
 /// A unit and the socket that it goes into, for
@@ -83,6 +86,99 @@ impl Unit {
     }
 }
 
+/// What the player wants in a slot.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Choice {
+    /// The unit that all games share in this slot (U6).
+    #[default]
+    Default,
+    /// Nothing.
+    Empty,
+    /// The unit with this id.
+    Unit([u8; 16]),
+}
+
+impl Choice {
+    /// Reads the value of [`choice_key`]. No value is the default unit.
+    ///
+    /// # Errors
+    /// Refuses other text, because a start with another unit would show other
+    /// saves.
+    pub fn parse(text: Option<&str>) -> io::Result<Self> {
+        match text {
+            None => Ok(Self::Default),
+            Some("none") => Ok(Self::Empty),
+            Some(text) => parse(text).map(Self::Unit).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{text:?} names no memory card"),
+                )
+            }),
+        }
+    }
+
+    /// The value for [`Self::parse`].
+    #[must_use]
+    pub fn text(self) -> Option<String> {
+        match self {
+            Self::Default => None,
+            Self::Empty => Some("none".into()),
+            Self::Unit(id) => Some(hex("", &id)),
+        }
+    }
+
+    /// The id of the unit for this slot.
+    #[must_use]
+    pub fn id(self, slug: &str, decls: &[SaveDecl], slot: &UnitSlot) -> Option<[u8; 16]> {
+        match self {
+            Self::Default => {
+                let decl = decls.get(usize::from(slot.at.decl))?;
+                Some(default_unit(slug, decl.key, slot.at.at))
+            }
+            Self::Empty => None,
+            Self::Unit(id) => Some(id),
+        }
+    }
+}
+
+/// The key of the setting that says what is in a slot: `unit.card@2`.
+///
+/// # Panics
+/// If the list has no row for the slot, which
+/// [`check_unit_slots`](crate::family::check_unit_slots) refuses.
+#[must_use]
+pub fn choice_key(decls: &[SaveDecl], slot: &UnitSlot) -> String {
+    format!("unit.{}", slot.at.role(decls))
+}
+
+/// The contents of a unit in the folder of saves. `None` for a new one, which
+/// has no file yet.
+///
+/// # Errors
+/// Reports a file that cannot be read or has another length.
+pub fn read(saves: &Path, unit: &Unit) -> io::Result<Option<Vec<u8>>> {
+    let name = unit
+        .files
+        .memory
+        .as_ref()
+        .ok_or(io::ErrorKind::Unsupported)?;
+    let path = saves.join(name);
+    // The length first: a file of the player's can be any.
+    match fs::metadata(&path) {
+        Ok(file) if file.len() == unit.first.len() as u64 => read_optional(&path),
+        Ok(file) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            ImportError::Size {
+                found: file.len(),
+                expected: unit.first.len() as u64,
+            },
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+    .map_err(|error| at_path(&path, error))
+}
+
 /// The ids of the units of one kind that have a file in the folder of saves, in
 /// the order of the ids.
 ///
@@ -119,29 +215,63 @@ pub fn stored(saves: &Path, slug: &str, decl: &SaveDecl) -> io::Result<Vec<[u8; 
 /// # Errors
 /// Refuses contents of another length, a row that is no unit of one size, and
 /// reports a file that cannot be written.
-pub fn import(saves: &Path, slug: &str, decl: &SaveDecl, image: &[u8]) -> io::Result<[u8; 16]> {
-    let invalid = |text: String| io::Error::new(io::ErrorKind::InvalidData, text);
+pub fn import(
+    saves: &Path,
+    slug: &str,
+    decl: &SaveDecl,
+    image: &[u8],
+) -> Result<[u8; 16], ImportError> {
     let SaveSize::Fixed(size) = decl.size else {
-        return Err(io::ErrorKind::Unsupported.into());
+        return Err(io::Error::from(io::ErrorKind::Unsupported).into());
     };
-    if image.len() as u64 != u64::from(size) {
-        let found = image.len();
-        return Err(invalid(format!(
-            "the file has {found} bytes and a card has {size}"
-        )));
+    let (found, expected) = (image.len() as u64, size.into());
+    if found != expected {
+        return Err(ImportError::Size { found, expected });
     }
     let id = new_unit()?;
     let files = save_files(slug, std::slice::from_ref(decl), 0, Holder::Unit(id))
-        .map_err(|error| invalid(format!("no name for the unit: {error:?}")))?;
-    let name = files.memory.ok_or(io::ErrorKind::Unsupported)?;
+        .map_err(|error| io::Error::other(format!("no name for the unit: {error:?}")))?;
+    let name = files
+        .memory
+        .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
     fs::create_dir_all(saves).map_err(|error| at_path(saves, error))?;
     let path = saves.join(name);
     if path.try_exists().map_err(|error| at_path(&path, error))? {
-        return Err(at_path(&path, io::ErrorKind::AlreadyExists.into()));
+        return Err(at_path(&path, io::ErrorKind::AlreadyExists.into()).into());
     }
     atomic_replace(&path, image).map_err(|error| at_path(&path, error))?;
     Ok(id)
 }
+
+/// Why a file is not a unit of the kind that was asked for.
+#[derive(Debug)]
+pub enum ImportError {
+    /// It has another length.
+    Size {
+        found: u64,
+        expected: u64,
+    },
+    Io(io::Error),
+}
+
+impl From<io::Error> for ImportError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl fmt::Display for ImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Size { found, expected } => {
+                write!(f, "the file has {found} bytes and the card has {expected}")
+            }
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}
 
 /// 32 lower-case digits, as in the name of the file.
 fn parse(text: &str) -> Option<[u8; 16]> {
@@ -330,9 +460,55 @@ mod tests {
         }
         for wrong in [&[][..], &[1; 5]] {
             let error = import(wrong).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            let found = wrong.len() as u64;
+            assert!(
+                matches!(error, ImportError::Size { found: is, expected: 4 } if is == found),
+                "{error}"
+            );
         }
         assert_eq!(stored(&saves, "psx", &LIST[0]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_choice_for_a_slot_is_kept_as_text() {
+        let slot = UnitSlot {
+            at: AT,
+            device: 7,
+            label: "Slot",
+        };
+        assert_eq!(choice_key(LIST, &slot), "unit.card@2");
+        for (choice, text, id) in [
+            (
+                Choice::Default,
+                None,
+                Some(default_unit("psx", "card", AT.at)),
+            ),
+            (Choice::Empty, Some("none"), None),
+            (
+                Choice::Unit([5; 16]),
+                Some("05050505050505050505050505050505"),
+                Some([5; 16]),
+            ),
+        ] {
+            assert_eq!(choice.text().as_deref(), text);
+            assert_eq!(Choice::parse(text).unwrap(), choice);
+            assert_eq!(choice.id("psx", LIST, &slot), id);
+        }
+        for wrong in ["", "None", "0505", "0505050505050505050505050505050A"] {
+            assert!(Choice::parse(Some(wrong)).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_unit_is_read_without_taking_it() {
+        let dir = Scratch::new();
+        let unit = Unit::new("psx", LIST, AT, 7, [5; 16], false).unwrap();
+        assert_eq!(read(&dir.0, &unit).unwrap(), None);
+        let path = dir.0.join(unit.files.memory.as_ref().unwrap());
+        fs::write(&path, [1; 4]).unwrap();
+        assert_eq!(read(&dir.0, &unit).unwrap(), Some(vec![1; 4]));
+        fs::write(&path, [1; 5]).unwrap();
+        assert!(read(&dir.0, &unit).is_err());
     }
 
     #[test]

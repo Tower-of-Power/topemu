@@ -2,13 +2,14 @@
 //! The `PlayStation` outside a session: two controller connectors, the buttons
 //! on the console and the memory cards (ADR-0053, ADR-0070).
 
+use top_core::psx::card_files;
 use top_host_api::{
     DevicePath, SaveDecl,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
-use top_session::psx::{CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS};
+use top_session::psx::{CONSOLE_CONTROLS, DIGITAL_PAD, MEMORY_CARD, PAD_CONTROLS, card_id};
 
-use super::{DeviceDecl, FamilyRuntime, PortDecl};
+use super::{DeviceDecl, FamilyRuntime, PortDecl, UnitFile, UnitFiles, UnitSlot};
 
 pub(super) struct PlayStation;
 
@@ -57,6 +58,38 @@ pub(crate) const SAVES: &[SaveDecl] = &[SaveDecl {
     first: FirstImage::Fill(0),
 }];
 
+const SLOTS: &[UnitSlot] = &[
+    UnitSlot {
+        at: card_id(0),
+        device: MEMORY_CARD,
+        label: "Memory card slot 1",
+    },
+    UnitSlot {
+        at: card_id(1),
+        device: MEMORY_CARD,
+        label: "Memory card slot 2",
+    },
+];
+
+/// The title of a file, or its name in the directory if it has none. The titles
+/// use the wide forms of the Latin letters, which take the room of two.
+fn title(file: &card_files::CardFile<'_>) -> String {
+    let (title, _) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(file.title);
+    let narrow = title.chars().map(|letter| match letter {
+        '\u{3000}' => ' ',
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(letter) - 0xfee0).unwrap_or(letter),
+        letter if letter.is_control() => ' ',
+        letter => letter,
+    });
+    let title = narrow.collect::<String>();
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        file.name.escape_ascii().to_string()
+    } else {
+        title
+    }
+}
+
 impl FamilyRuntime for PlayStation {
     fn ports(&self) -> &'static [PortDecl] {
         PORTS
@@ -65,26 +98,88 @@ impl FamilyRuntime for PlayStation {
     fn saves(&self) -> &'static [SaveDecl] {
         SAVES
     }
+
+    fn unit_slots(&self) -> &'static [UnitSlot] {
+        SLOTS
+    }
+
+    fn unit_files(&self, decl: u8, image: &[u8]) -> Option<UnitFiles> {
+        let card = image
+            .try_into()
+            .ok()
+            .filter(|_| usize::from(decl) == CARD)?;
+        if !card_files::is_formatted(card) {
+            return Some(UnitFiles::default());
+        }
+        let free = card_files::free_blocks(card);
+        Some(UnitFiles {
+            formatted: true,
+            files: card_files::files(card)
+                .map(|file| UnitFile {
+                    title: title(&file),
+                    blocks: file.blocks.into(),
+                })
+                .collect(),
+            used: (card_files::FILE_BLOCKS - free).into(),
+            free: free.into(),
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::family::{check_ports, check_saves};
+    use crate::{
+        family::{check_ports, check_saves, check_unit_slots},
+        launch::psx::CARD_LEN,
+    };
 
     #[test]
     fn the_lists_are_what_the_session_answers() {
         let session = crate::launch::psx::tests::session();
         assert_eq!(check_ports(PORTS, &session.session), Ok(()));
         assert_eq!(check_saves("psx", SAVES), Ok(()));
+        assert_eq!(check_unit_slots(SLOTS, SAVES), Ok(()));
         for slot in 0..2 {
             let id = top_session::psx::card_id(slot);
             assert_eq!(usize::from(id.decl), CARD);
             assert_eq!(id.validate(SAVES), Ok(()));
         }
         let card = SAVES.iter().map(|save| save.size);
-        assert!(card.eq([SaveSize::Fixed(
-            crate::launch::psx::CARD_LEN.try_into().unwrap()
-        )]));
+        assert!(card.eq([SaveSize::Fixed(CARD_LEN.try_into().unwrap())]));
+    }
+
+    #[test]
+    fn the_files_of_a_card_have_titles_that_can_be_read() {
+        let list = |image: &[u8]| PlayStation.unit_files(0, image);
+        assert_eq!(list(&[0; 3]), None);
+        let mut card = vec![0; CARD_LEN];
+        assert_eq!(PlayStation.unit_files(1, &card), None);
+        assert_eq!(list(&card), Some(UnitFiles::default()));
+
+        card[..2].copy_from_slice(b"MC");
+        for (block, state, name) in [(1, 0x51, &b"A"[..]), (2, 0x51, b"B\x81"), (3, 0xa0, b"")] {
+            let frame = &mut card[block * 128..][..128];
+            frame[0] = state;
+            frame[8..10].fill(0xff);
+            frame[10..10 + name.len()].copy_from_slice(name);
+            frame[127] = frame.iter().fold(0, |sum, byte| sum ^ byte);
+        }
+        // "SAVE", a wide space, "1" and two kana.
+        let title = b"SC\x11\x01\x82\x72\x82\x60\x82\x75\x82\x64\x81\x40\x82\x50\x83\x41\x83\x43";
+        card[0x2000..0x2000 + title.len()].copy_from_slice(title);
+        let file = |title: &str| UnitFile {
+            title: title.into(),
+            blocks: 1,
+        };
+        assert_eq!(
+            list(&card),
+            Some(UnitFiles {
+                formatted: true,
+                files: vec![file("SAVE 1\u{30a2}\u{30a4}"), file("B\\x81")],
+                used: 14,
+                free: 1,
+            })
+        );
     }
 }
