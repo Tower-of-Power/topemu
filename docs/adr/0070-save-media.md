@@ -557,11 +557,16 @@ impl SaveSet {
     pub fn confirm(&mut self, id: SaveId, image: &[u8]);
     pub fn restored(&mut self, id: SaveId, image: &[u8], lineage: Lineage);
     pub fn touch(&mut self, id: SaveId);                  // C4: a write to the clock
-    /// What is due, with a number that changes with each change (B2).
-    pub fn waiting(&self) -> impl Iterator<Item = (SaveId, u64)>;
-    pub fn offer(&mut self, id: SaveId) -> Option<SaveOffer>;
-    pub fn acknowledge(&mut self, id: SaveId, write: u64, ack: WriteAck);
-    pub fn detach(&mut self, id: SaveId, why: DetachReason);
+    /// What is due, with a number that changes with each change (B2), and
+    /// whether the unit is out of its socket.
+    pub fn waiting(&self) -> impl Iterator<Item = Waiting>;
+    // A `SaveKey` is a `SaveId` or the tag of a unit, in or out of a socket.
+    pub fn offer(&mut self, key: impl Into<SaveKey>) -> Option<SaveOffer>;
+    pub fn acknowledge(&mut self, key: impl Into<SaveKey>, write: u64, ack: WriteAck);
+    pub fn detach(&mut self, key: impl Into<SaveKey>, why: DetachReason);
+    pub fn put_in(&mut self, id: SaveId, unit: UnitTag, image: &[u8]) -> bool;
+    pub fn take_out(&mut self, id: SaveId) -> Option<UnitTag>;
+    pub fn shelve(&mut self, image: Arc<[u8]>) -> ImageDigest;
     pub fn keep(&mut self, id: SaveId, image: &[u8]) -> bool; // T5; false if sealed
     pub fn take_notice(&mut self) -> Option<SaveNotice>;
 }
@@ -769,16 +774,19 @@ Steps 9 and 10 do not wait for 5 to 8, except that 10 needs `Insert` of 7. The
 other new families of §3.1 can start after 4 for a raw console or cartridge
 memory.
 
-**State on 2026-12-24.** Steps 1 to 4 are on `main` (#4038, #4060, #4097, #4107).
-The desktop tells the player when a game's saves no longer reach their file, and
-why (#4220). The PlayStation is the first family that declares its saves (#4231):
-its default cards are in both slots from the start and the new writer keeps their
-files. That is part of step 8. No card goes in or out during play.
+**State on 2026-12-25.** Steps 1 to 4 are on `main` (#4038, #4060, #4097, #4107),
+and step 7 (#4275, #4278, #4280). The desktop tells the player when a game's saves
+no longer reach their file, and why (#4220).
 
-**Next step.** Step 7, because the rest of step 8 and step 10b of ADR-0066 wait for
-`Insert`. Then 6, with *Keep these
-saves*: until it exists the message can only advise a saved state. Step 5
-belongs to the thread of the WonderSwan.
+The PlayStation is the first family that declares its saves (#4231) and the first
+with units that go in and out during play (#4281): two games share a card, a state
+with other cards is refused, and the runtime imports and exports the raw form.
+Step 8 lacks its desktop part: the choice of the card for a slot (U7), the titles,
+and the commands for import and export.
+
+**Next step.** The desktop part of step 8, then 6, with *Keep these saves*: until
+it exists the message can only advise a saved state. Step 10b of ADR-0066 has the
+`Insert` it waited for. Step 5 belongs to the thread of the WonderSwan.
 
 ## 5. Consequences
 
