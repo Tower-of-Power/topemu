@@ -8,7 +8,8 @@ use top_core::System;
 use top_i8244::CHARACTER_ROM_LEN;
 
 use crate::{
-    Board, Cartridge, CartridgePort, CharacterRom, Machine, Model, Odyssey2, Sink, VoiceModule,
+    Board, CARTRIDGE_SPEECH_LEN, Cartridge, CartridgePort, CharacterRom, Machine, Model, Odyssey2,
+    Sink, VoiceModule,
     run_tests::{banks, busy_firmware, characters, check_cut, hash, run_to},
     voice::sample_due,
 };
@@ -158,5 +159,89 @@ fn a_phrase_restores_identically_at_eighty_cuts() {
         for step in 0..80 {
             check_cut(|| power_on(model), start + step * cycle, end, expected);
         }
+    }
+}
+
+/// Synthetic firmware that requests phrase 7 from The Voice and halts.
+fn phrase7_firmware() -> Box<crate::Firmware> {
+    let mut firmware = Box::new([0; 1024]);
+    let program: &[u8] = &[
+        0x23, 0xaf, 0x39, // $00: RAM selected
+        0x23, 0x20, 0xb8, 0x87, 0x90, // $03: phrase 7
+        0x04, 0x08, // $08: stop
+    ];
+    firmware[..program.len()].copy_from_slice(program);
+    firmware
+}
+
+/// A module whose phrase 7 jumps into the cartridge's speech ROM at `$8034`.
+fn module_jumping_to_cartridge() -> VoiceModule {
+    let page = |page: u8| (page << 4).reverse_bits();
+    let mut internal = Box::new([0; 0x800]);
+    internal[0x0e..0x11].copy_from_slice(&[page(8), 0xe0, 0x34_u8.reverse_bits()]);
+    VoiceModule {
+        internal,
+        rom: Box::new([0; 0x4000]),
+    }
+}
+
+/// A 4 KiB cartridge carrying an optional 16 KiB speech ROM.
+fn speech_cartridge(speech: Option<[u8; 3]>) -> Cartridge {
+    let cartridge = Cartridge::new(Board::Standard, vec![0; 0x1000]).unwrap();
+    match speech {
+        Some(bytes) => {
+            let mut rom = vec![0; CARTRIDGE_SPEECH_LEN];
+            rom[0x34..0x37].copy_from_slice(&bytes);
+            cartridge.with_speech(rom).unwrap()
+        }
+        None => cartridge,
+    }
+}
+
+#[test]
+fn a_cartridge_speech_rom_drives_the_voice_and_restores_across_cuts() {
+    let run = |speech: Option<[u8; 3]>| {
+        let port = CartridgePort {
+            voice: Some(module_jumping_to_cartridge()),
+            cartridge: Some(speech_cartridge(speech)),
+        };
+        let mut machine = Machine::new(Model::Odyssey2, phrase7_firmware(), characters(), port);
+        let mut sound = Sound::default();
+        machine.run_until(6_000_000, &mut sound);
+        sound.0
+    };
+
+    let loud = run(Some([0x71, 0x3f, 0x00]));
+    let silent = run(Some([0x00, 0x00, 0x00]));
+    let absent = run(None);
+    assert!(loud.iter().any(|&level| level > CENTRE + 1_000));
+    assert_eq!((silent[0], absent[0]), (0, 0));
+    assert!(silent[1..].iter().all(|&level| level == CENTRE));
+    assert!(absent[1..].iter().all(|&level| level == CENTRE));
+
+    let boot = || {
+        let port = CartridgePort {
+            voice: Some(module_jumping_to_cartridge()),
+            cartridge: Some(speech_cartridge(Some([0x71, 0x3f, 0x00]))),
+        };
+        Odyssey2::power_on(
+            Model::Odyssey2,
+            phrase7_firmware(),
+            characters(),
+            port,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut whole = boot();
+    let cycle = whole.machine().timebase().machine_cycle();
+    let start = 40 * cycle;
+    let end = start + 120 * cycle;
+    run_to(&mut whole, start);
+    assert!(!whole.machine().speech().unwrap().standby());
+    run_to(&mut whole, end);
+    let expected = hash(&mut whole);
+    for step in (0..80).step_by(4) {
+        check_cut(boot, start + step * cycle, end, expected);
     }
 }

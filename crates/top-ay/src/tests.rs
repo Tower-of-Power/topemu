@@ -700,3 +700,27 @@ fn input_ports_read_the_pins_and_output_ports_the_register() {
     mapper.write_select(14);
     assert_eq!(mapper.read_data_with_ports(0xa5, 0x5a), None);
 }
+
+#[test]
+fn inspection_getters_report_effective_periods_and_envelope_direction() {
+    let mut intv = AyChip::cold(AyVariant::Ay38914);
+    assert_eq!(intv.effective_tone_period(0), Some(4096));
+    assert_eq!(intv.effective_tone_period(3), None);
+    assert_eq!(intv.effective_noise_period(), 1);
+    assert_eq!(intv.envelope_period(), 0);
+    assert!(!intv.env_rising());
+
+    intv.write_register(0, 0x34);
+    intv.write_register(1, 0x12);
+    intv.write_register(6, 0x0f);
+    intv.write_register(11, 0x78);
+    intv.write_register(12, 0x56);
+    intv.write_register(13, 0x04);
+    assert_eq!(intv.effective_tone_period(0), Some(0x0234));
+    assert_eq!(intv.effective_noise_period(), 0x0f);
+    assert_eq!(intv.envelope_period(), 0x5678);
+    assert!(intv.env_rising());
+
+    let plain = AyChip::cold(AyVariant::Ay38910);
+    assert_eq!(plain.effective_tone_period(0), Some(1));
+}

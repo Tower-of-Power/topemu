@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host-side cartridge launch helpers and typed firmware diagnostics.
 
+pub mod a2600;
 pub mod a5200;
 pub mod a7800;
 pub mod a8;
@@ -9,15 +10,18 @@ pub use top_core::a5200 as a5200_board;
 pub mod channelf;
 /// `ColecoVision`: board, firmware image and controllers.
 pub mod coleco;
-pub mod gamecom;
+pub mod dc;
 pub mod gb;
 pub mod gba;
 pub mod intv;
 pub mod jag;
+pub mod ld;
 pub mod lynx;
 pub mod md;
 pub mod n64;
 pub mod odyssey;
 pub mod odyssey2;
+pub mod pce;
 pub mod psx;
 pub mod vb;
+pub mod vb_pack;

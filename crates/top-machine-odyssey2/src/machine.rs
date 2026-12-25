@@ -15,6 +15,7 @@ use top_odyssey2::{
     controls::{ExternalRam, Joysticks, Key, Keyboard},
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
     profile::{Clock, Model, VideoStandard},
+    voice::CARTRIDGE_SPEECH_MAX_LEN,
 };
 use top_sp0256::Sp0256;
 use top_time::{Odyssey2Timebase, Odyssey2TimingProfile};
@@ -36,7 +37,7 @@ const BRIGHT: u8 = 0x08;
 /// The 1 KiB inside the 8048.
 pub type Firmware = [u8; FIRMWARE_LEN];
 
-/// A cartridge: its board and its dump.
+/// A cartridge: its board, its program dump and any serial speech ROM.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cartridge {
     board: Board,
@@ -44,6 +45,9 @@ pub struct Cartridge {
     dump: Vec<u8>,
     /// The dump itself, while there are patches.
     unpatched: Option<Vec<u8>>,
+    /// Serial speech ROM carried by the cartridge for The Voice, mapped at
+    /// `$8000` in the speech address space.
+    speech: Option<Vec<u8>>,
 }
 
 impl Cartridge {
@@ -57,6 +61,7 @@ impl Cartridge {
                 board,
                 dump,
                 unpatched: None,
+                speech: None,
             })
         } else {
             Err(LaunchError::CartridgeLength(dump.len()))
@@ -79,6 +84,25 @@ impl Cartridge {
     #[must_use]
     pub const fn board(&self) -> Board {
         self.board
+    }
+
+    /// Attaches the cartridge's own serial speech ROM for The Voice.
+    ///
+    /// # Errors
+    /// Refuses an empty ROM or one larger than the `$8000..=0xffff` serial
+    /// window.
+    pub fn with_speech(mut self, speech: Vec<u8>) -> Result<Self, SpeechRomLength> {
+        if speech.is_empty() || speech.len() > CARTRIDGE_SPEECH_MAX_LEN {
+            return Err(SpeechRomLength(speech.len()));
+        }
+        self.speech = Some(speech);
+        Ok(self)
+    }
+
+    /// The cartridge's own serial speech ROM, if it has one.
+    #[must_use]
+    pub fn speech(&self) -> Option<&[u8]> {
+        self.speech.as_deref()
     }
 
     /// The dump without patches, which is the identity of the cartridge.
@@ -108,6 +132,10 @@ impl Cartridge {
         self.dump.get(offset?).copied()
     }
 }
+
+/// Why a cartridge's serial speech ROM could not be attached.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpeechRomLength(pub usize);
 
 /// Why a console could not be assembled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -202,7 +230,12 @@ impl Console {
                 return;
             };
             let at = self.next_sample;
-            voice.sample();
+            let cartridge_speech = self
+                .cartridge
+                .as_ref()
+                .and_then(Cartridge::speech)
+                .unwrap_or(&[]);
+            voice.sample(cartridge_speech);
             self.next_sample = sample_due(self.grid, at + 1);
             self.set_sound(at, sink);
         }

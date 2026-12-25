@@ -73,7 +73,8 @@ mod snes_msu1;
 
 pub use archive::{
     ArchiveError, ArchiveFormat, ArchiveScan, CartridgeKind, MAX_ARCHIVE_ENTRIES,
-    MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, read_prefix,
+    MAX_INITIAL_MISSES, MAX_ROM_CANDIDATES, Member, MemberId, Source, jaguar_headerless,
+    read_prefix,
 };
 pub use classify::{DiscClass, classify_disc};
 pub use content_id::{ContentId, MediumId, MediumScheme, Profile};
@@ -95,7 +96,7 @@ pub use disc::{
     overlay_disc, overlay_disc_with_report, playstation_lead_in, probe_disc, probe_disc_file,
     read_disc_playlist, stream_disc,
 };
-pub use disc::{CdiEvidence, dreamcast_boot_sector};
+pub use disc::{CdiEvidence, dreamcast_area_symbols, dreamcast_boot_sector};
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,
     FamilyCandidates, FamilyChoice, FamilyError, FamilyProvenance, FamilyResolution, Foreign, HEAD,

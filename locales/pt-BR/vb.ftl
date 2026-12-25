@@ -40,13 +40,41 @@ option-vb-3d-anaglyph-green-magenta = Óculos verde/magenta
 # Context: Virtual Boy setting, on or off: exchange the pictures of the two eyes. Room: ~28 characters.
 option-vb-swap-eyes = Trocar olhos
     .help = Mostra a imagem do olho esquerdo ao direito e vice-versa.
-# Context: Virtual Boy setting: the color the single-color picture is shown in. Room: ~28 characters.
+# Context: Virtual Boy setting: the colors the picture is shown in. Room: ~28 characters.
 option-vb-tint = Cor da imagem
-    .help = A cor da imagem. As imagens para óculos coloridos não a usam.
+    .help = As cores da imagem. As imagens para óculos coloridos não usam o vermelho e o branco.
 # Context: Virtual Boy picture color: red, as on the console. Room: ~28 characters.
 option-vb-tint-red = Vermelho
 # Context: Virtual Boy picture color: white and grays. Room: ~28 characters.
 option-vb-tint-white = Branco
+# Context: Virtual Boy picture color: three colors on dark blue, one for each brightness level. Room: ~28 characters.
+option-vb-tint-blue-pink-yellow = Azul, rosa e amarelo
+# Context: Virtual Boy picture color: three colors on dark green, one for each brightness level. Room: ~28 characters.
+option-vb-tint-green-orange-cream = Verde, laranja e creme
+# Context: Virtual Boy picture color: three colors on dark purple, one for each brightness level. Room: ~28 characters.
+option-vb-tint-purple-teal-gold = Roxo, turquesa e dourado
+# Context: Virtual Boy picture color: from dark to light blue, by brightness. Room: ~28 characters.
+option-vb-tint-shades-blue = Tons de azul
+# Context: Virtual Boy picture color: from dark to light green, by brightness. Room: ~28 characters.
+option-vb-tint-shades-green = Tons de verde
+# Context: Virtual Boy picture color: from dark to light amber, by brightness. Room: ~28 characters.
+option-vb-tint-shades-amber = Tons de âmbar
+# Context: Virtual Boy setting, on or off: the emulator colors the parts of the picture; the console itself shows one color. Room: ~28 characters.
+option-vb-auto-colour = Cores automáticas
+    .help = Colore a imagem por partes: os fundos pela distância e os personagens pela paleta que o jogo dá a eles. O console em si só mostra uma cor.
+# Context: Virtual Boy setting, on or off: use the player's color pack file, made for the VBoyColor project, for the running game. Room: ~28 characters.
+option-vb-packs = Pacote de cores
+    .help = Colore o jogo com o seu pacote do VBoyColor (.vbcp). Coloque o arquivo na pasta de pacotes ou ao lado do jogo, com o mesmo nome. As partes sem cor no pacote mantêm a paleta escolhida ou recebem cores automáticas.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is not a pack of a known version; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unknown = Pacote de cores { $file } não usado: esta versão não consegue ler esse arquivo.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is too large; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-too-large = Pacote de cores { $file } não usado: o arquivo é grande demais.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is damaged; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-damaged = Pacote de cores { $file } não usado: o arquivo está danificado.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because it was made for another game; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-other-game = Pacote de cores { $file } não usado: ele é de outro jogo.
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file cannot be read, and $reason says why; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unreadable = Pacote de cores { $file } não usado: { $reason }
 
 ## The debugger.
 
@@ -82,3 +110,33 @@ debug-vb-mode-h-bias = Linhas movidas
 debug-vb-mode-affine = Afim
 # Context: Virtual Boy debugger, video chip page, kind of a layer: group $number of the objects, 0 to 3. Room: ~16 characters.
 debug-vb-mode-group = Objetos { $number }
+# Context: Virtual Boy debugger, tab for the sound chip (VSU). Room: ~16 characters.
+debug-vb-sound = Chip de som
+# Context: Virtual Boy debugger, sound chip page, shown when there is no data yet. Room: a line.
+debug-vb-sound-none = O chip de som não está disponível neste ponto.
+# Context: Virtual Boy debugger, sound chip page, heading over the six channels table. Room: ~24 characters.
+debug-vb-sound-channels = Canais
+# Context: Virtual Boy debugger, sound chip page, heading over channel 5 sweep and modulation. Room: ~28 characters.
+debug-vb-sound-sweep = Varredura e modulação (S5)
+# Context: Virtual Boy debugger, sound chip page, heading over channel 6 noise generator. Room: ~24 characters.
+debug-vb-sound-noise = Ruído (S6)
+# Context: Virtual Boy debugger, sound chip page, heading over the five wave tables. Room: ~24 characters.
+debug-vb-sound-waves = Tabelas de onda
+# Context: Virtual Boy debugger, sound chip page, heading over the modulation table. Room: ~24 characters.
+debug-vb-sound-modulation = Tabela de modulação
+# Context: Virtual Boy debugger, tab for the board hardware (timer, controller port, link port). Room: ~16 characters.
+debug-vb-hardware = Hardware
+# Context: Virtual Boy debugger, hardware page, shown when there is no data yet. Room: a line.
+debug-vb-hardware-none = O hardware da placa não está disponível neste ponto.
+# Context: Virtual Boy debugger, hardware page, heading over interrupt request lines. Room: ~24 characters.
+debug-vb-hw-interrupts = Interrupções
+# Context: Virtual Boy debugger, hardware page, heading over the hardware timer. Room: ~24 characters.
+debug-vb-hw-timer = Temporizador
+# Context: Virtual Boy debugger, hardware page, heading over the game pad port. Room: ~24 characters.
+debug-vb-hw-pad = Controle
+# Context: Virtual Boy debugger, hardware page, checkbox toggling the controller low-battery flag. Room: ~32 characters.
+debug-vb-low-battery = Sinal de bateria fraca
+# Context: Virtual Boy debugger, hardware page, heading over the link port. Room: ~24 characters.
+debug-vb-hw-link = Porta de conexão
+# Context: Virtual Boy debugger, hardware page, heading over cartridge wait control. Room: ~24 characters.
+debug-vb-hw-wait = Controle de espera

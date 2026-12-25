@@ -40,7 +40,7 @@ use top_core::{
         },
     },
 };
-use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, ClockSource, resolve};
+use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, ClockOrigin, ClockSource, resolve};
 
 use crate::NgpSession;
 
@@ -52,29 +52,28 @@ const CLOCK_ROLE: &str = "console";
 pub(crate) fn boot_clock(
     choice: ClockChoice,
     retained: Option<(u64, &mut ConsoleProfile)>,
-) -> Inputs {
+) -> (Inputs, ClockOrigin) {
     // The anchor 0 says that no clock was saved (behaviour 4).
     let kept = retained
         .as_ref()
         .filter(|(anchor, _)| *anchor != 0)
         .map(|(anchor, _)| (CLOCK_ROLE, Some(*anchor)));
-    // The player is told of a notice with step 10 of ADR-0069.
-    let Ok((start, _)) = resolve(choice, kept.as_slice()) else {
+    let Ok((start, notices)) = resolve(choice, kept.as_slice()) else {
         unreachable!("there is one role")
     };
+    let origin = ClockOrigin::of(&start, &notices, CLOCK_ROLE);
     let now = calendar(start.now);
     if start.source != ClockSource::Host {
-        return Inputs::fixed(now);
+        return (Inputs::fixed(now), origin);
     }
-    let away = start.away(CLOCK_ROLE);
-    if let (None, Some((_, profile))) = (away, retained) {
+    if let (None, Some((_, profile))) = (origin.away, retained) {
         profile.rtc = Backup {
             fields: now,
             phase: 0,
             ..profile.rtc
         };
     }
-    Inputs::host(now, away.unwrap_or(0))
+    (Inputs::host(now, origin.away.unwrap_or(0)), origin)
 }
 
 /// What a session writes of the clock.
@@ -129,6 +128,8 @@ pub struct NgpStart {
     /// `None` starts the cartridge from its pristine base.
     pub flash: Option<FlashSave>,
     pub saves: NgpSaves,
+    /// How the clock starts, for the player.
+    pub clock: ClockOrigin,
     pub warnings: Vec<Warning>,
 }
 
@@ -215,7 +216,7 @@ fn open_with(
             loaded.expected.cart,
         )?),
     };
-    let inputs = boot_clock(
+    let (inputs, origin) = boot_clock(
         clock,
         retained
             .as_mut()
@@ -248,6 +249,7 @@ fn open_with(
             model,
             clock: saved_clock,
         },
+        clock: origin,
         warnings: loaded.warnings.clone(),
     })
 }
@@ -356,6 +358,17 @@ impl NgpSaves {
             return Confirmed::Skipped;
         }
         Confirmed::Cut(self.writer.confirm(cut, self.capture(system, utc)))
+    }
+
+    /// After a rewind inside one launch, stay attached, drop any stale queued
+    /// future image, and queue the restored cut's images immediately if they
+    /// differ from the latest in-flight or durable image.
+    pub fn confirm_restored(&mut self, system: &System<Ngp>, utc: u64) -> Confirmed {
+        self.follow_clock(system, utc);
+        let cut = system.cut().edge;
+        self.writer.observe(cut, system.ngp_shutdown_marker());
+        let capture = self.capture(system, utc);
+        Confirmed::Cut(self.writer.confirm_restored(cut, capture))
     }
 
     /// Close the console from the frontend at the next accepted cut: fence

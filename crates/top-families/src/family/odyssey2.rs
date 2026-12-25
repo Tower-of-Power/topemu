@@ -3,7 +3,7 @@
 //! Odyssey (ADR-0048). Their dumps have no signature, so only the `.o2` name or
 //! the player's choice selects the family.
 
-use crate::{Colour, FamilyDecl, SystemDecl};
+use crate::{Claims, Colour, FamilyDecl, SystemDecl};
 
 pub const SYSTEM: SystemDecl = SystemDecl {
     key: "magnavox.odyssey2",
@@ -17,5 +17,10 @@ pub const SYSTEM: SystemDecl = SystemDecl {
 pub const FAMILY: FamilyDecl = FamilyDecl {
     key: "odyssey2",
     label: "Odyssey² / Videopac",
+    // A dump is program code from its first byte: there is no mark.
+    claims: Claims {
+        extensions: &["o2"],
+        ..Claims::BASE
+    },
     ..FamilyDecl::BASE
 };

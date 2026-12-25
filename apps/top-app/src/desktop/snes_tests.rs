@@ -116,7 +116,12 @@ fn snes_settings_live_port_swaps_and_next_start_machine_settings() {
 
     let mut app = desktop(&scratch.0.join("config"));
     let schema = app.options.for_system(System::Snes).schema();
-    for load_key in [SNES_REGION_KEY, SNES_BOARD_KEY, SNES_IPL_KEY] {
+    for load_key in [
+        SNES_REGION_KEY,
+        SNES_BOARD_KEY,
+        SNES_IPL_KEY,
+        top_runtime::snes::SNES_RTC_KEY,
+    ] {
         let def = schema
             .iter()
             .find(|def| def.key == load_key)

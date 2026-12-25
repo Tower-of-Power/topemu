@@ -11,8 +11,10 @@
 //!    processor at the start of the step and the record of the step.
 //! 3. **Derived.** The next wake of the board and the next end of a line are not
 //!    saved. They follow from the devices.
-//! 4. **Media.** A state with a floppy in the drive needs the same floppy there,
-//!    and one with an empty drive needs an empty one. The rules are in
+//! 4. **Media.** A state file with a floppy in the drive needs the same floppy
+//!    there, and one with an empty drive needs an empty one, checked in
+//!    [`FileMachine::admits_file`]. [`Stateful::validate_attachments`] checks
+//!    only that the drive parts fit the state. The rules are in
 //!    [`disk`](crate::disk).
 
 use sha2::{Digest, Sha256};
@@ -203,6 +205,9 @@ struct PadScalars {
     #[id(1)]
     output: u8,
 }
+
+/// Why a state file is refused that was saved with another floppy in the drive.
+pub const OTHER_FLOPPY: &str = "Floppy";
 
 /// Every scalar of the machine, one instance per unit.
 #[derive(Clone, Copy, Pod)]
@@ -496,7 +501,7 @@ impl Stateful for Machine {
     }
 
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        require(self.board.disk.takes(&s.floppy, &s.disk))
+        require(self.board.disk.fits(&s.floppy, &s.disk))
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
@@ -565,6 +570,14 @@ impl FileMachine for Machine {
         }
         instances!(visit);
         Ok(())
+    }
+
+    fn admits_file(&self, s: &Scalars) -> Result<(), StateError> {
+        if self.board.disk.same_tag(&s.disk) {
+            Ok(())
+        } else {
+            Err(StateError::IncompatibleOption(OTHER_FLOPPY))
+        }
     }
 }
 

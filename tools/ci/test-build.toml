@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+# Cargo configuration of the test build in .github/workflows/ci.yml, passed with
+# `--config`. It is not in Cargo.toml because there it would apply to every build.
+#
+# The interface tests spend most of their time in the software renderer of
+# top-gfx. The crate is small and changes rarely, so it mostly comes from the
+# cache. Its debug assertions and overflow checks stay on.
+[profile.dev.package.top-gfx]
+opt-level = 2

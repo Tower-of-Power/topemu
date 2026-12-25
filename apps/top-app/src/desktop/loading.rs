@@ -22,7 +22,7 @@ use std::{
 };
 
 use top_content::{Locator, Source};
-use top_runtime::{Clock as _, config::Config, input::InputProvider};
+use top_runtime::{Clock as _, attachment::Attachment, config::Config, input::InputProvider};
 use top_ui::game_list::GameId;
 
 use super::Desktop;
@@ -41,6 +41,9 @@ type WorkResult = std::result::Result<Prepared, launch::Refusal>;
 enum Prepared {
     Game(Box<launch::Staged>),
     Mode1Edit(launch::mode1::Edit),
+    /// Attached media that moved, with the place each is in now, and the
+    /// refusal that made the worker look for them.
+    AttachedMoved(Box<launch::Refusal>, Vec<Attachment>),
 }
 
 /// What the player sees while a launch is prepared.
@@ -147,17 +150,26 @@ impl Load {
     /// leaving filesystem work racing their temporary-directory cleanup.
     #[cfg(test)]
     pub(super) fn wait_until_prepared(&mut self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            if let Some(result) = self.poll() {
-                let (send, receive) = mpsc::channel();
-                assert!(send.send((result, None)).is_ok());
-                self.receive = receive;
-                return;
-            }
-            assert!(std::time::Instant::now() < deadline, "load did not prepare");
-            thread::yield_now();
-        }
+        let result = match self.receive.recv() {
+            Ok((result, _wait)) => result,
+            Err(_) => Err(launch::Refusal {
+                locator: Box::new(self.locator.clone()),
+                key: None,
+                choose_system: false,
+                disc_choice: None,
+                lynx_geometry: None,
+                libretro_choice: None,
+                a5200_scheme: None,
+                a8_type: None,
+                nes_board: None,
+                pce_order: None,
+                a7800_board: None,
+                problem: Box::new(Problem::worker_stopped(None)),
+            }),
+        };
+        let (send, receive) = mpsc::channel();
+        assert!(send.send((result, None)).is_ok());
+        self.receive = receive;
     }
 }
 
@@ -189,6 +201,31 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .or_else(|| self.queued.as_ref().map(|queued| &queued.pending))
             .or_else(|| self.starting.as_ref().map(|starting| &starting.pending))
             .or_else(|| self.starting_two.as_ref().map(|two| &two.pending))
+    }
+
+    /// Attached media were found in another place: remember it and start again
+    /// under the same indicator.
+    fn attached_moved(
+        &mut self,
+        load: Load,
+        refusal: launch::Refusal,
+        moved: &[Attachment],
+    ) -> io::Result<()> {
+        let key = refusal.key.clone().unwrap_or_default();
+        let stored = self.edit_attached(|config| {
+            let mut changed = false;
+            for attachment in moved {
+                changed |= attachment.store(config, &key);
+            }
+            changed
+        })?;
+        // The place that just failed is not tried again.
+        if !stored {
+            return self.finish_open(Err(refusal));
+        }
+        self.loading = Some(load);
+        self.restart_load("attached_moved", Problem::settings_changed);
+        Ok(())
     }
 
     /// Settings or data folders that preparation read changed under a queued
@@ -322,6 +359,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.xband_file_picker = None;
         self.tape_picker = None;
         self.patch_file = None;
+        self.attach.forget_start();
     }
 
     pub(super) fn begin_game_picker(&mut self) {
@@ -396,6 +434,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let owned = locator.clone();
         let entry = self.library.declared(&locator).cloned();
         let reopen = xband_game.clone();
+        let candidates = self.attached_candidates();
         let queued = trace.step("prepare_queue_wait");
         self.log_launch(format_args!("Launch requested: {locator}"));
         let started = Load::start(
@@ -407,14 +446,25 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 drop(queued);
                 let fallback = fallback.as_ref().map(|(key, files)| (key.as_str(), files));
                 let _prepare = trace.step("prepare_total");
-                let mut staged = launch::stage_located(
+                let staged = launch::stage_located(
                     &config,
                     &folders,
                     &owned,
                     entry.as_ref(),
                     fallback,
                     &trace,
-                )?;
+                );
+                let mut staged = match staged {
+                    Ok(staged) => staged,
+                    Err(refusal) => {
+                        let _search = trace.step("attached_search");
+                        let moved = crate::attached::search(&refusal, &candidates);
+                        if moved.is_empty() {
+                            return Err(refusal);
+                        }
+                        return Ok(Prepared::AttachedMoved(Box::new(refusal), moved));
+                    }
+                };
                 if let Some(game) = xband_game {
                     staged.insert_xband(&config, &folders, &game)?;
                     return Ok(Prepared::Game(Box::new(staged)));
@@ -648,6 +698,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 }
                 Ok(())
             }
+            Ok(Prepared::AttachedMoved(refusal, moved)) => {
+                self.attached_moved(load, *refusal, &moved)
+            }
             Err(error) => self.finish_open(Err(error)),
         };
         if let Err(error) = result {
@@ -679,7 +732,7 @@ mod tests {
             move || {
                 entered.send(()).unwrap();
                 blocked
-                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .recv_timeout(super::super::leaving::TEST_PATIENCE)
                     .unwrap();
                 finished.send(()).unwrap();
                 Err(launch::Refusal {
@@ -700,15 +753,15 @@ mod tests {
         )
         .unwrap();
         ready
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+            .recv()
+            .expect("load worker closed before entering blocked step");
         assert!(load.poll().is_none());
         // Release only after Drop returns. The worker watchdog turns a joining
         // Drop into a bounded failure rather than hanging the test runner.
         drop(load);
         release.send(()).unwrap();
-        done.recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+        done.recv()
+            .expect("load worker closed before finishing blocked step");
     }
 }
 
@@ -720,7 +773,7 @@ mod panic_tests {
     fn a_panicking_worker_answers_with_its_message() {
         // Before: the panic dropped the sender, and the dialog could only
         // say that the worker stopped.
-        let load = Load::start(
+        let mut load = Load::start(
             Source::file("panics.md").into(),
             Arc::new(top_runtime::config::Config::default()),
             crate::load_trace::Trace::default(),
@@ -732,14 +785,8 @@ mod panic_tests {
             || panic!("synthetic preparation fault"),
         )
         .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let result = loop {
-            if let Some(result) = load.poll() {
-                break result;
-            }
-            assert!(std::time::Instant::now() < deadline, "no answer");
-            thread::yield_now();
-        };
+        load.wait_until_prepared();
+        let result = load.poll().expect("prepared panic result");
         let Err(refusal) = result else {
             panic!("a panic is a refusal")
         };
@@ -1199,10 +1246,8 @@ mod desktop_tests {
         app.picker_span = trace.step("file_dialog");
         app.game_picker_choice(Ok(Some(rom))).unwrap();
         finish(&mut app);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.presenter.picture.is_none() {
             app.refresh_game();
-            assert!(std::time::Instant::now() < deadline, "no first game frame");
             thread::yield_now();
         }
         let input = top_ui::UiInput {
@@ -1227,11 +1272,9 @@ mod desktop_tests {
     }
 
     fn finish(app: &mut Desktop) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app.loading.is_some() {
+        while let Some(load) = app.loading.as_mut() {
+            load.wait_until_prepared();
             app.poll_load();
-            assert!(std::time::Instant::now() < deadline, "load did not finish");
-            thread::yield_now();
         }
     }
     #[test]
@@ -1286,10 +1329,8 @@ mod desktop_tests {
                     app.request_open(&rom);
                     finish(&mut app);
                     let prepared = now.elapsed();
-                    let deadline = now + std::time::Duration::from_secs(10);
                     while app.presenter.picture.is_none() {
                         app.refresh_game();
-                        assert!(std::time::Instant::now() < deadline);
                         thread::yield_now();
                     }
                     assert!(

@@ -2934,6 +2934,17 @@ impl System<MdCd> {
             .with_auxiliary(|m| m.md.take_video_hack_firings_at())
     }
 
+    /// Whether the main program looked for a 32X in the last run with video
+    /// sinks: it read the identification at `$A130EC-$A130EF`, or it is stuck
+    /// on the adapter control register at `$A15100` (single-source decode,
+    /// `crates/top-md/src/decode.rs`). A Mega CD has no adapter, so this is
+    /// evidence for the host about the program and not machine state.
+    #[must_use]
+    pub fn take_x32_sought(&mut self) -> bool {
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.md.take_x32_sought())
+    }
+
     #[must_use]
     pub fn video_hacks(&self) -> crate::VideoHacks {
         self.machine().md.video_hacks_at()

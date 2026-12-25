@@ -1143,7 +1143,11 @@ impl CoreSession for NativeSession<S32xCd> {
         if kind != ResetKind::Soft {
             return Err(EventError::Unsupported);
         }
-        self.system.submit_soft_reset().map_err(event_error)
+        self.system.submit_soft_reset().map_err(event_error)?;
+        if let Some(debug) = &mut self.staging.debugger {
+            debug.clear_search();
+        }
+        Ok(())
     }
 
     fn integrity(&self) -> IntegrityReport {
@@ -2011,5 +2015,102 @@ mod tests {
             mode.enter_integrity_claim(IntegrityClaim::Hardcore),
             Err(DebugError::IntegrityRequiresColdBoot)
         );
+    }
+
+    #[test]
+    fn x32cd_memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
+        use top_host_api::{
+            DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+            MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+        };
+
+        fn check_cleared(
+            s: &mut NativeSession<S32xCd>,
+            request: MemorySearchRequest,
+            action: impl FnOnce(&mut NativeSession<S32xCd>),
+        ) {
+            s.attach_x32cd_debugger()
+                .unwrap()
+                .memory_search_start(request)
+                .unwrap();
+            action(s);
+            assert_eq!(
+                s.attach_x32cd_debugger().unwrap().memory_search_page(0, 1),
+                Err(DebugError::Unavailable)
+            );
+        }
+
+        // MOVE.B #$2A,$FF0007.L; BRA.S *
+        let mut session = exact(&[0x13, 0xfc, 0x00, 0x2a, 0x00, 0xff, 0x00, 0x07, 0x60, 0xfe]);
+        let probe = session.attach_x32cd_debugger().unwrap();
+        assert_eq!(
+            probe.searchable_spaces(),
+            [
+                crate::WORD_RAM_SPACE,
+                debug::WORK_RAM_SPACE,
+                debug::Z80_RAM_SPACE,
+                debug::SDRAM_SPACE,
+                debug::PRG_RAM_SPACE,
+                debug::CD_BRAM_SPACE,
+            ]
+        );
+        assert!(probe.editable_spaces().is_empty());
+        for space in probe.searchable_spaces() {
+            let mut byte = [0];
+            probe.peek(space, 0, &mut byte).unwrap();
+        }
+        assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
+        let request = MemorySearchRequest {
+            space: debug::WORK_RAM_SPACE,
+            address: 0,
+            len: 0x10,
+            format: MemorySearchFormat {
+                width: MemorySearchWidth::Byte,
+                endian: MemorySearchEndian::Big,
+                signedness: MemorySearchSignedness::Unsigned,
+            },
+            initial: MemorySearchInitial::Unknown,
+        };
+        let bad = MemorySearchRequest {
+            space: crate::M68K_SPACE,
+            ..request
+        };
+        assert_eq!(
+            probe.memory_search_start(bad),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(probe.memory_search_start(request).unwrap().total, 16);
+        assert!(!probe.armed());
+
+        assert_eq!(debug_frame(&mut session), HostOutcome::FrameDone);
+        let probe = session.attach_x32cd_debugger().unwrap();
+        let refined = probe
+            .memory_search_refine(MemorySearchRefinement::Changed)
+            .unwrap();
+        assert_eq!(refined.total, 1);
+        let page = probe.memory_search_page(0, 8).unwrap();
+        assert_eq!((page.rows[0].address, page.rows[0].value), (7, 0x2a));
+        assert_eq!(
+            probe.freeze_memory_search_result(&refined.revision, 7),
+            Err(DebugError::Unsupported)
+        );
+        probe.memory_search_clear().unwrap();
+        assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
+
+        assert_eq!(debug_frame(&mut session), HostOutcome::FrameDone);
+        let slot = session.save_slot("search").unwrap();
+        check_cleared(&mut session, request, |s| s.load_slot(&slot).unwrap());
+        assert!(session.configure_rewind(64 << 20, 10));
+        assert_eq!(debug_frame(&mut session), HostOutcome::FrameDone);
+        session.capture_rewind().unwrap().unwrap();
+        assert_eq!(debug_frame(&mut session), HostOutcome::FrameDone);
+        check_cleared(&mut session, request, |s| s.rewind(1).unwrap());
+        check_cleared(&mut session, request, |s| {
+            s.set_integrity_mode(true);
+            assert!(s.probe().is_none());
+            assert_eq!(Probe::memory_search_page(s, 0, 1), Err(DebugError::Refused));
+            s.set_integrity_mode(false);
+        });
+        check_cleared(&mut session, request, |s| s.reset(ResetKind::Soft).unwrap());
     }
 }

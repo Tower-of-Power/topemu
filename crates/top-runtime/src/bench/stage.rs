@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The bench thread: commands, pacing, sound and publication around the turns.
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     io,
     num::NonZeroU64,
@@ -12,6 +13,7 @@ use std::{
 use top_host_api::{
     DebugError, EventError, HostEvent, HostEventKind, Probe, Ratio, RuleId, StateError, StepUnit,
     StopReason,
+    clock::{CivilTime, ClockAct, ClockReading, ClockValue},
 };
 use top_session::GuardError;
 use top_workbench::{
@@ -26,7 +28,7 @@ use super::{
 };
 use crate::{
     AudioFamily, AudioMonitor, Balance, Clock, Command, CommandError, ConsoleOff, Discontinuity,
-    Event, FastForwardSpeed, Message, PacingMode, Reply,
+    Event, FastForwardSpeed, Message, PacingMode, Reply, RewindState,
     audio::{Audio, Mixer},
     events::EventCloser,
     pacing::{Pacer, SpeedMeter},
@@ -128,6 +130,8 @@ pub(super) struct Stage<'a> {
     /// Built at power-on.
     mixer: Option<Mixer>,
     balance: Balance,
+    /// See [`BenchCommand::SetSameClock`].
+    same_clock: bool,
     record: bool,
     /// See [`BenchOptions::early_starts`].
     early_starts: bool,
@@ -181,6 +185,7 @@ impl<'a> Stage<'a> {
             audio,
             mixer: None,
             balance: options.balance,
+            same_clock: false,
             record: options.record,
             early_starts: options.early_starts,
             paused: true,
@@ -194,7 +199,7 @@ impl<'a> Stage<'a> {
             edge: 0,
             deadline: None,
             slips: 0,
-            history: History::new(options.rewind_seconds),
+            history: History::new(options.rewind_seconds, options.rewind_bytes),
             rewinding: false,
             identity: None,
         };
@@ -535,6 +540,7 @@ impl<'a> Stage<'a> {
             stations,
             mixer,
             history,
+            clock,
             ..
         } = self
         else {
@@ -590,7 +596,7 @@ impl<'a> Stage<'a> {
             drop(bench.take_log());
         }
         let at = bench.next_turn().map_or(0, |(_, at)| nanoseconds(at));
-        let failures = history.record(bench, &members, at);
+        let failures = history.record(bench, &members, at, *clock);
         self.report_captures(failures);
         self.report_refused(report.refused);
         match report.end {
@@ -768,7 +774,7 @@ impl<'a> Stage<'a> {
         }
         if let Some(bench) = &mut self.machines.bench {
             let at = bench.next_turn().map_or(0, |(_, at)| nanoseconds(at));
-            let failures = self.history.restart(bench, at);
+            let failures = self.history.restart(bench, at, self.clock);
             self.report_captures(failures);
         }
     }
@@ -818,13 +824,14 @@ impl<'a> Stage<'a> {
     }
 
     fn rewind_tick(&mut self, now: Duration) {
-        let at = self.edge.saturating_sub(REWIND_TICK);
-        if self.go_back(at).is_err() {
+        let from = self.edge;
+        if self.go_back(from.saturating_sub(REWIND_TICK)).is_err() {
             self.rewinding = false;
             self.pause(false);
             return;
         }
-        let tick = Duration::from_nanos(REWIND_TICK);
+        // Spaced cuts are further apart than a tick. The speed stays the same.
+        let tick = Duration::from_nanos(from.saturating_sub(self.edge).max(REWIND_TICK));
         let due = self.deadline.unwrap_or(now).saturating_add(tick);
         self.deadline = Some(if due > now { due } else { now + tick });
     }
@@ -1057,13 +1064,15 @@ impl<'a> Stage<'a> {
             | BenchCommand::Route { .. }
             | BenchCommand::RewindHold(true)
             | BenchCommand::StepBack
+            | BenchCommand::SetSameClock(Some(_))
             | BenchCommand::Save
             | BenchCommand::Load(_) => true,
             BenchCommand::Pause
             | BenchCommand::FastForward(_)
             | BenchCommand::RewindHold(false)
-            | BenchCommand::SetRewindSeconds(_)
+            | BenchCommand::SetRewind { .. }
             | BenchCommand::SetBalance(_)
+            | BenchCommand::SetSameClock(None)
             | BenchCommand::SetEarlyStarts(_)
             | BenchCommand::SetAudioBufferTarget(_)
             | BenchCommand::TakeLog => false,
@@ -1112,8 +1121,8 @@ impl<'a> Stage<'a> {
                 self.step_back()?;
                 return Ok(BenchReply::Done);
             }
-            BenchCommand::SetRewindSeconds(seconds) => {
-                self.history.set_seconds(seconds);
+            BenchCommand::SetRewind { seconds, bytes } => {
+                self.history.configure(seconds, bytes);
                 self.restart_history();
                 return Ok(BenchReply::Done);
             }
@@ -1122,6 +1131,13 @@ impl<'a> Stage<'a> {
                 if let Some(mixer) = &mut self.mixer {
                     mixer.set_balance(balance);
                 }
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::SetSameClock(date) => {
+                if let Some(date) = date {
+                    self.set_clocks(date)?;
+                }
+                self.same_clock = date.is_some();
                 return Ok(BenchReply::Done);
             }
             BenchCommand::SetEarlyStarts(on) => {
@@ -1151,6 +1167,83 @@ impl<'a> Stage<'a> {
         self.bench()?;
         self.change(change).map_err(BenchCommandError::Bench)?;
         Ok(BenchReply::Done)
+    }
+
+    /// How many machines have a clock that shows a date.
+    fn dated(&mut self) -> usize {
+        let dated = |clock: &ClockReading| matches!(clock.value, ClockValue::Date(_));
+        self.seats()
+            .filter(|&seat| {
+                let machine = self.machines.get(seat);
+                machine.is_some_and(|machine| machine.session.clock_readings().iter().any(dated))
+            })
+            .count()
+    }
+
+    fn set_clocks(&mut self, date: CivilTime) -> Result<(), BenchCommandError> {
+        self.bench()?;
+        self.clocks_free()?;
+        if self.dated() < 2 {
+            return Err(BenchCommandError::NoClocks);
+        }
+        self.change_clocks(ClockAct::Set(date), None)
+    }
+
+    /// Refuse a change that is for every clock while it could not reach one.
+    fn clocks_free(&mut self) -> Result<(), BenchCommandError> {
+        let held = self
+            .seats()
+            .find(|&seat| self.machines.held(seat) && self.machines.get(seat).is_some());
+        let refusal = match self.status() {
+            BenchStatus::Interrupted(_) => Some(BenchError::MidTurn),
+            _ if self.early() => Some(BenchError::MidTurn),
+            _ => held.map(BenchError::Held),
+        };
+        refusal.map_or(Ok(()), |error| Err(BenchCommandError::Bench(error)))
+    }
+
+    /// Hand a change to the clocks of all machines but one, each at the paths of
+    /// its own machine. A clock that only counts is not set to a date. After a
+    /// refusal the clocks differ, so they stop sharing their changes. The
+    /// machines behind the one that refused still get this one.
+    fn change_clocks(
+        &mut self,
+        act: ClockAct,
+        but: Option<SeatIndex>,
+    ) -> Result<(), BenchCommandError> {
+        let mut result = Ok(());
+        for seat in self.seats().filter(|&seat| Some(seat) != but) {
+            let Some(machine) = self.machines.get(seat) else {
+                continue;
+            };
+            // One event reaches every clock at a path.
+            let mut paths = Vec::new();
+            for clock in machine.session.clock_readings() {
+                let takes = !matches!(
+                    (act, clock.value),
+                    (ClockAct::Set(_), ClockValue::Counter(_))
+                );
+                if takes && !paths.contains(&clock.path) {
+                    paths.push(clock.path);
+                }
+            }
+            for path in paths {
+                let kind = HostEventKind::Clock { path, act };
+                let refusal = match self.bench()?.admit(seat, HostEvent { at: None, kind }) {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(refusal)) => match refusal.reason {
+                        RefusalReason::Event(error) => BenchCommandError::Clock(seat, error),
+                        RefusalReason::NotDue => {
+                            BenchCommandError::Clock(seat, EventError::Refused)
+                        }
+                    },
+                    Err(error) => BenchCommandError::Bench(error),
+                };
+                self.same_clock = false;
+                result = result.and(Err(refusal));
+            }
+        }
+        result
     }
 
     fn bench(&mut self) -> Result<&mut Bench<FieldSeat>, BenchCommandError> {
@@ -1378,6 +1471,10 @@ impl<'a> Stage<'a> {
                 .map_err(|_| CommandError::Input(EventError::Refused))?,
             Command::RunField => self.run_field(seat)?,
             Command::Input(event) => self.seat_input(seat, event)?,
+            Command::ReadClocks => {
+                let machine = self.machines.get(seat).ok_or_else(unsupported)?;
+                return Ok(Reply::Clocks(machine.session.clock_readings()));
+            }
             Command::Save { label } => {
                 let machine = self.machines.get(seat).ok_or_else(unsupported)?;
                 let session = &mut *machine.session;
@@ -1403,10 +1500,6 @@ impl<'a> Stage<'a> {
                 self.controls
                     .update(index, |input| input.console_action(action));
             }
-            Command::A5200Keypad { port, keys } => {
-                self.controls
-                    .update(index, |input| input.set_a5200_keys(port, keys));
-            }
             Command::JagKeypad { port, keys } => {
                 self.controls
                     .update(index, |input| input.set_jag_keys(port, keys));
@@ -1426,10 +1519,6 @@ impl<'a> Stage<'a> {
             } => {
                 self.controls
                     .update(index, |input| input.set_control(path, control, value));
-            }
-            Command::A5200Sticks(sticks) => {
-                self.controls
-                    .update(index, |input| input.set_a5200_sticks(sticks));
             }
             Command::SetMasterVolume(volume) => self.audio.set_volume(volume),
             Command::SetAudioBufferTarget(target) => self.audio.set_buffer_target(target),
@@ -1548,6 +1637,13 @@ impl<'a> Stage<'a> {
                     _ => refused(),
                 });
         }
+        let shared = match event.kind {
+            HostEventKind::Clock { act, .. } if self.same_clock => Some(act),
+            _ => None,
+        };
+        if shared.is_some() {
+            self.clocks_free().map_err(|_| refused())?;
+        }
         let option = matches!(event.kind, HostEventKind::Option { .. });
         let bench = self.machines.bench.as_mut().ok_or_else(refused)?;
         match bench.admit(seat, event) {
@@ -1557,6 +1653,15 @@ impl<'a> Stage<'a> {
                 ..
             })) => return Err(CommandError::Input(error)),
             Ok(Err(_)) | Err(_) => return Err(refused()),
+        }
+        if let Some(act) = shared {
+            // This machine has made the change, whatever another one says.
+            match self.change_clocks(act, Some(seat)) {
+                Err(BenchCommandError::Clock(other, _)) => {
+                    self.notify(BenchNotice::ClocksApart(other));
+                }
+                result => result.map_err(|_| refused())?,
+            }
         }
         if option && let Some(machine) = self.machines.get(seat) {
             // The option may have changed the view or a device in a port.
@@ -1571,6 +1676,11 @@ impl<'a> Stage<'a> {
 
     fn seat_load(&mut self, seat: SeatIndex, bytes: Vec<u8>) -> Result<(), CommandError> {
         let refused = |error| CommandError::Load(GuardError::Load(error));
+        let unpacked = match crate::slot::open(&bytes).map_err(refused)? {
+            Cow::Owned(slot) => Some(slot),
+            Cow::Borrowed(_) => None,
+        };
+        let bytes = unpacked.unwrap_or(bytes);
         // The log of the bench owns the session's file, so it is copied out of
         // its envelope once per load. The driver has no such log and borrows it.
         let file = top_session::slot_file(&bytes).map_err(refused)?;
@@ -1621,12 +1731,20 @@ impl<'a> Stage<'a> {
             port.shown.audio = audio;
             port.shown.rewinding = self.rewinding;
             port.shown.rewind_fields = rewind.unwrap_or(0);
+            port.shown.rewind_spacing = self.history.spacing();
+            port.shown.rewind_state = if self.history.stopped_for_time() {
+                RewindState::StoppedForTime
+            } else {
+                RewindState::Off
+            };
             port.shown.pacing = if self.fast_forward == Some(FastForwardSpeed::Unlimited) {
                 PacingMode::Unpaced
             } else {
                 PacingMode::Timer
             };
             if let Some(machine) = machine {
+                let levels = machine.session.core().levels().unwrap_or_default();
+                port.shown.rumble = self.controls.rumble(usize::from(seat.0), levels);
                 port.publish(machine);
             }
         }
@@ -1640,11 +1758,13 @@ impl<'a> Stage<'a> {
             fast_forward: self.fast_forward,
             identity: self.identity,
             rewind,
+            rewind_span: self.history.span(),
             rewinding: self.rewinding,
             speed: self.speed,
             deadline: self.deadline,
             slips: self.slips,
             balance: self.balance,
+            same_clock: (self.dated() > 1).then_some(self.same_clock),
             audio,
         };
         *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = state;

@@ -42,37 +42,79 @@ static PROBE: DeviceControls = DeviceControls {
     motors: &[],
 };
 
-struct Socket(DeviceInput);
+/// The place for a unit in the probe, and the one unit that fits.
+pub(super) const UNIT: DevicePath = DevicePath {
+    port: 0,
+    sockets: [1, 0, 0],
+};
+pub(super) const PACK: u32 = 7;
+
+/// The levels of the probe, its unit, and the pads when the machine has two
+/// ports.
+struct Socket(DeviceInput, u32, Option<Pads>);
+
+/// The first port takes the probe or a pad without a declaration, and the
+/// second port has such a pad.
+#[derive(Default)]
+struct Pads {
+    /// The first port has a pad now.
+    first: bool,
+}
+
+/// The ids of the devices of a machine with two ports.
+pub(super) const PROBE_ID: u32 = 1;
+pub(super) const PAD_ID: u32 = 2;
+
+impl Socket {
+    fn has_probe(&self) -> bool {
+        !self.2.as_ref().is_some_and(|pads| pads.first)
+    }
+}
 
 impl PortSet for Socket {
     fn devices(&self, _: u32) -> &[PortDevice] {
         &[]
     }
     fn device(&self, port: u32) -> Option<u32> {
-        (port == 0).then_some(1)
+        match port {
+            0 if self.has_probe() => Some(PROBE_ID),
+            0 | 1 => self.2.as_ref().map(|_| PAD_ID),
+            _ => None,
+        }
     }
-    fn set_device(&mut self, _: u32, _: u32) -> Result<(), ControlError> {
-        Err(ControlError::Unsupported)
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        match (&mut self.2, port, device) {
+            (Some(pads), 0, PROBE_ID | PAD_ID) => {
+                pads.first = device == PAD_ID;
+                Ok(())
+            }
+            _ => Err(ControlError::Unsupported),
+        }
     }
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
-        (path == PORT).then_some(&PROBE)
+        (path == PORT && self.has_probe()).then_some(&PROBE)
     }
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
-        (path == PORT).then_some(self.0)
+        (path == PORT && self.has_probe()).then_some(self.0)
+    }
+    fn socket_device(&self, path: DevicePath) -> Option<u32> {
+        (path == UNIT).then_some(self.1)
     }
 }
 
 /// The test pattern with a probe in its port. Its state depends on every
 /// sample and on the field in which it came.
-struct Lamp {
+pub(crate) struct Lamp {
     pattern: Pattern,
     socket: Socket,
     seen: Vec<(u64, u32, i32)>,
+    units: Vec<(u64, u32)>,
+    pads: Vec<(u64, u32, u16)>,
     pixels: Vec<u8>,
 }
 
 impl Lamp {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // Brighter to the right, with a white lamp in the middle.
         let level = |x: u32, y: u32| {
             if (36..44).contains(&x) && (36..44).contains(&y) {
@@ -84,12 +126,21 @@ impl Lamp {
         let places = (0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y)));
         Self {
             pattern: Pattern(TestPatternSession::new()),
-            socket: Socket(DeviceInput::default()),
+            socket: Socket(DeviceInput::default(), PACK, None),
             seen: Vec::new(),
+            units: Vec::new(),
+            pads: Vec::new(),
             pixels: places
                 .flat_map(|(x, y)| (level(x, y) * 0x01_0101).to_ne_bytes())
                 .collect(),
         }
+    }
+
+    /// The machine with a second port, whose pad declares nothing.
+    pub(super) fn with_pads() -> Self {
+        let mut lamp = Self::new();
+        lamp.socket.2 = Some(Pads::default());
+        lamp
     }
 }
 
@@ -106,7 +157,13 @@ impl RuntimeSession for Lamp {
     fn state_hash(&mut self) -> Result<u64, StateError> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
-        (self.pattern.state_hash()?, &self.seen).hash(&mut hash);
+        (
+            self.pattern.state_hash()?,
+            &self.seen,
+            &self.units,
+            &self.pads,
+        )
+            .hash(&mut hash);
         Ok(hash.finish())
     }
     fn replay_law(&mut self) -> Option<ReplayLaw> {
@@ -157,6 +214,21 @@ impl CoreSession for Lamp {
         None
     }
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Attach {
+            path: UNIT,
+            device: device @ (0 | PACK),
+        } = event.kind
+        {
+            self.socket.1 = device;
+            self.units.push((self.pattern.cut().edge, device));
+            return Ok(());
+        }
+        if let HostEventKind::Pad { port, buttons } = event.kind
+            && self.socket.device(port) == Some(PAD_ID)
+        {
+            self.pads.push((self.pattern.cut().edge, port, buttons));
+            return Ok(());
+        }
         let HostEventKind::Device { path, input } = event.kind else {
             return Err(EventError::Unsupported);
         };
@@ -275,4 +347,35 @@ fn measured_light_replays_in_another_window() {
     player.play(movie).unwrap();
     assert_eq!(player.paused_by(), REPRODUCED);
     assert_eq!(player.driver.session.state_hash().unwrap(), *end);
+}
+
+/// A click on a panel is input like a key: the movie holds the press and its
+/// end, and a playback without a panel does the same.
+#[test]
+fn a_press_on_a_panel_replays() {
+    let clock = VirtualClock::default();
+    let idle = || Some(sweep(0, 640, 480));
+    let mut rig = rig(&clock, Lamp::new(), idle());
+    rig.record();
+    rig.run(1);
+    rig.driver
+        .command(Command::SetControl {
+            path: PORT,
+            control: "trigger",
+            value: 1,
+        })
+        .unwrap();
+    rig.run(20);
+    let end = rig.driver.session.state_hash().unwrap();
+    let movie = rig.stop();
+    let mut player = super::rig(&clock, Lamp::new(), idle());
+    player.play(&movie).unwrap();
+    assert_eq!(player.paused_by(), REPRODUCED);
+    assert_eq!(player.driver.session.state_hash().unwrap(), end);
+
+    // Without the click, the same fields end elsewhere.
+    let mut other = super::rig(&clock, Lamp::new(), idle());
+    other.record();
+    other.run(21);
+    assert_ne!(other.driver.session.state_hash().unwrap(), end);
 }

@@ -1012,20 +1012,6 @@ option-a5200-port1-wico = Wico アナログスティック
 option-a5200-port1-masterplay = Masterplay とデジタルジョイスティック
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port1-none = なし
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
-option-a5200-port1-input = ポート 1 のジョイスティックを動かすもの
-    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-analog = アナログスティック
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-digital = 方向入力（オン/オフ）
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-mouse = マウス
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
-option-a5200-port1-deadzone = ポート 1 のデッドゾーン
-    .help = ゲームが反応するまでにスティックを倒す量です。
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port1-deadzone-0 = オフ
 # Context: Atari 5200 Controls tab: what is plugged into port 2. Room: ~28 characters.
 option-a5200-port2 = ポート 2 のコントローラー
     .help = 本体のこの端子に接続するものです。
@@ -1039,22 +1025,6 @@ option-a5200-port2-wico = Wico アナログスティック
 option-a5200-port2-masterplay = Masterplay とデジタルジョイスティック
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port2-none = なし
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
-option-a5200-port2-input = ポート 2 のジョイスティックを動かすもの
-    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-analog = アナログスティック
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-digital = 方向入力（オン/オフ）
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-mouse = マウス
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-right-stick = プレイヤー 1 の右スティック
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 2. Room: ~28 characters.
-option-a5200-port2-deadzone = ポート 2 のデッドゾーン
-    .help = ゲームが反応するまでにスティックを倒す量です。
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port2-deadzone-0 = オフ
 # Context: Atari 5200 Controls tab: what is plugged into port 3. Room: ~28 characters.
 option-a5200-port3 = ポート 3 のコントローラー
     .help = 本体のこの端子に接続するものです。
@@ -1068,20 +1038,6 @@ option-a5200-port3-wico = Wico アナログスティック
 option-a5200-port3-masterplay = Masterplay とデジタルジョイスティック
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port3-none = なし
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
-option-a5200-port3-input = ポート 3 のジョイスティックを動かすもの
-    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-analog = アナログスティック
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-digital = 方向入力（オン/オフ）
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-mouse = マウス
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
-option-a5200-port3-deadzone = ポート 3 のデッドゾーン
-    .help = ゲームが反応するまでにスティックを倒す量です。
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port3-deadzone-0 = オフ
 # Context: Atari 5200 Controls tab: what is plugged into port 4. Room: ~28 characters.
 option-a5200-port4 = ポート 4 のコントローラー
     .help = 本体のこの端子に接続するものです。
@@ -1095,20 +1051,6 @@ option-a5200-port4-wico = Wico アナログスティック
 option-a5200-port4-masterplay = Masterplay とデジタルジョイスティック
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port4-none = なし
-# Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
-option-a5200-port4-input = ポート 4 のジョイスティックを動かすもの
-    .help = ジョイスティックの操作方法です。キーボードや十字キーの方向はいつでも使えます。
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-analog = アナログスティック
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-digital = 方向入力（オン/オフ）
-# Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-mouse = マウス
-# Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
-option-a5200-port4-deadzone = ポート 4 のデッドゾーン
-    .help = ゲームが反応するまでにスティックを倒す量です。
-# Context: Dead zone choice: no dead zone. Room: ~10 characters.
-option-a5200-port4-deadzone-0 = オフ
 # Context: Atari 5200 Video tab: which colors the picture uses. Room: ~24 characters.
 option-a5200-palette = パレット
     .help = 画面に使う色の組です。
@@ -1177,13 +1119,13 @@ option-gba-clock-auto = 自動
 option-gba-clock-on = あり
 # Context: Game Boy Advance cartridge clock choice: the cartridge has no clock. Room: ~24 characters.
 option-gba-clock-off = なし
-# Context: Game Boy Advance General tab, the time the cartridge clock starts from. Room: ~24 characters.
-option-gba-rtc = 時計の開始時刻
+# Context: General tab of a system with a clock, the time its clock starts from. Room: ~24 characters.
+option-clock-start = 時計の開始時刻
     .help = 本体の時刻は、経過時間の分だけ保存された時計を進めます。固定は毎回同じ日付から始まり、何も保存しません。
-# Context: Game Boy Advance clock start choice: the computer's time. Room: ~28 characters.
-option-gba-rtc-host = 本体の時刻
-# Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
-option-gba-rtc-fixed = 固定（2000-01-01）
+# Context: Clock start choice: the computer's time. Room: ~28 characters.
+option-clock-start-host = 本体の時刻
+# Context: Clock start choice: a fixed date; $date is that date, such as 2000-01-01. Room: ~28 characters.
+option-clock-start-fixed = 固定（{ $date }）
 # Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
 option-gba-log-ports = 自作ソフトのデバッグログ
     .help = 本体にはない mGBA と no$gba のログポートを追加します。メッセージはデバッガーのコンソールに表示されます。反映にはゲームの再起動が必要です。
@@ -1230,7 +1172,7 @@ option-jag-region-ntsc = NTSC (60 Hz)
 option-jag-region-pal = PAL (50 Hz)
 # Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
 option-jag-boot-rom = ブートROM
-    .help = 「自動」は設定 → BIOS で選んだファイルを使います。指定がなければ Series K、次に Model M です。TopEmu オープンブートROMはファイル不要で、カートリッジ専用です。選んだときだけ使われます。動作しないゲームもあります。
+    .help = 「自動」は設定 → BIOS で選んだファイルを使います。指定がなければ Series K、次に Model M です。TopEmu オープンブートROMはファイル不要で、カートリッジ専用です。純正のブートROMでは起動できない、ブートヘッダーのないカートリッジファイルには「自動」でもこれを使います。動作しないゲームもあります。
 # Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
 option-jag-boot-rom-auto = 自動
 # Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.

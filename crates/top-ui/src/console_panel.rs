@@ -4,8 +4,10 @@
 //! # Overview
 //!
 //! A console has controls on its own case that a player sets and leaves: a
-//! speed knob, a difficulty switch. This floating window shows where each one
-//! is and moves it. The game plays on under it, as under the keypad.
+//! speed knob, a difficulty switch. Some have buttons there that choose and
+//! start a game. This floating window shows where each switch and knob is and
+//! moves it, and it presses the buttons. The game plays on under it, as under
+//! the keypad.
 //!
 //! # Rules
 //!
@@ -16,9 +18,12 @@
 //!    the window.
 //! 3. The controllers move in the window only when it was opened for one. Up
 //!    and Down choose a row, Left and Right move it, South changes a switch or
-//!    puts a knob in its middle, East or Guide closes. The first pointer press
-//!    on the window gives the controllers back to the game.
+//!    puts a knob in its middle, or presses a button, East or Guide closes. The
+//!    first pointer press on the window gives the controllers back to the game.
 //! 4. While a movie plays, the movie sets the controls and the rows are off.
+//! 5. A button is pressed for a few fields, which the runtime counts. Beside it
+//!    is what presses it on the host, so that the player can go on without the
+//!    window.
 //!
 //! # References
 //!
@@ -34,14 +39,22 @@ use crate::pad::{PadAction, pad_actions};
 /// One press of Left or Right on a knob, in percent of its range.
 const STEP: f32 = 5.;
 
+/// The least width of a button, so that those of one console are alike.
+const BUTTON: f32 = 120.;
+
 /// The positions of a control, in the units of the machine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConsoleLevel {
     Switch,
-    Knob { low: i32, high: i32 },
+    Knob {
+        low: i32,
+        high: i32,
+    },
+    /// It comes back when it is let go.
+    Button,
 }
 
-/// One control that stays where the player leaves it.
+/// One control of the console.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConsoleRow {
     pub path: DevicePath,
@@ -50,6 +63,8 @@ pub struct ConsoleRow {
     pub level: ConsoleLevel,
     /// Where the machine has it. A switch that is on is not 0.
     pub value: i32,
+    /// The keys and controller buttons that press a button, or nothing.
+    pub sources: String,
 }
 
 /// What the player asked for.
@@ -96,7 +111,9 @@ impl ConsoleRow {
     #[allow(clippy::cast_possible_truncation)] // A share of a hundred.
     fn percent(&self) -> f32 {
         match self.level {
-            ConsoleLevel::Switch => f32::from(u8::from(self.value != 0)) * 100.,
+            ConsoleLevel::Switch | ConsoleLevel::Button => {
+                f32::from(u8::from(self.value != 0)) * 100.
+            }
             ConsoleLevel::Knob { low, high } => {
                 let (low, high) = (f64::from(low), f64::from(high));
                 ((f64::from(self.value) - low) / (high - low) * 100.) as f32
@@ -108,11 +125,21 @@ impl ConsoleRow {
     #[allow(clippy::cast_possible_truncation)] // Between two whole ends.
     fn at(&self, percent: f32) -> i32 {
         match self.level {
-            ConsoleLevel::Switch => i32::from(percent >= 50.),
+            ConsoleLevel::Switch | ConsoleLevel::Button => i32::from(percent >= 50.),
             ConsoleLevel::Knob { low, high } => {
                 let (low, high) = (f64::from(low), f64::from(high));
                 (low + (high - low) * f64::from(percent.clamp(0., 100.)) / 100.).round() as i32
             }
+        }
+    }
+
+    /// A press of a button. Each one is sent: the machine moves no position
+    /// that a second press could wait for.
+    fn press(&self) -> ConsoleAction {
+        ConsoleAction::Set {
+            path: self.path,
+            control: self.control,
+            value: 1,
         }
     }
 
@@ -129,6 +156,7 @@ impl ConsoleRow {
             (ConsoleLevel::Knob { .. }, Press::Less) => (percent - STEP).max(0.),
             (ConsoleLevel::Knob { .. }, Press::More) => (percent + STEP).min(100.),
             (ConsoleLevel::Knob { .. }, Press::Main) => 50.,
+            (ConsoleLevel::Button, _) => percent,
         }
     }
 }
@@ -183,6 +211,12 @@ impl ConsolePanel {
         if !movie {
             for (index, press) in presses {
                 let row = &rows[index];
+                if row.level == ConsoleLevel::Button {
+                    if press == Press::Main {
+                        actions.push(row.press());
+                    }
+                    continue;
+                }
                 let percent = row.pressed(self.percent(row), press);
                 self.ask(row, percent, &mut actions);
             }
@@ -210,7 +244,12 @@ impl ConsolePanel {
                         });
                 });
                 if self.takes_pad {
-                    ui.label(text::help(t!("console-panel-pad-hint")));
+                    let buttons = rows.iter().all(|row| row.level == ConsoleLevel::Button);
+                    ui.label(text::help(if buttons {
+                        t!("console-panel-pad-hint-buttons")
+                    } else {
+                        t!("console-panel-pad-hint")
+                    }));
                 }
             });
         // A pointer press on the window means the player is using the mouse.
@@ -264,12 +303,28 @@ impl ConsolePanel {
         row: &ConsoleRow,
         actions: &mut Vec<ConsoleAction>,
     ) {
+        let selected = self.takes_pad && self.selected == index;
+        if row.level == ConsoleLevel::Button {
+            let button = ui.add(Button::secondary(&row.name).min_width(BUTTON));
+            if selected {
+                design::focus_ring_at(ui, button.rect, radius::MD);
+            }
+            if button.clicked() {
+                actions.push(row.press());
+            }
+            if button.has_focus() {
+                button.surrender_focus();
+            }
+            ui.label(text::help(row.sources.as_str()));
+            return;
+        }
         let name = ui.label(text::label(row.name.as_str()));
-        if self.takes_pad && self.selected == index {
+        if selected {
             design::focus_ring_at(ui, name.rect.expand(space::XXS), radius::SM);
         }
         let mut percent = self.percent(row);
         let (response, center) = match row.level {
+            ConsoleLevel::Button => return,
             ConsoleLevel::Switch => {
                 let mut on = percent >= 50.;
                 let says = if on {
@@ -361,6 +416,7 @@ mod tests {
             name: "Speed".into(),
             level: ConsoleLevel::Knob { low, high },
             value,
+            sources: String::new(),
         }
     }
 

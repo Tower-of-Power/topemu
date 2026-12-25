@@ -25,11 +25,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use top_host_api::controls::Hint;
 use top_host_api::{DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, KeySet, Time};
+use top_host_api::{controls::Hint, keys::KeySpec};
 
 use super::super::{Control, ControlChange, HOST_BUTTONS, Input, apply_change};
-use super::{Declared, DeclaredBindings, HostSource, row_key};
+use super::{Declared, DeclaredBindings, HostSource, players, row_key};
 
 /// Transitions that wait for one serial device.
 const WAITING: usize = 64;
@@ -90,17 +90,7 @@ impl Device {
                         })
                         .collect()
                 } else {
-                    let button = match key.hint {
-                        Hint::Pad(id) => HOST_BUTTONS.get(usize::from(id)),
-                        _ => None,
-                    };
-                    self.columns
-                        .into_iter()
-                        .zip(key.usage)
-                        .filter(|&(plays, usage)| plays && usage != 0)
-                        .map(|(_, usage)| Control::Key(usage))
-                        .chain(button.map(|&button| Control::Gamepad(self.player, button)))
-                        .collect()
+                    default_controls(key, self.player, self.columns)
                 };
                 line.retain(|control| key.quick || !control.is_key());
                 line
@@ -203,6 +193,49 @@ impl Device {
 
 fn union(a: KeySet, b: KeySet) -> KeySet {
     KeySet(std::array::from_fn(|word| a.0[word] | b.0[word]))
+}
+
+/// The host controls of a key that the player did not bind.
+fn default_controls(key: &KeySpec, player: u8, columns: [bool; 2]) -> Vec<Control> {
+    let button = match key.hint {
+        Hint::Pad(id) => HOST_BUTTONS.get(usize::from(id)),
+        _ => None,
+    };
+    columns
+        .into_iter()
+        .zip(key.usage)
+        .filter(|&(plays, usage)| plays && usage != 0)
+        .map(|(_, usage)| Control::Key(usage))
+        .chain(button.map(|&button| Control::Gamepad(player, button)))
+        .collect()
+}
+
+/// The default sources of the keys of the device at `path`, in declaration
+/// order.
+pub(super) fn defaults(seen: &[Declared], path: DevicePath) -> Vec<Vec<HostSource>> {
+    let keyed: Vec<_> = seen
+        .iter()
+        .zip(players(seen))
+        .filter_map(|(seen, player)| Some((seen.path, (seen.keys?, player))))
+        .collect();
+    let devices: Vec<_> = keyed.iter().map(|&(_, device)| device).collect();
+    let Some((&(_, (keys, player)), columns)) = keyed
+        .iter()
+        .zip(columns(&devices))
+        .find(|((at, _), _)| *at == path)
+    else {
+        return Vec::new();
+    };
+    keys.keys
+        .iter()
+        .map(|key| {
+            default_controls(key, player, columns)
+                .into_iter()
+                .filter(|control| key.quick || !control.is_key())
+                .map(HostSource::Control)
+                .collect()
+        })
+        .collect()
 }
 
 /// The columns of default host keys that play each device.

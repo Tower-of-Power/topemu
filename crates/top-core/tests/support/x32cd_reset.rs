@@ -2,7 +2,8 @@
 //! Exact board witnesses for crates/top-core/src/x32cd/mod.rs notes 6-7 and 12. Same-edge ordering is
 //! the composition contract (U-0123), not a physical timing measurement.
 use crate::{
-    Inspect, Rewind, RunOutcome, System, TableKind, Time,
+    CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, Inspect, Rewind, RunOutcome, System,
+    TableKind, Time,
     mcd::Boot,
     x32cd::{
         Profile, S32xCd,
@@ -78,8 +79,34 @@ fn write(program: &mut Vec<u8>, addr: u32, data: u16) {
     program.extend(addr.to_be_bytes());
 }
 
-fn machine(mut program: Vec<u8>, dma: bool) -> Tower {
+fn machine(program: Vec<u8>, dma: bool) -> Tower {
+    build_machine(program, dma, None)
+}
+
+fn machine_with_restart(program: Vec<u8>) -> Tower {
+    // Provide a CD BIOS restart handler that writes a sentinel word to Work
+    // RAM $FF2000 and idles cleanly after a button release.
+    let mut bios = vec![0_u8; CD_BIOS_LEN];
+    bios[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 4, 0]);
+    let mut handler = Vec::new();
+    write(&mut handler, 0xff_2000, 0xcafe);
+    handler.extend([0x60, 0xfe, 0x4e, 0x71]);
+    bios[0x400..0x400 + handler.len()].copy_from_slice(&handler);
+    let cd = CdBios::new(
+        bios.into(),
+        CdRegion::Usa,
+        CdModel::Model1,
+        CdBiosStatus::Candidate,
+    )
+    .unwrap();
+    build_machine(program, false, Some(cd))
+}
+
+fn build_machine(mut program: Vec<u8>, dma: bool, cd_bios: Option<CdBios>) -> Tower {
     let mut p = power(Boot::Disc, Profile::Exact);
+    if let Some(cd) = cd_bios {
+        p.firmware.cd = cd;
+    }
     // Cold PC at $10, warm PC at the idle loop at $40.
     let mut rom = [0_u8; 0x54];
     for (i, word) in [0x10_u32, 0x603_f000, 0x40, 0x603_f000].iter().enumerate() {
@@ -324,10 +351,12 @@ fn vres_does_not_cancel_a_sampled_dma_word() {
     s.save(&mut saved).unwrap();
     reach(&mut s, &mut trace, 8000);
     let dma = trace.obs.dma();
+    let grants = trace.obs.dma_grants.clone();
     assert_eq!(dma.len(), 8, "{:x?}", trace.obs.effects);
+    assert_eq!(grants.len(), 8);
     assert_eq!(dma[0].addr, 0x2000_4012);
     assert_eq!(dma[1].addr, 0x2600_2100);
-    for edge in [dma[0].at.edge, dma[1].at.edge] {
+    for edge in [grants[0], dma[0].at.edge, grants[1], dma[1].at.edge] {
         for reset in [edge - 1, edge, edge + 1] {
             s.load(&mut saved).unwrap();
             trace.obs = Trace::default();
@@ -440,5 +469,192 @@ fn natural_exhaustion_keeps_both_fifo_blocks_until_consumer_drain() {
                 ]
             );
         }
+    }
+}
+
+#[test]
+fn button_preserves_a_partly_written_fifo_block() {
+    let mut s = machine_with_restart(pump(3));
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    reach(&mut s, &mut trace, 5_000);
+    let m = &s.machine.sys;
+    assert!(m.slot.link.map.aden && m.slot.link.map.released);
+    let fifo = m.slot.island.cd_fifo();
+    assert!(fifo.armed && !fifo.pin);
+    assert_eq!(
+        (fifo.count, fifo.ready, fifo.write, fifo.read),
+        (5, 0, 3, 0)
+    );
+    assert_eq!(&fifo.blocks[0][..3], &[0x8123, 0x8124, 0x8125]);
+    assert_eq!(&s.work_ram()[0x2000..0x2002], &[0, 0]);
+
+    let reset_edge = s.next_md_tick().edge;
+    s.submit_soft_reset().unwrap();
+    reach(&mut s, &mut trace, reset_edge + 1_000);
+    assert!(s.machine.sys.md.system_reset_asserted());
+    let mut slot = s.slot();
+    s.save(&mut slot).unwrap();
+    s.load(&mut slot).unwrap();
+
+    // Past the 132-M68K-clock front-panel pulse (2,772 MD ticks).
+    reach(&mut s, &mut trace, reset_edge + 4_500);
+    let m = &s.machine.sys;
+    assert!(!m.md.system_reset_asserted());
+    assert_eq!(&s.work_ram()[0x2000..0x2002], &[0xca, 0xfe]);
+    assert!(m.slot.link.map.aden && m.slot.link.map.released);
+    assert_eq!(m.slot.link.map.vres_at, Some(reset_edge));
+    assert_eq!(m.slot.link.map.irq.levels(), [14; 2]);
+    m.slot.island.assert_sh_pins([1; 2], [14; 2]);
+    let fifo = m.slot.island.cd_fifo();
+    assert!(fifo.armed && !fifo.pin);
+    assert_eq!(
+        (fifo.count, fifo.ready, fifo.write, fifo.read),
+        (5, 0, 3, 0)
+    );
+    assert_eq!(&fifo.blocks[0][..3], &[0x8123, 0x8124, 0x8125]);
+}
+
+#[test]
+fn button_leaves_the_cd_side_running() {
+    let mut main = Vec::new();
+    write(&mut main, 0xa1_5100, 3);
+    write(&mut main, 0xa1_2006, 0x1234);
+    write(&mut main, 0xa1_2010, 0xbeef);
+    write(&mut main, 0xa1_2001, 1);
+    let mut s = machine_with_restart(main);
+    // Sub increments D0 and writes it to status register $FF8020 continuously.
+    let sub: &[u8] = &[
+        0x00, 0x07, 0xff, 0xf0, // SP = $07FFF0
+        0x00, 0x00, 0x00, 0x08, // PC = $000008
+        0x70, 0x00, // MOVEQ #0, D0
+        0x52, 0x40, // ADDQ.W #1, D0
+        0x33, 0xc0, 0x00, 0xff, 0x80, 0x20, // MOVE.W D0, ($00FF8020).L
+        0x60, 0xf6, // BRA.S -$0A (back to ADDQ.W)
+    ];
+    s.machine.sys.expansion.island.blocks_mut(|b| {
+        if b.id().key == 1 {
+            assert!(b.write(0, sub));
+        }
+    });
+    let sub_writes = |obs: &Trace| -> Vec<u32> {
+        obs.effects
+            .iter()
+            .filter(|e| {
+                e.source == SourceId::Master(7) && e.class == Class::Change && e.addr == 0xff_8020
+            })
+            .map(|e| e.written)
+            .collect()
+    };
+
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    reach(&mut s, &mut trace, 6_000);
+    let before = sub_writes(&trace.obs);
+    assert!(
+        !before.is_empty(),
+        "expected Sub writes before button: {:?}",
+        trace.obs.effects
+    );
+
+    let reset_edge = s.next_md_tick().edge;
+    let release_edge = reset_edge + 132 * u64::from(top_time::M68000_TICKS);
+    s.submit_soft_reset().unwrap();
+    reach(&mut s, &mut trace, reset_edge + 1_400);
+    assert!(s.machine.sys.md.system_reset_asserted());
+    let during = sub_writes(&trace.obs);
+    assert!(
+        during.len() > before.len(),
+        "expected Sub writes during button pulse: before={} during={}",
+        before.len(),
+        during.len()
+    );
+
+    let mut slot = s.slot();
+    s.save(&mut slot).unwrap();
+    s.load(&mut slot).unwrap();
+    reach(&mut s, &mut trace, release_edge + 3_000);
+
+    let m = &s.machine.sys;
+    assert!(!m.md.system_reset_asserted());
+    assert_eq!(&s.work_ram()[0x2000..0x2002], &[0xca, 0xfe]);
+    assert!(m.slot.link.map.aden && m.slot.link.map.released);
+    assert_eq!(m.slot.link.map.vres_at, Some(reset_edge));
+    assert_eq!(m.slot.link.map.irq.levels(), [14; 2]);
+    m.slot.island.assert_sh_pins([1; 2], [14; 2]);
+
+    // Sub fetched its reset vectors only once (at release), never on the button.
+    let sub_vectors: Vec<_> = trace
+        .obs
+        .effects
+        .iter()
+        .filter(|e| e.source == SourceId::Master(7) && e.class == Class::Sample && e.addr <= 6)
+        .map(|e| (e.addr, e.sampled))
+        .collect();
+    assert_eq!(sub_vectors, [(0, 7), (2, 0xfff0), (4, 0), (6, 8)]);
+
+    // Sub kept publishing consecutive status values before, during and after
+    // the front-panel button pulse.
+    let after = sub_writes(&trace.obs);
+    assert!(
+        after.len() > during.len(),
+        "expected Sub writes after button release: during={} after={}",
+        during.len(),
+        after.len()
+    );
+    let expected: Vec<_> = (1..=u32::try_from(after.len()).unwrap()).collect();
+    assert_eq!(after, expected, "Sub counter restarted or skipped");
+}
+
+#[test]
+fn res_during_pending_cd_prg_grant_settles_cd_grant_once() {
+    let end = 7 * 10_260;
+    let mut main = Vec::new();
+    write(&mut main, 0x02_0020, 0x1234);
+    let mut s = machine(main, false);
+    s.machine
+        .sys
+        .md
+        .start_writer(0xff_1000, 0xff_fffc, end - 16 * 21);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    reach(&mut s, &mut trace, end - 100);
+    let mut start = s.slot();
+    s.save(&mut start).unwrap();
+    let grant = end - 4 * 21;
+    let tick = u64::from(top_time::SH2_TICKS);
+    for reset in [
+        grant - tick,
+        grant,
+        grant + tick,
+        end - tick,
+        end,
+        end + tick,
+    ] {
+        s.load(&mut start).unwrap();
+        trace.obs = Trace::default();
+        reach(&mut s, &mut trace, reset);
+        s.machine.sys.slot.island.receive_res(reset);
+        if reset <= end {
+            reach(&mut s, &mut trace, end);
+            assert!(trace.obs.effects.is_empty(), "{:?}", trace.obs.effects);
+            assert_eq!(
+                s.machine.sys.expansion.link.main_effect(),
+                Some(end),
+                "RES at {reset}"
+            );
+            let mut pending = s.slot();
+            s.save(&mut pending).unwrap();
+            s.load(&mut pending).unwrap();
+        }
+        reach(&mut s, &mut trace, end + 200);
+        let m = &s.machine.sys;
+        m.slot.island.assert_sh_pins([2; 2], [0; 2]);
+        assert_eq!(m.expansion.link.main_effect(), None);
+        let writes: Vec<_> = trace
+            .obs
+            .effects
+            .iter()
+            .filter(|e| e.addr == 0x02_0020)
+            .collect();
+        assert_eq!(writes.len(), 1, "RES at {reset}: {writes:?}");
+        assert_eq!((writes[0].at, writes[0].written), (Time::md(end), 0x1234));
     }
 }

@@ -68,6 +68,7 @@ pub struct RewindCapture {
     counters: RewindCounters,
     pack: Pack,
     leap: Option<LeapJob>,
+    every_cut: bool,
 }
 
 /// Packs bytes, or returns `None` when that saves no space.
@@ -125,11 +126,21 @@ impl RewindCapture {
             counters,
             pack,
             leap: None,
+            every_cut: false,
         }
     }
 
     pub(crate) fn with_leap(mut self, leap: Option<LeapJob>) -> Self {
         self.leap = leap;
+        self
+    }
+
+    /// Never give up the cuts up to this one for those further back, for an
+    /// embedder that counts them. Without this call a history that is short of
+    /// memory keeps only every fourth of its old cuts (ADR-0071 §5.2).
+    #[must_use]
+    pub const fn keep_every_cut(mut self) -> Self {
+        self.every_cut = true;
         self
     }
 
@@ -160,7 +171,9 @@ impl RewindCapture {
     pub fn compress(self) -> Option<RewindResult> {
         let packed = (self.pack)(&self.raw);
         let picture = self.picture.as_ref().and_then(RawPicture::pack);
-        let leaps = self.leap.map_or_else(Vec::new, LeapJob::run);
+        let leaps = self
+            .leap
+            .map_or_else(Vec::new, |job| job.run(!self.every_cut));
         let useful = packed.is_some() || picture.is_some() || !leaps.is_empty();
         useful.then_some(RewindResult {
             tag: self.tag,
@@ -506,9 +519,9 @@ impl crate::NeoGeoSession {
     }
 
     /// Step back `fields` retained field cuts. Refused while an integrity claim
-    /// is active. A rewind whose durable backup/card images differ from the
-    /// writer's newest known baseline detaches every durable key permanently to
-    /// session-private working copies (ADR-0021 "Durable storage" rule 4).
+    /// is active. Stays on this launch's lineage so an attached writer keeps
+    /// confirming saves and replaces any queued future image with the restored
+    /// cut (ADR-0021 "Durable storage" rule 4, amended 2026-12-25).
     ///
     /// # Errors
     /// Refuses an active claim, an unavailable cut, or a damaged history.
@@ -522,15 +535,7 @@ impl crate::NeoGeoSession {
         history.back_to(&mut self.system, target)?;
         self.cold_boot_invalidated = true;
         self.restored_timeline();
-        let matches = self.durable_matches_writer();
-        let cut_edge = self.system.cut().edge;
-        if let Some(saves) = &mut self.saves {
-            saves.restore(if matches {
-                crate::neogeo_persist::Lineage::Retained { cut: cut_edge }
-            } else {
-                crate::neogeo_persist::Lineage::Foreign
-            });
-        }
+        self.confirm_restored_saves();
         Ok(())
     }
 }

@@ -122,6 +122,24 @@ impl Timer {
         self.request
     }
 
+    /// The current 16-bit counter value, for the debugger.
+    #[must_use]
+    pub const fn counter(self) -> u16 {
+        self.counter
+    }
+
+    /// The 16-bit reload value last written to TLR/THR, for the debugger.
+    #[must_use]
+    pub const fn reload(self) -> u16 {
+        self.reload
+    }
+
+    /// The 20 µs sub-tick counter (0..5), for the debugger.
+    #[must_use]
+    pub const fn tick(self) -> u8 {
+        self.tick
+    }
+
     /// TLR.
     #[must_use]
     pub const fn read_low(self) -> u8 {

@@ -5,9 +5,19 @@
 set -euo pipefail
 # macOS ships shasum instead.
 command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
-out=${1:?usage: build-runtime.sh OUTPUT_DIR}
-[[ $out == /* ]] || out=$PWD/$out
-src=$(realpath "$(dirname "$0")")
+abs_path() (
+    [ -n "$1" ] || return 1
+    p=$1; tail=
+    while [ ! -d "$p" ]; do
+        [ "$p" = / ] && break
+        b=$(basename -- "$p"); [ "$b" = . ] || tail="/$b$tail"
+        p=$(dirname -- "$p")
+    done
+    p=$(CDPATH= cd -- "$p" && pwd -P); [ "$p" = / ] && p=
+    printf '%s%s\n' "$p" "$tail"
+)
+out=$(abs_path "${1:?usage: build-runtime.sh OUTPUT_DIR}")
+src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 export PATH="$HOME/.local/bin:$PATH"
 for tool in ca65 ld65; do
     command -v "$tool" >/dev/null || { echo "need $tool (cc65, install into ~/.local)" >&2; exit 1; }

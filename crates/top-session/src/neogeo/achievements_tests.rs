@@ -5,8 +5,7 @@
 
 use super::{
     Board, Cartridge, NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE,
-    NEOGEO_ACHIEVEMENT_LEN, NeoGeoRtcOrigin, NeoGeoSession, neogeo_achievement_guest,
-    neogeo_achievement_offset,
+    NEOGEO_ACHIEVEMENT_LEN, NeoGeoSession, neogeo_achievement_guest, neogeo_achievement_offset,
     tests::{
         BASE_CAL, boot_aes, boot_mvs_with_saves, run_one_field, synthetic_firmware_exec, words,
     },
@@ -15,6 +14,7 @@ use crate::IntegrityClaim;
 use alloc::vec;
 use top_core::neogeo::prelude::*;
 use top_core::neogeo::{NeoGeoDebugMemory, board::WORK_RAM_BYTES};
+use top_host_api::clock::ClockChoice;
 
 /// Guest 68000 work RAM addresses that straddle every edge and midpoint of the
 /// 64 KiB map, paired with distinct marker bytes.
@@ -184,7 +184,7 @@ fn reads_past_the_end_are_refused_whole() {
 fn hardcore_is_admitted_on_both_boards_and_the_map_stays_readable() {
     for mut session in vec![
         boot_aes(),
-        boot_mvs_with_saves(BASE_CAL, NeoGeoRtcOrigin::Default),
+        boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL)),
     ]
     .into_boxed_slice()
     {

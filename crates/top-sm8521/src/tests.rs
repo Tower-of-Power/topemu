@@ -394,6 +394,7 @@ fn mmu_windows() {
     let mut mmu = Mmu {
         registers: [0, 0x00, 0x20, 0x21, 0xff],
         external_boot: false,
+        boot_prefetch: false,
     };
     assert_eq!(mmu.external_address(0x1fff), None);
     assert_eq!(mmu.external_address(0x2000), Some(0));
@@ -401,10 +402,19 @@ fn mmu_windows() {
     assert_eq!(mmu.external_address(0x7fff), Some(0x4_3fff));
     assert_eq!(mmu.external_address(0x9fff), Some(0x1f_ffff));
     assert_eq!(mmu.external_address(0xa000), None);
-    // MMU0 counts once it is written.
+    // MMU0 counts once it is written, and arms the one-byte prefetch once.
     mmu.write(0, 9);
+    assert!(mmu.external_boot);
+    assert!(mmu.boot_prefetch);
+    assert!(mmu.take_boot_prefetch());
+    assert!(!mmu.boot_prefetch);
+    assert!(!mmu.take_boot_prefetch());
     assert_eq!(mmu.external_address(0x0fff), None);
     assert_eq!(mmu.external_address(0x1000), Some(0x1_3000));
+    // A second write to MMU0 does not re-arm the internal-ROM prefetch.
+    mmu.write(0, 10);
+    assert!(!mmu.boot_prefetch);
+    assert_eq!(mmu.external_address(0x1000), Some(0x1_5000));
 }
 
 struct Memory {
@@ -537,6 +547,11 @@ fn register_file() {
         let address = u16::from(register.address);
         assert_eq!(file.read(address), register.reset, "{}", register.name);
     }
+    // SM8521 pp. 21, 37 name register 0030h "LCC".
+    assert_eq!(
+        REGISTERS.iter().find(|r| r.address == 0x30).unwrap().name,
+        "LCC"
+    );
     let kept = |register: &Register| (0xa5 & register.kept) | (register.reset & !register.kept);
     for register in &REGISTERS {
         let address = u16::from(register.address);

@@ -30,17 +30,24 @@
 //! 7. The packed formats have blue in the lowest byte. (official \[1] §8.4.2,
 //!    confidence medium)
 //! 8. The reserved format 7 writes nothing here. (confidence low)
+//! 9. With the dither bit the 16-bit formats add a number to each colour
+//!    component before they cut it off, held at 255. The number is below one step
+//!    of the component and comes from a pattern of four by four pixels
+//!    ([`PATTERN`]). (the bit: official \[1] §8.4.2, confidence high; the pattern
+//!    and the size of the number: \[3], confidence medium, U-5227) Alpha is not
+//!    dithered. (\[3], confidence medium) The pattern counts pixels of the frame
+//!    buffer, after the horizontal scaler. (confidence low)
 //!
 //! ## Not implemented
 //!
-//! The dither pattern and the vertical scaler (U-5227). Both write the picture
-//! as if they were off.
+//! The vertical scaler (U-5227). The picture is written as if it were off.
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*.
 //! 2. `refsw-offline`, `src/refsw_lists.cpp`.
 //!    <https://github.com/skmp/refsw-offline>
+//! 3. Flycast, `core/rend/gles/gles.cpp`. <https://github.com/flyinghead/flycast>
 
 use core::slice::from_mut;
 
@@ -52,6 +59,9 @@ use crate::scene::{Registers, Snapshot};
 use crate::series::{Canvas, Series, collect};
 use crate::shade::Accumulators;
 use crate::texture::Colour;
+
+/// What dithering adds, in sixteenths of a step, by row and column (quirk 9).
+const PATTERN: [[u32; 4]; 4] = [[5, 13, 7, 15], [9, 1, 11, 3], [6, 14, 4, 12], [10, 2, 8, 0]];
 
 /// Draws all tiles of `snapshot` into `memory`, which has the layout of
 /// [`Snapshot::memory`], one after the other. [`Series`] is the way to draw
@@ -116,7 +126,7 @@ pub(crate) fn store_tile(
             } else {
                 at(column)
             };
-            let Some((word, bytes)) = registers.packed(colour) else {
+            let Some((word, bytes)) = registers.packed(colour, [x, y]) else {
                 return;
             };
             let address = start.wrapping_add(y * stride + x * bytes);
@@ -159,21 +169,28 @@ impl Registers {
         self.write_start[second as usize] & 0x01FF_FFFC
     }
 
-    /// The stored form of a pixel and its size in bytes.
-    fn packed(&self, colour: Colour) -> Option<(u32, u32)> {
+    /// The stored form of the pixel at a column and row, and its size in bytes.
+    fn packed(&self, colour: Colour, [x, y]: [u32; 2]) -> Option<(u32, u32)> {
         let control = self.write_control;
+        let added = if bit(control, 3) {
+            PATTERN[(y % 4) as usize][(x % 4) as usize]
+        } else {
+            0
+        };
         let extra = bits(control, 8, 8);
         let [alpha, red, green, blue] = colour.map(u32::from);
+        // The highest `width` bits of a component.
+        let high = |part: u32, width: u32| (part + (added >> (width - 4))).min(0xFF) >> (8 - width);
         let join = |green_width: u32| {
             let shift = 5 + green_width;
-            red >> 3 << shift | green >> (8 - green_width) << 5 | blue >> 3
+            high(red, 5) << shift | high(green, green_width) << 5 | high(blue, 5)
         };
         let full = red << 16 | green << 8 | blue;
         Some(match bits(control, 0, 3) {
             0 => (extra >> 7 << 15 | join(5), 2),
             1 => (join(6), 2),
             2 => (
-                alpha >> 4 << 12 | red >> 4 << 8 | green >> 4 << 4 | blue >> 4,
+                alpha >> 4 << 12 | high(red, 4) << 8 | high(green, 4) << 4 | high(blue, 4),
                 2,
             ),
             3 => {

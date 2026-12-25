@@ -3,9 +3,9 @@
 //!
 //! One sample per jack goes out at every field cut, shaped by the device that
 //! is plugged in at that cut: a stick, a Booster Grip, a Joystick 2B+ or a
-//! Mega Drive pad share the pad rows, paddles integrate keys and the mouse
-//! into a knob position, the driving controller turns the wheel one Gray-code
-//! step at a time, and the keypad reads fixed keys.
+//! Mega Drive pad share the pad rows, the driving controller turns the wheel
+//! one Gray-code step at a time, and the keypad reads fixed keys. A jack with
+//! paddles is not read here: they have declared controls ([`super::mixed`]).
 //!
 //! The pointing devices (Trak-Ball, Atari mouse and Amiga mouse) take the
 //! mouse or the direction keys as encoder counts. A guest only sees the
@@ -51,12 +51,6 @@ pub enum ConsoleAction {
 /// How long a momentary switch stays down when a command presses it, so that a
 /// game that polls once per field cannot miss it.
 const TAP_FIELDS: u8 = 4;
-const PADDLE_CENTRE: i32 = 32_768;
-const PADDLE_MAX: i32 = 65_535;
-/// Knob travel per field while a direction key is held: about 0.75 s end to end.
-const PADDLE_KEY_STEP: i32 = 1_500;
-/// Knob travel per mouse count.
-const PADDLE_MOUSE_STEP: i32 = 340;
 /// Mouse counts per wheel step of the driving controller.
 const DRIVING_MOUSE_COUNTS: i32 = 6;
 /// Mouse counts per encoder count of a pointing device.
@@ -138,12 +132,23 @@ impl Default for Mate {
     }
 }
 
+/// A wheel, a pointing device or a head controller.
+pub(super) const fn takes_mouse(device: u32) -> bool {
+    matches!(
+        device,
+        top_session::A2600_DRIVING
+            | top_session::A2600_TRACKBALL
+            | top_session::A2600_ATARI_MOUSE
+            | top_session::A2600_AMIGA_MOUSE
+            | top_session::A2600_MINDLINK
+    )
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct State {
     console: Option<ConsoleSwitches>,
     taps: [u8; 2],
     flips: [bool; 3],
-    paddles: [[i32; 2]; 2],
     wheel: [i32; 2],
     /// Mouse counts per jack that do not yet make an encoder count.
     counts: [[i32; 2]; 2],
@@ -163,7 +168,6 @@ impl Default for State {
             console: None,
             taps: [0; 2],
             flips: [false; 3],
-            paddles: [[PADDLE_CENTRE; 2]; 2],
             wheel: [0; 2],
             counts: [[0; 2]; 2],
             pointer_fire: [Some(false); 2],
@@ -277,21 +281,11 @@ impl Input {
         for kind in self.compumate_events(devices.contains(&Some(top_session::A2600_COMPUMATE))) {
             event(0, kind)?;
         }
-        // The mouse drives the first jack that holds a paddle, a wheel, a
-        // pointing device or a head controller.
-        let pointer = devices.iter().position(|device| {
-            matches!(
-                device,
-                Some(
-                    top_session::A2600_PADDLES
-                        | top_session::A2600_DRIVING
-                        | top_session::A2600_TRACKBALL
-                        | top_session::A2600_ATARI_MOUSE
-                        | top_session::A2600_AMIGA_MOUSE
-                        | top_session::A2600_MINDLINK
-                )
-            )
-        });
+        // The mouse drives the first jack that holds a wheel, a pointing
+        // device or a head controller.
+        let pointer = devices
+            .iter()
+            .position(|device| device.is_some_and(takes_mouse));
         for (port, device) in devices.into_iter().enumerate() {
             let Some(device) = device else { continue };
             let jack = u32::try_from(port).expect("two jacks");
@@ -312,28 +306,6 @@ impl Input {
                     fire: bit(Button::B),
                     extra: [bit(Button::A), bit(Button::Y)],
                 },
-                top_session::A2600_PADDLES => {
-                    let knobs = &mut self.atari.paddles[port];
-                    let turn = |negative: Button, positive: Button| {
-                        i32::from(bit(positive)) - i32::from(bit(negative))
-                    };
-                    knobs[0] += PADDLE_KEY_STEP * turn(Button::Left, Button::Right)
-                        + PADDLE_MOUSE_STEP * i32::from(mouse.delta[0]);
-                    knobs[1] += PADDLE_KEY_STEP * turn(Button::Up, Button::Down)
-                        + PADDLE_MOUSE_STEP * i32::from(mouse.delta[1]);
-                    for knob in knobs.iter_mut() {
-                        *knob = (*knob).clamp(0, PADDLE_MAX);
-                    }
-                    let knobs = *knobs;
-                    HostEventKind::AtariPaddles {
-                        port: jack,
-                        resistance: knobs.map(|knob| u16::try_from(knob).unwrap_or(u16::MAX)),
-                        fire: [
-                            bit(Button::B) || mouse.buttons & 1 != 0,
-                            bit(Button::A) || mouse.buttons & 2 != 0,
-                        ],
-                    }
-                }
                 top_session::A2600_DRIVING => {
                     let from_keys = i32::from(bit(Button::Right)) - i32::from(bit(Button::Left));
                     HostEventKind::AtariDriving {
@@ -692,31 +664,6 @@ mod tests {
         // Flipped once: the next field has nothing left to send.
         input.observe_console(Some(switches(true)));
         assert!(collect(&mut input, 1, [None, None]).is_empty());
-    }
-
-    #[test]
-    fn paddle_keys_turn_the_knob_and_stay_inside_the_travel() {
-        // Right is pressed once and held: the knob keeps turning until it
-        // reaches the end of its travel and then stays there.
-        let mut script = ScriptedInput::default();
-        script.push(
-            0,
-            crate::input::ControlChange {
-                control: Control::Key(0x4f),
-                pressed: true,
-            },
-        );
-        let mut input = input(script);
-        let mut last = 0;
-        for field in 0..40 {
-            let events = collect(&mut input, field, [Some(2), None]);
-            let HostEventKind::AtariPaddles { resistance, .. } = &events[0] else {
-                panic!("expected a paddle sample");
-            };
-            assert!(resistance[0] >= last);
-            last = resistance[0];
-        }
-        assert_eq!(last, u16::MAX);
     }
 
     #[test]

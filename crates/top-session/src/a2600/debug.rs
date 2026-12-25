@@ -1020,12 +1020,10 @@ impl A2600Session {
         self.debug.edit.outside_writes
     }
 
-    /// The machine changed outside the guest's own execution, so no recording, cold-boot
+    /// The machine changed outside the guest's own execution, so no cold-boot
     /// timeline or prediction describes it any more.
     fn leave_recorded_timeline(&mut self) {
         self.prediction = None;
-        self.movie = None;
-        self.port_movie = None;
         self.cold_boot_invalidated = true;
     }
 

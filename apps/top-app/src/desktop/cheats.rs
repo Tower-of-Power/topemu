@@ -48,6 +48,7 @@ pub(super) fn cheat_system(family: Family) -> Option<System> {
         Family::Nes | Family::Fds => Some(System::Nes),
         Family::Atari2600 => Some(System::Atari2600),
         Family::Atari7800 => Some(System::Atari7800),
+        Family::VirtualBoy => Some(System::VirtualBoy),
         // No code format of the family is known here.
         _ => None,
     }
@@ -418,9 +419,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let family = game.family;
         // A linked Game Gear pair runs in a session without a cheat
         // path yet. A Power Base Converter game goes through the
-        // normal send; the session reports no support for it. PC-FX has no
-        // cheat path, and its family tag would otherwise pick another one.
-        let unsupported = game.linked || game.is_pcfx();
+        // normal send; the session reports no support for it.
+        let unsupported = game.linked;
         self.cheats = State::default();
         self.cheats.launch = Some(launch);
         self.cheats.game_id = game.gba_game_id;
@@ -754,7 +754,10 @@ mod tests {
             (Family::Atari2600, Some(System::Atari2600)),
             (Family::Atari7800, Some(System::Atari7800)),
             (Family::Odyssey2, Some(System::Odyssey2)),
+            (Family::VirtualBoy, Some(System::VirtualBoy)),
             (Family::NeoGeoCd, None),
+            (Family::Pcfx, None),
+            (Family::Tdo, None),
             (Family::Jaguar, None),
             (Family::Coleco, None),
             (Family::Odyssey, None),

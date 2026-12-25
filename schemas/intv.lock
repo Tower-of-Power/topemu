@@ -9,3 +9,5 @@
 49564843 1 569569b5b41392aa
 # Open interval of the sound output.
 49564155 1 852a53e0057eaa25
+# Intellivoice module latches (SPB640 FIFO, serial ROM position, held level).
+4956564f 1 396bbbe56253df04

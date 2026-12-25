@@ -147,6 +147,91 @@ pub struct IntvSticView {
     pub frame: IntvFrameView,
 }
 
+/// How an AY-3-8914 channel gets its volume level.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntvSoundLevel {
+    /// Fixed level, 0..=15.
+    Fixed(u8),
+    /// Envelope generator output, shifted right by `shift` steps (0, 1 or 2).
+    Envelope { shift: u8 },
+}
+
+impl Default for IntvSoundLevel {
+    fn default() -> Self {
+        Self::Fixed(0)
+    }
+}
+
+/// One tone channel of an AY-3-8914 sound chip.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IntvSoundChannelView {
+    /// Raw 12-bit period register (`0..=4095`).
+    pub raw_period: u16,
+    /// Effective period (`4096` when raw is `0` on the AY-3-8914).
+    pub period: u16,
+    /// Tone frequency in millihertz.
+    pub pitch_millihz: u64,
+    /// Tone square wave mixed into this channel.
+    pub tone_enabled: bool,
+    /// Noise generator mixed into this channel.
+    pub noise_enabled: bool,
+    /// Current square-wave output level.
+    pub tone_high: bool,
+    /// Raw 6-bit level register (`R8..R10`).
+    pub level_register: u8,
+    /// Decoded level source.
+    pub level: IntvSoundLevel,
+    /// Current digital DAC output (`0..=32_767`).
+    pub output: u16,
+}
+
+/// State of one AY-3-8914 sound chip.
+#[allow(clippy::struct_excessive_bools)] // Independent chip flags.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IntvPsgView {
+    /// Base bus address (`$01F0` on the console board).
+    pub base_address: u16,
+    /// Input clock rate in hertz.
+    pub clock_hz: u32,
+    /// Register bytes in machine bus address order (`base + 0..=15`).
+    pub registers: [u8; 16],
+    /// Channels A, B and C.
+    pub channels: [IntvSoundChannelView; 3],
+    /// Raw 5-bit noise period (`0..=31`).
+    pub noise_raw_period: u8,
+    /// Effective noise period (`1..=31`).
+    pub noise_period: u8,
+    /// Current 17-bit noise LFSR word.
+    pub noise_lfsr: u32,
+    /// Raw 16-bit envelope period (`R11 | (R12 << 8)`).
+    pub envelope_period: u16,
+    /// Envelope shape register (`R13`, bits 3:0).
+    pub envelope_shape: u8,
+    /// Current envelope level (`0..=15`).
+    pub envelope_level: u8,
+    /// Whether the envelope generator is currently rising.
+    pub envelope_rising: bool,
+    /// Whether the envelope generator is held.
+    pub envelope_holding: bool,
+    /// Port A is configured as an output (`R7` bit 6).
+    pub port_a_output: bool,
+    /// Port B is configured as an output (`R7` bit 7).
+    pub port_b_output: bool,
+    /// Value visible on Port A (`$01FE`: right hand controller when input).
+    pub port_a: u8,
+    /// Value visible on Port B (`$01FF`: left hand controller when input).
+    pub port_b: u8,
+    /// Combined channel sum (`0..=98_301`).
+    pub mix: u32,
+}
+
+/// Sound chips of the Intellivision at a cut.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IntvSoundView {
+    /// The console board's AY-3-8914 at `$01F0..$01FF`.
+    pub main: IntvPsgView,
+}
+
 /// Debugger methods of the Intellivision family.
 pub trait IntvProbeExt: Probe {
     /// The video chip and what it reads, without side effects.
@@ -154,6 +239,13 @@ pub trait IntvProbeExt: Probe {
     /// # Errors
     /// Returns `Unavailable` when the session has no chip to show.
     fn intv_stic(&self) -> Result<IntvSticView, DebugError>;
+
+    /// The sound chip and its registers in bus address order, without side
+    /// effects.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when the session has no chip to show.
+    fn intv_sound(&self) -> Result<IntvSoundView, DebugError>;
 }
 
 /// Debugger commands of the Intellivision family.

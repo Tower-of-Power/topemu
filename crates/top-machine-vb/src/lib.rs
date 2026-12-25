@@ -66,11 +66,6 @@
 //!     nothing in the machine reads it back, and it never reaches a saved
 //!     state, a movie, a digest or a comparison of two runs. A run for
 //!     nobody draws with code of its own that has none of this.
-//!
-//! ## What is not written yet
-//!
-//! - Views of the sound chip, the timer and the pad for the debugger (ticket
-//!   VB-DBG2). [`debug`] has the rest.
 
 #![no_std]
 #![forbid(unsafe_code)]

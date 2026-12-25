@@ -4,7 +4,7 @@ pub use super::chips::MdOutput;
 use super::pbc::{self, Media};
 use alloc::{boxed::Box, sync::Arc};
 use core::num::NonZeroU64;
-pub use file::MdFileTools;
+pub use file::{MdFileTools, MdMedium, MdMediumRole};
 pub use top_md::board::cartridge_ticks_per_ms;
 pub use top_vdp::{FieldInterval, HackId, RenderError, VideoHackDefaults, VideoHacks};
 
@@ -321,6 +321,7 @@ impl MdMachine {
     ) -> Option<MdOutput> {
         let out = self.chips.av.output.take();
         self.chips.av.video_hack_firings = VideoHackFirings::default();
+        self.chips.av.x32_sought = false;
         if matches!(
             outcome,
             RunOutcome::Reached(_)
@@ -331,6 +332,7 @@ impl MdMachine {
         ) && let Some(out) = &out
         {
             self.chips.av.video_hack_firings = out.video_hack_firings;
+            self.chips.av.x32_sought = out.x32_sought;
             let mut offset = 0;
             for &(span, count) in &out.spans {
                 if let Some(palette) = &out.palette {
@@ -1055,6 +1057,10 @@ impl MdMachine {
         self.config.file().content_hash()
     }
 
+    pub(crate) fn mounted_media(&self) -> alloc::vec::Vec<MdMedium> {
+        self.config.file().mounted_media()
+    }
+
     pub(crate) fn md_board(&self) -> Board {
         self.config.board
     }
@@ -1300,6 +1306,19 @@ impl MdMachine {
         core::mem::take(&mut self.chips.av.video_hack_firings)
     }
 
+    /// Whether the 68000 looked for a 32X that is not there: it read the
+    /// identification in the last run, or it waits now on the adapter control
+    /// register, which nothing acknowledges.
+    pub(crate) fn take_x32_sought(&mut self) -> bool {
+        let board = &self.island.board.state;
+        let main = usize::from(super::MAIN);
+        let route = board.route(main);
+        let waits = board.transactions[main].phase() == top_bus::RecordPhase::Granted
+            && route.target == super::decode::Target::Open
+            && matches!(route.address, 0xa1_5100..=0xa1_5101);
+        core::mem::take(&mut self.chips.av.x32_sought) || waits
+    }
+
     pub(crate) fn video_hacks_at(&self) -> VideoHacks {
         self.chips.console.video_hacks.with(
             HackId::SvpClockMultiplier,
@@ -1420,6 +1439,7 @@ impl MdMachine {
         output.non_backdrop = false;
         output.sram_written = false;
         output.video_hack_firings = VideoHackFirings::default();
+        output.x32_sought = false;
         self.chips.av.output = Some(output);
     }
 
@@ -1654,8 +1674,20 @@ impl MdMachine {
         exec: &mut crate::Execution<'_, X>,
         to: u64,
     ) {
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE {
+            self.chips.console.work.get_or_insert_with(Default::default);
+        }
         self.chips
             .render_tail::<_, PRO>(exec.exec.md_device_hooks(), to);
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE
+            && let Some(work) = self.chips.console.work.take()
+        {
+            for event in work {
+                exec.measure(event.edge, event.mark);
+            }
+        }
         // Unlike CPU clocks, the passive DMA cursor is not retained by PR 3.
         if self.island.board.state.mode[2] == super::scheduler::Mode::Dormant {
             super::scheduler::Devices::skip(&mut self.chips, 2, to - 1);
@@ -1667,8 +1699,20 @@ impl MdMachine {
     }
 
     pub(crate) fn materialize_adapter<X: Exec>(&mut self, exec: &mut crate::Execution<'_, X>) {
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE {
+            self.chips.console.work.get_or_insert_with(Default::default);
+        }
         self.island
             .materialize(&mut self.chips, exec.exec.md_device_hooks());
+        #[cfg(feature = "serial-measurement")]
+        if X::MEASURE
+            && let Some(work) = self.chips.console.work.take()
+        {
+            for event in work {
+                exec.measure(event.edge, event.mark);
+            }
+        }
     }
 
     pub(crate) fn run_adapter<X: Exec, const DIRECT: bool, const PRO: bool>(
@@ -1855,6 +1899,7 @@ impl Stateful for MdMachine {
             }
             output.audio.clear();
             output.video_hack_firings = VideoHackFirings::default();
+            output.x32_sought = false;
         }
         self.chips.slot.cart_hack_firing = None;
         match &mut self.chips.slot.cart {
@@ -2930,6 +2975,16 @@ impl System<Md> {
     #[must_use]
     pub const fn is_pbc(&self) -> bool {
         self.machine().config.is_pbc()
+    }
+
+    /// The SMS cartridge board mounted in the original converter, or `None`
+    /// for native Mega Drive sessions.
+    #[must_use]
+    pub const fn pbc_board(&self) -> Option<top_cart::sms::Board> {
+        match &self.machine().config.media {
+            MediaConfig::Pbc { cart, .. } => Some(*cart),
+            MediaConfig::Native { .. } => None,
+        }
     }
 
     /// The SMS battery identity and live bytes for a PBC cartridge.

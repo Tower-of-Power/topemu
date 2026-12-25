@@ -23,16 +23,22 @@ pub use top_core::{
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, Effect, EffectKind, EffectSink, EnhancementClass,
-    EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, GB_PRINTER_MAX_HEIGHT,
-    GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, OptionValue, PixelFormat,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId,
-    StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, Effect, EffectKind, EffectSink,
+    EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef,
+    GB_PRINTER_MAX_HEIGHT, GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind,
+    IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef,
+    OptionSet, OptionValue, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
+    StateToken, Time, VideoOut, clock::ClockReading, controls::admit_path, gb as payload,
 };
-use top_state::Scratch;
+use top_state::{HashCache, Scratch, StateHash};
 
-use crate::{FrameDigests, WriteAck, md::event_error, system::stopped};
+use crate::{
+    FrameDigests, WriteAck,
+    gb::{CartClock, CartStart},
+    md::event_error,
+    system::stopped,
+};
 
 mod line;
 mod rewind;
@@ -43,6 +49,9 @@ const GAP: usize = 8;
 const COMPOSITE_WIDTH: usize = WIDTH * 2 + GAP;
 const SAMPLE_RATE: Ratio = ratio(48_000, 1);
 const NATIVE_HZ: NonZeroU64 = NonZeroU64::new(16_777_216).unwrap();
+/// How a pair cuts its fields, for the law of a movie: at the common delivery
+/// cuts of both consoles.
+pub const GB_PAIR_FRAME_CUT: u8 = 1;
 /// Selects which seat is heard through the stereo output.
 pub const GB_AUDIO_FOCUS_KEY: &str = "gb.link.audio";
 // A session's journal starts at cold boot and survives all state loads.
@@ -157,6 +166,7 @@ impl GbPairOutput for Outward<'_> {
 pub struct GbPairSession {
     system: Box<System<GbPair>>,
     scratch: Box<Scratch<GbPairMachine>>,
+    hash: Option<HashCache>,
     capture: SliceOutput,
     capture_phase: Option<ExecutionPhase>,
     audio: (u64, Vec<[i16; 2]>),
@@ -170,12 +180,14 @@ pub struct GbPairSession {
     digests: Option<[FrameDigests; 2]>,
     confirmed: BTreeSet<(u64, u64, u32, u16)>,
     writers: [Writer; 2],
+    /// The memory that the attached adapter started with, if this session has
+    /// seen its start.
+    mobile_start: Option<[u8; MEMORY_BYTES]>,
     /// The adapter memory that its writer already has.
     mobile_saved: Option<[u8; MEMORY_BYTES]>,
     mobile_writer: Writer,
     writers_detached: bool,
-    writer_epoch: u64,
-    movie: Option<GbPairMovie>,
+    clocks: [CartClock; 2],
     prediction: Option<Box<Slot<GbPairMachine>>>,
     rewind: Option<crate::history::History<GbPairMachine>>,
     /// The phone on the adapter, if a telephone line is plugged in.
@@ -189,9 +201,11 @@ impl GbPairSession {
     pub fn from_gb_pair_system(system: System<GbPair>) -> Self {
         let scratch = Box::new(system.state_scratch());
         let mobile_saved = system.gb_pair_mobile().map(|mobile| *mobile.memory());
+        let at_start = system.cut() == Time::gb(0);
         let mut session = Self {
             system: Box::new(system),
             scratch,
+            hash: None,
             capture: SliceOutput::default(),
             capture_phase: None,
             audio: (0, Vec::new()),
@@ -228,11 +242,11 @@ impl GbPairSession {
             digests: None,
             confirmed: BTreeSet::new(),
             writers: core::array::from_fn(|_| Writer::default()),
+            mobile_start: mobile_saved.filter(|_| at_start),
             mobile_saved,
             mobile_writer: Writer::default(),
             writers_detached: false,
-            writer_epoch: 0,
-            movie: None,
+            clocks: Default::default(),
             prediction: None,
             rewind: None,
             handset: None,
@@ -261,6 +275,35 @@ impl GbPairSession {
     #[must_use]
     pub fn system(&self) -> &System<GbPair> {
         &self.system
+    }
+
+    /// Hash both consoles, the link and what hangs on it at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut.
+    pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
+        let hash = self.hash.get_or_insert_with(|| self.system.hash_tools().1);
+        self.system
+            .state_hash(&mut self.scratch, hash)
+            .map_err(state_error)
+    }
+
+    /// What the cartridge of a seat started with, for the manifest of a movie.
+    /// `None` if [`Self::set_clock`] did not bring it.
+    #[must_use]
+    pub fn cart_start(&self, seat: GbSeat) -> Option<CartStart<'_>> {
+        self.clocks[seat as usize].cart_start(self.system.gb_pair_cart(seat))
+    }
+
+    /// The memory that the attached adapter started with, for the manifest of a
+    /// movie. `None` if nobody knows it, and while a telephone line is plugged
+    /// in: its words are not host events, so no movie holds them.
+    #[must_use]
+    pub const fn mobile_start(&self) -> Option<&[u8; MEMORY_BYTES]> {
+        if self.handset.is_some() {
+            return None;
+        }
+        self.mobile_start.as_ref()
     }
 
     #[must_use]
@@ -302,8 +345,36 @@ impl GbPairSession {
         save_filename(params.profile, params.cart, digest, seat)
     }
 
-    pub const fn set_save_epoch(&mut self, epoch: u64) {
-        self.writer_epoch = epoch;
+    /// Take over the clock of a seat, as [`CartClock::open`] started it.
+    pub fn set_clock(&mut self, seat: GbSeat, mut clock: CartClock) {
+        clock.replaced();
+        clock.follow(self.system.gb_pair_cart(seat), self.system.cut());
+        self.clocks[seat as usize] = clock;
+    }
+
+    /// The clock of each cartridge that has one, for the player.
+    #[must_use]
+    pub fn clock_readings(&self) -> Vec<ClockReading> {
+        let read = |seat: GbSeat| {
+            let path = DevicePath::port(seat as u32);
+            self.clocks[seat as usize].reading(self.system.gb_pair_cart(seat), path)
+        };
+        GbSeat::ALL.into_iter().filter_map(read).collect()
+    }
+
+    /// Tell the host's time now, in UTC seconds. It is for the stamps of the
+    /// next saves only.
+    pub fn set_save_epoch(&mut self, epoch: u64) {
+        for clock in &mut self.clocks {
+            clock.set_host_time(epoch);
+        }
+    }
+
+    /// The session ends: write a clock that only ticked since the last write.
+    pub fn save_clock(&mut self, seat: GbSeat) {
+        if self.clocks[seat as usize].runs() {
+            self.confirm_save(seat, true);
+        }
     }
 
     pub fn take_save_write(&mut self, seat: GbSeat) -> Option<GbPairSaveWrite> {
@@ -333,17 +404,29 @@ impl GbPairSession {
         self.mobile_writer.acknowledge(id, ack);
     }
 
+    fn confirm_save(&mut self, seat: GbSeat, force: bool) {
+        let cart = self.system.gb_pair_cart(seat);
+        let clock = &mut self.clocks[seat as usize];
+        if self.writers_detached {
+            return;
+        }
+        clock.follow(cart, self.system.cut());
+        if !force && !cart.battery_dirty() {
+            return;
+        }
+        let snapshot = cart.durable_now();
+        if let Ok(bytes) = clock.encode(cart, &snapshot, self.system.cut(), NATIVE_HZ) {
+            self.writers[seat as usize].queue(bytes);
+            let _ = self.system.gb_pair_confirm_saved(seat, snapshot.generation);
+        }
+    }
+
     fn confirm_saves(&mut self) {
         if self.writers_detached {
             return;
         }
         for seat in GbSeat::ALL {
-            if let Some(snapshot) = self.system.gb_pair_cart(seat).durable_snapshot()
-                && let Ok(bytes) = snapshot.encode(self.writer_epoch)
-            {
-                self.writers[seat as usize].queue(bytes);
-                let _ = self.system.gb_pair_confirm_saved(seat, snapshot.generation);
-            }
+            self.confirm_save(seat, false);
         }
         if let Some(memory) = self.system.gb_pair_mobile().map(|mobile| *mobile.memory())
             && self.mobile_saved != Some(memory)
@@ -524,30 +607,36 @@ impl GbPairSession {
                     .gb_pair_set_cable(connected)
                     .map_err(|_| EventError::Refused)
             }
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), Some(at), *path)?;
+                let seat = GbSeat::ALL
+                    .into_iter()
+                    .find(|seat| *path == DevicePath::port(*seat as u32))
+                    .ok_or(EventError::Unsupported)?;
+                self.system
+                    .gb_pair_change_clock(seat, *act)
+                    .map_err(event_error)
+            }
+            HostEventKind::GbMobileService { seat, event } if at == self.cut() => {
+                match self.session_identity().options.serial {
+                    SerialTopology::MobileAdapter(own) if own as u8 == *seat => {
+                        self.push_service_event(&service_event(event))
+                    }
+                    _ => Err(EventError::Unsupported),
+                }
+            }
             _ => Err(EventError::Unsupported),
         }
     }
 
     /// Give the attached Mobile Adapter GB an event of its outside service at
-    /// the current cut. A movie records it, so a replay needs no service.
+    /// the current cut. This is for a caller that owns the session. The driver
+    /// of a movie sends [`HostEventKind::GbMobileService`], which it records.
     ///
     /// # Errors
     /// Refuses an event that the adapter does not wait for, and any event
     /// without an adapter or away from a delivery cut.
-    pub fn push_service_event(&mut self, event: ServiceEvent) -> Result<(), EventError> {
-        self.deliver(&event)?;
-        let at = self.cut();
-        if let Some(movie) = &mut self.movie {
-            movie.entries.push(GbPairMovieEntry {
-                accepted_at: at,
-                at,
-                input: GbPairInput::Service(event),
-            });
-        }
-        Ok(())
-    }
-
-    fn deliver(&mut self, event: &ServiceEvent) -> Result<(), EventError> {
+    pub fn push_service_event(&mut self, event: &ServiceEvent) -> Result<(), EventError> {
         self.system
             .gb_pair_deliver_mobile(event)
             .map_err(|_| EventError::Refused)
@@ -585,9 +674,11 @@ impl GbPairSession {
         if let Some(history) = &mut self.rewind {
             history.forget();
         }
+        for clock in &mut self.clocks {
+            clock.replaced();
+        }
         if ctx == StateContext::File {
             self.writers_detached = true;
-            self.movie = None;
         }
         self.restored();
         Ok(())
@@ -774,18 +865,7 @@ impl CoreSession for GbPairSession {
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         let accepted_at = self.cut();
-        let at = ev.at.unwrap_or(accepted_at);
-        self.dispatch(at, &ev.kind)?;
-        if let Some(movie) = &mut self.movie
-            && !matches!(&ev.kind, HostEventKind::Option { key, .. } if key == GB_AUDIO_FOCUS_KEY)
-        {
-            movie.entries.push(GbPairMovieEntry {
-                accepted_at,
-                at,
-                input: GbPairInput::Host(ev.kind),
-            });
-        }
-        Ok(())
+        self.dispatch(ev.at.unwrap_or(accepted_at), &ev.kind)
     }
 
     fn run_frame<'frame>(
@@ -886,118 +966,26 @@ impl MemoryMap for GbPairSession {
     }
 }
 
-/// An input that changes the state of the pair.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum GbPairInput {
-    Host(HostEventKind),
-    /// From the outside service of the attached Mobile Adapter GB.
-    Service(ServiceEvent),
-}
-
-/// One input, with its admission cut and the time of its effect.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GbPairMovieEntry {
-    pub accepted_at: Time,
-    pub at: Time,
-    pub input: GbPairInput,
-}
-
-/// Ordered movie checkpoint and accepted input log. Replay uses private output.
-#[derive(Clone, Debug)]
-pub struct GbPairMovie {
-    checkpoint: Vec<u8>,
-    identity: GbPairIdentity,
-    entries: Vec<GbPairMovieEntry>,
-}
-
-impl GbPairMovie {
-    #[must_use]
-    pub fn entries(&self) -> &[GbPairMovieEntry] {
-        &self.entries
-    }
-
-    /// Restore the exact starting state while retaining prior print confirmations.
-    ///
-    /// # Errors
-    /// Refuses a movie for a different pair or an invalid checkpoint.
-    pub fn restore_start(&self, session: &mut GbPairSession) -> Result<(), StateError> {
-        if self.identity != session.session_identity() {
-            return Err(StateError::Incompatible);
-        }
-        session.load_bytes(StateContext::File, &self.checkpoint)
-    }
-
-    /// Replay from the current cut to a target, through logged admissions.
-    ///
-    /// # Errors
-    /// Refuses an incompatible pair, missed admission or rejected recorded input.
-    pub fn replay_to(
-        &self,
-        session: &mut GbPairSession,
-        cursor: &mut usize,
-        target: Time,
-    ) -> Result<(), StateError> {
-        struct Discard;
-        impl EffectSink for Discard {
-            fn stage(&mut self, _: Effect) {}
-        }
-
-        if self.identity != session.session_identity() || session.movie.is_some() {
-            return Err(StateError::Incompatible);
-        }
-        if target.domain != session.cut().domain || target.edge < session.cut().edge {
-            return Err(StateError::Invalid);
-        }
-        loop {
-            let cut = session.cut();
-            if let Some(entry) = self.entries.get(*cursor) {
-                if entry.accepted_at.edge < cut.edge {
-                    return Err(StateError::Invalid);
-                }
-                if entry.accepted_at == cut {
-                    match &entry.input {
-                        GbPairInput::Host(kind) => session.dispatch(entry.at, kind),
-                        GbPairInput::Service(event) => session.deliver(event),
-                    }
-                    .map_err(|_| StateError::Invalid)?;
-                    *cursor += 1;
-                    continue;
-                }
-            }
-            if cut == target {
-                return Ok(());
-            }
-            let at = self
-                .entries
-                .get(*cursor)
-                .map_or(target.edge, |entry| entry.accepted_at.edge.min(target.edge));
-            session.advance_to(Time::gb(at), ExecutionPhase::Replay, &mut Discard)?;
-            if session.cut() == cut {
-                return Err(StateError::Invalid);
-            }
-        }
-    }
-}
-
-impl GbPairSession {
-    /// Record the current pair cut and future accepted inputs.
-    ///
-    /// # Errors
-    /// Refuses a second recording or an unencodable starting cut.
-    pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.movie.is_some() {
-            return Err(StateError::Invalid);
-        }
-        self.movie = Some(GbPairMovie {
-            checkpoint: self.save_bytes()?,
-            identity: self.session_identity(),
-            entries: Vec::new(),
-        });
-        Ok(())
-    }
-
-    pub fn finish_movie(&mut self) -> Option<GbPairMovie> {
-        self.movie.take()
+fn service_event(event: &payload::ServiceEvent) -> ServiceEvent {
+    use payload::ServiceAnswer as Told;
+    match event {
+        payload::ServiceEvent::Ringing => ServiceEvent::Ringing,
+        payload::ServiceEvent::LineLost => ServiceEvent::LineLost,
+        payload::ServiceEvent::Answer { ticket, answer } => ServiceEvent::Answer {
+            ticket: *ticket,
+            answer: match answer {
+                Told::Connected => ServiceAnswer::Connected,
+                Told::Busy => ServiceAnswer::Busy,
+                Told::Failed => ServiceAnswer::Failed,
+                Told::LoggedIn { address, dns } => ServiceAnswer::LoggedIn {
+                    address: *address,
+                    dns: *dns,
+                },
+                Told::Address(address) => ServiceAnswer::Address(*address),
+                Told::Data(data) => ServiceAnswer::Data(data.as_slice().into()),
+                Told::Closed => ServiceAnswer::Closed,
+            },
+        },
     }
 }
 

@@ -495,6 +495,19 @@ fn the_seat_digests_hash_the_bytes_of_the_manifest() {
             .entries
             .push(entry("pack", EntryKind::Pack, class, "x"));
     }
+    // Nor does the start of a clock, which the movie still names.
+    for id in ["gba.rtc", "neogeo_rtc"] {
+        let class = EnhancementClass::Configuration;
+        other
+            .entries
+            .push(entry(id, EntryKind::Option, class, "fixed"));
+    }
+    let start = [1, 0, 0, 0, 0, 0, 0, 0, 9].to_vec();
+    other.consoles[0]
+        .boot
+        .insert(0, ("clock.start".into(), start));
+    let away = ("clock.away.cartridge".into(), [0; 8].to_vec());
+    other.consoles[0].boot.push(away);
     assert_eq!(other.options_bytes(), options);
     other.entries.remove(0);
     assert_ne!(other.options_bytes(), options);

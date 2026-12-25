@@ -387,9 +387,12 @@ pub mod sonar;
 
 use alloc::{boxed::Box, vec::Vec};
 use top_bus::av::Level;
-use top_cart::gb::{self as resolver, BoardProfile, Image, Options, ResolveError};
+use top_cart::gb::{self as resolver, BoardProfile, ClockWrite, Image, Options, ResolveError};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
-use top_time::Time;
+use top_time::{
+    GbTimebase, Time,
+    civil::{CivilTime, ClockAct},
+};
 
 use crate::SubmitError;
 
@@ -509,6 +512,10 @@ pub struct GbCartScalars {
     mbc5: mbc5::Registers,
     #[id(7)]
     rtc: RtcSnapshot,
+    /// The registers with which an MBC3 clock started. Nothing reads them back,
+    /// so the phase of this record counts how often the date of a clock was set
+    /// (ADR-0069 K3), for each clock chip. The record is part of the layouts of
+    /// `SNES`, of a pair and of four consoles, which so stay as they are.
     #[id(8)]
     rtc_start: Option<RtcSnapshot>,
     #[id(9)]
@@ -551,6 +558,17 @@ impl GbCartScalars {
         }
     }
 
+    fn date_writes(&self) -> u32 {
+        self.rtc_start.map_or(0, |start| start.phase)
+    }
+
+    /// The count wraps where a phase does, so the record stays a valid one.
+    fn count_date_write(&mut self) {
+        let start = self.rtc_start.get_or_insert(RtcSnapshot::ZERO);
+        let wraps = u64::from(start.phase) + 1 == GbTimebase::TICKS_PER_SECOND;
+        start.phase = if wraps { 0 } else { start.phase + 1 };
+    }
+
     fn valid(&self, expected: MapperKind) -> bool {
         if self.mapper != expected || !expected.supported() {
             return false;
@@ -578,10 +596,13 @@ impl GbCartScalars {
         } else {
             self.mbc5 == cold.mbc5
         }) && (if expected.has_mbc3_clock() {
-            self.rtc.valid() && self.rtc_start.is_none_or(RtcSnapshot::valid)
+            self.rtc.valid()
         } else {
-            self.rtc == cold.rtc && self.rtc_start.is_none()
-        }) && self.valid_tier2(expected, &cold)
+            self.rtc == cold.rtc
+        }) && self
+            .rtc_start
+            .is_none_or(|start| expected.has_rtc_clock() && start.valid())
+            && self.valid_tier2(expected, &cold)
     }
 
     fn valid_tier2(&self, expected: MapperKind, cold: &Self) -> bool {
@@ -795,7 +816,8 @@ pub enum DurableExtra {
 }
 
 impl DurableSnapshot {
-    /// Encode detached data with an epoch supplied by the confirmed writer.
+    /// Encode detached data. `epoch` is the host time beside the clock, in UTC
+    /// seconds.
     ///
     /// # Errors
     /// Rejects inconsistent MBC6 snapshot geometry.
@@ -834,7 +856,9 @@ impl DurableSnapshot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DurableImport {
     pub sram: SramImport,
-    pub anchor: Option<u64>,
+    /// The host time beside the saved clock, in UTC seconds. `None` without a
+    /// usable saved clock.
+    pub stamp: Option<u64>,
     pub warning: Option<RtcWarning>,
 }
 
@@ -853,8 +877,17 @@ pub struct GbCart {
     generation: u64,
     confirmed: u64,
     saved_sram: Box<[u8]>,
-    saved_rtc: Option<RtcSnapshot>,
-    saved_extra: DurableExtra,
+    saved_clock: SavedClock,
+}
+
+/// What the last confirmed save holds beside its memory. The cells that count
+/// by themselves are left out: a clock that only ticks needs no write
+/// (ADR-0069 K4).
+struct SavedClock {
+    date_writes: u32,
+    /// The control bits of an MBC3 clock.
+    control: u8,
+    extra: DurableExtra,
 }
 
 impl GbCart {
@@ -931,14 +964,17 @@ impl GbCart {
             generation: 0,
             confirmed: 0,
             saved_sram: Box::default(),
-            saved_rtc: config.mapper.has_mbc3_clock().then_some(RtcSnapshot::ZERO),
-            saved_extra: DurableExtra::None,
+            saved_clock: SavedClock {
+                date_writes: 0,
+                control: 0,
+                extra: DurableExtra::None,
+            },
         };
         if matches!(
             config.mapper,
             MapperKind::Huc3 | MapperKind::Tama5 | MapperKind::Mbc6
         ) {
-            cart.import_durable(save_ram.unwrap_or(&[]), None)?;
+            cart.import_durable(save_ram.unwrap_or(&[]))?;
         } else {
             cart.import_sram(save_ram.unwrap_or(&[]));
         }
@@ -1042,15 +1078,28 @@ impl GbCart {
         }
     }
 
-    /// Export the current candidate. The session owns confirmation and file I/O.
+    /// Export the current candidate if it differs from the last confirmed one.
+    /// The session owns confirmation and file I/O.
     #[must_use]
     pub fn durable_snapshot(&self) -> Option<DurableSnapshot> {
-        Some(DurableSnapshot {
-            generation: self.dirty_generation()?,
+        self.battery_dirty().then(|| self.durable_now())
+    }
+
+    /// Export what a save holds now, with the clock as it stands.
+    #[must_use]
+    pub fn durable_now(&self) -> DurableSnapshot {
+        DurableSnapshot {
+            generation: self.generation,
             sram: self.export_sram(),
             rtc: self.rtc_snapshot(),
             extra: self.durable_extra(),
-        })
+        }
+    }
+
+    /// How often the guest set the date of the clock (ADR-0069 K3).
+    #[must_use]
+    pub fn date_writes(&self) -> u32 {
+        self.scalars.date_writes()
     }
 
     /// Acknowledge the exact snapshot written by the confirmed session writer.
@@ -1065,8 +1114,11 @@ impl GbCart {
 
     pub fn confirm_battery(&mut self) {
         self.saved_sram = self.export_sram();
-        self.saved_rtc = self.rtc_snapshot();
-        self.saved_extra = self.durable_extra();
+        self.saved_clock = SavedClock {
+            date_writes: self.date_writes(),
+            control: self.scalars.rtc.control(),
+            extra: self.durable_extra(),
+        };
         self.confirmed = self.generation;
     }
 
@@ -1088,14 +1140,26 @@ impl GbCart {
             .map_or(&[], |ram| &ram.bytes()[self.config.ram_bytes..])
     }
 
+    fn clock_matches_saved(&self) -> bool {
+        self.saved_clock.date_writes == self.date_writes()
+            && self.saved_clock.control == self.scalars.rtc.control()
+            && self.extra_matches_saved()
+    }
+
     fn extra_matches_saved(&self) -> bool {
-        match &self.saved_extra {
+        // The cells that do not count by themselves.
+        fn same(saved: &[u8], now: &[u8], counts: impl Fn(usize) -> bool) -> bool {
+            saved == now || (0..saved.len()).all(|cell| saved[cell] == now[cell] || counts(cell))
+        }
+        match &self.saved_clock.extra {
             DurableExtra::None => !matches!(
                 self.config.mapper,
                 MapperKind::Mbc6 | MapperKind::Huc3 | MapperKind::Tama5
             ),
-            DurableExtra::Huc3(mcu) => **mcu == self.scalars.huc.mcu,
-            DurableExtra::Tama5(pages) => *pages == self.scalars.tama5.clock.pages,
+            DurableExtra::Huc3(mcu) => same(&**mcu, &self.scalars.huc.mcu, huc::Registers::counts),
+            DurableExtra::Tama5(pages) => {
+                same(pages, &self.scalars.tama5.clock.pages, tama5::Clock::counts)
+            }
             DurableExtra::Mbc6 {
                 flash_and_hidden,
                 protected,
@@ -1106,15 +1170,12 @@ impl GbCart {
         }
     }
 
-    /// Seed durable cartridge data using an optional caller-provided epoch.
+    /// Seed durable cartridge data. A saved clock takes its registers and does
+    /// not go on from them: [`Self::advance_rtc_offline`] does that.
     ///
     /// # Errors
     /// Rejects invalid MBC6 container metadata or an incorrect EEPROM capacity.
-    pub fn import_durable(
-        &mut self,
-        data: &[u8],
-        host_epoch: Option<u64>,
-    ) -> Result<DurableImport, CartError> {
+    pub fn import_durable(&mut self, data: &[u8]) -> Result<DurableImport, CartError> {
         if self.config.mapper == MapperKind::Mbc6 {
             return self.import_mbc6(data);
         }
@@ -1128,39 +1189,37 @@ impl GbCart {
         if !self.config.mapper.has_rtc_clock() {
             return Ok(DurableImport {
                 sram: self.import_sram(data),
-                anchor: None,
+                stamp: None,
                 warning: None,
             });
         }
         let (ram, footer) = data.split_at(data.len().min(self.config.ram_bytes));
         let sram = self.import_sram(ram);
-        let (anchor, elapsed, warning) = match self.config.mapper {
+        let (stamp, warning) = match self.config.mapper {
             MapperKind::Huc3 => {
-                let import = resolver::decode_huc3_rtc(footer, host_epoch);
+                let import = resolver::decode_huc3_rtc(footer);
                 self.scalars.huc.import(import.registers);
-                (import.anchor, import.elapsed_seconds, import.warning)
+                (import.stamp, import.warning)
             }
             MapperKind::Tama5 => {
-                let import =
-                    resolver::decode_tama5_rtc(footer, host_epoch, tama5::Clock::cold().pages);
+                let import = resolver::decode_tama5_rtc(footer, tama5::Clock::cold().pages);
                 self.scalars.tama5.clock.import(import.registers);
-                (import.anchor, import.elapsed_seconds, import.warning)
+                (import.stamp, import.warning)
             }
             _ => {
-                let import = resolver::decode_mbc3_rtc(footer, host_epoch);
+                let import = resolver::decode_mbc3_rtc(footer);
                 self.set_rtc_start(RtcSnapshot {
                     live: import.live,
                     latched: import.latched,
                     ..RtcSnapshot::ZERO
                 })?;
-                (import.anchor, import.elapsed_seconds, import.warning)
+                (import.stamp, import.warning)
             }
         };
         self.confirm_battery();
-        self.advance_rtc_offline(elapsed);
         Ok(DurableImport {
             sram,
-            anchor,
+            stamp,
             warning,
         })
     }
@@ -1209,7 +1268,7 @@ impl GbCart {
         self.confirm_battery();
         Ok(DurableImport {
             sram,
-            anchor: None,
+            stamp: None,
             warning: None,
         })
     }
@@ -1263,7 +1322,7 @@ impl GbCart {
     /// Rejects a missing RTC or a phase outside one emulated second.
     pub fn import_rtc(&mut self, rtc: RtcSnapshot) -> Result<(), CartError> {
         self.scalars.rtc = self.normalized_rtc(rtc)?;
-        self.saved_rtc = Some(self.scalars.rtc);
+        self.saved_clock.control = self.scalars.rtc.control();
         self.invalidate_writer();
         Ok(())
     }
@@ -1275,6 +1334,7 @@ impl GbCart {
     pub fn set_rtc_start(&mut self, rtc: RtcSnapshot) -> Result<(), CartError> {
         self.import_rtc(rtc)?;
         self.scalars.rtc_start = Some(self.scalars.rtc);
+        self.saved_clock.date_writes = self.date_writes();
         Ok(())
     }
 
@@ -1289,27 +1349,56 @@ impl GbCart {
         Ok(normalized)
     }
 
+    /// Go on by the seconds that the clock was away.
     pub fn advance_rtc_offline(&mut self, elapsed_seconds: u64) {
-        let changed = match self.config.mapper {
+        match self.config.mapper {
             MapperKind::Huc3 => self.scalars.huc.advance(elapsed_seconds),
             MapperKind::Tama5 => self.scalars.tama5.clock.advance(elapsed_seconds),
             mapper if mapper.has_mbc3_clock() => self.scalars.rtc.advance(elapsed_seconds),
             _ => false,
         };
-        if changed {
-            self.mark_dirty();
+    }
+
+    /// Set the clock to a date, as if the guest had. Only TAMA5 has one; the
+    /// other clocks count days, and nothing changes there.
+    pub fn set_rtc_date(&mut self, date: CivilTime) {
+        if self.config.mapper == MapperKind::Tama5 {
+            self.scalars.tama5.clock.set_date(&date.civil());
+            self.wrote(ClockWrite::Date);
         }
+    }
+
+    /// Change the clock while the machine runs. `false` without a clock, and
+    /// for a date on a clock that has none. The change goes into the save.
+    pub fn change_clock(&mut self, act: ClockAct) -> bool {
+        match act {
+            ClockAct::Set(date) if self.config.mapper == MapperKind::Tama5 => {
+                self.set_rtc_date(date);
+            }
+            ClockAct::Advance(seconds) if self.config.mapper.has_rtc_clock() => {
+                self.advance_rtc_offline(seconds);
+                self.mark_dirty();
+            }
+            _ => return false,
+        }
+        true
     }
 
     #[inline]
     pub fn tick_rtc(&mut self, gb_ticks: u64) {
-        let changed = match self.config.mapper {
+        match self.config.mapper {
             MapperKind::Huc3 => self.scalars.huc.tick(gb_ticks),
             MapperKind::Tama5 => self.scalars.tama5.clock.tick(gb_ticks),
             mapper if mapper.has_mbc3_clock() => self.scalars.rtc.tick(gb_ticks),
             _ => false,
         };
-        if changed {
+    }
+
+    fn wrote(&mut self, write: ClockWrite) {
+        if write == ClockWrite::Date {
+            self.scalars.count_date_write();
+        }
+        if write != ClockWrite::Nothing {
             self.mark_dirty();
         }
     }
@@ -1324,11 +1413,7 @@ impl GbCart {
         // cut cannot erase pending changes. Only the session can commit it.
         self.mark_dirty();
         let same_sram = !self.config.battery || self.saved_sram.as_ref() == self.ram_bytes();
-        let same_rtc = self
-            .saved_rtc
-            .zip(self.rtc_snapshot())
-            .is_none_or(|(saved, rtc)| saved.live == rtc.live && saved.latched == rtc.latched);
-        if same_sram && same_rtc && self.extra_matches_saved() {
+        if same_sram && self.clock_matches_saved() {
             self.confirmed = self.generation;
         }
     }
@@ -1623,8 +1708,8 @@ impl GbCart {
                     mapper.is_mbc30(),
                     mapper.has_mbc3_clock(),
                 );
-                if latch && self.scalars.rtc.latch() {
-                    self.mark_dirty();
+                if latch {
+                    self.scalars.rtc.latch();
                 }
             }
             MapperKind::Mbc5 | MapperKind::Mbc5Rumble => {
@@ -1771,20 +1856,27 @@ impl GbCart {
         if !(0xa000..=0xbfff).contains(&addr) {
             return;
         }
-        let changed = match self.config.mapper {
+        let write = match self.config.mapper {
             MapperKind::Huc1 | MapperKind::Huc3 if !self.ram_enabled() => {
                 Some(self.scalars.huc.write_port(value))
             }
-            MapperKind::Mbc7 | MapperKind::Mbc7Wide => Some(
-                self.ram
+            MapperKind::Mbc7 | MapperKind::Mbc7Wide => {
+                let changed = self
+                    .ram
                     .as_mut()
-                    .is_some_and(|ram| self.scalars.mbc7.write(ram, addr, value)),
-            ),
-            MapperKind::Tama5 => Some(
-                self.ram
-                    .as_mut()
-                    .is_some_and(|ram| self.scalars.tama5.write(ram, addr, value)),
-            ),
+                    .is_some_and(|ram| self.scalars.mbc7.write(ram, addr, value));
+                Some(if changed {
+                    ClockWrite::Data
+                } else {
+                    ClockWrite::Nothing
+                })
+            }
+            MapperKind::Tama5 => {
+                let ram = self.ram.as_mut();
+                Some(ram.map_or(ClockWrite::Nothing, |ram| {
+                    self.scalars.tama5.write(ram, addr, value)
+                }))
+            }
             MapperKind::Camera => {
                 if self.scalars.camera.regs_mapped {
                     if let Some(ram) = &mut self.ram {
@@ -1802,16 +1894,13 @@ impl GbCart {
             MapperKind::PocketSonar => return,
             _ => None,
         };
-        if let Some(changed) = changed {
-            if changed {
-                self.mark_dirty();
-            }
+        if let Some(write) = write {
+            self.wrote(write);
             return;
         }
         if let Some(register) = self.rtc_register(addr) {
-            if self.scalars.rtc.write(register, value) {
-                self.mark_dirty();
-            }
+            let write = self.scalars.rtc.write(register, value);
+            self.wrote(write);
             return;
         }
         let Some(offset) = self.ram_offset(addr, false) else {

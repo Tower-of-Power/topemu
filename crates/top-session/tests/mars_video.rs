@@ -897,3 +897,294 @@ fn sh2_memory_writes_reach_sdram_the_cache_and_the_drawn_page() {
     let r2 = registers.iter().find(|register| register.name == "R2");
     assert_eq!(r2.unwrap().value, 0x0102_0304);
 }
+
+#[derive(Debug, Eq, PartialEq)]
+struct FrameSnapshot {
+    width: u32,
+    height: u32,
+    pitch: u32,
+    aspect: top_host_api::Ratio,
+    field: Option<top_host_api::FieldInfo>,
+    pixels: Vec<u8>,
+}
+
+impl FrameSnapshot {
+    fn of(frame: top_host_api::FrameRef<'_>) -> Self {
+        Self {
+            width: frame.width,
+            height: frame.height,
+            pitch: frame.pitch,
+            aspect: frame.aspect,
+            field: frame.field.copied(),
+            pixels: frame.pixels.to_vec(),
+        }
+    }
+
+    fn assert_matches(&self, expected: &Self, context: &str) {
+        assert_eq!(self.width, expected.width, "{context}: width");
+        assert_eq!(self.height, expected.height, "{context}: height");
+        assert_eq!(self.pitch, expected.pitch, "{context}: pitch");
+        assert_eq!(self.aspect, expected.aspect, "{context}: aspect");
+        assert_eq!(self.field, expected.field, "{context}: field");
+        assert!(self.pixels == expected.pixels, "{context}: pixels");
+    }
+}
+
+fn load_s32x_fixture() -> top_session::NativeSession<top_core::S32x> {
+    top_session::MdSettings::default()
+        .load_s32x(
+            &fixture::cartridge(),
+            top_session::Format::Raw,
+            Box::default(),
+            fixture::firmware(),
+            core::num::NonZeroU64::MIN,
+            None,
+        )
+        .unwrap()
+}
+
+fn advance_s32x(session: &mut top_session::NativeSession<top_core::S32x>) -> FrameSnapshot {
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Discard,
+        effects: &mut Discard,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: false,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        ),
+        RunOutcome::FrameDone,
+    );
+    let VideoOut::Software(frame) = out.video else {
+        panic!("expected a software frame");
+    };
+    FrameSnapshot::of(frame)
+}
+
+fn set_s32x_view(session: &mut top_session::NativeSession<top_core::S32x>, view: S32xView) {
+    session
+        .push_event(top_host_api::HostEvent {
+            at: None,
+            kind: top_host_api::HostEventKind::Option {
+                key: top_session::S32X_VIDEO_VIEW_KEY.into(),
+                value: view.key().into(),
+            },
+        })
+        .unwrap();
+}
+
+#[test]
+fn held_picture_matches_active_view_across_all_four_views() {
+    // Part 1: for each of the four views, reading the held picture equals the
+    // last shown frame without advancing the machine.
+    let mut expected = Vec::new();
+    let mut layered = None;
+    for view in S32xView::ALL {
+        let mut session = load_s32x_fixture();
+        session.set_video_view(view);
+        let _ = advance_s32x(&mut session);
+        let shown = advance_s32x(&mut session);
+        let cut = session.cut();
+        let state = session.state_hash().unwrap();
+        let held = FrameSnapshot::of(
+            session
+                .video_view_picture()
+                .expect("held picture for active view"),
+        );
+        held.assert_matches(&shown, view.key());
+        assert_eq!(session.cut(), cut);
+        assert_eq!(session.state_hash().unwrap(), state);
+        expected.push((view, shown));
+        if view == S32xView::SideBySide {
+            layered = Some(session);
+        }
+    }
+    let snapshot_for = |view: S32xView| {
+        &expected
+            .iter()
+            .find(|(candidate, _)| *candidate == view)
+            .unwrap()
+            .1
+    };
+
+    let md = snapshot_for(S32xView::MegaDrive);
+    let mars = snapshot_for(S32xView::Mars);
+    let side = snapshot_for(S32xView::SideBySide);
+    assert!(md.pixels != mars.pixels, "MD and 32X panes must differ");
+    assert_eq!(side.pitch, 2 * md.pitch);
+    for ((pair, md_row), mars_row) in side
+        .pixels
+        .chunks_exact(side.pitch as usize)
+        .zip(md.pixels.chunks_exact(md.pitch as usize))
+        .zip(mars.pixels.chunks_exact(mars.pitch as usize))
+    {
+        assert!(
+            pair.split_at(md.pitch as usize) == (md_row, mars_row),
+            "side-by-side row must match MD and 32X panes"
+        );
+    }
+
+    // Part 2: switching between all four views while paused (including back out
+    // of Composite) redraws the held field without running the machine.
+    let mut session = layered.unwrap();
+    let cut = session.cut();
+    let state = session.state_hash().unwrap();
+    let digests = session.digests().unwrap();
+    let native = session.native_composite().unwrap().pixels.to_vec();
+    for view in [
+        S32xView::Composite,
+        S32xView::MegaDrive,
+        S32xView::Mars,
+        S32xView::SideBySide,
+        S32xView::Composite,
+        S32xView::MegaDrive,
+    ] {
+        set_s32x_view(&mut session, view);
+        let held = FrameSnapshot::of(
+            session
+                .video_view_picture()
+                .expect("held picture after paused switch"),
+        );
+        held.assert_matches(snapshot_for(view), view.key());
+        assert_eq!(session.cut(), cut);
+        assert_eq!(session.state_hash().unwrap(), state);
+        assert_eq!(session.digests(), Some(digests));
+        assert!(
+            session
+                .native_composite()
+                .unwrap()
+                .pixels
+                .iter()
+                .eq(&native)
+        );
+    }
+
+    // A subsequent Composite field drops stale layers and skips capture.
+    set_s32x_view(&mut session, S32xView::Composite);
+    let after = advance_s32x(&mut session);
+    set_s32x_view(&mut session, S32xView::Mars);
+    assert!(session.video_view_picture().is_none());
+    FrameSnapshot::of(session.picture().unwrap()).assert_matches(&after, "preserved composite");
+
+    // Part 3: a session that only ran in Composite keeps its picture intact
+    // when a layer view is requested while paused and returns it again on
+    // switching back to Composite.
+    let mut composite_only = load_s32x_fixture();
+    let _ = advance_s32x(&mut composite_only);
+    let shown = advance_s32x(&mut composite_only);
+    FrameSnapshot::of(composite_only.video_view_picture().unwrap())
+        .assert_matches(&shown, "composite");
+    set_s32x_view(&mut composite_only, S32xView::Mars);
+    assert!(composite_only.video_view_picture().is_none());
+    FrameSnapshot::of(composite_only.picture().unwrap()).assert_matches(&shown, "preserved");
+    set_s32x_view(&mut composite_only, S32xView::Composite);
+    FrameSnapshot::of(composite_only.video_view_picture().unwrap())
+        .assert_matches(&shown, "restored");
+}
+
+#[test]
+fn mars_memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
+    use top_host_api::{
+        AddressSpace, DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
+        MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
+        Probe, ResetKind,
+    };
+
+    fn check_cleared(
+        s: &mut Session,
+        request: MemorySearchRequest,
+        action: impl FnOnce(&mut Session),
+    ) {
+        s.probe().unwrap().memory_search_start(request).unwrap();
+        action(s);
+        assert_eq!(
+            s.probe().unwrap().memory_search_page(0, 1),
+            Err(DebugError::Unavailable)
+        );
+    }
+
+    let mut session = sh2_session(
+        &[
+            0xd107, // $08 MOV.L @($28,PC),R1  uncached SDRAM
+            0xe05a, // $0A MOV #$5A,R0
+            0x2102, // $0C MOV.L R0,@R1
+            0xaffd, // $0E BRA $0C
+            0x0009, // $10 NOP
+        ],
+        &[(0x28, &[0x26, 0x00, 0x10, 0x00])],
+    );
+    let probe = session.probe().unwrap();
+    let (sdram, work_ram, save_ram) = (
+        probe.address_spaces()[0].0,
+        probe.address_spaces()[1].0,
+        probe.address_spaces()[2].0,
+    );
+    assert_eq!(probe.searchable_spaces(), [sdram, work_ram, save_ram]);
+    assert!(probe.editable_spaces().is_empty());
+    assert_eq!(probe.memory_len(sdram), Some(0x4_0000));
+    assert_eq!(probe.memory_len(work_ram), Some(0x1_0000));
+    assert!(probe.memory_len(save_ram).is_some_and(|len| len != 0));
+    assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
+    let request = MemorySearchRequest {
+        space: sdram,
+        address: 0x1000,
+        len: 0x10,
+        format: MemorySearchFormat {
+            width: MemorySearchWidth::Byte,
+            endian: MemorySearchEndian::Big,
+            signedness: MemorySearchSignedness::Unsigned,
+        },
+        initial: MemorySearchInitial::Unknown,
+    };
+    let bad = MemorySearchRequest {
+        space: AddressSpace(99),
+        ..request
+    };
+    assert_eq!(
+        probe.memory_search_start(bad),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(probe.memory_search_start(request).unwrap().total, 16);
+    assert!(!probe.armed());
+
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    let refined = probe
+        .memory_search_refine(MemorySearchRefinement::Changed)
+        .unwrap();
+    assert_eq!(refined.total, 1);
+    let page = probe.memory_search_page(0, 8).unwrap();
+    assert_eq!((page.rows[0].address, page.rows[0].value), (0x1003, 0x5a));
+    let mut byte = [0];
+    probe.peek(sdram, 0x1003, &mut byte).unwrap();
+    assert_eq!(byte, [0x5a]);
+    assert_eq!(
+        probe.freeze_memory_search_result(&refined.revision, 0x1003),
+        Err(DebugError::Unsupported)
+    );
+    probe.memory_search_clear().unwrap();
+    assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
+
+    let slot = session.save_slot("search").unwrap();
+    check_cleared(&mut session, request, |s| {
+        s.load_slot(&slot).unwrap();
+    });
+    assert!(session.configure_rewind(64 << 20, 10));
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    session.capture_rewind().unwrap().unwrap();
+    assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    check_cleared(&mut session, request, |s| s.rewind(1).unwrap());
+    check_cleared(&mut session, request, |s| {
+        s.set_integrity_mode(true).unwrap();
+        assert!(s.probe().is_none());
+        assert_eq!(Probe::memory_search_page(s, 0, 1), Err(DebugError::Refused));
+        s.set_integrity_mode(false).unwrap();
+    });
+    check_cleared(&mut session, request, |s| s.reset(ResetKind::Soft).unwrap());
+}

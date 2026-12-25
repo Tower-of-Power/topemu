@@ -1,30 +1,38 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{
-    ACTIVE, BANK, FIRST_VISIBLE_LINE, Fetch, HEIGHT, INDEX_MASK, Lspc, PIXEL_BYTES, SHADOW, WIDTH,
-    read_word,
+    ACTIVE, BANK, BoardGrid, Fetch, INDEX_MASK, Lspc, PIXEL_BYTES, SHADOW, WIDTH, read_word,
 };
 
 const HORIZONTAL_TAPS: [usize; 16] = [8, 4, 12, 2, 14, 6, 10, 0, 9, 3, 15, 7, 13, 1, 11, 5];
 
 impl Lspc {
-    pub(super) fn render_slot<F: Fetch + ?Sized>(&mut self, line: usize, fetch: &F) {
-        if !(6..FIRST_VISIBLE_LINE + HEIGHT).contains(&line) {
+    pub(super) fn render_slot<F: Fetch + ?Sized>(
+        &mut self,
+        grid: BoardGrid,
+        line: usize,
+        fetch: &F,
+    ) {
+        let first_render = grid.first_render_line();
+        let first_visible = grid.first_visible_line();
+        let end_visible = first_visible + grid.active_height();
+        if !(first_render..end_visible).contains(&line) {
             return;
         }
 
         let offset = usize::from(self.state.selected) * WIDTH * 2;
-        if (FIRST_VISIBLE_LINE..FIRST_VISIBLE_LINE + HEIGHT).contains(&line) {
-            self.publish_line(line, offset, fetch);
+        let y_offset = grid.logical_y_offset();
+        if (first_visible..end_visible).contains(&line) {
+            self.publish_line(line - first_visible, line - y_offset, offset, fetch);
         }
 
         // Refill the buffer just consumed. The other buffer holds the
         // following line. Disabling preparation holds that selector in place.
         if self.state.sprite_disabled {
-            if line >= 8 {
+            if line >= first_render + 2 {
                 assert!(self.prepared.fill(offset, WIDTH * 2, 0));
             }
         } else {
-            let pens = self.prepare_line(line + 2, fetch);
+            let pens = self.prepare_line(line + 2 - y_offset, fetch);
             let mut encoded = [0; WIDTH * 2];
             for (dst, pen) in encoded.chunks_exact_mut(2).zip(pens) {
                 dst.copy_from_slice(&pen.to_be_bytes());
@@ -34,10 +42,15 @@ impl Lspc {
         }
     }
 
-    fn publish_line<F: Fetch + ?Sized>(&mut self, line: usize, offset: usize, fetch: &F) {
+    fn publish_line<F: Fetch + ?Sized>(
+        &mut self,
+        y: usize,
+        logical_y: usize,
+        offset: usize,
+        fetch: &F,
+    ) {
         let bank = if self.state.bank { BANK } else { 0 };
         let shadow = if self.state.shadow { SHADOW } else { 0 };
-        let logical_y = line - 8;
         let banks = self.fix_banks(fetch, logical_y);
         let mut encoded = [0; WIDTH * PIXEL_BYTES];
         for (x, dst) in encoded.chunks_exact_mut(PIXEL_BYTES).enumerate() {
@@ -60,10 +73,7 @@ impl Lspc {
             dst[..2].copy_from_slice(&(ACTIVE | shadow | index).to_be_bytes());
             dst[2..].copy_from_slice(&word.to_be_bytes());
         }
-        assert!(
-            self.picture
-                .write((line - FIRST_VISIBLE_LINE) * WIDTH * PIXEL_BYTES, &encoded)
-        );
+        assert!(self.picture.write(y * WIDTH * PIXEL_BYTES, &encoded));
     }
 
     /// The bank of each of the 40 map cells of the row that holds `y`, asked once
@@ -86,7 +96,7 @@ impl Lspc {
         }
     }
 
-    fn prepare_line<F: Fetch + ?Sized>(&self, line: usize, fetch: &F) -> [u16; WIDTH] {
+    fn prepare_line<F: Fetch + ?Sized>(&self, logical_y: usize, fetch: &F) -> [u16; WIDTH] {
         let mut pens = [0; WIDTH];
         let mut strip = Strip::default();
         let mut admitted = 0;
@@ -102,7 +112,7 @@ impl Lspc {
                 strip.zoom = usize::from(shrink & 255);
             }
             strip.width = usize::from((shrink >> 8) & 15) + 1;
-            let relative = (512 + line - 8 - strip.y) & 511;
+            let relative = (512 + logical_y - strip.y) & 511;
             if relative < 16 * strip.height {
                 self.draw_strip(fetch, i, strip, relative, &mut pens);
                 admitted += 1;

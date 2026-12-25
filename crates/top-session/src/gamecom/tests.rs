@@ -161,7 +161,7 @@ fn a_bad_cartridge_is_refused() {
         GamecomSession::boot(
             Model::PocketPro,
             firmware.clone(),
-            Some(vec![0; cartridge].into()),
+            [Some(vec![0; cartridge].into()), None],
             GamecomPalette::default(),
             NonZeroU64::MIN,
         )
@@ -177,6 +177,39 @@ fn a_bad_cartridge_is_refused() {
         Err(GamecomBootError::Cartridge(CartridgeError::NotPowerOfTwo(
             3
         )))
+    );
+}
+
+/// The order of the two cartridges is part of the machine, so a state of one
+/// arrangement is refused by the other.
+#[test]
+fn a_second_cartridge_makes_another_machine() {
+    let firmware = GamecomFirmware {
+        internal: vec![0xff; 0x1000].into(),
+        system: vec![0; 0x4_0000].into(),
+    };
+    let image = |fill: u8| Some(vec![fill; 0x8000].into_boxed_slice());
+    let boot = |model, cartridges| {
+        GamecomSession::boot(
+            model,
+            firmware.clone(),
+            cartridges,
+            GamecomPalette::default(),
+            NonZeroU64::MIN,
+        )
+    };
+    let mut both = boot(Model::Original, [image(1), image(2)]).unwrap();
+    let state = both.save_bytes(StateContext::File).unwrap();
+    let state = || StateSource::Bytes(&state);
+    both.load_state(StateContext::File, state()).unwrap();
+    for other in [[image(1), None], [image(2), image(1)], [image(1), image(3)]] {
+        let mut other = boot(Model::Original, other).unwrap();
+        assert!(other.load_state(StateContext::File, state()).is_err());
+    }
+    let refused = boot(Model::PocketPro, [image(1), image(2)]).err().unwrap();
+    assert!(
+        alloc::format!("{refused:?}").contains("NoSlot(1)"),
+        "{refused:?}"
     );
 }
 
@@ -575,4 +608,65 @@ fn the_pointer_uses_picture_pixels() {
     let geometry = GamecomSession::gun_geometry();
     assert_eq!(geometry.source, [WIDTH, HEIGHT]);
     assert_eq!(usize::from(geometry.beam[1]), ROWS);
+}
+
+/// A program puts one byte at `E010h`. The file, a later start and the reset
+/// button have it, and a state of another console takes it away from the file.
+#[test]
+fn the_extended_ram_is_offered_for_the_file_and_the_next_start() {
+    let writer = || {
+        program(
+            &[
+                set(2, 0xe0).as_slice(),
+                &set(3, 0x10),
+                &set(4, 0x5a),
+                // MOV @RR2, R4, then HALT and BR T back to it.
+                &[0x39, 0x22, 0xf1, 0xd8, 0xfd],
+            ]
+            .concat(),
+        )
+    };
+    let mut first = session(writer());
+    let new = file(&first);
+    assert_eq!(first.saves().offer(EXTENDED_RAM), None);
+    // The frame that writes the byte is one that may be taken back.
+    let speculative = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAINED
+    };
+    for _ in 0..2 {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Pcm::default(),
+            effects: &mut NoEffects,
+        };
+        assert_eq!(
+            first.run_frame(speculative, &mut out),
+            RunOutcome::FrameDone
+        );
+    }
+    assert_eq!(first.extended_ram()[0x10], 0x5a);
+    assert_eq!(first.saves().offer(EXTENDED_RAM), None);
+    run(&mut first, 1);
+    let ram = first.saves().offer(EXTENDED_RAM).unwrap().image.to_vec();
+    assert_eq!((ram.len(), ram[0x10]), (0x2000, 0x5a));
+    assert_eq!(first.extended_ram(), ram);
+
+    let kept = |bytes: &[u8]| {
+        let grey = GamecomPalette::Grey;
+        let one = NonZeroU64::MIN;
+        GamecomSession::boot_kept(Model::Original, writer(), Some(bytes), grey, one)
+    };
+    let mut next = kept(&ram).unwrap();
+    run(&mut next, 2);
+    next.reset(ResetKind::Soft).unwrap();
+    assert_eq!(next.extended_ram(), ram);
+    assert_eq!(next.saves().offer(EXTENDED_RAM), None);
+
+    next.load_state(StateContext::File, StateSource::Bytes(&new))
+        .unwrap();
+    assert_eq!(next.extended_ram(), [0; 0x2000]);
+    assert!(next.saves().detached(EXTENDED_RAM).is_some());
+
+    assert!(kept(&ram[1..]).is_err());
 }

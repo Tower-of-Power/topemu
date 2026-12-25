@@ -24,13 +24,15 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 use top_content::Locator;
+use top_host_api::clock::is_start_key;
 use top_i18n::t;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     AudioConfig, Balance, Command, Event, Reply, RuntimeOptions,
     bench::{
-        BenchCommand, BenchCommandError, BenchNotice, BenchOptions, BenchReply, BenchRuntime,
-        BenchSlots, BenchState, InputRouter, Place, Rejoin as SeatsRejoin, Route, SeatIndex,
+        BenchCommand, BenchCommandError, BenchError, BenchNotice, BenchOptions, BenchReply,
+        BenchRuntime, BenchSlots, BenchState, InputRouter, Place, Rejoin as SeatsRejoin, Route,
+        SeatIndex,
     },
     config::Config,
     input,
@@ -103,11 +105,14 @@ impl Forming {
     /// that changes the machine is checked by the state of the machine when it
     /// is loaded, as in the slots of a single game. The bench uses these names
     /// only for a machine that gives no manifest.
+    ///
+    /// A state holds its running clock, so the start of the clock is no part of
+    /// the name (ADR-0069 M2).
     pub(super) fn place(&self, config: &Config, staged: &launch::Staged) -> Option<Place> {
         let mut options = Sha256::new();
         let chosen = config.game_options.get(&staged.key).into_iter().flatten();
         let board = config.game_boards.get(&staged.key);
-        for (name, value) in chosen {
+        for (name, value) in chosen.filter(|(name, _)| !is_start_key(name)) {
             for text in [name, value] {
                 options.update(text);
                 options.update([0]);
@@ -134,6 +139,7 @@ enum Asked {
     Pause,
     Save(SlotNumber),
     Load(SlotNumber),
+    Clock,
 }
 
 /// The powered bench of a compare view.
@@ -239,11 +245,16 @@ impl Bench {
             can_rewind: state.rewind.is_some_and(|turns| turns > 0),
             slot_saved: saved,
             balance: state.balance.percent(),
+            same_clock: state.same_clock,
         }
     }
 
     fn close(self) -> io::Result<()> {
-        self.runtime.shutdown_within(leaving::PATIENCE)
+        #[cfg(test)]
+        let limit = leaving::TEST_PATIENCE;
+        #[cfg(not(test))]
+        let limit = leaving::PATIENCE;
+        self.runtime.shutdown_within(limit)
     }
 }
 
@@ -349,9 +360,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             return Err(other());
         }
-        let staged = self
+        let mut staged = self
             .stage(&running.locator)
             .map_err(|refusal| refusal.problem.summary)?;
+        // It runs, so the player has left out a save that does not fit.
+        staged.leave_unfit_save();
         let same = staged.key == running.key
             && !staged.is_libretro()
             && super::game_switch::staged_disc(&staged).is_some() == running.cd.is_some()
@@ -372,7 +385,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         mut answer: impl FnMut(&mut [Vec<Event>; 2]) -> Option<io::Result<T>>,
     ) -> io::Result<T> {
-        let deadline = Instant::now() + PATIENCE;
+        #[cfg(test)]
+        let deadline = self.patience.map(|_| Instant::now() + PATIENCE);
+        #[cfg(not(test))]
+        let deadline = Some(Instant::now() + PATIENCE);
         let mut events = [Vec::new(), Vec::new()];
         let result = loop {
             for (screen, events) in Screen::BOTH.into_iter().zip(&mut events) {
@@ -383,7 +399,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(result) = answer(&mut events) {
                 break result;
             }
-            if Instant::now() > deadline {
+            if deadline.is_some_and(|until| Instant::now() > until) {
                 break Err(io::ErrorKind::TimedOut.into());
             }
             thread::sleep(Duration::from_millis(1));
@@ -721,7 +737,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report(error);
         }
         match self.stage(locator) {
-            Ok(staged) => {
+            Ok(mut staged) => {
+                staged.leave_unfit_save();
                 let before = self.launch_id;
                 if let Err(error) = self.switch(staged, None, None) {
                     self.report(error);
@@ -755,11 +772,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 balance: saved_balance(config),
                 record: false,
                 early_starts: false,
-                rewind_seconds: if rewind.rewind_enabled {
+                rewind_seconds: if rewind.may_rewind() {
                     rewind.rewind_seconds
                 } else {
                     0
                 },
+                rewind_bytes: rewind.rewind_bytes,
             },
         )?;
         Ok(Forming { bench, audio })
@@ -768,7 +786,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// End a bench that was forming for a start that is given up.
     pub(super) fn abandon_bench(&mut self) {
         if let Some(Forming { bench, .. }) = self.forming.take() {
-            let _ = bench.shutdown_within(leaving::PATIENCE);
+            #[cfg(test)]
+            let limit = leaving::TEST_PATIENCE;
+            #[cfg(not(test))]
+            let limit = leaving::PATIENCE;
+            let _ = bench.shutdown_within(limit);
         }
     }
 
@@ -831,6 +853,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.bench().is_some_and(|bench| bench.state().rejoining)
     }
 
+    /// Whether a change of the clock is for both games while one of them waits.
+    pub(super) fn clock_waits(&self) -> bool {
+        self.bench().is_some_and(|bench| {
+            let state = bench.state();
+            state.same_clock == Some(true) && state.seats.iter().any(|seat| seat.held)
+        })
+    }
+
     /// The commands of the locked column, and what the menus, the toolbar and
     /// the hotkeys ask of the game while both share one timeline.
     pub(super) fn bench_command(
@@ -879,6 +909,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 None => self.notify(t!("shell-compare-slot-empty"), 3.),
             },
+            CompareCommand::SameClock(on) => {
+                // One reading of the host for both.
+                let date = if on {
+                    Some(crate::launch::clock::host_now()?.civil())
+                } else {
+                    None
+                };
+                let tag = bench.send(BenchCommand::SetSameClock(date))?;
+                bench.asked.insert(tag, Asked::Clock);
+            }
             CompareCommand::Balance(percent) => {
                 bench.send(BenchCommand::SetBalance(Balance::new(percent)))?;
                 let options = &mut self.config.settings.options;
@@ -985,13 +1025,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The playback settings changed.
     pub(super) fn bench_playback_edit(&mut self) -> io::Result<()> {
         let playback = playback::config(&self.config.settings);
-        let seconds = if playback.rewind_enabled {
+        let seconds = if playback.may_rewind() {
             playback.rewind_seconds
         } else {
             0
         };
         if let Some(bench) = self.bench_mut() {
-            bench.send(BenchCommand::SetRewindSeconds(seconds))?;
+            let bytes = playback.rewind_bytes;
+            bench.send(BenchCommand::SetRewind { seconds, bytes })?;
         }
         Ok(())
     }
@@ -1019,6 +1060,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         error = format!("{title}: {fault:?}")
                     ));
                 }
+                BenchNotice::ClocksApart(seat) => self.clocks_apart(seat),
                 BenchNotice::Refused(error) => {
                     self.report(t!("shell-notice-both-failed", error = format!("{error:?}")));
                 }
@@ -1028,6 +1070,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         changed
+    }
+
+    fn clocks_apart(&mut self, seat: SeatIndex) {
+        let screen = usize::from(seat.0) + 1;
+        self.report(t!("shell-compare-clock-apart", screen = screen));
     }
 
     fn bench_reply(&mut self, tag: u64, result: Result<BenchReply, BenchCommandError>) {
@@ -1062,6 +1109,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             (_, Err(BenchCommandError::Rejoining)) => {
                 self.notify(t!("shell-compare-rejoining"), 2.);
             }
+            // Between the click and the command the other screen began to wait.
+            (Some(Asked::Clock), Err(BenchCommandError::Bench(BenchError::Held(_)))) => {
+                self.notify(t!("shell-compare-clock-waits"), 3.);
+            }
+            (Some(Asked::Clock), Err(BenchCommandError::Clock(seat, _))) => {
+                self.clocks_apart(seat);
+            }
+            (Some(Asked::Clock), Ok(_)) => self.clocks.due = None,
             (_, Err(error)) => self.report(failed(format!("{error:?}"))),
             (_, Ok(_)) => {}
         }

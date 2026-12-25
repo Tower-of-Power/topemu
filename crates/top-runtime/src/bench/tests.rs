@@ -2,16 +2,20 @@
 //! The thread around the law: what the host's timing may not change, and what
 //! the commands of the two handles do.
 use top_host_api::{
-    DebugError, EventError, HostEvent, HostEventKind, Rule, RuleSelector, StateError, StepUnit,
-    Time, WorkspaceCommand,
+    DebugError, DevicePath, EventError, HostEvent, HostEventKind, Rule, RuleId, RuleSelector,
+    StateError, StepUnit, Time, WorkspaceCommand,
+    clock::{ClockAct, ClockChoice, ClockReading, ClockValue},
 };
 use top_session::{DebugSession, GuardError};
 use top_test_pattern::{SOURCE, TestPatternSession};
 
 use super::*;
 use crate::{
-    Command, CommandError, Discontinuity, Event, FrameReceiver, Reply, Runtime, RuntimeOptions,
+    Command, CommandError, Discontinuity, Event, FrameReceiver, Reply, RewindState, Runtime,
+    RuntimeOptions,
+    family::clock_tests::advance,
     input::{Button, Control, ControlChange, Input, ScriptedInput, default_bindings},
+    launch::gba::GBA_FIXED_CLOCK,
     tests::{FIELD, Scratch, ScriptedPattern, VirtualClock},
 };
 
@@ -20,8 +24,13 @@ const RIGHT: SeatIndex = SeatIndex(1);
 const START: Control = Control::Gamepad(0, Button::Start);
 /// The machine at this rate has no rewind.
 const NO_REWIND: u64 = 75;
+/// The machine at this rate has a clock that refuses every change.
+const STUBBORN_CLOCK: u64 = 90;
 /// Fields a session can run. After that it stops inside one.
-const FIELDS: usize = 300;
+const FIELDS: usize = 2_000;
+
+/// A machine that rewinds, with captures that take no time.
+const NO_COST: Option<Duration> = Some(Duration::ZERO);
 
 struct Player {
     runtime: Runtime,
@@ -36,7 +45,7 @@ impl Player {
         clock: &VirtualClock,
         fps: u64,
         locked: bool,
-        rewinds: bool,
+        capture: Option<Duration>,
         cost: impl Fn(usize) -> Duration,
     ) -> io::Result<Self> {
         let (pad_events, pads) = mpsc::channel();
@@ -49,6 +58,11 @@ impl Player {
         let digests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&digests);
         let fixture_clock = clock.clone();
+        let clock_reading = (fps == STUBBORN_CLOCK).then_some(ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: None,
+            value: ClockValue::Date(None),
+        });
         let options = RuntimeOptions {
             input: Some(Input::new(ScriptedInput::default(), default_bindings())),
             bench: bench.place(format!("pattern-{fps}"), [1; 32], [2; 32]),
@@ -68,7 +82,9 @@ impl Player {
                 digests: kept,
                 cadence: None,
                 locked,
-                ring: rewinds.then(Vec::new),
+                clock_reading,
+                ring: capture.map(|_| Vec::new()),
+                capture_cost: capture.unwrap_or_default(),
             })
         })?;
         Ok(Self {
@@ -88,12 +104,15 @@ impl Player {
         }
     }
 
-    fn stop_after(&self, field: u64) {
+    fn stop_after(&self, field: u64) -> RuleId {
         let rule = Rule {
             source: SOURCE,
             selector: RuleSelector::Field { index: field },
         };
-        self.command(Command::SetRule(rule)).unwrap();
+        let Reply::Rule(id) = self.command(Command::SetRule(rule)).unwrap() else {
+            panic!("no rule")
+        };
+        id
     }
 
     fn wait_for_stop(&self) {
@@ -129,7 +148,7 @@ impl Rig {
         router: InputRouter,
         cost: impl Fn(usize, usize) -> Duration,
     ) -> Self {
-        Self::build(rates, script, router, cost, Rejoin::default())
+        Self::build(rates, script, router, cost, &[], Rejoin::default())
     }
 
     fn build(
@@ -137,6 +156,7 @@ impl Rig {
         script: &[(u64, Control, bool)],
         router: InputRouter,
         cost: impl Fn(usize, usize) -> Duration,
+        captures: &[Duration],
         rejoin: Rejoin,
     ) -> Self {
         let mut input = ScriptedInput::default();
@@ -154,7 +174,9 @@ impl Rig {
             .iter()
             .enumerate()
             .map(|(seat, &fps)| {
-                Player::place(&bench, &clock, fps, false, fps != NO_REWIND, |field| {
+                let capture = captures.get(seat).copied().unwrap_or_default();
+                let capture = (fps != NO_REWIND).then_some(capture);
+                Player::place(&bench, &clock, fps, false, capture, |field| {
                     cost(seat, field)
                 })
                 .unwrap()
@@ -167,7 +189,7 @@ impl Rig {
     }
 
     fn rejoining(rejoin: Rejoin) -> Self {
-        Self::build(&[60, 60], &[], both(), |_, _| Duration::ZERO, rejoin)
+        Self::build(&[60, 60], &[], both(), |_, _| Duration::ZERO, &[], rejoin)
     }
 
     fn even() -> Self {
@@ -416,12 +438,15 @@ fn a_seat_answers_a_save_that_can_be_listed_and_loads_it() {
     let mut directory = top_session::Directory::new(128);
     let info = top_session::inspect_slot(&slot, &mut directory).unwrap();
     assert_eq!((info.label, info.field), ("Level 2", saved[1] - 1));
-    for _ in 0..4 {
-        rig.run(BenchCommand::Step);
+    let packed = crate::slot::seal_above(0, &slot).into_owned();
+    for file in [slot, packed] {
+        for _ in 0..4 {
+            rig.run(BenchCommand::Step);
+        }
+        assert_ne!(rig.fields()[1], saved[1]);
+        player.command(Command::Load(file)).unwrap();
+        assert_eq!(rig.fields()[1], saved[1]);
     }
-    assert_ne!(rig.fields()[1], saved[1]);
-    player.command(Command::Load(slot)).unwrap();
-    assert_eq!(rig.fields()[1], saved[1]);
 }
 
 /// Keep the bench inside a read of this seat until the sender is used.
@@ -578,7 +603,10 @@ fn no_handle_changes_a_machine_before_both_loads() {
         }
         assert!(player.port_one().is_empty());
     };
-    rig.run(BenchCommand::SetRewindSeconds(10));
+    rig.run(BenchCommand::SetRewind {
+        seconds: 10,
+        bytes: PlaybackConfig::REWIND_BYTES,
+    });
     assert_eq!(rig.bench.state().rewind, None);
     rig.players.iter().for_each(refused);
     rig.players[0].command(state_at(9)).unwrap();
@@ -696,7 +724,7 @@ fn a_failed_load_and_a_closed_seat_end_the_wait() {
     };
     let clock = VirtualClock::default();
     let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
-    let _player = Player::place(&bench, &clock, 60, false, true, |_| Duration::ZERO).unwrap();
+    let _player = Player::place(&bench, &clock, 60, false, NO_COST, |_| Duration::ZERO).unwrap();
     let router = InputRouter::default();
     assert!(
         bench
@@ -726,10 +754,7 @@ fn mega_drive() -> DebugSession {
     DebugSession::new(system.unwrap())
 }
 
-/// A native session writes no user save before its first picture. The bench
-/// still needs its state there: to save, and to undo a load that fails.
-#[test]
-fn a_native_machine_loads_and_refuses_states_before_its_first_field() {
+fn mega_drive_rig() -> Rig {
     let clock = VirtualClock::default();
     let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
     let options = RuntimeOptions {
@@ -745,10 +770,41 @@ fn a_native_machine_loads_and_refuses_states_before_its_first_field() {
         pads: mpsc::channel().1,
         digests: Arc::default(),
     };
-    let rig = Rig {
+    Rig {
         players: vec![player],
         bench,
+    }
+}
+
+/// The machine captures nothing inside a field, so that stop is no cut.
+#[test]
+fn a_step_back_after_a_stop_inside_a_field_goes_back_one_field() {
+    let rig = mega_drive_rig();
+    let player = &rig.players[0];
+    for _ in 0..2 {
+        rig.run(BenchCommand::Step);
+    }
+    let cut = player.runtime.status().cut;
+    let step = StepUnit::Instruction {
+        master: top_session::M68K,
     };
+    player.command(Command::Step(step)).unwrap();
+    player.wait_for_stop();
+    assert!(matches!(
+        rig.bench.state().status,
+        top_workbench::BenchStatus::Interrupted(_)
+    ));
+    rig.run(BenchCommand::Step);
+    assert!(player.runtime.status().cut.edge > cut.edge);
+    rig.run(BenchCommand::StepBack);
+    assert_eq!(player.runtime.status().cut, cut);
+}
+
+/// A native session writes no user save before its first picture. The bench
+/// still needs its state there: to save, and to undo a load that fails.
+#[test]
+fn a_native_machine_loads_and_refuses_states_before_its_first_field() {
+    let rig = mega_drive_rig();
     let player = &rig.players[0];
     let edge = || player.runtime.status().cut.edge;
     let fresh = rig.save();
@@ -805,7 +861,7 @@ fn a_closed_seat_leaves_and_the_others_go_on() {
 fn a_refused_power_on_retires_the_bench() {
     let clock = VirtualClock::default();
     let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
-    let place = || Player::place(&bench, &clock, 60, false, true, |_| Duration::ZERO);
+    let place = || Player::place(&bench, &clock, 60, false, NO_COST, |_| Duration::ZERO);
     let _player = place().unwrap();
     let nowhere = InputRouter::new(vec![Route::Seat {
         seat: SeatIndex(5),
@@ -820,7 +876,7 @@ fn a_refused_power_on_retires_the_bench() {
 fn a_bench_refuses_integrity_mode_and_late_seats() {
     let clock = VirtualClock::default();
     let bench = BenchRuntime::start(clock.clone(), BenchOptions::default()).unwrap();
-    let place = |locked| Player::place(&bench, &clock, 60, locked, true, |_| Duration::ZERO);
+    let place = |locked| Player::place(&bench, &clock, 60, locked, NO_COST, |_| Duration::ZERO);
     let refused = place(true).err().map(|error| error.kind());
     assert_eq!(refused, Some(io::ErrorKind::Unsupported));
     bench.send(1, BenchCommand::Resume).unwrap();
@@ -881,10 +937,16 @@ fn a_held_rewind_goes_to_the_start_and_the_same_run_follows() {
         panic!("no log")
     };
 
+    // Both machines ran for half a second, and so far the history goes back.
+    let span = rig.bench.state().rewind_span.unwrap();
+    let half = Duration::from_millis(500);
+    assert!(span.abs_diff(half) < Duration::from_millis(50), "{span:?}");
+
     rig.run(BenchCommand::RewindHold(true));
     while rig.bench.state().rewind != Some(0) {
         thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(rig.bench.state().rewind_span, Some(Duration::ZERO));
     rig.run(BenchCommand::RewindHold(false));
     assert_eq!(rig.fields(), [0, 0]);
     assert!(rig.bench.state().paused);
@@ -896,6 +958,69 @@ fn a_held_rewind_goes_to_the_start_and_the_same_run_follows() {
         panic!("no log")
     };
     assert_eq!(again, log);
+}
+
+#[test]
+fn slow_captures_of_one_machine_space_the_cuts_of_the_whole_bench() {
+    // A capture of the first machine takes longer than its field.
+    let slow = Duration::from_millis(20);
+    let captures = [slow, Duration::ZERO];
+    let free = |_, _| Duration::ZERO;
+    let rig = Rig::build(&[60, 60], &[], both(), free, &captures, Rejoin::default());
+    let left = &rig.players[0];
+    let mut rule = None;
+    let mut play = |field| {
+        // The machine takes one such rule at a time.
+        if let Some(last) = rule.take() {
+            left.command(Command::ClearRule(last)).unwrap();
+        }
+        rule = Some(left.stop_after(field));
+        rig.run(BenchCommand::Resume);
+        left.wait_for_stop();
+        assert_eq!(rig.fields(), [field, field - 1]);
+        rig.bench.state().slips
+    };
+    let mut slips = Vec::new();
+    for (field, spacing) in [(100, 1), (251, 2), (260, 2), (735, 4), (1_000, 4)] {
+        slips.push(play(field));
+        for player in &rig.players {
+            assert_eq!(player.runtime.status().rewind_spacing, spacing);
+        }
+        // A step back meets the machines at a cut, and the same run follows.
+        let end = rig.save();
+        let cuts = rig.bench.state().rewind.unwrap();
+        rig.run(BenchCommand::StepBack);
+        assert_eq!(rig.bench.state().rewind, Some(cuts - 1));
+        let back = rig.fields();
+        assert!((1..=u64::from(spacing)).contains(&(field - back[0])));
+        assert!(back[0] - back[1] <= 1);
+        rig.run(BenchCommand::Resume);
+        left.wait_for_stop();
+        assert_eq!(rig.save(), end);
+    }
+    // The bench fell behind until the cuts were spaced, and not again.
+    assert!(slips[0] > 0);
+    assert!(slips[1..].iter().all(|&count| count == slips[1]));
+
+    assert_eq!(play(1_750), slips[1]);
+    let status = left.runtime.status();
+    assert_eq!(status.rewind_state, RewindState::StoppedForTime);
+    assert_eq!(status.rewind_spacing, 0);
+    assert_eq!(rig.bench.state().rewind, None);
+    assert!(matches!(
+        rig.command(BenchCommand::StepBack),
+        Err(BenchCommandError::NoHistory)
+    ));
+
+    // A load does not start it again. A setting does.
+    let state = rig.save();
+    rig.run(BenchCommand::Load(state));
+    assert_eq!(rig.bench.state().rewind, None);
+    let (seconds, bytes) = (10, PlaybackConfig::REWIND_BYTES);
+    rig.run(BenchCommand::SetRewind { seconds, bytes });
+    rig.run(BenchCommand::Step);
+    assert_eq!(rig.bench.state().rewind, Some(1));
+    assert_eq!(left.runtime.status().rewind_spacing, 1);
 }
 
 #[test]
@@ -953,6 +1078,164 @@ fn slots_belong_to_one_bench() {
         other.command(BenchCommand::Load(state)),
         Err(BenchCommandError::Load(LoadError::Identity(_)))
     ));
+}
+
+/// A cartridge with a clock that starts at this date.
+fn dated(bench: &BenchRuntime, name: &str, clock: Option<ClockChoice>) -> (Runtime, FrameReceiver) {
+    let options = RuntimeOptions {
+        bench: bench.place(name.into(), [1; 32], [2; 32]),
+        ..RuntimeOptions::default()
+    };
+    Runtime::spawn_with(VirtualClock::default(), None, options, move |_| {
+        Ok(match clock {
+            Some(clock) => advance("on", clock),
+            None => advance("off", GBA_FIXED_CLOCK),
+        })
+    })
+    .unwrap()
+}
+
+fn seat_answer(seat: &Runtime, command: Command) -> Result<Reply, CommandError> {
+    seat.send(7, command).unwrap();
+    loop {
+        if let Event::Command { tag: 7, result } = seat.events().recv().unwrap() {
+            return result;
+        }
+    }
+}
+
+fn date(seat: &Runtime) -> CivilTime {
+    let Ok(Reply::Clocks(clocks)) = seat_answer(seat, Command::ReadClocks) else {
+        panic!("no clocks in the answer")
+    };
+    match clocks[..] {
+        [
+            ClockReading {
+                value: ClockValue::Date(Some(date)),
+                ..
+            },
+        ] => date,
+        _ => panic!("no date: {clocks:?}"),
+    }
+}
+
+fn civil(seconds: u64) -> CivilTime {
+    CivilTime::new(seconds).unwrap()
+}
+
+#[test]
+fn the_same_clock_gives_two_seats_one_date_and_every_later_change() {
+    const NOON: u64 = 1_709_211_600;
+    const DAY: u64 = 86_400;
+    let options = BenchOptions {
+        record: true,
+        ..BenchOptions::default()
+    };
+    let bench = BenchRuntime::start(VirtualClock::default(), options).unwrap();
+    let later = CivilTime::new(CivilTime::Y2000.seconds() + 5 * DAY).unwrap();
+    let left = dated(&bench, "left", Some(GBA_FIXED_CLOCK)).0;
+    let right = dated(&bench, "right", Some(ClockChoice::Fixed(later))).0;
+    bench.power_on(Vec::new(), both()).unwrap();
+    let rig = Rig {
+        players: Vec::new(),
+        bench,
+    };
+    let dates = || [date(&left), date(&right)];
+    let change = |seat: &Runtime, act| {
+        let kind = HostEventKind::Clock {
+            path: DevicePath::CONSOLE,
+            act,
+        };
+        seat_answer(seat, Command::Input(HostEvent { at: None, kind }))
+    };
+
+    // Off by default: each seat has its own date, and its own changes.
+    assert_eq!(rig.bench.state().same_clock, Some(false));
+    assert!(change(&right, ClockAct::Advance(DAY)).is_ok());
+    let own = [CivilTime::Y2000, civil(later.seconds() + DAY)];
+    assert_eq!(dates(), own);
+
+    // Refused while a seat is held, whichever it is. Nothing changed.
+    for seat in [LEFT, RIGHT] {
+        rig.run(BenchCommand::Hold(seat));
+        assert!(matches!(
+            rig.command(BenchCommand::SetSameClock(Some(civil(NOON)))),
+            Err(BenchCommandError::Bench(BenchError::Held(held))) if held == seat
+        ));
+        assert_eq!(rig.bench.state().same_clock, Some(false));
+        assert_eq!(dates(), own);
+        rig.run(BenchCommand::Release(seat));
+    }
+
+    let _ = rig.command(BenchCommand::TakeLog);
+    rig.run(BenchCommand::SetSameClock(Some(civil(NOON))));
+    assert_eq!(rig.bench.state().same_clock, Some(true));
+    assert_eq!(dates(), [civil(NOON); 2]);
+    // The change of one seat goes to the other.
+    assert!(change(&right, ClockAct::Advance(DAY)).is_ok());
+    assert_eq!(dates(), [civil(NOON + DAY); 2]);
+    // The log has the events of each seat, so a replay needs no bench rule.
+    let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+        panic!("no log")
+    };
+    assert_eq!(log.records().len(), 4);
+
+    rig.run(BenchCommand::Hold(RIGHT));
+    assert!(matches!(
+        change(&left, ClockAct::Set(civil(NOON))),
+        Err(CommandError::Input(EventError::Refused))
+    ));
+    assert_eq!(dates(), [civil(NOON + DAY); 2]);
+
+    // Ending it needs nobody, and changes no clock.
+    rig.run(BenchCommand::SetSameClock(None));
+    assert!(change(&left, ClockAct::Advance(DAY)).is_ok());
+    assert_eq!(dates(), [civil(NOON + 2 * DAY), civil(NOON + DAY)]);
+    drop((left, right));
+}
+
+#[test]
+fn a_refusal_of_one_clock_ends_the_sharing_and_says_whose_it_is() {
+    let time = VirtualClock::default();
+    let bench = BenchRuntime::start(time.clone(), BenchOptions::default()).unwrap();
+    let left = dated(&bench, "left", Some(GBA_FIXED_CLOCK)).0;
+    let right = Player::place(&bench, &time, STUBBORN_CLOCK, false, NO_COST, |_| {
+        Duration::ZERO
+    });
+    bench.power_on(Vec::new(), both()).unwrap();
+    let rig = Rig {
+        players: vec![right.unwrap()],
+        bench,
+    };
+    assert_eq!(rig.bench.state().same_clock, Some(false));
+    let noon = civil(1_709_211_600);
+    assert!(matches!(
+        rig.command(BenchCommand::SetSameClock(Some(noon))),
+        Err(BenchCommandError::Clock(RIGHT, _))
+    ));
+    assert_eq!(rig.bench.state().same_clock, Some(false));
+    // The one that could has the date, as the answer says.
+    assert_eq!(date(&left), noon);
+    drop(left);
+}
+
+#[test]
+fn one_clock_alone_has_nothing_to_share() {
+    let bench = BenchRuntime::start(VirtualClock::default(), BenchOptions::default()).unwrap();
+    let left = dated(&bench, "left", Some(GBA_FIXED_CLOCK)).0;
+    let right = dated(&bench, "right", None).0;
+    bench.power_on(Vec::new(), both()).unwrap();
+    let rig = Rig {
+        players: Vec::new(),
+        bench,
+    };
+    assert_eq!(rig.bench.state().same_clock, None);
+    assert!(matches!(
+        rig.command(BenchCommand::SetSameClock(Some(CivilTime::Y2000))),
+        Err(BenchCommandError::NoClocks)
+    ));
+    assert_eq!(date(&left), CivilTime::Y2000);
+    drop((left, right));
 }
 
 fn native_seat(save: Option<&[u8]>) -> FieldSeat {

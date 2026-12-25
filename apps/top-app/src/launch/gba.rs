@@ -11,8 +11,8 @@ use std::{
     sync::Arc,
 };
 
-use top_content::{Source, firmware::Slot, gba::ImageKind};
-use top_host_api::clock::{ClockChoice, HostInstant};
+use top_content::{Family, Source, firmware::Slot, gba::ImageKind};
+use top_host_api::clock::{CivilTime, ClockChoice, HostInstant};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
@@ -26,7 +26,7 @@ use top_runtime::{
 use top_session::gba_symbols::GbaSymbols;
 use top_ui::settings::DataFolder;
 
-use super::{BoardStatus, Launch, Refusal, Staged, system_status};
+use super::{BoardStatus, Launch, Refusal, Staged, clock, system_status};
 use crate::{
     folders::{Folders, GameFiles},
     load_error::{self, Problem},
@@ -123,17 +123,9 @@ fn board_overrides(config: &Config, key: &str) -> top_content::gba::Overrides {
     )
 }
 
-/// Whether the setting keeps the clock at a fixed date.
-fn fixed_clock(config: &Config, key: &str) -> bool {
-    option(config, key, GBA_RTC_KEY) == Some("fixed")
-}
-
-/// Where the clock starts. The host is read only if the setting asks for it.
-fn clock_start(config: &Config, key: &str) -> io::Result<ClockChoice> {
-    if fixed_clock(config, key) {
-        return Ok(GBA_FIXED_CLOCK);
-    }
-    Ok(ClockChoice::Host(super::clock::host_now()?))
+/// The date where the setting keeps the clock.
+fn fixed_clock(config: &Config, key: &str) -> Option<CivilTime> {
+    clock::fixed(config, key, GBA_RTC_KEY, Family::GameBoyAdvance)
 }
 
 /// The launch parameters one configuration selects for `key`. A multiboot
@@ -199,11 +191,7 @@ pub(crate) fn link_params(
     } else {
         rt::boot_entry(option(config, key, GBA_BOOT_KEY))
     };
-    let clock = if fixed_clock(config, key) {
-        GBA_FIXED_CLOCK
-    } else {
-        ClockChoice::Host(now)
-    };
+    let clock = clock::start_at(fixed_clock(config, key), now);
     params_from(config, key, bios_dir, clock, entry).map_err(io::Error::other)
 }
 
@@ -268,7 +256,7 @@ pub(super) fn stage(
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let file_error = |error: &io::Error, path: &Path| refuse(load_error::from_start(error, path));
 
-    let clock = clock_start(config, &key).map_err(|error| {
+    let clock = clock::start(fixed_clock(config, &key)).map_err(|error| {
         let message = format!("Could not read the host clock. {error}");
         refuse(Problem::new(message, "Game Boy Advance clock"))
     })?;
@@ -532,7 +520,7 @@ pub(crate) fn headless(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_content::{Family, FamilyProvenance, FamilyResolution};
+    use top_content::{FamilyProvenance, FamilyResolution};
     use top_ui::game_list::System;
 
     /// The shape of a game key: a SHA-256 in hexadecimal.

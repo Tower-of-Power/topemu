@@ -925,11 +925,22 @@ impl Sh2Pair {
     }
 
     #[cfg(feature = "serial-measurement")]
-    pub(super) fn outward_bound(&self) -> Bound {
+    pub(super) fn outward_bound(&self, certified: bool) -> Bound {
         let mut bound = Bound::UNBOUNDED;
         if self.released {
-            for (slot, edge) in self
-                .cpu_frontiers()
+            let mut cpus = self.cpu_frontiers();
+            if certified {
+                for (i, floor) in cpus.iter_mut().enumerate() {
+                    if self.records[i].phase() == RecordPhase::Idle
+                        && !self.dormant[i]
+                        && let Some(prefix) =
+                            self.cpu[i].private_outward_prefix(&self.lines[i].inputs())
+                    {
+                        *floor = prefix.until;
+                    }
+                }
+            }
+            for (slot, edge) in cpus
                 .into_iter()
                 .chain(self.dma_frontiers(self.edge))
                 .enumerate()
@@ -1081,6 +1092,11 @@ impl Sh2Pair {
 
     pub(super) fn take_post(&mut self) -> Option<CycleReq> {
         self.outward.take()
+    }
+
+    #[cfg(feature = "serial-measurement")]
+    pub(super) fn post_master(&self) -> Option<u8> {
+        self.outward.map(|req| req.master)
     }
 
     pub(super) fn accept_grant<X: Exec>(

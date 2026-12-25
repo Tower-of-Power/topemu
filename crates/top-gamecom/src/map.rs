@@ -18,12 +18,14 @@ pub const EXTERNAL_ROM_LEN: usize = 0x4_0000;
 
 /// What an address selects.
 ///
-/// The split below `1000h` is `official (family)` \[1]. The windows, the
-/// video RAM and the top region are `second-hand` \[5].
+/// The split below `1000h` and the region boundaries above it are
+/// `official` \[3] pp. 2, 20, 45, 46 (internal RAM is `0000h..03FFh`,
+/// 1,024 bytes; `0400h..0FFFh` is reserved).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Region {
-    /// `0000h..0FFFh`: the register file and the internal RAM. Where the
-    /// RAM ends inside this range is U-4426.
+    /// `0000h..0FFFh`: the register file (`0000h..007Fh`), internal RAM
+    /// (`0000h..03FFh`) and reserved space (`0400h..0FFFh`). Write-only
+    /// and reserved register readback is U-4426.
     Internal,
     /// `1000h..1FFFh`: the internal mask ROM.
     InternalRom,

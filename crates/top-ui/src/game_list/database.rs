@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::Compat;
+use super::{Compat, RegionName};
 
 /// The normalized cartridge hashes, available even without a database record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -13,6 +13,8 @@ pub struct CartridgeHashes {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DatabaseGame {
     pub title: Option<String>,
+    /// The names of its releases, at most one for a region.
+    pub names: Vec<RegionName>,
     pub compatibility: Option<Compatibility>,
     pub media: Vec<GameMedia>,
     pub hacks: Vec<DatabaseHack>,

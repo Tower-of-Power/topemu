@@ -14,6 +14,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | NES / Famicom / Famicom Disk System | [No sweep yet](nes.md) |
 | Super Nintendo / Super Famicom | [No sweep yet](snes.md) |
 | PlayStation | [No sweep yet](playstation.md) |
+| Dreamcast | [No sweep yet](dreamcast.md) |
 | Virtual Boy | [No sweep yet](virtual-boy.md) |
 | Nintendo 64 | [No sweep yet](nintendo-64.md) |
 | Atari 2600 | [No sweep yet](atari-2600.md) |

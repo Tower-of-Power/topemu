@@ -381,3 +381,131 @@ fn a_state_with_other_ram_leaves_the_file_alone() {
     run(&mut session);
     assert_eq!(session.saves().offer(PAK_SAVE), None);
 }
+
+/// A console that draws two worlds of one solid character: the whole picture,
+/// and 8 by 8 dots in its corner.
+pub(super) fn drawing() -> VbSession {
+    let mut program = vec![0xbc80, 0x0006]; // MOVHI 0x0006, r0, r4: video registers
+    for (disp, value) in [
+        (0xf824, 0x20), // BRTA
+        (0xf826, 0x30), // BRTB
+        (0xf828, 0x18), // BRTC
+        (0xf860, 0xe4), // GPLT0
+        (0xf842, 2),    // the drawing pass
+        (0xf822, 0x0202),
+    ] {
+        program.extend([0xa0a0, value, 0xd4a4, disp]);
+    }
+    program.push(0x6800); // HALT
+    let mut session = VbSession::boot(place(&program), None, NonZeroU64::MIN).unwrap();
+    // Character 0, which every map cell of an empty memory names.
+    let mut put = |at, bytes: &[u8]| session.system.vb_edit_memory(at, bytes).unwrap();
+    put(0x6000, &[0x55; 16]);
+    for (world, words) in [
+        (31, [0xc000, 383, 223]),
+        (30, [0xc000, 7, 7]),
+        (29, [0x0040, 0, 0]),
+    ] {
+        let at = 0x3_d800 + world * 32;
+        for (offset, word) in [0, 14, 16].into_iter().zip(words) {
+            put(at + offset, &u16::to_le_bytes(word));
+        }
+    }
+    session
+}
+
+#[test]
+fn automatic_colours_change_the_picture_and_not_the_machine() {
+    let mut plain = drawing();
+    let mut coloured = drawing();
+    set(&mut coloured, VB_AUTO_COLOUR_KEY, "on").unwrap();
+    for _ in 0..5 {
+        run(&mut plain);
+        run(&mut coloured);
+        assert_eq!(plain.state_hash().unwrap(), coloured.state_hash().unwrap());
+        assert_eq!(plain.digests(), coloured.digests());
+    }
+    let dots = |session: &VbSession| words(&session.retained_picture().unwrap());
+    let red = dots(&plain);
+    let auto = dots(&coloured);
+    assert!(red.iter().all(|dot| dot.trailing_zeros() >= 16));
+    // The figure and the background have the same level and other colours.
+    assert_eq!(red[0], red[100]);
+    assert_ne!(auto[0], auto[100]);
+
+    // A colour for each level applies to the held picture. Automatic colours
+    // need a frame that was drawn with them.
+    set(&mut plain, VB_AUTO_COLOUR_KEY, "on").unwrap();
+    assert_eq!(dots(&plain), red);
+    set(&mut plain, VB_AUTO_COLOUR_KEY, "off").unwrap();
+    set(&mut plain, VB_TINT_KEY, "blue-pink-yellow").unwrap();
+    assert_ne!(dots(&plain)[0] & 0xffff, 0);
+    let classes = |session: &VbSession| session.integrity().enhancements;
+    assert!(classes(&plain).is_empty());
+    assert_eq!(classes(&coloured), [EnhancementClass::InformedPresentation]);
+}
+
+#[test]
+fn a_pack_colours_the_picture_and_not_the_machine() {
+    use super::colour_pack::{character_hash, tests::Written};
+
+    const PAINTED: u32 = 0x20_c040;
+    let mut plain = drawing();
+    let mut painted = drawing();
+    let rom = painted.system.machine().parts().pak.rom().to_vec();
+    let mut written = Written {
+        // World 31 only: world 30 covers the corner.
+        worlds: vec![(
+            character_hash(&[0x55; 16]),
+            31,
+            (0..64).map(|pixel| (pixel, PAINTED)).collect(),
+        )],
+        rom: Some((crc32(&rom), rom.len().try_into().unwrap())),
+        ..Written::default()
+    };
+    painted.use_colour_pack(Some(&written.bytes())).unwrap();
+    for _ in 0..5 {
+        run(&mut plain);
+        run(&mut painted);
+        assert_eq!(plain.state_hash().unwrap(), painted.state_hash().unwrap());
+        assert_eq!(plain.digests(), painted.digests());
+    }
+    let dots = |session: &VbSession| words(&session.retained_picture().unwrap());
+    let [red, colours] = [dots(&plain), dots(&painted)];
+    // The game shows less light than the pack is meant for, so it is darker.
+    let [_, r, g, b] = colours[100].to_be_bytes();
+    assert!(g > r && g > b && g < 0xc0);
+    assert_ne!(colours[0], colours[100]);
+    let classes = |session: &VbSession| session.integrity().enhancements;
+    assert_eq!(classes(&painted), [EnhancementClass::InformedPresentation]);
+    assert!(classes(&plain).is_empty());
+
+    // What the pack leaves has the chosen palette.
+    for session in [&mut plain, &mut painted] {
+        set(session, VB_TINT_KEY, "blue-pink-yellow").unwrap();
+    }
+    let [palette, both] = [dots(&plain), dots(&painted)];
+    assert_ne!(both[100], palette[100]);
+    let [_, r, _, b] = both[0].to_be_bytes();
+    assert!(b > r, "blue, and automatic colours would be red");
+    for session in [&mut plain, &mut painted] {
+        set(session, VB_TINT_KEY, "red").unwrap();
+    }
+
+    // Another file is refused and the pack stays.
+    written.rom = Some((1, 2));
+    for (file, fault) in [
+        (written.bytes(), PackFault::OtherGame),
+        (Vec::new(), PackFault::Unknown),
+    ] {
+        assert_eq!(painted.use_colour_pack(Some(&file)), Err(fault));
+        assert_eq!(dots(&painted), colours);
+    }
+    set(&mut painted, VB_PACKS_KEY, "off").unwrap();
+    assert_eq!(dots(&painted), red);
+    assert!(classes(&painted).is_empty());
+    set(&mut painted, VB_PACKS_KEY, "on").unwrap();
+    assert_eq!(dots(&painted), colours);
+    painted.use_colour_pack(None).unwrap();
+    assert_eq!(dots(&painted), red);
+}

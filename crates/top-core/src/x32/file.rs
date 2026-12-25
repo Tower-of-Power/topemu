@@ -78,9 +78,9 @@ impl<B: Pod> PlayBoardState<B> {
     }
 }
 
-// Unlike cart SERX v19, 32X CD stores the physical adapter link in
+// Unlike cart SERX v23, 32X CD stores the physical adapter link in
 // place of the standalone endpoint harness. Version the two separately.
-const CD_BOARD_VERSION: u16 = 20;
+const CD_BOARD_VERSION: u16 = 24;
 
 #[derive(Clone, Copy)]
 struct CdBoardState {
@@ -141,7 +141,7 @@ struct BoardStateV13 {
     pair_comm_cycle: top_bus::Transaction,
     sound_cart_end: Option<u64>,
     irq_edges: [Option<u64>; 3],
-    fifo: super::dreq::Fifo,
+    fifo: super::dreq::LegacyFifo,
     pwm: super::pwm::Pwm,
     integration: Option<super::pwm::LegacyIntegration>,
     video: super::video::Registers,
@@ -152,10 +152,91 @@ pod_struct!(BoardStateV13 {
     4 => transfers: super::driver::Transfers, 5 => sdram_fixture: u32,
     7 => map: super::map::Map, 8 => comm_cycle: top_bus::Transaction,
     9 => pair_comm_cycle: top_bus::Transaction, 10 => sound_cart_end: Option<u64>,
-    11 => irq_edges: [Option<u64>; 3], 12 => fifo: super::dreq::Fifo,
+    11 => irq_edges: [Option<u64>; 3], 12 => fifo: super::dreq::LegacyFifo,
     13 => pwm: super::pwm::Pwm, 14 => integration: Option<super::pwm::LegacyIntegration>,
     15 => video: super::video::Registers,
 });
+
+fn migrate_v13(prior: file::Prior<'_>, current: &mut LegacyBoardState) -> Result<(), Error> {
+    let mut old = BoardStateV13 {
+        m: current.m,
+        x: current.x,
+        transfers: current.transfers,
+        sdram_fixture: current.sdram_fixture,
+        map: current.map,
+        comm_cycle: current.comm_cycle,
+        pair_comm_cycle: current.pair_comm_cycle,
+        sound_cart_end: current.sound_cart_end,
+        irq_edges: current.irq_edges,
+        fifo: current.fifo.to_legacy(),
+        pwm: current.pwm,
+        video: current.video,
+        integration: None,
+    };
+    prior.decode(
+        &Schema {
+            tag: *b"SERX",
+            version: 13,
+            previous: None,
+        },
+        &mut old,
+    )?;
+    let integration = old.integration.map(|v| v.restart(old.pwm)).transpose()?;
+    current.m = old.m;
+    current.x = old.x;
+    current.transfers = old.transfers;
+    current.sdram_fixture = old.sdram_fixture;
+    current.map = old.map;
+    current.comm_cycle = old.comm_cycle;
+    current.pair_comm_cycle = old.pair_comm_cycle;
+    current.sound_cart_end = old.sound_cart_end;
+    current.irq_edges = old.irq_edges;
+    current.fifo = old.fifo.into_current();
+    current.pwm = old.pwm;
+    current.video = old.video;
+    current.integration = integration;
+    Ok(())
+}
+
+// Migrations step one revision at a time. Versions 14-20 have no migration into
+// v21; passing `current` fails the lock check if one of those versions is read,
+// while v13 steps through to `migrate_v13`.
+fn skip_unmigrated(
+    prior: file::Prior<'_>,
+    current: &mut LegacyBoardState,
+    version: u16,
+    previous: file::Migration<LegacyBoardState>,
+) -> Result<(), Error> {
+    prior.decode(
+        &Schema {
+            tag: *b"SERX",
+            version,
+            previous: Some(previous),
+        },
+        current,
+    )
+}
+fn upgrade_v20(p: file::Prior<'_>, c: &mut LegacyBoardState) -> Result<(), Error> {
+    skip_unmigrated(p, c, 20, upgrade_v19)
+}
+fn upgrade_v19(p: file::Prior<'_>, c: &mut LegacyBoardState) -> Result<(), Error> {
+    skip_unmigrated(p, c, 19, upgrade_v18)
+}
+fn upgrade_v18(p: file::Prior<'_>, c: &mut LegacyBoardState) -> Result<(), Error> {
+    skip_unmigrated(p, c, 18, upgrade_v17)
+}
+fn upgrade_v17(p: file::Prior<'_>, c: &mut LegacyBoardState) -> Result<(), Error> {
+    skip_unmigrated(p, c, 17, upgrade_v16)
+}
+fn upgrade_v16(p: file::Prior<'_>, c: &mut LegacyBoardState) -> Result<(), Error> {
+    skip_unmigrated(p, c, 16, upgrade_v15)
+}
+fn upgrade_v15(p: file::Prior<'_>, c: &mut LegacyBoardState) -> Result<(), Error> {
+    skip_unmigrated(p, c, 15, upgrade_v14)
+}
+fn upgrade_v14(p: file::Prior<'_>, c: &mut LegacyBoardState) -> Result<(), Error> {
+    skip_unmigrated(p, c, 14, migrate_v13)
+}
 
 impl<const LINK: bool, const GRID: bool, const PEER: bool> FileMachine
     for S32xMachine<LINK, GRID, PEER>
@@ -201,7 +282,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> FileMachine
                     *b"X32 ",
                     &Schema {
                         tag: Self::CHUNK,
-                        version: 17,
+                        version: Self::VERSION,
                         previous: None,
                     },
                     &mut peer,
@@ -225,47 +306,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> FileMachine
                 &Schema {
                     tag: Self::CHUNK,
                     version: Self::VERSION,
-                    previous: Some(|prior, current: &mut LegacyBoardState| {
-                        let mut old = BoardStateV13 {
-                            m: current.m,
-                            x: current.x,
-                            transfers: current.transfers,
-                            sdram_fixture: current.sdram_fixture,
-                            map: current.map,
-                            comm_cycle: current.comm_cycle,
-                            pair_comm_cycle: current.pair_comm_cycle,
-                            sound_cart_end: current.sound_cart_end,
-                            irq_edges: current.irq_edges,
-                            fifo: current.fifo,
-                            pwm: current.pwm,
-                            video: current.video,
-                            integration: None,
-                        };
-                        prior.decode(
-                            &Schema {
-                                tag: *b"SERX",
-                                version: 13,
-                                previous: None,
-                            },
-                            &mut old,
-                        )?;
-                        let integration =
-                            old.integration.map(|v| v.restart(old.pwm)).transpose()?;
-                        current.m = old.m;
-                        current.x = old.x;
-                        current.transfers = old.transfers;
-                        current.sdram_fixture = old.sdram_fixture;
-                        current.map = old.map;
-                        current.comm_cycle = old.comm_cycle;
-                        current.pair_comm_cycle = old.pair_comm_cycle;
-                        current.sound_cart_end = old.sound_cart_end;
-                        current.irq_edges = old.irq_edges;
-                        current.fifo = old.fifo;
-                        current.pwm = old.pwm;
-                        current.video = old.video;
-                        current.integration = integration;
-                        Ok(())
-                    }),
+                    previous: Some(upgrade_v20),
                 },
                 &mut board,
             )?;
@@ -637,7 +678,7 @@ pub(super) fn previous_board(s: &super::S32xScalars) -> Vec<u8> {
         pair_comm_cycle: s.pair_comm_cycle,
         sound_cart_end: s.sound_cart_end,
         irq_edges: s.irq_edges,
-        fifo: s.fifo,
+        fifo: s.fifo.to_legacy(),
         pwm: s.pwm,
         video: s.video,
         integration: s

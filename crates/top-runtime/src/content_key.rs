@@ -18,6 +18,7 @@ pub const NGCD_EMPTY: &str = "ngcd-player";
 pub const PCFX_EMPTY: &str = "pcfx-empty";
 pub const TDO_EMPTY: &str = "tdo-empty";
 
+const DC_DISC: &str = "dc-disc-";
 const JAG_DIRECT: &str = "jag-direct-";
 const JAG_DISC: &str = "jag-disc-";
 const LIBRETRO: &str = "libretro-";
@@ -233,6 +234,16 @@ pub fn psx_disc(fingerprint: [u8; 32]) -> String {
 #[must_use]
 pub fn is_psx(key: &str) -> bool {
     key.starts_with(PSX_DISC)
+}
+
+#[must_use]
+pub fn dc_disc(fingerprint: [u8; 32]) -> String {
+    hex(DC_DISC, &fingerprint)
+}
+
+#[must_use]
+pub fn is_dc(key: &str) -> bool {
+    key.starts_with(DC_DISC)
 }
 
 /// The file stem of a title in another project's core.

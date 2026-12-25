@@ -493,21 +493,40 @@ fn archive_paths_are_filtered_before_identification() {
     .into_iter()
     .map(|name| (name, rom.as_slice()))
     .collect();
+    let declared_extensions: Vec<&str> = top_content::Family::ALL
+        .iter()
+        .flat_map(|family| {
+            let claims = family.claims();
+            claims
+                .extensions
+                .iter()
+                .chain(claims.shared_extensions)
+                .copied()
+        })
+        .collect();
     let valid: Vec<_> = top_content::ROM_EXTENSIONS
         .iter()
+        .copied()
+        .chain(declared_extensions.iter().copied())
         .map(|ext| format!("folder/game.{ext}").to_uppercase())
         .collect();
     members.extend(valid.iter().map(|name| (name.as_str(), rom.as_slice())));
     // This scan admits Mega Drive cartridges. These names belong to another
     // system whatever the bytes say.
     let other_systems = [
-        "A52", "CAR", "A78", "GBA", "AGB", "MB", "J64", "JAG", "ABS", "COF", "TGC", "O2", "INT",
-        "ITV", "VB", "CHF", "Z64", "N64", "V64",
+        "A52", "CAR", "A78", "GBA", "AGB", "MB", "J64", "JAG", "ABS", "COF", "INT", "ITV", "VB",
+        "CHF", "Z64", "N64", "V64",
     ];
     let admitted: Vec<_> = valid
         .iter()
         .map(String::as_str)
-        .filter(|name| !other_systems.contains(&name.rsplit('.').next().unwrap()))
+        .filter(|name| {
+            let ext = name.rsplit('.').next().unwrap();
+            !other_systems.contains(&ext)
+                && !declared_extensions
+                    .iter()
+                    .any(|declared| ext.eq_ignore_ascii_case(declared))
+        })
         .collect();
     for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
         let path = dir.path().join(format!("filtered.{extension}"));

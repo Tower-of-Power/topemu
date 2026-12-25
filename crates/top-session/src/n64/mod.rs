@@ -7,9 +7,9 @@
 //!    it ran to is not one. With the picture off, fields go on.
 //! 2. **Picture.** See [`present`].
 //! 3. **Reset.** [`ResetKind::Soft`] is a short press of the button. The
-//!    processor starts again half a second later. A console that started
-//!    without a boot ROM refuses it. [`ResetKind::PowerOn`] leaves the
-//!    cartridge, its save memory, the controllers and their paks in place.
+//!    processor starts again half a second later, on both boot paths.
+//!    [`ResetKind::PowerOn`] leaves the cartridge, its save memory, the
+//!    controllers and their paks in place.
 //! 4. **Start.** A controller is in the first port, with a Controller Pak.
 //! 5. **Media.** See [`saves`]. The host gets them through a [`SaveSet`].
 //! 6. **Rewind** is not offered. The state holds all of main memory, 4 or
@@ -20,7 +20,10 @@ use core::{fmt, num::NonZeroU64};
 
 use top_core::{
     Play, Slot, System, av,
-    n64::{CONTROLLER_PAK_BYTES, Launch, LaunchError, Machine, N64, N64Ext, Standard},
+    n64::{
+        CONTROLLER_PAK_BYTES, Launch, LaunchError, MAX_CONTROLLER_PAK_BANKS, Machine, N64, N64Ext,
+        Standard,
+    },
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
@@ -120,7 +123,7 @@ impl fmt::Display for N64BootError {
             ),
             Self::Card { port, found } => write!(
                 f,
-                "the Controller Pak of port {} has {found} bytes and needs {CONTROLLER_PAK_BYTES}",
+                "the Controller Pak of port {} has {found} bytes; it must be 1 to {MAX_CONTROLLER_PAK_BANKS} banks of {CONTROLLER_PAK_BYTES}",
                 port + 1
             ),
         }
@@ -190,8 +193,12 @@ impl N64Session {
             let card = saves::card(contents);
             first.push(card.map_err(|found| N64BootError::Card { port, found })?);
         }
-        let cards = first.try_into().unwrap_or_else(|_| unreachable!());
-        let mut system = N64::power_on(launch, instance).map_err(N64BootError::Launch)?;
+        let cards: [Card; PORTS as usize] = first.try_into().unwrap_or_else(|_| unreachable!());
+        let pak_banks = core::array::from_fn(|port| {
+            u8::try_from(cards[port].len() / CONTROLLER_PAK_BYTES).unwrap_or(1)
+        });
+        let mut system = N64::power_on_with_pak_banks(launch, pak_banks, instance)
+            .map_err(N64BootError::Launch)?;
         if let Some(save) = save {
             system.n64_set_save(&save).map_err(|_| N64BootError::Save {
                 expected: system.machine().save_bytes().len(),
@@ -462,6 +469,7 @@ impl CoreSession for N64Session {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::Attach { path, device } => self.attach(path, device),
             HostEventKind::Option { key, value } if self.set_option(&key, &value) => Ok(()),
             _ => Err(EventError::Unsupported),
         }

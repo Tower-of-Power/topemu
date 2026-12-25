@@ -10,7 +10,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 use top_gfx::FramePacket;
-use top_host_api::*;
+use top_host_api::{clock::ClockReading, *};
 use top_test_pattern::{SOURCE, TestPatternSession};
 
 pub(crate) const FIELD: u64 = 800;
@@ -65,8 +65,12 @@ pub(crate) struct ScriptedPattern {
     pub(crate) cadence: Option<Arc<Mutex<FieldCadence>>>,
     /// The session claims integrity mode.
     pub(crate) locked: bool,
+    /// The session shows a clock, which takes no change.
+    pub(crate) clock_reading: Option<ClockReading>,
     /// The captured fields of a session that can rewind.
     pub(crate) ring: Option<Vec<u64>>,
+    /// Host time of one capture.
+    pub(crate) capture_cost: Duration,
 }
 
 impl ScriptedPattern {
@@ -93,6 +97,10 @@ impl RuntimeSession for ScriptedPattern {
             numerator: self.fps * FIELD,
             denominator: self.fps_divisor,
         }
+    }
+
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        self.clock_reading.into_iter().collect()
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
@@ -139,6 +147,7 @@ impl session::RuntimeRewind for ScriptedPattern {
     }
     fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
         let field = self.fields();
+        self.clock.advance(self.capture_cost);
         if let Some(ring) = &mut self.ring {
             ring.push(field);
         }
@@ -200,6 +209,9 @@ impl CoreSession for ScriptedPattern {
         self.fixture.integrity()
     }
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        if matches!(ev.kind, HostEventKind::Clock { .. }) {
+            return Err(EventError::Unsupported);
+        }
         let _ = self.pad_events.send((self.fields(), ev.clone()));
         self.fixture.push_event(ev)
     }
@@ -356,7 +368,9 @@ impl Rig {
                 digests: fixture_digests,
                 cadence: reported,
                 locked: false,
+                clock_reading: None,
                 ring: None,
+                capture_cost: Duration::ZERO,
             })
         })
         .unwrap();

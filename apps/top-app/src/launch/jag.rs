@@ -6,9 +6,14 @@
 //! chosen in Settings → BIOS). The hashes are the rows
 //! `top_core::jag::Firmware::resolve` accepts.
 //!
-//! An executable, or a cartridge image without its boot header, starts from a
-//! development boot ROM as `--sideload` does. The library finds that ROM and
-//! its ready PC by hash, and refuses the launch without one.
+//! An executable starts from a development boot ROM as `--sideload` does. The
+//! library finds that ROM and its ready PC by hash, and refuses the launch
+//! without one.
+//!
+//! A cartridge image without its boot header takes the same path when such a
+//! ROM is at hand. Otherwise the boot ROM that TopEmu carries starts it as a
+//! cartridge whose header is blank, so the player needs no other file than for
+//! any cartridge (ADR-0035). Hardcore mode refuses it on either path.
 
 use std::{
     collections::BTreeSet,
@@ -104,8 +109,8 @@ const BOOT_ROMS: [BootRom; 4] = [
         "4f87982b6e16072e58a5653a3f763c8b4b3bffcc",
     ),
 ];
-/// The boot ROM that TopEmu carries. It starts cartridges only, and only when
-/// the player asks for it (ADR-0035).
+/// The boot ROM that TopEmu carries. It starts cartridges only: when the player
+/// asks for it, and for an image without its boot header (ADR-0035).
 const TOPEMU_ROM: BootRom = (
     "topemu",
     "TopEmu open boot ROM",
@@ -391,7 +396,20 @@ fn direct_files(
     })
 }
 
-fn board_status(name: &str, detail: &str, profile: ExecutionProfile) -> BoardStatus {
+fn cartridge_board_source(config: &Config, key: &str, resolution: FamilyResolution) -> BoardSource {
+    if option(config, key, CARTRIDGE_BOARD_KEY).is_some() {
+        BoardSource::Explicit
+    } else {
+        super::system_status(resolution).source
+    }
+}
+
+fn board_status(
+    name: &str,
+    detail: &str,
+    profile: ExecutionProfile,
+    source: BoardSource,
+) -> BoardStatus {
     let execution = match profile {
         ExecutionProfile::Exact => t!("option-jag-execution-profile-exact"),
         ExecutionProfile::Play => t!("option-jag-execution-profile-play"),
@@ -399,7 +417,7 @@ fn board_status(name: &str, detail: &str, profile: ExecutionProfile) -> BoardSta
     BoardStatus {
         short: format!("{name} · {execution}"),
         full: format!("{detail} · {execution}"),
-        source: BoardSource::Explicit,
+        source,
         sms_profile: None,
     }
 }
@@ -487,7 +505,7 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
             BOOT,
             "Boot ROM",
             "Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M. \
-             The TopEmu open boot ROM needs no file, starts cartridges only, and is used only when you choose it. Some games may not work with it.",
+             The TopEmu open boot ROM needs no file and starts cartridges only. Automatic uses it for a cartridge file without a boot header, which the original boot ROMs cannot start. Some games may not work with it.",
             &boot,
             "auto",
         ),
@@ -784,6 +802,8 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 6] {
 struct Machine {
     firmware: Firmware,
     boot: &'static str,
+    boot_sha1: &'static str,
+    console: Console,
     /// The Memory Track's program cartridge, when it is fitted.
     memory_track: Option<Cartridge>,
 }
@@ -853,13 +873,47 @@ fn need_development_rom(folder: &Path) -> Box<Problem> {
     )
 }
 
-/// `upload` asks for a development boot ROM.
+/// What the boot ROM has to start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Program {
+    /// A disc, or a cartridge with its boot header.
+    Media,
+    /// A cartridge image without its boot header.
+    Headerless,
+    /// A program file, which only a development boot ROM takes.
+    Executable,
+}
+
+impl Program {
+    fn of(executable: Option<&Executable>) -> Self {
+        match executable.map(Executable::format) {
+            None => Self::Media,
+            Some(ExecutableFormat::Headerless) => Self::Headerless,
+            Some(_) => Self::Executable,
+        }
+    }
+}
+
+/// The boot ROM an image without its boot header starts from: the one TopEmu
+/// carries when the game's setting names it, then a development boot ROM as for
+/// an executable, then the carried one. No retail ROM can start it.
+fn headerless_rom(
+    wanted: Option<&str>,
+    chosen: Option<&str>,
+    available: impl Fn(&str) -> bool,
+) -> BootRom {
+    if wanted == Some(TOPEMU_ROM.0) {
+        return TOPEMU_ROM;
+    }
+    development_rom(wanted, chosen, available).unwrap_or(TOPEMU_ROM)
+}
+
 fn machine(
     config: &Config,
     folder: &Path,
     game: &str,
     board: Board,
-    upload: bool,
+    program: Program,
 ) -> Result<Machine, Box<Problem>> {
     let cd = board == Board::Cd;
     let system = if cd { System::JaguarCd } else { System::Jaguar };
@@ -881,20 +935,20 @@ fn machine(
     let chosen_boot = image(Slot::Boot, chosen(Slot::Boot), BOOT_LEN)?;
     let wanted = option(config, game, BOOT);
     let chosen_sha1 = chosen_boot.as_deref().map(sha1_hex);
-    let (_, boot_name, console, boot_sha1) = if upload {
-        development_rom(wanted, chosen_sha1.as_deref(), |sha1| {
-            chosen_sha1.as_deref() == Some(sha1) || find(&dumps, sha1).is_some()
-        })
-        .ok_or_else(|| need_development_rom(folder))?
-    } else if !cd && wanted == Some(TOPEMU_ROM.0) {
-        TOPEMU_ROM
-    } else {
-        cartridge_rom(wanted, chosen_sha1.as_deref(), &dumps)
+    let at_hand = |sha1: &str| chosen_sha1.as_deref() == Some(sha1) || find(&dumps, sha1).is_some();
+    let (_, boot_name, console, boot_sha1) = match program {
+        Program::Headerless => headerless_rom(wanted, chosen_sha1.as_deref(), at_hand),
+        Program::Executable => development_rom(wanted, chosen_sha1.as_deref(), at_hand)
+            .ok_or_else(|| need_development_rom(folder))?,
+        Program::Media if !cd && wanted == Some(TOPEMU_ROM.0) => TOPEMU_ROM,
+        Program::Media => cartridge_rom(wanted, chosen_sha1.as_deref(), &dumps),
     };
     // An upload may need another ROM than the one chosen for cartridges.
     let boot_bytes = match chosen_boot {
         _ if console == Console::TopEmu => None,
-        Some(bytes) if !upload || chosen_sha1.as_deref() == Some(boot_sha1) => Some(bytes),
+        Some(bytes) if program == Program::Media || chosen_sha1.as_deref() == Some(boot_sha1) => {
+            Some(bytes)
+        }
         _ => image(Slot::Boot, find(&dumps, boot_sha1), BOOT_LEN)?,
     };
     let wave_bytes = image(
@@ -956,6 +1010,8 @@ fn machine(
     Ok(Machine {
         firmware,
         boot: boot_name,
+        boot_sha1,
+        console,
         memory_track,
     })
 }
@@ -983,9 +1039,24 @@ fn firmware_summary(error: &BootError) -> String {
 pub(crate) struct Start {
     pub(super) launch: JagLaunch,
     discs: Arc<[CdMedia]>,
+    /// Name and SHA-1 of the boot ROM of a library launch.
+    boot: Option<(&'static str, &'static str)>,
+    /// The carried boot ROM was chosen without the player asking for it.
+    boot_fallback: bool,
 }
 
 impl Start {
+    pub(super) const fn boot_fallback(&self) -> bool {
+        self.boot_fallback
+    }
+
+    /// The boot ROM, for the diagnostic log.
+    pub(super) fn diagnostic_firmware(&self) -> Option<crate::diagnostic_log::Firmware> {
+        self.boot.map(|(name, sha1)| {
+            crate::diagnostic_log::Firmware::Known(name.into(), format!("SHA-1 {sha1}"))
+        })
+    }
+
     /// The cartridge image or the uploaded program; empty for a disc.
     pub(super) fn program_bytes(&self) -> &[u8] {
         match (&self.launch.cartridge, &self.launch.sideload) {
@@ -1020,6 +1091,7 @@ struct Staging {
     sideload: Option<Sideload>,
     save_paths: [PathBuf; 3],
     discs: Arc<[CdMedia]>,
+    board_source: BoardSource,
 }
 
 fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged, Refusal> {
@@ -1033,6 +1105,7 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         sideload,
         save_paths,
         discs,
+        board_source,
     } = staging;
     let standard = region(config, &key);
     let full = t!(
@@ -1041,6 +1114,9 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         region = region_name(standard),
         boot = machine.boot
     );
+    let boot = (machine.boot, machine.boot_sha1);
+    let boot_fallback =
+        machine.console == Console::TopEmu && option(config, &key, BOOT) != Some(TOPEMU_ROM.0);
     let machine_options = machine_options(config, &key);
     let files = profiled_files(folders, config, &key, machine_options.execution, files).map_err(
         |error| {
@@ -1069,12 +1145,17 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         locator: source.into(),
         key,
         files,
-        board: board_status(&name, &full, machine_options.execution),
+        board: board_status(&name, &full, machine_options.execution, board_source),
         svp_cartridge_boot: false,
         family: top_content::Family::Jaguar,
         disc_targets: Vec::new(),
         machine_key: None,
-        launch: Launch::Jag(Box::new(Start { launch, discs })),
+        launch: Launch::Jag(Box::new(Start {
+            launch,
+            discs,
+            boot: Some(boot),
+            boot_fallback,
+        })),
         save_enabled: false,
         bytes: Vec::new(),
     })
@@ -1147,14 +1228,19 @@ pub(super) fn stage_cartridge(
 ) -> Result<Staged, Refusal> {
     let refuse = |problem: Box<Problem>| Refusal::new(&source, Some(key.clone()), *problem);
     let bios = folders.path(DataFolder::Bios, config);
-    let (cartridge, executable) =
+    let (mut cartridge, mut executable) =
         program(config, &bios, &key, bytes, source.game_path()).map_err(refuse)?;
     let board = cartridge
         .as_ref()
         .map_or(CartridgeBoard::Standard, Cartridge::board);
-    let name = cartridge_session(executable.is_some(), board, config).map_err(refuse)?;
-    let machine =
-        machine(config, &bios, &key, Board::Cart, executable.is_some()).map_err(refuse)?;
+    let kind = Program::of(executable.as_ref());
+    let mut name = cartridge_session(executable.is_some(), board, config).map_err(refuse)?;
+    let machine = machine(config, &bios, &key, Board::Cart, kind).map_err(refuse)?;
+    if kind == Program::Headerless && machine.console == Console::TopEmu {
+        // It boots as a cartridge with a blank header, not as an upload.
+        cartridge = executable.take().and_then(|image| image.cartridge());
+        name = label(Board::Cart);
+    }
     let sideload = executable
         .map(|executable| Sideload::qualified(&machine.firmware, executable))
         .transpose()
@@ -1179,6 +1265,7 @@ pub(super) fn stage_cartridge(
         saves.join("jag-cd-butch2-memory-track-absent.srm"),
     ];
     debug_assert_eq!(resolution.family, top_content::Family::Jaguar);
+    let board_source = cartridge_board_source(config, &key, resolution);
     staged(
         config,
         folders,
@@ -1192,6 +1279,7 @@ pub(super) fn stage_cartridge(
             sideload,
             save_paths,
             discs: Arc::from([]),
+            board_source,
         },
     )
 }
@@ -1209,7 +1297,7 @@ pub(super) fn stage_disc(
         &folders.path(DataFolder::Bios, config),
         &key,
         Board::Cd,
-        false,
+        Program::Media,
     )
     .map_err(refuse)?;
     let mut files = folders
@@ -1239,6 +1327,7 @@ pub(super) fn stage_disc(
             sideload: None,
             save_paths,
             discs,
+            board_source: BoardSource::Detected,
         },
     )
 }
@@ -1457,6 +1546,7 @@ impl Args {
                 &name,
                 &format!("{name} · {}", region.to_ascii_uppercase()),
                 self.machine_options.execution,
+                BoardSource::Explicit,
             ),
             svp_cartridge_boot: false,
             family: top_content::Family::Jaguar,
@@ -1475,6 +1565,8 @@ impl Args {
                     run_ahead: 0,
                 },
                 discs: Arc::from([]),
+                boot: None,
+                boot_fallback: false,
             })),
             save_enabled: false,
             bytes: Vec::new(),
@@ -1694,7 +1786,13 @@ mod tests {
     fn library_launch_names_the_missing_boot_rom_and_its_system() {
         let dir = tempfile::tempdir().unwrap();
         for (board, system) in [(Board::Cart, System::Jaguar), (Board::Cd, System::JaguarCd)] {
-            let Err(problem) = machine(&Config::default(), dir.path(), "game", board, false) else {
+            let Err(problem) = machine(
+                &Config::default(),
+                dir.path(),
+                "game",
+                board,
+                Program::Media,
+            ) else {
                 panic!("an empty BIOS folder cannot start a Jaguar");
             };
             assert!(problem.firmware);
@@ -1706,8 +1804,13 @@ mod tests {
     #[test]
     fn an_upload_names_the_missing_development_rom_and_never_takes_a_retail_one() {
         let dir = tempfile::tempdir().unwrap();
-        let Err(problem) = machine(&Config::default(), dir.path(), "game", Board::Cart, true)
-        else {
+        let Err(problem) = machine(
+            &Config::default(),
+            dir.path(),
+            "game",
+            Board::Cart,
+            Program::Executable,
+        ) else {
             panic!("an empty BIOS folder cannot start an upload");
         };
         assert!(problem.firmware);
@@ -1740,7 +1843,7 @@ mod tests {
     }
 
     #[test]
-    fn the_topemu_boot_rom_is_for_cartridges_and_never_automatic() {
+    fn the_topemu_boot_rom_is_for_cartridges_and_never_automatic_for_a_whole_one() {
         let offers = |cd| {
             let (_, rows) = options(cd);
             let row = rows.into_iter().find(|row| row.key == BOOT).unwrap();
@@ -1754,6 +1857,108 @@ mod tests {
         }
         let args = Args::parse(&["--boot", "topemu"].map(OsString::from)).unwrap();
         assert_eq!(args.console_kind, Console::TopEmu);
+    }
+
+    #[test]
+    fn an_image_without_its_boot_header_always_finds_a_boot_rom() {
+        let [k, _, stub93, stub94] = BOOT_ROMS;
+        let retail = |sha1: &str| sha1 == k.3;
+        let all = |_: &str| true;
+        // No development ROM: the carried one, whatever retail ROM is chosen.
+        for wanted in [
+            None,
+            Some("auto"),
+            Some("k"),
+            Some("stub94"),
+            Some("topemu"),
+        ] {
+            let rom = headerless_rom(wanted, Some(k.3), retail);
+            assert_eq!(rom.0, TOPEMU_ROM.0, "{wanted:?}");
+        }
+        // One at hand comes first, unless the game asks for the carried ROM.
+        assert_eq!(headerless_rom(None, Some(k.3), all).0, stub94.0);
+        assert_eq!(headerless_rom(Some("stub93"), None, all).0, stub93.0);
+        assert_eq!(headerless_rom(Some("topemu"), None, all).0, TOPEMU_ROM.0);
+
+        // An empty BIOS folder lacks only the wave ROM, as for a cartridge.
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let Err(problem) = machine(
+            &config,
+            dir.path(),
+            "game",
+            Board::Cart,
+            Program::Headerless,
+        ) else {
+            panic!("the wave ROM is required");
+        };
+        assert_eq!(problem.summary, t!("jaguar-need-wave"));
+    }
+
+    #[test]
+    fn headerless_images_are_told_apart_by_content_and_name() {
+        let mut image = vec![0; 0x8_0000 - 0x2000];
+        image[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
+        let mut whole = vec![0xff; 0x8_0000];
+        whole[0x400..0x404].fill(4);
+        whole[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
+        whole[0x2000..].copy_from_slice(&image);
+        let program = |bytes: &[u8]| {
+            let config = Config::default();
+            let path = Path::new("demo.rom");
+            program(&config, Path::new(""), "game", bytes, path).unwrap()
+        };
+
+        let (cartridge, executable) = program(&whole);
+        assert!(cartridge.is_some());
+        assert_eq!(Program::of(executable.as_ref()), Program::Media);
+        let (cartridge, executable) = program(&image);
+        assert!(cartridge.is_none());
+        assert_eq!(Program::of(executable.as_ref()), Program::Headerless);
+        // Fitted as a cartridge, it is the whole image but for the header.
+        let fitted = executable.unwrap().cartridge().unwrap();
+        assert_eq!(fitted.bytes()[0x2000..], whole[0x2000..]);
+
+        let mut hardcore = Config::default();
+        hardcore.retroachievements.enabled = true;
+        hardcore.retroachievements.hardcore = true;
+        assert!(cartridge_session(true, CartridgeBoard::Standard, &hardcore).is_err());
+    }
+
+    /// `TOP_JAG_BIOS_DIR` is a folder with the wave ROM and a Stubulator.
+    #[test]
+    #[ignore = "requires private media in TOP_JAG_BIOS_DIR"]
+    fn a_headerless_image_is_staged_as_a_cartridge_or_an_upload() {
+        let bios = PathBuf::from(std::env::var_os("TOP_JAG_BIOS_DIR").expect("TOP_JAG_BIOS_DIR"));
+        let wave = find(&scan(&bios), WAVE_SHA1).expect("the wave ROM");
+        let root = tempfile::tempdir().unwrap();
+        let bare = root.path().join("wave-only");
+        std::fs::create_dir(&bare).unwrap();
+        std::fs::copy(wave, bare.join("wave.rom")).unwrap();
+        let mut code = vec![0; 0x8_0000 - 0x2000];
+        code[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
+        let image = root.path().join("demo.rom");
+        std::fs::write(&image, &code).unwrap();
+
+        for (folder, carried) in [(&bare, true), (&bios, false)] {
+            let mut config = Config::default();
+            config.bios.insert(
+                "folder".into(),
+                toml::Value::String(folder.display().to_string()),
+            );
+            let staged =
+                crate::launch::stage(&config, root.path(), &image).unwrap_or_else(|refusal| {
+                    panic!("{} {}", refusal.problem.summary, refusal.problem.detail)
+                });
+            assert_eq!(staged.jag_boot_fallback(), carried);
+            assert_eq!(staged.board.full.contains(TOPEMU_ROM.1), carried);
+            let Launch::Jag(start) = &staged.launch else {
+                panic!("a Jaguar launch");
+            };
+            assert_eq!(start.launch.cartridge.is_some(), carried);
+            assert_eq!(start.launch.sideload.is_some(), !carried);
+            assert_eq!(start.boot == Some((TOPEMU_ROM.1, TOPEMU_ROM.3)), carried);
+        }
     }
 
     #[test]
@@ -1788,6 +1993,62 @@ mod tests {
             )
         );
         assert_eq!(status("demo.j64", &vec![0; 0x10_0000]).1, Some(128));
+    }
+
+    #[test]
+    fn board_source_follows_how_the_board_was_resolved() {
+        let header = FamilyResolution {
+            family: top_content::Family::Jaguar,
+            provenance: top_content::FamilyProvenance::Header,
+            conflicting_hints: false,
+        };
+        let explicit = FamilyResolution {
+            family: top_content::Family::Jaguar,
+            provenance: top_content::FamilyProvenance::Explicit,
+            conflicting_hints: false,
+        };
+        let mut config = Config::default();
+        assert_eq!(
+            cartridge_board_source(&config, "game", header),
+            BoardSource::Header
+        );
+        assert_eq!(
+            cartridge_board_source(&config, "game", explicit),
+            BoardSource::Explicit
+        );
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(CARTRIDGE_BOARD_KEY.into(), "gamedrive".into());
+        assert_eq!(
+            cartridge_board_source(&config, "game", header),
+            BoardSource::Explicit
+        );
+        assert_eq!(
+            cartridge_board_source(&config, "other", header),
+            BoardSource::Header
+        );
+        assert_eq!(
+            board_status(
+                "Jaguar",
+                "Jaguar",
+                ExecutionProfile::Exact,
+                BoardSource::Detected
+            )
+            .source,
+            BoardSource::Detected
+        );
+        assert_eq!(
+            board_status(
+                "Jaguar",
+                "Jaguar",
+                ExecutionProfile::Exact,
+                BoardSource::Explicit
+            )
+            .source,
+            BoardSource::Explicit
+        );
     }
 
     #[test]

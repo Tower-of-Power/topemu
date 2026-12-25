@@ -88,6 +88,8 @@ error-ambiguous-family = O cartucho pode ser de { $first } ou de { $second }. Es
 error-unidentified = O { -product-name } não conseguiu identificar este cartucho. Se você sabe de qual sistema ele é, escolha o sistema do cartucho e abra-o de novo.
 # Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
 error-battery-size = O save de bateria não serve para este cartucho. Mova { $path } para outro lugar para iniciar sem ele.
+# Context: Launch-failure reason: the game's save file is the wrong size; $path is that file. Button: error-action-start-without. Room: a paragraph.
+error-unfit-save = O arquivo de save { $path } não tem o tamanho deste jogo, então o jogo não foi iniciado. Sem ele, o jogo começa sem saves e o arquivo continua como está.
 # Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
 error-svp-irom-file = Não foi possível usar a ROM interna do SVP de 2.048 bytes em { $path }. Escolha o arquivo em Configurações → BIOS.
 
@@ -125,13 +127,17 @@ error-image-allocation = Não havia memória suficiente para carregar este arqui
 # Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
 error-save-length = O jogo salvo deste cartucho não cabe na memória de save dele, então o jogo não foi iniciado. Para iniciar sem ele, mova este arquivo para outro lugar: { $path }
 # Context: Message when the game's own saves stop reaching their file, because the player loaded a state with other save data. Room: a paragraph.
-save-detached-loaded = O estado carregado tem outros dados de save, então os saves do próprio jogo não são mais gravados no arquivo. O arquivo mantém o que foi salvo antes do carregamento. Salve um estado para guardar o progresso novo, ou inicie o jogo de novo para voltar ao arquivo.
+save-detached-loaded = O estado carregado tem outros dados de save, então os saves do próprio jogo não são mais gravados no arquivo. O arquivo mantém o que foi salvo antes do carregamento. Para gravar no arquivo os saves de agora, escolha “Manter estes saves” no menu Jogo. Para voltar ao arquivo, inicie o jogo de novo.
 # Context: Message when the game's own saves stop reaching their file, because another running game has the save file open. Room: a paragraph.
 save-detached-locked = Outro jogo em execução está usando este arquivo de save, então os saves do próprio jogo não são mais gravados nele. Salve um estado para guardar o progresso novo. Para usar o arquivo, feche o outro jogo e inicie este de novo.
 # Context: Message when the game's own saves stop reaching their file, because another program changed the save file during the game. Room: a paragraph.
-save-detached-replaced = Outro programa mudou o arquivo de save, então os saves do próprio jogo não são mais gravados nele. Salve um estado para guardar o progresso novo, ou inicie o jogo de novo para usar o arquivo alterado.
+save-detached-replaced = Outro programa mudou o arquivo de save, então os saves do próprio jogo não são mais gravados nele. Para gravar no arquivo os saves de agora, escolha “Manter estes saves” no menu Jogo. Para usar o arquivo alterado, inicie o jogo de novo.
 # Context: Message when the game's own saves stop reaching their file, because the game started without a save file of the wrong size or format. Room: a paragraph.
-save-detached-unfit = O arquivo de save não tem o tamanho ou o formato deste jogo, então ele continua como estava e os saves do próprio jogo não são mais gravados nele. Salve um estado para guardar o progresso novo.
+save-detached-unfit = O arquivo de save não tem o tamanho ou o formato deste jogo, então ele continua como estava e os saves do próprio jogo não são gravados nele. Para gravar no arquivo os saves de agora, escolha “Manter estes saves” no menu Jogo. Uma cópia do arquivo antigo é guardada.
+# Context: Message after the player chose “Keep these saves” (shell-menu-keep-saves). Room: one line.
+save-keep-done = Os saves do jogo voltaram a ser gravados no arquivo
+# Context: Message: “Keep these saves” (shell-menu-keep-saves) was not possible, for example while a movie plays. Room: a paragraph.
+save-keep-refused = Não foi possível manter estes saves no arquivo. Salve um estado para guardar o progresso novo.
 # Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
 error-image-too-large = Este cartucho tem { $bytes } bytes, mas a placa selecionada só endereça { $capacity } bytes. Escolha uma placa maior nas configurações deste jogo.
 # Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
@@ -506,3 +512,22 @@ error-overlay-not-plain = `md-checksum` exige uma imagem de ROM simples. Esta é
 error-overlay-no-checksum = `md-checksum` exige um tamanho par e espaço para o cabeçalho do cartucho. O resultado tem { $length } bytes.
 # Context: ROM overlay failure, after the pack's name and a colon: $expected and $found are SHA-1 checksums. Room: a paragraph.
 error-overlay-other-result = O resultado não é o que este overlay espera. A ROM ou os arquivos do pacote mudaram. Esperado: { $expected }; obtido: { $found }.
+
+## Media attached to a game (ADR-0066).
+
+# Context: Launch-failure reason: media attached to this game were not found; $media lists them, each on its own line as error-attached-medium. Buttons: error-action-choose-attached and error-action-start-without. Room: a paragraph and the list.
+error-attached-missing =
+    Este jogo foi configurado com mídias que não estão na biblioteca:
+    { $media }
+    Escolha o arquivo ou inicie sem ele. Iniciar sem ele esvazia o slot.
+# Context: One medium in error-attached-missing; $slot is the slot's name, $size a plain number, $digest hexadecimal, $scheme tells a SHA-256 of the whole file from a fingerprint of a disc. Room: two lines.
+error-attached-medium = { $slot }, { $size } bytes, { $scheme ->
+        [fingerprint] impressão digital
+       *[sha256] SHA-256
+    } { $digest }
+# Context: Launch-failure reason: the stored setting that says what is in this slot cannot be read; $slot is the slot's name. Room: a paragraph.
+error-attached-unreadable = Não foi possível ler o ajuste de “{ $slot }”. Escolha de novo o que há nele na página do jogo.
+# Context: Launch-failure dialog button: open a file dialog for the missing medium. Room: ~20 characters.
+error-action-choose-attached = Escolher o arquivo…
+# Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
+error-action-start-without = Iniciar sem ele

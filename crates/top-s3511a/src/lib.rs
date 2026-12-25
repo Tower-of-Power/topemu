@@ -75,6 +75,18 @@
 //!    the readable TEST flag in second bit 7 and clearing it by test end
 //!    or reset. There is no documented forced-IRQ strobe. \[1] pp. 5–6, 9, 14.
 //!
+//! ## Saved state and ADR-0069 interface
+//!
+//! Two families now save [`S3511a`], each in its own chunk: WonderSwan
+//! embeds it inside `WSRT 2`, and GBA saves it inside `GBAK 1` (optional,
+//! present only on RTC boards). No shared chunk tag is assigned so
+//! WonderSwan does not incur a second savestate break for nothing.
+//!
+//! Owners following ADR-0069 use [`S3511a::set_date`] to load a start date
+//! without incrementing the guest write counter, [`S3511a::advance_seconds`]
+//! for constant-time catch-up across powered-off intervals, and
+//! [`S3511a::date_writes`] to detect guest date/time writes.
+//!
 //! ## Known unknowns
 //!
 //! - U-3540 — Factory test entry/exit direction and effects beyond the TEST flag.
@@ -109,6 +121,7 @@ mod calendar;
 use calendar::Calendar;
 use core::num::NonZeroU32;
 use top_state::Pod;
+use top_time::civil::CivilTime;
 
 const POWER: u8 = 0x80;
 const HOUR_24: u8 = 0x40;
@@ -131,6 +144,39 @@ pub enum BitOrder {
     MostSignificantFirst,
     /// The byte's bit 0 is sent or received first.
     LeastSignificantFirst,
+}
+
+/// Calendar, control and subsecond phase for seeding a running,
+/// battery-backed chip (with `POWER` clear).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Seed {
+    /// Years since 2000 (0..=99).
+    pub year: u8,
+    /// Month (1..=12).
+    pub month: u8,
+    /// Day of month (1..=days in month).
+    pub day: u8,
+    /// Independent weekday counter (0..=6).
+    pub weekday: u8,
+    /// Hour (0..=23).
+    pub hour: u8,
+    /// Minute (0..=59).
+    pub minute: u8,
+    /// Second (0..=59).
+    pub second: u8,
+    /// Writable status bits (bits 1, 3, 5, 6); `POWER` is cleared.
+    pub status: u8,
+    /// Ticks already elapsed within the current second.
+    pub phase: u64,
+}
+
+/// Board-level behaviour options that live outside the chip's saved state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Options {
+    /// Raise a one-shot force-IRQ pulse when command `0x6C` (datasheet factory
+    /// TEST start) is decoded. Observed on GBA cartridges (single-source; see
+    /// U-2660). Off by default.
+    pub force_irq_on_test_start: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,6 +216,9 @@ pub struct S3511a {
     steady_low: bool,
     #[id(10)]
     serial: Serial,
+    /// Guest writes that loaded the date or time counters (ADR-0069 K3).
+    #[id(11)]
+    date_writes: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -214,6 +263,22 @@ impl Serial {
         length: 0,
         data: [0; 7],
     };
+
+    const fn valid(self) -> bool {
+        self.stage < 4 && self.bits <= 56 && self.length <= 56
+    }
+}
+
+impl Default for S3511a {
+    /// Power-on state on the chip's native 32,768 Hz crystal grid.
+    /// Allows embedding `Option<S3511a>` inside `Pod` state records.
+    fn default() -> Self {
+        const CRYSTAL_HZ: NonZeroU32 = match NonZeroU32::new(32_768) {
+            Some(rate) => rate,
+            None => unreachable!(),
+        };
+        Self::new(CRYSTAL_HZ)
+    }
 }
 
 impl S3511a {
@@ -234,7 +299,130 @@ impl S3511a {
             minute_carry: false,
             steady_low: false,
             serial: Serial::IDLE,
+            date_writes: 0,
         }
+    }
+
+    /// Build a running, battery-backed chip from a seed with `POWER` clear
+    /// and the interrupt register cleared. Returns `None` for an invalid
+    /// calendar, non-writable status bits, or an out-of-range phase.
+    #[must_use]
+    pub const fn from_seed(ticks_per_second: NonZeroU32, seed: Seed) -> Option<Self> {
+        let rate = ticks_per_second.get() as u64;
+        if seed.phase >= rate || seed.status & !WRITABLE != 0 {
+            return None;
+        }
+        let Some(calendar) = Calendar::from_fields(
+            seed.year,
+            seed.month,
+            seed.day,
+            seed.weekday,
+            seed.hour,
+            seed.minute,
+            seed.second,
+        ) else {
+            return None;
+        };
+        Some(Self {
+            ticks_per_second: rate,
+            phase: seed.phase,
+            calendar,
+            status: seed.status,
+            int_register: 0,
+            supply: VoltageDetector {
+                below_threshold: false,
+                sampling: false,
+            },
+            irq_latch: false,
+            minute_carry: false,
+            steady_low: false,
+            serial: Serial::IDLE,
+            date_writes: 0,
+        })
+    }
+
+    /// Current calendar, status and subsecond phase as a [`Seed`]. An
+    /// uncarried invalid BCD second is reported as `0`.
+    #[must_use]
+    pub const fn seed(&self) -> Seed {
+        let (year, month, day, weekday, hour, minute, second) = self.calendar.fields();
+        Seed {
+            year,
+            month,
+            day,
+            weekday,
+            hour,
+            minute,
+            second,
+            status: self.status,
+            phase: self.phase,
+        }
+    }
+
+    /// Whether the chip state satisfies its internal invariants.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        self.ticks_per_second >= 1
+            && self.ticks_per_second < TICK_RATE_LIMIT
+            && self.phase < self.ticks_per_second
+            && self.calendar.valid()
+            && self.status & !(POWER | WRITABLE) == 0
+            && self.serial.valid()
+    }
+
+    /// The owner's tick rate in ticks per second.
+    #[must_use]
+    pub const fn ticks_per_second(&self) -> u64 {
+        self.ticks_per_second
+    }
+
+    /// Ticks elapsed within the current second.
+    #[must_use]
+    pub const fn phase(&self) -> u64 {
+        self.phase
+    }
+
+    /// The status register (including the read-only POWER latch in bit 7).
+    #[must_use]
+    pub const fn status(&self) -> u8 {
+        self.status
+    }
+
+    /// The write-only 16-bit INT register (alarm time or frequency mask).
+    #[must_use]
+    pub const fn int_register(&self) -> u16 {
+        self.int_register
+    }
+
+    /// The seven calendar bytes in the current hour mode.
+    #[must_use]
+    pub const fn calendar_bytes(&self) -> [u8; 7] {
+        self.calendar.bytes(self.is_24_hour())
+    }
+
+    /// Number of guest writes that loaded the date or time counters
+    /// (ADR-0069 K3). Session initialization via [`Self::set_date`] does not
+    /// increment it.
+    #[must_use]
+    pub const fn date_writes(&self) -> u64 {
+        self.date_writes
+    }
+
+    /// Set the calendar date and time from a session start record (ADR-0069).
+    /// Dates before 2000 clamp to 2000-01-01 00:00:00 and years wrap modulo
+    /// 100. Status, INT register, interrupt latch, subsecond phase, serial
+    /// state and [`Self::date_writes`] are preserved.
+    pub fn set_date(&mut self, now: CivilTime) {
+        let civil = now.max(CivilTime::Y2000).civil();
+        self.calendar.set_civil(civil);
+        self.minute_carry = false;
+        self.steady_low = false;
+    }
+
+    /// Clear the subsecond phase to zero (for owners whose `ClockAct::Set`
+    /// restarts the second boundary, ADR-0069).
+    pub const fn clear_phase(&mut self) {
+        self.phase = 0;
     }
 
     /// Set whether the supply is below the voltage detector's threshold.
@@ -250,7 +438,68 @@ impl S3511a {
         let elapsed = phase + ticks % rate;
         self.phase = elapsed % rate;
         self.sample_supply(phase, ticks);
-        for _ in 0..ticks / rate + elapsed / rate {
+        self.advance_calendar_seconds(ticks / rate + elapsed / rate);
+    }
+
+    /// Advance the calendar by whole seconds in constant time (ADR-0069 S5),
+    /// matching `seconds` single-second carries including alarm, minute and
+    /// voltage-detector latches. Subsecond phase is preserved.
+    pub fn advance_seconds(&mut self, seconds: u64) {
+        if seconds == 0 {
+            return;
+        }
+        self.sample_supply(self.phase % self.ticks_per_second, self.ticks_per_second);
+        self.advance_calendar_seconds(seconds);
+    }
+
+    fn advance_calendar_seconds(&mut self, mut seconds: u64) {
+        if seconds == 0 {
+            return;
+        }
+        let to_minute = match calendar::decimal(self.calendar.second) {
+            Some(0) => 0,
+            Some(second) if second < 60 => u64::from(60 - second),
+            _ => 1,
+        };
+        if to_minute > 0 {
+            if seconds <= to_minute {
+                for _ in 0..seconds {
+                    self.second_carry();
+                }
+                return;
+            }
+            for _ in 0..to_minute {
+                self.second_carry();
+            }
+            seconds -= to_minute;
+        }
+        let whole_minutes = seconds / 60;
+        let rem_seconds = seconds % 60;
+        if whole_minutes > 0 {
+            match self.interrupt() {
+                Interrupt::Alarm => {
+                    if let Some(target) = alarm_target(self.int_register, self.is_24_hour()) {
+                        let current = self.calendar.minute_of_day();
+                        let distance = if target > current {
+                            target - current
+                        } else {
+                            1440 - current + target
+                        };
+                        self.irq_latch |= whole_minutes >= distance;
+                    }
+                    self.steady_low = false;
+                }
+                Interrupt::MinuteEdge => {
+                    self.irq_latch = true;
+                    self.steady_low = false;
+                }
+                Interrupt::MinuteSteady => self.steady_low = true,
+                Interrupt::Disabled | Interrupt::Frequency => self.steady_low = false,
+            }
+            self.calendar.advance_minutes(whole_minutes);
+            self.minute_carry = true;
+        }
+        for _ in 0..rem_seconds {
             self.second_carry();
         }
     }
@@ -321,6 +570,72 @@ impl S3511a {
         }
     }
 
+    /// Ticks from now until the next change in [`Self::int_low`], or `None`
+    /// when no enabled interrupt mode can produce another transition (so
+    /// lazy owners need no scheduled deadline). Always returns at least `1`
+    /// when `Some`.
+    #[must_use]
+    pub fn next_int_edge(&self) -> Option<u64> {
+        let rate = self.ticks_per_second;
+        let phase = self.phase % rate;
+        let to_minute = || {
+            let secs = match self.calendar.second_decimal() {
+                Some(second) if second < 60 => u64::from(60 - second),
+                _ => 1,
+            };
+            secs * rate - phase
+        };
+        match self.interrupt() {
+            Interrupt::Disabled => None,
+            Interrupt::MinuteEdge => (!self.irq_latch).then(to_minute),
+            Interrupt::MinuteSteady => {
+                if self.steady_low {
+                    let second = self.calendar.second_decimal()?;
+                    (second < 30).then(|| u64::from(30 - second) * rate - phase)
+                } else {
+                    Some(to_minute())
+                }
+            }
+            Interrupt::Alarm => {
+                if self.irq_latch {
+                    return None;
+                }
+                let target = alarm_target(self.int_register, self.is_24_hour())?;
+                let first_carry = match self.calendar.second_decimal() {
+                    Some(second) if second < 60 => u64::from(60 - second),
+                    _ => 1,
+                };
+                let next_minute = (self.calendar.minute_of_day() + 1) % 1440;
+                let extra_minutes = if target >= next_minute {
+                    target - next_minute
+                } else {
+                    1440 - next_minute + target
+                };
+                Some((first_carry + extra_minutes * 60) * rate - phase)
+            }
+            Interrupt::Frequency => {
+                let mask = u64::from(self.int_register);
+                if mask == 0 {
+                    return None;
+                }
+                let cur = (phase << 16) / rate;
+                let next_div = if cur & mask == mask {
+                    // Currently high: find the smallest divider > cur clearing any mask bit.
+                    let clear_bit = mask.trailing_zeros();
+                    ((cur | ((1_u64 << clear_bit) - 1)) + 1).min(1_u64 << 16)
+                } else {
+                    // Currently low: find the smallest divider >= cur with all mask bits set.
+                    let missing = mask & !cur;
+                    let high_bit = missing.checked_ilog2()?;
+                    let below = (1_u64 << high_bit) - 1;
+                    (cur & !below) | mask
+                };
+                let next_phase = (u128::from(next_div) * u128::from(rate)).div_ceil(1_u128 << 16);
+                u64::try_from(next_phase).ok()?.checked_sub(phase)
+            }
+        }
+    }
+
     fn write_status(&mut self, data: u8) {
         let old_mode = self.interrupt();
         self.status = (self.status & POWER) | (data & WRITABLE);
@@ -341,21 +656,35 @@ impl S3511a {
     /// Set chip select, serial clock, and the logic level presented by the
     /// owner on SIO. Change SIO before or with a falling SCK edge.
     pub fn set_pins(&mut self, cs: bool, sck: bool, sio: bool) {
+        let _ = self.set_pins_with_options(cs, sck, sio, Options::default());
+    }
+
+    /// Like [`Self::set_pins`], applying board-level [`Options`]. Returns
+    /// `true` when [`Options::force_irq_on_test_start`] triggers on command
+    /// `0x6C`.
+    pub fn set_pins_with_options(
+        &mut self,
+        cs: bool,
+        sck: bool,
+        sio: bool,
+        options: Options,
+    ) -> bool {
         if !cs || !self.serial.cs {
             self.serial = Serial {
                 cs,
                 sck,
                 ..Serial::IDLE
             };
-            return;
+            return false;
         }
         let was_high = self.serial.sck;
         self.serial.sck = sck;
         if was_high && !sck {
             self.serial_fall(sio);
         } else if !was_high && sck && self.serial.stage == COMMAND && self.serial.bits == 8 {
-            self.decode_command();
+            return self.decode_command(options);
         }
+        false
     }
 
     /// Clock one byte with CS already high and SCK high at entry and exit.
@@ -405,34 +734,36 @@ impl S3511a {
         }
     }
 
-    fn decode_command(&mut self) {
+    fn decode_command(&mut self, options: Options) -> bool {
         let command = self.serial.command;
         self.serial.bits = 0;
         self.serial.stage = DONE;
         if command >> 4 != 6 {
-            return;
+            return false;
         }
         let read = command & 1 != 0;
         let length = match (command >> 1 & 7, read) {
             (0, _) => {
                 self.reset_registers();
-                return;
+                return false;
             }
             (1, _) => 8,
             (2, _) => 56,
             (3, _) => 24,
             (4, false) => 16,
             (6 | 7, false) => {
-                self.calendar.test = command == 0x6c;
-                return;
+                let start = command == 0x6c;
+                self.calendar.test = start;
+                return start && options.force_irq_on_test_start;
             }
-            _ => return,
+            _ => return false,
         };
         self.serial.length = length;
         self.serial.stage = if read { READ } else { WRITE };
         if read {
             self.snapshot_read();
         }
+        false
     }
 
     fn snapshot_read(&mut self) {
@@ -459,6 +790,7 @@ impl S3511a {
                 self.calendar
                     .write_date([data[0], data[1], data[2], data[3]]);
                 self.write_time([data[4], data[5], data[6]]);
+                self.date_writes = self.date_writes.wrapping_add(1);
             }
             0x66 => {
                 // Seiko FAQ 17S35004: the transient zero time can match midnight.
@@ -466,6 +798,7 @@ impl S3511a {
                     self.irq_latch = true;
                 }
                 self.write_time([data[0], data[1], data[2]]);
+                self.date_writes = self.date_writes.wrapping_add(1);
             }
             0x68 => self.int_register = u16::from_le_bytes([data[0], data[1]]),
             _ => {}
@@ -487,6 +820,27 @@ impl S3511a {
         self.minute_carry = false;
         self.steady_low = false;
     }
+}
+
+/// Convert the packed alarm register to a minute of the day (0..1440) when it
+/// matches a reachable hour/minute encoding in the active hour mode.
+fn alarm_target(int_register: u16, hour_24: bool) -> Option<u64> {
+    let [alarm_hour, alarm_minute] = int_register.to_le_bytes();
+    let minute = calendar::decimal(alarm_minute).filter(|&minute| minute < 60)?;
+    let pm = alarm_hour & 0x80 != 0;
+    let raw_hour = calendar::decimal(alarm_hour & 0x7f)?;
+    let hour = if hour_24 {
+        if pm && (12..24).contains(&raw_hour) || !pm && raw_hour < 12 {
+            raw_hour
+        } else {
+            return None;
+        }
+    } else if raw_hour < 12 {
+        raw_hour + if pm { 12 } else { 0 }
+    } else {
+        return None;
+    };
+    Some(u64::from(hour) * 60 + u64::from(minute))
 }
 
 #[cfg(test)]
