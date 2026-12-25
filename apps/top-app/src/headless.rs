@@ -856,9 +856,10 @@ impl<B: GfxBackend> Runner<'_, B> {
             &crate::load_trace::Trace::default(),
         )
         .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-        if staged.pcfx().is_none() && staged.psx_titles().is_none() {
+        if staged.pcfx().is_none() && staged.psx_titles().is_none() && staged.dc_titles().is_none()
+        {
             return Err(io::Error::other(
-                "open takes a cartridge, a PC-FX or PlayStation disc or a HuEXE program.",
+                "open takes a cartridge, a PC-FX, PlayStation or Dreamcast disc or a HuEXE program.",
             ));
         }
         if let Some(symbols) = symbols {

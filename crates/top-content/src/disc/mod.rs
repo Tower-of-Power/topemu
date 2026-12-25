@@ -147,7 +147,8 @@ pub use error::{DiscError, ErrorKind};
 pub use family::{
     CdiEvidence, DiscCandidates, DiscEvidence, DiscFamily, DiscIdentification,
     GamesExpressEvidence, IsoDiagnostic, PceCdEvidence, PcfxBoard, PcfxBootRecord, PcfxBootVerdict,
-    PcfxDisc, PcfxRecordFault, SegaDiscTargetHint, dreamcast_boot_sector, identify_disc,
+    PcfxDisc, PcfxRecordFault, SegaDiscTargetHint, dreamcast_area_symbols, dreamcast_boot_sector,
+    identify_disc,
 };
 pub use import::{
     DiscFileProbe, ImportOptions, ResidentDisc, StreamOptions, import_cooked_iso, import_cue,

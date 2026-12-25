@@ -3057,6 +3057,49 @@ impl RuntimeSession for crate::launch::psx::Console {
     }
 }
 
+impl RuntimeSession for top_session::DcSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::DcSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::DcSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::DcSession::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
+        use top_host_api::MediaControl;
+        crate::CdTrayStatus::new(self.ejected(), self.image_count(), self.image_index())
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+}
+
 impl RuntimeSession for top_session::ChannelFSession {
     fn core(&mut self) -> &mut dyn CoreSession {
         self

@@ -127,7 +127,7 @@ pub mod state;
 
 pub use machine::{BuildError, Halt, Machine, Setup};
 pub use run::{Dc, DcExt, HostError, PowerOnError};
-pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language};
+pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language, firmware};
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_maple::ControllerCondition;
 
