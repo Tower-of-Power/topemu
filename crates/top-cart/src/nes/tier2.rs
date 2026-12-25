@@ -1337,6 +1337,7 @@ mod jaleco;
 mod latch_boards;
 mod licensed;
 mod mapper112;
+mod mapper519;
 mod maxi15;
 mod mmc3_boards;
 mod mmc3_clones;
@@ -1452,6 +1453,7 @@ impl Registers {
     fn strobed_latches(self, prg: u8) -> bool {
         self.mode <= 15 && Self { mode: 0, ..self }.only_latches(prg, [15, 0])
     }
+    #[allow(clippy::too_many_lines, reason = "one arm per tier-2 board family")]
     fn valid(self, mapper: u16, submapper: u8) -> bool {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
@@ -1512,6 +1514,7 @@ impl Registers {
                         || self.mirroring == Mirroring::Vertical as u8)
             }
             185 => self.only_latches(0, [3, 0]),
+            519 => simple && mapper519::registers_valid(&self),
             80 | 207 => {
                 self.rom_timer == 0
                     && self
@@ -2002,6 +2005,7 @@ impl Tier2Board {
             89 => [false, false, true, true],
             97 => [true, true, false, false],
             185 => [true, true, true, true],
+            519 => [false, false, false, false],
             87 | 184 => [true, true, true, true],
             118 | 119 => {
                 let swap = (self.state.mmc3.select & 0x40) != 0;
@@ -2341,6 +2345,7 @@ impl NesBoardTrait for Tier2Board {
             177 | 240 | 241 => self.write_data_latch(addr, value),
             227 | 242 => self.write_address_latch(addr),
             234 => self.latch_maxi15(addr, value),
+            519 => self.write_mapper519(addr, value),
             _ => self.write_discrete(addr, value),
         }
         None
@@ -2437,6 +2442,9 @@ impl NesBoardTrait for Tier2Board {
         if self.config.mapper == 234 {
             self.reset_maxi15();
         }
+        if self.config.mapper == 519 {
+            self.reset_mapper519();
+        }
         self.reset_unlicensed();
         if matches!(self.config.mapper, 224 | 268) {
             self.reset_aa6023();
@@ -2468,7 +2476,7 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
-        if let Some(offset) = self.prg_rom_offset(addr) {
+        if let Some(offset) = self.prg_rom_offset(self.mapper519_read_addr(addr)) {
             return CpuReadResult::Driven(self.prg[offset]);
         }
         if matches!(self.config.mapper, 137..=139 | 141 | 150 | 243)

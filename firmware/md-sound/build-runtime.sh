@@ -3,9 +3,19 @@
 set -euo pipefail
 # macOS ships shasum instead.
 command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
-out=${1:?usage: build-runtime.sh OUTPUT_DIR}
-[[ $out == /* ]] || out=$PWD/$out
-src=$(realpath "$(dirname "$0")")
+abs_path() (
+    [ -n "$1" ] || return 1
+    p=$1; tail=
+    while [ ! -d "$p" ]; do
+        [ "$p" = / ] && break
+        b=$(basename -- "$p"); [ "$b" = . ] || tail="/$b$tail"
+        p=$(dirname -- "$p")
+    done
+    p=$(CDPATH= cd -- "$p" && pwd -P); [ "$p" = / ] && p=
+    printf '%s%s\n' "$p" "$tail"
+)
+out=$(abs_path "${1:?usage: build-runtime.sh OUTPUT_DIR}")
+src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 sdk=${TOP_X32_SDK:-$HOME/.local/opt/top-x32-binutils-2.44}
 export PATH="$sdk/bin:$PATH"
 for tool in z80-elf-as z80-elf-ld m68k-elf-as m68k-elf-ld sh-elf-as sh-elf-objcopy; do
