@@ -613,16 +613,16 @@ impl S3511a {
                     return None;
                 }
                 let cur = (phase << 16) / rate;
-                let next_div = if cur & mask != mask {
-                    // Currently low: find the smallest divider >= cur with all mask bits set.
-                    let missing = mask & !cur;
-                    let high_bit = 63 - missing.leading_zeros();
-                    let below = (1_u64 << high_bit) - 1;
-                    (cur & !below) | mask
-                } else {
+                let next_div = if cur & mask == mask {
                     // Currently high: find the smallest divider > cur clearing any mask bit.
                     let clear_bit = mask.trailing_zeros();
                     ((cur | ((1_u64 << clear_bit) - 1)) + 1).min(1_u64 << 16)
+                } else {
+                    // Currently low: find the smallest divider >= cur with all mask bits set.
+                    let missing = mask & !cur;
+                    let high_bit = missing.checked_ilog2()?;
+                    let below = (1_u64 << high_bit) - 1;
+                    (cur & !below) | mask
                 };
                 let next_phase = (u128::from(next_div) * u128::from(rate)).div_ceil(1_u128 << 16);
                 u64::try_from(next_phase).ok()?.checked_sub(phase)
