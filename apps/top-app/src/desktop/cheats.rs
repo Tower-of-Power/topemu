@@ -94,7 +94,7 @@ struct StoredCheat {
     extra: std::collections::BTreeMap<String, toml::Value>,
 }
 
-fn sha1_key(value: &str) -> Option<[u8; 20]> {
+pub(super) fn sha1_key(value: &str) -> Option<[u8; 20]> {
     if value.len() != 40 {
         return None;
     }
