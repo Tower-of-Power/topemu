@@ -1456,8 +1456,10 @@ fn ld_side_identity(side: &LdSide) -> ([u8; 32], u64) {
     field(&side.analog.media_digest());
     field(&side.video_identity);
     field(&side.vbi.digest());
-    let size = u64::from(side.digital.lead_out()) * (2352 + 96);
-    (hash.finalize().into(), size)
+    (
+        hash.finalize().into(),
+        u64::from(side.digital.lead_out()) * (2352 + 96),
+    )
 }
 
 impl MemoryMap for PceSession {
