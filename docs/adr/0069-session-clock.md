@@ -554,6 +554,16 @@ be set.
   option of each cartridge, and all of them take one reading of the host. It has no
   such window yet, although its session gives the readings.
 
+*Note, 2026-12-25 (with step 11):* "Same clock" is a button beside the pictures
+while two games share one timeline, and is there when both have a clock that shows a
+date. The bench starts from machines that already run, so the option acts when the
+player turns it on: it sets every such clock to one reading of the host, which is
+the `Entered` date of B2 given as one `Clock` event per seat. As in the Clock
+window, that is the clock the save keeps. From then on a change made for one game
+goes to all, also to a clock that only counts. A load and a rewind treat
+these events like any other input. The option lasts as long as the bench and is not
+kept.
+
 ## 9. Order of work
 
 "Turn" means that the step touches shared desktop, runtime or movie files and asks

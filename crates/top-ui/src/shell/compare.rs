@@ -120,6 +120,9 @@ pub struct LockedTime {
     /// The sound slider: -100 is screen 1 alone, 0 is each screen in its own
     /// speaker, 100 is screen 2 alone.
     pub balance: i8,
+    /// Whether a change of one game's clock goes to both. `None` unless both
+    /// games have a clock that shows a date.
+    pub same_clock: Option<bool>,
 }
 
 /// The host's compare state for one pass.
@@ -160,6 +163,9 @@ pub enum CompareCommand {
     RewindBoth,
     LoadBoth,
     SaveBoth,
+    /// Set both games' clocks to the time of the host and make every later
+    /// change of one go to both, or end that.
+    SameClock(bool),
     /// Move the sound slider. See [`LockedTime::balance`].
     Balance(i8),
     /// Choose another game for screen 2.
@@ -184,6 +190,8 @@ enum Icon {
     Each,
     /// An hourglass.
     Wait,
+    /// A clock face with two hands.
+    Clock,
     Leave,
 }
 
@@ -277,6 +285,12 @@ impl Icon {
                         Stroke::NONE,
                     ));
                 }
+            }
+            Self::Clock => {
+                let stroke = Stroke::new(1.6, color);
+                painter.circle_stroke(center, 7., stroke);
+                painter.line_segment([center, center + vec2(0., -4.5)], stroke);
+                painter.line_segment([center, center + vec2(3.2, 1.8)], stroke);
             }
             Self::Leave => {
                 let stroke = Stroke::new(1.8, color);
@@ -553,6 +567,20 @@ impl Shell {
                 tools.push(Tool::new(name, Icon::Each, C::Controllers(next)).selected(each));
             }
         }
+        if let Some(same) = locked.same_clock {
+            let name = if same {
+                t!("shell-compare-clock-on")
+            } else {
+                t!("shell-compare-clock-off")
+            };
+            let waits = model.sides.iter().any(|side| side.waiting);
+            tools.push(
+                Tool::new(name, Icon::Clock, C::SameClock(!same))
+                    .selected(same)
+                    .enabled(same || !waits)
+                    .hint(Some(t!("shell-compare-clock-waits"))),
+            );
+        }
         let (pause, glyph) = if locked.paused {
             (t!("shell-compare-both-resume"), '\u{f4f5}')
         } else {
@@ -592,6 +620,7 @@ impl Shell {
                         | C::RewindBoth
                         | C::LoadBoth
                         | C::SaveBoth
+                        | C::SameClock(_)
                 ) {
                     tool.enabled = false;
                     tool.hint = Some(t!("shell-compare-rejoining"));
@@ -1078,6 +1107,30 @@ mod tests {
         assert!(enabled(&tools, C::AdvanceOnly(Screen::One)));
         assert!(enabled(&tools, C::LoadBoth));
         assert!(tools.iter().all(|tool| tool.command != C::RewindBoth));
+    }
+
+    #[test]
+    fn the_same_clock_is_offered_to_two_clocks_and_waits_for_both_games() {
+        use CompareCommand as C;
+        let shell = Shell::default();
+        let mut model = model();
+        for (same_clock, waiting, expected) in [
+            (None, false, None),
+            (Some(false), false, Some((C::SameClock(true), true))),
+            (Some(false), true, Some((C::SameClock(true), false))),
+            (Some(true), true, Some((C::SameClock(false), true))),
+        ] {
+            model.sides[1].waiting = waiting;
+            model.locked = Some(LockedTime {
+                same_clock,
+                ..LockedTime::default()
+            });
+            let tools = shell.compare_tools(&model, Audience::Player);
+            let tool = tools
+                .iter()
+                .find(|tool| matches!(tool.command, C::SameClock(_)));
+            assert_eq!(tool.map(|tool| (tool.command, tool.enabled)), expected);
+        }
     }
 
     #[test]

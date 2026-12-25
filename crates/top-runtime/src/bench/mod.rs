@@ -38,7 +38,7 @@ use std::{
     time::Duration,
 };
 
-use top_host_api::ResetKind;
+use top_host_api::{EventError, ResetKind, clock::CivilTime};
 pub use top_workbench::{
     BenchError, BenchFile, BenchLog, BenchMovie, BenchStatus, InputRouter, LoadError, PadMap,
     Route, RouteError, SaveError, SeatFault, SeatIndex,
@@ -150,6 +150,14 @@ pub enum BenchCommand {
         bytes: usize,
     },
     SetBalance(Balance),
+    /// "Same clock" (ADR-0069 B2). With a date, set every clock on the bench
+    /// that can show one to it, and from then on hand each change of a clock to
+    /// the clocks of all machines. `None` ends that and changes no clock.
+    ///
+    /// Refused while a machine is held. A clock without a date only takes the
+    /// later changes. Loading and rewinding bring back what the clocks showed,
+    /// whatever this says.
+    SetSameClock(Option<CivilTime>),
     /// See [`BenchOptions::early_starts`]. It counts from the next turn on.
     SetEarlyStarts(bool),
     SetAudioBufferTarget(AudioBufferTarget),
@@ -180,6 +188,10 @@ pub enum BenchCommandError {
     NoHistory,
     /// The last turn of this seat failed.
     Faulted(SeatIndex),
+    /// Fewer than two machines have a clock that shows a date.
+    NoClocks,
+    /// The clock of this seat refused the change. The others have made it.
+    Clock(SeatIndex, EventError),
     Bench(BenchError),
     Save(SaveError),
     /// The bytes are no bench file.
@@ -247,6 +259,10 @@ pub struct BenchState {
     /// Times the bench fell so far behind that the timer started over.
     pub slips: u64,
     pub balance: Balance,
+    /// Whether the machines share changes of their clocks
+    /// ([`BenchCommand::SetSameClock`]). `None` if fewer than two of them have
+    /// a clock that shows a date.
+    pub same_clock: Option<bool>,
     pub audio: AudioStatus,
 }
 
@@ -268,6 +284,7 @@ impl Default for BenchState {
             deadline: None,
             slips: 0,
             balance: Balance::default(),
+            same_clock: None,
             audio: AudioStatus::default(),
         }
     }

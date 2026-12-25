@@ -1101,6 +1101,12 @@ shell-compare-advance = Pantalla { $screen }: avanzar solo esta un fotograma
 shell-compare-needs-pause = Primero pon la pausa.
 # Context: Tooltip of a disabled button, and a short notice, in the moment after time is locked while both games return to where they were. Room: one line.
 shell-compare-rejoining = Ambos juegos aún están volviendo a donde estaban.
+# Context: Name and tooltip of the Same clock button while it is on. Both games have a clock of their own, as in a cartridge. Room: one line.
+shell-compare-clock-on = Mismo reloj: un cambio en el reloj de un juego vale para ambos
+# Context: Name and tooltip of the Same clock button while it is off. Turning it on sets both clocks. Room: one line.
+shell-compare-clock-off = Mismo reloj: poner los relojes de ambos juegos a la hora de este equipo
+# Context: Tooltip of the disabled Same clock button, and a short notice when a clock could not be changed, while one screen waits. Room: one line.
+shell-compare-clock-waits = Una pantalla está en espera. Primero deja que siga, para que puedan cambiar los dos relojes.
 # Context: Name and tooltip of the pause button for both games while time is locked. Room: one line.
 shell-compare-both-pause = Ambas pantallas: pausa
 # Context: Name and tooltip of the pause button for both games while they are paused. Room: one line.

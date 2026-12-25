@@ -30,8 +30,9 @@ use top_platform_sdl::SdlAudio;
 use top_runtime::{
     AudioConfig, Balance, Command, Event, Reply, RuntimeOptions,
     bench::{
-        BenchCommand, BenchCommandError, BenchNotice, BenchOptions, BenchReply, BenchRuntime,
-        BenchSlots, BenchState, InputRouter, Place, Rejoin as SeatsRejoin, Route, SeatIndex,
+        BenchCommand, BenchCommandError, BenchError, BenchNotice, BenchOptions, BenchReply,
+        BenchRuntime, BenchSlots, BenchState, InputRouter, Place, Rejoin as SeatsRejoin, Route,
+        SeatIndex,
     },
     config::Config,
     input,
@@ -138,6 +139,7 @@ enum Asked {
     Pause,
     Save(SlotNumber),
     Load(SlotNumber),
+    Clock,
 }
 
 /// The powered bench of a compare view.
@@ -243,6 +245,7 @@ impl Bench {
             can_rewind: state.rewind.is_some_and(|turns| turns > 0),
             slot_saved: saved,
             balance: state.balance.percent(),
+            same_clock: state.same_clock,
         }
     }
 
@@ -839,6 +842,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.bench().is_some_and(|bench| bench.state().rejoining)
     }
 
+    /// Whether a change of the clock is for both games while one of them waits.
+    pub(super) fn clock_waits(&self) -> bool {
+        self.bench().is_some_and(|bench| {
+            let state = bench.state();
+            state.same_clock == Some(true) && state.seats.iter().any(|seat| seat.held)
+        })
+    }
+
     /// The commands of the locked column, and what the menus, the toolbar and
     /// the hotkeys ask of the game while both share one timeline.
     pub(super) fn bench_command(
@@ -887,6 +898,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 None => self.notify(t!("shell-compare-slot-empty"), 3.),
             },
+            CompareCommand::SameClock(on) => {
+                // One reading of the host for both.
+                let date = if on {
+                    Some(crate::launch::clock::host_now()?.civil())
+                } else {
+                    None
+                };
+                let tag = bench.send(BenchCommand::SetSameClock(date))?;
+                bench.asked.insert(tag, Asked::Clock);
+            }
             CompareCommand::Balance(percent) => {
                 bench.send(BenchCommand::SetBalance(Balance::new(percent)))?;
                 let options = &mut self.config.settings.options;
@@ -1070,6 +1091,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             (_, Err(BenchCommandError::Rejoining)) => {
                 self.notify(t!("shell-compare-rejoining"), 2.);
+            }
+            // Between the click and the command the other screen began to wait.
+            (Some(Asked::Clock), Err(BenchCommandError::Bench(BenchError::Held(_)))) => {
+                self.notify(t!("shell-compare-clock-waits"), 3.);
+            }
+            (Some(Asked::Clock), Err(BenchCommandError::Clock(..))) => {
+                self.report(t!("clock-refused"));
             }
             (_, Err(error)) => self.report(failed(format!("{error:?}"))),
             (_, Ok(_)) => {}

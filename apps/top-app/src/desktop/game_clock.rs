@@ -129,7 +129,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The running game took the change, or did not.
     pub(super) fn clock_changed(&mut self, taken: bool) {
         self.clocks.due = None;
-        if !taken {
+        if !taken && self.clock_waits() {
+            self.notify(t!("shell-compare-clock-waits"), 3.);
+        } else if !taken {
             self.report(t!("clock-refused"));
         }
     }
