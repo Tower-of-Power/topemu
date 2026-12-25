@@ -231,6 +231,9 @@ UNSAFE_ALLOWLIST = {
 }
 DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos", "top-achievements"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}
+# These declare package.links so that the graph has one version of them. They
+# link no native library.
+LINKS_FOR_ONE_VERSION = {"rayon-core", "wasm-bindgen-shared"}
 # Bindings without Cargo's package.links declaration.
 SYSTEM_BINDINGS = SDL_PACKAGES | {
     "ash", "gl", "glow", "metal", "objc2-metal", "windows", "windows-sys",
@@ -1170,9 +1173,7 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             if binding in SDL_PACKAGES:
                 if name not in {"top-gfx-sdl", "top-platform-sdl"}:
                     errors.append(f"'{name}' may not link SDL through '{binding}' (ADR-0014 §2)")
-            # wasm-bindgen-shared uses links to require one protocol
-            # version in the graph. It does not link a native library.
-            elif (target["links"] and binding != "wasm-bindgen-shared") or binding in SYSTEM_BINDINGS:
+            elif (target["links"] and binding not in LINKS_FOR_ONE_VERSION) or binding in SYSTEM_BINDINGS:
                 # zip's filesystem extractor uses Windows bindings. Zstandard's
                 # Rust backend supplies the symbols without building native code.
                 archive_binding = name in {"top-content", "top-run", "top-mmi-synth"} and (
