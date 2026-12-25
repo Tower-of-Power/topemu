@@ -44,7 +44,7 @@
 
 use crate::combine::{Color, signed9};
 use crate::command::other_modes as mode;
-use crate::coord::{Axis, saturate};
+use crate::coord::{Axis, Texel, saturate};
 use crate::state::{Attributes, TMEM_BYTES, Tile, Tmem};
 
 const RGBA: u32 = 0;
@@ -101,6 +101,9 @@ pub(crate) struct Sampler {
     axes: [Axis; 2],
     format: u32,
     size: u32,
+    /// Words of a row, and the first word.
+    line: u32,
+    address: u32,
 }
 
 /// Modes and constants of the texture stage.
@@ -109,13 +112,21 @@ pub(crate) struct Rules {
     modes: u64,
     /// K0 to K3 as the converter uses them, twice the constant plus one.
     k: [i32; 4],
+    /// The first and the second cycle filter new texels (rule 6).
+    filters: [bool; 2],
 }
 
 impl Rules {
     pub(crate) fn of(attributes: &Attributes) -> Self {
         let [k0, k1, k2, k3, ..] = crate::command::convert(attributes.convert);
+        let modes = attributes.other_modes;
+        let four = modes & mode::SAMPLE_TYPE != 0;
         Self {
-            modes: attributes.other_modes,
+            filters: [
+                four && modes & mode::BI_LERP_0 != 0,
+                four && modes & mode::BI_LERP_1 != 0 && modes & mode::CONVERT_ONE == 0,
+            ],
+            modes,
             k: [k0, k1, k2, k3].map(|value| 2 * signed9(i32::from(value)) + 1),
         }
     }
@@ -134,6 +145,31 @@ impl Rules {
             scaled(self.k[3] * u),
             luma,
         ]
+    }
+}
+
+/// The rows of a sample. Rows count with eight bits; the neighbour of row
+/// 0x3ff of a full mask is row 0.
+const fn rows(t: Texel) -> [i32; 2] {
+    let row = t.index & 0xff;
+    [
+        row,
+        if t.index + t.next == 0 {
+            0
+        } else {
+            row + t.next
+        },
+    ]
+}
+
+/// One of the four copies of a palette entry (rule 5).
+fn palette_entry(rules: &Rules, tmem: &Tmem, index: u32, copy: u32) -> Color {
+    let word = tmem.half(HIGH | (index << 2 | copy) << 1);
+    if rules.has(mode::TLUT_TYPE) {
+        let [i, a, ..] = pairs(word);
+        [i, i, i, a]
+    } else {
+        rgba16(word)
     }
 }
 
@@ -202,16 +238,14 @@ impl Sampler {
             axes: [Axis::of(&tile, false), Axis::of(&tile, true)],
             format: tile.format(),
             size: tile.texel_size(),
+            line: tile.line(),
+            address: tile.address(),
         }
     }
 
     /// Byte address of a row, and what exchanges the halves of its words.
     fn row(&self, t: i32) -> (u32, u32) {
-        let words = self
-            .tile
-            .line()
-            .wrapping_mul(t as u32)
-            .wrapping_add(self.tile.address());
+        let words = self.line.wrapping_mul(t as u32).wrapping_add(self.address);
         (words << 3, (t as u32 & 1) << 2)
     }
 
@@ -310,6 +344,62 @@ impl Sampler {
         first: Option<&Color>,
     ) -> Color {
         let [s, t] = [0, 1].map(|axis| self.axes[axis].locate(saturate(at[axis])));
+        if rules.filters[usize::from(first.is_some())] && self.format != YUV {
+            let middle = s.fraction == 16 && t.fraction == 16;
+            if !(middle && rules.has(mode::MID_TEXEL)) {
+                return self.filtered(rules, tmem, s, t);
+            }
+        }
+        self.stage(rules, tmem, [s, t], first)
+    }
+
+    /// Rule 6 for all formats but YUV. Only the texels of the plane are read.
+    /// They keep the copies 0 to 2 of a palette entry in both halves of the
+    /// square, for rule 5 turns the copies around together with the corners.
+    fn filtered(&self, rules: &Rules, tmem: &Tmem, s: Texel, t: Texel) -> Color {
+        let (mut columns, mut rows) = ([s.index, s.index + s.next], rows(t));
+        let (mut across, mut down) = (s.fraction, t.fraction);
+        if across + down >= 32 {
+            columns.swap(0, 1);
+            rows.swap(0, 1);
+            (across, down) = (32 - across, 32 - down);
+        }
+        let corners = [
+            (columns[0], rows[0]),
+            (columns[1], rows[0]),
+            (columns[0], rows[1]),
+        ];
+        let [base, right, below] = if rules.has(mode::TLUT_ENABLE) {
+            let mut copy = 0;
+            corners.map(|(column, row)| {
+                let entry = palette_entry(rules, tmem, self.index(tmem, column, row), copy);
+                copy += 1;
+                entry
+            })
+        } else if self.format == RGBA && self.size == 2 {
+            corners.map(|(column, row)| {
+                let (row, exchange) = self.row(row);
+                let address = row.wrapping_add((column as u32) << 1) & ALL ^ exchange;
+                rgba16(tmem.half(address))
+            })
+        } else {
+            corners.map(|(column, row)| self.texel(tmem, column, column, row))
+        };
+        core::array::from_fn(|channel| {
+            let base = base[channel];
+            let slopes = across * (right[channel] - base) + down * (below[channel] - base);
+            (base + ((slopes + 0x10) >> 5)) & 0x1ff
+        })
+    }
+
+    /// The texture stage with all its rules.
+    fn stage(
+        &self,
+        rules: &Rules,
+        tmem: &Tmem,
+        [s, t]: [Texel; 2],
+        first: Option<&Color>,
+    ) -> Color {
         let filtered = rules.has(if first.is_some() {
             mode::BI_LERP_1
         } else {
@@ -349,16 +439,8 @@ impl Sampler {
                     rules.convert(&first, first[2])
                 }
                 _ => {
-                    // Rows count with eight bits; the neighbour of row 0x3ff
-                    // of a full mask is row 0.
-                    let row = t.index & 0xff;
-                    let below = if t.index + t.next == 0 {
-                        0
-                    } else {
-                        row + t.next
-                    };
                     let columns = [s.index, s.next];
-                    let rows = [row, below];
+                    let rows = rows(t);
                     let turned = [chroma.lower, luma.lower];
                     let texels = if palettes {
                         self.palette_square(rules, tmem, columns, rows, turned)
@@ -429,13 +511,7 @@ impl Sampler {
                 self.index(tmem, s, rows[0])
             };
             let copy = corner as u32 ^ if turned[0] { 3 } else { 0 };
-            let word = tmem.half(HIGH | (index << 2 | copy) << 1);
-            if rules.has(mode::TLUT_TYPE) {
-                let [i, a, ..] = pairs(word);
-                [i, i, i, a]
-            } else {
-                rgba16(word)
-            }
+            palette_entry(rules, tmem, index, copy)
         });
         if turned[0] == turned[1] {
             return entries;
@@ -539,5 +615,51 @@ impl Sampler {
             _ => word >> 8,
         };
         value as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The short filter gives what the stage with all its rules gives, for
+    /// all formats, sizes, wraps and palette modes.
+    #[test]
+    fn the_short_filter_equals_the_stage() {
+        let mut seed = 0x1234_5678_9abc_def1_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut tmem = Tmem::default();
+        for byte in &mut tmem.bytes {
+            *byte = (next() >> 24) as u8;
+        }
+        let first = [10, 20, 30, 40];
+        let mut short = 0;
+        for _ in 0..200_000 {
+            let sampler = Sampler::of(Tile {
+                descriptor: next(),
+                size: next(),
+            });
+            let rules = Rules::of(&Attributes {
+                other_modes: next() | mode::SAMPLE_TYPE,
+                convert: next(),
+                ..Attributes::default()
+            });
+            let at = [next() as i32 & 0x7_ffff, next() as i32 & 0x7_ffff];
+            let places = [0, 1].map(|axis| sampler.axes[axis].locate(saturate(at[axis])));
+            for first in [None, Some(&first)] {
+                short += u32::from(rules.filters[usize::from(first.is_some())]);
+                assert_eq!(
+                    sampler.sample(&rules, &tmem, at, first),
+                    sampler.stage(&rules, &tmem, places, first),
+                    "{sampler:?} {rules:?} {at:?}"
+                );
+            }
+        }
+        assert!(short > 100_000, "{short}");
     }
 }

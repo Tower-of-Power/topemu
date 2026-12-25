@@ -829,11 +829,7 @@ struct Running {
 }
 impl Running {
     fn is_tdo(&self) -> bool {
-        crate::launch::tdo::game_key(&self.key)
-    }
-
-    fn is_pcfx(&self) -> bool {
-        crate::launch::pcfx::game_key(&self.key)
+        self.family == top_content::Family::Tdo
     }
 
     /// Whether the game is paused once every Pause or Resume sent so far has
@@ -854,10 +850,6 @@ impl Running {
     fn input_layout(&self) -> top_runtime::input::Layout {
         if self.hosted.is_some() {
             top_runtime::input::Layout::Libretro
-        } else if self.is_tdo() {
-            top_runtime::input::Layout::Snes
-        } else if self.is_pcfx() {
-            top_runtime::input::Layout::PcFx
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
@@ -1052,6 +1044,11 @@ struct Desktop<I = SdlInput> {
     /// Whether `switch` waits for the session, as most tests want.
     #[cfg(test)]
     start_in_place: bool,
+    /// Ceiling for waits on the running game (`hold`, `stop_game`,
+    /// `wait_for_screens`, movie stop). `None` waits for the reply with no
+    /// limit of its own; tests default to `None` so load cannot trip them.
+    #[cfg(test)]
+    patience: Option<Duration>,
     /// Hung cores of closed games.
     left: Vec<leaving::Left>,
     /// The file last asked for as a whole, without naming a game inside it.
@@ -1361,6 +1358,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             starting_two: None,
             #[cfg(test)]
             start_in_place: true,
+            #[cfg(test)]
+            patience: None,
             left: Vec::new(),
             opened_whole: None,
             load_trace: crate::load_trace::Trace::default(),

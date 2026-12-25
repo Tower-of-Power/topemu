@@ -1,0 +1,37 @@
+family tdo "3DO" frame-cut=1
+detect game.bin auto tdo | plain varied small tmr jag jag-program | tdo Declaration
+detect game.bin auto tdo | md vectors | refused Ambiguous { first: Tdo, second: MegaDrive }
+detect game.bin auto tdo | 32x | 32x Header
+detect game.bin auto tdo | sms | refused Ambiguous { first: Tdo, second: MasterSystem }
+detect game.bin auto tdo | gg | refused Ambiguous { first: Tdo, second: GameGear }
+detect game.bin auto tdo | gb | refused Ambiguous { first: Tdo, second: GameBoy }
+detect game.bin auto tdo | gbc | refused Ambiguous { first: Tdo, second: GameBoyColor }
+detect game.bin auto tdo | nes unif | refused Ambiguous { first: Tdo, second: Nes }
+detect game.bin auto tdo | fds quick-disk | refused Ambiguous { first: Tdo, second: Fds }
+detect game.bin auto tdo | lynx bll | lynx Header conflict
+detect game.bin auto tdo | a78 | a78 Header conflict
+detect game.bin auto tdo | cart-a52 | refused Ambiguous { first: Atari5200, second: Tdo }
+detect game.bin auto tdo | cart-a8 | refused Ambiguous { first: Atari8Bit, second: Tdo }
+detect game.bin auto tdo | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin auto tdo | ngp | ngp Header
+detect game.bin auto tdo | ngpc | ngpc Header
+detect game.bin auto tdo | gamecom | gamecom Header conflict
+detect game.bin auto tdo | zip | refused Foreign(Archive("ZIP"))
+detect game.bin tdo - | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | tdo Explicit
+detect game.bin tdo - | md vectors sms gg a78 | tdo Explicit conflict
+detect game.bin tdo - | 32x | refused Ambiguous { first: S32x, second: Tdo }
+detect game.bin tdo - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin tdo - | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin tdo - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin tdo - | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin tdo - | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin tdo - | zip | refused Foreign(Archive("ZIP"))
+detect game.bin tdo tdo | plain varied small tmr unif cart-a52 cart-a8 ngp ngpc jag jag-program gamecom | tdo Explicit
+detect game.bin tdo tdo | md vectors sms gg a78 | tdo Explicit conflict
+detect game.bin tdo tdo | 32x | refused Ambiguous { first: S32x, second: Tdo }
+detect game.bin tdo tdo | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin tdo tdo | nes | refused Foreign(OtherSystem("NES"))
+detect game.bin tdo tdo | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))
+detect game.bin tdo tdo | lynx bll | refused Foreign(OtherSystem("Atari Lynx"))
+detect game.bin tdo tdo | gba | refused Foreign(OtherSystem("Game Boy Advance"))
+detect game.bin tdo tdo | zip | refused Foreign(Archive("ZIP"))
