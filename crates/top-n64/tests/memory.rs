@@ -252,11 +252,12 @@ fn long_writes_set_the_ninth_bits_of_short_ones() {
 #[test]
 fn eight_bytes_equal_single_ones() {
     let (mut ram, _) = booted(false);
-    let end = 0x0040_0000;
-    for at in [MODULE_BYTES as u32 - 8, end - 8] {
+    let module = 0x0020_0000;
+    let end = 2 * module;
+    for at in [module - 8, end - 8] {
         Ram::write(&mut ram, at, &[1, 2, 3, 4, 5, 6, 7, 8]);
     }
-    for start in [MODULE_BYTES as u32 - 4, end - 8, end - 4, end] {
+    for start in [module - 4, end - 8, end - 4, end] {
         let single: Vec<u8> = (start..start + 8)
             .map(|at| bytes::<1>(&mut booted_copy(&ram), at)[0])
             .collect();
