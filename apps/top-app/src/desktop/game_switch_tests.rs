@@ -263,6 +263,7 @@ fn a_new_board_is_checked_against_the_save_on_disk() {
     });
     app.close().unwrap();
 }
+
 /// A session locks a declared save (ADR-0070 O4). The same cartridge again
 /// gets the file from the console that ran it, and goes on saving to it.
 #[test]
@@ -278,8 +279,8 @@ fn a_restart_takes_over_a_locked_save() {
         0x8a00, // BR to itself
     ];
     let mut rom = vec![0; 0x400];
-    for (pair, word) in rom[0x3f0..].chunks_exact_mut(2).zip(program) {
-        pair.copy_from_slice(&word.to_le_bytes());
+    for (pair, word) in rom[0x3f0..].as_chunks_mut::<2>().0.iter_mut().zip(program) {
+        *pair = word.to_le_bytes();
     }
     let cartridge = write(&scratch.0, "count.vb", &rom);
     for starts in 1..=3 {
