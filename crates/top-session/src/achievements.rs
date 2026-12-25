@@ -40,6 +40,8 @@
 //! GbaSession                           5            $000000..=$007FFF   IWRAM $03000000 (linear)
 //!                                                   $008000..=$047FFF   EWRAM $02000000 (linear)
 //!                                                   $048000..=$057FFF   SRAM / Flash $0E000000 (linear)
+//! VbSession                            28           $000000..=$00FFFF   Work RAM $05000000 (linear; vb/cheats.rs)
+//!                                                   $010000..=$01FFFF   Cartridge RAM $06000000 (linear)
 //! ```
 //!
 //! # Behaviour and quirks

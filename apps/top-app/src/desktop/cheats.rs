@@ -48,6 +48,7 @@ pub(super) fn cheat_system(family: Family) -> Option<System> {
         Family::Nes | Family::Fds => Some(System::Nes),
         Family::Atari2600 => Some(System::Atari2600),
         Family::Atari7800 => Some(System::Atari7800),
+        Family::VirtualBoy => Some(System::VirtualBoy),
         // No code format of the family is known here.
         _ => None,
     }
@@ -754,6 +755,7 @@ mod tests {
             (Family::Atari2600, Some(System::Atari2600)),
             (Family::Atari7800, Some(System::Atari7800)),
             (Family::Odyssey2, Some(System::Odyssey2)),
+            (Family::VirtualBoy, Some(System::VirtualBoy)),
             (Family::NeoGeoCd, None),
             (Family::Jaguar, None),
             (Family::Coleco, None),

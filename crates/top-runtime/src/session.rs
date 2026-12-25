@@ -3199,6 +3199,25 @@ impl RuntimeSession for crate::launch::vb::Console {
         self.session.cut()
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.session.cheats())
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.session.set_patches(patches).is_ok() {
+            top_cheats::Support {
+                rom: false,
+                ram: true,
+            }
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(&self.session)
+    }
+
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::VbSession::ticks_per_second()
     }
