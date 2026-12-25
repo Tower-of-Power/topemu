@@ -193,7 +193,7 @@ in the code of each dot.
 | Mega Drive family, desktop | the option exists but nothing reads it; the native field is shown | `bob` and `single` still show the native field, because bob only repeats its rows. `weave` starts to work |
 | SNES | no option; the session fills a 448 or 478-row picture, two rows per line in 240p and alternate rows in interlace | same picture, now made by the shared code: `snes.interlace` offered, default `weave` |
 | PC-FX | no option; the session weaves into 480 rows | unchanged, option not offered |
-| 3DO | no option; each 240 or 288-row field shown alone | `tdo.interlace` offered, default `single` |
+| 3DO | no option; each 240 or 288-row field shown alone | `tdo.interlace` offered, default `weave` (`single` before 2026-12-25, see the note) |
 
 SNES and PC-FX may move to the shared code later, each in its own pull request
 that shows which pictures change.
@@ -202,6 +202,17 @@ that shows which pictures change.
 picture with doubled rows and an interlaced field with one row per line. One
 picture changes: the first interlaced field after a progressive picture repeats
 its own rows, where the session kept rows of the older picture.
+
+*Note, 2026-12-25:* the 3DO default on the desktop is now `weave`. `single` was
+only the picture of before step 6. CLIO blends the rows of one field with the
+line above, so the two fields differ on a still screen, and with `single` or
+`bob` it shakes at the field rate. Weave combs in motion.
+
+The upper field of a family with an interlaced picture:
+
+| Family | Upper field | How sure |
+| --- | --- | --- |
+| 3DO | the blended one, `F0` = 1. The canonical parity is the value of `F0` (0 `Even`, 1 `Odd`). The parity of the host picture is derived from it in `top-session` (`tdo/presentation.rs`): blended field `Even`, plain field `Odd` | Row order: `high`, US 5,481,275, Fig. 2. That the blended field is the one with `F0` = 1 rests on our measurement of four still screens, see [U-1043](../unknowns/U-1043-madam-video-raster.md) |
 
 *Rejected:* a woven canonical frame (it would hold half of an older field and
 halve the cut rate); a deinterlacer per family (three exist, with different

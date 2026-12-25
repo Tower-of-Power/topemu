@@ -158,14 +158,6 @@ impl GbSession {
         self.system.state().schema_digest()
     }
 
-    /// Whether a peripheral without a `HostEventKind` wire tag is active
-    /// (Barcode Boy or Pocket Sonar; follow-up #4417).
-    #[must_use]
-    pub fn has_unrecordable_peripheral(&self) -> bool {
-        self.barcode_boy_attached()
-            || self.system.gb_cart().config().mapper == top_core::gb::MapperKind::PocketSonar
-    }
-
     /// Initial imported save bytes (before clock catch-up), or encoded current
     /// battery bytes when modified without an import; `None` for batteryless
     /// or pristine cartridges.
@@ -460,6 +452,16 @@ impl GbSession {
                 self.system.gb_set_camera_frame(pixels);
                 return Ok(());
             }
+            HostEventKind::GbBarcodeSwipe { seat, digits } => {
+                self.gate.check()?;
+                self.system
+                    .gb_submit_barcode_swipe(at, seat, digits.ascii())
+            }
+            HostEventKind::GbSonarProfile { seat, ref samples } => {
+                self.gate.check()?;
+                self.system
+                    .gb_submit_sonar_profile(at, seat, samples.as_slice())
+            }
             // The movie of a verification brings its own.
             HostEventKind::Clock {
                 path: DevicePath::CONSOLE,
@@ -499,7 +501,7 @@ impl GbSession {
         self.unconfirmed |= phase == ExecutionPhase::Speculative;
         if self.capture.start.is_complete() && self.capture.start.start_edge() == self.cut().edge {
             if phase == ExecutionPhase::Retained {
-                self.checkpoint_rewind();
+                self.open_rewind();
             }
             if horizon.domain == self.cut().domain && horizon.edge > self.cut().edge {
                 apply_cheats(&mut self.system, &self.cheats);
@@ -531,7 +533,6 @@ impl GbSession {
                 ));
                 if !self.unconfirmed {
                     self.confirm_save();
-                    self.checkpoint_rewind();
                     self.refresh_levels(true);
                 }
             }
@@ -602,11 +603,12 @@ impl GbSession {
         self.levels.extend(level);
     }
 
-    fn checkpoint_rewind(&mut self) {
+    /// Keep the cut at which a run starts, if no cut is kept yet.
+    fn open_rewind(&mut self) {
         if self
             .rewind
             .as_ref()
-            .is_some_and(|history| !history.ends_at(self.cut()))
+            .is_some_and(crate::history::History::is_empty)
         {
             let _ = self.capture_rewind();
         }

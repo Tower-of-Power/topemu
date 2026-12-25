@@ -252,6 +252,9 @@ pub(super) struct Details {
     xband: bool,
     #[serde(default)]
     sgb_enhanced: bool,
+    // Only written when set, so that other rows keep their stored form.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_boot_header: bool,
     recent_only: bool,
     missing: bool,
     // A row of the build, which never comes from a scan.
