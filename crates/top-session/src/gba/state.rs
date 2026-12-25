@@ -224,7 +224,7 @@ impl GbaSession {
             .map_or(0, |history| history.available(self.system.cut()))
     }
 
-    /// Capture one accepted field for the rewind ring.
+    /// Capture one accepted field for the rewind history.
     ///
     /// # Errors
     /// The cut must allow state capture.
