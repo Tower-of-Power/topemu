@@ -1329,7 +1329,7 @@ mod tests {
             value,
         };
         assert_eq!(sio.mmio(MasterCycle(at), op), MmioReply::default());
-        assert!(sio.valid(at));
+        assert!(sio.valid(at + 1));
     }
 
     fn write(sio: &mut Sio, offset: u16, value: u32) {

@@ -76,9 +76,9 @@ fn uart_fifo_posts_if7_and_survives_savestate_round_trip() {
     sio_write(&mut system, 0x128, u32::from(cnt));
 
     // Queue first byte while idle: moves straight to shifter, empties TX FIFO,
-    // and posts IF.7 on the next step edge.
+    // posts IF.7 on the first step edge, and publishes IF on the next clock.
     sio_write(&mut system, 0x12a, 0x41);
-    let next = cut(system.machine().board.tick + 1);
+    let next = cut(system.machine().board.tick + 2);
     system.run_to(next, &mut ()).unwrap();
     assert_eq!(peek16(&system, IF) & SIO_IRQ, SIO_IRQ);
     ack_sio_irq(&mut system);
@@ -117,8 +117,9 @@ fn uart_fifo_posts_if7_and_survives_savestate_round_trip() {
     for index in 0..5 {
         let due = system.machine().devices.sio.next_clock();
         assert!(due < u64::MAX);
-        // Run up to one cycle past the deadline so post_sio commits IF.7.
-        system.run_to(cut(due + 1), &mut ()).unwrap();
+        // Run two cycles past the deadline so post_sio requests IF.7 and
+        // Irq::step publishes it on the following clock.
+        system.run_to(cut(due + 2), &mut ()).unwrap();
         let frame = setup(&mut system, |m| m.devices.sio.uart_take_tx()).unwrap();
         sent.push(frame.data);
         if peek16(&system, IF) & SIO_IRQ != 0 {
@@ -139,7 +140,7 @@ fn uart_single_stage_and_error_flag_bus_vs_peek() {
 
     sio_write(&mut system, 0x12a, 0x5a);
     let due = system.machine().devices.sio.next_clock();
-    system.run_to(cut(due + 1), &mut ()).unwrap();
+    system.run_to(cut(due + 2), &mut ()).unwrap();
     assert_eq!(peek16(&system, IF) & SIO_IRQ, SIO_IRQ);
     ack_sio_irq(&mut system);
     let tx = setup(&mut system, |m| m.devices.sio.uart_take_tx()).unwrap();
