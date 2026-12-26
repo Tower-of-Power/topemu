@@ -383,7 +383,7 @@ impl AuxAudioBuffer {
     }
 
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.chunks.is_empty()
     }
 
@@ -689,11 +689,14 @@ mod tests {
 
     #[test]
     fn existing_video_types_keep_their_size() {
-        assert_eq!(size_of::<Span>(), 24);
-        assert_eq!(size_of::<SourceSpan>(), 24);
-        assert_eq!(size_of::<SourceLine>(), 24);
-        assert_eq!(size_of::<FieldInfo>(), 64);
-        assert_eq!(size_of::<FieldPrefix>(), 32);
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(size_of::<Span>(), 24);
+            assert_eq!(size_of::<SourceSpan>(), 24);
+            assert_eq!(size_of::<SourceLine>(), 24);
+            assert_eq!(size_of::<FieldInfo>(), 64);
+            assert_eq!(size_of::<FieldPrefix>(), 32);
+        }
     }
 
     #[test]

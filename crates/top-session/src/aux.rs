@@ -62,10 +62,22 @@ impl Default for AuxMonoPalette {
     }
 }
 
-fn aspect_ratio(aspect: AuxAspect) -> Ratio {
+const fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let rem = a % b;
+        a = b;
+        b = rem;
+    }
+    a
+}
+
+fn display_aspect(width: u16, height: u16, pixel_aspect: AuxAspect) -> Ratio {
+    let num = u64::from(width) * u64::from(pixel_aspect.width.get());
+    let den = u64::from(height) * u64::from(pixel_aspect.height.get());
+    let div = gcd(num, den);
     Ratio {
-        numerator: u64::from(aspect.width.get()),
-        denominator: NonZeroU64::from(aspect.height),
+        numerator: num / div,
+        denominator: NonZeroU64::new(den / div).unwrap_or(NonZeroU64::MIN),
     }
 }
 
@@ -212,7 +224,7 @@ impl AuxSurfacePresenter {
                 height,
                 pitch: width * 4,
                 format: PixelFormat::Xrgb8888,
-                aspect: aspect_ratio(self.info.screen.rotated_aspect()),
+                aspect: display_aspect(width_u16, height_u16, self.info.screen.rotated_aspect()),
                 field: None,
             };
             (
@@ -520,7 +532,13 @@ mod tests {
 
         let (w0, h0, a0, g0) = run(AuxRotation::R0);
         assert_eq!((w0, h0), (3, 2));
-        assert_eq!(a0, aspect_ratio(aspect));
+        assert_eq!(
+            a0,
+            Ratio {
+                numerator: 9,
+                denominator: NonZeroU64::new(4).unwrap(),
+            }
+        );
         assert_eq!(g0, vec![vec![p00, p10, p20], vec![p01, p11, p21]]);
 
         let (w90, h90, a90, g90) = run(AuxRotation::R90);
@@ -528,15 +546,21 @@ mod tests {
         assert_eq!(
             a90,
             Ratio {
-                numerator: 2,
-                denominator: NonZeroU64::new(3).unwrap(),
+                numerator: 4,
+                denominator: NonZeroU64::new(9).unwrap(),
             }
         );
         assert_eq!(g90, vec![vec![p01, p00], vec![p11, p10], vec![p21, p20]]);
 
         let (w180, h180, a180, g180) = run(AuxRotation::R180);
         assert_eq!((w180, h180), (3, 2));
-        assert_eq!(a180, aspect_ratio(aspect));
+        assert_eq!(
+            a180,
+            Ratio {
+                numerator: 9,
+                denominator: NonZeroU64::new(4).unwrap(),
+            }
+        );
         assert_eq!(g180, vec![vec![p21, p11, p01], vec![p20, p10, p00]]);
 
         let (w270, h270, a270, g270) = run(AuxRotation::R270);
@@ -544,8 +568,8 @@ mod tests {
         assert_eq!(
             a270,
             Ratio {
-                numerator: 2,
-                denominator: NonZeroU64::new(3).unwrap(),
+                numerator: 4,
+                denominator: NonZeroU64::new(9).unwrap(),
             }
         );
         assert_eq!(g270, vec![vec![p20, p21], vec![p10, p11], vec![p00, p01]]);
@@ -660,6 +684,13 @@ mod tests {
             let AuxPicture::Software(frame) = view.picture else {
                 panic!("expected Software frame");
             };
+            assert_eq!(
+                frame.aspect,
+                Ratio {
+                    numerator: 3,
+                    denominator: NonZeroU64::new(2).unwrap(),
+                }
+            );
             assert_eq!(pixel_rgb(&frame, 0, 0), [0, 0, 0]);
             assert_eq!(pixel_rgb(&frame, 47, 31), [255, 255, 255]);
         }
