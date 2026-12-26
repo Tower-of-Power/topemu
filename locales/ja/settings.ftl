@@ -1126,3 +1126,15 @@ jag-saves-exported = セーブデータを書き出しました。
 jag-saves-imported = セーブデータを読み込みました。
 # Context: Confirmation after deleting a Jaguar save. Room: one line.
 jag-saves-deleted = セーブデータを削除しました。
+
+# Context: Global General settings toggle for loading game media into host memory.
+settings-preload-game = ゲームを RAM に先読みする
+
+# Context: Help below the game preload toggle. The budget is shared across discs.
+settings-preload-game-help = 次回の起動からゲーム全体を RAM に読み込み、低速なネットワークやハードディスクによる一時停止を防ぎます。起動に時間がかかることがあります。2 GiB を超える分はプレイ中に読み込みます。
+
+# Context: Game data notice when the preload budget runs out.
+settings-preload-limit = このゲームは先読みの上限（2 GiB）を超えています。一部のデータはプレイ中に読み込みます。
+
+# Context: Game data notice after a preload read or allocation failure.
+settings-preload-unavailable = TopEmu がゲーム全体を読み込めなかったか、十分なメモリを確保できませんでした。一部のデータはプレイ中に読み込みます。

@@ -1260,6 +1260,7 @@ fn streaming_prefetch_play_exact_and_file_restore_match_at_exclusive_cuts() {
                 read_ahead,
                 cache_dir: Some(dir.path().join("identities")),
                 bypass_cache: false,
+                preload: None,
             },
         )
         .unwrap()

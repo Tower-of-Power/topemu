@@ -120,6 +120,8 @@ pub use overlay::{
 };
 mod pairing;
 pub use pairing::{PairedDisc, open_paired_disc, read_disc_playlist};
+pub(crate) mod preload;
+pub use preload::{GamePreload, PreloadFallback};
 mod pro;
 pub use pro::import_pro_cue;
 mod psx;

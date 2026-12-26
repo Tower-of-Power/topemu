@@ -596,3 +596,24 @@ fn no_launcher_builds_a_staged_game_with_another_consoles_family() {
     assert!(found.iter().any(|(name, _)| name == "pcfx.rs"));
     assert!(found.iter().any(|(name, _)| name == "tdo.rs"));
 }
+
+#[test]
+fn preload_preserves_mega_cd_keys_slots_and_mounted_sectors() {
+    let mut player = Player::new();
+    x32cd_bios(&mut player.config, player.dir.path());
+    let (path, bin) = cue(player.dir.path(), "preload", false);
+    let source = Source::file(path);
+    let streamed = player.stage(&source).unwrap();
+    player.config.preload_game_in_ram = true;
+    let loaded = player.stage(&source).unwrap();
+    assert_eq!(loaded.key, streamed.key);
+    assert_eq!(loaded.machine_key, streamed.machine_key);
+    assert_eq!(loaded.files.slots, streamed.files.slots);
+    assert_eq!(loaded.content, streamed.content);
+    let expected = fs::read(&bin).unwrap();
+    fs::remove_file(bin).unwrap();
+    let toc = &loaded.sega_cd().unwrap().diagnostic_discs()[0];
+    let mut frame = top_core::Frame::default();
+    toc.read_frame(150, &mut frame).unwrap();
+    assert_eq!(frame.raw.as_slice(), expected);
+}

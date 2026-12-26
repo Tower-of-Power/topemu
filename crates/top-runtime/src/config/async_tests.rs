@@ -213,3 +213,27 @@ fn async_save_also_writes_game_layers_on_the_io_thread() {
         "us"
     );
 }
+
+#[test]
+fn preload_game_in_ram_round_trips_and_is_omitted_when_off() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    let original = "version = 1\nlanguage = \"de\" # keep\n";
+    fs::write(&path, original).unwrap();
+    let mut config = ConfigFile::open(path.clone()).unwrap();
+    assert!(!config.settings.preload_game_in_ram);
+    config.save_preserving_defaults().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    config.settings.preload_game_in_ram = true;
+    config.save_preserving_defaults().unwrap();
+    let mut reopened = ConfigFile::open(path.clone()).unwrap();
+    assert!(reopened.settings.preload_game_in_ram);
+    reopened.settings.preload_game_in_ram = false;
+    reopened.save_preserving_defaults().unwrap();
+    assert!(
+        !fs::read_to_string(&path)
+            .unwrap()
+            .contains("preload_game_in_ram")
+    );
+    assert!(!ConfigFile::open(path).unwrap().settings.preload_game_in_ram);
+}

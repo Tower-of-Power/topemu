@@ -115,6 +115,7 @@
 //!
 //! ```text
 //! | Item | Bound |
+//! | Optional game preload | Up to 2 GiB of extra backing bytes shared across discs, overlay spools and uncompressed MMI members. See `preload.rs`. A failed member and the rest of the set stream normally. |
 //! | Decoded hunk/frame cache | **32 MiB** default payload, LRU by hunk (CHD) or 64-frame block (BIN). Metadata, at most two in-flight 64-frame output blocks (demand + worker), and one raw 64-frame input buffer per reader are extra bounded overhead. A setting, not identity. |
 //! | Read-ahead window | At most 16 hunks / 128 frames ahead of the head. BIN queues one next 64-frame block (at most 127 ahead); completed blocks share the cache bound, in-flight blocks use the overhead above. A worker already reading an older request may finish it after a head move. |
 //! | Resident audio tracks (WAV/FLAC/MP3 members) | Keep DC's resident path and 256 MiB admission ceiling for **decoded PCM** only (including the existing metadata/staging allowances). Raw disc members (BINARY, ISO, CHD) no longer count against this cap. |
@@ -277,6 +278,7 @@ pub(super) enum Member {
         width: u32,
     },
     Range {
+        container: &'static str,
         path: PathBuf,
         data: FileRange,
         width: u32,
@@ -424,8 +426,12 @@ impl Storage {
             .and_then(|t| self.members.get(t.file_index))
             .and_then(|m| match m {
                 Member::Binary { path, .. } => Some(path.display().to_string()),
-                Member::Range { path, .. } => {
-                    container = "MMI";
+                Member::Range {
+                    path,
+                    container: kind,
+                    ..
+                } => {
+                    container = kind;
                     Some(path.display().to_string())
                 }
                 Member::Pcm(_) => None,

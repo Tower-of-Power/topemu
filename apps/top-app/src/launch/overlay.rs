@@ -216,7 +216,7 @@ fn overlaid_disc(
         top_runtime::mdcd::disc_image_path(base)?
     };
     let options = ImportOptions::new();
-    let streaming = ngcd::stream_options(folders, config);
+    let streaming = ngcd::launch_options(folders, config);
     let mut packs = packs
         .iter()
         .map(|pack| crate::pack::open(pack))
@@ -228,7 +228,8 @@ fn overlaid_disc(
     let disc = top_content::stream_disc(&path, &options, &streaming).map_err(io::Error::other)?;
     let disc = top_content::overlay_disc(disc, &mut packs, &options, &streaming)
         .map_err(|error| io::Error::other(crate::pack::printable(&error.to_string())))?;
-    let probe = ngcd::Inspected::opened(&path, disc).map_err(io::Error::other)?;
+    let probe =
+        ngcd::Inspected::opened(&path, disc, streaming.preload).map_err(io::Error::other)?;
     Ok((ngcd::Candidate { path, probe }, names.join(" + ")))
 }
 

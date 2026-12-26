@@ -19,6 +19,7 @@ use super::import::{
     CANCEL_STRIDE, ImportOptions, ResidentDisc, ensure_running, io_at, manifest_without_members,
 };
 use super::model::{BuiltDisc, BuiltTrack, FileRecord, IndexPoint};
+use super::preload::ImageReader;
 use super::sidecar;
 use super::source::{HashingFile, device_inode};
 
@@ -26,7 +27,7 @@ pub(super) const GDROM_SCHEMA: &str = "disc-canon-gdrom-v1";
 
 struct Member {
     path: PathBuf,
-    file: Mutex<File>,
+    file: Mutex<ImageReader>,
     metadata: Metadata,
     offset: u64,
     width: usize,
@@ -34,7 +35,13 @@ struct Member {
 }
 
 impl Member {
-    fn open(list: &Path, track: &GdiTrack) -> Result<Self, DiscError> {
+    fn open(
+        list: &Path,
+        track: &GdiTrack,
+        options: &ImportOptions<'_>,
+        preload: Option<&crate::GamePreload>,
+    ) -> Result<Self, DiscError> {
+        ensure_running(options)?;
         let path = cue::resolve_member(list, &track.name)?;
         let file = File::open(&path).map_err(|error| io_at(&path, &error))?;
         let metadata = file.metadata().map_err(|error| io_at(&path, &error))?;
@@ -53,7 +60,7 @@ impl Member {
             })?;
         Ok(Self {
             path,
-            file: Mutex::new(file),
+            file: Mutex::new(ImageReader::new(file, metadata.len(), preload, options)?),
             metadata,
             offset,
             width: track.sector_size as usize,
@@ -161,12 +168,13 @@ fn normalize(
 pub(super) fn open(
     path: &Path,
     options: &ImportOptions<'_>,
+    preload: Option<&crate::GamePreload>,
 ) -> Result<(ResidentDisc, Vec<PathBuf>), DiscError> {
     let bytes = cue::read_bounded(path)?;
     let rows = parse_gdi(&bytes).map_err(|error| invalid(path, error))?;
     let mut members = rows
         .iter()
-        .map(|row| Member::open(path, row))
+        .map(|row| Member::open(path, row, options, preload))
         .collect::<Result<Vec<_>, _>>()?;
     let lengths: Vec<_> = members.iter().map(|member| member.frames).collect();
     let toc = gdi_layout(&rows, &lengths).map_err(|error| invalid(path, error))?;
