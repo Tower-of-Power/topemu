@@ -35,6 +35,8 @@ impl Hardware {
         }
     }
 
+    // Bits 23..20 select the aperture. Mask off its unconnected
+    // address lines within that aperture on both reads and writes.
     pub fn read(&mut self, addr: usize) -> u8 {
         match addr >> 20 {
             0 | 1 => self.rom.program[addr],
@@ -89,7 +91,7 @@ impl Hardware {
     }
 
     pub fn sound_edge(&mut self, cpu: &mut Z80, emit: &mut impl FnMut(Event)) {
-        let now = self.clock.tick / 4 - 1;
+        let now = self.clock.tick.saturating_sub(1) / 4;
         if self.sound.regs.bus.pending_effect() == Some(now) {
             let req = *self.sound.regs.bus.req();
             let [lo, hi, ..] = req.addr.to_le_bytes();
@@ -194,6 +196,8 @@ pub(super) fn valid(receipt: &Transaction, clock: u64) -> bool {
     let req = receipt.req();
     let (timing, cost) = grant(req);
     let mut expected = Transaction::posted(*req);
+    // clock names the next unprocessed edge. The post must be in the
+    // past, but an effect exactly at that edge is still pending.
     if req.master != 1
         || req.request.domain != DomainId::Arcade
         || req.request.edge >= clock

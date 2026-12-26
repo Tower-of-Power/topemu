@@ -160,15 +160,28 @@ fn zero_reload_keeps_deadline_nonzero_replaces_only_its_timer() {
 fn rational_crystal_second_and_blank_edges() {
     let mut b = board(Cabinet::Standard);
     let mut counts = [0_u32; 5];
-    b.advance(u64::from(MASTER_HZ), |_, event| match event {
+    let mut exchanges = 0;
+    let hz = u64::from(MASTER_HZ);
+    b.advance(hz, |at, event| match event {
         Event::VBlank { width: 416 } => counts[0] += 1,
-        Event::FrameStart => counts[1] += 1,
+        Event::FrameStart => {
+            counts[1] += 1;
+            assert_eq!(at, (u64::from(counts[1]) * hz).div_ceil(60));
+        }
+        Event::Objects { .. } => {
+            exchanges += 1;
+            assert_eq!(counts[1], exchanges);
+            // Add 50 microseconds before rounding to a crystal tick.
+            let expected = ((u64::from(exchanges) * 1000 + 3) * hz).div_ceil(60_000);
+            assert_eq!(at, expected);
+        }
         Event::Stereo(_) => counts[2] += 1,
         Event::Pcm(_) => counts[3] += 1,
         Event::Fm(0, _) => counts[4] += 1,
         _ => {}
     });
     assert_eq!(counts, [60, 60, AUDIO_HZ, 12_500_000 / 384, MASTER_HZ / 24]);
+    assert_eq!(exchanges, 59);
     assert_eq!(Board::validate(&b.scalars(), b.config()), Ok(()));
 }
 
@@ -447,10 +460,11 @@ fn restore_mid_scanline_bus_adc_and_serial_then_replay_across_exchange() {
     serial(b, 0x56, 8);
     b.hw.write(0xc0_0050, 0);
     assert_eq!(b.hw.read(0xc0_0050), 0xff);
-    b.hw.write(0xd0_0009, 0);
-    b.hw.write(0xd0_0008, 1);
     b.hw.write(0x60_0000, 31);
     b.hw.write(0x40_0001, 0xc0);
+    run(b, u64::from(MASTER_HZ).div_ceil(60));
+    b.hw.write(0xd0_0009, 0);
+    b.hw.write(0xd0_0008, 1);
     run(b, 1551);
     for _ in 0..48 {
         if b.hw.sound.regs.bus.pending_effect().is_some() {
@@ -548,4 +562,66 @@ fn reset_pin_during_z80_cycles_keeps_every_cut_restorable() {
         b.reset();
         assert_eq!(Board::validate(&b.scalars(), b.config()), Ok(()));
     }
+}
+
+#[test]
+fn mirrored_apertures_and_open_odd_lanes() {
+    let mut b = board(Cabinet::Driving);
+    let hw = &mut b.hw;
+    for (base, mirror) in [
+        (0x20_005a, 0x0f_0000),
+        (0x31_005a, 0x0e_0000),
+        (0x41_005a, 0x0e_0000),
+        (0x60_005a, 0x0e_0000),
+        (0x61_005a, 0x0e_ff80),
+        (0x70_005a, 0x0f_e000),
+    ] {
+        hw.write(base | mirror, 0x47);
+        assert_eq!(hw.read(base), 0x47);
+        hw.write(base + 1, 0x91);
+        assert_eq!(hw.read((base + 1) | mirror), 0x91);
+    }
+    assert_eq!(hw.read(0x0f_005a), 0);
+    hw.write(0x5f_fff4, 3);
+    hw.write(0x5f_fff5, 0);
+    assert_eq!(hw.video.control.ports[2], 3);
+    assert_eq!(hw.read(0x50_0005), 0xff);
+    hw.write(0xcf_ff9c, 2);
+    assert_eq!(hw.read(0xc0_0018), 2);
+    hw.write(0xcf_ffd0, 0);
+    hw.write(0xc0_0053, 0);
+    assert_eq!(hw.read(0xcf_ffd1), 0xff);
+    assert_eq!(hw.read(0xc0_0054), 0xff);
+    assert_eq!(hw.read(0xcf_ffd6), 0x7f);
+    hw.write(0xd7_fff0, 0x12);
+    hw.write(0xd7_fff7, 1);
+    hw.write(0xd7_fff6, 0xfe);
+    hw.write(0xd8_0007, 0);
+    assert_eq!(hw.vector(), Some(0x12));
+    hw.write(0xd0_0007, 0);
+    assert_eq!(hw.vector(), None);
+}
+
+#[test]
+fn z80_effect_on_next_edge_is_saved_and_retired_once() {
+    let mut b = board(Cabinet::Standard);
+    b.hw.write(0xc0_001c, 4);
+    for _ in 0..64 {
+        run(&mut b, 4);
+        let clock = b.tick() / 4;
+        let receipt = &b.hw.sound.regs.bus;
+        if receipt.pending_effect() == Some(clock) {
+            assert!(receipt.req().request.edge < clock);
+            assert_eq!(Board::validate(&b.scalars(), b.config()), Ok(()));
+            let mut fetches = 0;
+            b.advance(8, |_, event| {
+                if let Event::Sound(CycleKind::Fetch, 0, 0x76) = event {
+                    fetches += 1;
+                }
+            });
+            assert_eq!(fetches, 1);
+            return;
+        }
+    }
+    panic!("missing first Z80 fetch");
 }

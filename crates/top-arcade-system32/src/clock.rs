@@ -33,7 +33,7 @@ impl Clock {
     pub const POWER: Self = Self {
         tick: 0,
         dot: 0,
-        due: [PIXEL, COMMAND, PCM, SAMPLES, INACTIVE, INACTIVE],
+        due: [PIXEL, INACTIVE, PCM, SAMPLES, INACTIVE, INACTIVE],
     };
 
     pub fn reset_timers(&mut self) {
@@ -51,7 +51,11 @@ impl Clock {
         let now = u128::from(self.tick) * u128::from(UNIT);
         let phase = |period: u64| u64::try_from(now % u128::from(period)).unwrap_or_default();
         let elapsed = phase(FRAME);
-        let command = (COMMAND + FRAME - elapsed - 1) % FRAME + 1;
+        let command = if now >= u128::from(FRAME) && elapsed < COMMAND {
+            COMMAND - elapsed
+        } else {
+            INACTIVE
+        };
         u64::from(self.dot) == elapsed / PIXEL
             && self.due[..4]
                 == [
@@ -88,6 +92,9 @@ impl Hardware {
         } else if self.clock.dot == DOTS {
             self.clock.dot = 0;
             self.irq[7] |= 2;
+            // Only an observed blank end arms command service. Power-on
+            // starts on line zero without a preceding blank (U-5731).
+            self.clock.due[1] = COMMAND;
             emit(Event::FrameStart);
         }
     }
@@ -107,7 +114,7 @@ impl Hardware {
                 self.pixel(emit);
             }
             if self.clock.due[1] == 0 {
-                self.clock.due[1] = FRAME;
+                self.clock.due[1] = INACTIVE;
                 if let Some(exhausted) = self.video.service(&self.rom.sprites) {
                     emit(Event::Objects { exhausted });
                 }
