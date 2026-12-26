@@ -1421,18 +1421,36 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
             "{board:?}"
         );
 
-        // Hold the 68000, send a sound command, and verify the Z80 echoes cmd ^ 0x55.
-        let m68k_before = {
+        // Hold the 68000, let any in-flight bus cycle settle into the parked state,
+        // then send a sound command and verify the 68000 stays frozen while Z80 echoes cmd ^ 0x55.
+        let d0_before = {
             let probe = s.probe().unwrap();
             probe.ym2610_set_hold_68000(true).unwrap();
+            probe
+                .registers(crate::debug::neo::NEO_M68K)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.name == "D0")
+                .unwrap()
+                .value
+        };
+        assert_eq!(run_one_field_audio(&mut s, &mut pcm), RunOutcome::FrameDone);
+        let m68k_parked = {
+            let probe = s.probe().unwrap();
+            let regs = probe.registers(crate::debug::neo::NEO_M68K).unwrap();
+            let d0_parked = regs.iter().find(|r| r.name == "D0").unwrap().value;
+            assert!(
+                d0_parked.saturating_sub(d0_before) <= 1,
+                "{board:?}: 68000 drifted while parking ({d0_before} -> {d0_parked})"
+            );
             probe.ym2610_send_sound_command(0x2a).unwrap();
-            probe.registers(crate::debug::neo::NEO_M68K).unwrap()
+            regs
         };
         assert_eq!(run_one_field_audio(&mut s, &mut pcm), RunOutcome::FrameDone);
         let probe = s.probe().unwrap();
         assert_eq!(
             probe.registers(crate::debug::neo::NEO_M68K).unwrap(),
-            m68k_before,
+            m68k_parked,
             "{board:?}"
         );
         let view = probe.ym2610_view().unwrap();
