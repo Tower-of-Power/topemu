@@ -1233,16 +1233,22 @@ impl Driver<'_> {
     /// file that another session still has detaches it once more.
     fn keep_save(&mut self, id: top_host_api::SaveId) -> Result<(), CommandError> {
         let unsupported = || CommandError::State(StateError::Unsupported);
-        let set = self.session.saves().ok_or_else(unsupported)?;
-        let image = set.image(id).ok_or_else(unsupported)?.to_vec();
-        if set.detached(id).is_none() {
-            return Ok(());
+        let has_media = self.media.is_some();
+        let revision = {
+            let set = self.session.saves().ok_or_else(unsupported)?;
+            let image = set.image(id).ok_or_else(unsupported)?.to_vec();
+            if set.detached(id).is_none() {
+                return Ok(());
+            }
+            if !(has_media && set.keep(id, &image)) {
+                return Err(unsupported());
+            }
+            set.revision(id)
+        };
+        if let Some(revision) = revision {
+            self.session.save_kept(id, revision);
         }
-        if self.media.is_some() && set.keep(id, &image) {
-            Ok(())
-        } else {
-            Err(unsupported())
-        }
+        Ok(())
     }
 
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {

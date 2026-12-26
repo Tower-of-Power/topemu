@@ -100,7 +100,15 @@ pub struct SaveOffer {
     pub key: SaveKey,
     /// Number of the write, for [`SaveSet::acknowledge`].
     pub write: u64,
+    /// Confirmed revision of this write, matching [`Waiting::revision`] and
+    /// [`SaveSet::revision`] when it was captured. A retried write or a
+    /// pre-load flush after a foreign detach keeps its original revision so
+    /// the runtime pairs it with the matching clock or sidecar snapshot.
+    pub revision: u64,
     pub image: Arc<[u8]>,
+    /// Non-ticking sidecar bytes captured at [`Self::revision`] (empty when
+    /// the medium has no sidecar).
+    pub sidecar: Arc<[u8]>,
     /// The player asked to keep these saves: back the file up and replace it,
     /// whatever it holds.
     pub keep: bool,
@@ -110,7 +118,8 @@ pub struct SaveOffer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Waiting {
     pub key: SaveKey,
-    /// Changes with each change of the image.
+    /// Changes with each change of the image or sidecar, and matches
+    /// [`SaveOffer::revision`] for the next offer of this medium.
     pub revision: u64,
     /// The unit is out of the machine: nothing more comes, so write it now.
     pub out: bool,
@@ -118,10 +127,18 @@ pub struct Waiting {
 
 struct Pending {
     write: u64,
+    revision: u64,
     image: Arc<[u8]>,
+    sidecar: Arc<[u8]>,
     keep: bool,
     /// The runtime has it and has not answered.
     under_way: bool,
+}
+
+struct Detached {
+    reason: DetachReason,
+    image: Vec<u8>,
+    sidecar: Vec<u8>,
 }
 
 struct Medium {
@@ -129,23 +146,29 @@ struct Medium {
     id: SaveId,
     /// What the file should hold: the last confirmed image while attached.
     wanted: Vec<u8>,
+    /// Non-ticking sidecar bytes paired with `wanted` (empty when unused).
+    wanted_sidecar: Vec<u8>,
     /// What the disk has confirmed. The first image, if there is no file.
     persisted: Arc<[u8]>,
+    /// Non-ticking sidecar bytes confirmed on disk (empty when unused).
+    persisted_sidecar: Arc<[u8]>,
     pending: Option<Pending>,
-    /// The reason, and the image of the guest since then.
-    detached: Option<(DetachReason, Vec<u8>)>,
-    /// A write is due although the image is the same.
+    /// The reason, and the image and sidecar of the guest since then.
+    detached: Option<Detached>,
+    /// A write is due although the image and sidecar are the same.
     touched: bool,
     keep: bool,
     revision: u64,
 }
 
 impl Medium {
-    fn new(id: SaveId, image: &[u8]) -> Self {
+    fn new(id: SaveId, image: &[u8], sidecar: &[u8]) -> Self {
         Self {
             id,
             wanted: image.to_vec(),
+            wanted_sidecar: sidecar.to_vec(),
             persisted: image.into(),
+            persisted_sidecar: sidecar.into(),
             pending: None,
             detached: None,
             touched: false,
@@ -157,21 +180,43 @@ impl Medium {
     fn due(&self) -> bool {
         match &self.pending {
             Some(pending) => !pending.under_way,
-            None => self.touched || self.keep || self.wanted[..] != self.persisted[..],
+            None => {
+                self.touched
+                    || self.keep
+                    || self.wanted[..] != self.persisted[..]
+                    || self.wanted_sidecar[..] != self.persisted_sidecar[..]
+            }
         }
     }
 
     fn image(&self) -> &[u8] {
         match &self.detached {
-            Some((_, image)) => image,
+            Some(detached) => &detached.image,
             None => &self.wanted,
         }
     }
 
-    /// Takes a new image for the file.
-    fn want(&mut self, image: &[u8]) {
+    fn sidecar(&self) -> &[u8] {
+        match &self.detached {
+            Some(detached) => &detached.sidecar,
+            None => &self.wanted_sidecar,
+        }
+    }
+
+    /// Takes a new image (and optional sidecar) for the file.
+    fn want_parts(&mut self, image: &[u8], sidecar: Option<&[u8]>) {
+        let mut changed = false;
         if self.wanted != image {
             image.clone_into(&mut self.wanted);
+            changed = true;
+        }
+        if let Some(sidecar) = sidecar
+            && self.wanted_sidecar != sidecar
+        {
+            sidecar.clone_into(&mut self.wanted_sidecar);
+            changed = true;
+        }
+        if changed {
             self.revision += 1;
         }
     }
@@ -209,8 +254,17 @@ impl SaveSet {
     /// Adds a medium with the bytes that the machine started with: those of its
     /// file, or its first image. An unchanged first image makes no file.
     pub fn add(&mut self, id: SaveId, image: &[u8]) {
+        self.add_with_sidecar(id, image, &[]);
+    }
+
+    /// Adds a medium with its starting memory image and non-ticking sidecar
+    /// bytes (for example, battery-backed controller settings kept in the
+    /// medium's `.rtc` file beside raw RAM, ADR-0070 §3.1).
+    pub fn add_with_sidecar(&mut self, id: SaveId, image: &[u8], sidecar: &[u8]) {
         debug_assert!(self.unit(id).is_none(), "{id:?} has a unit");
-        let old = self.media.insert(id.into(), Medium::new(id, image));
+        let old = self
+            .media
+            .insert(id.into(), Medium::new(id, image, sidecar));
         debug_assert!(old.is_none(), "{id:?} is in the set");
     }
 
@@ -236,7 +290,7 @@ impl SaveSet {
         let medium = self
             .media
             .entry(SaveKey::Unit(unit))
-            .or_insert_with(|| Medium::new(id, image));
+            .or_insert_with(|| Medium::new(id, image, &[]));
         medium.id = id;
         true
     }
@@ -339,14 +393,32 @@ impl SaveSet {
 
     /// Takes what the guest has written, at a confirmed cut only.
     pub fn confirm(&mut self, id: SaveId, image: &[u8]) {
+        self.confirm_parts(id, image, None);
+    }
+
+    /// Takes what the guest has written to both the memory image and its
+    /// non-ticking sidecar bytes, at a confirmed cut only.
+    pub fn confirm_with_sidecar(&mut self, id: SaveId, image: &[u8], sidecar: &[u8]) {
+        self.confirm_parts(id, image, Some(sidecar));
+    }
+
+    fn confirm_parts(&mut self, id: SaveId, image: &[u8], sidecar: Option<&[u8]>) {
         let Some(medium) = self.get_mut(id) else {
             debug_assert!(false, "{id:?} is not in the set");
             return;
         };
         match &mut medium.detached {
-            Some((_, own)) if own == image => {}
-            Some((_, own)) => image.clone_into(own),
-            None => medium.want(image),
+            Some(detached) => {
+                if detached.image != image {
+                    image.clone_into(&mut detached.image);
+                }
+                if let Some(sidecar) = sidecar
+                    && detached.sidecar != sidecar
+                {
+                    sidecar.clone_into(&mut detached.sidecar);
+                }
+            }
+            None => medium.want_parts(image, sidecar),
         }
     }
 
@@ -365,6 +437,31 @@ impl SaveSet {
     /// bytes. A [`Lineage::Foreign`] one with other bytes than the last
     /// confirmed ones detaches it.
     pub fn restored(&mut self, id: SaveId, image: &[u8], lineage: Lineage) {
+        self.restored_parts(id, image, None, lineage);
+    }
+
+    /// Says that the machine went to a state in which the medium has these
+    /// memory bytes and non-ticking sidecar bytes. A [`Lineage::Foreign`] load
+    /// whose memory or sidecar differs from the last confirmed state detaches
+    /// the medium, preventing a sidecar-only divergence from overwriting the
+    /// host file.
+    pub fn restored_with_sidecar(
+        &mut self,
+        id: SaveId,
+        image: &[u8],
+        sidecar: &[u8],
+        lineage: Lineage,
+    ) {
+        self.restored_parts(id, image, Some(sidecar), lineage);
+    }
+
+    fn restored_parts(
+        &mut self,
+        id: SaveId,
+        image: &[u8],
+        sidecar: Option<&[u8]>,
+        lineage: Lineage,
+    ) {
         if lineage == Lineage::Retained {
             return;
         }
@@ -373,15 +470,26 @@ impl SaveSet {
             debug_assert!(false, "{id:?} is not in the set");
             return;
         };
-        if medium.image() == image {
+        let same_image = medium.image() == image;
+        let same_sidecar = sidecar.is_none_or(|bytes| medium.sidecar() == bytes);
+        if same_image && same_sidecar {
             return;
         }
-        if let Some((_, own)) = &mut medium.detached {
-            image.clone_into(own);
+        if let Some(detached) = &mut medium.detached {
+            image.clone_into(&mut detached.image);
+            if let Some(bytes) = sidecar {
+                bytes.clone_into(&mut detached.sidecar);
+            }
         } else if sealed {
-            medium.want(image);
+            medium.want_parts(image, sidecar);
         } else {
-            medium.detached = Some((DetachReason::Loaded, image.to_vec()));
+            let detached_sidecar =
+                sidecar.map_or_else(|| medium.wanted_sidecar.clone(), ToOwned::to_owned);
+            medium.detached = Some(Detached {
+                reason: DetachReason::Loaded,
+                image: image.to_vec(),
+                sidecar: detached_sidecar,
+            });
             self.notices.push_back(SaveNotice {
                 id,
                 detached: DetachReason::Loaded,
@@ -398,7 +506,10 @@ impl SaveSet {
             .filter(|(_, medium)| !self.sealed && medium.due())
             .map(|(&key, medium)| Waiting {
                 key,
-                revision: medium.revision,
+                revision: medium
+                    .pending
+                    .as_ref()
+                    .map_or(medium.revision, |pending| pending.revision),
                 out: matches!(key, SaveKey::Unit(tag) if self.unit(medium.id) != Some(tag)),
             })
     }
@@ -416,7 +527,9 @@ impl SaveSet {
             medium.touched = false;
             Pending {
                 write: self.writes,
+                revision: medium.revision,
                 image: medium.wanted.as_slice().into(),
+                sidecar: medium.wanted_sidecar.as_slice().into(),
                 keep: core::mem::take(&mut medium.keep),
                 under_way: true,
             }
@@ -425,7 +538,9 @@ impl SaveSet {
         Some(SaveOffer {
             key,
             write: pending.write,
+            revision: pending.revision,
             image: Arc::clone(&pending.image),
+            sidecar: Arc::clone(&pending.sidecar),
             keep: pending.keep,
         })
     }
@@ -438,6 +553,7 @@ impl SaveSet {
         if ack == WriteAck::Complete {
             if let Some(pending) = medium.pending.take_if(|pending| pending.write == write) {
                 medium.persisted = pending.image;
+                medium.persisted_sidecar = pending.sidecar;
             }
         } else if let Some(pending) = &mut medium.pending
             && pending.write == write
@@ -456,13 +572,19 @@ impl SaveSet {
             return;
         };
         let id = medium.id;
-        let before = medium.detached.as_ref().map(|(why, _)| *why);
+        let before = medium.detached.as_ref().map(|detached| detached.reason);
         let image = medium.image().to_vec();
+        let sidecar = medium.sidecar().to_vec();
         medium.wanted = medium.persisted.to_vec();
+        medium.wanted_sidecar = medium.persisted_sidecar.to_vec();
         medium.pending = None;
         medium.touched = false;
         medium.keep = false;
-        medium.detached = Some((why, image));
+        medium.detached = Some(Detached {
+            reason: why,
+            image,
+            sidecar,
+        });
         if !sealed && before != Some(why) {
             self.notices.push_back(SaveNotice { id, detached: why });
         }
@@ -471,25 +593,37 @@ impl SaveSet {
     /// Why the medium does not go to its file. `None` while it does.
     #[must_use]
     pub fn detached(&self, key: impl Into<SaveKey>) -> Option<DetachReason> {
-        let (why, _) = self.get(key)?.detached.as_ref()?;
-        Some(*why)
+        Some(self.get(key)?.detached.as_ref()?.reason)
     }
 
     /// *Keep these saves*: the medium takes these bytes and goes to its file
     /// again. A write that failed gives way to it. The caller has the file's
     /// lock. Returns `false` for a sealed set and for an unknown medium.
     pub fn keep(&mut self, id: SaveId, image: &[u8]) -> bool {
+        self.keep_parts(id, image, None)
+    }
+
+    /// *Keep these saves* with explicit non-ticking sidecar bytes.
+    pub fn keep_with_sidecar(&mut self, id: SaveId, image: &[u8], sidecar: &[u8]) -> bool {
+        self.keep_parts(id, image, Some(sidecar))
+    }
+
+    fn keep_parts(&mut self, id: SaveId, image: &[u8], sidecar: Option<&[u8]>) -> bool {
         if self.sealed {
             return false;
         }
         let Some(medium) = self.get_mut(id) else {
             return false;
         };
-        medium.detached = None;
+        let detached = medium.detached.take();
         medium.pending.take_if(|pending| !pending.under_way);
         medium.keep = true;
-        medium.want(image);
-        medium.revision += 1;
+        let next_sidecar = sidecar.or_else(|| detached.as_ref().map(|d| d.sidecar.as_slice()));
+        let before = medium.revision;
+        medium.want_parts(image, next_sidecar);
+        if medium.revision == before {
+            medium.revision += 1;
+        }
         true
     }
 
@@ -497,6 +631,27 @@ impl SaveSet {
     #[must_use]
     pub fn image(&self, key: impl Into<SaveKey>) -> Option<&[u8]> {
         self.get(key).map(Medium::image)
+    }
+
+    /// The last confirmed non-ticking sidecar bytes (empty when unused).
+    #[must_use]
+    pub fn sidecar(&self, key: impl Into<SaveKey>) -> Option<&[u8]> {
+        self.get(key).map(Medium::sidecar)
+    }
+
+    /// Revision of the current target image for disk writes.
+    #[must_use]
+    pub fn revision(&self, key: impl Into<SaveKey>) -> Option<u64> {
+        self.get(key).map(|medium| medium.revision)
+    }
+
+    /// Revision of an in-flight or waiting retry write, if one exists.
+    #[must_use]
+    pub fn pending_revision(&self, key: impl Into<SaveKey>) -> Option<u64> {
+        self.get(key)?
+            .pending
+            .as_ref()
+            .map(|pending| pending.revision)
     }
 
     pub fn take_notice(&mut self) -> Option<SaveNotice> {
@@ -915,5 +1070,131 @@ mod tests {
         assert!(!set.keep(FLASH, &[2; 4]));
         assert_eq!(set.take_notice(), None);
         assert_eq!(set.image(FLASH), Some(&[2; 4][..]));
+    }
+
+    #[test]
+    fn a_retried_offer_keeps_its_revision_and_sidecar_while_newer_state_waits() {
+        let mut set = SaveSet::new();
+        set.add_with_sidecar(FLASH, &[0; 4], &[0x00, 0x00]);
+        assert_eq!(set.revision(FLASH), Some(0));
+        assert_eq!(set.pending_revision(FLASH), None);
+        assert_eq!(set.sidecar(FLASH), Some(&[0x00, 0x00][..]));
+
+        set.confirm_with_sidecar(FLASH, &[1; 4], &[0x11, 0x22]);
+        assert_eq!(set.revision(FLASH), Some(1));
+        let first = set.offer(FLASH).unwrap();
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.image[..], [1; 4]);
+        assert_eq!(first.sidecar[..], [0x11, 0x22]);
+        assert_eq!(set.pending_revision(FLASH), Some(1));
+
+        // Newer confirmed state advances revision while write 1 is under way.
+        set.confirm_with_sidecar(FLASH, &[2; 4], &[0x33, 0x44]);
+        assert_eq!(set.revision(FLASH), Some(2));
+        assert_eq!(set.pending_revision(FLASH), Some(1));
+        assert_eq!(set.offer(FLASH), None);
+
+        // Failed write 1 retries with its original revision and sidecar.
+        set.acknowledge(FLASH, first.write, WriteAck::Incomplete);
+        assert!(set.waiting().eq([Waiting {
+            key: FLASH.into(),
+            revision: 1,
+            out: false,
+        }]));
+        assert_eq!(set.offer(FLASH), Some(first.clone()));
+        set.acknowledge(FLASH, first.write, WriteAck::Complete);
+        assert_eq!(set.pending_revision(FLASH), None);
+
+        // Next offer carries revision 2 and its paired sidecar.
+        let second = set.offer(FLASH).unwrap();
+        assert_eq!(second.revision, 2);
+        assert_eq!(second.image[..], [2; 4]);
+        assert_eq!(second.sidecar[..], [0x33, 0x44]);
+        set.acknowledge(FLASH, second.write, WriteAck::Complete);
+        assert_eq!(set.offer(FLASH), None);
+    }
+
+    #[test]
+    fn a_foreign_load_preserves_preload_revision_and_sidecar_for_flush() {
+        let mut set = SaveSet::new();
+        set.add_with_sidecar(FLASH, &[0; 4], &[0x10, 0x20]);
+        set.confirm_with_sidecar(FLASH, &[1; 4], &[0x11, 0x22]);
+        assert_eq!(set.revision(FLASH), Some(1));
+
+        // Foreign load detaches while keeping pre-load revision 1 queued.
+        set.restored_with_sidecar(FLASH, &[9; 4], &[0x99, 0x88], Lineage::Foreign);
+        assert_eq!(set.detached(FLASH), Some(DetachReason::Loaded));
+        assert_eq!(set.image(FLASH), Some(&[9; 4][..]));
+        assert_eq!(set.sidecar(FLASH), Some(&[0x99, 0x88][..]));
+        assert_eq!(set.revision(FLASH), Some(1));
+
+        // Detached writes update only the detached copy, never the pre-load revision.
+        set.confirm_with_sidecar(FLASH, &[8; 4], &[0x77, 0x66]);
+        set.touch(FLASH);
+        assert_eq!(set.revision(FLASH), Some(1));
+        assert_eq!(set.image(FLASH), Some(&[8; 4][..]));
+        assert_eq!(set.sidecar(FLASH), Some(&[0x77, 0x66][..]));
+
+        let preload = set.offer(FLASH).unwrap();
+        assert_eq!(preload.revision, 1);
+        assert_eq!(preload.image[..], [1; 4]);
+        assert_eq!(preload.sidecar[..], [0x11, 0x22]);
+        assert!(!preload.keep);
+        set.acknowledge(FLASH, preload.write, WriteAck::Complete);
+        assert_eq!(set.offer(FLASH), None);
+        assert_eq!(set.waiting().count(), 0);
+
+        // Keeping the detached saves promotes its sidecar and advances revision.
+        assert!(set.keep(FLASH, &[8; 4]));
+        assert_eq!(set.detached(FLASH), None);
+        let kept = set.offer(FLASH).unwrap();
+        assert_eq!(kept.revision, 2);
+        assert_eq!(kept.image[..], [8; 4]);
+        assert_eq!(kept.sidecar[..], [0x77, 0x66]);
+        assert!(kept.keep);
+    }
+
+    #[test]
+    fn a_foreign_load_with_identical_ram_and_different_sidecar_detaches() {
+        let mut set = SaveSet::new();
+        set.add_with_sidecar(FLASH, &[1; 4], &[0xAA, 0xBB, 0xCC, 0xDD]);
+        assert_eq!(set.waiting().count(), 0);
+
+        // Identical RAM and identical sidecar stay attached.
+        set.restored_with_sidecar(FLASH, &[1; 4], &[0xAA, 0xBB, 0xCC, 0xDD], Lineage::Foreign);
+        assert_eq!(set.detached(FLASH), None);
+        assert_eq!(set.take_notice(), None);
+
+        // Rewind within the session never detaches even when sidecar differs.
+        set.restored_with_sidecar(FLASH, &[1; 4], &[0x01, 0x02, 0x03, 0x04], Lineage::Retained);
+        assert_eq!(set.detached(FLASH), None);
+
+        // Foreign load with identical RAM and different sidecar must detach.
+        set.restored_with_sidecar(FLASH, &[1; 4], &[0x01, 0x02, 0x03, 0x04], Lineage::Foreign);
+        assert_eq!(set.detached(FLASH), Some(DetachReason::Loaded));
+        assert_eq!(
+            set.take_notice(),
+            Some(SaveNotice {
+                id: FLASH,
+                detached: DetachReason::Loaded,
+            })
+        );
+        assert_eq!(set.sidecar(FLASH), Some(&[0x01, 0x02, 0x03, 0x04][..]));
+        assert_eq!(set.waiting().count(), 0);
+
+        // Sidecar-only changes before a foreign load are dirty and still flush.
+        let mut dirty = SaveSet::new();
+        dirty.add_with_sidecar(FLASH, &[1; 4], &[0xAA, 0xBB, 0xCC, 0xDD]);
+        dirty.confirm_with_sidecar(FLASH, &[1; 4], &[0x11, 0x22, 0x33, 0x44]);
+        assert_eq!(dirty.revision(FLASH), Some(1));
+        assert_eq!(dirty.waiting().count(), 1);
+        dirty.restored_with_sidecar(FLASH, &[1; 4], &[0x99, 0x88, 0x77, 0x66], Lineage::Foreign);
+        assert_eq!(dirty.detached(FLASH), Some(DetachReason::Loaded));
+        let offer = dirty.offer(FLASH).unwrap();
+        assert_eq!(offer.revision, 1);
+        assert_eq!(offer.image[..], [1; 4]);
+        assert_eq!(offer.sidecar[..], [0x11, 0x22, 0x33, 0x44]);
+        dirty.acknowledge(FLASH, offer.write, WriteAck::Complete);
+        assert_eq!(dirty.offer(FLASH), None);
     }
 }
