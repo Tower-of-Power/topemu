@@ -29,6 +29,8 @@ pub struct Inspected {
     /// The active-entry list (ADR-0042 §2.4). A host that needs the list takes
     /// this one and never builds its own.
     pub entries: Vec<Entry>,
+    /// Option schema and live values reported by the running session.
+    pub options: Vec<(OptionDef, Option<String>)>,
 }
 
 impl Inspected {
@@ -57,7 +59,19 @@ impl Inspected {
         // the value in use, which `rc_libretro` judges.
         let schema: &[OptionDef] = if hosted { &[] } else { options.schema() };
         let entries = entry_list_with(schema, &full, others);
-        Self { report, entries }
+        let options = options
+            .schema()
+            .iter()
+            .map(|def| {
+                let current = options.value(&def.key).map(str::to_owned);
+                (def.clone(), current)
+            })
+            .collect();
+        Self {
+            report,
+            entries,
+            options,
+        }
     }
 }
 

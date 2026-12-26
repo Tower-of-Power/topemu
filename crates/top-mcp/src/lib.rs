@@ -13,8 +13,10 @@
 //! stopped machine.
 
 mod args;
+mod audio;
 mod breakpoints;
 mod catalog;
+mod compare;
 mod coverage;
 mod inspect;
 mod io_tools;
@@ -24,11 +26,12 @@ mod script;
 mod server;
 mod tools;
 mod trace;
+mod visual;
 
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use top_host_api::{DebugError, HostEvent, Probe, StopReason, Time};
 
@@ -97,6 +100,54 @@ pub struct LoadRequest {
     pub base_dir: Option<PathBuf>,
     /// Explicit Atari XEGS launch options interpreted by the host.
     pub a8: Option<serde_json::Value>,
+    /// Per-game core options applied before staging/spawning.
+    pub options: BTreeMap<String, String>,
+}
+
+/// Exact nominal video/audio rates and native geometry reported by a session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AvSummary {
+    pub width: u32,
+    pub height: u32,
+    pub fps_num: u64,
+    pub fps_den: u64,
+    pub sample_rate_num: u64,
+    pub sample_rate_den: u64,
+    pub aspect_num: u64,
+    pub aspect_den: u64,
+}
+
+impl AvSummary {
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn fps_hz(&self) -> Option<f64> {
+        (self.fps_num > 0 && self.fps_den > 0).then(|| self.fps_num as f64 / self.fps_den as f64)
+    }
+
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn sample_rate_hz(&self) -> Option<f64> {
+        (self.sample_rate_num > 0 && self.sample_rate_den > 0)
+            .then(|| self.sample_rate_num as f64 / self.sample_rate_den as f64)
+    }
+}
+
+/// One batch of canonical stereo `i16` PCM emitted by a session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AudioChunk {
+    pub sample_rate: f64,
+    pub samples: Vec<[i16; 2]>,
+}
+
+/// One core option exposed by a system.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OptionSummary {
+    pub key: String,
+    pub label: String,
+    pub default: String,
+    pub current: Option<String>,
+    pub values: Vec<String>,
+    pub takes_effect_on_load: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -129,6 +180,32 @@ pub trait Machine {
     /// Canonical video and audio digests of the last retained field.
     fn field_digests(&self) -> Option<(u64, u64)> {
         None
+    }
+
+    /// Exact nominal video/audio rates and native geometry, when known.
+    fn av_info(&self) -> Option<AvSummary> {
+        None
+    }
+
+    /// Drain canonical stereo PCM batches captured since the previous call.
+    fn take_audio(&mut self) -> Vec<AudioChunk> {
+        Vec::new()
+    }
+
+    /// Trigger a cabinet or console switch action (e.g. Neo Geo MVS `coin1`,
+    /// `service`, `test`, or Atari console buttons).
+    ///
+    /// # Errors
+    /// The system does not support console actions or does not recognize `action`.
+    fn console_action(&mut self, _action: &str) -> Result<()> {
+        Err(ToolError::new(
+            "This system does not support console or cabinet actions over MCP.",
+        ))
+    }
+
+    /// Options accepted by this system, when the host can enumerate them.
+    fn available_options(&self) -> Vec<OptionSummary> {
+        Vec::new()
     }
 
     /// The current cut.

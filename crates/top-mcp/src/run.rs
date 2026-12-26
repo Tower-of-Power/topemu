@@ -2,6 +2,7 @@
 //! The only tools that move emulated time.
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use top_host_api::{
     DebugStop, HostEvent, HostEventKind, ResetKind, RuleId, StepUnit, StopDetail, StopReason,
 };
@@ -11,7 +12,9 @@ use crate::{
     args::Args,
     breakpoints::access_name,
     catalog,
+    inspect::hex,
     server::{Output, Session},
+    visual,
 };
 
 const MAX_EVENTS: usize = 2048;
@@ -20,13 +23,13 @@ const MAX_LOGGED_STOPS: u64 = 200_000;
 const MAX_FRAMES: u64 = 1_000_000;
 
 #[derive(Default)]
-struct Outcome {
-    frames: u64,
+pub(crate) struct Outcome {
+    pub frames: u64,
     /// The breakpoint, watchpoint, machine event or failed condition that ended
     /// the run.
-    halt: Option<Value>,
+    pub halt: Option<Value>,
     step: StepEnd,
-    log_limit: bool,
+    pub log_limit: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -71,12 +74,17 @@ impl Session {
     }
 
     /// Run up to `fields` fields, continuing over hits that only log.
-    fn run(&mut self, fields: u64, step: Option<RuleId>) -> Result<Outcome> {
+    pub(crate) fn run(&mut self, fields: u64, step: Option<RuleId>) -> Result<Outcome> {
         let mut outcome = Outcome::default();
         let mut logged = 0;
         self.stopped = None;
+        if fields > 0 {
+            self.restored_picture = None;
+        }
         while outcome.frames < fields {
-            let Some(reason) = self.machine.run_field()? else {
+            let reason = self.machine.run_field()?;
+            self.drain_audio();
+            let Some(reason) = reason else {
                 outcome.frames += 1;
                 self.frame += 1;
                 outcome.halt = self.condition_fault()?;
@@ -166,6 +174,7 @@ impl Session {
             kind: HostEventKind::Reset(kind),
         })?;
         self.stopped = None;
+        self.restored_picture = None;
         self.forget_condition_faults();
         self.seen.clear();
         // input.set holds its buttons until the next call, across a reset too.
@@ -326,4 +335,82 @@ pub(crate) fn free_run(_: &mut Server, _: &Args) -> Result<Output> {
 /// Always true here: the machine rests between calls.
 pub(crate) fn halt(server: &mut Server, args: &Args) -> Result<Output> {
     status(server, args)
+}
+
+pub(crate) fn step_until(server: &mut Server, args: &Args) -> Result<Output> {
+    let mode = args.text("mode").unwrap_or("change").to_owned();
+    if !matches!(mode.as_str(), "change" | "stable" | "non_solid") {
+        return Err(ToolError(format!(
+            "`mode` must be change, stable or non_solid, not `{mode}`."
+        )));
+    }
+    let max_frames = args.count("max_frames", 300, MAX_FRAMES)?;
+    let stable_need = args.count("stable_frames", 4, 60)?;
+    let check_every = args.count("check_every", 1, 60)?;
+    let session = server.session()?;
+
+    let initial_hash = session
+        .machine
+        .picture()
+        .ok()
+        .map(|pic| hex(&Sha256::digest(&pic.rgb)));
+    let start_frame = session.frame;
+    let mut ran = 0u64;
+    let mut matched = false;
+    let mut halt = None;
+    let mut last_hash = initial_hash.clone();
+    let mut stable_run = 0u64;
+
+    while ran < max_frames {
+        let chunk = check_every.min(max_frames - ran);
+        let outcome = session.run(chunk, None)?;
+        ran += outcome.frames;
+        if outcome.halt.is_some() {
+            halt = outcome.halt;
+            break;
+        }
+        let pic = session.machine.picture()?;
+        let hash = hex(&Sha256::digest(&pic.rgb));
+        match mode.as_str() {
+            "change" => {
+                if initial_hash.as_deref() != Some(hash.as_str()) {
+                    last_hash = Some(hash);
+                    matched = true;
+                    break;
+                }
+            }
+            "non_solid" => {
+                if !visual::is_solid(&pic) {
+                    last_hash = Some(hash);
+                    matched = true;
+                    break;
+                }
+            }
+            "stable" => {
+                if last_hash.as_deref() == Some(hash.as_str()) {
+                    stable_run += 1;
+                } else {
+                    stable_run = 1;
+                }
+                last_hash = Some(hash);
+                if stable_run >= stable_need {
+                    matched = true;
+                    break;
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    Ok(json!({
+        "mode": mode,
+        "matched": matched,
+        "frames": ran,
+        "start_frame": start_frame,
+        "frame": session.frame,
+        "sha256": last_hash,
+        "breakpoint_hit": halt,
+        "status": session.status(),
+    })
+    .into())
 }

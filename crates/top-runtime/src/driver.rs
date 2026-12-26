@@ -84,8 +84,7 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
     (path, auxiliary): (Option<SavePath>, AuxiliaryPaths),
     create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S>,
     endpoints: Endpoints,
-    device: Box<dyn AudioDevice>,
-    audio_config: AudioConfig,
+    (device, audio_config, pcm_tap): (Box<dyn AudioDevice>, AudioConfig, Option<crate::PcmTap>),
     ready: &mpsc::SyncSender<io::Result<(Option<PauseHandle>, crate::audio::AudioMonitor)>>,
 ) -> io::Result<()> {
     let mut pcfx_open_errors = Vec::new();
@@ -137,6 +136,7 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
             return Ok(());
         }
     };
+    driver.pcm_tap = pcm_tap;
     if pcfx_internal && let Some(save) = driver.saves.first_mut() {
         save.auxiliary = Some(AuxiliarySave::PcfxBackup(PcfxSaveStore::Internal));
     }
@@ -565,6 +565,7 @@ fn setup<S: RuntimeSession + 'static>(
         speed: SpeedMeter::default(),
         audio,
         pcm: PcmQueue::default(),
+        pcm_tap: None,
         stepping: None,
         effects: EffectJournal::default(),
         field: 0,
@@ -675,6 +676,7 @@ struct Driver<'a> {
     speed: SpeedMeter,
     audio: Audio,
     pcm: PcmQueue,
+    pcm_tap: Option<crate::PcmTap>,
     stepping: Option<(top_host_api::RuleId, top_host_api::StepUnit)>,
     effects: EffectJournal,
     field: u64,
@@ -2296,6 +2298,7 @@ impl Driver<'_> {
                 && reason.device_errors.is_empty()
                 && !reason.step_pending;
             if user_pause {
+                self.emit_pcm_tap();
                 let speed = self.audio_speed();
                 self.audio.submit(speed, &self.pcm);
             }
@@ -2307,6 +2310,7 @@ impl Driver<'_> {
             self.publish_status();
             self.emit(Event::Stopped(reason));
         } else if single {
+            self.emit_pcm_tap();
             if self.status.audio.band == crate::AudioBand::Muted {
                 self.audio.discontinuity(false);
             }
@@ -2318,6 +2322,7 @@ impl Driver<'_> {
             let pacing_changed = self.pace(now, cadence);
             self.audio.poll(now);
             if self.stepping.is_none() && !self.gdb_stepping() {
+                self.emit_pcm_tap();
                 let speed = self.audio_speed();
                 self.audio
                     .observe_speed(now, speed, self.status.fast_forward.is_some(), &self.pcm);
@@ -2332,6 +2337,17 @@ impl Driver<'_> {
             self.publish_status();
             let cost = self.clock.now().saturating_sub(self.field_start.0);
             self.vsync.ran(cost);
+        }
+    }
+
+    fn emit_pcm_tap(&self) {
+        let Some(tap) = &self.pcm_tap else {
+            return;
+        };
+        for (rate, frames) in self.pcm.batches() {
+            if !frames.is_empty() {
+                tap(rate, frames);
+            }
         }
     }
 
