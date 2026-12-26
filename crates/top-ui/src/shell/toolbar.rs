@@ -328,12 +328,7 @@ impl Shell {
                             || !response.clicked_by(PointerButton::Primary))
                     {
                         output.commands.push(command);
-                        if matches!(
-                            command,
-                            Cmd::OpenSettings
-                                | Cmd::OpenGameSettings
-                                | Cmd::OpenLibraryGameSettings(_)
-                        ) {
+                        if command.opens_settings() {
                             output.settings_opener = Some(response);
                         }
                     }
