@@ -104,7 +104,14 @@ impl Timer {
         if self.control & TIMER_RUN == 0 {
             return None;
         }
-        Some((self.period() - self.count as u32) * prescale(self.control) - self.phase)
+        Some(self.match_offset(0))
+    }
+
+    /// Periods from this timer state to a match in the following advance.
+    /// The first match has index zero. Only for matches in that interval.
+    pub(crate) const fn match_offset(self, index: u32) -> u32 {
+        let counts = (index + 1) * self.period() - self.count as u32;
+        counts * prescale(self.control) - self.phase
     }
 }
 
