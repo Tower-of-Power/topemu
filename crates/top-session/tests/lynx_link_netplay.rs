@@ -68,7 +68,7 @@ fn title(tag: u8) -> Vec<u8> {
     image
 }
 
-fn boot(instance: u64) -> LynxNetplaySession {
+fn boot(instance: u64) -> LynxLinkSession {
     let images = [title(0x20), title(0x40)];
     let carts = images
         .each_ref()
@@ -83,10 +83,7 @@ fn boot(instance: u64) -> LynxNetplaySession {
             boot: None,
             initial: LynxInitialSaves::default(),
         });
-    let session =
-        LynxLinkSession::boot(boots, LynxSeat::A, None, NonZeroU64::new(instance).unwrap())
-            .unwrap();
-    LynxNetplaySession::new(session, u16::try_from(WAVE).unwrap()).unwrap()
+    LynxLinkSession::boot(boots, LynxSeat::A, None, NonZeroU64::new(instance).unwrap()).unwrap()
 }
 
 fn input(seat: LynxSeat, field: u64) -> LynxNetplayInput {
@@ -185,7 +182,14 @@ fn wave(hosts: &mut [LynxNetplaySession; 2], start: u64) {
 
 #[test]
 fn comlynx_match_survives_loss_jitter_and_reordering() {
-    let mut hosts = [boot(452), boot(453)];
+    let [mut left, mut right] = [boot(452), boot(453)];
+    let a = left.netplay_identity().unwrap();
+    let b = right.netplay_identity().unwrap();
+    let window = u16::try_from(WAVE).unwrap();
+    let mut hosts = [
+        LynxNetplaySession::new(left, &[b], window).unwrap(),
+        LynxNetplaySession::new(right, &[a], window).unwrap(),
+    ];
     assert_eq!(hosts[0].peer_identity(), hosts[1].peer_identity());
     hosts[1].set_audio_focus(LynxSeat::B).unwrap();
     for index in 0..MATCH_WAVES {
@@ -231,4 +235,17 @@ fn comlynx_match_survives_loss_jitter_and_reordering() {
         );
     }
     assert_eq!(hosts[0].confirmed_cut(), hosts[1].confirmed_cut());
+}
+
+#[test]
+fn no_link_input_before_all_peers_match_the_opening() {
+    let peer = boot(1).netplay_identity().unwrap();
+    let mut wrong = peer.clone();
+    wrong.opening_sha256[0] ^= 1;
+    for peers in [vec![], vec![peer, wrong]] {
+        assert!(matches!(
+            LynxNetplaySession::new(boot(2), &peers, 1),
+            Err(LynxNetplayError::State(StateError::Incompatible))
+        ));
+    }
 }

@@ -312,17 +312,7 @@ impl NativeSession<S32xCd> {
     /// Create a session from an admitted machine.
     #[must_use]
     pub fn new_x32cd(system: System<S32xCd>) -> Self {
-        let mut settings = MdSettings::new(
-            system.x32cd_board(),
-            top_core::MdOptions {
-                video_hacks: Some(system.video_hacks()),
-                ..top_core::MdOptions::default()
-            },
-        );
-        settings.add_x32cd_options();
-        if system.x32cd_profile() == S32xCdProfile::Exact {
-            let _ = settings.select(crate::X32CD_PROFILE_KEY, "exact");
-        }
+        let settings = MdSettings::from_x32cd(&system);
         Self::configured_x32cd(system, settings)
     }
 
@@ -499,6 +489,7 @@ impl NativeSession<S32xCd> {
             ));
         }
         self.integrity_gate.check_entry(self.cut().edge)?;
+        crate::execution::check_session(self, claim)?;
         self.detach_for_integrity();
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
@@ -917,6 +908,16 @@ impl X32CdAv {
 }
 
 impl CoreSession for NativeSession<S32xCd> {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(match self.system.x32cd_profile() {
+            S32xCdProfile::Exact => top_host_api::ExecutionReport::EXACT,
+            S32xCdProfile::Play => {
+                let (version, parameters) = S32xCdProfile::CONTRACT;
+                crate::execution::legacy_play("32xcd-play", version, parameters)
+            }
+        })
+    }
+
     fn info(&self) -> &top_host_api::CoreInfo {
         &self.info
     }
@@ -1252,7 +1253,14 @@ mod tests {
         program: &[u8],
         pcb: Option<top_core::PcbConfig>,
     ) -> NativeSession<S32xCd> {
-        with_profile_program(region, members, program, pcb, S32xCdProfile::Play)
+        with_profile_program(
+            region,
+            members,
+            program,
+            pcb,
+            S32xCdProfile::Play,
+            top_core::MdOptions::default(),
+        )
     }
 
     fn with_profile_program(
@@ -1261,6 +1269,7 @@ mod tests {
         program: &[u8],
         pcb: Option<top_core::PcbConfig>,
         profile: S32xCdProfile,
+        options: top_core::MdOptions,
     ) -> NativeSession<S32xCd> {
         let mut cd = vec![0; top_core::CD_BIOS_LEN];
         cd[..8].copy_from_slice(&0xff_ff00_0000_0200_u64.to_be_bytes());
@@ -1307,7 +1316,6 @@ mod tests {
         let discs = members
             .map(|id| toc.clone().with_fingerprint([id; 32]))
             .into();
-        let options = top_core::MdOptions::default();
         let instance = NonZeroU64::MIN;
         let system = if let Some(pcb) = pcb {
             System::<S32xCd>::power_on_32xcd_pcb(
@@ -1448,7 +1456,14 @@ mod tests {
     }
 
     fn exact(program: &[u8]) -> NativeSession<S32xCd> {
-        with_profile_program(CdRegion::Usa, [7, 8], program, None, S32xCdProfile::Exact)
+        with_profile_program(
+            CdRegion::Usa,
+            [7, 8],
+            program,
+            None,
+            S32xCdProfile::Exact,
+            top_core::MdOptions::default(),
+        )
     }
 
     fn debug_frame(session: &mut NativeSession<S32xCd>) -> HostOutcome {
@@ -1921,29 +1936,92 @@ mod tests {
     }
 
     #[test]
-    fn gate_p_conformance_x32cd() {
-        use crate::IntegrityClaim;
-        use top_host_api::{DebugError, StateSink, StateToken};
+    fn x32cd_claims_use_boot_options_before_video_filtering() {
+        use top_core::{HackId, MdOptions};
+        use top_host_api::{DebugError, IntegrityClaim, entry_list};
 
-        struct Bytes(Vec<u8>);
-        impl StateSink for Bytes {
-            fn write(&mut self, data: &[u8]) -> Result<(), HostStateError> {
-                self.0.extend_from_slice(data);
-                Ok(())
-            }
+        fn check_boot(live: &mut NativeSession<S32xCd>, profile: &str) {
+            let report = live.integrity();
+            let entries = entry_list(live.options().schema(), &report);
+            assert!(entries.iter().any(|e| e.id == "HACK-0010" && e.default));
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.id == crate::X32CD_PROFILE_KEY && e.value == profile)
+            );
         }
+
+        check_boot(&mut exact(&[0x60, 0xfe]), "exact");
+        check_boot(&mut session(), "play");
+
+        // An actual non-default video option must still refuse an Exact seat.
+        let defaults = MdOptions::DEFAULT_HACKS;
+        let hack = HackId::DisplayTransition;
+        let mut changed = with_profile_program(
+            CdRegion::Usa,
+            [7, 8],
+            &[0x60, 0xfe],
+            None,
+            S32xCdProfile::Exact,
+            MdOptions {
+                video_hacks: Some(defaults.with(hack, !defaults.used(hack))),
+                ..MdOptions::default()
+            },
+        );
+        let before = changed.x32cd_state_hash().unwrap();
+        assert_eq!(
+            changed.enter_integrity_claim(IntegrityClaim::Ranked),
+            Err(DebugError::IntegrityOption(
+                crate::execution::SETTINGS_REFUSED
+            ))
+        );
+        assert_eq!(changed.active_integrity_claim(), None);
+        assert_eq!(changed.x32cd_state_hash().unwrap(), before);
+    }
+
+    #[test]
+    fn legacy_x32cd_play_refuses_claims_without_changing_state() {
+        use crate::{IntegrityClaim, state::Buffer};
+        use top_host_api::DebugError;
 
         for claim in [
             IntegrityClaim::Hardcore,
             IntegrityClaim::Ranked,
             IntegrityClaim::Verify,
         ] {
-            let mut s = session();
+            let mut play = session();
+            let mut before = Buffer(Vec::new());
+            play.save_state(StateContext::File, &mut before).unwrap();
+            assert_eq!(
+                play.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(
+                    crate::execution::EXACT_REQUIRED
+                ))
+            );
+            assert_eq!(play.active_integrity_claim(), None);
+            assert!(!play.integrity_mode());
+            let mut after = Buffer(Vec::new());
+            play.save_state(StateContext::File, &mut after).unwrap();
+            assert_eq!(before.0, after.0);
+        }
+    }
+
+    #[test]
+    fn gate_p_conformance_x32cd() {
+        use crate::{IntegrityClaim, state::Buffer};
+        use top_host_api::DebugError;
+
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            let mut s = exact(&[0x60, 0xfe]);
             s.enter_integrity_claim(claim).unwrap();
             assert_eq!(s.active_integrity_claim(), Some(claim));
             assert!(s.integrity_mode());
             assert!(s.layers().is_none());
-            let mut saved = Bytes(Vec::new());
+            let mut saved = Buffer(Vec::new());
             assert_eq!(
                 s.save_state(StateContext::File, &mut saved),
                 Ok(StateToken::Unmanaged)
@@ -1993,7 +2071,7 @@ mod tests {
             assert_eq!(s.active_integrity_claim(), None);
         }
 
-        let mut split = session();
+        let mut split = exact(&[0x60, 0xfe]);
         split.set_video_view(S32xView::Mars);
         assert!(matches!(
             split.enter_integrity_claim(IntegrityClaim::Hardcore),
@@ -2003,7 +2081,7 @@ mod tests {
         assert!(split.integrity_mode());
         assert_eq!(split.active_integrity_claim(), None);
 
-        let mut mode = session();
+        let mut mode = exact(&[0x60, 0xfe]);
         mode.set_integrity_mode(true);
         assert_eq!(
             mode.active_integrity_claim(),

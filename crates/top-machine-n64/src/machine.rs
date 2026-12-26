@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The machine: the units and the loop that runs them in order.
+//!
+//! Proved processor turns (ADR-0059 §9 T, amended by ADR-0076) group
+//! consecutive iterations of [`Machine::run_processors`]. The guard requires
+//! an opt-in, an unobserved, unstepped caller and no pending restart. A turn
+//! ends before the target, the next device (including RDP and DMA), or the
+//! other processor, with the RSP still winning ties. The bound also stops
+//! grouping at each multiple of 2,048 processor clocks. Each part still runs
+//! at its own tick. A register access by the CPU, a write or break by the RSP
+//! or a stop returns to the scheduler immediately. Interrupts are still
+//! checked by `Cpu::part` at each instruction. Only the CPU commit count and
+//! last tick are reported together, as for the idle loop.
 
 use alloc::boxed::Box;
 use core::fmt;
@@ -23,7 +34,7 @@ use top_rdp::dp::status;
 use top_state::StateError;
 use top_time::civil::CivilTime;
 use top_time::{N64Standard, N64Timebase};
-use top_vr4300::{Cpu, EXCEPTION_CLOCKS, IDLE_CLOCKS, Part, Step};
+use top_vr4300::{Cpu, DecodedBlocks, EXCEPTION_CLOCKS, IDLE_CLOCKS, Part, Step};
 
 use crate::output::{Beam, Converter, Picture};
 use crate::plugs::{Pak, PathError, Plugs};
@@ -114,10 +125,14 @@ pub enum Stopped {
 pub struct Machine {
     pub(crate) params: Parameters,
     pub(crate) cpu: Cpu,
+    /// Derived only from fetched words, outside the saved CPU.
+    pub(crate) decoded_blocks: Option<DecodedBlocks>,
     pub(crate) board: Board,
     pub(crate) boot_rom: Box<[u8]>,
     pub(crate) plugs: Plugs,
     pub(crate) schedule: Schedule,
+    /// A host switch, never a continuation. No turn survives a cut.
+    pub(crate) processor_turns: bool,
     /// The next command of the display processor is a full synchronisation
     /// whose time runs.
     pub(crate) sync_full: bool,
@@ -137,8 +152,18 @@ pub struct Machine {
 /// The caller of [`Machine::run`]: observes committed parts and supplies the
 /// executor for render jobs (ADR-0068 §3.1).
 pub(crate) trait Caller {
+    /// The caller needs only the total processor parts and last commit.
+    const GROUP_PARTS: bool;
+
     fn each(&mut self, machine: &mut Machine, unit: Unit, tick: u64, parts: u64);
     fn workers(&self) -> &dyn Workers;
+}
+
+/// What the scheduler needs when the processor yields.
+struct ProcessorTurn {
+    last: u64,
+    parts: u64,
+    reached: bool,
 }
 
 impl Machine {
@@ -206,10 +231,12 @@ impl Machine {
         let mut machine = Self {
             params,
             cpu,
+            decoded_blocks: None,
             board,
             boot_rom,
             plugs: Plugs::new(cartridge, save, pak_banks, clock, clock_start, clock_away),
             schedule: Schedule::new(),
+            processor_turns: false,
             sync_full: false,
             display_time: 0,
             restart: false,
@@ -469,8 +496,10 @@ impl Machine {
     /// Runs the two processors until another unit is first or `target` comes.
     /// What they do to each other and to the other units goes through a
     /// register, so nothing else is looked at between two such accesses.
-    fn run_processors(&mut self, target: u64, caller: &mut impl Caller) {
+    fn run_processors<C: Caller>(&mut self, target: u64, caller: &mut C) {
         let clock = self.time().cpu_clock();
+        let group = C::GROUP_PARTS && self.processor_turns;
+        let mut boundary = 0;
         loop {
             let limit = self.schedule.first_device().min(target);
             self.set_lines();
@@ -518,7 +547,16 @@ impl Machine {
                     }
                     continue;
                 }
-                if signal <= now {
+                if group && !self.restart && !self.cpu.cp0.interrupt_pending() {
+                    let first = signal.min(now);
+                    if first >= boundary {
+                        let period = 2048 * clock;
+                        boundary = (first / period + 1).saturating_mul(period);
+                    }
+                    if self.turn(now, signal, boundary.min(limit), caller) {
+                        break;
+                    }
+                } else if signal <= now {
                     if self.signal(signal) {
                         self.arm_rcp(signal);
                         break;
@@ -535,6 +573,32 @@ impl Machine {
                 }
             }
         }
+    }
+
+    /// A turn keeps the same unit until the next part would lose the
+    /// scheduler comparison. Return true to recompute deadlines and lines.
+    fn turn(&mut self, now: u64, signal: u64, limit: u64, caller: &mut impl Caller) -> bool {
+        if signal <= now {
+            // Both members of a zero-distance pair can precede a CPU part
+            // at the same tick. No signal part can tie a device or a cut.
+            let end = limit.min(now.saturating_add(1));
+            let mut at = signal;
+            while at < end {
+                if self.signal(at) {
+                    self.arm_rcp(at);
+                    return true;
+                }
+                at = self.schedule.get(Unit::Signal);
+            }
+            return false;
+        }
+
+        let turn = self.processor_parts(now, limit.min(signal), caller.workers());
+        if turn.reached {
+            self.arm(turn.last);
+        }
+        caller.each(self, Unit::Processor, turn.last, turn.parts);
+        turn.reached
     }
 
     /// Shows the processor the interrupt lines as they are now.
@@ -579,9 +643,9 @@ impl Machine {
 
     /// Runs one part of the processor. Returns whether it reached a device.
     fn processor(&mut self, now: u64, workers: &dyn Workers) -> bool {
-        self.board.time.now = now;
         let mut restarted = false;
         if self.restart && self.cpu.between_instructions() {
+            self.board.time.now = now;
             self.board.settle_display(workers);
             self.restart = false;
             self.cpu.non_maskable_interrupt();
@@ -609,26 +673,55 @@ impl Machine {
                 restarted = true;
             }
         }
+        // A zero bound admits only the first part, even for a zero wait.
+        self.processor_parts(now, 0, workers).reached || restarted
+    }
+
+    /// Run the part at `now` and any consecutive parts before `end`.
+    /// Reuse the port only across RAM requests and cache hits. Its clock
+    /// count is set by each request, and the first device access ends the
+    /// turn, so a cartridge write can only belong to the last part.
+    fn processor_parts(&mut self, mut now: u64, end: u64, workers: &dyn Workers) -> ProcessorTurn {
+        let clock = self.time().cpu_clock();
         let mut bus = ProcessorBus::new(&mut self.board, &mut self.plugs, &self.boot_rom)
             .with_workers(workers);
-        bus.program_counter = self.cpu.registers.pc;
-        let part = self.cpu.part(&mut bus);
-        let (reached, write) = (bus.reached_device, bus.cartridge_write);
-        let clocks = match part {
-            Part::Wait(clocks) | Part::End(Step::Done(clocks)) => clocks,
-            Part::End(Step::Exception(_)) => EXCEPTION_CLOCKS,
-            Part::End(Step::Unsupported(word)) => {
-                self.unsupported = Some(word);
-                0
+        let mut parts = 0;
+        let next = loop {
+            bus.board.time.now = now;
+            bus.program_counter = self.cpu.registers.pc;
+            let part = self
+                .cpu
+                .part_with_blocks(&mut bus, self.decoded_blocks.as_mut());
+            parts += 1;
+            let clocks = match part {
+                Part::Wait(clocks) | Part::End(Step::Done(clocks)) => clocks,
+                Part::End(Step::Exception(_)) => EXCEPTION_CLOCKS,
+                Part::End(Step::Unsupported(word)) => {
+                    self.unsupported = Some(word);
+                    break now;
+                }
+            };
+            let next = now.saturating_add(u64::from(clocks) * clock);
+            if next >= end
+                || bus.reached_device
+                || self.cpu.cp0.interrupt_pending()
+                || self.cpu.idle_turns() != 0
+            {
+                break next;
             }
+            now = next;
         };
-        if let Some(cycles) = write {
-            let end = self.after(now, cycles);
-            self.schedule.set(Unit::CartridgeWrite, end);
+        let reached = bus.reached_device;
+        if let Some(cycles) = bus.cartridge_write {
+            let due = self.after(now, cycles);
+            self.schedule.set(Unit::CartridgeWrite, due);
         }
-        let next = now.saturating_add(u64::from(clocks) * self.time().cpu_clock());
         self.schedule.set(Unit::Processor, next);
-        restarted || reached || self.stop().is_some()
+        ProcessorTurn {
+            last: now,
+            parts,
+            reached: reached || self.stop().is_some(),
+        }
     }
 
     /// Runs one part of a unit that waits for its work.

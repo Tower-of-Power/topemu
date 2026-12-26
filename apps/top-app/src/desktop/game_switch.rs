@@ -948,7 +948,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.invalidate_library_details();
         }
         if let Some(source) = running.locator.file()
-            && !self.library.settled(source)
+            // A dual-listed ZIP has one play timestamp. Remember which
+            // launch target owns it for Recently played and Continue.
+            && (!self.library.settled(source) || top_runtime::content_key::is_neogeo_set(&running.key))
             && let Some(system) = super::settings_ui::listed_system(&running)
         {
             self.library_meta.ran_as(source, system);

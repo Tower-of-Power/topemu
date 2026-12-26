@@ -14,6 +14,21 @@ impl Machine {
         target: Time,
     ) -> Result<(), (Time, RunFault)> {
         debug_assert_eq!(exec.exact(), self.config.profile == Profile::Exact);
+        if X::OBSERVED || X::COUNTED || X::STEPPED {
+            self.with_cd_bank(exec, self.md.reverse_rank(), |machine, exec| {
+                machine.dispatch(exec, from, target)
+            })
+        } else {
+            self.dispatch(exec, from, target)
+        }
+    }
+
+    fn dispatch<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        target: Time,
+    ) -> Result<(), (Time, RunFault)> {
         match self.config.slot {
             CartridgeSlot::Pro => self.advance_slot::<X, true, true>(exec, from, target),
             CartridgeSlot::PagedRam => self.advance_slot::<X, true, false>(exec, from, target),
@@ -28,9 +43,6 @@ impl Machine {
         target: Time,
     ) -> Result<(), (Time, RunFault)> {
         let config = &self.config;
-        if X::OBSERVED || X::COUNTED || X::STEPPED {
-            exec.ensure_cd(config.cd.timebase(), self.md.reverse_rank());
-        }
         self.md.settle_guest_diagnostics(from);
         self.expansion.begin_interval(&config.cd, exec);
         let mut cd = self.expansion.port(&config.cd);

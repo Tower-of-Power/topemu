@@ -7,6 +7,7 @@ mod arcade;
 mod cd32;
 mod coleco;
 mod common;
+mod cps_changer;
 mod marty;
 mod n64;
 mod odyssey;

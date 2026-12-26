@@ -866,7 +866,7 @@ fn defaults(
                     }
                 }
                 Hint::Light => row.push(HostSource::Axis(AxisSource::PointerLight.into())),
-                Hint::Knob | Hint::Spin | Hint::None => {}
+                Hint::Knob | Hint::Spin | Hint::None | Hint::StartKey => {}
             }
             row
         })

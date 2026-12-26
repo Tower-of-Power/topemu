@@ -193,6 +193,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         for family in families() {
             assert_eq!(super::family(family.key()), Ok(family));
+            if family == Family::CpsChanger {
+                // A descriptor without the rest of the set needs game ROMs, never firmware.
+                let error = prepare(family, b"sfzch", folder.path())
+                    .err()
+                    .expect("missing sockets");
+                assert!(matches!(error, StartError::Content(_)));
+                continue;
+            }
             if family == Family::Arcade {
                 let start = prepare(family, top_content::arcade::MARKER, folder.path()).unwrap();
                 let mut session = start.session().unwrap();

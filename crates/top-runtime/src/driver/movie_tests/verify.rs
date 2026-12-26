@@ -369,7 +369,7 @@ fn asked<S: RuntimeSession + 'static>(boot: impl Fn() -> S) -> MovieRefusal {
 
 #[test]
 fn a_machine_without_a_gate_verifies_nothing() {
-    let refused = asked(|| Pattern(TestPatternSession::new()));
+    let refused = asked(|| Pattern(TestPatternSession::new(), None));
     assert_eq!(refused, MovieRefusal::Verify(VerifyRefusal::NoGate));
 }
 
@@ -411,4 +411,121 @@ fn a_start_without_the_boot_rom_is_not_standard() {
     assert_eq!(lynx, altered);
     let gb = asked(|| gb::boot_dmg(&gb::rom(0, 0, 0, &[0x18, 0xfe])));
     assert_eq!(gb, altered);
+}
+
+/// Only the selection and schedule change. With an empty log the native
+/// verification gate supplies a real hold without needing to route any input.
+fn seat(report: top_host_api::ExecutionReport) -> Pattern {
+    Pattern(
+        TestPatternSession::new().with_execution(Some(report)),
+        Some(Box::new(reader())),
+    )
+}
+
+#[test]
+fn verify_checks_live_exact_even_when_play_has_the_same_law() {
+    use top_host_api::{ExecutionIdentity, ExecutionProfile, ExecutionReport};
+    let clock = VirtualClock::default();
+    let proved = ExecutionReport {
+        selected: ExecutionProfile::Play,
+        identity: ExecutionIdentity::Exact,
+    };
+    for recording in [ExecutionReport::EXACT, proved.clone()] {
+        let mut writer = rig(&clock, seat(recording), None);
+        writer.record();
+        writer.run(3);
+        let movie = BenchMovie::decode(&writer.stop().encode().unwrap()).unwrap();
+
+        let mut exact = rig(&clock, seat(ExecutionReport::EXACT), None);
+        exact.verify(&movie).unwrap();
+        assert!(exact.claimed());
+        assert_eq!(exact.paused_by(), REPRODUCED);
+        assert_eq!(exact.verification(), Some(Verification::Verified));
+
+        let mut play = rig(&clock, seat(proved.clone()), None);
+        let before = play.driver.session.state_hash().unwrap();
+        assert_eq!(
+            refusal(play.verify(&movie)),
+            MovieRefusal::Verify(VerifyRefusal::Session(DebugError::IntegrityOption(
+                top_session::execution::EXACT_REQUIRED
+            )))
+        );
+        assert_eq!((play.mode(), play.claimed()), (None, false));
+        assert_eq!(play.driver.session.cut().edge, 0);
+        assert_eq!(play.driver.session.state_hash().unwrap(), before);
+        assert!(play.driver.movie.fresh);
+        play.play(&movie).unwrap();
+        assert_eq!(play.paused_by(), REPRODUCED);
+    }
+    assert!(crate::movie::live_seat(None, &[]).is_err());
+}
+
+#[test]
+fn checked_movies_bind_schedule_data_before_the_first_turn() {
+    use top_host_api::{ExecutionData, ExecutionIdentity, ExecutionProfile, ExecutionReport};
+    let clock = VirtualClock::default();
+    for selected in [ExecutionProfile::Play, ExecutionProfile::Fast] {
+        let boot = |digest| {
+            seat(ExecutionReport {
+                selected,
+                identity: ExecutionIdentity::Scheduled {
+                    tag: "fixture-schedule",
+                    version: 1,
+                    parameters: vec![12],
+                    data: vec![ExecutionData {
+                        key: "timings",
+                        version: 1,
+                        sha256: [digest; 32],
+                    }],
+                },
+            })
+        };
+        let mut writer = rig(&clock, boot(7), None);
+        writer.record();
+        writer.run(2);
+        let movie = BenchMovie::decode(&writer.stop().encode().unwrap()).unwrap();
+        let mut matched = rig(&clock, boot(7), None);
+        assert_eq!(
+            refusal(matched.verify(&movie)),
+            MovieRefusal::Verify(VerifyRefusal::Profile("fixture-schedule".into()))
+        );
+        matched.play(&movie).unwrap();
+        assert_eq!(matched.paused_by(), REPRODUCED);
+
+        let mut changed = rig(&clock, boot(8), None);
+        let before = changed.driver.session.state_hash().unwrap();
+        assert_eq!(
+            refusal(changed.play(&movie)),
+            MovieRefusal::Mismatch(Mismatch::Entry("execution.schedule".into()))
+        );
+        assert_eq!(changed.driver.session.state_hash().unwrap(), before);
+        assert_eq!(changed.mode(), None);
+        assert!(changed.driver.movie.fresh);
+    }
+}
+
+#[test]
+fn unchecked_viewing_cannot_import_a_foreign_checkpoint() {
+    let clock = VirtualClock::default();
+    let mut writer = rig(&clock, reader(), None);
+    writer.run(2);
+    writer
+        .movie(MovieCommand::RecordFromHere {
+            system: "test".into(),
+        })
+        .unwrap();
+    writer.run(1);
+    let movie = relabelled(&writer.stop(), |seat| seat.law.epoch += 1);
+    let mut player = rig(&clock, reader(), None);
+    let before = player.driver.session.state_hash().unwrap();
+    assert_eq!(
+        refusal(player.movie(MovieCommand::Play {
+            movie: Box::new(movie),
+            unchecked: true,
+        })),
+        MovieRefusal::Unchecked
+    );
+    assert_eq!(player.driver.session.state_hash().unwrap(), before);
+    assert_eq!(player.mode(), None);
+    assert!(player.driver.movie.fresh);
 }

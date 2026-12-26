@@ -383,6 +383,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
                 let paired = badge.is_some();
                 let meta = self.library_meta.observe(&game.source.clone().into(), now);
+                let last_played = meta.played.filter(|_| {
+                    !game.supports_mvs_row()
+                        || game.is_mvs_row()
+                            == (meta.system.as_deref() == Some(System::Arcade.info().key))
+                });
                 let mut details = game.details.clone();
                 details.file = Some(game.source.path.display().to_string());
                 details.disc = badge
@@ -411,7 +416,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     last_played: recent
                         .remove(&game.source)
                         .map(|(_, played)| played)
-                        .or_else(|| meta.played.and_then(super::library_meta::last_played)),
+                        .or_else(|| last_played.and_then(super::library_meta::last_played)),
                 })
             })
             .collect();

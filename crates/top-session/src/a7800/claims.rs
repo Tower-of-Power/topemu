@@ -122,7 +122,6 @@ impl A7800Session {
     }
 
     fn start_claim(&mut self, claim: IntegrityClaim) {
-        self.set_run_ahead(None);
         self.predicted = None;
         self.clear_rewind();
         self.integrity_gate.enter(claim);
@@ -170,6 +169,7 @@ impl A7800Session {
         {
             return Err(DebugError::IntegrityOption(APPROVAL));
         }
+        crate::execution::admit_without_run_ahead(self, claim, |s| &mut s.run_ahead)?;
         self.ranked_peer = peer;
         self.start_claim(claim);
         Ok(())

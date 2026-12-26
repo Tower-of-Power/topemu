@@ -2,9 +2,8 @@
 //! Execution of `CAS`, `CAS2`, `TAS`, `CHK`, `CHK2` and `CMP2` for the
 //! MC68EC020.
 //!
-//! Indivisible read-modify-write bus locking belongs to C-20 (`Cpu::bus`
-//! already exposes `rmw_lock`). These helpers implement the operand
-//! semantics, condition-code rules and trap decisions.
+//! The CPU sequencer owns the read-modify-write lock. These helpers
+//! implement the operand semantics, condition-code rules and trap decisions.
 //!
 //! # Behaviour and quirks
 //!
@@ -14,14 +13,15 @@
 //! 2. `CAS` compares the memory destination with `Dc` using `CMP` flags
 //!    (`dst - Dc`, `X` unchanged). If equal, `Du` is written to memory;
 //!    otherwise the memory value is copied into the sized low portion of
-//!    `Dc` (hardware writes the read value back to finish the RMW cycle;
-//!    this pure helper omits that value-identical write-back). `CAS2`
+//!    `Dc`. Neither instruction writes on failure on the 68020. `CAS2`
 //!    compares operand 1 first (`CCR` from `dst1 - Dc1`): if equal, it
 //!    compares operand 2 (`CCR` from `dst2 - Dc2`) and writes both `Du1`
 //!    and `Du2` when equal; if either compare fails, neither memory
 //!    destination changes, operand 2 is still read on first-compare
 //!    failure, both `Dc1` and `Dc2` receive the read values, and `CCR`
-//!    reflects the failing compare. (Official \[2], pp. 4-67 to 4-68.)
+//!    reflects the failing compare. If the two compare registers alias,
+//!    the first operand wins. (Official \[1] §5.3.3, p. 5-39, §8.2.16,
+//!    p. 8-38 and \[2], pp. 4-66 to 4-68.)
 //! 3. `CHK` (word or long) traps with vector 6 if signed `Dn < 0` (`N=1`)
 //!    or signed `Dn > bound` (`N=0`). `Z`, `V` and `C` are undefined by
 //!    the manual and cleared here; `X` is unchanged. (Official \[2],
@@ -37,11 +37,12 @@
 //!
 //! # Known unknowns
 //!
-//! None. Indivisible RMW bus locking is deferred to C-20 (`Cpu::bus`
-//! already exposes `rmw_lock`).
+//! `U-4908` covers chip RAM arbitration.
 //!
 //! # References
 //!
+//! - \[1] Motorola, *MC68020 / MC68EC020 Microprocessors User's Manual*
+//!   (M68020UM/AD Rev. 2).
 //! - \[2] Motorola, *M68000 Family Programmer's Reference Manual*
 //!   (M68000PM/AD Rev. 1).
 
@@ -126,12 +127,20 @@ fn cmp_flags(dst: u32, src: u32, size: Size, ccr: u16) -> u16 {
     flags
 }
 
-fn read_general(registers: &Registers, reg: GeneralRegister) -> u32 {
+pub(crate) fn read_general(registers: &Registers, reg: GeneralRegister) -> u32 {
     let idx = usize::from(reg.number & 7);
     if reg.address {
         registers.a[idx]
     } else {
         registers.d[idx]
+    }
+}
+
+pub(crate) const fn chk_size(opcode: u16) -> Size {
+    if opcode & 0x0080 == 0 {
+        Size::Long
+    } else {
+        Size::Word
     }
 }
 
@@ -212,19 +221,13 @@ where
     let Effective::Memory(addr) = target else {
         return Err(RmwCheckError::InvalidTarget);
     };
-    let compare_idx = usize::from(spec.compare & 7);
-    let update_idx = usize::from(spec.update & 7);
     let mem_val = read_sized(addr, size, &mut access);
-    let dc = registers.d[compare_idx] & size.mask();
-    let flags = cmp_flags(mem_val, dc, size, registers.sr & 0x001F);
-    registers.set_ccr(flags);
-    if mem_val == dc {
-        write_sized(addr, size, registers.d[update_idx], &mut access);
-        Ok(true)
-    } else {
-        registers.d[compare_idx] = replace_sized(registers.d[compare_idx], size, mem_val);
-        Ok(false)
+    let success = compare_values(size, (spec, mem_val), None, registers);
+    if success {
+        let update = registers.d[usize::from(spec.update & 7)];
+        write_sized(addr, size, update, &mut access);
     }
+    Ok(success)
 }
 
 /// Executes `CAS2 Dc1:Dc2, Du1:Du2, (Rn1):(Rn2)`. Returns `true` if both
@@ -248,36 +251,43 @@ where
     }
     let addr1 = read_general(registers, pair1.0);
     let addr2 = read_general(registers, pair2.0);
-    let compare1_idx = usize::from(pair1.1.compare & 7);
-    let update1_idx = usize::from(pair1.1.update & 7);
-    let compare2_idx = usize::from(pair2.1.compare & 7);
-    let update2_idx = usize::from(pair2.1.update & 7);
-    let mask = size.mask();
-    let ccr = registers.sr & 0x001F;
-
     let mem1 = read_sized(addr1, size, &mut access);
-    let dc1 = registers.d[compare1_idx] & mask;
-    let flags1 = cmp_flags(mem1, dc1, size, ccr);
-    if mem1 != dc1 {
-        let mem2 = read_sized(addr2, size, &mut access);
-        registers.set_ccr(flags1);
-        registers.d[compare1_idx] = replace_sized(registers.d[compare1_idx], size, mem1);
-        registers.d[compare2_idx] = replace_sized(registers.d[compare2_idx], size, mem2);
-        return Ok(false);
-    }
     let mem2 = read_sized(addr2, size, &mut access);
-    let dc2 = registers.d[compare2_idx] & mask;
-    let flags2 = cmp_flags(mem2, dc2, size, ccr);
-    registers.set_ccr(flags2);
-    if mem2 == dc2 {
-        write_sized(addr1, size, registers.d[update1_idx], &mut access);
-        write_sized(addr2, size, registers.d[update2_idx], &mut access);
-        Ok(true)
-    } else {
-        registers.d[compare1_idx] = replace_sized(registers.d[compare1_idx], size, mem1);
-        registers.d[compare2_idx] = replace_sized(registers.d[compare2_idx], size, mem2);
-        Ok(false)
+    let success = compare_values(size, (pair1.1, mem1), Some((pair2.1, mem2)), registers);
+    if success {
+        let update1 = registers.d[usize::from(pair1.1.update & 7)];
+        let update2 = registers.d[usize::from(pair2.1.update & 7)];
+        write_sized(addr1, size, update1, &mut access);
+        write_sized(addr2, size, update2, &mut access);
     }
+    Ok(success)
+}
+
+/// Decide a swap from completed reads. No register is changed until
+/// the comparisons are complete, even if an address also names a Dc.
+pub(crate) fn compare_values(
+    size: Size,
+    (first, value): (CompareAndSwap, u32),
+    second: Option<(CompareAndSwap, u32)>,
+    registers: &mut Registers,
+) -> bool {
+    let index = usize::from(first.compare & 7);
+    let mut flags = cmp_flags(value, registers.d[index], size, registers.sr);
+    if let Some((spec, other)) = second {
+        let index2 = usize::from(spec.compare & 7);
+        if flags & CCR_Z != 0 {
+            flags = cmp_flags(other, registers.d[index2], size, registers.sr);
+        }
+        if flags & CCR_Z == 0 {
+            registers.d[index2] = replace_sized(registers.d[index2], size, other);
+        }
+    }
+    registers.set_ccr(flags);
+    if flags & CCR_Z == 0 {
+        // The first value takes precedence when Dc1 == Dc2.
+        registers.d[index] = replace_sized(registers.d[index], size, value);
+    }
+    flags & CCR_Z != 0
 }
 
 /// Executes `CHK.W <ea>, Dn` or `CHK.L <ea>, Dn`.
@@ -331,6 +341,16 @@ pub fn execute_chk2_cmp2<R: FnMut(u32) -> u8>(
     let mut access = |a, _| read_byte(a);
     let raw_lower = read_sized(addr, size, &mut access);
     let raw_upper = read_sized(addr.wrapping_add(size.bytes()), size, &mut access);
+    Ok(check_pair(size, spec, raw_lower, raw_upper, registers))
+}
+
+pub(crate) fn check_pair(
+    size: Size,
+    spec: BoundsCheck,
+    raw_lower: u32,
+    raw_upper: u32,
+    registers: &mut Registers,
+) -> CheckOutcome {
     let (value, lower, upper, cmp_mask) = if spec.register.address {
         (
             read_general(registers, spec.register),
@@ -359,9 +379,9 @@ pub fn execute_chk2_cmp2<R: FnMut(u32) -> u8>(
     }
     registers.set_ccr(flags);
     if spec.trap && out_of_bounds {
-        Ok(CheckOutcome::TrapChk)
+        CheckOutcome::TrapChk
     } else {
-        Ok(CheckOutcome::Ok)
+        CheckOutcome::Ok
     }
 }
 

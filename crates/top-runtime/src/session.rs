@@ -25,6 +25,8 @@ use crate::{
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Inspected {
+    /// Live selection, separate from the binding configuration rows.
+    pub execution: Option<top_host_api::ExecutionReport>,
     pub report: IntegrityReport,
     /// The active-entry list (ADR-0042 §2.4). A host that needs the list takes
     /// this one and never builds its own.
@@ -40,8 +42,15 @@ impl Inspected {
         let hosted = session.hosted_snapshot().is_some();
         let texts = session.cheat_texts().into_iter().enumerate();
         let cheats = texts.map(|(index, text)| cheat_entry(index, text));
-        let others = cheats.chain(content.iter().cloned()).collect();
         let core = session.core();
+        let execution = core.execution();
+        let schedule = execution
+            .as_ref()
+            .and_then(|report| top_session::execution::schedule_entry(&report.identity));
+        let others = cheats
+            .chain(content.iter().cloned())
+            .chain(schedule)
+            .collect();
         let report = core.integrity();
         let options = core.options();
         // A report may leave out an option the session has away from its
@@ -68,6 +77,7 @@ impl Inspected {
             })
             .collect();
         Self {
+            execution,
             report,
             entries,
             options,

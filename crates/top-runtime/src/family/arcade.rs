@@ -23,9 +23,9 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        JOYSTICK, NVRAM,
+        BANK_KEYS, JOYSTICK, NVRAM, board_options,
         devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2},
-        option_schema,
+        dip_options, option_schema,
     },
     save_set::SaveSet,
 };
@@ -82,8 +82,11 @@ fn refused(error: Error) -> StartError {
     StartError::Content(Box::new(error))
 }
 fn content(media: impl IntoIterator<Item = (String, Arc<[u8]>)>) -> Content {
+    content_for("arcade", media)
+}
+fn content_for(key: &str, media: impl IntoIterator<Item = (String, Arc<[u8]>)>) -> Content {
     Content::new(
-        Profile::from_key("arcade").expect("registered family"),
+        Profile::from_key(key).expect("registered family"),
         media
             .into_iter()
             .map(|(role, bytes)| (image_medium(&role, &bytes), Medium::Bytes(bytes))),
@@ -99,13 +102,46 @@ fn resolve(
         return Ok(mvs::content(set));
     }
     let resolved = arcade::resolve(&REGISTRY, path, firmware, selection)?;
+    Ok(set_content("arcade", resolved))
+}
+pub(super) fn set_content(key: &str, resolved: arcade::Resolved) -> Content {
     let descriptor = descriptor(resolved.game);
     let first = ("cartridge".to_owned(), Arc::from(descriptor));
     let members = resolved
         .members
         .into_iter()
         .map(|(i, bytes)| (format!("rom.{i}"), bytes));
-    Ok(content(std::iter::once(first).chain(members)))
+    content_for(key, std::iter::once(first).chain(members))
+}
+pub(super) fn regions(
+    registry: &top_core::arcade::DriverRegistry,
+    game: &GameDef,
+    content: &Content,
+) -> Result<LoadedRegions, StartError> {
+    // Resolution has already selected a role per socket. Use the role
+    // here to avoid rehashing every large graphics ROM for every lookup.
+    struct Members<'a>(Vec<(top_core::arcade::Signature, &'a [u8])>);
+    impl top_core::arcade::MemberSource for Members<'_> {
+        fn find(&self, _: &str, signature: top_core::arcade::Signature) -> Option<&[u8]> {
+            self.0
+                .iter()
+                .find(|(key, _)| *key == signature)
+                .map(|(_, data)| *data)
+        }
+    }
+    let layout = registry.resolve(game.set).map_err(|e| refused(e.into()))?;
+    let members = Members(
+        layout
+            .loads()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let Medium::Bytes(bytes) = content.medium(&format!("rom.{i}"))?;
+                Some((l.signature?, bytes.as_ref()))
+            })
+            .collect(),
+    );
+    assemble_regions(&layout, &members).map_err(|e| refused(e.into()))
 }
 fn descriptor(game: &GameDef) -> &'static [u8] {
     match game.set.set_name {
@@ -113,6 +149,27 @@ fn descriptor(game: &GameDef) -> &'static [u8] {
         name => name.as_bytes(),
     }
 }
+fn mvs_options() -> impl Iterator<Item = OptionDef> {
+    crate::neogeo_option_schema()
+        .1
+        .into_iter()
+        .filter(|row| row.key.starts_with("neogeo_dip_"))
+}
+
+/// Native sets use the primary descriptor's image key. MVS has no cartridge
+/// descriptor and uses the key of the whole set instead.
+#[must_use]
+pub fn game_options(key: &str) -> Vec<OptionDef> {
+    if key.starts_with("arcade-set-") {
+        return mvs_options().collect();
+    }
+    REGISTRY
+        .games
+        .iter()
+        .find(|game| crate::content_key::image(descriptor(game)) == key)
+        .map_or_else(Vec::new, |game| board_options(game.driver.board_id))
+}
+
 fn game(bytes: &[u8]) -> Result<&'static GameDef, StartError> {
     let name = if bytes == MARKER {
         "test_board"
@@ -130,14 +187,18 @@ fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError>
     game.driver
         .dips
         .iter()
-        .map(|bank| {
+        .enumerate()
+        .map(|(index, bank)| {
             let choices = bank
                 .switches
                 .iter()
                 .filter_map(|s| {
-                    start
-                        .option(&format!("arcade_{}", s.key))
-                        .map(|value| (s.key, value))
+                    let key = if game.driver.board_id == top_core::arcade::BoardId::Cps1 {
+                        format!("arcade_{}_{}", BANK_KEYS[index], s.key)
+                    } else {
+                        format!("arcade_{}", s.key)
+                    };
+                    start.option(&key).map(|value| (s.key, value))
                 })
                 .collect::<Vec<_>>();
             bank.pack(&choices)
@@ -154,12 +215,9 @@ impl FamilyRuntime for Cabinets {
     }
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
-        rows.extend(
-            crate::neogeo_option_schema()
-                .1
-                .into_iter()
-                .filter(|row| row.key.starts_with("neogeo_dip_")),
-        );
+        rows.extend(dip_options());
+        rows.extend(board_options(top_core::arcade::BoardId::Frogger));
+        rows.extend(mvs_options());
         rows
     }
     fn starts(&self) -> bool {
@@ -203,18 +261,7 @@ impl FamilyRuntime for Cabinets {
             return Err(refused(Error::InvalidMarker));
         };
         let game = game(first)?;
-        let layout = REGISTRY.resolve(game.set).map_err(|e| refused(e.into()))?;
-        let members = layout
-            .loads()
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| {
-                let Medium::Bytes(bytes) = start.content.medium(&format!("rom.{i}"))?;
-                Some((l.entry.name, bytes.as_ref()))
-            })
-            .collect::<Vec<_>>();
-        let regions =
-            assemble_regions(&layout, members.as_slice()).map_err(|e| refused(e.into()))?;
+        let regions = regions(&REGISTRY, game, start.content)?;
         let digest = image_medium("cartridge", first).digest;
         Ok(Box::new(Start {
             game,
@@ -242,7 +289,10 @@ impl Start {
             .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
     }
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
-        let mut files = saves.map(SaveStore::open).transpose()?;
+        let mut files = saves
+            .filter(|_| !self.game.driver.nvram.is_empty())
+            .map(SaveStore::open)
+            .transpose()?;
         let found = match &mut files {
             Some(store) => {
                 store.attach(NVRAM, &self.files()?, FileSize::Exactly(NVRAM_LEN as u64))?
@@ -277,6 +327,9 @@ impl FamilyStart for Start {
         Runtime::spawn_with(clock, None, options, move |_| start.boot(saves))
     }
     fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
+        if self.game.driver.nvram.is_empty() {
+            return Ok(None);
+        }
         Ok(self.files()?.memory.map(|name| (name, NVRAM_LEN)))
     }
     fn facts(&self) -> StartFacts {
@@ -298,7 +351,7 @@ impl RuntimeSession for Console {
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        ArcadeSession::ticks_per_second()
+        self.session.ticks_per_second()
     }
 
     fn slot_ready(&self) -> bool {
@@ -434,5 +487,49 @@ mod tests {
                 .check_medium("cartridge", &Medium::Bytes(b"invalid".as_slice().into()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn frogger_verified_folder_boots_without_a_battery() {
+        let scratch = Scratch::new();
+        let options = game_options(&crate::content_key::image(b"frogger"));
+        assert_eq!(options.len(), 8);
+        assert!(
+            options
+                .iter()
+                .all(|row| row.key.starts_with("arcade_frogger_dip_"))
+        );
+        let folder = scratch.0.join("frogger_diag");
+        std::fs::create_dir(&folder).unwrap();
+        let [main, sound] = top_core::arcade::frogger::diagnostic_programs();
+        std::fs::write(folder.join("renamed-a"), main).unwrap();
+        let sound_path = folder.join("renamed-b");
+        std::fs::write(&sound_path, &sound).unwrap();
+        let mut config = Config::default();
+        config
+            .options
+            .insert("arcade_frogger_dip_3".into(), "1".into());
+        let load = || {
+            RUNTIME
+                .whole_set(&folder, &scratch.0, &config, false)
+                .unwrap()
+        };
+        let content = load().unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content,
+                firmware: &scratch.0,
+                key: "game",
+            })
+            .unwrap();
+        assert!(start.expected_save().unwrap().is_none());
+        let mut session = start.session().unwrap();
+        assert_eq!(session.options().value("arcade_frogger_dip_3"), Some("1"));
+        let frame = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
+        assert_eq!((frame.width, frame.height), (224, 256));
+        assert!(frame.visible && frame.peak > 0);
+        std::fs::write(sound_path, vec![0; sound.len()]).unwrap();
+        assert!(load().is_err());
     }
 }

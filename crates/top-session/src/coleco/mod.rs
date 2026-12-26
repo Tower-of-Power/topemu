@@ -334,6 +334,10 @@ fn power_on(boot: &ColecoBoot, instance: NonZeroU64) -> Result<System<Coleco>, P
 }
 
 impl CoreSession for ColecoSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

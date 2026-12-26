@@ -84,3 +84,59 @@ control-arcade-cabinet-tilt = Neigung
 control-arcade-cabinet-start1 = Start 1
 # Context: Switch or button on the arcade cabinet. Room: 24 characters.
 control-arcade-cabinet-start2 = Start 2
+# Context: Raw cabinet DIP bit, numbered from zero. Room: 28 characters.
+option-arcade-frogger-dip-0 = Frogger DIP 0
+    .help = Legt den Schalterpegel fest.
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-0-0 = 0
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-0-1 = 1
+# Context: Raw cabinet DIP bit, numbered from zero. Room: 28 characters.
+option-arcade-frogger-dip-1 = Frogger DIP 1
+    .help = Legt den Schalterpegel fest.
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-1-0 = 0
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-1-1 = 1
+# Context: Raw cabinet DIP bit, numbered from zero. Room: 28 characters.
+option-arcade-frogger-dip-2 = Frogger DIP 2
+    .help = Legt den Schalterpegel fest.
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-2-0 = 0
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-2-1 = 1
+# Context: Raw cabinet DIP bit, numbered from zero. Room: 28 characters.
+option-arcade-frogger-dip-3 = Frogger DIP 3
+    .help = Legt den Schalterpegel fest.
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-3-0 = 0
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-3-1 = 1
+# Context: Raw cabinet DIP bit, numbered from zero. Room: 28 characters.
+option-arcade-frogger-dip-4 = Frogger DIP 4
+    .help = Legt den Schalterpegel fest.
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-4-0 = 0
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-4-1 = 1
+# Context: Raw cabinet DIP bit, numbered from zero. Room: 28 characters.
+option-arcade-frogger-dip-5 = Frogger DIP 5
+    .help = Dieses Bit wird gespeichert und ist auf der Platine nicht angeschlossen.
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-5-0 = 0
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-5-1 = 1
+# Context: Raw cabinet DIP bit, numbered from zero. Room: 28 characters.
+option-arcade-frogger-dip-6 = Frogger DIP 6
+    .help = Dieses Bit wird gespeichert und ist auf der Platine nicht angeschlossen.
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-6-0 = 0
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-6-1 = 1
+# Context: Raw cabinet DIP bit, numbered from zero. Room: 28 characters.
+option-arcade-frogger-dip-7 = Frogger DIP 7
+    .help = Dieses Bit wird gespeichert und ist auf der Platine nicht angeschlossen.
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-7-0 = 0
+# Context: Electrical level of one raw cabinet switch. Room: 1 character.
+option-arcade-frogger-dip-7-1 = 1

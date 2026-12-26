@@ -2,7 +2,7 @@ family arcade arcade layout=Declared recording=arcade disc=arcade
 files arcade data/Saves/arcade-<key>.sav data/States/arcade-<key>.slot1.state
 system arcade "Arcade" "Arcade" ARC e67e44 catalog
 page arcade shader.arcade layout=Declared console=- controls=- enhanced-psg=false
-options arcade arcade_test_mode=off arcade_coinage=one neogeo_dip_free_play=off neogeo_dip_freeze=off neogeo_dip_setting=off neogeo_dip_chutes=off neogeo_dip_controller=off neogeo_dip_comm_id=0 neogeo_dip_link=off shader=off
+options arcade arcade_test_mode=off arcade_coinage=one arcade_dip_a_sw1=off arcade_dip_a_sw2=off arcade_dip_a_sw3=off arcade_dip_a_sw4=off arcade_dip_a_sw5=off arcade_dip_a_sw6=off arcade_dip_a_sw7=off arcade_dip_a_sw8=off arcade_dip_b_sw1=off arcade_dip_b_sw2=off arcade_dip_b_sw3=off arcade_dip_b_sw4=off arcade_dip_b_sw5=off arcade_dip_b_sw6=off arcade_dip_b_sw7=off arcade_dip_b_sw8=off arcade_dip_c_sw1=off arcade_dip_c_sw2=off arcade_dip_c_sw3=off arcade_dip_c_sw4=off arcade_dip_c_sw5=off arcade_dip_c_sw6=off arcade_dip_c_sw7=off arcade_dip_c_sw8=off arcade_frogger_dip_0=0 arcade_frogger_dip_1=0 arcade_frogger_dip_2=0 arcade_frogger_dip_3=0 arcade_frogger_dip_4=0 arcade_frogger_dip_5=0 arcade_frogger_dip_6=0 arcade_frogger_dip_7=0 neogeo_dip_free_play=off neogeo_dip_freeze=off neogeo_dip_setting=off neogeo_dip_chutes=off neogeo_dip_controller=off neogeo_dip_comm_id=0 neogeo_dip_link=off shader=off
 bios arcade
 play arcade cheats=None advance=field
 sample arcade board.arc 25 00 546f70456d752041726361646520746573745f626f6172640a

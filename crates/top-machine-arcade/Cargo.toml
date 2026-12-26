@@ -12,11 +12,13 @@ workspace = true
 
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
+top-arcade-cps1 = { path = "../top-arcade-cps1" }
 top-arcade = { path = "../top-arcade" }
+top-arcade-frogger = { path = "../top-arcade-frogger" }
 top-core = { path = "../top-core", default-features = false }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-arcade", "top-core"]
+deps = ["top-arcade", "top-arcade-cps1", "top-arcade-frogger", "top-core"]

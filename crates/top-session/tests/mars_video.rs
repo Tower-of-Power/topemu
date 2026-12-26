@@ -276,9 +276,10 @@ fn gate_p_conformance_s32x() {
         }
     }
 
+    // The opt-in peer contract retains the serial scheduler (ADR-0012).
     let load = || {
         top_session::MdSettings::default()
-            .load_s32x(
+            .load_s32x_profile::<true>(
                 &fixture::cartridge(),
                 top_session::Format::Raw,
                 Box::default(),
@@ -1187,4 +1188,38 @@ fn mars_memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
         s.set_integrity_mode(false).unwrap();
     });
     check_cleared(&mut session, request, |s| s.reset(ResetKind::Soft).unwrap());
+}
+
+#[test]
+fn legacy_cooperative_cartridge_cannot_claim_exact() {
+    use top_host_api::{DebugError, ExecutionProfile, IntegrityClaim};
+    let mut session = top_session::MdSettings::default()
+        .load_s32x(
+            &fixture::cartridge(),
+            top_session::Format::Raw,
+            Box::default(),
+            fixture::firmware(),
+            core::num::NonZeroU64::MIN,
+            None,
+        )
+        .unwrap();
+    let report = session.execution().unwrap();
+    assert_eq!(report.selected, ExecutionProfile::Play);
+    assert_eq!(report.identity.tag(), "32x-play");
+    let before = session.state_hash().unwrap();
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert_eq!(
+            session.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(
+                top_session::execution::EXACT_REQUIRED
+            ))
+        );
+        assert_eq!(session.active_integrity_claim(), None);
+        assert!(!session.integrity_mode());
+        assert_eq!(session.state_hash().unwrap(), before);
+    }
 }

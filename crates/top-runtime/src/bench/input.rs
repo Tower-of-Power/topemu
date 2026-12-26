@@ -304,6 +304,13 @@ impl Controls {
             .routed(routes.map(|(player, port, _)| (player, port)))
     }
 
+    pub(super) fn played_after_start_key(&self, seat: usize) -> bool {
+        self.seats
+            .get(seat)
+            .and_then(|seat| seat.input.as_ref())
+            .is_some_and(Input::played_after_start_key)
+    }
+
     /// Open in-play key pickers of `seat`, with each picker's player mapped to
     /// the host player routed to that seat port (ADR-0067 §8 B4). A held seat
     /// publishes none.

@@ -270,21 +270,27 @@ impl SnesSession {
                 Ok(())
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
-                if input.len() != self.positional_len() {
-                    return Err(StateError::Invalid);
-                }
-                self.debug
-                    .system
-                    .load_snes_positional(input, &mut self.states.scratch)
-                    .map_err(positional_error)?;
-                self.cold_boot_invalidated = true;
-                self.states.undo = None;
-                self.clear_rewind();
-                self.restored_internal_timeline();
-                Ok(())
+                self.restore_rollback(input)
             }
             StateContext::SameInstanceManaged => Err(StateError::Unsupported),
         }
+    }
+
+    /// Only the admitted netplay driver can use its own retained image under
+    /// Ranked. All external images must pass the public load gate above.
+    pub(super) fn restore_rollback(&mut self, input: &[u8]) -> Result<(), StateError> {
+        if input.len() != self.positional_len() {
+            return Err(StateError::Invalid);
+        }
+        self.debug
+            .system
+            .load_snes_positional(input, &mut self.states.scratch)
+            .map_err(positional_error)?;
+        self.cold_boot_invalidated = true;
+        self.states.undo = None;
+        self.clear_rewind();
+        self.restored_internal_timeline();
+        Ok(())
     }
 
     /// Start a fresh rewind history with up to `byte_limit` bytes and 600 fields.

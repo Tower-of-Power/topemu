@@ -95,7 +95,7 @@ mod video;
 
 use alloc::boxed::Box;
 pub use io::Inputs;
-pub use state::{Config, Scalars};
+pub use state::{Config, Latches, Scalars};
 use top_ay::AyChip;
 use top_state::MemBlock;
 use top_z80::Z80;

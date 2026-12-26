@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::sync::{Arc, Mutex};
 
-use top_host_api::controls::{ControlKind, ControlSpec, DeviceControls, Rest, Side};
+use top_host_api::controls::{ControlKind, ControlSpec, DeviceControls, Hint, Rest, Side};
 use top_host_api::keys::{Cap, KeySize, KeySpec, admit_keys};
 use top_host_api::{ControlError, PortDevice, PortSet};
 
@@ -342,6 +342,114 @@ fn a_short_press_lasts_the_declared_fields() {
     rig.panel(PORT, &[2]);
     rig.panel(PORT, &[]);
     assert_eq!(rig.fields(), [set(&[2]), None, None, set(&[]), None]);
+}
+
+#[test]
+fn start_keys_from_the_panel_and_host_record_identical_movie_events() {
+    use top_host_api::wire::{decode_event, encode_event};
+    use top_session::{coleco, intv, odyssey2};
+
+    for (path, device, count) in [
+        (DevicePath::CONSOLE, &odyssey2::KEYBOARD, 10),
+        (PORT, &coleco::HAND_KEYS, 8),
+        (PORT, &coleco::SUPER_ACTION_KEYS, 8),
+        (PORT, &coleco::ROLLER_KEYS, 8),
+        (SECOND, &intv::KEYS, 12),
+    ] {
+        let starts: Vec<_> = device.keys.iter().filter(|key| key.hint.starts()).collect();
+        assert_eq!(starts.len(), count, "{}", device.key);
+        for key in starts {
+            let record = |panel: bool| {
+                let mut rig = Rig::new(&[(path, device)]);
+                if panel {
+                    rig.panel(path, &[key.code]);
+                    rig.panel(path, &[]);
+                } else {
+                    rig.key(key.usage[0], true);
+                    rig.key(key.usage[0], false);
+                }
+                let mut bytes = Vec::new();
+                for edge in 1..=u64::from(device.tap) + 1 {
+                    let cut = Time {
+                        edge,
+                        ..Time::default()
+                    };
+                    rig.input
+                        .latch(edge, cut, [None; 2], |event| {
+                            if matches!(event.kind, HostEventKind::Keys { .. }) {
+                                encode_event(&event, &mut bytes);
+                            }
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+                bytes
+            };
+            let movie = record(true);
+            assert_eq!(movie, record(false), "{} {}", device.key, key.key);
+            let mut replay = movie.as_slice();
+            for (edge, down) in [
+                (1, KeySet::EMPTY.with(key.code)),
+                (u64::from(device.tap) + 1, KeySet::EMPTY),
+            ] {
+                assert_eq!(
+                    decode_event(&mut replay).unwrap(),
+                    HostEvent {
+                        at: Some(Time {
+                            edge,
+                            ..Time::default()
+                        }),
+                        kind: HostEventKind::Keys { path, down },
+                    }
+                );
+            }
+            assert!(replay.is_empty());
+        }
+    }
+}
+
+#[test]
+fn only_an_accepted_start_key_then_controller_input_retires_the_hint() {
+    use top_session::{intv, odyssey2};
+
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &odyssey2::KEYBOARD)]);
+    rig.input.set_bindings(Layout::Libretro.defaults());
+    let fire = Control::Gamepad(0, Button::B);
+    rig.panel(DevicePath::CONSOLE, &[48]); // RESET
+    rig.field();
+    rig.host(fire, true);
+    rig.field();
+    assert!(!rig.input.played_after_start_key());
+    rig.host(fire, false);
+    rig.panel(DevicePath::CONSOLE, &[]);
+    rig.key(ONE, true);
+    rig.key(ONE, false);
+    rig.machine.refuses = Some(EventError::Full);
+    assert_eq!(rig.try_field(), Err(EventError::Full));
+    rig.machine.refuses = None;
+    rig.host(fire, true);
+    rig.field();
+    assert!(
+        !rig.input.played_after_start_key(),
+        "the retry just arrived"
+    );
+    rig.host(fire, false);
+    rig.field();
+    assert!(!rig.input.played_after_start_key());
+    rig.host(fire, true);
+    rig.field();
+    assert!(rig.input.played_after_start_key());
+
+    let mut rig = Rig::new(&[(PORT, &intv::KEYS)]);
+    rig.machine.controls.insert(PORT, &intv::HAND);
+    rig.panel(PORT, &[0]);
+    rig.field();
+    rig.panel(PORT, &[]);
+    rig.field();
+    assert!(!rig.input.played_after_start_key());
+    rig.set_stick(0, [i16::MAX, 0, 0, 0]);
+    rig.field();
+    assert!(rig.input.played_after_start_key(), "the disc moved");
 }
 
 #[test]

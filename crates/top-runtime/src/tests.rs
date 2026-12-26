@@ -169,6 +169,10 @@ impl session::RuntimeRewind for ScriptedPattern {
 }
 
 impl CoreSession for ScriptedPattern {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         self.fixture.info()
     }

@@ -4,7 +4,7 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    test_board,
+    frogger, test_board,
 };
 use core::num::NonZeroU64;
 use top_core::{
@@ -51,7 +51,19 @@ impl Arcade {
             (BoardId::TestBoard, [bank]) => {
                 Self::power_on(BoardId::TestBoard, regions, *bank, kept, instance)
             }
-            (BoardId::TestBoard, _) => Err(StateError::InvalidScalar),
+            (BoardId::Cps1, [a, b, c]) if kept.is_none() => Self::start(
+                Machine::Cps1(crate::drivers::cps1::Cabinet::new(
+                    game,
+                    regions,
+                    [*a, *b, *c],
+                )?),
+                instance,
+            ),
+            (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
+                Machine::Frogger(frogger::Frogger::new(game, regions, *bank)?),
+                instance,
+            ),
+            _ => Err(StateError::InvalidScalar),
         }
     }
 
@@ -66,8 +78,11 @@ impl Arcade {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        let params = Parameters::new(board, dips, regions);
         let machine = match board {
+            BoardId::Cps1 => return Err(StateError::InvalidScalar),
+            BoardId::Frogger => {
+                return Self::from_game(&frogger::GAME, regions, &[dips], kept, instance);
+            }
             BoardId::TestBoard => {
                 if !test_board::DIPS.accepts(dips) {
                     return Err(StateError::InvalidScalar);
@@ -76,10 +91,20 @@ impl Arcade {
                     Some(bytes) => bytes.try_into().map_err(|_| StateError::InvalidScalar)?,
                     None => [0; test_board::NVRAM_LEN],
                 };
+                let params = Parameters::new(
+                    test_board::GAME.driver,
+                    &[dips],
+                    regions,
+                    crate::state::DriverConfig::Test,
+                );
                 Machine::TestBoard(test_board::TestBoard::new(params, nvram))
             }
         };
-        let identity = machine.identity();
+        Self::start(machine, instance)
+    }
+    fn start(machine: Machine, instance: NonZeroU64) -> Result<System<Self>, StateError> {
+        let params = *machine.params();
+        let identity = params.identity();
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::arcade(0));
         Ok(System::from_synced(synced))

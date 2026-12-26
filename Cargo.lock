@@ -3926,8 +3926,10 @@ name = "top-gfx-sdl"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "glslang",
  "sdl3",
  "sdl3-sys",
+ "spirv-cross2",
  "top-gfx",
  "top-ui",
 ]
@@ -4257,6 +4259,8 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "top-arcade",
+ "top-arcade-cps1",
+ "top-arcade-frogger",
  "top-core",
  "top-state",
  "top-time",
@@ -4330,6 +4334,18 @@ dependencies = [
  "top-time",
  "top-vdp",
  "top-z80",
+]
+
+[[package]]
+name = "top-machine-cps-changer"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-arcade",
+ "top-arcade-cps1",
+ "top-core",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -5127,6 +5143,7 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-content",
+ "top-families",
  "top-gfx",
  "top-host-api",
  "top-io",
@@ -5429,6 +5446,7 @@ dependencies = [
  "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",
+ "top-machine-cps-changer",
  "top-machine-dc",
  "top-machine-gamecom",
  "top-machine-intv",

@@ -816,12 +816,15 @@ impl Vdp {
         })
     }
 
+    pub(super) fn stable_mode4(&self, height: u16) -> bool {
+        self.state.legacy.mode == Mode::Mode4
+            && stable_mode4(self.mode4_bits(), height, self.config)
+    }
+
     pub(super) fn step_picture(&mut self, line: u16, dot: u16, slot: Option<u16>, height: u16) {
         let lines = self.config.lines_per_field();
-        let pal = self.config.pal;
         let next_line = if line + 1 == lines { 0 } else { line + 1 };
-        let mode4 = self.state.legacy.mode == Mode::Mode4
-            && stable_mode4(self.mode4_bits(), height, self.config);
+        let mode4 = self.stable_mode4(height);
         let registers = &self.state.registers;
         let picture = &mut self.state.picture;
 
@@ -845,6 +848,15 @@ impl Vdp {
             picture.overflow = None;
             return;
         }
+        self.step_mode4(line, dot, slot, height);
+    }
+
+    pub(super) fn step_mode4(&mut self, line: u16, dot: u16, slot: Option<u16>, height: u16) {
+        let lines = self.config.lines_per_field();
+        let pal = self.config.pal;
+        let next_line = if line + 1 == lines { 0 } else { line + 1 };
+        let registers = &self.state.registers;
+        let picture = &mut self.state.picture;
         if let Some(slot) = slot {
             let vram = self.vram.bytes();
             match slot {
@@ -921,11 +933,14 @@ impl Vdp {
     }
 
     pub(super) fn video_signal(&self, line: u16, x: u16, height: u16) -> VideoSignal {
-        let registers = &self.state.registers;
-        if !stable_mode4(self.mode4_bits(), height, self.config) {
+        if !self.stable_mode4(height) {
             return VideoSignal::Blank;
         }
-        let backdrop = backdrop_index(registers);
+        self.mode4_signal(line, x, height)
+    }
+
+    pub(super) fn mode4_signal(&self, line: u16, x: u16, height: u16) -> VideoSignal {
+        let backdrop = backdrop_index(&self.state.registers);
         let blank = vertical_blank(height, self.config.pal);
         if line < height {
             if !self.display_at(x) {

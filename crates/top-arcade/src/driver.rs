@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 #[repr(u16)]
 pub enum BoardId {
     TestBoard = 1,
+    Cps1 = 2,
+    Frogger = 3,
 }
 
 impl BoardId {
@@ -15,6 +17,8 @@ impl BoardId {
     pub const fn key(self) -> &'static str {
         match self {
             Self::TestBoard => "test_board",
+            Self::Cps1 => "cps1",
+            Self::Frogger => "frogger",
         }
     }
 }

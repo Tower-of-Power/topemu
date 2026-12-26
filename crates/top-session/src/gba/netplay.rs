@@ -4,8 +4,9 @@
 
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 
+use sha2::{Digest, Sha256};
 use top_core::gba::{GbaCut, GbaExt, GbaInput, InputError, cart::RtcSeed};
-use top_host_api::{FrameRef, PcmBatch, StateContext, StateError};
+use top_host_api::{CoreSession, FrameRef, PcmBatch, StateContext, StateError};
 
 use crate::IntegrityClaim;
 
@@ -13,7 +14,25 @@ use super::{
     GbaCheckpoint, GbaFieldEvidence, GbaMovieManifest, GbaRunError, GbaSession, PCM_RATE, Picture,
 };
 
-pub type GbaPeerIdentity = GbaMovieManifest;
+pub type GbaPeerIdentity = crate::execution::PeerEvidence<GbaMovieManifest>;
+
+impl GbaSession {
+    /// Cold netplay evidence, including the actual opening cut.
+    ///
+    /// # Errors
+    /// Requires a canonical, untouched cold start with a reported schedule.
+    pub fn netplay_identity(&mut self) -> Result<GbaPeerIdentity, GbaNetplayError> {
+        if !self.movie_available() {
+            return Err(GbaNetplayError::Refused);
+        }
+        Ok(GbaPeerIdentity {
+            machine: self.movie_manifest(),
+            execution: self.execution().ok_or(GbaNetplayError::Refused)?,
+            initial_durable: Sha256::digest(self.cold.save.as_deref().unwrap_or_default()).into(),
+            initial_state: self.state_hash()?,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GbaNetplayPolicy {
@@ -106,6 +125,7 @@ struct Pending {
 /// The defining input of a field is an ordered list sampled at its opening
 /// cut. Both peers replicate the same standalone machine and input list.
 pub struct GbaNetplay {
+    opening: GbaPeerIdentity,
     session: GbaSession,
     policy: GbaNetplayPolicy,
     next: u64,
@@ -132,11 +152,7 @@ impl GbaNetplay {
         peer: &GbaPeerIdentity,
         policy: GbaNetplayPolicy,
     ) -> Result<Self, GbaNetplayError> {
-        if &session.movie_manifest() != peer {
-            return Err(GbaNetplayError::Incompatible);
-        }
-        if !session.movie_available()
-            || policy.rollback_fields == 0
+        if policy.rollback_fields == 0
             || matches!(
                 session.active_integrity_claim(),
                 Some(IntegrityClaim::Hardcore | IntegrityClaim::Verify)
@@ -144,12 +160,22 @@ impl GbaNetplay {
         {
             return Err(GbaNetplayError::Refused);
         }
+        let opening = session.netplay_identity()?;
+        let ranked = session.active_integrity_claim() == Some(IntegrityClaim::Ranked);
+        opening
+            .check(Some(peer), ranked)
+            .map_err(|error| match error {
+                StateError::Incompatible => GbaNetplayError::Incompatible,
+                StateError::Refused => GbaNetplayError::Refused,
+                other => GbaNetplayError::State(other),
+            })?;
         session.set_run_ahead(None);
         session.disable_rewind();
         session.saves_detached = true;
         let confirmed_state = session.save_bytes(StateContext::Netplay)?;
         let confirmed_cut = session.cut();
         Ok(Self {
+            opening,
             session,
             policy,
             next: 0,
@@ -165,7 +191,7 @@ impl GbaNetplay {
 
     #[must_use]
     pub fn peer_identity(&self) -> GbaPeerIdentity {
-        self.session.movie_manifest()
+        self.opening.clone()
     }
 
     #[must_use]

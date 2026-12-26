@@ -28,13 +28,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use top_host_api::{
     DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, KeySet, Time,
-    controls::{Hint, Side},
+    controls::Side,
     keys::{Cap, KeySpec, Stroke},
 };
 
 use super::super::{
-    Button, Control, ControlChange, HOST_BUTTONS, Input, STICK_DEAD_ZONE, Sticks, TypedKey,
-    apply_change,
+    Button, Control, ControlChange, HOST_BUTTONS, Input, STICK_DEAD_ZONE, StartKeys, Sticks,
+    TypedKey, apply_change,
 };
 use super::{
     Calibrations, Controllers, Declared, DeclaredBindings, HostSource, KeyLayout, players, row_key,
@@ -726,6 +726,7 @@ impl Device {
     fn send(
         &mut self,
         cut: Time,
+        start: &mut StartKeys,
         push: &mut impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
         if self.waiting.len() > WAITING {
@@ -751,6 +752,16 @@ impl Device {
                     down,
                 },
             })?;
+            if *start == StartKeys::Waiting
+                && down != KeySet::EMPTY
+                && self
+                    .keys
+                    .keys
+                    .iter()
+                    .any(|key| key.hint.starts() && down.contains(key.code))
+            {
+                *start = StartKeys::Pressed;
+            }
         }
         self.accepted = true;
         self.out = down;
@@ -774,10 +785,10 @@ fn union(a: KeySet, b: KeySet) -> KeySet {
 
 /// The host controls of a key that the player did not bind.
 fn default_controls(key: &KeySpec, player: u8, columns: [bool; 2]) -> Vec<Control> {
-    let button = match key.hint {
-        Hint::Pad(id) => HOST_BUTTONS.get(usize::from(id)),
-        _ => None,
-    };
+    let button = key
+        .hint
+        .pad()
+        .and_then(|id| HOST_BUTTONS.get(usize::from(id)));
     columns
         .into_iter()
         .zip(key.usage)
@@ -1152,7 +1163,7 @@ impl Input {
             }
         }
         for device in &mut self.declared.keys.devices {
-            result = result.and(device.send(cut, &mut push));
+            result = result.and(device.send(cut, &mut self.start_keys, &mut push));
         }
         result
     }

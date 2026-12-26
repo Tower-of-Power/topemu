@@ -261,6 +261,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let console_rows = self.console_rows();
         status_model.console_panel = !console_rows.is_empty();
         status_model.start_buttons = start_buttons.as_deref();
+        let start_keys = status
+            .as_ref()
+            .filter(|status| status_model.keypad && !status.played_after_start_key)
+            .and_then(|status| self.start_keys(&status.ports));
+        status_model.start_keys = start_keys.as_ref();
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(
@@ -626,7 +631,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .and_then(|game| game.hosted.as_ref())
                 });
                 let empty_hosted_global = std::collections::BTreeMap::new();
-                let (native_options, active_meta) = self.options.resolve(active_system);
+                if active_system == System::Arcade && let Some(key) = self.settings_window.game() {
+                    self.options.set_cabinet(key);
+                }
+                let (native_options, active_meta) = self.options.resolve_game(
+                    active_system,
+                    self.settings_window.game(),
+                );
                 let active_options: &dyn top_host_api::OptionSet = hosted_per_game.map_or(
                     native_options,
                     |hosted| hosted as &dyn top_host_api::OptionSet,

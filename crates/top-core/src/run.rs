@@ -17,10 +17,17 @@
 //!
 //! A composition with a [`Composition::SECOND_DOMAIN`] announces boundaries on
 //! two grids. Its loop does the same steps with [`System::joint_receipts`],
-//! [`Execution::with_joint_matches`], [`JointReceipts::accept`] and
+//! [`Execution::with_joint_matches`], [`Execution::finish_joint`],
+//! [`JointReceipts::accept`] and
 //! [`MachineAccess::accept_joint_receipts`](crate::MachineAccess::accept_joint_receipts).
 //! [`run_stoppable`] serves a single reference domain, so such a composition
-//! brings its own loop.
+//! brings its own loop. For live probes the unit lends an [`ObservationBank`]
+//! with [`Execution::with_second_bank`] around the driver in each pass,
+//! including recovery. Its [`ObservationSource`] table translates local IDs
+//! to combined IDs in [`Execution::probe_second`]. Session IDs are separate.
+//! A bankless interval cannot track new interrupt acceptances. After it,
+//! handlers have no acceptance time until a new acceptance is recorded.
+//! A handler already announced retains its captured time.
 //!
 //! [`System::run_until`]: crate::System::run_until
 //! [`System::receipts`]: crate::System::receipts
@@ -34,9 +41,9 @@ use top_state::{Slot, Stateful};
 use crate::{Composition, Execution, Inspect, Rewind, RuleMatch, RunFault, StopRequest, Time};
 
 pub use crate::exec::{
-    DeviceStop, Hit, JointReceipts, JointReport, MAX_MASTERS, MAX_SECOND_MASTERS, Pass, PassReport,
-    Reason, Receipt, ReceiptUpdate, Receipts, RunMark, SecondReceiptUpdate, flatten, run_stoppable,
-    site_order, take_ties, take_ties_by,
+    DeviceStop, Hit, JointReceipts, JointReport, MAX_MASTERS, MAX_SECOND_MASTERS, ObservationBank,
+    ObservationSource, Pass, PassReport, Reason, Receipt, ReceiptUpdate, Receipts, RunMark,
+    SecondReceiptUpdate, flatten, run_stoppable, site_order, take_ties, take_ties_by,
 };
 
 /// Recovery storage for a stoppable run. Both slots must belong to the machine.

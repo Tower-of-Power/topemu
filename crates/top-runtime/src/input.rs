@@ -1293,6 +1293,15 @@ impl std::ops::DerefMut for Host {
     }
 }
 
+/// Remember short presses even when the desktop sees only the next field.
+/// A selection can take several keys before the player moves a controller.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StartKeys {
+    Waiting,
+    Pressed,
+    Played,
+}
+
 pub struct Input {
     provider: Host,
     bindings: Vec<Binding>,
@@ -1317,6 +1326,7 @@ pub struct Input {
     jaguar: jaguar::State,
     a8: a8::State,
     declared: declared::State,
+    start_keys: StartKeys,
     declares: Declares,
     /// On a bench seat without host player 1, host keyboard keys reach only
     /// quick keys that received a bench §4.3 column (ADR-0067 §8 B3).
@@ -1389,6 +1399,7 @@ impl Input {
             jaguar: jaguar::State::default(),
             a8: a8::State::default(),
             declared,
+            start_keys: StartKeys::Waiting,
             declares: Declares::Nothing,
             keyboard_quick_only: false,
         }
@@ -1518,6 +1529,10 @@ impl Input {
         self.declared.key_pickers()
     }
 
+    pub(crate) fn played_after_start_key(&self) -> bool {
+        self.start_keys == StartKeys::Played
+    }
+
     pub(crate) fn loaded(&mut self) {
         self.clear_gun_pulses();
         self.adapter_keys.clear();
@@ -1553,7 +1568,26 @@ impl Input {
         self.last_field = Some(field);
         let held = self.declared.has_keys().then(|| self.pressed.clone());
         self.provider.changes.clear();
-        let result = self.latch_layout(field, cut, devices, &mut push);
+        // A keyboard can share a machine with older pads or declared
+        // controllers. Count only a move the machine accepted after the key.
+        let mut start = self.start_keys;
+        let result = self.latch_layout(field, cut, devices, |event| {
+            let playing = start == StartKeys::Pressed
+                && match &event.kind {
+                    HostEventKind::Pad { buttons, .. } => *buttons != 0,
+                    HostEventKind::Device { path, input } => {
+                        *path != DevicePath::CONSOLE
+                            && *input != top_host_api::DeviceInput::default()
+                    }
+                    _ => false,
+                };
+            push(event)?;
+            if playing {
+                start = StartKeys::Played;
+            }
+            Ok(())
+        });
+        self.start_keys = start;
         let Some(held) = held else {
             return result;
         };

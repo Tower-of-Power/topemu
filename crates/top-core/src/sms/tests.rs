@@ -279,6 +279,42 @@ fn direct_boot_rows_and_exclusive_first_fetch() {
 }
 
 #[test]
+fn play_matches_exact_inside_memory_cycles_after_an_unaligned_reset() {
+    let mut rom = vec![];
+    write_mem(&mut rom, 0xc123, 0x55);
+    rom.extend([0xdd, 0x21, 0x23, 0xc1]); // LD IX,$C123
+    rom.extend([0xdd, 0xcb, 0, 0x06]); // RLC (IX+0)
+    read_mem(&mut rom, 0xc123, 0);
+    rom.push(0x76);
+
+    let board = SmsBoard::Sms1ExportNtsc;
+    let (mut play, mut exact) = (boot(board, &rom), boot(board, &rom));
+    let (mut fast_slot, mut slow_slot) = (play.slot(), exact.slot());
+    let mut inspect = Inspect::trace(Trace::default(), TableKind::Exact);
+    let reset = 5 * Z + 1;
+    run(&mut play, &mut Play, reset, &mut fast_slot);
+    run(&mut exact, &mut inspect, reset, &mut slow_slot);
+    for system in [&mut play, &mut exact] {
+        system
+            .submit_input(Time::md(reset), SmsInput::WarmReset)
+            .unwrap();
+    }
+
+    // Start Play from the pending reset each time, so that an earlier
+    // cut cannot prevent the cycle under test from running inline.
+    let mut saved = play.slot();
+    play.save(&mut saved).unwrap();
+    for clock in 1..=90 {
+        let cut = reset + clock * Z + 1;
+        play.load(&mut saved).unwrap();
+        run(&mut play, &mut Play, cut, &mut fast_slot);
+        run(&mut exact, &mut inspect, cut, &mut slow_slot);
+        assert_eq!(hash(&mut play), hash(&mut exact), "clock {clock}");
+    }
+    assert_eq!(play.sms_wram()[0x100], 0xaa);
+}
+
+#[test]
 fn memory_window_edges_mirrors_and_wram_gate() {
     for board in [SMS, GG] {
         let mut rom = vec![];
@@ -709,11 +745,15 @@ fn pause_same_sample_and_one_tick_later_hold_release_and_rearm() {
         };
         let mut whole = make();
         let mut split = make();
+        let mut play = make();
+        let mut play_slot = play.slot();
         let (mut whole_slot, mut split_slot) = (whole.slot(), split.slot());
         let mut expected = Inspect::trace(Trace::default(), TableKind::Fast);
         let mut actual = Inspect::trace(Trace::default(), TableKind::Exact);
         actual.steps = NonZeroU32::MIN;
         run(&mut whole, &mut expected, 15_000, &mut whole_slot);
+        run(&mut play, &mut Play, 15_000, &mut play_slot);
+        assert_eq!(hash(&mut play), hash(&mut whole));
         for at in [
             sample - 1,
             sample,
@@ -754,7 +794,7 @@ fn pause_same_sample_and_one_tick_later_hold_release_and_rearm() {
     }
 }
 
-fn write_vdp_register(rom: &mut Vec<u8>, register: u8, value: u8) {
+pub(super) fn write_vdp_register(rom: &mut Vec<u8>, register: u8, value: u8) {
     out_port(rom, 0xbf, value);
     out_port(rom, 0xbf, 0x80 | register);
 }
@@ -842,6 +882,31 @@ fn sms_positional_refuses_pre_gg_behaviour_epoch_atomically() {
     assert_eq!(hash(&mut target), before);
 }
 
+fn raster_irq_program(board: SmsBoard, line_irq: bool) -> Vec<u8> {
+    let mut rom = irq_program_prefix();
+    out_port(&mut rom, 0xbf, 0x00);
+    out_port(&mut rom, 0xbf, 0x7f);
+    out_port(&mut rom, 0xbe, 0xd0); // Terminate the SAT before evaluation starts.
+    if board.is_gg() {
+        write_vdp_register(&mut rom, 5, 0x7e); // Point the GG SAT at the terminator.
+        write_vdp_register(&mut rom, 10, 0xbd); // Reloaded at line 1, underflows at line 191.
+        wait_tstates(&mut rom, 2 * 228 - 10 - 54 - 72);
+        rom.extend([0xdb, 0xbf]); // Clear the line-1 request before enabling IRQs.
+        write_vdp_register(&mut rom, 0, 0x16);
+        write_vdp_register(&mut rom, 1, 0xa0);
+    } else if line_irq {
+        write_vdp_register(&mut rom, 1, 0x80); // Frame pending stays hidden from INT.
+        write_vdp_register(&mut rom, 10, 0); // Reloads during blanking.
+        // Clear any pending frame in blanking before enabling Z80 interrupts.
+        wait_tstates(&mut rom, 193 * 228 - 10 - 72 - 54);
+        rom.extend([0xdb, 0xbf]);
+    } else {
+        write_vdp_register(&mut rom, 0, 0x26); // Line IRQ disabled.
+    }
+    rom.extend([0xed, 0x56, 0xfb, 0x76]); // IM 1; EI; HALT.
+    rom
+}
+
 // Exercise cuts around assertion and acknowledgment for separate SMS IRQ
 // edges and the coincident GG frame and line edge.
 #[test]
@@ -857,30 +922,7 @@ fn sms_raster_line_and_frame_irq_edges_replay_at_exclusive_cuts() {
             0x1f,
         ),
     ] {
-        let mut rom = irq_program_prefix();
-        out_port(&mut rom, 0xbf, 0x00);
-        out_port(&mut rom, 0xbf, 0x7f);
-        out_port(&mut rom, 0xbe, 0xd0); // Terminate the SAT before evaluation starts.
-        if board.is_gg() {
-            write_vdp_register(&mut rom, 5, 0x7e); // Point the GG SAT at the terminator.
-            write_vdp_register(&mut rom, 10, 0xbd); // Reloaded at line 1, underflows at line 191.
-            wait_tstates(&mut rom, 2 * 228 - 10 - 54 - 72);
-            rom.extend([0xdb, 0xbf]); // Clear the line-1 request before enabling IRQs.
-            write_vdp_register(&mut rom, 0, 0x16);
-            write_vdp_register(&mut rom, 1, 0xa0);
-        } else if line_irq {
-            write_vdp_register(&mut rom, 1, 0x80); // Frame pending stays hidden from INT.
-            write_vdp_register(&mut rom, 10, 0); // Reloads during blanking.
-        } else {
-            write_vdp_register(&mut rom, 0, 0x26); // Line IRQ disabled.
-        }
-        // If a frame is already pending when the line IRQ comes, clear it in
-        // blanking before enabling Z80 interrupts and entering HALT.
-        if line_irq && !board.is_gg() {
-            wait_tstates(&mut rom, 193 * 228 - 10 - 72 - 54);
-            rom.extend([0xdb, 0xbf]);
-        }
-        rom.extend([0xed, 0x56, 0xfb, 0x76]); // IM 1; EI; HALT.
+        let rom = raster_irq_program(board, line_irq);
         let end = assert_at + 60 * Z;
         let mut whole = boot(board, &rom);
         let mut recovery = whole.slot();
@@ -899,18 +941,17 @@ fn sms_raster_line_and_frame_irq_edges_replay_at_exclusive_cuts() {
 
         let mut split = boot(board, &rom);
         let mut recovery = split.slot();
+        let mut play = boot(board, &rom);
+        let mut play_slot = play.slot();
         let mut saved_assertion = split.slot();
         let mut saved_clear = split.slot();
         let mut actual = Inspect::trace(Trace::default(), TableKind::Exact);
         let mut assertion_mark = 0;
-        for at in [
-            assert_at - 1,
-            assert_at,
-            assert_at + 1,
-            cleared - 1,
-            cleared,
-        ] {
+        let rise = [assert_at - 1, assert_at, assert_at + 1];
+        for at in rise.into_iter().chain([cleared - 1, cleared]) {
             run(&mut split, &mut actual, at, &mut recovery);
+            run(&mut play, &mut Play, at, &mut play_slot);
+            assert_eq!(hash(&mut play), hash(&mut split), "{board:?} at {at}");
             assert_eq!(split.machine().bus.irq.level, u8::from(at > assert_at));
             if at == assert_at + 1 {
                 assert_eq!(
@@ -934,6 +975,8 @@ fn sms_raster_line_and_frame_irq_edges_replay_at_exclusive_cuts() {
         split.save(&mut saved_clear).unwrap();
         let clear_mark = actual.obs.mark();
         run(&mut split, &mut actual, cleared + 1, &mut recovery);
+        run(&mut play, &mut Play, cleared + 1, &mut play_slot);
+        assert_eq!(hash(&mut play), hash(&mut split));
         assert_eq!(split.machine().bus.irq.level, 0);
         run(&mut split, &mut actual, end, &mut recovery);
         assert_eq!(actual.obs.0, expected.obs.0);
@@ -971,6 +1014,11 @@ fn coincident_status_read_samples_then_clears_and_restores_in_flight() {
     let end = effect + 20 * Z;
     run(&mut whole, &mut expected, end, &mut whole_slot);
     assert_eq!(whole.sms_wram()[0x100], 0x9f);
+
+    let mut play = boot(SMS, &rom);
+    let mut play_slot = play.slot();
+    run(&mut play, &mut Play, end, &mut play_slot);
+    assert_eq!(hash(&mut play), hash(&mut whole));
 
     let mut split = boot(SMS, &rom);
     let mut slot = split.slot();
@@ -1513,6 +1561,8 @@ fn segascope_program_writes_shutter_and_wram() {
                 &mut recovery,
             );
             assert_eq!(m.sms_shutter_eye(), (!board.is_gg()).then_some(eye));
+            // The first pixel preceded even the first write.
+            assert_eq!(m.sms_picture_eye(), None);
         }
         assert_eq!(&m.sms_wram()[0x1ff8..0x1ffc], &[1, 2, 3, 5]);
         let mut tools = m.sms_file_tools().unwrap();

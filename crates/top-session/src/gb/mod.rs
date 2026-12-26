@@ -358,6 +358,7 @@ impl GbSession {
             self.run_ahead.is_some(),
             self.clock.entered() && claim != IntegrityClaim::Verify,
         )?;
+        crate::execution::check_session(self, claim)?;
         self.debug.apu = crate::debug::gb_apu::ApuMonitor::default();
         self.gate.enter(claim);
         Ok(())

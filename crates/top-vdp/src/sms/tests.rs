@@ -19,6 +19,24 @@ fn service(vdp: &mut Vdp) {
     advance_before(vdp, vdp.next_deadline() + 32 * 30);
 }
 
+#[test]
+fn irq_check_advances_after_each_coincident_dot() {
+    let mut vdp = Vdp::new();
+    for dot in 0..342 {
+        let at = dot * DOT_TICKS;
+        // The board processes the dot before giving the CPU its bound.
+        vdp.advance_dot();
+        let next = vdp.next_irq_check();
+        assert!(next > at);
+        let expected = match dot {
+            0..=315 => 316,
+            316 | 317 => dot + 1,
+            _ => 342 + 316,
+        };
+        assert_eq!(next, expected * DOT_TICKS);
+    }
+}
+
 // Runs cut at uneven bounds, with port writes between them, must leave the
 // same samples, /INT edges, H latch, memories and scalars as single dots.
 #[test]

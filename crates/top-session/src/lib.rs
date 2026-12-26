@@ -21,6 +21,10 @@ pub use a8::{
     a8_pal_colour,
 };
 mod achievements;
+pub mod cps_changer;
+mod set_output;
+mod set_state;
+pub use cps_changer::CpsChangerSession;
 pub mod arcade;
 pub use arcade::ArcadeSession;
 mod atari_picture;
@@ -695,6 +699,7 @@ impl Surface {
     }
 }
 
+pub mod execution;
 pub use top_host_api::IntegrityClaim;
 
 // Mutation paths check the gate at dispatch, including handles acquired

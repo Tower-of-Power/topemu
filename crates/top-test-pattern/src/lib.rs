@@ -54,6 +54,7 @@ pub const SCHEMA: u64 = u64::from_be_bytes(*b"FIELDS64");
 /// big-endian field counter in read-only RAM. A field rule uses the
 /// completed-field count: a rule for 1 stops at the end of the first frame.
 pub struct TestPatternSession {
+    execution: Option<top_host_api::ExecutionReport>,
     info: CoreInfo,
     pixels: [u8; (PITCH * HEIGHT) as usize],
     pcm: [[i16; 2]; SAMPLES],
@@ -70,6 +71,7 @@ impl TestPatternSession {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            execution: Some(top_host_api::ExecutionReport::EXACT),
             info: CoreInfo {
                 name: "Test pattern".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -87,6 +89,13 @@ impl TestPatternSession {
             step: None,
             next_rule_id: 1,
         }
+    }
+
+    /// Supply synthetic host evidence without changing the pattern or its state.
+    #[must_use]
+    pub fn with_execution(mut self, report: Option<top_host_api::ExecutionReport>) -> Self {
+        self.execution = report;
+        self
     }
 
     /// A hash of the whole state, which is the field counter (FNV-1a).
@@ -198,6 +207,10 @@ impl Default for TestPatternSession {
 }
 
 impl CoreSession for TestPatternSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        self.execution.clone()
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

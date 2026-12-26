@@ -38,6 +38,10 @@ pub struct N64;
 pub struct FastPaths {
     /// Use the RSP's 32-bit lanes for the supported vector multiplies.
     pub rsp_multiplies: bool,
+    /// Group consecutive parts of the same processor up to its next peer.
+    pub processor_turns: bool,
+    /// Reuse decoded VR4300 instruction cache lines.
+    pub decoded_blocks: bool,
 }
 
 /// Why the machine did not take what the host asked for. Nothing changed.
@@ -99,7 +103,7 @@ impl N64 {
         instance: NonZeroU64,
     ) -> Result<System<Self>, LaunchError> {
         let mut machine = Machine::new_with_pak_banks(launch, pak_banks)?;
-        machine.board.signal.program.fast_multiplies = paths.rsp_multiplies;
+        machine.set_fast_paths(paths);
         Self::start(machine, instance)
     }
 
@@ -113,7 +117,7 @@ impl N64 {
     ) -> Result<System<Self>, LaunchError> {
         let before = system.machine();
         let mut machine = Machine::new_with_pak_banks(before.launch(), before.pak_banks())?;
-        machine.board.signal.program.fast_multiplies = before.board.signal.program.fast_multiplies;
+        machine.set_fast_paths(before.fast_paths());
         machine.keep_plugs(before).map_err(LaunchError::State)?;
         Self::start(machine, instance)
     }
@@ -133,6 +137,8 @@ struct Pass<'a, 'x, X: Exec, S> {
 }
 
 impl<X: Exec, S: FrameSink> Caller for Pass<'_, '_, X, S> {
+    const GROUP_PARTS: bool = !X::OBSERVED && !X::STEPPED;
+
     fn each(&mut self, machine: &mut Machine, unit: Unit, tick: u64, parts: u64) {
         match unit {
             Unit::Processor => {
@@ -202,6 +208,24 @@ impl MachineOwner for N64 {
 }
 
 impl Machine {
+    fn set_fast_paths(&mut self, paths: FastPaths) {
+        self.board.signal.program.fast_multiplies = paths.rsp_multiplies;
+        self.processor_turns = paths.processor_turns;
+        self.decoded_blocks = paths
+            .decoded_blocks
+            .then(top_vr4300::DecodedBlocks::default);
+    }
+
+    /// The paths selected at power-on, independent of the loaded state.
+    #[must_use]
+    pub const fn fast_paths(&self) -> FastPaths {
+        FastPaths {
+            rsp_multiplies: self.board.signal.program.fast_multiplies,
+            processor_turns: self.processor_turns,
+            decoded_blocks: self.decoded_blocks.is_some(),
+        }
+    }
+
     /// The one static table of this board.
     #[must_use]
     pub const fn resource_table() -> &'static ResourceTable {
