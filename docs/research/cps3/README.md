@@ -50,7 +50,7 @@ The motherboard connects work DRAM to the DL-2829 CCU. DL-2729 is the PPU,
 DL-2929 the I/O controller, DL-3329 the sound unit with separate SS SRAM,
 DL-3429 the DMA/bus controller and DL-3529 the SIMM selector. SS foreground
 generation in the sound unit is a hypothesis. The board has seven SIMM
-connectors. The six games use at most six [D 209–223].
+connectors. Position 7 is empty for all six games [D 209–223].
 
 **Documented** [D 161–188, 190–196, 858–860, 2172–2177, 2384–2388].
 The reference represents cartridge key material by two 32-bit quantities.
@@ -90,13 +90,17 @@ SCSI clock need confirmation (U-5681, U-5684, U-5700).
 *2nd Impact* selects 4:3 or 16:9 in the operator game settings. At PPU
 base 040C0000, words +60/62/64/66 give H sync end, blank end, screen end
 and total end. +70/72/74/76 are their vertical counterparts. Reported
-decimal values are 42/111/495/454 and 35/118/613/454, with 3/21/245/262
-vertically in both modes. The sync and total counters use a different
-scale from the active width. +80 bits 2..0 read as mode codes in the notes
-(3 and 5). Bits 3 and 4 may select flips.
+decimal values are 42/111/495/454 (standard) and 35/118/613/454 (wide),
+with 3/21/245/262 vertically in both modes. [D 548–551, 2487] specifies
+different total encodings. Horizontal counts are 454 + 1 = 455 per
+line and vertical lines are 262 + 2 = 264 per frame. The sync and
+total counters use a different scale from the active width. +80 bits
+2..0 select modes 3 and 5 in the notes. Bits 3 and 4 may select flips.
 
-**Inferred**. Subtracting blank end from screen end gives **384 × 224**
-and **495 × 224**. The measurement note calls the second mode **496 × 224**.
+**Inferred** [D 507–519, 1086–1098, 2490–2497]. The active intervals
+are 495 − 111 = 384 and 613 − 118 = 495, both 245 − 21 = 224 lines high.
+That gives **384 × 224** and **495 × 224** by subtraction. The
+measurement note calls the second mode **496 × 224**.
 Preserve the programmed interval, the nominal wide output and the aspect
 ratio as distinct quantities. There is no evidence here for stretching the
 standard picture or rounding every wide line to 683 clocks (U-5690).

@@ -15,7 +15,7 @@
 | # | Decision | Reason |
 |---|---|---|
 | D1 | Add one driver under [ADR-0075](../../adr/0075-arcade-family.md). | The same board runs disc and preinstalled profiles. |
-| D2 | Start with `sfiii3n`, then `sfiii3`. | All six SIMM positions, the same nominal game revision and two independent boot paths. |
+| D2 | Start with `sfiii3n`, then `sfiii3`. | Both use six SIMMs and revision 990608, with distinct Japan NoCD and Europe CD cartridges [D 4416–4419](README.md#references). |
 | D3 | Keep cartridge, installation source and writable chips separate. | A disc check can still occur after a successful install. NoCD still needs its own cartridge. |
 | D4 | Reuse the folded SH7604 with board-specific timing and pin configuration. | The existing peripherals cover the comparison model. Exact SCU equivalence remains open. |
 | D5 | Schedule on an Arcade grid of 175,000,000 ticks/s. | Seven ticks per CPU cycle preserves the internal scale. Save fractional phases for every asynchronous device. |
@@ -86,7 +86,9 @@ Reuse the Arcade runtime, language files and library entry.
    video crystal. Count 2,730 crystal periods per line, 264 lines per frame
    and 1,152 periods per nominal sample. Carry remainders across frames,
    including a half-dot phase in wide mode. Advance the 10 MHz controller
-   and 16,934,400 Hz target on their own accumulators. Compare deadlines
+   and target on their own accumulators. The [drive library clock](../../../crates/top-scsi-cdrom/src/lib.rs#L116-L119)
+   is 16,934,400 Hz (384 × 44,100). Physical drive timing remains
+   provisional under U-5684. Compare deadlines
    before rounding. Record tie order in tests and revisit it with U-5691.
 4. **Assembly.** [The initial machine](../../../crates/top-machine-arcade/src/run.rs#L21-L68)
    has a single kernel master, one optional battery slice and no disc.
@@ -129,9 +131,11 @@ old synthetic identity unchanged.
   256 KiB colour, 32 KiB SS, CPU cache and CD buffer. Retain any pixels
   already committed in a partial field that future RAM cannot reproduce.
   Rebuild decoded tiles and host hunk caches. Stamp all writes, DMA included.
-- Propose content-owned settings (`cps3-eeprom`, raw 128 bytes) and
-  optional cartridge FRAM (`cps3-fram`, raw 512 bytes) as `Durable`.
-  Bind settings to the selected set medium, FRAM to its cartridge role.
+- Store both small memories as `Durable`. Under ADR-0070 S2 the motherboard
+  93C46 (`cps3-eeprom`, raw 128 bytes) is console-owned. Key it by the
+  CPS-3 cabinet model. Optional FRAM (`cps3-fram`, raw 512 bytes) is
+  content-owned and follows the cartridge role. Test a cartridge swap
+  before guest writes and verify only the FRAM image changes with it.
   Confirm the actual Arcade roles before freezing keys. No firmware writes.
 - **NoCD** has 44, 52, 64 or 80 MiB of supplied flash. Use `MediaBacked`
   blocks over validated chip bases. Declare one content-owned family
@@ -152,7 +156,9 @@ old synthetic identity unchanged.
   generation checks and detach-on-restore. Sealed sessions never write.
   Measure the working set, including the immutable base plus up to 80 MiB
   of mutable bytes, padded snapshot lengths and an install dirtying every
-  page. Avoid copying flash per field. For history, report the ADR-0071
+  page. Avoid copying flash per field. Under ADR-0071 §5.4 leave rewind
+  off by default above 4 MiB until the measurement passes, then default
+  to ten seconds. Respect an explicit player setting. Report the ADR-0071
   §5.5 row on x86-64 and ARM64 over at least 1,200 play fields. Require
   p99 capture ≤5% of a field and ≥5 seconds in 512 MiB.
 

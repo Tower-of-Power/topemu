@@ -24,7 +24,10 @@ See the [CPS-3 source key](../research/cps3/README.md#references).
 
 ## How it could be settled
 
-Sweep list writes and transfer sizes across blanking. Compare busy bits, RAM strobes, IRL and acknowledges for single and simultaneous operations. Look for an independent line compare and qualify the role of +8E.
+Sweep list writes and transfer sizes across blanking. Compare busy bits,
+RAM strobes, IRL and acknowledges for single and simultaneous operations.
+Look for an independent line compare and trace initial writes to +84 and
++8E against transfer enable and interrupt changes.
 
 ## Current implementation choice
 
