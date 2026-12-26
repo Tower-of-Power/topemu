@@ -4,12 +4,11 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use top_host_api::DevicePath;
 use top_runtime::{
     Clock as _, MonotonicClock,
     gba_sensors::{GbaSensorSample, HostMotion},
     input::{
-        Button, Control, ControlChange, InputChange, InputProvider, InputStamp, Sticks,
+        Button, Control, ControlChange, DevicePath, InputChange, InputProvider, InputStamp, Sticks,
         TrackballInput, Triggers, TypingTarget,
     },
 };

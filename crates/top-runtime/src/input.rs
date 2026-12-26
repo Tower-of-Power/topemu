@@ -40,8 +40,8 @@ pub use rumble::{HostRumble, scaled as scaled_rumble};
 pub use typing::{ESCAPE_USAGE, TypingKeys, TypingTarget, has_non_quick_keys, is_system_key};
 
 use serde::{Deserialize, Serialize};
+pub use top_host_api::{DevicePath, GunInput, TrackballInput, keyboard::saturn_code};
 use top_host_api::{EventError, HostEvent, HostEventKind, Time};
-pub use top_host_api::{GunInput, TrackballInput, keyboard::saturn_code};
 
 /// Joypad bit positions in the host contract. The MD session maps Y/B/A
 /// to A/B/C, L/X/R to X/Y/Z, and Select to Mode.
