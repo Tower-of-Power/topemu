@@ -83,7 +83,7 @@ pub(crate) const RESERVATION: u32 = 32;
 
 /// Input levels and pending requests sampled at instruction boundaries
 /// (crate header, note 7).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent pins and latches"
