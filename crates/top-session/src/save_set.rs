@@ -365,15 +365,20 @@ impl SaveSet {
     /// bytes. A [`Lineage::Foreign`] one with other bytes than the last
     /// confirmed ones detaches it.
     pub fn restored(&mut self, id: SaveId, image: &[u8], lineage: Lineage) {
-        if lineage == Lineage::Retained {
-            return;
+        if lineage == Lineage::Foreign {
+            self.restored_with_clock(id, image, false);
         }
+    }
+
+    /// A foreign load can also change the clock beside the memory. In
+    /// either case preserve the last authorized image and pending writes.
+    pub(crate) fn restored_with_clock(&mut self, id: SaveId, image: &[u8], clock_changed: bool) {
         let sealed = self.sealed;
         let Some(medium) = self.get_mut(id) else {
             debug_assert!(false, "{id:?} is not in the set");
             return;
         };
-        if medium.image() == image {
+        if !clock_changed && medium.image() == image {
             return;
         }
         if let Some((_, own)) = &mut medium.detached {

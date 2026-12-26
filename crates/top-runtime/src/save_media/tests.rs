@@ -302,6 +302,44 @@ fn a_write_that_failed_after_the_rename_is_not_taken_for_a_foreign_one() {
 }
 
 #[test]
+fn a_clock_retry_keeps_its_pair_and_commit_drains_the_next_confirmed_image() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let pairs = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&pairs);
+    let mut fail = true;
+    let mut media = session
+        .store
+        .take()
+        .unwrap()
+        .start_with(Box::new(move |path, bytes| {
+            if path.extension().unwrap() == "rtc" {
+                if std::mem::take(&mut fail) {
+                    return Err(io::Error::other("clock write failed"));
+                }
+                let memory = fs::read(path.with_extension("sav"))?;
+                seen.lock().unwrap().push((memory, bytes.to_vec()));
+            }
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    session.set.confirm(FLASH, &[1; 4]);
+    session.clock = Some(vec![10]);
+    assert!(media.commit(Duration::ZERO, &mut session).is_err());
+    session.set.confirm(FLASH, &[2; 4]);
+    session.clock = Some(vec![20]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(session.set.waiting().count(), 0);
+    media.close(&mut session).unwrap();
+    assert_eq!(
+        *pairs.lock().unwrap(),
+        [(vec![1; 4], vec![10]), (vec![2; 4], vec![20])]
+    );
+    assert_eq!(read(&dir.0, "b.sav"), [2; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [20]);
+}
+
+#[test]
 fn the_clock_part_follows_the_memory_and_goes_at_a_commit() {
     let dir = Scratch::new();
     let mut session = start(&dir.0);

@@ -431,6 +431,7 @@ impl SaveStore {
             replies,
             join,
             clocks,
+            pending_clocks: BTreeMap::new(),
             units,
             under_way: BTreeSet::new(),
             waits: BTreeMap::new(),
@@ -577,6 +578,9 @@ pub(crate) struct SaveMedia {
     join: thread::JoinHandle<()>,
     /// The media with a clock part in a file of its own.
     clocks: Vec<SaveKey>,
+    /// The clock decision belongs to the numbered memory offer, even if a
+    /// retry falls on another cut or after a state load (ADR-0070 C5).
+    pending_clocks: BTreeMap<SaveKey, (u64, Option<Vec<u8>>)>,
     /// The units whose files are open.
     units: BTreeSet<UnitTag>,
     /// Writes, and files that close.
@@ -751,22 +755,34 @@ impl SaveMedia {
             let _ = self.receive(session, now)?;
         }
         self.waits.clear();
-        for Waiting { key, .. } in waiting(session) {
-            self.offer(session, key)?;
-        }
-        for key in self.clocks.clone() {
-            let attached = session
-                .saves()
-                .is_some_and(|set| set.image(key).is_some() && set.detached(key).is_none());
-            if attached && !self.under_way.contains(&key) {
-                self.send_clock(session, key)?;
+        let mut clocks = self.clocks.clone();
+        loop {
+            let mut retried = Vec::new();
+            for Waiting { key, .. } in waiting(session) {
+                if self.offer(session, key)? {
+                    retried.push(key);
+                }
             }
+            for key in clocks {
+                let attached = session
+                    .saves()
+                    .is_some_and(|set| set.image(key).is_some() && set.detached(key).is_none());
+                if attached && !self.under_way.contains(&key) {
+                    self.send_clock(session, key)?;
+                }
+            }
+            if self.under_way.is_empty() {
+                return Ok(());
+            }
+            let mut result = Ok(());
+            while !self.under_way.is_empty() {
+                result = result.and(self.receive(session, now)?);
+            }
+            result?;
+            // A successful retry can uncover a newer confirmed image. Even
+            // if only time advanced, an attached clock is due at commit.
+            clocks = retried;
         }
-        let mut result = Ok(());
-        while !self.under_way.is_empty() {
-            result = result.and(self.receive(session, now)?);
-        }
-        result
     }
 
     /// Stops the thread. The writes under way are finished and answered. What
@@ -785,18 +801,31 @@ impl SaveMedia {
         result.and(joined)
     }
 
-    fn offer(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<()> {
+    /// Returns whether the job retries a clock from an earlier cut.
+    fn offer(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<bool> {
         let Some(offer) = session.saves().and_then(|set| set.offer(key)) else {
-            return Ok(());
+            return Ok(false);
         };
-        let clock = self.clock(session, offer.key);
+        let (clock, retry) = if let Some((write, clock)) = self.pending_clocks.get(&key)
+            && *write == offer.write
+        {
+            (clock.clone(), true)
+        } else if self.clocks.contains(&key) {
+            let clock = self.clock(session, key);
+            self.pending_clocks
+                .insert(key, (offer.write, clock.clone()));
+            (clock, false)
+        } else {
+            (None, false)
+        };
         self.send(Job {
             key: offer.key,
             write: Some(offer.write),
             memory: Some(offer.image),
             clock,
             keep: offer.keep,
-        })
+        })?;
+        Ok(retry)
     }
 
     fn send_clock(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<()> {
@@ -857,6 +886,7 @@ impl SaveMedia {
         match result {
             Ok(why) => {
                 self.failed.remove(&key);
+                self.pending_clocks.remove(&key);
                 if let Some(set) = set {
                     if let Some(why) = why {
                         set.detach(key, why);

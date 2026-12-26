@@ -13,7 +13,7 @@ use std::{io, num::NonZeroU64};
 use top_core::pippin::{DiscSet, Kept, Launch, Model, PippinExt};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, SaveDecl, SaveId, Time,
-    clock::{self, CivilTime, ClockBase, ClockChoice, ClockDecl, ClockKind, ClockOrigin},
+    clock::{self, CivilTime, ClockChoice, ClockDecl, ClockKind, ClockOrigin, ClockSource},
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
@@ -147,7 +147,6 @@ fn read_clock(bytes: &[u8]) -> io::Result<(u32, Option<u64>)> {
 pub struct Console {
     session: PippinSession,
     files: Option<SaveStore>,
-    base: Option<ClockBase>,
     origin: ClockOrigin,
 }
 
@@ -208,26 +207,14 @@ impl Console {
                 session.saves().detach(id, why);
             }
         }
-        let base = utc.map(|utc| ClockBase::new(utc, session.cut(), 0));
+        if let Some(utc) = utc {
+            session.follow_clock(utc);
+        }
         Ok(Self {
             session,
             files,
-            base,
             origin,
         })
-    }
-
-    /// Apply ADR-0069 K3 only at confirmed cuts.
-    fn follow(&mut self, utc: u64) -> Option<(u32, u64)> {
-        let base = self.base.as_mut()?;
-        let (cut, seconds, writes, foreign) = self.session.confirmed_clock();
-        if foreign {
-            *base = ClockBase::new(utc, cut, writes);
-        } else {
-            base.follow(utc, cut, writes);
-        }
-        let stamp = base.stamp(utc, cut, PippinSession::ticks_per_second());
-        Some((seconds, stamp))
     }
 }
 
@@ -270,8 +257,8 @@ impl RuntimeSession for Console {
     }
 
     fn finish_field(&mut self) {
-        if self.base.is_some() {
-            self.follow(crate::save_media::utc());
+        if self.origin.source != ClockSource::Fixed {
+            self.session.follow_clock(crate::save_media::utc());
         }
     }
 
@@ -279,7 +266,7 @@ impl RuntimeSession for Console {
         if id != PARAMETER_RAM {
             return None;
         }
-        let (seconds, stamp) = self.follow(utc)?;
+        let (seconds, stamp) = self.session.clock_for_save(utc)?;
         let mut bytes = seconds.to_be_bytes().to_vec();
         bytes.extend(stamp.to_be_bytes());
         Some(bytes)
@@ -298,6 +285,8 @@ impl RuntimeSession for Console {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, time::Duration};
+
     use super::*;
     use crate::{
         family::{check_ports, check_saves},
@@ -305,7 +294,26 @@ mod tests {
         tests::Scratch,
     };
     use top_core::pippin::ROM_BYTES;
-    use top_host_api::clock::HostInstant;
+    use top_host_api::{StateContext, clock::HostInstant};
+
+    const HOST: ClockChoice = ClockChoice::Host(HostInstant {
+        utc: 15,
+        offset_seconds: 0,
+    });
+
+    fn foreign_state(parameters: [u8; 256], seconds: u32) -> Vec<u8> {
+        let kept = Kept {
+            parameters,
+            seconds,
+        };
+        let mut launch = Launch::new(Model::Atmark, vec![0; ROM_BYTES].into(), CivilTime::MIN);
+        launch.kept = Some(&kept);
+        launch.away = Some(0);
+        PippinSession::boot(launch, NonZeroU64::MIN, SaveSet::sealed())
+            .unwrap()
+            .save_bytes(StateContext::File)
+            .unwrap()
+    }
 
     fn start(dir: &Scratch, choice: ClockChoice) -> io::Result<Console> {
         Console::open(
@@ -318,9 +326,7 @@ mod tests {
 
     fn close(mut console: Console) {
         let mut writer = SaveMedia::take(&mut console).unwrap().unwrap();
-        writer
-            .commit(std::time::Duration::ZERO, &mut console)
-            .unwrap();
+        writer.commit(Duration::ZERO, &mut console).unwrap();
         writer.close(&mut console).unwrap();
     }
 
@@ -347,32 +353,28 @@ mod tests {
         close(console);
         let rom = dir.0.join("pippin-flash-atmark.sav");
         let ram = dir.0.join("pippin-parameter-ram-atmark.sav");
-        assert_eq!(std::fs::read(&rom).unwrap(), flash);
-        assert_eq!(std::fs::read(&ram).unwrap(), parameters);
+        assert_eq!(fs::read(&rom).unwrap(), flash);
+        assert_eq!(fs::read(&ram).unwrap(), parameters);
         assert!(!ram.with_extension("rtc").exists());
         let next = start(&dir, fixed).unwrap();
         let system = next.session.system();
         assert_eq!(system.pippin_flash().bytes(), flash);
         assert_eq!(system.pippin_kept().parameters, parameters);
         close(next);
-        std::fs::write(&rom, [0; 8]).unwrap();
+        fs::write(&rom, [0; 8]).unwrap();
         assert_eq!(
             start(&dir, fixed).err().unwrap().kind(),
             io::ErrorKind::InvalidData
         );
-        assert_eq!(std::fs::read(rom).unwrap(), [0; 8]);
+        assert_eq!(fs::read(rom).unwrap(), [0; 8]);
     }
 
     #[test]
     fn pippin_power_cycle_keeps_the_clock_base_and_a_file_load_replaces_it() {
-        use top_host_api::{ResetKind, StateContext};
+        use top_host_api::ResetKind;
 
         let dir = Scratch::new();
-        let host = ClockChoice::Host(HostInstant {
-            utc: 15,
-            offset_seconds: 0,
-        });
-        let mut console = start(&dir, host).unwrap();
+        let mut console = start(&dir, HOST).unwrap();
         let state = console.session.save_bytes(StateContext::File).unwrap();
         let seconds = console.session.system().pippin_kept().seconds;
         let saved = |console: &mut Console, now| {
@@ -393,36 +395,96 @@ mod tests {
     }
 
     #[test]
+    fn pippin_pending_ram_keeps_its_clock_across_loads_until_explicit_keep() {
+        let dir = Scratch::new();
+        let memory = dir.0.join("pippin-parameter-ram-atmark.sav");
+        let clock = memory.with_extension("rtc");
+        fs::write(&clock, 100_u32.to_be_bytes()).unwrap();
+        let mut console = start(&dir, HOST).unwrap();
+        let mut writer = SaveMedia::take(&mut console).unwrap().unwrap();
+        console.session.saves().confirm(PARAMETER_RAM, &[1; 256]);
+        for seconds in [60, 50] {
+            let state = foreign_state([2; 256], seconds);
+            console
+                .session
+                .load_bytes(StateContext::File, &state)
+                .unwrap();
+            console.session.follow_clock(25);
+        }
+        let saves = console.session.saves();
+        assert_eq!(saves.detached(PARAMETER_RAM), Some(DetachReason::Loaded));
+        assert_eq!(saves.take_notice().unwrap().id, PARAMETER_RAM);
+        assert_eq!(saves.take_notice(), None);
+        writer.commit(Duration::ZERO, &mut console).unwrap();
+        assert_eq!(fs::read(&memory).unwrap(), [1; 256]);
+        let on_disk = || read_clock(&fs::read(&clock).unwrap()).unwrap();
+        assert_eq!(on_disk(), (100, Some(15)));
+        let loaded = console.session.system().pippin_kept();
+        assert_eq!(loaded.seconds, 50);
+        assert_eq!(loaded.parameters, [2; 256]);
+        assert!(
+            console
+                .session
+                .saves()
+                .keep(PARAMETER_RAM, &loaded.parameters)
+        );
+        writer.commit(Duration::ZERO, &mut console).unwrap();
+        writer.close(&mut console).unwrap();
+        assert_eq!(fs::read(&memory).unwrap(), [2; 256]);
+        assert_eq!(on_disk(), (50, Some(25)));
+    }
+
+    #[test]
+    fn pippin_a_foreign_date_alone_detaches_only_a_persistent_clock() {
+        let dir = Scratch::new();
+        let clock = dir.0.join("pippin-parameter-ram-atmark.rtc");
+        let original = 100_u32.to_be_bytes();
+        fs::write(&clock, original).unwrap();
+        let state = foreign_state([0; 256], 50);
+        for (choice, reason) in [
+            (HOST, Some(DetachReason::Loaded)),
+            (ClockChoice::Fixed(CivilTime::Y2000), None),
+        ] {
+            let mut console = start(&dir, choice).unwrap();
+            console
+                .session
+                .load_bytes(StateContext::File, &state)
+                .unwrap();
+            assert_eq!(console.session.system().pippin_kept().seconds, 50);
+            assert_eq!(console.session.saves().detached(PARAMETER_RAM), reason);
+            assert_eq!(console.session.saves().detached(FLASH), None);
+            close(console);
+            assert_eq!(fs::read(&clock).unwrap(), original);
+        }
+    }
+
+    #[test]
     fn pippin_parameter_clock_resumes_from_its_stamp_and_rejects_bad_files() {
         let dir = Scratch::new();
         let clock = dir.0.join("pippin-parameter-ram-atmark.rtc");
         let bytes = [123_u32.to_be_bytes().as_slice(), &10_u64.to_be_bytes()].concat();
-        std::fs::write(&clock, &bytes).unwrap();
-        let host = ClockChoice::Host(HostInstant {
-            utc: 15,
-            offset_seconds: 0,
-        });
-        let mut console = start(&dir, host).unwrap();
+        fs::write(&clock, &bytes).unwrap();
+        let mut console = start(&dir, HOST).unwrap();
         assert_eq!(console.session.system().pippin_kept().seconds, 128);
         let encoded = console.save_clock(PARAMETER_RAM, 20).unwrap();
         assert_eq!(read_clock(&encoded).unwrap(), (128, Some(15)));
         drop(console);
         close(start(&dir, ClockChoice::Fixed(CivilTime::Y2000)).unwrap());
-        assert_eq!(std::fs::read(&clock).unwrap(), bytes);
-        std::fs::write(&clock, &bytes[..4]).unwrap();
-        let raw = start(&dir, host).unwrap();
+        assert_eq!(fs::read(&clock).unwrap(), bytes);
+        fs::write(&clock, &bytes[..4]).unwrap();
+        let raw = start(&dir, HOST).unwrap();
         assert_eq!(raw.session.system().pippin_kept().seconds, 123);
         assert_eq!(raw.origin.notice, Some(clock::ClockNotice::NoStamp));
         drop(raw);
-        std::fs::write(&clock, [0; 11]).unwrap();
+        fs::write(&clock, [0; 11]).unwrap();
         assert_eq!(
-            start(&dir, host).err().unwrap().kind(),
+            start(&dir, HOST).err().unwrap().kind(),
             io::ErrorKind::InvalidData
         );
         let mut detached = Console::open(
             vec![0; ROM_BYTES].into(),
             DiscSet::default(),
-            host,
+            HOST,
             Some(SaveFolder {
                 path: dir.0.clone(),
                 leave_unfit: true,
@@ -433,6 +495,6 @@ mod tests {
         assert_eq!(saves.detached(PARAMETER_RAM), Some(DetachReason::Unfit));
         assert_eq!(saves.detached(FLASH), None);
         close(detached);
-        assert_eq!(std::fs::read(clock).unwrap(), [0; 11]);
+        assert_eq!(fs::read(clock).unwrap(), [0; 11]);
     }
 }

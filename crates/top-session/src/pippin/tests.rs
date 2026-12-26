@@ -160,6 +160,42 @@ fn pippin_boot_follows_the_first_raster_and_keeps_audio_contiguous() {
 }
 
 #[test]
+fn pippin_skipping_video_retains_the_picture_without_delivering_it_again() {
+    let mut session = start(launch());
+    run(&mut session, RETAIN);
+    let pixels = session.retained_picture().unwrap().pixels.to_vec();
+    for ctl in [
+        RunControl {
+            video: false,
+            ..RETAIN
+        },
+        RunControl {
+            phase: ExecutionPhase::Speculative,
+            ..RETAIN
+        },
+    ] {
+        run(&mut session, ctl);
+        let frame = session.retained_picture().unwrap();
+        assert_eq!(frame.field.unwrap().index, 0);
+        assert_eq!(frame.pixels, pixels);
+        assert!(session.digests().is_some());
+    }
+    let mut sound = Sound::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut sound,
+        effects: &mut Effects,
+    };
+    assert_eq!(session.run_frame(RETAIN, &mut out), RunOutcome::FrameDone);
+    let VideoOut::Software(frame) = out.video else {
+        panic!("a new picture was due")
+    };
+    assert_eq!(frame.field.unwrap().index, 3);
+    session.reset(ResetKind::Soft).unwrap();
+    assert!(session.retained_picture().is_none());
+}
+
+#[test]
 fn pippin_unmodelled_access_stops_at_the_fault_and_publishes_no_frame() {
     // lis r1, 0xf200; addi r2, 0, 7; lwz r3, 4(r1) (expansion bus).
     let rom = program(vec![0x3c20_f200, 0x3840_0007, 0x8061_0004]);
@@ -244,12 +280,12 @@ fn pippin_tray_mount_eject_swap_empty_and_reset_share_machine_state() {
     assert_eq!(session.image_index(), 1);
     // Powering up with disc two already seated must leave the drive's
     // reset sense intact, without a synthetic media-change notification.
-    let clock = session.confirmed_clock();
+    let clock = session.clock.reading();
     assert_eq!(clock.0, cut);
     let mut seated = launch();
     seated.tray = Some(session.system().pippin_tray());
     session.reset(ResetKind::PowerOn).unwrap();
-    assert_eq!(session.confirmed_clock(), clock);
+    assert_eq!(session.clock.reading(), clock);
     assert_eq!(
         session.state_hash().unwrap(),
         start(seated).state_hash().unwrap()
@@ -264,7 +300,7 @@ fn pippin_tray_mount_eject_swap_empty_and_reset_share_machine_state() {
     session.set_ejected(true).unwrap();
     session.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(session.cut(), Time::pippin(0));
-    assert_eq!(session.confirmed_clock(), clock);
+    assert_eq!(session.clock.reading(), clock);
     assert!(session.ejected());
     assert_eq!(session.image_index(), 1);
     assert!(session.retained_picture().is_none());

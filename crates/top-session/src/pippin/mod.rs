@@ -78,6 +78,7 @@ pub struct PippinSession {
     devices: Vec<PortDevice>,
     saves: SaveSet,
     clock: saves::Confirmed,
+    detached_clock: Option<saves::Confirmed>,
     info: CoreInfo,
 }
 
@@ -102,6 +103,7 @@ impl PippinSession {
         Ok(Self {
             recovery: Box::new(system.slot()),
             clock: saves::Confirmed::new(&system),
+            detached_clock: None,
             system,
             instance,
             model,
@@ -178,9 +180,10 @@ impl PippinSession {
         Ok(())
     }
 
-    fn run_field(&mut self, show: bool) -> Result<(), StopReason> {
+    /// Return whether this call produced a new picture for the host.
+    fn run_field(&mut self, show: bool) -> Result<bool, StopReason> {
         let from = self.cut();
-        self.after_restore();
+        self.digests = None;
         let pcm = &mut self.pcm;
         pcm.first = from.edge.div_ceil(PippinTimebase::HOST_SAMPLE);
         pcm.frames.clear();
@@ -212,9 +215,7 @@ impl PippinSession {
                         .filter(|_| field.info.complete)
                         .zip(pcm.digest())
                         .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
-                    if show && field.info.complete {
-                        screen.show(&field, &self.system);
-                    }
+                    return Ok(show && field.info.complete && screen.show(&field, &self.system));
                 }
                 break;
             }
@@ -222,7 +223,7 @@ impl PippinSession {
                 break;
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Forget what belongs to the timeline that was left.
@@ -361,9 +362,10 @@ impl CoreSession for PippinSession {
     ) -> RunOutcome {
         out.video = VideoOut::None;
         let shown = ctl.phase != ExecutionPhase::Speculative;
-        if let Err(stop) = self.run_field(ctl.video && shown) {
-            return RunOutcome::Stopped(stop);
-        }
+        let displayed = match self.run_field(ctl.video && shown) {
+            Ok(displayed) => displayed,
+            Err(stop) => return RunOutcome::Stopped(stop),
+        };
         if ctl.phase == ExecutionPhase::Retained {
             self.confirm_saves();
         }
@@ -374,9 +376,9 @@ impl CoreSession for PippinSession {
                 frames: &self.pcm.frames,
             });
         }
-        out.video = self
-            .retained_picture()
-            .map_or(VideoOut::None, VideoOut::Software);
+        if displayed && let Some(frame) = self.retained_picture() {
+            out.video = VideoOut::Software(frame);
+        }
         RunOutcome::FrameDone
     }
 

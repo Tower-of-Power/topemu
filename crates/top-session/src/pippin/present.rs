@@ -114,12 +114,12 @@ impl Picture {
 }
 
 impl Screen {
-    pub(super) fn show(&mut self, field: &Field<'_>, system: &System<Pippin>) {
+    pub(super) fn show(&mut self, field: &Field<'_>, system: &System<Pippin>) -> bool {
         let timing = system.machine().board().beam().timing();
         let width = u32::from(timing.right - timing.left);
         let height = u32::from(timing.bottom - timing.top);
         if !(1..=WIDTH).contains(&width) || !(1..=HEIGHT).contains(&height) {
-            return;
+            return false;
         }
         self.width = width;
         self.height = height;
@@ -152,5 +152,6 @@ impl Screen {
             standard: info.standard,
             aperture: info.aperture,
         });
+        true
     }
 }
