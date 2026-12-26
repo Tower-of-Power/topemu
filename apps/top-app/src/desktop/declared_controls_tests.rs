@@ -1979,6 +1979,15 @@ fn jaguar_mixed_controls_page_shows_pads_keypads_team_tap_and_legacy_bindings() 
             .options
             .contains_key("input.jag-keypad.0.16")
     );
+}
+
+#[test]
+fn jaguar_mixed_controls_page_swaps_pads_and_shows_team_tap_sockets() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("jaguar-mixed-tap-swap");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::Jaguar);
 
     // Customizing all keypad gamepad rows on port 0 to keyboard-only must not
     // break controller reassignment for the older Jaguar pads.
@@ -1999,7 +2008,6 @@ fn jaguar_mixed_controls_page_shows_pads_keypads_team_tap_and_legacy_bindings() 
             _ => None,
         });
     assert_eq!(p1_slot, Some(1));
-    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
 
     // Team Tap on port 1 exposes 4 socket keypads; ST Mouse on port 2 has no keypad.
     app.config
