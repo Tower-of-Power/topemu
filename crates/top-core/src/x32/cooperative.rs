@@ -17,12 +17,14 @@
 //! shared guest result and `cartridge_schedule_survives_policy_and_restore`
 //! for continuation ownership.
 //!
-//! **Approximate board rules.** The legacy Play board also changes the TAS
-//! lock and SDRAM timing. The peer fixture sees one TAS winner and 23/23
-//! hot/direct timer ticks versus two winners and 23/67 on the serial board.
-//! These differences block qualifying the whole board as Play under ADR-0076.
-//! See `tests/support/x32_serial.rs:4640-4658` and U-0599. Hardware lock
-//! behaviour remains open.
+//! **Approximate board rules.** The legacy demand interpreter completes
+//! direct SDRAM operands without the serial pair's wait or arbitration.
+//! Both halves of an SDRAM TAS can finish in one turn before the peer reads
+//! (U-0599). With MD ownership the board also drops draw-page writes during
+//! autofill (U-0050, U-0055). These guest-visible differences block Play
+//! qualification under ADR-0076. The three `legacy_cooperative_*` tests in
+//! `tests/support/x32_qualification.rs` compare both schedules on cartridge
+//! and both CD boot modes. Hardware behaviour remains open.
 use super::turn::Turns;
 use super::{
     S32xMachine, XIsland, XLink,
