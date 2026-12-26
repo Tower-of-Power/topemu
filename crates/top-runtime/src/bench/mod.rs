@@ -165,7 +165,7 @@ pub enum BenchCommand {
     SetEarlyStarts(bool),
     /// Choose which running seat driven by host player 1 receives typing mode,
     /// or `None` for all of them (ADR-0067 §8 B2). Host setting of the session,
-    /// never a bench event.
+    /// never a bench event, and not stored in bench files or logs.
     SetTypingSeat(Option<SeatIndex>),
     SetAudioBufferTarget(AudioBufferTarget),
     /// Encode the whole bench. The reply is [`BenchReply::State`].

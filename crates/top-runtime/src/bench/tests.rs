@@ -1298,31 +1298,72 @@ mod keyed_bench_fixture {
     use std::collections::BTreeMap;
 
     use top_host_api::{
-        AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DeviceKeys, Effect, EffectSink,
-        FrameOutputs, IntegrityReport, KeySet, LayerTap, Level, MediaControl, MemoryMap, OptionSet,
-        PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
-        SessionCaps, StateContext, StateSink, StateSource, StateToken, VideoOut,
+        AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DeviceInput, DeviceKeys, Effect,
+        EffectSink, FrameOutputs, IntegrityReport, KeySet, LayerTap, Level, MediaControl,
+        MemoryMap, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+        RunOutcome, SessionCaps, StateContext, StateSink, StateSource, StateToken, VideoOut,
+        controls::{Axis, ControlKind, ControlSpec, DeviceControls, Hint, Rest},
     };
     use top_workbench::{BenchHost, HostSample, SeatOutputs, SeatSink};
 
     use super::*;
 
+    pub(super) const REST_AXIS: i32 = 100;
+
+    static BENCH_CONTROLS: DeviceControls = DeviceControls {
+        key: "bench-pad",
+        controls: &[
+            ControlSpec {
+                key: "fire",
+                label: "Fire",
+                kind: ControlKind::Action {
+                    bit: 0,
+                    latching: false,
+                },
+                hint: Hint::Pad(0),
+            },
+            ControlSpec {
+                key: "stick",
+                label: "Stick",
+                kind: ControlKind::Absolute {
+                    slot: 0,
+                    low: 0,
+                    high: 200,
+                    rest: Rest::Springs(REST_AXIS),
+                },
+                hint: Hint::Stick {
+                    index: 0,
+                    axis: Axis::X,
+                },
+            },
+        ],
+        motors: &[],
+    };
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(super) enum SeenEvent {
+        Device(DevicePath, DeviceInput),
+        Keys(DevicePath, KeySet),
+    }
+
     pub(super) struct KeyedSession {
         fixture: TestPatternSession,
         keys_decl: &'static DeviceKeys,
         held: BTreeMap<DevicePath, KeySet>,
-        seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>,
+        devices: BTreeMap<DevicePath, DeviceInput>,
+        seen: Arc<Mutex<Vec<SeenEvent>>>,
     }
 
     impl KeyedSession {
         pub(super) fn new(
             keys_decl: &'static DeviceKeys,
-            seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>,
+            seen: Arc<Mutex<Vec<SeenEvent>>>,
         ) -> Self {
             Self {
                 fixture: TestPatternSession::new(),
                 keys_decl,
                 held: BTreeMap::new(),
+                devices: BTreeMap::new(),
                 seen,
             }
         }
@@ -1366,6 +1407,20 @@ mod keyed_bench_fixture {
             Err(ControlError::Unsupported)
         }
 
+        fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+            (path == DevicePath::port(0) || path == DevicePath::port(1)).then_some(&BENCH_CONTROLS)
+        }
+
+        fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
+            self.controls(path).map(|_| {
+                self.devices.get(&path).copied().unwrap_or_else(|| {
+                    let mut input = DeviceInput::default();
+                    input.axes[0] = REST_AXIS;
+                    input
+                })
+            })
+        }
+
         fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
             (path == DevicePath::port(0) || path == DevicePath::port(1)).then_some(self.keys_decl)
         }
@@ -1403,9 +1458,17 @@ mod keyed_bench_fixture {
         }
         fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
             match event.kind {
+                HostEventKind::Device { path, input } if self.controls(path).is_some() => {
+                    self.devices.insert(path, input);
+                    self.seen
+                        .lock()
+                        .unwrap()
+                        .push(SeenEvent::Device(path, input));
+                    Ok(())
+                }
                 HostEventKind::Keys { path, down } if self.keys(path).is_some() => {
                     self.held.insert(path, down);
-                    self.seen.lock().unwrap().push((path, down));
+                    self.seen.lock().unwrap().push(SeenEvent::Keys(path, down));
                     Ok(())
                 }
                 HostEventKind::Reset(kind) => self.reset(kind),
@@ -1438,6 +1501,7 @@ mod keyed_bench_fixture {
         }
         fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
             self.held.clear();
+            self.devices.clear();
             self.fixture.reset(kind)
         }
         fn integrity(&self) -> IntegrityReport {
@@ -1499,7 +1563,7 @@ mod keyed_bench_fixture {
         clock: &VirtualClock,
         name: &str,
         decl: &'static DeviceKeys,
-        seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>,
+        seen: Arc<Mutex<Vec<SeenEvent>>>,
     ) -> (Runtime, FrameReceiver) {
         let input = Input::for_layout(
             ScriptedInput::default(),
@@ -1520,7 +1584,7 @@ mod keyed_bench_fixture {
     pub(super) fn make_seat(
         name: &str,
         decl: &'static DeviceKeys,
-        seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>,
+        seen: Arc<Mutex<Vec<SeenEvent>>>,
     ) -> FieldSeat {
         let opened = driver::Opened {
             session: Box::new(KeyedSession::new(decl, seen)),
@@ -1533,21 +1597,48 @@ mod keyed_bench_fixture {
             .unwrap()
             .0
     }
+    pub(super) fn replay_log(
+        log: &BenchLog,
+        router: InputRouter,
+        left_decl: &'static DeviceKeys,
+        right_decl: &'static DeviceKeys,
+    ) -> (Vec<SeenEvent>, Vec<SeenEvent>) {
+        use top_workbench::{Bench, Replay};
+
+        let left = Arc::new(Mutex::new(Vec::new()));
+        let right = Arc::new(Mutex::new(Vec::new()));
+        let mut bench = Bench::power_on(
+            vec![
+                (make_seat("coleco", left_decl, Arc::clone(&left)), 0),
+                (make_seat("intv", right_decl, Arc::clone(&right)), 0),
+            ],
+            router,
+        )
+        .unwrap();
+        let mut host = ReplayHost::default();
+        let mut replay = Replay::new(log);
+        replay.step(&mut bench, &mut host).unwrap();
+        replay.step(&mut bench, &mut host).unwrap();
+        replay.finish(&mut bench).unwrap();
+        let left_seen = left.lock().unwrap().clone();
+        let right_seen = right.lock().unwrap().clone();
+        (left_seen, right_seen)
+    }
 }
 
 /// Full-bench proof for ADR-0067 step 9 (§8 B2, B3, B5 + acceptance test 9):
 /// two different keypad machines, two host players, one host keyboard; a route
-/// change releases keys on a held seat; `SetTypingSeat` is a host setting (not
-/// a bench event); and the recorded bench log replays without a keyboard.
+/// change releases keys and declared controls on a held seat; `SetTypingSeat`
+/// is a host setting (not a bench event); and the recorded bench log replays
+/// without a keyboard.
 #[test]
 fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
-    use keyed_bench_fixture::{ReplayHost, make_seat, spawn_seat};
-    use top_host_api::KeySet;
+    use keyed_bench_fixture::{REST_AXIS, SeenEvent, replay_log, spawn_seat};
+    use top_host_api::{DeviceInput, KeySet};
     use top_session::{coleco::HAND_KEYS, intv::KEYS as INTV_KEYS};
-    use top_workbench::{Bench, Replay};
 
     let mut script = ScriptedInput::default();
-    for usage in [0x1e, 0x59] {
+    for usage in [0x1e, 0x1d, 0x59] {
         script.push(
             1,
             ControlChange {
@@ -1556,7 +1647,6 @@ fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
             },
         );
     }
-
     let clock = VirtualClock::default();
     let bench = BenchRuntime::start(
         clock.clone(),
@@ -1567,14 +1657,10 @@ fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
         },
     )
     .unwrap();
-
     let seen_left = Arc::new(Mutex::new(Vec::new()));
     let seen_right = Arc::new(Mutex::new(Vec::new()));
-    let (left_rt, _left_frames) =
-        spawn_seat(&bench, &clock, "coleco", &HAND_KEYS, Arc::clone(&seen_left));
-    let (right_rt, _right_frames) =
-        spawn_seat(&bench, &clock, "intv", &INTV_KEYS, Arc::clone(&seen_right));
-
+    let (left_rt, _lf) = spawn_seat(&bench, &clock, "coleco", &HAND_KEYS, Arc::clone(&seen_left));
+    let (right_rt, _rf) = spawn_seat(&bench, &clock, "intv", &INTV_KEYS, Arc::clone(&seen_right));
     let router = InputRouter::new(vec![
         Route::Seat {
             seat: LEFT,
@@ -1597,57 +1683,44 @@ fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
     rig.run(BenchCommand::SetTypingSeat(None));
     assert_eq!(rig.bench.state().typing_seat, None);
 
-    // Two turns: seat 0 then seat 1 at instant 0.
     rig.run(BenchCommand::Step);
     rig.run(BenchCommand::Step);
-    assert!(
-        seen_left
-            .lock()
-            .unwrap()
-            .contains(&(DevicePath::port(0), KeySet::EMPTY.with(1))),
-        "ColecoVision got digit-1 (code 1) from number row"
-    );
-    assert!(
-        seen_right
-            .lock()
-            .unwrap()
-            .contains(&(DevicePath::port(0), KeySet::EMPTY.with(0))),
-        "Intellivision got Key::One (code 0) from numeric keypad"
-    );
+    let mut fired = DeviceInput {
+        actions: 1,
+        ..DeviceInput::default()
+    };
+    fired.axes[0] = REST_AXIS;
+    let mut neutral = DeviceInput::default();
+    neutral.axes[0] = REST_AXIS;
+    let left_events = seen_left.lock().unwrap().clone();
+    let right_events = seen_right.lock().unwrap().clone();
+    assert!(left_events.contains(&SeenEvent::Device(DevicePath::port(0), fired)));
+    assert!(left_events.contains(&SeenEvent::Keys(DevicePath::port(0), KeySet::EMPTY.with(1))));
+    assert!(right_events.contains(&SeenEvent::Keys(DevicePath::port(0), KeySet::EMPTY.with(0))));
+    assert!(!right_events.contains(&SeenEvent::Device(DevicePath::port(0), fired)));
 
     // B5: hold seat 0, then take player 0's route away — held seat 0 receives
-    // an empty key set immediately (ADR-0040 H3).
+    // both a neutral Device sample and an empty KeySet immediately (ADR-0040 H3).
     rig.run(BenchCommand::Hold(LEFT));
     rig.run(BenchCommand::Route {
         player: 0,
         route: Route::DISCONNECTED,
     });
+    let left_all = seen_left.lock().unwrap().clone();
     assert_eq!(
-        seen_left.lock().unwrap().last().copied(),
-        Some((DevicePath::port(0), KeySet::EMPTY))
+        &left_all[left_all.len().saturating_sub(2)..],
+        [
+            SeenEvent::Device(DevicePath::port(0), neutral),
+            SeenEvent::Keys(DevicePath::port(0), KeySet::EMPTY),
+        ]
     );
 
     // Replay the recorded bench log with NO keyboard at all (acceptance test 9).
     let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
         panic!("expected bench log")
     };
-    let replay_left = Arc::new(Mutex::new(Vec::new()));
-    let replay_right = Arc::new(Mutex::new(Vec::new()));
-    let mut replay_bench = Bench::power_on(
-        vec![
-            (make_seat("coleco", &HAND_KEYS, Arc::clone(&replay_left)), 0),
-            (make_seat("intv", &INTV_KEYS, Arc::clone(&replay_right)), 0),
-        ],
-        router,
-    )
-    .unwrap();
-    let mut host = ReplayHost::default();
-    let mut replay = Replay::new(&log);
-    replay.step(&mut replay_bench, &mut host).unwrap();
-    replay.step(&mut replay_bench, &mut host).unwrap();
-    replay.finish(&mut replay_bench).unwrap();
-
-    assert_eq!(*replay_left.lock().unwrap(), *seen_left.lock().unwrap());
-    assert_eq!(*replay_right.lock().unwrap(), *seen_right.lock().unwrap());
+    let (replayed_left, replayed_right) = replay_log(&log, router, &HAND_KEYS, &INTV_KEYS);
+    assert_eq!(replayed_left, left_all);
+    assert_eq!(replayed_right, *seen_right.lock().unwrap());
     drop((left_rt, right_rt));
 }

@@ -1495,6 +1495,14 @@ impl State {
     }
 
     pub(super) fn route_released_port(&mut self, port: u8) {
+        let target = u32::from(port);
+        for device in &mut self.devices {
+            if device.path.port == target && device.path.port != DevicePath::CONSOLE.port {
+                device.stale = true;
+                device.asked.clear();
+                device.tapped.clear();
+            }
+        }
         self.keys.route_released_port(port);
     }
 
@@ -1638,6 +1646,49 @@ pub(super) fn edges(mut held: BTreeSet<Control>, changes: &[ControlChange]) -> B
 pub(crate) fn sees_picture(seen: &[Declared]) -> bool {
     seen.iter()
         .any(|device| device.controls.is_some_and(has_light_probe))
+}
+
+/// Resting sample for a declared controller whose port is released by a route
+/// change (ADR-0040 H3, ADR-0067 §8 B5). Non-latching actions release,
+/// springing axes return to rest, relative axes stop, and latching switches or
+/// staying axes keep the machine's current state.
+pub(crate) fn neutral_device_input(
+    controls: &DeviceControls,
+    state: Option<DeviceInput>,
+) -> DeviceInput {
+    let mut input = DeviceInput::default();
+    for control in controls.controls {
+        match control.kind {
+            ControlKind::Action {
+                bit,
+                latching: true,
+            } => {
+                if let Some(state) = state {
+                    input.actions |= state.actions & (1 << bit);
+                }
+            }
+            ControlKind::Absolute {
+                slot,
+                rest: Rest::Springs(rest),
+                ..
+            } => {
+                input.axes[usize::from(slot)] = rest;
+            }
+            ControlKind::Absolute {
+                slot,
+                low,
+                rest: Rest::Stays,
+                ..
+            } => {
+                let slot = usize::from(slot);
+                input.axes[slot] = state.map_or(low, |state| state.axes[slot]);
+            }
+            ControlKind::Action { .. }
+            | ControlKind::Relative { .. }
+            | ControlKind::Pointer { .. } => {}
+        }
+    }
+    input
 }
 
 fn filter_host_controls(

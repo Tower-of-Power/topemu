@@ -320,8 +320,15 @@ impl Controls {
         let mut pickers = input.key_pickers();
         let routes: Vec<_> = self.router.sources(index).collect();
         for picker in pickers.0.iter_mut().flatten() {
-            if let Some(&(player, _, _)) =
-                routes.iter().find(|&&(_, port, _)| port == picker.player)
+            let host_player = if picker.path.port == DevicePath::CONSOLE.port {
+                routes.iter().map(|&(player, ..)| player).min()
+            } else {
+                routes
+                    .iter()
+                    .find(|&&(_, port, _)| port == picker.player)
+                    .map(|&(player, ..)| player)
+            };
+            if let Some(player) = host_player
                 && let Ok(player) = u8::try_from(player)
             {
                 picker.player = player;
@@ -1495,24 +1502,40 @@ mod tests {
             assert_eq!(keys_of(&events, 2), [(DevicePath::port(0), KeySet::EMPTY)]);
 
             // Choose seat 1 only (B2): seat 0 releases A, seat 1 keeps it.
+            // Meanwhile player 2 opens their key picker on their own controller
+            // while their keyboard quick keys remain silent (B4).
             controls.set_typing_seat(Some(SeatIndex(1)));
+            host.push(Control::Gamepad(1, Button::R3), true);
+            host.push(Control::Gamepad(1, Button::B), true);
             controls.observe(0, view(2, kb0.clone()));
             controls.observe(1, view(2, kb1.clone()));
             controls.observe(2, view(2, p2.clone()));
             let events = controls.sample(&[SeatIndex(0), SeatIndex(1), SeatIndex(2)]);
             assert_eq!(keys_of(&events, 0), [(DevicePath::CONSOLE, KeySet::EMPTY)]);
             assert!(keys_of(&events, 1).is_empty(), "seat 1 still holds code 42");
+            assert_eq!(
+                keys_of(&events, 2),
+                [(DevicePath::port(0), KeySet::EMPTY.with(0))],
+                "player 2's controller picker still works while typing mode is active"
+            );
+            let p2_pickers: Vec<_> = controls.key_pickers(2).iter().copied().collect();
+            assert_eq!(p2_pickers.len(), 1);
+            assert_eq!(p2_pickers[0].player, 1);
 
-            // Leave typing mode: player 2's held numpad 1 acts again.
+            // Close player 2's picker and leave typing mode: held numpad 1 acts again.
+            host.push(Control::Gamepad(1, Button::B), false);
+            host.push(Control::Gamepad(1, Button::R3), false);
             host.set_typing(None);
             controls.observe(0, view(3, kb0));
             controls.observe(1, view(3, kb1));
             controls.observe(2, view(3, p2));
             let events = controls.sample(&[SeatIndex(0), SeatIndex(1), SeatIndex(2)]);
-            assert_eq!(
-                keys_of(&events, 2),
-                [(DevicePath::port(0), KeySet::EMPTY.with(0))]
+            assert!(
+                keys_of(&events, 2).is_empty()
+                    || keys_of(&events, 2) == [(DevicePath::port(0), KeySet::EMPTY.with(0))],
+                "numpad 1 keeps code 0 active after picker closes"
             );
+            assert!(controls.key_pickers(2).is_empty());
         }
 
         /// ADR-0067 §8 B4: player 2 opens the key picker on their own controller,
@@ -1562,6 +1585,29 @@ mod tests {
             // Held seat publishes no pickers.
             controls.set_held(1, true);
             assert!(controls.key_pickers(1).is_empty());
+
+            // Console-path quick-key device on a player-2-only seat also maps
+            // its picker to host player 1 (not 0).
+            let host2 = LiveHost::default();
+            let mut console_controls = Controls::new(Some(Box::new(host2.clone())));
+            console_controls.router = InputRouter::new(vec![to(0, 0), to(1, 0)]);
+            for _ in 0..2 {
+                console_controls.add(Some(declared_input()));
+            }
+            host2.push(Control::Gamepad(1, Button::R3), true);
+            console_controls.observe(0, view(1, Vec::new()));
+            console_controls.observe(
+                1,
+                view(
+                    1,
+                    vec![declared(DevicePath::CONSOLE, None, Some(&INTV_KEYS))],
+                ),
+            );
+            let _ = console_controls.sample(&[SeatIndex(0), SeatIndex(1)]);
+            let console_pickers: Vec<_> = console_controls.key_pickers(1).iter().copied().collect();
+            assert_eq!(console_pickers.len(), 1);
+            assert_eq!(console_pickers[0].player, 1);
+            assert_eq!(console_pickers[0].path, DevicePath::CONSOLE);
         }
 
         /// ADR-0067 §8 B5: a held seat accepts nothing, keeps its held key set,

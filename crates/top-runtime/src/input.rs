@@ -32,7 +32,9 @@ pub use declared::{
     KeyPickerState, KeyPickers, SECOND_PAD_KEYS, TypingStart, calibration_key, edit,
     has_light_probe, layout_key, option_key, picker_key, stays, typing_key, vibration_key,
 };
-pub(crate) use declared::{Declared, declared_devices, older_controls, older_pairs, sees_picture};
+pub(crate) use declared::{
+    Declared, declared_devices, neutral_device_input, older_controls, older_pairs, sees_picture,
+};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};

@@ -5,7 +5,7 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use sha2::{Digest, Sha256};
 use top_host_api::{
     DevicePath, EventError, FrameOutputs, HostEvent, HostEventKind, KeySet, Ratio, RunOutcome,
-    StateError, StopReason, Time, VideoOut, wire::Entry,
+    StateError, StopReason, Time, VideoOut, controls::ControlKind, wire::Entry,
 };
 use top_session::{EffectJournal, GuardError, SealedField};
 use top_workbench::{
@@ -17,7 +17,7 @@ use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
     events::EventSender,
-    input::{declared_devices, sees_picture},
+    input::{declared_devices, neutral_device_input, sees_picture},
     movie,
     save_media::{self, SaveMedia},
     session,
@@ -274,28 +274,52 @@ impl Seat for FieldSeat {
     fn release_port(&mut self, port: u8) -> Result<(), EventError> {
         let declared = declared_devices(self.session.core().ports());
         let target = u32::from(port);
-        let mut has_declared_controls = false;
+        let mut control_releases = Vec::new();
         let mut key_paths = Vec::new();
         for device in &declared {
             if device.path.port == target && device.path.port != DevicePath::CONSOLE.port {
-                if device.controls.is_some() {
-                    has_declared_controls = true;
+                if let Some(controls) = device.controls
+                    && !controls
+                        .controls
+                        .iter()
+                        .all(|control| matches!(control.kind, ControlKind::Pointer { .. }))
+                {
+                    control_releases
+                        .push((device.path, neutral_device_input(controls, device.state)));
                 }
                 if device.keys.is_some() {
                     key_paths.push(device.path);
                 }
             }
         }
+        // Best-effort across every declared path on this port so a refusal on
+        // one path does not leave sibling paths stuck held.
+        let mut first_error = None;
+        for (path, input) in &control_releases {
+            if let Err(error) = self.session.core().push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Device {
+                    path: *path,
+                    input: *input,
+                },
+            }) && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
         for path in &key_paths {
-            self.session.core().push_event(HostEvent {
+            if let Err(error) = self.session.core().push_event(HostEvent {
                 at: None,
                 kind: HostEventKind::Keys {
                     path: *path,
                     down: KeySet::EMPTY,
                 },
-            })?;
+            }) && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
         }
-        if !has_declared_controls && key_paths.is_empty() {
+        if control_releases.is_empty() && key_paths.is_empty() {
             self.session.core().push_event(HostEvent {
                 at: None,
                 kind: HostEventKind::Pad {
@@ -303,7 +327,7 @@ impl Seat for FieldSeat {
                     buttons: 0,
                 },
             })?;
-        } else if !has_declared_controls {
+        } else if control_releases.is_empty() {
             // Mixed port: declared keys alongside a possible legacy pad.
             match self.session.core().push_event(HostEvent {
                 at: None,
@@ -313,26 +337,32 @@ impl Seat for FieldSeat {
                 },
             }) {
                 Ok(()) | Err(EventError::Unsupported) => {}
-                Err(error) => return Err(error),
+                Err(error) if first_error.is_none() => first_error = Some(error),
+                Err(_) => {}
             }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     fn release_console(&mut self) -> Result<(), EventError> {
         let declared = declared_devices(self.session.core().ports());
+        let mut first_error = None;
         for device in declared {
-            if device.path.port == DevicePath::CONSOLE.port && device.keys.is_some() {
-                self.session.core().push_event(HostEvent {
+            if device.path.port == DevicePath::CONSOLE.port
+                && device.keys.is_some()
+                && let Err(error) = self.session.core().push_event(HostEvent {
                     at: None,
                     kind: HostEventKind::Keys {
                         path: device.path,
                         down: KeySet::EMPTY,
                     },
-                })?;
+                })
+                && first_error.is_none()
+            {
+                first_error = Some(error);
             }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome {
