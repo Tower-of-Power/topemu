@@ -42,7 +42,7 @@ pub(crate) mod sealed {
 
 /// Level-specific settings kept beside [`State`](crate::State) for `ARMv6`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct V6Extra {
+pub struct V6Extra {
     /// Whether `CP15 c1` bit `U` is set (unaligned halfword and word accesses).
     pub(crate) unaligned: bool,
 }
