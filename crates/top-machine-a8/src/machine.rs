@@ -361,6 +361,7 @@ mod tests {
 
     use alloc::vec;
     use core::num::NonZeroU64;
+    use top_core::atari8_bus::Board as _;
     use top_state::{Slot as StateSlot, Synced, load, save};
 
     use super::*;
@@ -406,6 +407,27 @@ mod tests {
 
     fn peek(machine: &Machine, address: u16) -> u8 {
         machine.peek(90, address).value
+    }
+
+    #[test]
+    fn arbiter_pages_match_full_decode_including_consol_mirrors() {
+        let machine = fixture(Boot::BasicOff);
+        for address in 0..=u16::MAX {
+            let region = machine.board.decode(address);
+            let gtia = matches!(region, Region::Io(Io::Gtia(_)));
+            let pokey = matches!(region, Region::Io(Io::Pokey(_)));
+            let consol = region == Region::Io(Io::Gtia(0x1f));
+            let page = machine.antic_select(address);
+            assert_eq!(Machine::is_gtia(page), gtia);
+            assert_eq!(Machine::is_pokey(page), pokey);
+            for direction in [Direction::Read, Direction::Write(0)] {
+                assert_eq!(machine.cpu_select(address, direction), page);
+                assert_eq!(
+                    Machine::needs_eager_audio(page, address, direction),
+                    pokey || (consol && direction != Direction::Read)
+                );
+            }
+        }
     }
 
     #[test]
