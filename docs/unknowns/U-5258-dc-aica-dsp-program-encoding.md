@@ -1,7 +1,7 @@
 ---
 system: dc
 component: "AICA DSP"
-question: "Where are the fields of a DSP step, how is a packed sample stored, and in which order does a step do its work?"
+question: "When are DSP memory and effect writes visible, and which state crosses a sample boundary?"
 impact: high
 impact_note: "every reverb and echo; a wrong place of one field breaks all programs"
 filed_from: "[DSP](../../crates/top-aica/src/dsp.rs)"

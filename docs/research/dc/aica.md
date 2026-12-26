@@ -14,6 +14,10 @@ changing the model. This research changes no sound or timing.
   `official` refers to the [earlier manual check](README.md) and the sections
   recorded in the linked module headers. This pass compares those tables
   with the sources below. It includes no console measurements.
+- **TopEmu** — [state at 4abcb504e3c5947b8471f7bdd821aad1915a5374](https://github.com/Tower-of-Power/topemu/tree/4abcb504e3c5947b8471f7bdd821aad1915a5374/crates).
+  The tables checked are `top-aica/src/slot.rs:2-35`,
+  `top-aica/src/common.rs:2-49` and `top-aica/src/dsp.rs:2-72`.
+  The board runs the ARM in `top-dc/src/sound.rs:151-185,249-259`.
 - **F** — [Flycast at 6c97987589022eb883dcdc02c02ed69f1c44d247](https://github.com/flyinghead/flycast/tree/6c97987589022eb883dcdc02c02ed69f1c44d247/core/hw).
   Paths start at `core/hw/`. **Voice** means `aica/sgc_if.cpp`.
 - **M** — [MAME at 7713cf7196a5f412c206117ce2c0d01320e5379f](https://github.com/mamedev/mame/tree/7713cf7196a5f412c206117ce2c0d01320e5379f/src).
@@ -29,7 +33,8 @@ model disagrees. **Voice** cites Highly Theoretical for filter and pitch
 work (lines 17–18). The DSP interpreters share author credits (F
 `aica/dsp_interp.cpp:1-10`, M `devices/sound/aicadsp.cpp:1-5`). Treat matching
 details there as one lead. `unknown` identifies the remaining hardware
-question. Offsets and bit patterns in backticks are hexadecimal.
+question. Register offsets and bit patterns are hexadecimal. Sample counts,
+rates and arithmetic constants are decimal unless marked otherwise.
 
 ## Register audit
 
@@ -68,7 +73,10 @@ Writing one to `2C00` bit 0 holds the ARM. Release starts little-endian
 ARMv3 execution at zero in supervisor mode with IRQ and FIQ masked
 ([ARM7DI](../../../crates/top-arm/src/arm7di.rs), ARM DDI 0027D §3.5).
 On this bus zero is wave RAM and `00800000` is the register base.
-F `aica/aica_if.cpp:111-178`, `arm7/arm7.cpp:285-321,345-351`,
+Follow ARM for both masks. F starts with only FIQ masked
+(`single-source (F)`, `arm7/arm7.cpp:236-249,285-321`).
+For the mapping and reset control see F `aica/aica_if.cpp:111-178`,
+`arm7/arm7.cpp:345-351` and
 M `mame/sega/dccons.cpp:157-162,195-205`.
 
 **Aliases** (`single-source (F)`). Decode the low 24 address bits. The low
@@ -85,8 +93,8 @@ M `mame/sega/dccons.cpp:195-200`.
 
 ## Interrupt service
 
-1. **Generate.** Each 8-bit timer A/B/C counts up every two to the power
-   of its three-bit prescale in frames. Overflow sets source 6/7/8 in both
+1. **Generate.** Each 8-bit timer A/B/C counts up every `2^p` frames,
+   where *p* is its three-bit prescale. Overflow sets source 6/7/8 in both
    banks. The remaining sources are external input (0), MIDI in (3), internal
    DMA end (4), software (5), MIDI out (9) and one frame (10). F counts
    timers and sets bit 10 before synthesis, then updates the lines. A new
@@ -332,7 +340,7 @@ distinguish a program from 128 independent multiply-adds.
 Only odd steps, numbered from zero, access RAM. Combine the selected word
 offset with an optional low 12 bits of latched address and optional one.
 Table mode wraps at 65536 words. Ring mode adds the once-per-frame
-down-counter and wraps at 8192 words times two to the length code power.
+down-counter and wraps at `8192 × 2^length_code` words.
 The counter also rotates work indices modulo 128. Double the word index
 and add the ring base in units of 2048 bytes. Simultaneous read and write
 read the old word. A read at step 1 can be stored at step 3. F clears the
