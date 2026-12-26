@@ -298,8 +298,8 @@ fn configured(
         palette,
         priority,
         enables,
-        multiply,
         id,
+        multiply,
     }
 }
 

@@ -23,7 +23,7 @@
 //! 2. Pen 15 passes through. Only the map just behind OBJ may block it.
 //!    A skipped palette page consumes source space after the first copy.
 //!    Single-source \[2]. The provisional intensity scale is inferred.
-//! 3. Capture 256 records at blank. FFxx ends the list, even on a group.
+//! 3. Capture 256 records at blank. `FFxx` ends the list, even on a group.
 //!    A horizontal group wraps the low code nibble. Single-source \[3].
 //!    Later records win ties here. The row cache is derived from the latch.
 //!
@@ -35,7 +35,7 @@
 //!
 //! ## References
 //! `TopEmu` docs/research/cps1/README.md:176-386, §§5–8, citing MAME
-//! ec9abd86c6c9029f67e9cf4908ef5426b78d3eab, src/mame/capcom/cps1_v.cpp.
+//! ec9abd86c6c9029f67e9cf4908ef5426b78d3eab, `src/mame/capcom/cps1_v.cpp`.
 //! - \[1] cps1_v.cpp:241-298,2460-2538,3060-3079.
 //! - \[2] cps1_v.cpp:315-365,2542-2557,2640-2680,2976-3042.
 //! - \[3] cps1_v.cpp:2690-2908,3117-3124.

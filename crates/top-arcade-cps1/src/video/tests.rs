@@ -147,7 +147,7 @@ fn all_orders_and_each_priority_group() {
             continue;
         }
         orders += 1;
-        v.control.b[0x26 / 2] = (order << 6) | 14;
+        v.control.b[0x26 / 2] = (order << 6) | 0b1110;
         assert_eq!(v.compose(&rom, 64, 16), usize::from(names[3]) * 512);
     }
     assert_eq!(orders, 24);

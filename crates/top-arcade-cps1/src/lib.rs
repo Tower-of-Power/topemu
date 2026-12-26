@@ -70,6 +70,7 @@ pub const LINE_TICKS: u64 = 1024;
 pub const FRAME_TICKS: u64 = LINE_TICKS * 262;
 pub const AUDIO_HZ: u32 = 48_000;
 const SOUND_HZ: u32 = 3_579_545;
+const OKI_PERIOD: u64 = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Event {
@@ -195,7 +196,7 @@ impl Board {
                     emit(tick, Event::Fm(frame));
                 }
             }
-            if tick & 15 == 0 {
+            if tick % OKI_PERIOD == 0 {
                 if let Some(sample) = self.sound.clock_oki(&self.regions) {
                     emit(tick, Event::Adpcm(sample));
                 }

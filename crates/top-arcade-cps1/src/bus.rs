@@ -152,7 +152,7 @@ impl Board {
         let index = addr as usize;
         match addr {
             0x80_0030..=0x80_0037 if upper && profile.variant() == Cps1Variant::Arcade => {
-                self.regs.outputs.write(hi)
+                self.regs.outputs.write(hi);
             }
             0x80_0100..=0x80_0123 => {
                 let reg = (index & 63) / 2;
@@ -173,7 +173,7 @@ impl Board {
                 assert!(
                     self.work
                         .set_lane((index & 0xffff) / 2, value, upper, lower)
-                )
+                );
             }
             _ if b < 64 && self.video.writable_b(b as usize & !1) => {
                 merge(&mut self.video.control.b[b as usize / 2]);
