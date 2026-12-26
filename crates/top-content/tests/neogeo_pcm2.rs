@@ -2,8 +2,8 @@
 //! Integration tests for NEO-PCM2 V-ROM transforms during content preparation (#917).
 //!
 //! Every archive here is synthetic. No test reads a ROM, BIOS or corpus file.
-//! Oracle V-A/V-B hashes against real CORPUS0 revisions are verified in the
-//! cleanup pass.
+//! Real CORPUS0 V-A/V-B hashes are verified against MAME 0.289 in `I-NG-QUAL`
+//! (`docs/process/neogeo-qual-matrix.tsv`, #1331/#1554).
 
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
