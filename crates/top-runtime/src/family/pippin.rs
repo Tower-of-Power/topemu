@@ -5,7 +5,8 @@
 //!
 //! ADR-0070 raw files hold the chip bytes. The parameter memory's clock file
 //! holds the Cuda seconds since 1904 (u32), then the ADR-0069 stamp (u64),
-//! both big-endian. Fixed starts leave that file alone.
+//! both big-endian. A raw clock without a stamp keeps its date (K6).
+//! Fixed starts leave that file alone.
 
 use std::{io, num::NonZeroU64};
 
@@ -18,7 +19,7 @@ use top_host_api::{
 use top_session::{
     FrameDigests, PippinSession,
     pippin::{APPLEJACK, CONTROLS, EMPTY, FLASH, PARAMETER_RAM},
-    save_set::SaveSet,
+    save_set::{DetachReason, SaveSet},
 };
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
@@ -129,10 +130,15 @@ fn invalid_clock() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid Pippin clock file")
 }
 
-fn read_clock(bytes: &[u8]) -> io::Result<(u32, u64)> {
+fn read_clock(bytes: &[u8]) -> io::Result<(u32, Option<u64>)> {
     let (seconds, stamp) = bytes.split_first_chunk().ok_or_else(invalid_clock)?;
-    let stamp = stamp.try_into().map_err(|_| invalid_clock())?;
-    Ok((u32::from_be_bytes(*seconds), u64::from_be_bytes(stamp)))
+    let stamp = match stamp {
+        [] => None,
+        bytes => Some(u64::from_be_bytes(
+            bytes.try_into().map_err(|_| invalid_clock())?,
+        )),
+    };
+    Ok((u32::from_be_bytes(*seconds), stamp))
 }
 
 /// A running Atmark and its console-owned files.
@@ -155,12 +161,22 @@ impl Console {
         choice: ClockChoice,
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
+        let leave_unfit = folder.as_ref().is_some_and(|folder| folder.leave_unfit);
         let mut files = folder.map(SaveStore::open).transpose()?;
         let flash = attach(files.as_mut(), FLASH, FLASH_BYTES)?;
-        let ram = attach(files.as_mut(), PARAMETER_RAM, PARAMETER_BYTES)?;
-        let clock = ram.clock.as_deref().map(read_clock).transpose()?;
+        let mut ram = attach(files.as_mut(), PARAMETER_RAM, PARAMETER_BYTES)?;
+        let clock = match ram.clock.as_deref().map(read_clock).transpose() {
+            Ok(clock) => clock,
+            Err(_) if leave_unfit => {
+                // The two files share one battery and one write authority.
+                ram.memory = None;
+                ram.detached = Some(DetachReason::Unfit);
+                None
+            }
+            Err(error) => return Err(error),
+        };
         let role = PARAMETER_RAM.role(SAVES);
-        let stamps = clock.map(|(_, stamp)| (role.as_str(), Some(stamp)));
+        let stamps = clock.map(|(_, stamp)| (role.as_str(), stamp));
         let (start, notices) =
             clock::resolve(choice, stamps.as_slice()).map_err(|error| io::Error::other(error.0))?;
         let origin = ClockOrigin::of(&start, &notices, &role);
@@ -358,14 +374,34 @@ mod tests {
         let mut console = start(&dir, host).unwrap();
         assert_eq!(console.session.system().pippin_kept().seconds, 128);
         let saved = console.save_clock(PARAMETER_RAM, 20).unwrap();
-        assert_eq!(read_clock(&saved).unwrap(), (128, 15));
+        assert_eq!(read_clock(&saved).unwrap(), (128, Some(15)));
         drop(console);
         close(start(&dir, ClockChoice::Fixed(CivilTime::Y2000)).unwrap());
         assert_eq!(std::fs::read(&clock).unwrap(), bytes);
+        std::fs::write(&clock, &bytes[..4]).unwrap();
+        let raw = start(&dir, host).unwrap();
+        assert_eq!(raw.session.system().pippin_kept().seconds, 123);
+        assert_eq!(raw.origin.notice, Some(clock::ClockNotice::NoStamp));
+        drop(raw);
         std::fs::write(&clock, [0; 11]).unwrap();
         assert_eq!(
             start(&dir, host).err().unwrap().kind(),
             io::ErrorKind::InvalidData
         );
+        let mut detached = Console::open(
+            vec![0; ROM_BYTES].into(),
+            DiscSet::default(),
+            host,
+            Some(SaveFolder {
+                path: dir.0.clone(),
+                leave_unfit: true,
+            }),
+        )
+        .unwrap();
+        let saves = detached.session.saves();
+        assert_eq!(saves.detached(PARAMETER_RAM), Some(DetachReason::Unfit));
+        assert_eq!(saves.detached(FLASH), None);
+        close(detached);
+        assert_eq!(std::fs::read(clock).unwrap(), [0; 11]);
     }
 }
