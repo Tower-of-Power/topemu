@@ -130,6 +130,7 @@ impl Scaler {
         self.interpolate(regs, x, end - 1, last, store);
         self.interpolate(regs, x, end, last, store);
         if let Some(line) = self.pending.take() {
+            // A step ending exactly at the column boundary is complete.
             if self.destination * bits(regs.scaler, 0, 16) <= end * ONE {
                 store_line(regs, x, self.destination - 1, &line, store);
             }
@@ -176,6 +177,7 @@ impl Scaler {
                 array::from_fn(|c| {
                     let a = u32::from(self.filtered[column][c]);
                     let b = u32::from(lower[column][c]);
+                    // The weights sum to ONE, so the quotient fits in a byte.
                     ((a * (ONE - fraction) + b * fraction) / ONE).to_le_bytes()[0]
                 })
             }));

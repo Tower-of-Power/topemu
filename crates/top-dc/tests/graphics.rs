@@ -138,7 +138,7 @@ fn both_interlace_modes_filter_once_on_the_way_to_memory() {
     // A red pulse on line two. The three filtered lines are 60,120,60.
     buffers[2 * 32][0][1] = 240;
     regs.write(reg::Y_COEFF, 0x8040);
-    regs.write(reg::VO_STARTY, 20 | 21 << 16);
+    regs.write(reg::VO_STARTY, 0x0015_0014); // Fields start on lines 20 and 21.
     regs.write(reg::FB_W_CTRL, 5);
     regs.write(reg::FB_W_LINESTRIDE, 16);
     regs.write(reg::FB_R_CTRL, 3 << 2 | 1);

@@ -232,7 +232,7 @@ fn type_a_filters_across_tiles_and_job_batches() {
     render(&snapshot, &mut expected.0);
     // The filter changes 144,144,16,16 to 144,112,48,16. Interpolation
     // then advances an extra 1/1024 of a line per destination row.
-    let blue = |y| expected.pixel(10, y) & 255;
+    let blue = |y| expected.pixel(10, y) & 0xFF;
     assert_eq!([30, 31, 32, 33].map(blue), [143, 110, 47, 16]);
     for x in [10, 42] {
         assert_eq!(expected.pixel(x, 478), 0x0010_1010);
