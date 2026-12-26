@@ -2,6 +2,7 @@
 //! The two ports, the command queue, the registers and the status word
 //! (crate header, register map and notes 1 to 4, 9 to 11).
 
+use crate::cache::Cache;
 use crate::framing::{Framing, Role};
 use crate::pixel::Canvas;
 use crate::raster;
@@ -95,6 +96,11 @@ impl Environment {
             check: self.mask & 2 != 0,
         }
     }
+
+    /// Texture page address and cache geometry (note 28).
+    fn page(&self) -> (u32, bool) {
+        (self.draw_mode & 0x81f, self.draw_mode & 0x180 == 0)
+    }
 }
 
 /// The registers of the port 1 commands, without the command byte.
@@ -171,6 +177,22 @@ impl Packet {
         }
     }
 
+    /// Half clocks before the raster walk, even for an oversized shape.
+    fn setup(&self) -> u32 {
+        let command = self.words[0] >> 24;
+        if command >> 5 != 1 {
+            return 16;
+        }
+        let extra = match command & 0x14 {
+            0x04 => 180,
+            0x10 => 288,
+            0x14 => 450,
+            _ => 0,
+        };
+        let second = if command & 8 == 0 { 0 } else { 46 + extra };
+        82 + extra + second
+    }
+
     /// Turns a finished segment of a polyline into the start of the next
     /// one: the last vertex and its colour come first.
     fn continue_line(&mut self, shaded: bool) {
@@ -200,10 +222,6 @@ pub enum Step {
 
 /// Every stored register of the chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "each flag is a separate latch of the chip"
-)]
 pub struct State {
     environment: Environment,
     display: Display,
@@ -219,17 +237,24 @@ pub struct State {
     download: Transfer,
     latch: u32,
     request: bool,
-    busy: bool,
     odd_field: bool,
     odd_line: bool,
+    /// Half system clocks still owed by the command in execution.
+    work: u32,
+    cache: Cache,
 }
+
+// Two triangles of at most 1023 x 511 each, six units per pixel even
+// if every fetch misses, plus setup, palette and vertically clipped rows.
+const WORK_LIMIT: u32 = 2 * 1023 * 511 * 6 + 4096;
 
 pod_struct!(State {
     1 => environment: Environment, 2 => display: Display, 3 => queue: [u32; QUEUE_WORDS],
     4 => queue_head: u8 => 0 .. 16, 5 => queue_count: u8 => 0 .. 17,
     6 => intake: Framing, 7 => execution: Framing, 8 => packet: Packet,
     9 => upload: Transfer, 10 => download: Transfer, 11 => latch: u32,
-    12 => request: bool, 13 => busy: bool, 14 => odd_field: bool, 15 => odd_line: bool,
+    12 => request: bool, 14 => odd_field: bool, 15 => odd_line: bool,
+    16 => work: u32 => 0 .. WORK_LIMIT, 17 => cache: Cache,
 });
 
 impl State {
@@ -246,9 +271,10 @@ impl State {
         download: Transfer::NONE,
         latch: 0,
         request: false,
-        busy: false,
         odd_field: false,
         odd_line: false,
+        work: 0,
+        cache: Cache::COLD,
     };
 }
 
@@ -278,8 +304,8 @@ impl Gpu {
     /// The stored registers. The generation is part of the machine's
     /// configuration, not of the state.
     #[must_use]
-    pub const fn state(&self) -> State {
-        self.s
+    pub const fn state(&self) -> &State {
+        &self.s
     }
 
     /// Replaces the stored registers.
@@ -287,15 +313,17 @@ impl Gpu {
     /// # Errors
     /// Returns `InvalidScalar` if a counter is outside its range. The live
     /// chip is untouched then.
-    pub fn restore(&mut self, state: State) -> Result<(), StateError> {
+    pub fn restore(&mut self, state: &State) -> Result<(), StateError> {
         if usize::from(state.queue_head) >= QUEUE_WORDS
             || usize::from(state.queue_count) > QUEUE_WORDS
             || usize::from(state.packet.length) > PACKET_WORDS
             || state.display.dma > 3
+            || state.work >= WORK_LIMIT
+            || !state.cache.valid()
         {
             return Err(StateError::InvalidScalar);
         }
-        self.s = state;
+        self.s = *state;
         Ok(())
     }
 
@@ -329,9 +357,33 @@ impl Gpu {
         self.s.queue_count
     }
 
-    /// Holds or releases the chip while a command takes time.
-    pub const fn set_busy(&mut self, busy: bool) {
-        self.s.busy = busy;
+    /// Whole system clocks until the running command releases the chip.
+    #[must_use]
+    pub const fn wait(&self) -> Option<u32> {
+        if self.s.work == 0 {
+            None
+        } else {
+            Some(self.s.work.div_ceil(2))
+        }
+    }
+
+    /// Advance the command processor, issuing queued commands as soon as
+    /// the previous one finishes. Zero clocks services a port access now.
+    pub fn advance(&mut self, clocks: u32, memory: &mut VideoMemory) {
+        let mut available = u64::from(clocks) * 2;
+        loop {
+            if available < u64::from(self.s.work) {
+                self.s.work -= available as u32;
+                break;
+            }
+            available -= u64::from(self.s.work);
+            self.s.work = 0;
+            match self.step(memory) {
+                Step::Waiting => break,
+                Step::Taken => {}
+                Step::Draw(packet) => self.draw(&packet, memory),
+            }
+        }
     }
 
     /// Sets the two display position bits of the status: the interlace
@@ -342,8 +394,7 @@ impl Gpu {
         self.s.odd_line = odd_line;
     }
 
-    /// A write to port 0. Returns false when the queue was full and the
-    /// word is lost (note 2).
+    /// A write to port 0. Returns false if the queue refused the word (note 2).
     pub fn write_port0(&mut self, word: u32) -> bool {
         let command = (word >> 24) as u8;
         if self.s.intake.is_idle() {
@@ -370,7 +421,7 @@ impl Gpu {
 
     /// Takes one word from the queue and acts on it.
     pub fn step(&mut self, memory: &mut VideoMemory) -> Step {
-        if self.s.busy || self.s.download.is_active() || self.s.queue_count == 0 {
+        if self.s.work != 0 || self.s.download.is_active() || self.s.queue_count == 0 {
             return Step::Waiting;
         }
         let word = self.s.queue[usize::from(self.s.queue_head) % QUEUE_WORDS];
@@ -392,12 +443,18 @@ impl Gpu {
         let command = self.s.execution.command();
         if command >> 5 == 5 {
             if self.s.execution.taken() == 2 {
+                self.s.cache.flush_lines();
+                self.s.work = 2;
                 self.s.upload = Transfer::new(self.s.packet.words[1], word);
             }
             return Step::Taken;
         }
         if !self.s.execution.unit_complete() {
             return Step::Taken;
+        }
+        // A polyline's later segments have no command word of their own.
+        if u32::from(self.s.execution.taken()) == Framing::parameters(command) {
+            self.s.work = 2;
         }
         self.execute(command, memory)
     }
@@ -408,14 +465,28 @@ impl Gpu {
         Primitive::new(packet, &self.s.environment)
     }
 
-    /// Draws a command into video memory, all of it at once.
-    pub fn draw(&self, packet: &Packet, memory: &mut VideoMemory) {
+    /// Parity of the rows reserved for display (note 22).
+    fn skipped_parity(&self) -> Option<u32> {
+        let display = &self.s.display;
+        (display.shows_half_the_lines() && self.s.environment.draw_mode & 0x400 == 0)
+            .then(|| (display.memory_line(0, self.s.odd_field) & 1) as u32)
+    }
+
+    /// Draws one packet returned by [`Gpu::step`] and charges its time.
+    pub fn draw(&mut self, packet: &Packet, memory: &mut VideoMemory) {
         let primitive = self.primitive(packet);
-        let environment = &self.s.environment;
-        let mut canvas = Canvas::new(memory, environment, self.generation, primitive.paint);
+        let mut canvas = Canvas::new(
+            memory,
+            &self.s.environment,
+            self.generation,
+            primitive.paint,
+            self.skipped_parity(),
+            &mut self.s.cache,
+        );
         for shape in primitive.shapes() {
-            raster::draw(&mut canvas, shape);
+            raster::draw(&mut canvas, shape, packet.words[0] & (1 << 28) != 0);
         }
+        self.s.work += packet.setup() + canvas.work;
     }
 
     /// Runs a command whose words are all in the packet.
@@ -437,17 +508,23 @@ impl Gpu {
             }
             3 => Step::Draw(self.s.packet),
             4 => {
+                self.s.cache.flush_lines();
                 let rule = self.s.environment.mask_rule();
-                vram::copy(memory, second, third, fourth, rule);
+                self.s.work += vram::copy(memory, second, third, fourth, rule);
                 Step::Taken
             }
             6 => {
+                self.s.cache.flush_lines();
                 self.s.download = Transfer::new(second, third);
                 Step::Taken
             }
             _ => {
                 match command {
-                    0x02 => vram::fill(memory, first, second, third),
+                    0x01 => self.s.cache = Cache::COLD,
+                    0x02 => {
+                        self.s.work +=
+                            vram::fill(memory, first, second, third, self.skipped_parity());
+                    }
                     0x1f => self.s.request = true,
                     _ => self.set_environment(first),
                 }
@@ -457,12 +534,12 @@ impl Gpu {
     }
 
     /// Commands `e1` to `e6`; every other command is ignored.
-    const fn set_environment(&mut self, word: u32) {
+    fn set_environment(&mut self, word: u32) {
         let later = matches!(self.generation, Generation::Later);
         let corner = if later { 0x000f_ffff } else { 0x0007_ffff };
         let environment = &mut self.s.environment;
         match word >> 24 {
-            0xe1 => environment.draw_mode = word & if later { 0x3fff } else { 0x07ff },
+            0xe1 => self.set_mode(word & if later { 0x3fff } else { 0x07ff }),
             0xe2 => environment.texture_window = word & 0x000f_ffff,
             0xe3 => environment.area_first = word & corner,
             0xe4 => environment.area_last = word & corner,
@@ -472,16 +549,23 @@ impl Gpu {
         }
     }
 
+    fn set_mode(&mut self, mode: u32) {
+        let previous = self.s.environment.page();
+        self.s.environment.draw_mode = mode;
+        if previous != self.s.environment.page() {
+            self.s.cache.flush_lines();
+        }
+    }
+
     /// Takes the texture page of a textured polygon (note 4).
-    const fn set_texture_page(&mut self, command: u8) {
+    fn set_texture_page(&mut self, command: u8) {
         let shaded = (command >> 4 & 1) as usize;
         let page = self.s.packet.words[4 + shaded] >> 16;
         let bits = match self.generation {
             Generation::Early => 0x01ff,
             Generation::Later => 0x09ff,
         };
-        let mode = &mut self.s.environment.draw_mode;
-        *mode = (*mode & !bits) | (page & bits);
+        self.set_mode((self.s.environment.draw_mode & !bits) | (page & bits));
     }
 
     /// A read of port 0: copy data while a copy to the CPU runs, otherwise
@@ -505,6 +589,7 @@ impl Gpu {
                     ..Display::RESET
                 };
                 self.s.environment = Environment::RESET;
+                self.s.cache = Cache::COLD;
                 self.s.request = false;
                 self.clear_queue();
             }
@@ -532,6 +617,7 @@ impl Gpu {
         self.s.packet = Packet::EMPTY;
         self.s.upload = Transfer::NONE;
         self.s.download = Transfer::NONE;
+        self.s.work = 0;
     }
 
     /// Latches a register for port 0 reads (note 10).
@@ -554,7 +640,7 @@ impl Gpu {
 
     /// Whether the chip can take a command word (status bit 26).
     const fn ready_for_command(&self) -> bool {
-        !self.s.busy
+        self.s.work == 0
             && self.s.queue_count == 0
             && self.s.execution.is_idle()
             && !self.s.download.is_active()
@@ -564,7 +650,7 @@ impl Gpu {
     const fn ready_for_block(&self) -> bool {
         let drawing =
             !self.s.execution.is_idle() && matches!(self.s.execution.command() >> 5, 1 | 2);
-        !self.s.busy && self.s.queue_count == 0 && !drawing && !self.s.download.is_active()
+        self.s.work == 0 && self.s.queue_count == 0 && !drawing && !self.s.download.is_active()
     }
 
     /// Whether the chip asks for a DMA transfer (status bit 25).

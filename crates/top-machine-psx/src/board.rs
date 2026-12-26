@@ -18,7 +18,7 @@ use top_psx::{
     translate,
 };
 use top_psx_cdc::{Area, Cdc, Controller, Identity, Loaded, SectorMemory};
-use top_psx_gpu::{Generation, Gpu, Step, VideoMemory};
+use top_psx_gpu::{Generation, Gpu, VideoMemory};
 use top_psx_spu::{SoundMemory, Spu};
 use top_r3000::{Bus, BusFault, Width};
 use top_state::{MemBlock, MemClass, MemId};
@@ -27,6 +27,7 @@ use top_time::{PsxTimebase, PsxTimingProfile};
 use crate::{
     beam::Beam,
     output::{Picture, Sound},
+    transfer::GpuTransfer,
 };
 
 /// Clocks of one part of a stopped processor (crate note 12). Shorter than
@@ -144,6 +145,9 @@ pub struct Board {
     /// window that opens after it.
     pub(crate) stopped: u32,
     pub(crate) next_window: u32,
+    /// GP0 writes that have not yet reached the queue (note 9).
+    pub(crate) gpu_transfer: Option<GpuTransfer>,
+    pub(crate) gpu_store: Option<u32>,
     pub(crate) sound: Sound,
     /// Output not handed out yet. Not part of the state: the kernel run
     /// empties it after each part of a step.
@@ -265,6 +269,8 @@ impl Board {
             window: 0,
             stopped: 0,
             next_window: 0,
+            gpu_transfer: None,
+            gpu_store: None,
             sound: Sound::new(),
             frames: Vec::new(),
             picture: Picture::default(),
@@ -311,6 +317,12 @@ impl Board {
     #[must_use]
     pub const fn gpu(&self) -> &Gpu {
         &self.gpu
+    }
+
+    /// Channel 2, including the current position in a drawing list.
+    #[must_use]
+    pub const fn gpu_dma(&self) -> &top_psx::Channel {
+        self.dma.channel(top_psx::Device::Gpu)
     }
 
     #[must_use]
@@ -449,6 +461,8 @@ impl Board {
         self.window = 0;
         self.stopped = 0;
         self.next_window = 0;
+        self.gpu_transfer = None;
+        self.gpu_store = None;
         self.step_drive(0);
         self.sync_interrupts();
     }
@@ -493,6 +507,11 @@ impl Board {
         self.stopped -= part;
         if self.stopped == 0 {
             self.window = self.next_window;
+            if self.gpu_transfer.is_some() {
+                self.transfer_gpu_word();
+            } else if self.gpu_store.is_some() {
+                self.retry_gpu_store();
+            }
         }
     }
 
@@ -511,7 +530,8 @@ impl Board {
                 .min(to_sample as u32)
                 .min(self.drive.wait(&self.cdc).unwrap_or(u32::MAX).max(1))
                 .min(self.controller.wait().unwrap_or(u32::MAX).max(1))
-                .min(self.front.wait().unwrap_or(u32::MAX).max(1));
+                .min(self.front.wait().unwrap_or(u32::MAX).max(1))
+                .min(self.gpu.wait().unwrap_or(u32::MAX));
             self.round(round);
             left -= round;
         }
@@ -591,6 +611,7 @@ impl Board {
         }
 
         self.mdec.step(clocks);
+        self.gpu.advance(clocks, &mut self.video_memory);
         self.window = self.window.saturating_sub(clocks);
         self.sync_interrupts();
     }
@@ -621,14 +642,27 @@ impl Board {
         }
     }
 
-    /// Lets the graphics chip work until it waits (crate note 9).
-    pub(crate) fn run_gpu(&mut self) {
-        loop {
-            match self.gpu.step(&mut self.video_memory) {
-                Step::Waiting => break,
-                Step::Taken => {}
-                Step::Draw(packet) => self.gpu.draw(&packet, &mut self.video_memory),
+    /// A refused write can be retried only if drawing will make space.
+    pub(crate) fn write_gpu(&mut self, word: u32) -> Option<u32> {
+        if self.gpu.write_port0(word) {
+            self.gpu.advance(0, &mut self.video_memory);
+        } else if self.gpu.generation() == Generation::Later {
+            return self.gpu.wait();
+        }
+        None
+    }
+
+    /// An instruction can finish while its GP0 store still waits (note 9).
+    pub(crate) fn retry_gpu_store(&mut self) {
+        if let Some(word) = self.gpu_store {
+            if let Some(wait) = self.write_gpu(word) {
+                let window = self.window;
+                self.window = 0;
+                self.stop(wait.min(PART), window);
+            } else {
+                self.gpu_store = None;
             }
+            self.sync_interrupts();
         }
     }
 
@@ -692,7 +726,7 @@ impl Board {
                 let word = if offset & 4 == 0 {
                     let word = self.gpu.read_port0(&self.video_memory);
                     // The end of a copy lets waiting commands go on.
-                    self.run_gpu();
+                    self.gpu.advance(0, &mut self.video_memory);
                     word
                 } else {
                     self.gpu.read_status()
@@ -784,11 +818,13 @@ impl Board {
             }
             Region::Gpu(offset) => {
                 if offset & 4 == 0 {
-                    self.gpu.write_port0(shifted(offset));
+                    let word = shifted(offset);
+                    if self.write_gpu(word).is_some() {
+                        self.gpu_store = Some(word);
+                    }
                 } else {
                     self.gpu.write_port1(shifted(offset));
                 }
-                self.run_gpu();
             }
             Region::Mdec(offset) => {
                 if offset & 4 == 0 {
