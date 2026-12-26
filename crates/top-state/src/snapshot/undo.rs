@@ -168,6 +168,8 @@ impl UndoRecord {
 /// here once a save has replaced it.
 pub(super) struct Held<S: Stateful> {
     cut: Time,
+    #[cfg(any(test, feature = "rewind-bench"))]
+    cursor: super::Cursor,
     /// One value. It can be large, and inline it would double each slot, also
     /// one that holds nothing. A slice is copied straight to the heap; the
     /// argument of `Box::new` goes over the stack.
@@ -184,6 +186,14 @@ impl<S: Stateful> Held<S> {
 }
 
 impl<S: Stateful> Slot<S> {
+    /// Distinct pages stamped between the endpoints of the last successful
+    /// undo capture, including equal writes. No count across a lineage change.
+    #[cfg(any(test, feature = "rewind-bench"))]
+    #[must_use]
+    pub const fn undo_stamped(&self) -> Option<usize> {
+        self.undo_stamped
+    }
+
     /// Hold the present cut of the slot (ADR-0071 M2). Each later
     /// [`save`](super::save) still brings the slot to its own cut, but the next
     /// [`save_with_undo`] leads back to the held one, and [`Self::release`]
@@ -193,6 +203,8 @@ impl<S: Stateful> Slot<S> {
         if self.valid && self.held.is_none() {
             self.held = Some(Held {
                 cut: self.cut,
+                #[cfg(any(test, feature = "rewind-bench"))]
+                cursor: self.cursor,
                 scalars: slice::from_ref(&self.scalars).into(),
                 pages: BTreeMap::new(),
             });
@@ -243,6 +255,12 @@ pub fn save_with_undo<S: Stateful>(
     if !slot.valid {
         return Err(StateError::Envelope);
     }
+    // Intermediate recovery saves advance the mirror's cursor. Count from
+    // the older endpoint, even for a page written on both sides of a save.
+    #[cfg(any(test, feature = "rewind-bench"))]
+    let start = slot.held.as_ref().map_or(slot.cursor, |held| held.cursor);
+    #[cfg(any(test, feature = "rewind-bench"))]
+    let mut stamped = 0;
     let (to, mut bytes, kept) = match slot.held.take() {
         Some(held) => {
             let scalars = positional(&machine.sys, &held.scalars[0]);
@@ -274,6 +292,10 @@ pub fn save_with_undo<S: Stateful>(
             if kept.is_none() && !back && incremental && stamp < synced {
                 continue;
             }
+            #[cfg(any(test, feature = "rewind-bench"))]
+            {
+                stamped += usize::from(stamp >= start.synced);
+            }
             let new = b.page(page);
             let old = match &kept {
                 Some((_, old)) => old.as_deref(),
@@ -293,6 +315,10 @@ pub fn save_with_undo<S: Stateful>(
             }
         }
     });
+    #[cfg(any(test, feature = "rewind-bench"))]
+    {
+        slot.undo_stamped = start.matches(machine.lineage).then_some(stamped);
+    }
     slot.record_len = record.bytes.len();
     slot.cut = machine.cut;
     slot.cursor = machine.advance();
@@ -340,6 +366,10 @@ pub fn undo<S: Stateful>(
     slot.scalars = scalars;
     slot.wire = wire;
     slot.cut = record.to;
+    #[cfg(any(test, feature = "rewind-bench"))]
+    {
+        slot.undo_stamped = None;
+    }
     for (Place { block, page }, bytes) in record.differences() {
         let image = &mut slot.blocks[block];
         let target = &mut image.data[page * PAGE..][..bytes.len()];

@@ -305,6 +305,8 @@ pub struct Slot<S: Stateful> {
     wire: Vec<u8>,
     /// Bytes of the last undo record. The next one is often as long.
     record_len: usize,
+    #[cfg(any(test, feature = "rewind-bench"))]
+    undo_stamped: Option<usize>,
     blocks: Vec<Image>,
     /// What the slot held at the cut that [`Self::hold`] keeps.
     held: Option<undo::Held<S>>,
@@ -333,6 +335,8 @@ impl<S: Stateful> Slot<S> {
             scalars: seed,
             wire: Vec::new(),
             record_len: 0,
+            #[cfg(any(test, feature = "rewind-bench"))]
+            undo_stamped: None,
             blocks,
             held: None,
             cursor: Cursor::default(),
@@ -1507,6 +1511,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn undo_counts_stamps_since_the_held_cut_once_even_for_equal_pages() {
+        let mut live = machine(1, 1, three_pages());
+        let mut mirror = Slot::new(&live, Scalars::default());
+        save(&mut live, &mut mirror).unwrap();
+        mirror.hold();
+        assert!(live.sys.ram.set(0, 1));
+        assert!(live.sys.ram.set(PAGE, 2));
+        save(&mut live, &mut mirror).unwrap();
+        assert!(live.sys.ram.set(0, 0));
+        assert!(live.sys.ram.set(2 * PAGE, 0));
+        let record = save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.undo_stamped(), Some(3));
+        assert_eq!(record.pages(), 1);
+        save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.undo_stamped(), Some(0));
     }
 
     #[test]

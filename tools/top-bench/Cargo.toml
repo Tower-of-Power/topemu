@@ -14,7 +14,7 @@ workspace = true
 top-content = { path = "../../crates/top-content" }
 top-core = { package = "top-systems", path = "../../crates/top-systems" }
 top-runtime = { path = "../../crates/top-runtime", default-features = false }
-top-session = { path = "../../crates/top-session", features = ["a7800-bench"] }
+top-session = { path = "../../crates/top-session", features = ["a7800-bench", "rewind-bench"] }
 top-host-api = { path = "../../crates/top-host-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
