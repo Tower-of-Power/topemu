@@ -561,7 +561,7 @@ impl JagSession {
     }
 
     /// Occupied Team Tap sockets of a port once the inputs at the current cut
-    /// apply, one bit each (bits 0..4).
+    /// apply, one bit each (bits 0..=3).
     fn requested_sockets(&self, port: u8) -> u8 {
         let cut = self.cut();
         let mut device = self.system.jag_controller(port);

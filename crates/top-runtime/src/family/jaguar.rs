@@ -97,7 +97,7 @@ const TAP_SOCKET_DEVICES: &[DeviceDecl] = &[
     },
     DeviceDecl {
         id: 1,
-        label: "Controller",
+        label: "Standard pad",
         controls: None,
         keys: Some(&KEYPAD),
     },
@@ -424,8 +424,13 @@ mod tests {
             .set_device(0, Controller::TeamTap as u32)
             .unwrap();
         let mut script = ScriptedInput::default();
-        // Socket 1 gets player 0 (number row `1` = 0x1e); socket 3 gets player 2 (Gamepad 2 L = `4` = code 3).
-        for control in [Control::Key(0x1e), Control::Gamepad(2, Button::L)] {
+        // Socket 1 gets player 0 (number row `1` = 0x1e); socket 3 gets player 2
+        // (Gamepad 2 L = `4` = code 3); socket 4 gets player 3 (Gamepad 3 R = `6` = code 5).
+        for control in [
+            Control::Key(0x1e),
+            Control::Gamepad(2, Button::L),
+            Control::Gamepad(3, Button::R),
+        ] {
             script.push(
                 0,
                 ControlChange {
@@ -460,6 +465,10 @@ mod tests {
         assert!(events.contains(&HostEventKind::Keys {
             path: sock(3),
             down: KeySet::EMPTY.with(3),
+        }));
+        assert!(events.contains(&HostEventKind::Keys {
+            path: sock(4),
+            down: KeySet::EMPTY.with(5),
         }));
         assert!(!events.iter().any(|ev| matches!(
             ev,
