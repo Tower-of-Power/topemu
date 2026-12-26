@@ -141,7 +141,12 @@ fn the_core_runs_the_words_that_the_rows_name() {
                     None => continue,
                 };
                 let (cpu, _) = run(op, &[]);
-                let trapped = cpu.mode() == Some(Mode::Undefined);
+                // `CPS #0x1B` enters Undefined mode without taking the trap vector, so check
+                // the vector entry state rather than the mode bits alone.
+                let trapped = cpu.mode() == Some(Mode::Undefined)
+                    && cpu.next_address() == 0x04
+                    && cpu.state.r[14] == 0x104
+                    && cpu.spsr() == Some(Mode::System as u32);
                 assert_eq!(!trapped, expected, "{op:08x} {named:?}");
             }
         }
@@ -786,8 +791,9 @@ fn armv6_legacy_aligned_and_unaligned_le_data() {
     cpu.state.r[1] = 0x401;
     cpu.step(&mut ram, NO_LINES);
     assert_eq!(cpu.state.r[0], 0x1144_3382);
+    // Misaligned LDRH rotates the 32-bit zero-extended halfword read (ARM7TDMI convention).
     cpu.step(&mut ram, NO_LINES);
-    assert_eq!(cpu.state.r[0], 0x0000_1182);
+    assert_eq!(cpu.state.r[0], 0x1100_0082);
     cpu.step(&mut ram, NO_LINES);
     assert_eq!(cpu.state.r[0], 0xFFFF_FF82);
 
