@@ -24,34 +24,83 @@ const MAX_PIXELS: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub(in crate::jag) struct Journal {
+    field: Batch,
+    prefix: Batch,
+    closed: bool,
+    pub(in crate::jag) scale: Option<Scale>,
+}
+
+#[derive(Default)]
+struct Batch {
     list: DrawList,
     ends: Vec<usize>,
     overflow: bool,
-    pub(in crate::jag) scale: Option<Scale>,
+}
+
+type BatchMark = (Mark, usize, bool);
+
+impl Batch {
+    fn mark(&self) -> BatchMark {
+        (self.list.mark(), self.ends.len(), self.overflow)
+    }
+
+    fn rewind(&mut self, (mark, scans, overflow): BatchMark) {
+        self.list.rewind(&mark);
+        self.ends.truncate(scans);
+        self.overflow = overflow;
+    }
+
+    fn clear(&mut self) {
+        self.list.clear();
+        self.ends.clear();
+        self.overflow = false;
+    }
 }
 
 impl Journal {
     pub(in crate::jag) fn begin(&mut self, scale: Option<Scale>) {
-        self.list.clear();
-        self.ends.clear();
-        self.overflow = false;
+        self.field.clear();
+        self.prefix.clear();
+        self.closed = false;
         self.scale = scale;
+    }
+
+    fn active(&mut self) -> &mut Batch {
+        if self.closed {
+            &mut self.prefix
+        } else {
+            &mut self.field
+        }
+    }
+
+    /// Play can cross a field boundary before its next publication cut.
+    /// Retain only the new field's prefix, like the canonical raster.
+    pub(in crate::jag) fn finish(&mut self, predicting: bool) {
+        if predicting || !self.closed || self.scale.is_none() {
+            self.begin(None);
+            return;
+        }
+        self.field.clear();
+        if !self.prefix.ends.is_empty() || !self.prefix.list.is_empty() || self.prefix.overflow {
+            core::mem::swap(&mut self.field, &mut self.prefix);
+        }
+        self.closed = false;
     }
 }
 
 pub(in crate::jag) struct Tap<'a>(pub(in crate::jag) &'a mut Journal);
 
 impl Rewind for Tap<'_> {
-    type Mark = (Mark, usize, bool);
+    type Mark = (BatchMark, BatchMark, bool);
 
     fn mark(&mut self) -> Self::Mark {
-        (self.0.list.mark(), self.0.ends.len(), self.0.overflow)
+        (self.0.field.mark(), self.0.prefix.mark(), self.0.closed)
     }
 
-    fn rewind(&mut self, &(mark, scans, overflow): &Self::Mark) {
-        self.0.list.rewind(&mark);
-        self.0.ends.truncate(scans);
-        self.0.overflow = overflow;
+    fn rewind(&mut self, &(field, prefix, closed): &Self::Mark) {
+        self.0.field.rewind(field);
+        self.0.prefix.rewind(prefix);
+        self.0.closed = closed;
     }
 }
 
@@ -62,17 +111,24 @@ impl Observer for Tap<'_> {
     const DRAW_LIST: bool = true;
 
     fn draw(&mut self, record: DrawRecord) {
-        self.0.overflow |= self.0.list.len() >= MAX_RECORDS;
-        if !self.0.overflow {
-            self.0.list.push(record);
+        if record == DrawRecord::FieldEnd {
+            self.0.prefix.overflow |= self.0.closed;
+            self.0.closed = true;
+            return;
+        }
+        let batch = self.0.active();
+        batch.overflow |= batch.list.len() >= MAX_RECORDS;
+        if !batch.overflow {
+            batch.list.push(record);
         }
     }
 
     fn scan(&mut self, scan: Scan, codes: &[u8]) {
-        self.0.overflow |= self.0.ends.len() >= MAX_SCANS || codes.len() > 720 * 2;
-        if !self.0.overflow {
-            self.0.ends.push(self.0.list.len());
-            self.0.list.scan(scan, codes);
+        let batch = self.0.active();
+        batch.overflow |= batch.ends.len() >= MAX_SCANS || codes.len() > 720 * 2;
+        if !batch.overflow {
+            batch.ends.push(batch.list.len());
+            batch.list.scan(scan, codes);
         }
     }
 
@@ -116,6 +172,7 @@ impl Picture {
         native: FrameRef<'_>,
     ) {
         let Some(scale) = journal.scale else { return };
+        let journal = &journal.field;
         let side = scale.factor();
         let area = native.width as usize * native.height as usize;
         if journal.overflow
@@ -136,9 +193,9 @@ impl Picture {
             if scan.dots == 0 {
                 continue;
             }
-            // Play may run into the prefix of the following field.
+            // A repeated raster number within this field is ambiguous.
             if last.is_some_and(|y| y >= scan.line) {
-                break;
+                return;
             }
             last = Some(scan.line);
             if !self
@@ -294,12 +351,55 @@ mod tests {
         tap.scan(scan, &[0, 7]);
         tap.draw(DrawRecord::Background(8));
         tap.scan(scan, &[0; 1442]);
-        assert!(tap.0.overflow);
+        assert!(tap.0.field.overflow);
+        tap.draw(DrawRecord::FieldEnd);
+        tap.draw(DrawRecord::Background(9));
+        tap.scan(scan, &[0, 9]);
         tap.rewind(&mark);
-        assert!(!tap.0.overflow);
-        assert_eq!(tap.0.list.records(), [DrawRecord::Background(7)]);
-        assert!(tap.0.ends.is_empty());
-        assert_eq!(tap.0.list.scans().count(), 0);
+        assert!(!tap.0.closed);
+        assert!(tap.0.prefix.ends.is_empty());
+        assert!(tap.0.prefix.list.is_empty());
+        assert!(!tap.0.field.overflow);
+        assert_eq!(tap.0.field.list.records(), [DrawRecord::Background(7)]);
+        assert!(tap.0.field.ends.is_empty());
+        assert_eq!(tap.0.field.list.scans().count(), 0);
+    }
+
+    #[test]
+    fn only_the_retained_field_keeps_its_next_scanout_prefix() {
+        let scan = Scan {
+            line: 0,
+            address: 1,
+            dots: 1,
+            code_bytes: 2,
+            big_endian: true,
+        };
+        for predicting in [false, true] {
+            let mut journal = Journal::default();
+            journal.begin(Some(Scale::Two));
+            let mut tap = Tap(&mut journal);
+            tap.draw(DrawRecord::Background(7));
+            tap.draw(DrawRecord::FieldEnd);
+            tap.scan(scan, &[0, 7]);
+            tap.draw(DrawRecord::Background(9));
+            assert_eq!(journal.field.list.records(), [DrawRecord::Background(7)]);
+            assert!(journal.field.ends.is_empty());
+            journal.finish(predicting);
+            if predicting {
+                assert!(journal.field.ends.is_empty());
+                assert!(journal.field.list.is_empty());
+            } else {
+                assert_eq!(journal.field.ends, [0]);
+                assert_eq!(journal.field.list.records(), [DrawRecord::Background(9)]);
+                assert_eq!(journal.field.list.scans().next(), Some((scan, &[0, 7][..])));
+                let mut tap = Tap(&mut journal);
+                tap.scan(scan, &[0, 9]);
+                assert_eq!(journal.field.ends, [0, 1]);
+            }
+            assert!(journal.prefix.list.is_empty());
+            assert!(journal.prefix.ends.is_empty());
+            assert!(!journal.closed);
+        }
     }
 
     #[test]

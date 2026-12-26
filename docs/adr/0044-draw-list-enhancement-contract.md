@@ -24,8 +24,8 @@
 This resolves the scaled-bitmap question in #809 under rule 12. A shrinking
 object can step over a source texel without storing its code anywhere. A
 quad coloured by a store cannot describe that texel. The existing
-`DRAW_LIST` subscription now also carries two line-compositor records in
-`crates/top-bus/src/av/draw.rs`. Both are values. The 3DO producer and the
+`DRAW_LIST` subscription now also carries two line-compositor records and
+a field boundary in `crates/top-bus/src/av/draw.rs`. The 3DO producer and the
 meaning of its records are unchanged.
 
 22. A line target identifies one physical bank. `Background` gives its
@@ -39,14 +39,20 @@ meaning of its records are unchanged.
     codes retained by the canonical raster. A later write invalidates a
     range even when it stores the same code. A second segment, a missing
     clear, a lost prefix or an unsupported object keeps the line native.
-24. The CPU compositor independently checks the replayed top-left samples
-    against the stored and displayed words. A disagreement or a full arena
-    discards the enhanced field. Rule 20 applies to all extra samples.
+24. The CPU compositor independently checks each object's first sample
+    before horizontal reflection. This preserves the native phase even
+    when the enhanced tile reverses its columns. Compare the composition
+    of those samples with the stored and displayed words. A disagreement
+    or a full arena discards the enhanced field. Rule 20 applies to all
+    extra samples.
     The host-only vertical phase is documented in
     `crates/top-enhance/src/jag.rs` and U-3821.
 25. `Tapped` has both `OBSERVED` and `STEPPED` clear. It preserves the
     selected Jaguar schedule, including inline Play passes. An active
-    timing debugger or profiler gets the native picture.
+    timing debugger or profiler gets the native picture. `FieldEnd` splits
+    the record stream at Tom's raster boundary so Play can retain the next
+    field's prefix when a publication cut spans both. A zero-dot scan
+    consumes a pass without displaying it.
 
 The Jaguar producer, compositor and session are in
 `crates/top-core/src/jag/draw.rs`, `crates/top-enhance/src/jag.rs` and

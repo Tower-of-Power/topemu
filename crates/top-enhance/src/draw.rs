@@ -150,7 +150,10 @@ impl DrawList {
                 }
                 self.quad = Some(quad);
             }
-            DrawRecord::Bitmap(_) | DrawRecord::Background(_) => self.quad = None,
+            DrawRecord::Bitmap(_) | DrawRecord::Background(_) | DrawRecord::FieldEnd => {
+                self.target = None;
+                self.quad = None;
+            }
             DrawRecord::Dot(_) | DrawRecord::Clear(_) => {}
         }
         self.records.push(record);
@@ -250,6 +253,10 @@ impl Canvas {
                     surface.set_native(scale, dot);
                 }
                 DrawRecord::Clear(clear) => self.clear(&clear),
+                DrawRecord::FieldEnd => {
+                    target = None;
+                    quad = None;
+                }
             }
         }
         list.truncate(0);
@@ -568,6 +575,23 @@ mod tests {
     fn read(canvas: &Canvas, x: u16, y: u16, native: u32) -> Option<[u32; 4]> {
         let mut out = [0; 4];
         canvas.dot(SURFACE, x, y, native, &mut out).then_some(out)
+    }
+
+    #[test]
+    fn line_records_evict_a_canvas_target_and_allow_it_to_be_selected_again() {
+        let canvas = canvas(&[
+            target(),
+            quad([0, 16], [0, 16], false),
+            dot(0, 0, 7),
+            DrawRecord::Background(0),
+            dot(0, 0, 8),
+            target(),
+            quad([16, 32], [0, 16], false),
+            dot(1, 0, 9),
+        ]);
+        assert_eq!(read(&canvas, 0, 0, 7), None);
+        assert_eq!(read(&canvas, 0, 0, 8), None);
+        assert_eq!(read(&canvas, 1, 0, 9), Some([9; 4]));
     }
 
     #[test]

@@ -764,12 +764,9 @@ impl JagSession {
         let cap = movie_end.map_or(cap, |end| cap.min(end.edge));
         let visible =
             ctl.video && displayed && (predicting || ctl.phase == ExecutionPhase::Retained);
-        if self.field.is_none() {
-            self.draws.begin(if visible {
-                self.object_resolution.scale()
-            } else {
-                None
-            });
+        let scale = self.object_resolution.scale().filter(|_| visible);
+        if self.field.is_none() && self.draws.scale != scale {
+            self.draws.begin(scale);
         }
         if !visible || self.profiling.is_some() || self.debug.active() || self.integrity_mode() {
             self.draws.scale = None;
@@ -860,7 +857,7 @@ impl JagSession {
                     self.system.jag_profile().region,
                     &self.draws,
                 );
-                self.draws.begin(None);
+                self.draws.finish(predicting);
                 if !predicting {
                     let _ = self.pause.take_field_pause();
                 }

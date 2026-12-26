@@ -164,11 +164,13 @@ impl<X: Exec> PlayMemory for Risc<'_, '_, X> {
             .decode(req.addr, req.owner, req.kind, 0, self.bus.state.memcon1);
         if video_access(target, req.addr) {
             sync_video(self.board, self.bus, self.at, self.video);
-            if X::Obs::DRAW_LIST && kind.is_write() {
-                self.run.present(|obs| {
-                    super::super::draw::external(obs, &self.board.tom.raster, req.addr, width)
-                });
-            }
+        }
+        // A wide write can start outside a video window. Inspect all its
+        // words without introducing a new synchronization point in Play.
+        if X::Obs::DRAW_LIST && target == Target::Asic && kind.is_write() {
+            self.run.present(|obs| {
+                super::super::draw::external(obs, &self.board.tom.raster, req.addr, width)
+            });
         }
         self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
         let (data, _, clocks) = self.bus.play_transfer(req, self.board, at, Some(source));
@@ -271,16 +273,16 @@ impl<H: Hooks, X: Exec, const QUIET: bool> Bus for Main<'_, '_, H, X, QUIET> {
             self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
             if video_access(target, request.addr) {
                 sync_video(self.board, self.bus, at, self.video);
-                if X::Obs::DRAW_LIST && request.kind.is_write() {
-                    self.run.present(|obs| {
-                        super::super::draw::external(
-                            obs,
-                            &self.board.tom.raster,
-                            request.addr,
-                            request.width,
-                        )
-                    });
-                }
+            }
+            if X::Obs::DRAW_LIST && target == Target::Asic && request.kind.is_write() {
+                self.run.present(|obs| {
+                    super::super::draw::external(
+                        obs,
+                        &self.board.tom.raster,
+                        request.addr,
+                        request.width,
+                    )
+                });
             }
             self.bus.play_transfer(request, self.board, at, None)
         };

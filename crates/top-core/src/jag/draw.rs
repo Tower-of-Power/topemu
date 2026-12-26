@@ -39,7 +39,33 @@ fn clear(obs: &mut impl Observer, bank: Bank, x: [u16; 2]) {
     }));
 }
 
-pub(super) fn exchange(obs: &mut impl Observer, board: &Board) {
+pub(super) fn sample(obs: &mut impl Observer, board: &Board, had_pass: bool, at: u64, period: u64) {
+    let raster = &board.tom.raster;
+    if raster.pass().is_some_and(|p| p.start == at) {
+        exchange(obs, board);
+    } else if had_pass && raster.pass().is_none() {
+        // An invisible HDB consumes the previous pass without displaying
+        // it. Never match that pass to a later use of the same bank.
+        obs.scan(
+            Scan {
+                line: 0,
+                address: surface(raster.scan_bank()),
+                dots: 0,
+                code_bytes: 2,
+                big_endian: true,
+            },
+            &[],
+        );
+    }
+    if raster
+        .field_edges(at, super::bus::deadline(at, 1, period))
+        .1
+    {
+        obs.draw(DrawRecord::FieldEnd);
+    }
+}
+
+fn exchange(obs: &mut impl Observer, board: &Board) {
     let raster = &board.tom.raster;
     let Some(pass) = raster.pass() else { return };
     let scan = raster.scan_bank();
@@ -211,27 +237,28 @@ fn capture(
 /// display reprogramming make a line ambiguous, so keep it native.
 pub(super) fn external(obs: &mut impl Observer, raster: &Raster, addr: u32, len: u8) {
     let Some(pass) = raster.pass() else { return };
-    if addr & 0x1f_0000 != 0x10_0000 {
-        return;
-    }
-    let word = (addr & 0x7ffe) as u16;
-    match word {
-        0x04..=0x06 | 0x28..=0x4c | 0x400..=0x7fe => {
-            clear(obs, pass.bank, [0, WORDS]);
-            if word < 0x400 {
-                clear(obs, raster.scan_bank(), [0, WORDS]);
+    for at in (addr & !1..addr.saturating_add(u32::from(len))).step_by(2) {
+        if at & 0x1f_0000 != 0x10_0000 {
+            continue;
+        }
+        let word = (at & 0x7ffe) as u16;
+        match word {
+            0x04..=0x06 | 0x28..=0x4c | 0x400..=0x7fe => {
+                clear(obs, pass.bank, [0, WORDS]);
+                if word < 0x400 {
+                    clear(obs, raster.scan_bank(), [0, WORDS]);
+                }
             }
+            0x800..=0xd9e | 0x1000..=0x159e | 0x1800..=0x1d9e => {
+                let bank = match word >> 11 {
+                    1 => Bank::A,
+                    2 => Bank::B,
+                    _ => pass.bank,
+                };
+                let first = (word & 0x7ff) / 2;
+                clear(obs, bank, [first, first + 1]);
+            }
+            _ => {}
         }
-        0x800..=0xd9e | 0x1000..=0x159e | 0x1800..=0x1d9e => {
-            let bank = match word >> 11 {
-                1 => Bank::A,
-                2 => Bank::B,
-                _ => pass.bank,
-            };
-            let first = (word & 0x7ff) / 2;
-            let count = (u16::from(len) + u16::from(addr & 1 != 0)).div_ceil(2);
-            clear(obs, bank, [first, (first + count).min(WORDS)]);
-        }
-        _ => {}
     }
 }

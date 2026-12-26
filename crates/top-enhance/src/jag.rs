@@ -21,6 +21,7 @@ const WORDS: usize = 720;
 #[derive(Default)]
 pub struct Line {
     samples: Vec<[u16; 16]>,
+    native: Vec<u16>,
     stores: Vec<u16>,
     valid: Vec<bool>,
     scaled: Vec<bool>,
@@ -65,6 +66,8 @@ impl Line {
         self.side = side;
         self.samples.clear();
         self.samples.resize(WORDS, [*bg; 16]);
+        self.native.clear();
+        self.native.resize(WORDS, *bg);
         self.stores.clear();
         self.stores.resize(WORDS, *bg);
         self.valid.clear();
@@ -128,22 +131,37 @@ impl Line {
                 continue;
             };
             let code = span.codes[source];
+            // Reflection reverses the order within a dot as well as the
+            // dots. Check the native phase before reflection, independently
+            // of which side of a tile earlier objects were sampled from.
+            let column = offset % side;
+            let compose = |dst| {
+                if span.additive {
+                    add_cry(dst, code)
+                } else {
+                    code
+                }
+            };
+            if span.row == 0 && column == 0 {
+                self.native[x] = compose(self.native[x]);
+            }
+            let column = if span.reflect {
+                side - 1 - column
+            } else {
+                column
+            };
             for y in 0..side {
                 if y * usize::from(span.advance) / side != usize::from(span.row) {
                     continue;
                 }
-                let dst = &mut tile[y * side + offset % side];
-                *dst = if span.additive {
-                    add_cry(*dst, code)
-                } else {
-                    code
-                };
+                let dst = &mut tile[y * side + column];
+                *dst = compose(*dst);
                 self.scaled[x] |= span.step != 32 || span.advance > 1;
             }
         }
     }
 
-    /// Check the independently replayed top left against the last committed
+    /// Check the independently replayed native phase against the last committed
     /// store and the display read. An invalidated dot stays native.
     ///
     /// # Errors
@@ -152,7 +170,7 @@ impl Line {
         if !self.valid.get(x).copied().unwrap_or(false) {
             return Ok(None);
         }
-        if self.stores[x] != scanned || self.samples[x][0] != scanned {
+        if self.stores[x] != scanned || self.native[x] != scanned {
             return Err(Mismatch);
         }
         Ok(self.scaled[x].then_some(&self.samples[x][..self.side * self.side]))
@@ -266,13 +284,45 @@ mod tests {
         ];
         let mut line = Line::default();
         assert!(line.replay(Scale::Two, 1, &records, &[]));
-        assert_eq!(line.tile(1, 1).unwrap().unwrap(), [1, 9, 1, 9]);
+        assert_eq!(line.tile(1, 1).unwrap().unwrap(), [9, 1, 9, 1]);
         assert_eq!(
             line.tile(0, 0x1001).unwrap().unwrap(),
-            [0x1001, 0x1002, 0x1001, 0x1002]
+            [0x1002, 0x1001, 0x1002, 0x1001]
         );
         assert_eq!(add_cry(0xfaf0, 0x771f), 0xffff);
         assert_eq!(add_cry(0x1101, 0x8880), 0);
+    }
+
+    #[test]
+    fn reflection_reverses_the_whole_row_but_preserves_the_native_witness() {
+        let sprite = BitmapSpan {
+            x: 1,
+            reflect: true,
+            ..span(&[1, 2, 3, 4])
+        };
+        let mut pass = [
+            TARGET,
+            DrawRecord::Background(0),
+            DrawRecord::Bitmap(sprite),
+            dot(1, 1),
+            dot(0, 3),
+        ];
+        let mut line = Line::default();
+        for scale in [Scale::Two, Scale::Four] {
+            assert!(line.replay(scale, 1, &pass, &[]));
+            let side = scale.factor();
+            let left = line.tile(0, 3).unwrap().unwrap();
+            let right = line.tile(1, 1).unwrap().unwrap();
+            for (a, b) in left.chunks_exact(side).zip(right.chunks_exact(side)) {
+                let pixels = a.iter().chain(b).step_by(side / 2);
+                assert!(pixels.copied().eq([4, 3, 2, 1]));
+            }
+        }
+        // Even a store that matches the displayed leftmost sample cannot
+        // stand in for the native sample on the right.
+        pass[4] = dot(0, 4);
+        assert!(line.replay(Scale::Two, 1, &pass, &[]));
+        assert_eq!(line.tile(0, 4), Err(Mismatch));
     }
 
     #[test]

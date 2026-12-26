@@ -414,10 +414,11 @@ impl JagMachine {
         let mut signals = Signals::default();
         let video_edge = board.state.next_system == at;
         if video_edge {
+            let had_pass = X::Obs::DRAW_LIST && board.tom.raster.pass().is_some();
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
             observe_field(debug, &board.tom.raster, at, self.bus.period);
-            if X::Obs::DRAW_LIST && board.tom.raster.pass().is_some_and(|p| p.start == at) {
-                run.present(|obs| super::draw::exchange(obs, board));
+            if X::Obs::DRAW_LIST {
+                run.present(|obs| super::draw::sample(obs, board, had_pass, at, self.bus.period));
             }
             board
                 .op

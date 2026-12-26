@@ -1049,6 +1049,74 @@ mod draw_list {
     }
 
     #[test]
+    fn wrapped_display_drops_the_hidden_pass_and_marks_the_next_field() {
+        for profile in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+            let mut sys = scene(profile);
+            let raster = &mut sys.machine.sys.board.tom.raster;
+            // A 1512-clock field. The next 64-clock cut includes HDB of
+            // the next field. Only V=0 and V=4 are visible in this one.
+            for (reg, value) in [(0x2e, 251), (0x3e, 5), (0x46, 4), (0x48, 2)] {
+                raster.write(reg, value, u16::MAX);
+            }
+            let mut exec = Tapped {
+                obs: List::default(),
+                hooks: (),
+            };
+            let edge = 1536 * sys.jag_timebase().system_period().get();
+            let _ = capture(&mut sys, &mut exec, edge);
+            let scans = exec.obs.scans.iter().map(|(s, _)| (s.line, s.dots));
+            assert!(scans.eq([(0, 720), (0, 0), (2, 720), (0, 720)]));
+            let mut fields = exec.obs.records.split(|r| *r == DrawRecord::FieldEnd);
+            for targets in [2, 1] {
+                let field = fields.next().unwrap();
+                assert_eq!(
+                    field
+                        .iter()
+                        .filter(|r| matches!(r, DrawRecord::Target(_)))
+                        .count(),
+                    targets
+                );
+            }
+            assert!(fields.next().is_none());
+        }
+    }
+
+    #[test]
+    fn wide_stores_invalidate_every_video_word_across_window_boundaries() {
+        let mut sys = fixture();
+        let raster = &mut sys.machine.sys.board.tom.raster;
+        raster.tick(0, 1, &mut ());
+        let invalidated = |addr, width| {
+            let mut list = List::default();
+            crate::jag::draw::external(&mut list, raster, addr, width);
+            list.records
+                .into_iter()
+                .map(|record| {
+                    let DrawRecord::Clear(range) = record else {
+                        panic!("expected invalidation")
+                    };
+                    (range.surface, range.x)
+                })
+                .collect::<Vec<_>>()
+        };
+        let a = 0xf0_0800;
+        let b = 0xf0_1000;
+        for start in [0xf0_0002, 0xf0_0026] {
+            assert_eq!(invalidated(start, 4), [(a, [0, 720]), (b, [0, 720])]);
+        }
+        assert_eq!(invalidated(0xf0_03fe, 4), [(a, [0, 720])]);
+        assert_eq!(invalidated(0xf0_07fe, 4), [(a, [0, 720]), (a, [0, 1])]);
+        for (start, bank) in [(0xf0_0ffe, b), (0xf0_17fe, a), (0xf0_87fe, a)] {
+            assert_eq!(invalidated(start, 4).last(), Some(&(bank, [0, 1])));
+        }
+        assert_eq!(
+            invalidated(0xf0_0ffe, 8),
+            [(b, [0, 1]), (b, [1, 2]), (b, [2, 3])]
+        );
+        assert_eq!(invalidated(0xf0_0801, 2), [(a, [0, 1]), (a, [1, 2])]);
+    }
+
+    #[test]
     fn malformed_active_header_invalidates_the_pass_in_both_schedules() {
         for profile in [ExecutionProfile::Exact, ExecutionProfile::Play] {
             for (height, malformed) in [(0, false), (1, true)] {

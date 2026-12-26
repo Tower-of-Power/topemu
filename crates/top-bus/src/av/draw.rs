@@ -40,7 +40,7 @@
 //! | --- | --- |
 //! | 1 | `Target`, `Quad`, `Dot`, `Clear` |
 //! | 2 | `Scan` and `Observer::scan` |
-//! | 3 | `Background` and `BitmapSpan` for line compositors, including texels between native dots |
+//! | 3 | `Background` and `BitmapSpan` for line compositors, and `FieldEnd` for cuts spanning fields |
 
 /// Version of the record set below.
 pub const DRAW_LIST_VERSION: u16 = 3;
@@ -142,4 +142,7 @@ pub enum DrawRecord {
     Bitmap(BitmapSpan),
     Dot(Dot),
     Clear(Clear),
+    /// Subsequent records belong to the next field, even when the host
+    /// publication cut falls later than the last raster edge.
+    FieldEnd,
 }

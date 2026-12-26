@@ -15,9 +15,9 @@ line buffer. The tap decodes source spans from passive DRAM at the bitmap
 latch and records only native stores that actually committed. It falls
 back for non-DRAM sources, more than 32,768 source texels per object line,
 and ambiguous palette or raster changes. The field limits are 262,144
-records, 2,048 scans and 16,777,216 output pixels. Nothing carries over
-from the previous field. Only a colour witnessed on the same line can
-replace a native sample.
+records, 2,048 scans and 16,777,216 output pixels. A Play cut past the
+field boundary retains only the next field's own prefix. Only a colour
+witnessed on the same line can replace a native sample.
 
 The synthetic scenes exercise both schedules and contain scaled objects.
 They cannot establish use in released software. No recorded software
