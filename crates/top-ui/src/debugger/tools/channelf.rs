@@ -98,7 +98,7 @@ impl Viewer {
         ui.separator();
         ui.strong(t!("debug-channelf-scratch"));
         Grid::new("channelf scratch").striped(true).show(ui, |ui| {
-            for (row, bytes) in view.scratchpad.chunks_exact(8).enumerate() {
+            for (row, bytes) in view.scratchpad.as_chunks::<8>().0.iter().enumerate() {
                 ui.strong(format!("{:02X}", row * 8));
                 for (column, byte) in bytes.iter().enumerate() {
                     let index = row * 8 + column;
@@ -116,13 +116,12 @@ impl Viewer {
                 ui.end_row();
             }
         });
-        for (pair, bytes) in ["H", "K", "Q"]
+        for (pair, [high, low]) in ["H", "K", "Q"]
             .into_iter()
-            .zip(view.scratchpad[10..16].chunks_exact(2))
+            .zip(view.scratchpad[10..16].as_chunks::<2>().0)
         {
             ui.monospace(format!(
-                "{pair} {:02X}{:02X}    {pair}U {:02X}   {pair}L {:02X}",
-                bytes[0], bytes[1], bytes[0], bytes[1]
+                "{pair} {high:02X}{low:02X}    {pair}U {high:02X}   {pair}L {low:02X}"
             ));
         }
         ui.monospace(format!("J {:02X}", view.scratchpad[9]));

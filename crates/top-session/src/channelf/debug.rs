@@ -15,7 +15,7 @@ use alloc::{
 use top_core::{
     Play, Slot, System, av,
     channelf::{
-        ChannelF, ChannelFExt, Machine,
+        ChannelF, ChannelFExt, Colour, Machine,
         debug::{self, BusCycle, Driver, Instruction, Op, Romc, Source, WriteLatches},
     },
 };
@@ -727,7 +727,7 @@ impl ChannelFProbeExt for ChannelFSession {
             rgb: (0..64)
                 .filter_map(|row| video.row_colours(row))
                 .flatten()
-                .map(|c| c.rgb())
+                .map(Colour::rgb)
                 .collect(),
             palette: core::array::from_fn(|row| {
                 video
