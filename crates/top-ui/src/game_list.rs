@@ -1292,6 +1292,15 @@ impl GameList {
         collection_has_focus: bool,
     ) {
         let take = |modifiers, key| sidebar::take(ui, modifiers, key);
+        if collection_has_focus
+            && let Some(id) = self.selected_game()
+            && self.arcade.toggle_key(ui, id)
+        {
+            self.arcade.toggle(id);
+            self.changed = true;
+            self.refresh();
+            return;
+        }
         // On a column header the pad's X button opens the column chooser.
         let columns = crate::bridge::pad_active(ui) && self.header_focused(ui);
         if !columns && take(Modifiers::COMMAND, Key::I) {
@@ -3311,11 +3320,7 @@ fn paint_cells(
             }
             _ => {}
         }
-        let indent = if view.system == System::Arcade && column == Column::Title {
-            if style.child { 44. } else { 20. }
-        } else {
-            0.
-        };
+        let indent = arcade::indent(view, column, style.child);
         let left = left + indent;
         let mut cell = cell - indent;
         let flag = game.details.flag_badge();

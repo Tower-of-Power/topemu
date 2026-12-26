@@ -604,9 +604,11 @@ fn set_size(path: &Path, nested: bool) -> io::Result<u64> {
         let entry = entry?;
         let path = entry.path();
         if entry.file_name().to_string_lossy().starts_with('.')
-            || path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("chd"))
+            || path.extension().is_some_and(|s| {
+                ["chd", "txt", "nfo", "xml", "png", "jpg"]
+                    .iter()
+                    .any(|ext| s.eq_ignore_ascii_case(ext))
+            })
         {
             continue;
         }
@@ -624,7 +626,10 @@ fn list_sets(found: &mut FileEntry, game: Listed) {
     let path = &game.source.path;
     let directory = path.is_dir();
     let children = if game.family == Some(Family::Arcade) && game.size != 0 {
-        top_runtime::family::arcade::merged_sets(path).unwrap_or_default()
+        top_runtime::family::arcade::merged_sets(path).unwrap_or_else(|_| {
+            found.stamp = None;
+            Vec::new()
+        })
     } else {
         Vec::new()
     };
@@ -641,9 +646,23 @@ fn list_sets(found: &mut FileEntry, game: Listed) {
                 if matches!(
                     ArchiveFormat::from_extension(&other),
                     Some(ArchiveFormat::Zip | ArchiveFormat::SevenZip)
-                ) && let Some(name) = other.file_stem().and_then(|s| s.to_str())
+                ) && other.is_file()
+                    && let Some(name) = other.file_stem().and_then(|s| s.to_str())
                 {
                     siblings.insert(name.to_ascii_lowercase());
+                    // A second unpacked revision can share the parent name.
+                    // Suppress only children verified in both containers.
+                    if directory
+                        && !children.is_empty()
+                        && game
+                            .details
+                            .code
+                            .as_ref()
+                            .is_some_and(|base| name.eq_ignore_ascii_case(base))
+                        && let Ok(merged) = top_runtime::family::arcade::merged_sets(&other)
+                    {
+                        siblings.extend(merged.into_iter().map(|(_, set)| set.set_name.to_owned()));
+                    }
                 }
             }
         }
@@ -2088,6 +2107,17 @@ pub(crate) fn hotkey_rows(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    pub(crate) fn pack(path: &Path, members: &[(&str, Vec<u8>)]) {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, bytes) in members {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
     #[test]
     fn the_pocket_pad_lists_every_direction_and_button_in_pad_order() {
         let (_, title, rows) = binding_section(Layout::NeoGeoPocket, 0).expect("the Pocket pad");
@@ -3632,7 +3662,7 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod metadata_tests {
-    use super::*;
+    use super::{tests::pack, *};
     #[test]
     fn header_titles_licensee_and_year_are_optional() {
         let mut bytes = [0; 512];
@@ -3725,17 +3755,6 @@ mod metadata_tests {
         ]
     }
 
-    pub(crate) fn pack(path: &Path, members: &[(&str, Vec<u8>)]) {
-        use std::io::Write as _;
-        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
-        for (name, bytes) in members {
-            zip.start_file(*name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(bytes).unwrap();
-        }
-        zip.finish().unwrap();
-    }
-
     fn drain(scanner: &mut Scanner, root: &Path) {
         scanner.start(vec![root.to_owned()]).unwrap();
         while scanner.scanning() {
@@ -3755,6 +3774,7 @@ mod metadata_tests {
         fs::write(root.join("sfiii3/disk.chd"), [0; 4096]).unwrap();
         fs::write(root.join("jojoba/disk.CHD"), [0; 4096]).unwrap();
         fs::write(root.join("sf2rb/.DS_Store"), [0; 512]).unwrap();
+        fs::write(root.join("sf2rb/readme.txt"), b"fixture").unwrap();
         fs::write(root.join("sf2m7/u222-2i"), [0; 8192]).unwrap();
         fs::write(root.join("sf2m7/u196-2i"), [0; 8192]).unwrap();
         for name in [

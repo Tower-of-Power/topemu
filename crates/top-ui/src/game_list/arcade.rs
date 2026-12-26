@@ -24,6 +24,14 @@ pub(super) fn board(game: &Game) -> Option<&'static str> {
     })
 }
 
+pub(super) fn indent(view: &LibraryView, column: Column, child: bool) -> f32 {
+    match (view.system, column, child) {
+        (System::Arcade, Column::Title, true) => 44.,
+        (System::Arcade, Column::Title, false) => 20.,
+        _ => 0.,
+    }
+}
+
 pub(super) fn label(view: &LibraryView, column: Column) -> String {
     match (view.system, column) {
         (System::Arcade, Column::Title) => t!("arcade-column-name"),
@@ -120,15 +128,20 @@ impl Tree {
         }
         let expanded = self.open.contains(&game.id);
         let hit = Rect::from_min_size(response.rect.min, vec2(24., response.rect.height()));
-        let clicked = disclosure(ui, hit, response.id.with("children"), expanded, &game.title);
-        let key = if expanded {
+        disclosure(ui, hit, response.id.with("children"), expanded, &game.title)
+    }
+
+    // Consume a tree action before the collection's left/right pane shortcuts.
+    pub fn toggle_key(&self, ui: &Ui, id: GameId) -> bool {
+        if !self.parents.contains(&id) {
+            return false;
+        }
+        let key = if self.open.contains(&id) {
             egui::Key::ArrowLeft
         } else {
             egui::Key::ArrowRight
         };
-        clicked
-            || (response.has_focus()
-                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)))
+        ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
     }
 }
 

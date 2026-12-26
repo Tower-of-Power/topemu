@@ -140,8 +140,11 @@ pub(super) fn read(path: &Path, roots: &[PathBuf]) -> Option<(Files, Vec<PathBuf
     if snapshot.build != CLASSIFIER
         && snapshot.files.iter().any(|(_, file)| {
             file.games.iter().any(|game| {
-                matches!(game.family, Some(Family::Arcade | Family::CpsChanger))
-                    && game.details.code.is_none()
+                (matches!(
+                    game.family,
+                    Some(Family::Arcade | Family::CpsChanger | Family::NeoGeo)
+                ) && game.details.code.is_none())
+                    || top_content::arcade::support_archive(&game.source.path)
             })
         })
     {

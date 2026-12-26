@@ -49,7 +49,7 @@ impl Default for Counts {
             present: [0; System::ROWS.len()],
             matching: [0; System::ROWS.len()],
             recent: 0,
-            boards: Default::default(),
+            boards: std::collections::BTreeMap::new(),
         }
     }
 }

@@ -5,7 +5,7 @@
 use crate::archive::{ArchiveFormat, MAX_ROM_CANDIDATES};
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     fs::{self, File},
     io::{self, Read},
@@ -105,12 +105,66 @@ impl MemberSource for Pool {
             .map(|m| m.bytes.as_ref())
     }
 }
+// A directory CRC narrows the search but cannot finish it. Two different
+// sockets can have the same size and CRC. Retire each SHA-1 independently.
+#[derive(Default)]
+struct Sockets {
+    lengths: BTreeSet<u64>,
+    pending: BTreeMap<(u64, u32), BTreeSet<[u8; 20]>>,
+    diagnostics: BTreeSet<String>,
+}
+
+impl Sockets {
+    fn new<'a>(layouts: impl IntoIterator<Item = &'a Layout>, diagnostics: bool) -> Self {
+        let mut sockets = Self::default();
+        for load in layouts.into_iter().flat_map(Layout::loads) {
+            if let Some(sig) = load.signature {
+                sockets.lengths.insert(sig.length as u64);
+                sockets
+                    .pending
+                    .entry((sig.length as u64, sig.crc32))
+                    .or_default()
+                    .insert(sig.sha1);
+                if diagnostics {
+                    sockets
+                        .diagnostics
+                        .insert(load.entry.name.to_ascii_lowercase());
+                }
+            }
+        }
+        sockets
+    }
+
+    fn accepts(&self, name: &str, size: u64, crc: Option<u32>) -> bool {
+        let matched = match crc {
+            Some(crc) => self
+                .pending
+                .get(&(size, crc))
+                .is_some_and(|digests| !digests.is_empty()),
+            None => self.lengths.contains(&size),
+        };
+        matched
+            || (!self.diagnostics.is_empty()
+                && self.diagnostics.contains(&name.to_ascii_lowercase()))
+    }
+
+    fn retain(&mut self, name: &str, sig: Signature) -> bool {
+        // Preserve one wrong namesake for WrongHash/WrongLength even
+        // when no good member is found anywhere in the dependency chain.
+        let diagnostic =
+            !self.diagnostics.is_empty() && self.diagnostics.remove(&name.to_ascii_lowercase());
+        self.pending
+            .get_mut(&(sig.length as u64, sig.crc32))
+            .is_some_and(|digests| digests.remove(&sig.sha1))
+            || diagnostic
+    }
+}
+
 impl Pool {
-    fn read(
-        &mut self,
-        path: &Path,
-        accept: impl Fn(&str, u64, Option<u32>) -> bool,
-    ) -> io::Result<()> {
+    fn read(&mut self, path: &Path, sockets: &mut Sockets) -> io::Result<()> {
+        // The archive visitor alternates directory and verified payload callbacks.
+        let sockets = RefCell::new(sockets);
+        let accept = |name: &str, size, crc| sockets.borrow().accepts(name, size, crc);
         let mut add = |name: &str, size: u64, reader: &mut dyn Read| {
             let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
             if !marker_length(size) && !accept(name, size, None) {
@@ -131,10 +185,11 @@ impl Pool {
             if bytes == CPS3_MARKER {
                 self.cps3_marker = true;
             }
-            if accept(name, size, None) {
+            let sig = Signature::of(&bytes);
+            if sockets.borrow_mut().retain(name, sig) {
                 self.members.push(Member {
                     name: name.into(),
-                    sig: Signature::of(&bytes),
+                    sig,
                     bytes: bytes.into(),
                 });
             }
@@ -254,7 +309,8 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
         .iter()
         .filter_map(|g| registry.resolve(g.set).ok().map(|layout| (g, layout)))
         .collect::<Vec<_>>();
-    pool.read_layouts(path, &layouts).ok()?;
+    let mut sockets = Sockets::new(layouts.iter().map(|(_, layout)| layout), false);
+    pool.read(path, &mut sockets).ok()?;
     if pool.cps3_marker
         && let Some(game) = registry.game(CPS3_TEST)
     {
@@ -286,25 +342,6 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     matches.next().is_none().then_some(game)
 }
 
-impl Pool {
-    fn read_layouts(&mut self, path: &Path, layouts: &[(&GameDef, Layout)]) -> io::Result<()> {
-        let mut lengths = BTreeSet::new();
-        let mut directory = BTreeSet::new();
-        for sig in layouts
-            .iter()
-            .flat_map(|(_, l)| l.loads())
-            .filter_map(|l| l.signature)
-        {
-            lengths.insert(sig.length as u64);
-            directory.insert((sig.length as u64, sig.crc32));
-        }
-        self.read(path, |_, size, crc| match crc {
-            Some(crc) => directory.contains(&(size, crc)),
-            None => lengths.contains(&size),
-        })
-    }
-}
-
 /// Find complete children of a named parent by verified sockets. Merged
 /// collections can place a shared file under any sibling or at the root.
 /// A split child remains discoverable under its own container.
@@ -330,7 +367,8 @@ pub fn merged_games(
         return Ok(Vec::new());
     }
     let mut pool = Pool::default();
-    pool.read_layouts(path, &layouts)?;
+    let mut sockets = Sockets::new(layouts.iter().map(|(_, layout)| layout), false);
+    pool.read(path, &mut sockets)?;
     Ok(layouts
         .into_iter()
         .filter(|(_, layout)| complete(&pool, layout, false))
@@ -390,19 +428,8 @@ pub fn resolve(
     }
     let root = path.parent().unwrap_or(Path::new(""));
     let mut pool = Pool::default();
-    // Keep at most one bad namesake per socket for diagnostics. Thousands
-    // of unrelated same-sized clone chips must not exhaust the decode cap.
-    let diagnostics = RefCell::new(BTreeSet::new());
-    let wanted = |name: &str, size: u64, crc: Option<u32>| {
-        layout.loads().iter().any(|l| {
-            l.signature.is_some_and(|sig| {
-                (sig.length as u64 == size && crc.is_none_or(|c| sig.crc32 == c))
-                    || (l.entry.name.eq_ignore_ascii_case(name)
-                        && (crc.is_none() || diagnostics.borrow_mut().insert(l.entry.name)))
-            })
-        })
-    };
-    pool.read(path, wanted)?;
+    let mut sockets = Sockets::new([&layout], true);
+    pool.read(path, &mut sockets)?;
     if (game.set.set_name == TEST && !pool.marker)
         || (game.set.set_name == CPS3_TEST && !pool.cps3_marker)
     {
@@ -419,7 +446,7 @@ pub fn resolve(
                 break;
             }
             if other != path {
-                pool.read(&other, wanted)?;
+                pool.read(&other, &mut sockets)?;
             }
         }
     }

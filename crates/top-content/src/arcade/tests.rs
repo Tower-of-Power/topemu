@@ -371,6 +371,14 @@ fn arcade_large_merged_zip_selects_parent_and_clone_after_unrelated_namesakes() 
         .iter()
         .map(|name| (name.as_str(), b"junk".as_slice()))
         .collect::<Vec<_>>();
+    let repeated = (0..=MAX_ROM_CANDIDATES)
+        .map(|n| format!("sibling{n}/common"))
+        .collect::<Vec<_>>();
+    files.extend(
+        repeated
+            .iter()
+            .map(|name| (name.as_str(), b"both".as_slice())),
+    );
     files.extend([
         ("parent-renamed", b"main".as_slice()),
         ("clone/program", b"copy"),
@@ -387,7 +395,7 @@ fn arcade_large_merged_zip_selects_parent_and_clone_after_unrelated_namesakes() 
         assert_eq!(set.members.len(), 4);
         assert!(set.members.iter().any(|(_, b)| b.as_ref() == expected));
     }
-    files.remove(names.len() + 1);
+    files.retain(|(name, _)| *name != "clone/program");
     zip(&path, &files);
     assert!(merged_games(registry(), &path).unwrap().is_empty());
     assert!(matches!(
