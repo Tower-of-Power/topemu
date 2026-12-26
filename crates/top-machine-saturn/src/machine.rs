@@ -534,7 +534,7 @@ impl Machine {
         let mut until = wakes_at(cpu, &pins).min(self.devices.due());
         until = until.min(next.unwrap_or(until));
         if index == MASTER {
-            until = until.min(pins.nmi.release_at(&origin).unwrap_or(until));
+            until = until.min(pins.nmi.release_at().unwrap_or(until));
         }
         let before = reached(cpu);
         if until <= before {
@@ -549,8 +549,7 @@ impl Machine {
 
     /// Let the NMI line go high when the processor has passed the pulse.
     fn release_nmi(&mut self, passed: LocalTime) {
-        let origin = self.origin();
-        let release = self.board().nmi.release_at(&origin);
+        let release = self.board().nmi.release_at();
         if let Some(at) = release.filter(|&at| at <= passed) {
             self.move_nmi(true, at);
         }
@@ -558,8 +557,7 @@ impl Machine {
 
     fn move_nmi(&mut self, high: bool, at: LocalTime) {
         let mut pins = self.pins(MASTER);
-        let origin = self.origin();
-        drive_nmi(&mut self.processors[MASTER], &mut pins, &origin, high, at);
+        drive_nmi(&mut self.processors[MASTER], &mut pins, high, at);
         self.devices.hw.board.nmi = pins.nmi;
     }
 

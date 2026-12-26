@@ -637,8 +637,7 @@ impl Pair {
     }
 
     fn drive(&mut self, high: bool, at: LocalTime) {
-        let origin = *self.clock.origin();
-        drive_nmi(&mut self.cpus[0], &mut self.pins[0], &origin, high, at);
+        drive_nmi(&mut self.cpus[0], &mut self.pins[0], high, at);
     }
 
     fn master_until(&mut self, until: LocalTime) {
@@ -655,12 +654,12 @@ fn the_shortest_nmi_pulse_is_taken_exactly_once() {
         let mut pair = nmi_rig();
         pair.master_until(clocks(fall));
         pair.drive(false, clocks(fall));
-        let rise = pair.pins[0].nmi.release_at(pair.clock.origin()).unwrap();
+        let rise = pair.pins[0].nmi.release_at().unwrap();
         // The shortest low time that the manual of the processor allows.
         assert_eq!(rise, clocks(fall + 3));
         pair.master_until(rise);
         pair.drive(true, rise);
-        assert_eq!(pair.pins[0].nmi.release_at(pair.clock.origin()), None);
+        assert_eq!(pair.pins[0].nmi.release_at(), None);
         pair.master_until(clocks(3_000));
         assert_eq!(pair.nmi_count(), 1, "fall at clock {fall}");
         // One more pulse is one more NMI.
@@ -669,6 +668,51 @@ fn the_shortest_nmi_pulse_is_taken_exactly_once() {
         pair.master_until(clocks(4_000));
         assert_eq!(pair.nmi_count(), 2);
     }
+}
+
+fn select_rising_nmi(cpu: &mut Sh7604) {
+    let now = cpu.state().now;
+    cpu.io_effect(
+        top_sh7604::ProcessorRequest {
+            addr: 0xffff_fee0,
+            kind: top_bus::CycleKind::IoWrite,
+            size: top_bus::Size::Word,
+            data: 0x100,
+            ..top_sh7604::ProcessorRequest::default()
+        },
+        0,
+        now,
+        now,
+    );
+    assert!(cpu.nmi_rising());
+}
+
+#[test]
+fn nmi_receiver_counts_only_the_transition_selected_by_icr() {
+    let mut pair = nmi_rig();
+    pair.master_until(clocks(1_000));
+    select_rising_nmi(&mut pair.cpus[0]);
+    pair.drive(false, clocks(1_000));
+    pair.master_until(clocks(1_100));
+    assert_eq!(pair.cpus[0].state().nmi_seen(), 0);
+    assert_eq!(pair.nmi_count(), 0);
+    pair.drive(true, clocks(1_100));
+    pair.drive(true, clocks(1_101));
+    assert_eq!(pair.pins[0].nmi.edge_id(), 1);
+    assert_eq!(pair.cpus[0].state().nmi_seen(), 1);
+    pair.master_until(clocks(2_000));
+    assert_eq!(pair.nmi_count(), 1);
+}
+
+#[test]
+fn a_saved_pulse_can_count_both_edges_when_icr_changes() {
+    let mut pair = nmi_rig();
+    pair.drive(false, clocks(0));
+    select_rising_nmi(&mut pair.cpus[0]);
+    pair.drive(true, clocks(3));
+    let pair = pair.restored(NTSC);
+    assert_eq!(pair.pins[0].nmi.edge_id(), 2);
+    assert_eq!(pair.cpus[0].state().nmi_seen(), 2);
 }
 
 #[test]
