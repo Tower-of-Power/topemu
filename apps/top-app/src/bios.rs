@@ -1132,6 +1132,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Intellivision graphics ROM",
             "Needed to run games on every Intellivision model.",
         ),
+        Slot::IntvSpeech => (
+            "Intellivoice speech ROM",
+            "The 2,048-byte ROM inside the SP0256-012 speech processor.",
+        ),
         Slot::PsxJapan => (
             "PlayStation BIOS · Japan",
             "Needed to run Japanese PlayStation discs.",
@@ -1266,6 +1270,7 @@ fn page_with_sms_rows(
                 Slot::A8XegsCombined => {
                     Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-combined"))
                 }
+                Slot::IntvSpeech => Cow::Owned(top_i18n::t!("settings-bios-detail-intv-speech")),
                 _ => Cow::Borrowed(detail),
             };
             let key = slot.key();
