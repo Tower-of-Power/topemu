@@ -67,8 +67,8 @@
 //!   exception (nothing on the board can abort).
 //! - U-5252: the exact envelope and filter arithmetic, and the rounding of
 //!   the ADPCM decoder.
-//! - U-5253: read-back of write-only registers, and details of the ARM's
-//!   interrupt request.
+//! - U-5253: read-back of write-only registers, register `28` bit 6
+//!   attenuation bypass, and details of the ARM's interrupt request.
 //! - U-5258: memory and effect write timing and DSP state at sample boundaries.
 //!
 //! ## References
