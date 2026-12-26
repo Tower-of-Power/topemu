@@ -10,6 +10,7 @@ use top_mcd::gate::Unknown;
 mod media_tests;
 #[path = "cdd_player_tests.rs"]
 mod player_tests;
+pub(super) use player_tests::constant_cdda;
 
 #[test]
 fn unknown_report_replays_to_the_drive_edge() {

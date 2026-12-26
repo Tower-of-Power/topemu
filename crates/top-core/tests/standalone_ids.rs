@@ -266,17 +266,17 @@ fn md_tables_files_and_probes() {
             (
                 0x0d9f_3183_c3f4_ab3f,
                 0x0afa_db5b_d777_3c31,
-                0xa550_9eef_f2c2_97fb
+                0x6218_fefe_7b3d_d42d
             ),
             (
                 0x7eb0_aa0c_b9b6_23fa,
                 0x0afa_db5b_d777_3c31,
-                0xa550_9eef_f2c2_97fb
+                0x6218_fefe_7b3d_d42d
             ),
             (
                 0xb3b3_52d1_33fb_4256,
                 0xb0ae_4c9c_8af0_5081,
-                0xa550_9eef_f2c2_97fb
+                0x6218_fefe_7b3d_d42d
             ),
         ]
     );
@@ -312,17 +312,17 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xd54d_55ba_4d20_ced2,
-                0x61d5_88ab_65ae_077d
+                0x89a2_ca1c_e6db_661e
             ),
             (
                 0x59bd_f495_5a2e_436a,
                 0x783f_04b1_ee27_a7f0,
-                0x2728_0efe_0301_0b53
+                0xaca8_0e2f_f23e_69c0
             ),
             (
                 0x205b_3351_ba5a_037b,
                 0xbf0c_a322_812b_9a42,
-                0x2728_0efe_0301_0b53
+                0xaca8_0e2f_f23e_69c0
             ),
         ]
     );
@@ -351,34 +351,34 @@ fn mega_cd_tables_files_and_probes() {
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x9fa4_9f06_189e_0f21,
-                    0xd4f8_c5ae_3460_9b0b
+                    0x6e36_8853_7015_eda0
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x9fa4_9f06_189e_0f21,
-                    0xd4f8_c5ae_3460_9b0b
+                    0x6e36_8853_7015_eda0
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0xe770_04c8_cfc1_da1f,
-                    0xd4f8_c5ae_3460_9b0b
+                    0x6e36_8853_7015_eda0
                 ),
             ],
             [
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x61ba_c23b_e3b3_1a4c,
-                    0x8665_7028_bc8a_e1ad
+                    0xeed3_7083_4d88_6d5b
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x61ba_c23b_e3b3_1a4c,
-                    0x8665_7028_bc8a_e1ad
+                    0xeed3_7083_4d88_6d5b
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0x80cc_66b7_7184_875a,
-                    0x8665_7028_bc8a_e1ad
+                    0xeed3_7083_4d88_6d5b
                 ),
             ],
         ]
@@ -521,12 +521,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=b4d382dffaee7147a9711c5bc5e29d3d trace=10fbc5c9c9b93da9 file=3f2d9c4f2356c1f6",
-            "mode1 Play identity=60bcbf5876a2227486e84376698a0e37 trace=unobserved file=f1488087f0c0c22d",
-            "disc Exact identity=ac2931b326a68bcc4d7c072030abb1c4 trace=37cac6b0aa9562b7 file=f2973f03322e9cc8",
-            "disc Play identity=276a94f21f5f6e3966de039ddd9c6958 trace=unobserved file=f81a0702ebf69641",
-            "disc+pcb Exact identity=13e491e547389a98500e91b5928077df trace=37cac6b0aa9562b7 file=abce68770dcb42cc",
-            "disc+pcb Play identity=211c1cdd0f15f83f3de46e9ad68eb48f trace=unobserved file=4f50652fb9ebaef8",
+            "mode1 Exact identity=b4d382dffaee7147a9711c5bc5e29d3d trace=10fbc5c9c9b93da9 file=649db5dff9f735a2",
+            "mode1 Play identity=60bcbf5876a2227486e84376698a0e37 trace=unobserved file=1b4f2e837dc56604",
+            "disc Exact identity=ac2931b326a68bcc4d7c072030abb1c4 trace=37cac6b0aa9562b7 file=59b7f24f651ea85c",
+            "disc Play identity=276a94f21f5f6e3966de039ddd9c6958 trace=unobserved file=e5ca8614abe883ab",
+            "disc+pcb Exact identity=13e491e547389a98500e91b5928077df trace=37cac6b0aa9562b7 file=c422e337e72469e7",
+            "disc+pcb Play identity=211c1cdd0f15f83f3de46e9ad68eb48f trace=unobserved file=78f8059e9809890a",
         ],
     );
 }
@@ -644,7 +644,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
             r"\x00\x00\x00\x01 M68K v4 686ee6c06b079e5d",
             r"\x00\x00\x00\x02 Z80  v4 5157b522a061be0a",
-            "CLK  MACH v8 188941e28fcb7f55",
+            "CLK  MACH v10 b593cce4666e9e33",
             "CART CART v4 0d7524667befc4cb",
             "FM   OPN2 v2 8c94822369a190d0",
             "IO   MDIO v3 0ee091a9c1746edd",

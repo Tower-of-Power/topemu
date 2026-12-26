@@ -330,9 +330,7 @@ impl Oracle {
                 });
         raw.map(|v| {
             i16::try_from(
-                (i128::from(v) * volume * i128::from(numerator) / (255 * i128::from(denominator)))
-                    * 80
-                    / 100,
+                i128::from(v) * volume * i128::from(numerator) / (255 * i128::from(denominator)),
             )
             .unwrap()
         })
@@ -431,6 +429,8 @@ fn authored_pcm_script_matches_oracle_buffers_fast_forward_and_restores() {
         assert_eq!(audio.0.len() as u64, md.audio_position());
         let final_state = *md.megasd_state().unwrap();
         let mut oracle = Oracle::new(hz);
+        let mut filter = top_audio::CdResampler::SILENT;
+        let mut previous = None;
         let mut next = 0;
         let mut expected = Vec::new();
         for index in 0..audio.0.len() {
@@ -441,7 +441,12 @@ fn authored_pcm_script_matches_oracle_buffers_fast_forward_and_restores() {
                 next += 1;
             }
             oracle.advance(tick);
-            expected.push(oracle.sample());
+            let frame = oracle.playing.then_some(oracle.coordinate / u128::from(hz));
+            if previous != frame {
+                filter.push(oracle.sample());
+                previous = frame;
+            }
+            expected.push(filter.pull().map(|v| i16::try_from(v * 80 / 100).unwrap()));
         }
         let mismatch = audio.0.iter().zip(&expected).position(|(a, b)| a != b);
         assert_eq!(
@@ -588,7 +593,19 @@ fn v3_file(current: &[u8]) -> Vec<u8> {
         let length =
             u32::from_be_bytes(current[offset + 19..offset + 23].try_into().unwrap()) as usize;
         let end = offset + 23 + length + 8;
-        if &current[offset..offset + 4] == b"CART" {
+        if &current[offset..offset + 4] == b"MACH" {
+            // Recover the old clock from field 1, dropping the FIR history.
+            let payload = offset + 23;
+            let size = u32::from_be_bytes(current[payload + 3..payload + 7].try_into().unwrap());
+            let start = old.len();
+            old.extend_from_slice(&current[offset..offset + 9]);
+            old.extend_from_slice(&9_u16.to_be_bytes());
+            old.extend_from_slice(&0x1889_41e2_8fcb_7f55_u64.to_be_bytes());
+            old.extend_from_slice(&size.to_be_bytes());
+            old.extend_from_slice(&current[payload + 7..payload + 7 + size as usize]);
+            let checksum = top_state::xxh64(0, &old[start..]);
+            old.extend_from_slice(&checksum.to_be_bytes());
+        } else if &current[offset..offset + 4] == b"CART" {
             let payload = fields(&current[offset + 23..end - 8], false);
             assert!(payload.len() < length, "fixture must remove the v4 cursor");
             let start = old.len();

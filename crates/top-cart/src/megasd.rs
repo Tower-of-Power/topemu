@@ -339,10 +339,11 @@
 //!     Phase is a remainder over the exact MD reference tick frequency.
 //!     End, loop and fade transitions are device deadlines, independent of
 //!     the host mix grid. The source is projected onto the mixer as
-//!     expansion PCM with the gain of note 8, each output sample holding the
-//!     latest source pair as Mode 1 CD-DA does; no native FM/PSG timing is
-//!     changed. A play command's first pair sounds when the command takes
-//!     effect, and a loop continues without a gap (single-source (GPGX)). CART File chunk v3 appended the command state and
+//!     expansion PCM with the gain of note 8. The first pair becomes
+//!     available on command completion and loops have no gap (single-source
+//!     (GPGX)). The 48 kHz mixer uses the same band-limited reconstruction
+//!     as Mode 1 CD-DA (ADR-0005 §4, U-3610). Its delay does not affect
+//!     the cursor, FM or PSG. CART File chunk v3 appended the command state and
 //!     v4 appends the clocked cursor; the frozen v2 layout and its migration
 //!     (MD+ absent) are retained, the enclosing MD/CD/32X File chunks remain
 //!     separate and retain their versions, and positional images still

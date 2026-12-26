@@ -62,7 +62,11 @@ impl FileMachine for CdMachine {
     }
 
     fn visit<V: Visitor>(s: &mut CdScalars, v: &mut V) -> Result<(), Error> {
-        MdMachine::visit_cd(&mut s.md, v)?;
+        if s.pac.is_some() {
+            MdMachine::visit_pac(&mut s.md, v)?;
+        } else {
+            MdMachine::visit_cd(&mut s.md, v)?;
+        }
         s.visit_expansion(v)
     }
 }

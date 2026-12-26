@@ -112,6 +112,14 @@ fn power(toc: &CdMedia, pal: bool, phase: u64, boot: Boot, id: u64) -> crate::Sy
     });
     s
 }
+/// Feed the PCM mixer tests through the same drive and fader as playback.
+pub(in crate::mcd) fn constant_cdda(level: i16, id: u64) -> crate::System<MdCd> {
+    let toc = media(2, |_| [level; 2]);
+    let mut system = power(&toc, false, 0, Boot::Cartridge, id);
+    system.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
+    system
+}
+
 #[derive(Default, Debug, Eq, PartialEq)]
 struct Audio(Vec<(u64, [i16; 2])>);
 impl crate::av::AudioSink for Audio {
@@ -177,7 +185,13 @@ fn cdda_publication_after_a_coincident_md_tick_keeps_exact_time() {
         }
         late.machine.sys.expansion.island.c.stream.held = level;
         late.machine.sys.md.change_cdda(edge, drive.0, level);
-        let end = edge + DriveClock::SAMPLE_EDGES * 3;
+        // The FIR needs two publications, even if they have the same value.
+        let second = edge + DriveClock::SAMPLE_EDGES;
+        for (machine, audio) in [(&mut early, &mut a), (&mut late, &mut b)] {
+            run(machine, &mut Play, second, audio);
+            machine.machine.sys.md.change_cdda(second, drive.0, level);
+        }
+        let end = edge + DriveClock::SAMPLE_EDGES * 64;
         run(&mut early, &mut Play, end, &mut a);
         run(&mut late, &mut Play, end, &mut b);
         assert_eq!(a, b);
@@ -326,12 +340,8 @@ fn def_is_stored_across_byte_lanes_without_changing_gain_or_audio() {
 }
 
 #[test]
-fn cdda_sector_pulse_box_weights_and_mid_interval_restore() {
-    for (pal, phase, first, last) in [
-        (false, 0, [9544, -18136], [2801, -5323]),
-        (true, 0, [9545, -18137], [2802, -5325]),
-        (false, 30_000, [9522, -18094], [2823, -5365]),
-    ] {
+fn cdda_sector_pulse_fir_and_mid_interval_restore() {
+    for (pal, phase) in [(false, 0), (true, 0), (false, 30_000)] {
         let toc = media(3, |i| if i < 588 { [12345, -23456] } else { [0; 2] });
         let build = |id| {
             let mut s = power(&toc, pal, phase, Boot::Cartridge, id);
@@ -355,6 +365,7 @@ fn cdda_sector_pulse_box_weights_and_mid_interval_restore() {
             80 + PERIOD,
             80 + PERIOD + 1,
             80 + PERIOD + 900,
+            80 + PERIOD + 64 * DriveClock::SAMPLE_EDGES,
         ] {
             run(&mut a, &mut Play, edge, &mut aa);
             run(&mut b, &mut exact, edge, &mut bb);
@@ -362,20 +373,22 @@ fn cdda_sector_pulse_box_weights_and_mid_interval_restore() {
                 super::super::tests::digest(&mut a),
                 super::super::tests::digest(&mut b)
             );
-            if edge == 81 || edge == 465 {
+            if edge == 81 || edge == 465 || edge == 80 + PERIOD + 900 {
                 reload(&mut a, build(3));
             }
         }
         assert_eq!(aa, bb);
-        // Hand-computed overlap of [80,80+225792) drive edges with the
-        // 48 kHz boxes floor(n*MD_Hz/48000); negative division rounds down.
+        // A 588-pair pulse spans exactly 640 grid ticks. Q14 step
+        // responses at either edge are complementary after the FIR delay.
         for (i, expected) in [
             (0, [0; 2]),
-            (1, first),
-            (2, [12345, -23456]),
+            (27, [-1257, 2388]),
+            (28, [9316, -17701]),
+            (60, [12345, -23456]),
             (640, [12345, -23456]),
-            (641, last),
-            (642, [0; 2]),
+            (667, [13602, -25844]),
+            (668, [3029, -5755]),
+            (700, [0; 2]),
         ] {
             assert_eq!(
                 aa.0.iter().find(|(n, _)| *n == i).unwrap().1,
@@ -436,7 +449,8 @@ fn cdda_high_tone_rejects_the_hold_image_in_the_audio_band() {
     run(&mut s, &mut Play, 80 + 6 * PERIOD, &mut out);
     let amplitude = |frequency: f64| {
         let (mut re, mut im) = (0.0, 0.0);
-        for &(i, [v, _]) in &out.0[20..] {
+        // Skip startup and integrate an integer number of both periods.
+        for &(i, [v, _]) in &out.0[480..3840] {
             let angle = TAU * frequency * f64::from(u32::try_from(i).unwrap()) / 48000.0;
             re += f64::from(v) * angle.cos();
             im += f64::from(v) * angle.sin();
@@ -445,11 +459,11 @@ fn cdda_high_tone_rejects_the_hold_image_in_the_audio_band() {
     };
     let fundamental = amplitude(tone);
     // Native hold image 44.1k−16k=28.1k folds to 19.9k on the output grid.
-    // Box integration leaves <40% of the fundamental; point sampling is ~57%.
+    // The FIR must put the folded image at least 70 dB below the tone.
     let image = amplitude(19_900.0);
     assert!(fundamental > 1_000_000.0);
     assert!(
-        image < fundamental * 0.4,
+        image < fundamental * 0.000_316,
         "image={image},fundamental={fundamental}"
     );
 }
@@ -491,10 +505,7 @@ fn res0_machine(toc: &CdMedia, pal: bool, nops: usize, id: u64) -> crate::System
 fn asynchronous_res0_mute_before_a_grid_tick_preserves_the_cut_and_file() {
     use super::super::{cd, mode1_tests::Trace};
     use top_time::{DomainTimebase, Timebase};
-    for (pal, hz, common) in [
-        (false, 161_079_525, 4928u64),
-        (true, 159_610_272, 2_756_250_000),
-    ] {
+    for (pal, hz) in [(false, 161_079_525), (true, 159_610_272)] {
         let toc = media(6, |_| [12345, -23456]);
         let mut baseline = res0_machine(&toc, pal, 0, 1);
         let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
@@ -538,19 +549,21 @@ fn asynchronous_res0_mute_before_a_grid_tick_preserves_the_cut_and_file() {
                 ))
             })
             .unwrap();
-        let (cn, cdn) = config.epoch.ratio();
-        let (dn, dd) = config.drive.0.ratio();
-        let previous = top_audio::grid_tick(index - 1, hz);
-        let start = (u128::from(previous) * u128::from(common))
-            .max(80 * u128::from(dn) * u128::from(common / dd));
-        let active = u128::from(effect) * u128::from(cn) * u128::from(common / cdn) - start;
-        let duration = u128::from(tick - previous) * u128::from(common);
-        let expected = [12345i128, -23456].map(|v| {
-            i16::try_from(
-                (v * i128::try_from(active).unwrap()).div_euclid(i128::try_from(duration).unwrap()),
-            )
-            .unwrap()
-        });
+        // Reconstruct from the actual source edges through the mute,
+        // independently of the scheduler's subdivisions.
+        let mut filter = top_audio::CdResampler::SILENT;
+        let mut source = 80;
+        let mut expected = Vec::new();
+        for n in 0..=index + 64 {
+            let at = Time::md(top_audio::grid_tick(n, hz));
+            if n == index {
+                filter.push([0; 2]);
+            } else if n < index && clocks.cmp(Time::drive(source), at).is_lt() {
+                filter.push([12345, -23456]);
+                source += DriveClock::SAMPLE_EDGES;
+            }
+            expected.push(filter.pull().map(|v| i16::try_from(v).unwrap()));
+        }
         let build = |id| res0_machine(&toc, pal, nops, id);
         let mut a = build(2);
         let mut b = build(3);
@@ -564,7 +577,8 @@ fn asynchronous_res0_mute_before_a_grid_tick_preserves_the_cut_and_file() {
             cd(effect + 1),
             Time::md(tick),
             Time::md(tick + 1),
-            cd(effect + 500)
+            cd(effect + 500),
+            Time::md(top_audio::grid_tick(index + 65, hz))
         ];
         cuts.sort_by(|a, b| clocks.cmp(*a, *b));
         cuts.dedup_by(|a, b| clocks.cmp(*a, *b).is_eq());
@@ -585,7 +599,10 @@ fn asynchronous_res0_mute_before_a_grid_tick_preserves_the_cut_and_file() {
         }
         assert_eq!(aa, bb);
         assert_eq!(a.machine.sys.expansion.island.c.stream.held, [0; 2]);
-        assert_eq!(aa.0.iter().find(|(i, _)| *i == index).unwrap().1, expected);
+        assert_eq!(
+            aa.0.iter().map(|(_, pair)| *pair).collect::<Vec<_>>(),
+            expected
+        );
     }
 }
 

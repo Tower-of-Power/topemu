@@ -111,10 +111,9 @@ const PBC_CLOCK: [u8; 4] = *b"PCLK";
 const PBC_IO: [u8; 4] = *b"PIO ";
 const PBC_PSG: [u8; 4] = *b"PPSG";
 const PBC_VDP: [u8; 4] = *b"PVDP";
-// File revision of native MD and 32X. They left the common number at 7, for
-// the shared DMA and pad timing change with an unchanged payload, so they
-// stay one ahead: 9 is the layout of `MdMachine::VERSION` 8, which adds the
-// board output filter.
+// Before the expansion FIR, native MD and cartridge 32X were one
+// revision ahead of the other profiles, with the same board filter.
+pub(super) const BOARD_CLOCK_VERSION: u16 = 8;
 const NATIVE_CLOCK_FILE_VERSION: u16 = 9;
 // The last two revisions without the board output filter: 6 everywhere, and
 // 7 on native MD and 32X with the same payload.
@@ -426,6 +425,41 @@ fn upgrade_pbc_raw_clock(
     upgrade_raw_clock(prior, current, false)
 }
 
+/// MACH v10 for machines with one 44.1 kHz source. The first field is
+/// the complete v8/v9 clock. Older Files have no FIR history to recover.
+#[derive(Clone, Copy)]
+pub(super) struct ExpansionClock {
+    pub(super) timing: chips::TimingState,
+    pub(super) audio: chips::ExpansionAudio,
+}
+top_state::pod_struct!(ExpansionClock {
+    1 => timing: chips::TimingState, 2 => audio: chips::ExpansionAudio,
+});
+
+fn upgrade_expansion_clock(
+    prior: file::Prior<'_>,
+    current: &mut ExpansionClock,
+) -> Result<(), Error> {
+    current.audio = chips::ExpansionAudio::SILENT;
+    prior.decode(
+        &Schema {
+            tag: MdMachine::CHUNK,
+            version: NATIVE_CLOCK_FILE_VERSION,
+            previous: Some(upgrade_native_timing),
+        },
+        &mut current.timing,
+    )
+}
+
+#[test]
+fn expansion_clock_schema_is_registered() {
+    file::assert_locked_layout(
+        MdMachine::CHUNK,
+        MdMachine::VERSION,
+        file::layout::<ExpansionClock>(),
+    );
+}
+
 fn upgrade_native_timing(
     prior: file::Prior<'_>,
     current: &mut chips::TimingState,
@@ -433,7 +467,7 @@ fn upgrade_native_timing(
     prior.decode(
         &Schema {
             tag: MdMachine::CHUNK,
-            version: MdMachine::VERSION,
+            version: BOARD_CLOCK_VERSION,
             previous: Some(upgrade_native_filterless),
         },
         current,
@@ -767,7 +801,9 @@ impl FileMachine for MdMachine {
 
     fn visit_configured<V: Visitor>(&self, s: &mut MdScalars, v: &mut V) -> Result<(), Error> {
         if self.config.is_pbc() {
-            Self::visit_profile(s, v, true, Self::VERSION)
+            Self::visit_profile(s, v, true, BOARD_CLOCK_VERSION)
+        } else if self.config.megasd_pcm {
+            Self::visit_profile(s, v, false, Self::VERSION)
         } else {
             Self::visit(s, v)
         }
@@ -779,6 +815,11 @@ impl FileMachine for MdMachine {
 }
 
 impl MdMachine {
+    /// The PAC replaces the CD-DA slot with its own routed stems.
+    pub(crate) fn visit_pac<V: Visitor>(s: &mut MdScalars, v: &mut V) -> Result<(), Error> {
+        Self::visit_profile(s, v, false, BOARD_CLOCK_VERSION)
+    }
+
     /// The common MD subtree on the Mega CD timing layout, including 32X CD.
     pub(crate) fn visit_cd<V: Visitor>(s: &mut MdScalars, v: &mut V) -> Result<(), Error> {
         Self::visit_profile(s, v, false, Self::VERSION)
@@ -813,21 +854,40 @@ impl MdMachine {
         )?;
         s.island.main.visit_file([0, 0, 0, 1], v)?;
         s.island.sound.visit_file([0, 0, 0, 2], v)?;
-        v.instance(
-            if pbc { PBC_CLOCK } else { *b"CLK " },
-            &Schema {
-                tag: Self::CHUNK,
-                version: clock_version,
-                previous: Some(if clock_version == NATIVE_CLOCK_FILE_VERSION {
-                    upgrade_native_timing
-                } else if pbc {
-                    upgrade_pbc_filterless
-                } else {
-                    upgrade_native_filterless
-                }),
-            },
-            &mut s.timing,
-        )?;
+        if clock_version == Self::VERSION {
+            let mut clock = ExpansionClock {
+                timing: s.timing,
+                audio: s.expansion_audio,
+            };
+            v.instance(
+                *b"CLK ",
+                &Schema {
+                    tag: Self::CHUNK,
+                    version: clock_version,
+                    previous: Some(upgrade_expansion_clock),
+                },
+                &mut clock,
+            )?;
+            s.timing = clock.timing;
+            s.expansion_audio = clock.audio;
+        } else {
+            s.expansion_audio = chips::ExpansionAudio::SILENT;
+            v.instance(
+                if pbc { PBC_CLOCK } else { *b"CLK " },
+                &Schema {
+                    tag: Self::CHUNK,
+                    version: clock_version,
+                    previous: Some(if clock_version == NATIVE_CLOCK_FILE_VERSION {
+                        upgrade_native_timing
+                    } else if pbc {
+                        upgrade_pbc_filterless
+                    } else {
+                        upgrade_native_filterless
+                    }),
+                },
+                &mut s.timing,
+            )?;
+        }
         if v.reading() && s.timing.missing_fm_history() {
             v.migrated();
         }
