@@ -11,6 +11,8 @@ pub(crate) enum Kind {
     Integer,
     Boolean,
     Text,
+    Strings,
+    StringMap,
     /// A number, `0x`/`$` hexadecimal text, or a symbol.
     Address,
     /// An array of byte values, or hexadecimal text.
@@ -52,7 +54,7 @@ impl Param {
 const SESSION: Param = Param::new(
     "session",
     Kind::Text,
-    "Session handle or alias from session.load_rom. Defaults to the active session.",
+    "Session handle or alias from session.open or session.load_rom. Defaults to the active session.",
 );
 
 pub(crate) fn schema(params: &[Param]) -> Value {
@@ -62,6 +64,8 @@ pub(crate) fn schema(params: &[Param]) -> Value {
         let kind = match param.kind {
             Kind::Integer | Kind::Address => json!({"type": ["integer", "string"]}),
             Kind::Boolean => json!({"type": ["boolean", "integer"]}),
+            Kind::Strings => json!({"type":"array","items":{"type":"string"}}),
+            Kind::StringMap => json!({"type":"object","additionalProperties":{"type":"string"}}),
             Kind::Text => json!({"type": "string"}),
             Kind::Bytes => json!({"type": ["array", "string"], "items": {"type": "integer"}}),
             Kind::Any => json!({}),
@@ -112,6 +116,8 @@ impl Args {
                         Kind::Integer => "a non-negative integer",
                         Kind::Boolean => "true or false",
                         Kind::Text => "text",
+                        Kind::Strings => "an array of strings",
+                        Kind::StringMap => "an object of string values",
                         Kind::Address => "an integer, 0x or $ hexadecimal text, or a symbol",
                         Kind::Bytes => "an array of byte values or hexadecimal text",
                         Kind::Any => "present",
@@ -234,6 +240,16 @@ fn coerce(kind: Kind, value: &Value) -> Option<Value> {
             },
             _ => None,
         },
+        Kind::Strings => value
+            .as_array()?
+            .iter()
+            .all(Value::is_string)
+            .then(|| value.clone()),
+        Kind::StringMap => value
+            .as_object()?
+            .values()
+            .all(Value::is_string)
+            .then(|| value.clone()),
         Kind::Text => value.is_string().then(|| value.clone()),
         Kind::Address => (value.as_u64().is_some()
             || value.as_str().is_some_and(|text| !text.is_empty()))
