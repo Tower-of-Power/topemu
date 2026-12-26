@@ -164,10 +164,10 @@ pub fn validate_sd(root: &Path) -> io::Result<()> {
     let card = import_sd(root)?;
     top_core::cartridge::x32::edio::prepare(Some(card))
         .map(drop)
-        .map_err(|error| at(root, io::Error::other(error)))
+        .map_err(|error| at(root, &io::Error::other(error)))
 }
 
-fn at(path: &Path, error: io::Error) -> io::Error {
+fn at(path: &Path, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
@@ -177,15 +177,15 @@ fn import_sd(root: &Path) -> io::Result<ProVirtualSd> {
     let mut free = SHARED_BYTES;
     let mut visited = 0;
     while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir).map_err(|error| at(&dir, error))? {
-            let entry = entry.map_err(|error| at(&dir, error))?;
+        for entry in fs::read_dir(&dir).map_err(|error| at(&dir, &error))? {
+            let entry = entry.map_err(|error| at(&dir, &error))?;
             let path = entry.path();
-            let invalid = || at(&path, io::Error::other(ProLoadError::InvalidSdCard));
+            let invalid = || at(&path, &io::Error::other(ProLoadError::InvalidSdCard));
             visited += 1;
             if visited > MAX_FILES * 4 {
                 return Err(invalid());
             }
-            let kind = entry.file_type().map_err(|error| at(&path, error))?;
+            let kind = entry.file_type().map_err(|error| at(&path, &error))?;
             if kind.is_dir() {
                 dirs.push(path);
             } else if kind.is_file() {
@@ -199,7 +199,7 @@ fn import_sd(root: &Path) -> io::Result<ProVirtualSd> {
                 }
                 let bytes = fs::File::open(&path)
                     .and_then(|mut file| read_bounded(&mut file, free))
-                    .map_err(|error| at(&path, error))?;
+                    .map_err(|error| at(&path, &error))?;
                 free -= bytes.len();
                 files.push(ProSdFile {
                     path: name.join("/"),

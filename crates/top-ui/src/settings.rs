@@ -280,7 +280,7 @@ pub struct ProPage {
     pub problem: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProEdit {
     Slot(u8),
     Protect(bool),
