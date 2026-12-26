@@ -92,6 +92,14 @@ impl FileName<'_> {
         self.extension
             .is_some_and(|hint| hint.eq_ignore_ascii_case(extension))
     }
+
+    fn check_supported(self) -> Result<(), Foreign> {
+        // KARNAK has no distinguishing footer bit (ADR-0051 §9).
+        if self.has_extension("pc2") {
+            return Err(Foreign::OtherSystem("Pocket Challenge V2"));
+        }
+        Ok(())
+    }
 }
 
 /// Legacy MD recognition distinguishes a known foreign format from bytes
@@ -124,10 +132,7 @@ impl From<MdEvidenceError> for Foreign {
 /// # Errors
 /// Returns the identified reason when the file is not a Mega Drive cartridge.
 pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
-    // KARNAK has no distinguishing footer bit (ADR-0051 §9).
-    if name.has_extension("pc2") {
-        return Err(Foreign::OtherSystem("Pocket Challenge V2"));
-    }
+    name.check_supported()?;
     let hints = a7800::hints(head, len);
     if matches!(hints.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(Foreign::Firmware);
@@ -1880,12 +1885,7 @@ pub fn identify_family(
     len: u64,
     declared: Option<DeclaredSystem>,
 ) -> Result<FamilyCandidates, FamilyError> {
-    // KARNAK has no distinguishing footer bit (ADR-0051 §9).
-    if name.has_extension("pc2") {
-        return Err(FamilyError::Foreign(Foreign::OtherSystem(
-            "Pocket Challenge V2",
-        )));
-    }
+    name.check_supported().map_err(FamilyError::Foreign)?;
     let a7800 = a7800::hints(head, len);
     if matches!(a7800.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(FamilyError::Foreign(Foreign::Firmware));
