@@ -608,6 +608,25 @@ fn overrun_transfers_earned_dac_pairs_in_order() {
     assert_eq!(chip.peek_dac_depth(), [0, 0]);
 }
 
+fn checked_run(exact: &mut Dspp, batched: &mut Dspp, limit: u64) -> super::TickRun {
+    let run = batched.run_ticks(limit);
+    assert!(run.ticks > 0 && run.ticks <= limit);
+    for i in 1..=run.ticks {
+        let events = exact.tick(false);
+        if i == run.ticks && run.event.is_some() {
+            assert_eq!(Some(events), run.event);
+        } else {
+            assert_eq!(events.frame, None);
+            assert_eq!(events.interrupt, None);
+            assert_eq!(events.ei_drained, 0);
+            assert!(!events.fifo_activity);
+        }
+    }
+    assert_eq!(batched.state(), exact.state());
+    assert_eq!(batched.fifo_errors(), exact.fifo_errors());
+    run
+}
+
 #[test]
 fn batched_ticks_match_single_ticks_through_idle_restart_and_fifo_reads() {
     for mut exact in [Dspp::power_on(), program(EI_READS)] {
@@ -617,22 +636,7 @@ fn batched_ticks_match_single_ticks_through_idle_restart_and_fifo_reads() {
         for width in [1, 7, 8, 23, 1024, 1000] {
             let mut left = width;
             while left != 0 {
-                let run = batched.run_ticks(left);
-                assert!(run.ticks > 0 && run.ticks <= left);
-                for i in 1..=run.ticks {
-                    let events = exact.tick(false);
-                    if i == run.ticks && run.event.is_some() {
-                        assert_eq!(Some(events), run.event);
-                    } else {
-                        assert_eq!(events.frame, None);
-                        assert_eq!(events.interrupt, None);
-                        assert_eq!(events.ei_drained, 0);
-                        assert!(!events.fifo_activity);
-                    }
-                }
-                assert_eq!(batched.state(), exact.state());
-                assert_eq!(batched.fifo_errors(), exact.fifo_errors());
-                left -= run.ticks;
+                left -= checked_run(&mut exact, &mut batched, left).ticks;
             }
         }
     }
@@ -673,7 +677,8 @@ fn random_programs_digest() -> u64 {
             let mut events = [0; 6];
             match pick % 8 {
                 0..=3 => {
-                    let run = chip.run_ticks(u64::from(value % 97) + 1);
+                    let mut exact = Dspp::from_state(chip.state()).unwrap();
+                    let run = checked_run(&mut exact, &mut chip, u64::from(value % 97) + 1);
                     events[0] = run.ticks;
                     if let Some(event) = run.event {
                         events[1] = 1 + u64::from(event.interrupt.unwrap_or(0));
@@ -703,9 +708,9 @@ fn random_programs_digest() -> u64 {
     digest
 }
 
-// The value comes from the core that this one replaced, which stepped a call
-// per tick.
+// The OP_MASK correction changes which operands these programs consume.
+// Each batch must also agree with single ticks before it enters the digest.
 #[test]
 fn random_programs_keep_every_event_and_saved_byte() {
-    assert_eq!(random_programs_digest(), 0xd6e8_cda9_62bb_ffe5);
+    assert_eq!(random_programs_digest(), 0x2742_5a33_2ed1_446c);
 }
