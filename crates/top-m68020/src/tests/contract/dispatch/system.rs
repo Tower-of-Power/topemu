@@ -211,9 +211,10 @@ fn instruction_traps_stack_the_pc_past_all_extensions() {
     let mut cpu = Cpu::new(0x1000);
     let mut memory = Memory::new();
     let code = [
-        0x4e76, 0x51fb, 0x4afc, 0x4afc, 0x51fa, 0x4afc, 0x51fc, 0x4e71,
+        0x4e76, 0x51fb, 0x4afc, 0x4afc, 0x51fa, 0x4afc, 0x51fc, 0x50c0,
     ];
     assert!(program(&mut cpu, &mut memory, &code, Port::Word).is_empty());
+    assert_eq!(cpu.registers.d[0], 0xff);
 }
 
 #[test]
@@ -223,8 +224,8 @@ fn reset_prefetches_three_words_before_executing_a_single_word_opcode() {
         let mut memory = Memory::new();
         memory.write_long(0, 0x800);
         memory.write_long(4, pc);
-        memory.write_word(pc, 0x4e71); // NOP
-        memory.write_word(pc + 2, 0x50c0); // ST D0
+        memory.write_word(pc, 0x50c0); // ST D0
+        memory.write_word(pc + 2, 0x50c1); // ST D1
         memory.write_word(pc + 4, 0x4afc); // ILLEGAL
         cpu.begin_reset();
         for address in [0, 4] {
@@ -246,12 +247,12 @@ fn reset_prefetches_three_words_before_executing_a_single_word_opcode() {
             cut(&mut cpu);
         }
         assert_eq!(cpu.bus.pipe.filled, 3);
-        assert_eq!(cpu.bus.pipe.words, [0x4e71, 0x50c0, 0x4afc]);
+        assert_eq!(cpu.bus.pipe.words, [0x50c0, 0x50c1, 0x4afc]);
         assert_eq!(cpu.registers.pc, pc);
-        assert_eq!(cpu.registers.d[0], 0);
+        assert_eq!(&cpu.registers.d[..2], &[0, 0]);
         let cycles = run_to(&mut cpu, &mut memory, &[], Port::Word, Some(pc + 4), None);
         assert!(cycles.is_empty());
-        assert_eq!(cpu.registers.d[0], 0xff);
+        assert_eq!(&cpu.registers.d[..2], &[0xff, 0xff]);
     }
 }
 

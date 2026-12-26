@@ -40,12 +40,12 @@ const RESET_CLOCKS: u32 = 512;
 pub(super) fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
     use Mnemonic::{
         AndiToCcr, AndiToSr, Bkpt, EoriToCcr, EoriToSr, Illegal, MoveFromCcr, MoveFromSr,
-        MoveToCcr, MoveToSr, MoveUsp, Movec, Moves, Nop, OriToCcr, OriToSr, Reset, Stop, Trap,
-        Trapcc, Trapv,
+        MoveToCcr, MoveToSr, MoveUsp, Movec, Moves, OriToCcr, OriToSr, Reset, Stop, Trap, Trapcc,
+        Trapv,
     };
     match mnemonic {
-        MoveFromSr | MoveFromCcr | MoveToSr | MoveToCcr | MoveUsp | Reset | Nop | Trap | Trapv
-        | Bkpt | Illegal => Some(1),
+        MoveFromSr | MoveFromCcr | MoveToSr | MoveToCcr | MoveUsp | Reset | Trap | Trapv | Bkpt
+        | Illegal => Some(1),
         Movec | Moves | Stop | OriToCcr | OriToSr | AndiToCcr | AndiToSr | EoriToCcr | EoriToSr => {
             Some(2)
         }
@@ -105,7 +105,6 @@ impl Cpu {
             Mnemonic::Movec => {
                 exec_sys::execute_movec(op, extension, &mut self.registers, &mut self.cache)
             }
-            Mnemonic::Nop => SystemOutcome::Ok,
             Mnemonic::Illegal => SystemOutcome::Exception {
                 vector: Vector::ILLEGAL,
                 frame: Frame::Short,
