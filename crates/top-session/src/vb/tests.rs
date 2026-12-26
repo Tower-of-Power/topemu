@@ -158,6 +158,50 @@ fn a_frame_has_a_picture_and_its_sound() {
 }
 
 #[test]
+fn probe_lends_both_eyes_in_canonical_order_even_when_swapped() {
+    use top_host_api::{SourceId, ViewId, ViewSet};
+
+    let mut session = session();
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.view_set(), ViewSet::StereoPair);
+    assert!(probe.field_for_view(ViewId::LEFT).is_none());
+    assert!(probe.field_for_view(ViewId::RIGHT).is_none());
+
+    for _ in 0..4 {
+        run(&mut session);
+    }
+    set(&mut session, VB_SWAP_EYES_KEY, "on").unwrap();
+    let cut = session.cut();
+    let probe = session.probe().unwrap();
+    let left = probe.field_for_view(ViewId::LEFT).unwrap();
+    let right = probe.field_for_view(ViewId::RIGHT).unwrap();
+    assert!(probe.field_for_view(ViewId(2)).is_none());
+    assert_eq!(probe.field_info(), Some(left.info));
+    assert_eq!(left.info, right.info);
+    assert!(left.info.complete && left.info.end == cut);
+    assert_eq!(probe.field().unwrap().codes, left.codes);
+
+    let vip = av::SourceId::VbVip;
+    for eye in [&left, &right] {
+        assert_eq!(eye.lines.len(), 224);
+        assert_eq!(eye.spans.len(), 224);
+        assert_eq!(eye.codes.len(), 384 * 224);
+        assert_eq!(eye.lines[223].source, SourceId(vip as u32));
+        assert_eq!(eye.lines[223].raster, 223);
+        assert_eq!(eye.lines[223].spans, 223..224);
+        assert_eq!(eye.spans[223].first, 223 * 384);
+    }
+    assert!(left.lines[0].origin.edge < right.lines[0].origin.edge);
+    let bright = left.codes[0].light_amount(vip).unwrap();
+    let dim = right.codes[0].light_amount(vip).unwrap();
+    assert!(bright > dim && dim > 0);
+
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert!(session.field().is_none());
+    assert!(session.field_for_view(ViewId::RIGHT).is_none());
+}
+
+#[test]
 fn options_change_the_shown_picture_and_not_the_machine() {
     let mut session = session();
     let twin = {
