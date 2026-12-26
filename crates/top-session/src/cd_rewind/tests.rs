@@ -6,12 +6,8 @@ use crate::{
     IntegrityClaim, NativeSession, RewindCapture, RewindResult, SaveWrite, WriteAck,
     rewind::RewindPicture,
 };
-use alloc::{boxed::Box, vec, vec::Vec};
-use core::num::NonZeroU64;
-use top_core::{
-    CdBios, CdBiosStatus, CdModel, CdRegion, CdToc, CdTrack, MdCd, Mode2Config, System,
-    WordRamProfile,
-};
+use alloc::{vec, vec::Vec};
+use top_core::MdCd;
 use top_host_api::{
     CoreSession, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, MediaControl, RunControl,
     RunOutcome, StateError, StepUnit, VideoOut,
@@ -77,44 +73,7 @@ fn session() -> NativeSession<MdCd> {
 
 /// A Mega CD session whose BIOS runs `program` on the main CPU.
 pub(crate) fn session_with(program: &[u8]) -> NativeSession<MdCd> {
-    let mut rom = vec![0; top_core::CD_BIOS_LEN];
-    rom[..8].copy_from_slice(&0x00ff_ff00_0000_0200_u64.to_be_bytes());
-    rom[0x200..0x200 + program.len()].copy_from_slice(program);
-    let bios = CdBios::new(
-        rom.into(),
-        CdRegion::Usa,
-        CdModel::Model1,
-        CdBiosStatus::Candidate,
-    )
-    .unwrap();
-    let discs = [1, 2]
-        .map(|id| {
-            let track = CdTrack {
-                start: 0,
-                index_one: 150,
-                data: true,
-            };
-            let toc = CdToc::new(Box::new([track]), 153).unwrap();
-            toc.with_fingerprint([id; 32])
-        })
-        .into();
-    let system = System::power_on_mode2_with_discs(
-        Mode2Config {
-            board: top_core::Board::EARLY_NTSC,
-            options: top_core::MdOptions::default(),
-            bios,
-            phase: 0,
-            drive_phase: 0,
-            strict: false,
-            word: WordRamProfile::default(),
-        },
-        Box::default(),
-        NonZeroU64::MIN,
-        discs,
-        Some(0),
-    )
-    .unwrap();
-    NativeSession::new_cd(system).unwrap()
+    NativeSession::new_cd(crate::mcd_fixture::machine(program)).unwrap()
 }
 
 /// What both sessions offer under the same inherent names.
