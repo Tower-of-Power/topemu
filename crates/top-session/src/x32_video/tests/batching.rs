@@ -45,6 +45,14 @@ fn file(session: &mut impl CoreSession) -> Vec<u8> {
     buffer.0
 }
 
+fn check_file(replay: &mut impl CoreSession, expected: &[u8]) {
+    let actual = file(replay);
+    assert_eq!(actual.len(), expected.len(), "File length");
+    // Report the byte offset without dumping both machine snapshots.
+    let mismatch = actual.iter().zip(expected).position(|(a, b)| a != b);
+    assert_eq!(mismatch, None, "first differing File byte");
+}
+
 fn compare<C: Composition>(
     boot: impl Fn(bool) -> NativeSession<C>,
     run: impl Fn(&mut System<C>, Time, &mut Output),
@@ -95,14 +103,14 @@ fn compare<C: Composition>(
         let mut replay = boot(!batch);
         movie.restore_start(&mut replay).unwrap();
         assert_eq!(replay.cut(), start);
-        assert!(file(&mut replay) == checkpoint);
+        check_file(&mut replay, &checkpoint);
         check(&first, &advance(&mut replay, change));
-        assert!(file(&mut replay) == before_change);
+        check_file(&mut replay, &before_change);
         replay.replay_port_change(movie.events[0]).unwrap();
-        assert!(file(&mut replay) == file(&mut record));
+        check_file(&mut replay, &file(&mut record));
         for cut in [2_833_727, 2_901_013].map(Time::md) {
             check(&advance(&mut record, cut), &advance(&mut replay, cut));
-            assert!(file(&mut replay) == file(&mut record));
+            check_file(&mut replay, &file(&mut record));
         }
     }
 }
