@@ -2,7 +2,7 @@
 //! Mega CD graphics operations sampled at several points per dot.
 //!
 //! The register, map and trace formats are those documented in the header of
-//! `crates/top-core/src/mcd/graphics.rs`. A coordinate is a 24-bit accumulator
+//! `crates/top-mcd/src/graphics.rs`. A coordinate is a 24-bit accumulator
 //! with 11 fraction bits. A row starts at the 16-bit trace origin shifted left
 //! by eight and adds a signed 16-bit delta per dot.
 //!
@@ -395,6 +395,26 @@ mod tests {
         );
         // The edge at texel 8 is exactly two dots from the start.
         assert_eq!(out[7..9], [1, 2]);
+    }
+
+    #[test]
+    fn a_quarter_turn_places_the_scaled_edge_inside_the_last_row() {
+        let mut ram = fixture();
+        // A quarter turn maps the right half of the stamp to the top.
+        // Y starts at 4 3/8 and advances by half a texel per row. The
+        // boundary at texel 8 falls 7 1/4 rows down the output cell.
+        ram[0x10000..0x10002].copy_from_slice(&0x2001_u16.to_be_bytes());
+        for line in 0..8_u16 {
+            trace(&mut ram, usize::from(line), [0, 35 + 4 * line, 1024, 0]);
+        }
+        for scale in [Scale::Two, Scale::Four] {
+            let side = 8 * scale.factor();
+            let pixels = sample(&job(&ram, 8, 8, true), scale);
+            let edge = (29 * scale.factor()).div_ceil(4) * side;
+            assert_eq!(pixels.len(), side * side);
+            assert!(pixels[..edge].iter().all(|&pixel| pixel == 2));
+            assert!(pixels[edge..].iter().all(|&pixel| pixel == 1));
+        }
     }
 
     #[test]
