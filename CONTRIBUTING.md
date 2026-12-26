@@ -7,6 +7,12 @@ implement the component. Explain the hardware behaviour in your own words, cite
 sources and state confidence, then implement from the spec and tests. Never
 copy or transliterate reference code.
 
+[Why TopEmu exists](docs/VISION.md) says what the project is for. Two policies
+follow from it. A workaround for a mechanism we do not understand yet is a
+[registered hack](docs/process/HACKS.md). Anything that trades the exact model
+for speed is a [fast path](docs/process/FAST-PATHS.md), written after the model
+and checked against it.
+
 Keep ROMs, BIOS files, disc images, extracted assets, dumps and other game data
 out of commits, issues and pull requests. Identify external test media by hash.
 Project-authored test ROM source and synthetic fixtures belong in the repository.
