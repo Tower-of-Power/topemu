@@ -211,6 +211,7 @@ impl Tier2Board {
             193 if slot != 0 => count - 4 + slot,
             95 if slot == 2 => count - 2,
             112 if slot == 2 => count - 2,
+            252 | 253 if slot == 2 => count - 2,
             _ if slot == 3 => count - 1,
             64 if regs.select & 0x40 != 0 => usize::from(regs.prg[(slot + 2) % 3]),
             _ => usize::from(regs.prg[slot]),
