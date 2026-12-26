@@ -117,7 +117,7 @@ pub(super) fn run<E: Devices<N>, X: Exec, const N: usize, const PBC: bool>(
     let interrupts = *runtime.extension.interrupts();
     let resets: [top_bus::AsyncIn; 2] =
         core::array::from_fn(|i| runtime.island.board.state.reset[i].async_input(&E::RECEIVERS[i]));
-    let at = runtime.now(0).min(runtime.now(1));
+    let at = runtime.play_at();
     let busreq = runtime
         .island
         .board
@@ -236,7 +236,11 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
     fn sources(&self, now: [u64; 2]) -> [(u64, bool); 2] {
         core::array::from_fn(|i| {
             let record = &self.board.state.transactions[i];
-            if self.board.state.mode[i] != Mode::Waiting {
+            // Reset release and BUSREQ writes leave through the generic
+            // port. The driver owns the dormant clock at the wake or cut.
+            if self.board.state.mode[i] == Mode::Dormant {
+                (NEVER, false)
+            } else if self.board.state.mode[i] != Mode::Waiting {
                 (now[i], false)
             } else if record.phase() == RecordPhase::Posted {
                 let req = record.req();
@@ -383,7 +387,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             &r.effect_deadlines[2..],
         );
         if admitted {
-            let at = r.now(0).min(r.now(1));
+            let at = r.play_at();
             let lines = r.extension.interrupts();
             if let (Some(main), Some(sound)) = (
                 settled_interrupt(lines, 0, at),
@@ -2093,6 +2097,112 @@ mod tests {
         let (mut s, mut c) = m.hash_tools();
         m.state_hash(&mut s, &mut c).unwrap()
     }
+
+    #[test]
+    fn parked_z80_runs_only_main_in_play() {
+        let mut rom = support::header();
+        support::emit(&mut rom, &[0x5279, 0x00ff, 0, 0x60f8]);
+        let mut play = support::machine(Board::EARLY_NTSC, &rom, 1);
+        let mut exact = support::machine(Board::EARLY_NTSC, &rom, 2);
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        for tick in [4000, 8111, 20000] {
+            HITS.set([0; 7]);
+            let cut = Time::md(tick);
+            assert_eq!(
+                captured(&mut play, &mut Play, cut),
+                captured(&mut exact, &mut reference, cut)
+            );
+            let hits = HITS.get();
+            assert!(hits[0] > 0 && hits[2] > 0, "main and direct: {hits:?}");
+            assert_eq!(hits[1], 0);
+            let island = &play.machine.sys.island;
+            assert_eq!(island.board.state.mode[1], Mode::Dormant);
+            assert!(island.sound.held_in_reset());
+            assert_eq!(island.sound.now(), exact.machine.sys.island.sound.now());
+            assert_eq!(hash(&mut play), hash(&mut exact));
+        }
+    }
+
+    #[test]
+    fn parked_z80_matches_exact_at_busreq_reset_and_halt_edges() {
+        let mut rom = support::header();
+        // Toggle BUSREQ under reset, release reset with the bus taken,
+        // then wake a halted Z80 by BUSREQ and by another reset.
+        for value in [0x100, 0] {
+            support::emit(&mut rom, &[0x4e71; 16]);
+            support::write(&mut rom, 0xa1_1100, value, true);
+        }
+        support::emit(&mut rom, &[0x4e71; 16]);
+        support::sound_boot(&mut rom, &[0x76]);
+        for (address, value) in [
+            (0xa1_1100, 0x100),
+            (0xa1_1100, 0),
+            (0xa1_1200, 0),
+            (0xa1_1200, 0x100),
+        ] {
+            support::emit(&mut rom, &[0x4e71; 16]);
+            support::write(&mut rom, address, value, true);
+        }
+        support::emit(&mut rom, &[0x5279, 0x00ff, 0, 0x60f8]);
+
+        // Discover the actual receiver and CPU transitions with Exact. Run
+        // both policies in spans between those edges so Play can batch.
+        let mut probe = support::machine(Board::EARLY_NTSC, &rom, 1);
+        let mut slot = probe.slot();
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        let mut cuts = alloc::collections::BTreeSet::from([16000]);
+        let mut previous = None;
+        let mut releases = 0;
+        let mut grants = 0;
+        for tick in 1..=16000 {
+            let at = Time::md(tick);
+            assert_eq!(
+                probe.run_until(&mut reference, at, &mut slot),
+                RunOutcome::Reached(at)
+            );
+            let island = &probe.machine.sys.island;
+            let s = &island.board.state;
+            let phase = (
+                s.busreq.level,
+                s.sound_wake,
+                s.reset[1].level,
+                s.reset[1].seen,
+                island.sound.held_in_reset(),
+                island.sound.busack(),
+                island.sound.halted(),
+            );
+            if let Some(old) = previous.replace(phase)
+                && old != phase
+            {
+                let (.., was_reset, had_busack, _) = old;
+                releases += usize::from(was_reset && !island.sound.held_in_reset());
+                grants += usize::from(!had_busack && island.sound.busack());
+                cuts.extend([tick - 1, tick, tick + 1]);
+            }
+        }
+        assert_eq!(releases, 2);
+        assert!(grants >= 2);
+        assert!(probe.machine.sys.island.sound.halted());
+
+        let mut play = support::machine(Board::EARLY_NTSC, &rom, 2);
+        let mut exact = support::machine(Board::EARLY_NTSC, &rom, 3);
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        let mut scratch = play.state_scratch();
+        let mut actual = alloc::vec![0; play.positional_len()];
+        let mut expected = actual.clone();
+        for tick in cuts {
+            let cut = Time::md(tick);
+            assert_eq!(
+                captured(&mut play, &mut Play, cut),
+                captured(&mut exact, &mut reference, cut),
+                "output at {tick}"
+            );
+            play.encode(&mut actual, &mut scratch).unwrap();
+            exact.encode(&mut expected, &mut scratch).unwrap();
+            assert!(actual == expected, "savestate at {tick}");
+        }
+    }
+
     fn carried_timings(probe: &mut crate::System<crate::Md>) -> [top_bus::Timing; 3] {
         let mut selected = [None; 3];
         let mut exact = Inspect::trace(Silent, TableKind::Exact);
