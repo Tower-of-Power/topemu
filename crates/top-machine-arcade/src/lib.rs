@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Arcade board assemblies (ADR-0075).
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+pub use top_arcade::*;
+
+pub mod drivers;
+mod run;
+mod state;
+pub use drivers::{ArcadeMachine, MACHINE_TAG, REGISTRY, Sink, test_board};
+pub use run::{Arcade, ArcadeExt};
+pub use state::{Parameters, Scalars};
+
+#[cfg(test)]
+mod tests;

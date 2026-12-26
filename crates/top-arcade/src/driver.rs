@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Static driver metadata. BIOS and device sets need no playable game.
+
+use crate::{ClockRatio, DipBank, Layout, NvramDecl, RomError, RomSetDef, ScreenSpec, Signature};
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum BoardId {
+    TestBoard = 1,
+}
+
+impl BoardId {
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::TestBoard => "test_board",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct DriverInfo {
+    pub board_id: BoardId,
+    pub epoch: u32,
+    pub clock: ClockRatio,
+    pub screen: ScreenSpec,
+    pub dips: &'static [DipBank],
+    pub nvram: &'static [NvramDecl],
+}
+
+#[derive(Debug)]
+pub struct GameDef {
+    pub title: &'static str,
+    pub driver: &'static DriverInfo,
+    pub set: &'static RomSetDef,
+}
+
+#[derive(Debug)]
+pub struct DriverRegistry {
+    pub games: &'static [GameDef],
+    pub auxiliary: &'static [RomSetDef],
+}
+
+impl DriverRegistry {
+    #[must_use]
+    pub fn game(&self, name: &str) -> Option<&'static GameDef> {
+        self.games.iter().find(|g| g.set.set_name == name)
+    }
+
+    #[must_use]
+    pub fn set(&self, name: &str) -> Option<&'static RomSetDef> {
+        self.game(name)
+            .map(|g| g.set)
+            .or_else(|| self.auxiliary.iter().find(|s| s.set_name == name))
+    }
+
+    /// All matches, including shared members. The host can disambiguate by set name.
+    pub fn by_signature(&self, sig: Signature) -> impl Iterator<Item = &'static GameDef> {
+        self.games.iter().filter(move |g| {
+            self.resolve(g.set)
+                .is_ok_and(|layout| layout.loads().iter().any(|l| l.signature == Some(sig)))
+        })
+    }
+
+    /// Expand each dependency once before the set that references it.
+    ///
+    /// # Errors
+    /// Reports cycles, unknown references and invalid continuation chains.
+    pub fn resolve(&self, set: &'static RomSetDef) -> Result<Layout, RomError> {
+        let mut sets = Vec::new();
+        self.visit(set, &mut Vec::new(), &mut sets)?;
+        Layout::new(sets)
+    }
+
+    fn visit(
+        &self,
+        set: &'static RomSetDef,
+        active: &mut Vec<&'static str>,
+        sets: &mut Vec<&'static RomSetDef>,
+    ) -> Result<(), RomError> {
+        if active.contains(&set.set_name) {
+            return Err(RomError::Cycle(set.set_name));
+        }
+        if sets.iter().any(|s| s.set_name == set.set_name) {
+            return Ok(());
+        }
+        active.push(set.set_name);
+        for name in set
+            .parent
+            .into_iter()
+            .chain(set.bios_sets.iter().copied())
+            .chain(set.device_sets.iter().copied())
+        {
+            self.visit(
+                self.set(name).ok_or(RomError::UnknownSet(name))?,
+                active,
+                sets,
+            )?;
+        }
+        active.pop();
+        sets.push(set);
+        Ok(())
+    }
+}
