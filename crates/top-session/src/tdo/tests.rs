@@ -1093,3 +1093,45 @@ fn run_ahead_does_not_alter_the_machine() {
             .any(|entry| entry.class == top_host_api::EnhancementClass::InformedPresentation)
     );
 }
+
+#[test]
+fn execution_mismatch_refuses_file_positional_and_slot_without_mutation() {
+    use TdoExecutionProfile::{Exact, Play};
+
+    let launch = |profile| {
+        TdoSession::boot(
+            TdoConfig::stock(TdoProfile::Fz1Usa).with_execution(profile),
+            fixture_firmware(0),
+            None,
+            NonZeroU64::MIN,
+            None,
+        )
+        .unwrap()
+    };
+    for (from, to) in [(Exact, Play), (Play, Exact)] {
+        let mut source = launch(from);
+        let mut target = launch(to);
+        run(&mut source, ExecutionPhase::Retained);
+        let expected = source.state_hash().unwrap();
+        let before = (target.cut(), target.state_hash().unwrap());
+        let mut slot = source.checkpoint().unwrap();
+        assert_eq!(
+            target.restore_checkpoint(&mut slot),
+            Err(StateError::IncompatibleOption(
+                source.execution().unwrap().identity.tag()
+            ))
+        );
+        assert_eq!((target.cut(), target.state_hash().unwrap()), before);
+        for form in [StateContext::File, StateContext::SameBinary] {
+            let bytes = source.save_bytes(form).unwrap();
+            assert!(target.load_bytes(form, &bytes).is_err());
+            assert_eq!((target.cut(), target.state_hash().unwrap()), before);
+            let mut matched = launch(from);
+            matched.load_bytes(form, &bytes).unwrap();
+            assert_eq!(matched.state_hash().unwrap(), expected);
+        }
+        run(&mut source, ExecutionPhase::Retained);
+        source.restore_checkpoint(&mut slot).unwrap();
+        assert_eq!(source.state_hash().unwrap(), expected);
+    }
+}

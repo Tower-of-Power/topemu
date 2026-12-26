@@ -1194,6 +1194,7 @@ impl SnesSession {
         {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
+        crate::execution::check_session(self, claim)?;
         self.claim = Some(claim);
         self.debug.disarm();
         self.run_ahead = None;
@@ -1963,6 +1964,10 @@ impl SnesSession {
 }
 
 impl CoreSession for SnesSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

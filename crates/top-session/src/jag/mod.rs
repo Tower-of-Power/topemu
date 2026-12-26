@@ -747,6 +747,18 @@ impl JagSession {
 }
 
 impl CoreSession for JagSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        use top_core::jag::{ExecutionProfile, PLAY_SCHEDULE};
+        Some(match self.system.jag_options().execution {
+            ExecutionProfile::Exact => top_host_api::ExecutionReport::EXACT,
+            ExecutionProfile::Play => crate::execution::legacy_play(
+                "jag-play",
+                PLAY_SCHEDULE.0,
+                &PLAY_SCHEDULE.1.to_be_bytes(),
+            ),
+        })
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

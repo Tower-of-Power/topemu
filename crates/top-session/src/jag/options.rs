@@ -2,13 +2,15 @@
 //! Jaguar launch options and shared state, movie and peer admission.
 
 use alloc::{vec, vec::Vec};
+use sha2::{Digest, Sha256};
 use top_core::jag::{CartridgeBoard, CdSpeed, ClockScale, ExecutionProfile, JagOptions};
 use top_host_api::{
-    DebugError, EnhancementClass, OptionCategory, OptionDef, OptionValue, StateError,
+    CoreSession, DebugError, EnhancementClass, OptionCategory, OptionDef, OptionValue,
+    StateContext, StateError,
 };
 
 use super::{JagSession, RUN_AHEAD_KEY};
-use crate::IntegrityClaim;
+use crate::{IntegrityClaim, execution::PeerEvidence, state::Buffer};
 
 pub const CD_SPEED_KEY: &str = "jag_cd_speed";
 pub const CLOCK_SCALE_KEY: &str = "jag_clock_scale";
@@ -62,11 +64,39 @@ impl JagSession {
         }
     }
 
-    /// Check a remote Jaguar identity before accepting events or a checkpoint.
+    /// Private peer handshake. Keep the published movie header unchanged.
     ///
     /// # Errors
-    /// The peer resolved different machine settings or other identity data.
-    pub fn check_peer(&self, peer: JagReplayIdentity) -> Result<(), StateError> {
+    /// Requires an untouched launch with no pending events or playback.
+    pub fn netplay_identity(&self) -> Result<PeerEvidence<JagReplayIdentity>, StateError> {
+        if self.cut().edge != 0
+            || self.private
+            || self.field.is_some()
+            || self.recording.is_some()
+            || self.playback.is_some()
+            || !self.events.is_empty()
+        {
+            return Err(StateError::Refused);
+        }
+        let mut opening = Buffer(Vec::new());
+        self.save_bytes(StateContext::Netplay, &mut opening)?;
+        let machine = self.replay_identity();
+        Ok(PeerEvidence {
+            machine,
+            execution: self.execution().ok_or(StateError::Refused)?,
+            initial_durable: Sha256::digest(machine.initial_saves.as_flattened()).into(),
+            initial_state: top_state::xxh64(0, &opening.0),
+        })
+    }
+
+    /// # Errors
+    /// Reject mismatched machine, execution, save or opening-state evidence.
+    pub fn check_peer(&self, peer: &PeerEvidence<JagReplayIdentity>) -> Result<(), StateError> {
+        self.check_replay_identity(peer.machine)?;
+        self.netplay_identity()?.check(Some(peer), false)
+    }
+
+    pub(super) fn check_replay_identity(&self, peer: JagReplayIdentity) -> Result<(), StateError> {
         let own = self.replay_identity();
         if peer.options != own.options {
             return Err(StateError::IncompatibleOption(super::STATE_SETTINGS));

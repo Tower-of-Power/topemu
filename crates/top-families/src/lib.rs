@@ -23,6 +23,19 @@
     reason = "a file ends with `..BASE` even when it sets every field, so a new field does not edit it"
 )]
 
+/// Qualified choices in order of decreasing cost (ADR-0076 §1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeclaredProfile {
+    Exact,
+    Play,
+    Fast,
+}
+
+const fn valid_profiles(profiles: &[DeclaredProfile]) -> bool {
+    use DeclaredProfile::{Exact, Fast, Play};
+    matches!(profiles, [Exact] | [Exact, Play] | [Exact, Play, Fast])
+}
+
 /// One row of the library.
 #[derive(Debug)]
 pub struct SystemDecl {
@@ -38,6 +51,8 @@ pub struct SystemDecl {
     pub colour: Colour,
     /// Whether it has a settings page and stands in the pickers.
     pub settings: bool,
+    /// Only the implemented, qualified prefix. Further boards can narrow it.
+    pub execution_profiles: &'static [DeclaredProfile],
 }
 
 impl SystemDecl {
@@ -50,6 +65,7 @@ impl SystemDecl {
         mark: "",
         colour: Colour::Text,
         settings: true,
+        execution_profiles: &[DeclaredProfile::Exact],
     };
 }
 
@@ -254,6 +270,10 @@ const _: () = {
     let mut at = 1;
     while at < SYSTEM_DECLS.len() {
         let system = SYSTEM_DECLS[at];
+        assert!(
+            valid_profiles(system.execution_profiles),
+            "execution profiles must be a nonempty prefix of Exact, Play, Fast"
+        );
         assert!(!system.key.is_empty(), "a system has no key");
         assert!(!system.label.is_empty(), "a system has no label");
         assert!(!system.short.is_empty(), "a system has no short name");

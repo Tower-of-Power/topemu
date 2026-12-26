@@ -1212,6 +1212,7 @@ impl NeoGeoSession {
         if self.cold_boot_invalidated || self.cut().edge != 0 {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
+        crate::execution::check_session(self, claim)?;
         self.integrity_claim = Some(claim);
         self.claim_ended_reason = None;
         self.run_ahead = None;
@@ -1576,6 +1577,10 @@ impl NeoGeoSession {
 }
 
 impl CoreSession for NeoGeoSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

@@ -977,6 +977,7 @@ impl NgpSession {
         if self.cold_boot_invalidated || self.cut().edge != 0 {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
+        crate::execution::check_session(self, claim)?;
         self.claim = Some(claim);
         self.display.clear();
         self.run_ahead = None;
@@ -1340,6 +1341,10 @@ impl NgpSession {
 }
 
 impl CoreSession for NgpSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

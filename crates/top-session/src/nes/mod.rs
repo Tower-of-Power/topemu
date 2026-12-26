@@ -152,6 +152,7 @@ impl NesSession {
         if !self.cheats.is_empty() {
             return Err(DebugError::IntegrityOption("NES cheats are enabled."));
         }
+        crate::execution::check_session(self, claim)?;
         self.gate.check_entry(self.cut().edge)?;
         self.check_integrity_eligibility()?;
         self.gate.enter(claim);

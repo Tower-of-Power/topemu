@@ -370,6 +370,10 @@ fn aspect(system: &System<Odyssey2>) -> Ratio {
 }
 
 impl CoreSession for Odyssey2Session {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

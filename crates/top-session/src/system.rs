@@ -827,6 +827,7 @@ pub(crate) fn pair_interval(cut: Time, origin: u64) -> Option<FieldInfo> {
 }
 
 pub struct S32xStaging<const PEER: bool> {
+    pub(crate) execution: top_host_api::ExecutionReport,
     pub(crate) profiling: Option<crate::profile::Callbacks>,
     #[cfg(feature = "x32-bench")]
     pub(crate) benchmark: crate::mars::Benchmark,
@@ -845,7 +846,7 @@ impl<const PEER: bool> SessionSystem for System<top_core::S32xProfile<false, tru
     type Composition = top_core::S32xProfile<false, true, PEER>;
     type Interval = FieldInterval;
     type Staging = S32xStaging<PEER>;
-    type Media = ();
+    type Media = top_host_api::ExecutionReport;
     type Settings = crate::MdSettings;
 
     fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
@@ -881,8 +882,9 @@ impl<const PEER: bool> SessionSystem for System<top_core::S32xProfile<false, tru
         staging.picture.digest(profile)
     }
 
-    fn staging(&self, (): ()) -> Self::Staging {
+    fn staging(&self, execution: Self::Media) -> Self::Staging {
         S32xStaging {
+            execution,
             profiling: None,
             #[cfg(feature = "x32-bench")]
             benchmark: crate::mars::Benchmark::default(),

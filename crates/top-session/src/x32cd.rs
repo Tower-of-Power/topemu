@@ -499,6 +499,7 @@ impl NativeSession<S32xCd> {
             ));
         }
         self.integrity_gate.check_entry(self.cut().edge)?;
+        crate::execution::check_session(self, claim)?;
         self.detach_for_integrity();
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
@@ -917,6 +918,16 @@ impl X32CdAv {
 }
 
 impl CoreSession for NativeSession<S32xCd> {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(match self.system.x32cd_profile() {
+            S32xCdProfile::Exact => top_host_api::ExecutionReport::EXACT,
+            S32xCdProfile::Play => {
+                let (version, parameters) = S32xCdProfile::CONTRACT;
+                crate::execution::legacy_play("32xcd-play", version, parameters)
+            }
+        })
+    }
+
     fn info(&self) -> &top_host_api::CoreInfo {
         &self.info
     }
@@ -1938,7 +1949,22 @@ mod tests {
             IntegrityClaim::Ranked,
             IntegrityClaim::Verify,
         ] {
-            let mut s = session();
+            let mut play = session();
+            let mut before = Bytes(Vec::new());
+            play.save_state(StateContext::File, &mut before).unwrap();
+            assert_eq!(
+                play.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(
+                    crate::execution::EXACT_REQUIRED
+                ))
+            );
+            assert_eq!(play.active_integrity_claim(), None);
+            assert!(!play.integrity_mode());
+            let mut after = Bytes(Vec::new());
+            play.save_state(StateContext::File, &mut after).unwrap();
+            assert_eq!(before.0, after.0);
+
+            let mut s = exact(&[0x60, 0xfe]);
             s.enter_integrity_claim(claim).unwrap();
             assert_eq!(s.active_integrity_claim(), Some(claim));
             assert!(s.integrity_mode());
@@ -1993,7 +2019,7 @@ mod tests {
             assert_eq!(s.active_integrity_claim(), None);
         }
 
-        let mut split = session();
+        let mut split = exact(&[0x60, 0xfe]);
         split.set_video_view(S32xView::Mars);
         assert!(matches!(
             split.enter_integrity_claim(IntegrityClaim::Hardcore),
@@ -2003,7 +2029,7 @@ mod tests {
         assert!(split.integrity_mode());
         assert_eq!(split.active_integrity_claim(), None);
 
-        let mut mode = session();
+        let mut mode = exact(&[0x60, 0xfe]);
         mode.set_integrity_mode(true);
         assert_eq!(
             mode.active_integrity_claim(),

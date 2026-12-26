@@ -826,6 +826,9 @@ pub enum Profile {
 pod_enum!(Profile: u8 { Exact = 0, Play = 1 });
 
 impl Profile {
+    /// Schedule revision and wiring contract in the 32X CD fingerprint.
+    pub const CONTRACT: (u32, &'static [u8]) = (BEHAVIOUR_EPOCH, PROFILE_CONTRACT);
+
     /// Whether this execution profile can run the composed machine.
     #[must_use]
     pub const fn available(self) -> bool {

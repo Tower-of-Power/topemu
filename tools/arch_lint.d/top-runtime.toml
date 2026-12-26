@@ -7,6 +7,7 @@ foundation = true
 deps = [
     "top-content",
     "top-enhance",
+    "top-families",
     "top-gfx",
     "top-host-api",
     "top-libretro-host",

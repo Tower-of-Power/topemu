@@ -535,6 +535,7 @@ impl NgcdSession {
         if self.cold_boot_invalidated || self.cut().edge != 0 {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
+        crate::execution::check_session(self, claim)?;
         self.integrity_claim = Some(claim);
         self.claim_ended_reason = None;
         self.run_ahead = None;
@@ -914,6 +915,10 @@ impl NgcdSession {
 }
 
 impl CoreSession for NgcdSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

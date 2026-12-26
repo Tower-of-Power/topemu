@@ -402,6 +402,7 @@ impl A5200Session {
             }
             _ => {}
         }
+        crate::execution::check_session(self, claim)?;
         self.staging.rewind = None;
         self.staging.ranked_peer = peer;
         self.staging.memory.clear_freezes();
@@ -814,6 +815,10 @@ impl VerifyGate for A5200Session {
 }
 
 impl CoreSession for A5200Session {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

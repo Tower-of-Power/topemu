@@ -508,6 +508,7 @@ impl crate::SmsSession {
             ));
         }
         self.integrity_gate.check_entry(self.cut().edge)?;
+        crate::execution::check_session(self, claim)?;
         self.clear_cheats_for_integrity();
         self.staging.debug.loaded();
         self.staging.debug.exec.obs.rules.clear();

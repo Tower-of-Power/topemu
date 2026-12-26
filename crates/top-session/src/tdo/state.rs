@@ -4,7 +4,7 @@ use top_core::{
     Slot, System,
     tdo::{PBUS_SLOTS, Tdo, TdoFileTools, TdoMachine, prelude::*},
 };
-use top_host_api::{StateContext, StateError, StateToken, Time};
+use top_host_api::{CoreSession, ExecutionIdentity, StateContext, StateError, StateToken, Time};
 use top_state::{Get, HashCache, Put, Scratch, StateHash, Xxh64, file};
 
 use super::{
@@ -58,6 +58,7 @@ impl Tools {
 
 /// Same-instance typed Slot and the session's retained output and input prefix.
 pub struct TdoCheckpoint {
+    execution: ExecutionIdentity,
     slot: Slot<TdoMachine>,
     pending: VecDeque<TdoMovieEntry>,
     attached: [Port; PBUS_SLOTS],
@@ -92,6 +93,7 @@ impl TdoSession {
         let mut slot = self.system.slot();
         self.system.save(&mut slot).map_err(positional_error)?;
         Ok(TdoCheckpoint {
+            execution: self.execution().ok_or(StateError::Incompatible)?.identity,
             slot,
             pending: self.pending.clone(),
             attached: self.attached,
@@ -112,6 +114,7 @@ impl TdoSession {
         if self.integrity_mode() {
             return Err(StateError::Refused);
         }
+        crate::execution::check_identity(self.execution().as_ref(), Some(&checkpoint.execution))?;
         self.system
             .load(&mut checkpoint.slot)
             .map_err(positional_error)?;

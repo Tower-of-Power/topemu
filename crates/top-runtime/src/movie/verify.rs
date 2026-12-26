@@ -4,7 +4,9 @@
 //! stands.
 use std::fmt;
 
-use top_host_api::{DebugError, HostEventKind, IntegrityClaim, refused_class, wire::Entry};
+use top_host_api::{
+    DebugError, ExecutionReport, HostEventKind, IntegrityClaim, refused_class, wire::Entry,
+};
 use top_session::VerifyHold;
 use top_workbench::{BenchEvent, BenchMovie, Manifest, MovieStart, Position, Record};
 
@@ -104,8 +106,24 @@ pub(crate) fn preconditions(movie: &BenchMovie) -> Result<(), VerifyRefusal> {
     Ok(())
 }
 
+/// Check the live selection in addition to the already compared law. A
+/// Proved-only Play recording may be verified when replayed on Exact.
+pub(crate) fn live_seat(
+    execution: Option<&ExecutionReport>,
+    entries: &[Entry],
+) -> Result<(), VerifyRefusal> {
+    top_session::execution::admit_claim(execution, IntegrityClaim::Verify, entries).map_err(
+        |error| match error {
+            DebugError::IntegrityOption(top_session::execution::SETTINGS_REFUSED) => {
+                VerifyRefusal::Altered
+            }
+            _ => VerifyRefusal::Session(error),
+        },
+    )
+}
+
 /// A standard list has no entry that alters the machine.
-pub(crate) fn standard(entries: &[Entry]) -> Result<(), VerifyRefusal> {
+fn standard(entries: &[Entry]) -> Result<(), VerifyRefusal> {
     match refused_class(IntegrityClaim::Verify, entries) {
         Some(_) => Err(VerifyRefusal::Altered),
         None => Ok(()),

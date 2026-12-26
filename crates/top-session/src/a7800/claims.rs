@@ -170,6 +170,7 @@ impl A7800Session {
         {
             return Err(DebugError::IntegrityOption(APPROVAL));
         }
+        crate::execution::check_session(self, claim)?;
         self.ranked_peer = peer;
         self.start_claim(claim);
         Ok(())
