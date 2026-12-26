@@ -224,7 +224,9 @@
 //!    enabled while the decoder is in transparent or debug mode \[V1]\[V2],
 //!    and the driver starts by writing 1 and 4 to `0x0DA` (`GCR`, **trace**
 //!    \[F3]). Until hardware traces confirm the gate register, this module
-//!    models the 64-write unlock ([U-4680]).
+//!    models the 64-write unlock across `0xE00000`–`0xE3FFFF` (`choice` for
+//!    byte and DMA writes counting identically, and for ignoring an
+//!    even-byte-only write to the pixel clock's bit 0; [U-4680]).
 //! 2. **Audio register `0x18`.** References return 1 while the audio decoder
 //!    runs, whereas the `MCD270` places the audio decoder delay there
 //!    ([U-4682]).

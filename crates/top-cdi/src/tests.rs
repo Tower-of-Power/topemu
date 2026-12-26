@@ -378,13 +378,25 @@ fn slave_leaves_board_work_to_the_caller() {
 
 #[test]
 fn dvc_rom_interleave_places_high_bytes_at_even_offsets() {
-    let mut high = [0u8; CARTRIDGE_ROM_BYTES];
-    let mut low = [0u8; CARTRIDGE_ROM_BYTES];
+    extern crate alloc;
+    use alloc::{boxed::Box, vec};
+
+    let mut high: Box<[u8; CARTRIDGE_ROM_BYTES]> = vec![0u8; CARTRIDGE_ROM_BYTES]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap();
+    let mut low: Box<[u8; CARTRIDGE_ROM_BYTES]> = vec![0u8; CARTRIDGE_ROM_BYTES]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap();
     for i in 0..CARTRIDGE_ROM_BYTES {
         high[i] = u8::try_from(i & 0xff).unwrap();
         low[i] = u8::try_from((i.wrapping_mul(3) ^ 0xa5) & 0xff).unwrap();
     }
-    let mut rom = [0u8; dvc::ROM_BYTES];
+    let mut rom: Box<[u8; dvc::ROM_BYTES]> = vec![0u8; dvc::ROM_BYTES]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap();
     dvc::interleave_rom(&high, &low, &mut rom);
     assert_eq!(rom[0], high[0]);
     assert_eq!(rom[1], low[0]);

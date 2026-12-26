@@ -165,10 +165,10 @@ pub(crate) struct Script {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Done {
-    grant: u64,
-    end: u64,
+    pub(crate) grant: u64,
+    pub(crate) end: u64,
     pub(crate) data: u32,
-    status: CycleStatus,
+    pub(crate) status: CycleStatus,
 }
 
 const fn op(kind: CycleKind, addr: u32, size: Size, data: u32) -> CycleReq {

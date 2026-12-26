@@ -1146,8 +1146,8 @@ impl Board {
                 let value = self
                     .cartridge
                     .as_ref()
-                    .map_or(u16::from_be_bytes([UNDRIVEN; 2]), |dvc| {
-                        dvc.read_register(dvc_target)
+                    .map_or(u16::from_be_bytes([UNDRIVEN; 2]), |_| {
+                        Cartridge::read_register(dvc_target)
                     });
                 lane(value)
             }

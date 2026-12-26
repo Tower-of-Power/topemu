@@ -119,7 +119,7 @@ impl Cartridge {
     }
 
     #[must_use]
-    pub(crate) const fn read_register(&self, _target: dvc::Target) -> u16 {
+    pub(crate) const fn read_register(_target: dvc::Target) -> u16 {
         UNDRIVEN_WORD
     }
 

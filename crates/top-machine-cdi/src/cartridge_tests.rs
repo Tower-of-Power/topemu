@@ -453,6 +453,7 @@ fn dvc_power_cycle_and_state_validation() {
         data: 0,
         fc: 5,
         request: Time::cdi(0),
+        refresh: None,
         extra_clocks: 0,
     };
     let mut record = Transaction::posted(req);

@@ -50,8 +50,9 @@
 //!    U-4675).
 //! 5. **Undriven bytes** read `$FF`: the even half of the SLAVE, the odd
 //!    half of the battery RAM, the ROM range above the image, MCD212
-//!    registers without a described read, and on-chip addresses without a
-//!    register (`choice`; U-4608, U-4624, U-4672).
+//!    registers without a described read, write-only or unimplemented
+//!    cartridge registers, and on-chip addresses without a register
+//!    (`choice`; U-4608, U-4624, U-4672, U-4680).
 //! 6. **Interrupts.** The wiring is quirk 3 of `top-cdi`. The CDIC gives its
 //!    own vector, the SLAVE is autovectored, and on-chip sources answer
 //!    56 plus the level. A request that has gone by the acknowledge cycle
@@ -113,9 +114,10 @@
 //!     channel is zero (`choice`, U-4678).
 //! 16. **Discs in the state.** The launch takes the discs of a title and closes
 //!     the tray on the first. A state holds the tray and the position of its
-//!     disc, never a byte of the disc. The list of media holds the system ROM
-//!     and then every disc of the set by its fingerprint, so a state goes with
-//!     the set and not with the disc that was in the drive.
+//!     disc, never a byte of the disc. The list of media holds the system ROM,
+//!     the cartridge ROM when fitted, and then every disc of the set by its
+//!     fingerprint, so a state goes with the set and not with the disc that was
+//!     in the drive.
 //! 17. **Sound.** A sector that starts to play is decoded at once, and a new
 //!     one replaces what is left of it. Its samples then pass the 50/15 µs
 //!     de-emphasis if it asks for it, the converter of `top-xa-adpcm` to
@@ -160,7 +162,8 @@
 //!     quirk 1, U-4680). Without a cartridge, `0xD00000–0xEFFFFF` is
 //!     undriven. Accesses take a plain bus cycle without MCD212 DRAM wait
 //!     states (U-4684). A SLAVE reset resets the cartridge registers and
-//!     re-locks decoder DRAM while keeping RAM contents (note 8).
+//!     re-locks decoder DRAM while keeping RAM contents (`choice`, matching
+//!     note 8; U-4680).
 //!
 //! ## Known unknowns
 //!

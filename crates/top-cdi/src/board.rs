@@ -28,7 +28,8 @@ pub const CARTRIDGE_INTERRUPT: InterruptInput = InterruptInput::In4;
 
 /// Which device currently owns the shared `IN4` line (crate header, quirk 3).
 /// The first of the CDIC and the cartridge to ask keeps the line and answers
-/// the interrupt acknowledge cycle until it lets go.
+/// the interrupt acknowledge cycle until it lets go. If both assert on the
+/// same tick from idle, the CDIC wins (`choice`, U-4605).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum In4Owner {
