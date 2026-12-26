@@ -121,7 +121,7 @@ impl super::TdoSession {
 }
 
 /// The active display inside the emitted raster (module header).
-const fn window(standard: VideoStandard) -> Window {
+pub(super) const fn window(standard: VideoStandard) -> Window {
     let (x, y, width, height) = if matches!(standard, VideoStandard::Pal) {
         (176, 24, 768, 288)
     } else {
