@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{cmp::Ordering, num::NonZeroU32};
 
 use top_bus::{
@@ -12,13 +12,12 @@ use top_time::{DomainId, DomainTimebase, Time, Timebase};
 use crate::{
     MachineOwner,
     run::{StopPlan, StopWorkspace},
-    x32cd::ids::{self, CD_SLOTS, LocalMaster},
 };
 
 #[cfg(test)]
 pub(crate) use crate::scheduler_path::SchedulerPath;
 // Families still name these through the kernel module.
-pub(crate) use crate::contracts::{Resource, Storage};
+pub(crate) use crate::contracts::Resource;
 
 /// Scheduling policy selected by an execution policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -353,7 +352,8 @@ pub trait Composition: 'static {
     }
 
     /// Domain of a second oscillator whose masters announce boundaries on
-    /// their own grid. It turns on [`JointReceipts`]. A composition has at most
+    /// their own grid. It enables [`JointReceipts`] and a unit may lend an
+    /// [`ObservationBank`] for live probes. A composition has at most
     /// one: a board with more independent oscillators puts them on one grid.
     const SECOND_DOMAIN: Option<DomainId> = None;
 
@@ -361,15 +361,6 @@ pub trait Composition: 'static {
     /// [`Self::SECOND_DOMAIN`]. The comparison must be exact. Returns `None`
     /// when either instant is outside the timebase of this machine.
     fn joint_order(_machine: &Self::Machine, _a: Time, _b: Time) -> Option<Ordering> {
-        None
-    }
-
-    /// Private switch of the observation bank that [`System::run_until`]
-    /// installs for the Mega CD unit under the 32X. It may answer only when
-    /// [`Self::SECOND_DOMAIN`] is declared. The migration step of ADR-0041
-    /// that generalises live probes (step 7) folds it into the public door.
-    #[doc(hidden)]
-    fn cd_observation_clock(_machine: &Self::Machine) -> Option<(DomainTimebase, bool)> {
         None
     }
 
@@ -1309,6 +1300,13 @@ pub struct StopRequest<R> {
 }
 
 impl<O: Observer> Inspect<O> {
+    /// Matches committed before the last cut that stop at a later instant.
+    /// A composition-specific stop loop can append retained hits and remove
+    /// ties with [`take_ties_by`]. Invalidating the history clears these too.
+    pub fn future_hits(&mut self) -> &mut Vec<Hit<O::Reason>> {
+        &mut self.future
+    }
+
     /// Forget resume keys and deferred matches for a removed or replaced rule.
     pub fn invalidate_rule<R>(&mut self, rule_id: u64)
     where
@@ -1679,8 +1677,6 @@ impl Receipts {
 /// Local slots available to the masters of a second reference domain.
 pub const MAX_SECOND_MASTERS: usize = 3;
 
-const _: () = assert!(CD_SLOTS <= MAX_SECOND_MASTERS);
-
 /// Accepted boundary history of a composition with a
 /// [`Composition::SECOND_DOMAIN`]: the receipts of the reference domain and
 /// those of the second one, retained at one cut.
@@ -1795,6 +1791,18 @@ pub struct SecondReceiptUpdate {
     history: SecondHistory,
 }
 
+impl SecondReceiptUpdate {
+    /// Interrupt acceptance still pending in this history slot, if any.
+    #[must_use]
+    pub fn interrupt_acceptance(&self, slot: u8) -> Option<Time> {
+        self.history
+            .irq_at
+            .get(usize::from(slot))
+            .copied()
+            .flatten()
+    }
+}
+
 /// Observations of a finished pass on two reference domains.
 pub struct JointReport<R> {
     /// Report of the pass, with the receipt update of the reference domain.
@@ -1894,7 +1902,7 @@ pub struct Execution<'a, X: Exec> {
     pub(crate) md_irq_sources: u8,
     pub(crate) md_wants_bus_irq: bool,
     pub(crate) irq_at: [Option<Time>; MAX_MASTERS],
-    cd: Option<alloc::boxed::Box<CdObservations>>,
+    second: Option<Box<SecondPass>>,
 }
 
 /// Selects how an interval announces boundaries and handles stops.
@@ -1938,48 +1946,79 @@ impl<'a, X: Exec> Execution<'a, X> {
             md_irq_sources: 0,
             md_wants_bus_irq: false,
             irq_at: [None; MAX_MASTERS],
-            cd: None,
+            second: None,
         }
     }
 
-    pub(crate) fn install_cd(&mut self, timebase: DomainTimebase, reverse: bool) {
-        self.cd = Some(alloc::boxed::Box::new(CdObservations::new(
-            timebase,
-            self.exec.table_kind(),
-            reverse,
-        )));
-    }
-
-    pub(crate) fn ensure_cd(&mut self, timebase: DomainTimebase, reverse: bool) {
-        if self.cd.is_none() {
-            self.install_cd(timebase, reverse);
-        }
-    }
-
-    fn seed_cd(&mut self, history: &SecondHistory) {
-        self.cd.as_mut().expect("combined observation bank").history = *history;
-    }
-
-    /// Drop hits whose cut is before the domain-qualified entry of the pass.
-    pub(crate) fn bound_cd(&mut self, from: Time) {
-        self.cd.as_mut().expect("combined observation bank").from = Some(from);
-    }
-
-    fn seed_cd_for<C: Composition>(&mut self, machine: &C::Machine, history: &SecondHistory) {
-        if X::STEPPED
-            && let Some((timebase, reverse)) = C::cd_observation_clock(machine)
+    #[inline]
+    fn begin_interval<C: Composition>(&mut self, receipts: &BoundaryHistory) {
+        self.irq_at = receipts.irq_at;
+        if (X::STEPPED || X::OBSERVED || X::COUNTED)
+            && let Some(domain) = C::SECOND_DOMAIN
         {
-            self.install_cd(timebase, reverse);
-            self.seed_cd(history);
+            self.second = Some(Box::new(SecondPass::new(domain, receipts.cd, None)));
         }
     }
 
-    pub(crate) const fn cd_events(&mut self) -> CdEvents<'_, 'a, X> {
-        CdEvents(self)
+    /// Lend the unit's observation bank for the duration of a driver call.
+    /// The unit gets the bank back alongside the driver's result, including
+    /// on error. Lend it once around the whole pass. Each loan starts with
+    /// fresh counters, commit edges and occurrence ordinals.
+    ///
+    /// # Panics
+    /// Panics for an undeclared or mismatched domain, or a nested bank loan.
+    pub fn with_second_bank<C: Composition, T>(
+        &mut self,
+        mut bank: ObservationBank,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> (ObservationBank, T) {
+        let domain = C::SECOND_DOMAIN.expect("second domain");
+        let second = self
+            .second
+            .get_or_insert_with(|| Box::new(SecondPass::new(domain, SecondHistory::EMPTY, None)));
+        assert_eq!(second.domain, domain, "second domain of this pass");
+        assert!(second.bank.is_none(), "bank already lent");
+        bank.reset();
+        second.observed = true;
+        second.bank = Some(bank);
+        let result = run(self);
+        let bank = self
+            .second
+            .as_mut()
+            .and_then(|s| s.bank.take())
+            .expect("lent bank");
+        (bank, result)
+    }
+
+    /// Live observation namespace of the unit, absent on a receipts-only pass.
+    #[must_use]
+    #[inline]
+    pub fn second_bank(&self) -> Option<&ObservationBank> {
+        self.second.as_ref()?.bank.as_ref()
+    }
+
+    /// Update one local counter independently of the reference masters.
+    pub fn count_second(&mut self, slot: u8, update: impl FnOnce(&mut MasterCounters)) {
+        if X::COUNTED
+            && let Some(bank) = self.second.as_mut().and_then(|s| s.bank.as_mut())
+            && let Some(master) = bank.masters.get_mut(usize::from(slot))
+        {
+            update(&mut master.counters);
+        }
+    }
+
+    /// Record the edge of a commit in a second-domain history slot.
+    pub fn note_second_commit(&mut self, slot: u8, edge: u64) {
+        if X::OBSERVED
+            && let Some(bank) = self.second.as_mut().and_then(|s| s.bank.as_mut())
+            && let Some(master) = bank.masters.get_mut(usize::from(slot))
+        {
+            master.last_commit = Some(edge);
+        }
     }
 
     pub(crate) fn combined_boundary_horizon(&self) -> Option<u64> {
-        if X::STEPPED && self.cd.is_some() {
+        if X::STEPPED && self.second_bank().is_some() {
             Some(self.stop_at.saturating_sub(1))
         } else {
             None
@@ -1990,22 +2029,6 @@ impl<'a, X: Exec> Execution<'a, X> {
         if self.pass == Pass::Run && self.combined_boundary_horizon().is_some_and(|h| at > h) {
             self.boundaries[usize::from(master) * 2] =
                 Some(Boundary::with_time(master, self.time(at), None, None));
-        }
-    }
-
-    pub(crate) fn cd_wants_pc_registers(&self, slot: u8, pc: u32) -> bool {
-        X::OBSERVED
-            && self.cd.is_some()
-            && self
-                .exec
-                .wants_pc_registers(LocalMaster::Mc(slot).combined().id(), pc)
-    }
-
-    pub(crate) fn cd_boundary_horizon(&self, at: u64) -> u64 {
-        if X::STEPPED && self.cd.is_some() {
-            at
-        } else {
-            u64::MAX
         }
     }
 
@@ -2108,8 +2131,9 @@ impl<'a, X: Exec> Execution<'a, X> {
     /// bound the other. The loop scans, picks its cut with
     /// [`Composition::joint_order`] and replays up to it.
     ///
-    /// The observer is not offered the live probes of the second domain. The
-    /// composition matches those itself.
+    /// The entry cut comes from `receipts`, before projection to the reference
+    /// grid. The unit lends a bank with [`Self::with_second_bank`] to deliver
+    /// live probes. Announcements alone need no bank or timebase.
     #[must_use]
     pub fn with_joint_matches<C: Composition, R>(
         mut self,
@@ -2122,33 +2146,36 @@ impl<'a, X: Exec> Execution<'a, X> {
     {
         self = self.with_rule_matches(from, pass, &receipts.reference);
         if let Some(domain) = C::SECOND_DOMAIN {
-            if self.cd.is_none() {
-                // Only the Mega CD unit's probes and entry cut read the
-                // timebase, and that unit installs the bank with its own.
-                self.install_cd(DomainTimebase::new(top_time::Epoch::NTSC_CD), false);
-            }
-            self.seed_cd(&receipts.second);
-            if let Some(bank) = &mut self.cd {
-                bank.domain = domain;
-            }
+            self.second = Some(Box::new(SecondPass::new(
+                domain,
+                receipts.second,
+                Some(receipts.cut),
+            )));
         }
         self
     }
 
-    /// Finish a pass set up by [`Self::with_joint_matches`] and return its
-    /// report with the receipt updates of both domains.
+    /// Finish a pass set up by [`Self::with_joint_matches`]. Once the driver
+    /// releases the machine, compare cuts in both domains against the exact
+    /// entry instant. Hits outside the machine's timebase are discarded.
     #[must_use]
-    pub fn finish_joint(mut self) -> JointReport<Reason<X>> {
-        let second = self.cd.take().map_or(
+    pub fn finish_joint<C: Composition>(mut self, machine: &C::Machine) -> JointReport<Reason<X>> {
+        let second = if let Some(pass) = self.second.take() {
+            if let Some(entry) = pass.entry {
+                self.requests.retain(|hit| {
+                    C::joint_order(machine, hit.cut, entry).is_some_and(|order| order.is_ge())
+                });
+            }
+            SecondReceiptUpdate {
+                domain: Some(pass.domain),
+                history: pass.history,
+            }
+        } else {
             SecondReceiptUpdate {
                 domain: None,
                 history: SecondHistory::EMPTY,
-            },
-            |bank| SecondReceiptUpdate {
-                domain: Some(bank.domain),
-                history: bank.history,
-            },
-        );
+            }
+        };
         JointReport {
             pass: self.finish(),
             second,
@@ -2346,8 +2373,7 @@ impl<X: Exec> Execution<'_, X> {
     /// `master` the ID that observers see and `at` an edge of the second domain.
     ///
     /// Returns `false` and records nothing for a slot outside
-    /// [`MAX_SECOND_MASTERS`], or when [`Self::with_joint_matches`] did not
-    /// set up a second domain.
+    /// [`MAX_SECOND_MASTERS`], or when the pass has no second domain.
     #[must_use]
     pub fn announce_second_boundary(
         &mut self,
@@ -2357,7 +2383,7 @@ impl<X: Exec> Execution<'_, X> {
         handler_pc: Option<u32>,
     ) -> bool {
         let slot = usize::from(slot);
-        let Some(bank) = self.cd.as_mut().filter(|_| slot < MAX_SECOND_MASTERS) else {
+        let Some(bank) = self.second.as_mut().filter(|_| slot < MAX_SECOND_MASTERS) else {
             return false;
         };
         bank.history.boundaries[slot][usize::from(handler_pc.is_some())] =
@@ -2382,7 +2408,7 @@ impl<X: Exec> Execution<'_, X> {
     #[must_use]
     pub fn set_second_interrupt_acceptance(&mut self, slot: u8, accepted: Option<u64>) -> bool {
         let slot = usize::from(slot);
-        let Some(bank) = self.cd.as_mut().filter(|_| slot < MAX_SECOND_MASTERS) else {
+        let Some(bank) = self.second.as_mut().filter(|_| slot < MAX_SECOND_MASTERS) else {
             return false;
         };
         bank.history.irq_at[slot] = accepted.map(|edge| Time {
@@ -2768,15 +2794,9 @@ impl<X: Exec> Execution<'_, X> {
     }
 
     fn collect_hit(&mut self, mut hit: Hit<Reason<X>>, resumed: bool) {
-        let before_entry = self
-            .cd
-            .as_ref()
-            .and_then(|cd| cd.from.map(|from| (cd.timebase, from)))
-            .map_or_else(
-                || hit.cut.edge < self.from,
-                |(timebase, from)| timebase.cmp(hit.cut, from).is_lt(),
-            );
-        if before_entry
+        // Joint passes cannot lower the scheduler target. Their entry filter
+        // runs in `finish_joint`, with the composition's exact comparison.
+        if (self.second.is_none() && hit.cut.edge < self.from)
             || (resumed
                 && self
                     .filter
@@ -2787,7 +2807,7 @@ impl<X: Exec> Execution<'_, X> {
         {
             return;
         }
-        if self.cd.is_none() && self.pass == Pass::Armed && hit.cut.edge <= self.stop_at {
+        if self.second.is_none() && self.pass == Pass::Armed && hit.cut.edge <= self.stop_at {
             self.stop_at = hit.cut.edge;
             self.target = hit.cut.edge;
             if hit.pending && !matches!(hit.site, StopSite::HandlerEntry { .. }) {
@@ -2864,22 +2884,130 @@ fn probe_site(event: ProbeEvent, master: u8, accepted_at: Option<Time>) -> StopS
     }
 }
 
-/// The combined pass lends this bank alongside the existing MX execution.
-/// It is observer scratch and is never part of a standalone or combined save.
-pub(crate) struct CdObservations {
+/// Pass-local state common to manual announcements and live probes. The
+/// unit lends its bank only while its driver runs. Receipts outlive that loan.
+struct SecondPass {
     domain: DomainId,
-    timebase: DomainTimebase,
-    table: &'static ResourceTable,
-    reverse: bool,
-    masters: [CdMasterHistory; MAX_SECOND_MASTERS],
     history: SecondHistory,
-    from: Option<Time>,
+    entry: Option<Time>,
+    observed: bool,
+    bank: Option<ObservationBank>,
 }
 
-struct CdMasterHistory {
+impl SecondPass {
+    fn new(domain: DomainId, history: SecondHistory, entry: Option<Time>) -> Self {
+        Self {
+            domain,
+            history,
+            entry,
+            observed: false,
+            bank: None,
+        }
+    }
+}
+
+/// A unit's translation of one local bus slot. A shared master already
+/// has reference-domain history and needs no slot in the second bank.
+#[derive(Clone, Copy)]
+pub struct ObservationSource {
+    /// Combined master ID delivered to observers, independent of session IDs.
+    pub master: u8,
+    /// Ordering rank of the combined master at a shared resource.
+    pub rank: u8,
+    /// Compact index in the second history, below [`MAX_SECOND_MASTERS`].
+    pub history: Option<u8>,
+}
+
+impl ObservationSource {
+    fn translate(self, event: &mut ProbeEvent) {
+        match event {
+            ProbeEvent::Insn { master: id, .. }
+            | ProbeEvent::InsnEnd { master: id, .. }
+            | ProbeEvent::HandlerEntry { master: id, .. }
+            | ProbeEvent::Before { master: id, .. }
+            | ProbeEvent::After { master: id, .. }
+            | ProbeEvent::AfterWithStatus { master: id, .. }
+            | ProbeEvent::Accept { master: id, .. } => *id = self.master,
+            ProbeEvent::AddressError { attempted, .. } => attempted.master = self.master,
+        }
+    }
+}
+
+/// Scratch owned by a unit with a second reference domain, outside its saved
+/// state. The local table describes bus dependencies. Only the unit's own
+/// masters need a history slot, even if the table also lists shared masters.
+pub struct ObservationBank {
+    sources: &'static [ObservationSource],
+    table: &'static ResourceTable,
+    masters: Box<[SecondMaster; MAX_SECOND_MASTERS]>,
+}
+
+struct SecondMaster {
     counters: MasterCounters,
     last_commit: Option<u64>,
     ordinals: [(u64, u64); 7],
+}
+
+impl SecondMaster {
+    const EMPTY: Self = Self {
+        counters: MasterCounters::EMPTY,
+        last_commit: None,
+        ordinals: [(u64::MAX, 0); 7],
+    };
+}
+
+impl ObservationBank {
+    /// Construct a bank for the unit's local resource table.
+    #[must_use]
+    pub fn new(table: &'static ResourceTable, sources: &'static [ObservationSource]) -> Self {
+        Self {
+            sources,
+            table,
+            masters: Box::new([const { SecondMaster::EMPTY }; MAX_SECOND_MASTERS]),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.masters.fill_with(|| SecondMaster::EMPTY);
+    }
+
+    /// The unit's local resource table for this pass.
+    #[must_use]
+    pub const fn table(&self) -> &'static ResourceTable {
+        self.table
+    }
+
+    /// Identity table supplied by the unit, in local bus-slot order.
+    #[must_use]
+    pub const fn sources(&self) -> &'static [ObservationSource] {
+        self.sources
+    }
+
+    /// Translate a bus slot in the local table to its observation identity.
+    #[must_use]
+    pub fn source(&self, slot: u8) -> Option<ObservationSource> {
+        self.sources.get(usize::from(slot)).copied()
+    }
+
+    fn translate(
+        &mut self,
+        slot: u8,
+        event: &mut ProbeEvent,
+    ) -> Option<(u8, usize, &mut SecondMaster)> {
+        let source = self.source(slot)?;
+        let index = usize::from(source.history?);
+        let history = self.masters.get_mut(index)?;
+        source.translate(event);
+        Some((source.master, index, history))
+    }
+
+    /// Counters for a local history slot in the most recent pass.
+    #[must_use]
+    pub fn counters(&self, slot: u8) -> Option<&MasterCounters> {
+        self.masters
+            .get(usize::from(slot))
+            .map(|master| &master.counters)
+    }
 }
 
 /// Announcements and interrupt context of the masters of a second domain.
@@ -2896,166 +3024,36 @@ impl SecondHistory {
     };
 }
 
-impl CdObservations {
-    pub(crate) const fn new(timebase: DomainTimebase, kind: TableKind, reverse: bool) -> Self {
-        Self {
-            domain: DomainId::Cd,
-            timebase,
-            table: ids::tables(kind).1,
-            reverse,
-            history: SecondHistory::EMPTY,
-            from: None,
-            masters: [const {
-                CdMasterHistory {
-                    counters: MasterCounters::EMPTY,
-                    last_commit: None,
-                    ordinals: [(u64::MAX, 0); 7],
-                }
-            }; MAX_SECOND_MASTERS],
-        }
-    }
-}
-
-/// The CD observation boundary. Requests and transactions stay in the MC
-/// namespace until an observer, counter bank or stop collector consumes them.
-pub(crate) struct CdEvents<'b, 'a, X: Exec>(&'b mut Execution<'a, X>);
-
-impl<X: Exec> CdEvents<'_, '_, X> {
-    pub(crate) fn observed(&self) -> bool {
-        X::OBSERVED || (X::STEPPED && self.0.cd.as_ref().is_some_and(|cd| cd.table.audit))
-    }
-
-    pub(crate) fn event(&mut self, slot: u8, event: &Event) {
-        let master = if self.0.cd.is_some() {
-            LocalMaster::Mc(slot).combined().id()
-        } else {
-            slot
-        };
-        self.0.event(master, event);
-    }
-
-    pub(crate) fn grant(&mut self, resource: Resource, grant: Reservation) {
-        // Standalone CD reports the grant in its existing Cycle event.
-        if X::OBSERVED && self.0.cd.is_some() {
-            self.0.reserve(resource as u16, &ids::cd_reservation(grant));
-        }
-    }
-
-    pub(crate) fn count(&mut self, slot: u8, update: impl FnOnce(&mut MasterCounters)) {
-        if X::COUNTED {
-            let local = LocalMaster::Mc(slot);
-            if let Some((cd, index)) = self.0.cd.as_mut().zip(local.cd_index()) {
-                update(&mut cd.masters[index].counters);
-            } else {
-                self.0.count(|c| update(&mut c.masters[usize::from(slot)]));
-            }
-        }
-    }
-
-    pub(crate) fn device_beat(&mut self, slot: u8) {
-        if X::COUNTED && self.0.cd.is_some() {
-            self.count(slot, |c| c.cycles += 1);
-        }
-    }
-
-    pub(crate) fn combined(&self) -> bool {
-        self.0.cd.is_some()
-    }
-
-    /// Combined Word RAM changes are byte applications in physical RAM order.
-    /// The standalone stream retains the legacy bus address and transfer width.
-    pub(crate) fn word_write(
+impl<X: Exec> Execution<'_, X> {
+    /// Deliver a local probe in the second domain. The unit's mapping selects
+    /// the history slot and supplies the combined master ID, including for
+    /// the attempted request of an address error. `after` projects a
+    /// committed instant to the first reference edge strictly after it.
+    ///
+    /// Does nothing without a loan or for an out-of-range history slot.
+    pub fn probe_second(
         &mut self,
-        effect: &Apply,
-        bytes: impl IntoIterator<Item = (usize, u8)>,
+        mut event: ProbeEvent,
+        commit: Option<u64>,
+        after: impl FnOnce(Time) -> Time,
     ) {
-        for (addr, value) in bytes {
-            self.apply(
-                Storage::CdWordRam,
-                &Apply {
-                    addr: u32::try_from(addr).unwrap(),
-                    written: u32::from(value),
-                    ..*effect
-                },
-            );
-        }
-    }
-
-    pub(crate) fn apply(&mut self, storage: Storage, effect: &Apply) {
-        let mut effect = *effect;
-        if let Some(cd) = self.0.cd.as_mut() {
-            if let top_bus::SourceId::Master(slot) = effect.source {
-                let local = LocalMaster::Mc(slot);
-                if X::STEPPED
-                    && cd.table.audit
-                    && cd.table.touchers(storage.resource()) & (1 << slot) == 0
-                    && self.0.audit_error.is_none()
-                {
-                    self.0.audit_error = Some(AuditError {
-                        at: effect.at,
-                        storage: storage.into(),
-                        master: local.combined().id(),
-                        missing: AuditDeclaration::Toucher,
-                    });
-                }
-            }
-            effect = ids::cd_application(effect, cd.reverse);
-        }
-        self.0.apply(storage as u16, &effect);
-    }
-
-    pub(crate) fn pc_registers(&mut self, registers: top_bus::observe::RegisterSample) {
-        if X::OBSERVED
-            && let Some(obs) = self.0.exec.observer()
-        {
-            obs.md_registers(Some(registers));
-        }
-    }
-
-    pub(crate) fn committed(&mut self, slot: u8, edge: u64) {
-        if X::OBSERVED
-            && let Some((cd, index)) = self.0.cd.as_mut().zip(LocalMaster::Mc(slot).cd_index())
-        {
-            cd.masters[index].last_commit = Some(edge);
-        }
-    }
-
-    pub(crate) fn interrupt_at(&mut self, slot: u8, edge: Option<u64>) {
-        if (X::OBSERVED || X::STEPPED)
-            && let Some((cd, index)) = self.0.cd.as_mut().zip(LocalMaster::Mc(slot).cd_index())
-        {
-            cd.history.irq_at[index] = edge.map(|edge| Time {
-                domain: DomainId::Cd,
-                edge,
-            });
-        }
-    }
-
-    pub(crate) fn probe(&mut self, event: &ProbeEvent, commit: Option<u64>) {
-        let Some(cd) = self.0.cd.as_mut() else {
-            // Standalone CD keeps its existing trace and local source IDs.
-            if X::OBSERVED {
-                self.0
-                    .probe_with_rules(event, None, crate::mcd::SUB_PROBE_RULES);
-            }
+        let Some(second) = self.second.as_mut() else {
             return;
         };
-        let (slot, edge, kind, pending) = probe_fields(*event);
-        let local = LocalMaster::Mc(slot);
-        let Some(index) = local.cd_index() else {
-            self.0.probe_committed(event, commit);
+        let Some(bank) = second.bank.as_mut() else {
             return;
         };
-        let master = local.combined();
-        let event = ids::cd_probe(*event, master);
+        let (slot, edge, kind, pending) = probe_fields(event);
+        let Some((master, index, history)) = bank.translate(slot, &mut event) else {
+            return;
+        };
         let at = Time {
-            domain: master.domain(),
+            domain: second.domain,
             edge,
         };
-        let history = &mut cd.masters[index];
-        let accepted_at = acceptance(event, at, &mut cd.history.irq_at[index]);
+        let accepted_at = acceptance(event, at, &mut second.history.irq_at[index]);
         let occurrence = next_ordinal(&mut history.ordinals[kind], edge);
-        if commit.is_some_and(|c| c < edge) && self.0.pass != Pass::Ties {
+        if commit.is_some_and(|c| c < edge) && self.pass != Pass::Ties {
             let handler = match event {
                 ProbeEvent::HandlerEntry { pc, .. } => Some((pc, accepted_at)),
                 _ => None,
@@ -3064,9 +3062,9 @@ impl<X: Exec> CdEvents<'_, '_, X> {
                 event,
                 ProbeEvent::InsnEnd { .. } | ProbeEvent::HandlerEntry { .. }
             ) {
-                cd.history.boundaries[index][usize::from(handler.is_some())] = Some(Boundary {
+                second.history.boundaries[index][usize::from(handler.is_some())] = Some(Boundary {
                     at,
-                    master: master.id(),
+                    master,
                     occurrence,
                     handler,
                 });
@@ -3075,14 +3073,14 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         if !X::OBSERVED {
             return;
         }
-        if self.0.filter.is_none() {
-            let resumed = self.0.exec.resumed(&event);
-            if let Some(obs) = self.0.exec.observer() {
+        if self.filter.is_none() {
+            let resumed = self.exec.resumed(&event);
+            if let Some(obs) = self.exec.observer() {
                 obs.probe(&event, resumed);
             }
             return;
         }
-        let site = probe_site(event, master.id(), accepted_at);
+        let site = probe_site(event, master, accepted_at);
         let shared = history.last_commit == Some(edge);
         let post = shared
             || matches!(
@@ -3096,21 +3094,20 @@ impl<X: Exec> CdEvents<'_, '_, X> {
                 edge: edge.max(commit.unwrap_or(edge)),
                 ..at
             };
-            Time::md(cd.timebase.align_after(&crate::mcd::MD, through))
+            after(through)
         } else {
             at
         };
         let pending = pending && !post && cut == at;
         let resumed = pending
             && self
-                .0
                 .exec
                 .resume_set()
                 .is_some_and(|set| set.includes(site, at, occurrence));
-        let Some(obs) = self.0.exec.observer() else {
+        let Some(obs) = self.exec.observer() else {
             return;
         };
-        let flow = if resumed && let Some(probe) = self.0.exact_probe {
+        let flow = if resumed && let Some(probe) = self.exact_probe {
             run_exact_probe(probe, obs, &event)
         } else {
             obs.probe(&event, resumed)
@@ -3118,10 +3115,10 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         let Flow::Stop(reason) = flow else {
             return;
         };
-        self.0.collect_hit(
+        self.collect_hit(
             Hit {
                 site,
-                source: master.source(),
+                source: top_bus::SourceId::Master(master),
                 at,
                 cut,
                 occurrence,
@@ -3168,12 +3165,11 @@ impl BoundaryHistory {
         self.irq_at = irq_at;
     }
 
-    /// Accept the announcements of a run without an observation bank. Such a
-    /// run announces nothing in the second domain, but it consumes what an
-    /// earlier stoppable run left there. `reference_cut` is the cut on the
-    /// reference grid.
+    /// A bankless interval consumes announcements, but cannot tell whether an
+    /// interrupt was accepted, reset or serviced. Do not carry stale acceptance
+    /// times to a later handler. Already announced handlers keep their own copy.
     #[inline]
-    fn retain_plain<C: Composition, X: Exec>(
+    fn retain_pass<C: Composition, X: Exec>(
         &mut self,
         machine: &C::Machine,
         run: &Execution<'_, X>,
@@ -3181,6 +3177,13 @@ impl BoundaryHistory {
         cut: Time,
     ) {
         if C::SECOND_DOMAIN.is_some() {
+            if let Some(pass) = &run.second
+                && pass.observed
+            {
+                self.cd = pass.history;
+            } else {
+                self.cd.irq_at.fill(None);
+            }
             self.retain_joint(run, |b| {
                 // The timebase of a machine is fixed, so an instant outside it
                 // is owed to nobody.
@@ -3188,20 +3191,6 @@ impl BoundaryHistory {
             });
         } else {
             self.retain(&run.boundaries, run.irq_at, reference_cut);
-        }
-    }
-
-    fn retain_exact<C: Composition, X: Exec>(
-        &mut self,
-        machine: &C::Machine,
-        run: &Execution<'_, X>,
-        cut: Time,
-    ) {
-        if let Some(cd) = &run.cd {
-            self.cd = cd.history;
-            self.retain_joint(run, |b| b.stays(cd.timebase.cmp(b.at, cut)));
-        } else {
-            self.retain_plain::<C, X>(machine, run, run.time(run.target), cut);
         }
     }
 
@@ -3420,9 +3409,6 @@ impl<C: Composition> System<C> {
             return RunOutcome::StateError(error);
         }
         let mark = recover.then(|| RunMark::take(exec));
-        debug_assert!(
-            C::SECOND_DOMAIN.is_some() || C::cd_observation_clock(&self.machine.sys).is_none()
-        );
         self.validate_receipts();
         let mut run = Execution::new_reference(
             exec,
@@ -3432,8 +3418,7 @@ impl<C: Composition> System<C> {
             },
             table,
         );
-        run.irq_at = self.receipts.irq_at;
-        run.seed_cd_for::<C>(&self.machine.sys, &self.receipts.cd);
+        run.begin_interval::<C>(&self.receipts);
         self.machine.begin_provisional();
         if let Err((cut, fault)) =
             C::run_interval(&mut self.machine.sys, &mut run, reference_from, target)
@@ -3470,17 +3455,12 @@ impl<C: Composition> System<C> {
                 stop,
             );
         }
-        if X::STEPPED && run.cd.is_some() {
-            self.receipts
-                .retain_exact::<C, X>(&self.machine.sys, &run, target);
-        } else {
-            self.receipts.retain_plain::<C, X>(
-                &self.machine.sys,
-                &run,
-                run.time(reference_target),
-                target,
-            );
-        }
+        self.receipts.retain_pass::<C, X>(
+            &self.machine.sys,
+            &run,
+            run.time(reference_target),
+            target,
+        );
         self.machine.set_cut(target);
         RunOutcome::Reached(target)
     }
@@ -3519,8 +3499,7 @@ impl<C: Composition> System<C> {
                 }
                 self.machine.begin_provisional();
                 let mut retained = Execution::new_reference(run.exec, cut, run.table);
-                retained.irq_at = self.receipts.irq_at;
-                retained.seed_cd_for::<C>(&self.machine.sys, &self.receipts.cd);
+                retained.begin_interval::<C>(&self.receipts);
                 if let Err(fault) =
                     C::run_interval(&mut self.machine.sys, &mut retained, reference_from, cut)
                 {
@@ -3549,8 +3528,12 @@ impl<C: Composition> System<C> {
                     stop = earlier;
                     continue;
                 }
-                self.receipts
-                    .retain_exact::<C, X>(&self.machine.sys, &retained, cut);
+                self.receipts.retain_pass::<C, X>(
+                    &self.machine.sys,
+                    &retained,
+                    retained.time(retained.target),
+                    cut,
+                );
                 break;
             }
         }
@@ -3596,13 +3579,16 @@ impl<C: Composition> System<C> {
             };
             let end_time = run.time(end);
             let mut retained = Execution::new_reference(run.exec, end_time, run.table);
-            retained.irq_at = self.receipts.irq_at;
-            retained.seed_cd_for::<C>(&self.machine.sys, &self.receipts.cd);
+            retained.begin_interval::<C>(&self.receipts);
             self.machine.begin_provisional();
             match C::run_interval(&mut self.machine.sys, &mut retained, reference_from, stop.0) {
                 Ok(()) if retained.device_stop.is_none() => {
-                    self.receipts
-                        .retain_exact::<C, X>(&self.machine.sys, &retained, stop.0);
+                    self.receipts.retain_pass::<C, X>(
+                        &self.machine.sys,
+                        &retained,
+                        end_time,
+                        stop.0,
+                    );
                     self.machine.set_cut(stop.0);
                     return Ok(stop);
                 }
@@ -4007,45 +3993,6 @@ pub fn site_order(site: StopSite) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::md::MdPass;
-
-    #[derive(Default)]
-    struct CdTrace {
-        events: Vec<(u8, Event)>,
-        grants: Vec<Reservation>,
-        applications: Vec<(u16, Apply)>,
-    }
-
-    impl Observer for CdTrace {
-        type Reason = ProbeEvent;
-        const ENABLED: bool = true;
-
-        fn event(&mut self, master: u8, event: &Event) {
-            self.events.push((master, *event));
-        }
-
-        fn apply(&mut self, storage: u16, effect: &Apply) {
-            self.applications.push((storage, *effect));
-        }
-
-        fn reserve(&mut self, _: u16, grant: &Reservation) {
-            self.grants.push(*grant);
-        }
-
-        fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
-            Flow::Stop(*event)
-        }
-    }
-
-    fn cd(edge: u64) -> Time {
-        Time {
-            domain: DomainId::Cd,
-            edge,
-        }
-    }
-
-    /// Lists the declarations only: `cd_observation_clock` needs a machine, so
-    /// each run of a debug build checks it against the declaration instead.
     #[test]
     fn only_the_mega_cd_unit_declares_a_second_domain() {
         macro_rules! second_domains {
@@ -4094,180 +4041,5 @@ mod tests {
         ] {
             assert_eq!(domain, None, "{name}");
         }
-    }
-
-    #[test]
-    fn simultaneous_local_slot_three_uses_separate_history() {
-        let kind = TableKind::Exact;
-        let mut inspect = Inspect::trace(CdTrace::default(), kind);
-        let mut exec = Execution::new(&mut inspect, 700, ids::tables(kind).0);
-        exec.install_cd(DomainTimebase::new(top_time::Epoch::NTSC_CD), true);
-        exec.pass = Pass::Scan;
-        exec.filter = Some(|_, _, _, _, _| true);
-
-        // These are the same instant even though the two edge numbers differ.
-        let sh = ProbeEvent::Insn {
-            master: 3,
-            at: 567,
-            pc: 0x200,
-        };
-        let sub = ProbeEvent::Insn {
-            master: 3,
-            at: 176,
-            pc: 0x100,
-        };
-        exec.last_commit[3] = 567;
-        exec.count(|c| c.masters[3].steps += 1);
-        exec.probe_with_rules(&sh, None, crate::x32::SH2_PROBE_RULES);
-        let mut events = exec.cd_events();
-        events.count(3, |c| c.steps += 2);
-        events.probe(&sub, None);
-        events.probe(&sub, None);
-
-        let hits = &exec.requests;
-        assert_eq!(hits.len(), 3);
-        assert_eq!(hits[0].cut, Time::md(567));
-        assert_eq!(hits[1].cut, cd(176));
-        assert_eq!(hits[2].cut, cd(176));
-        assert!(hits.iter().all(|hit| hit.pending));
-        assert_eq!(
-            (hits[0].source, hits[0].at, hits[0].occurrence),
-            (top_bus::SourceId::Master(3), Time::md(567), 0)
-        );
-        assert_eq!(
-            (hits[1].source, hits[1].at, hits[1].occurrence),
-            (top_bus::SourceId::Master(7), cd(176), 0)
-        );
-        assert_eq!(hits[2].occurrence, 1);
-        assert_eq!(exec.exec.counters.masters[3].steps, 1);
-        assert_eq!(exec.cd.as_ref().unwrap().masters[0].counters.steps, 2);
-
-        let mut events = exec.cd_events();
-        events.probe(
-            &ProbeEvent::Accept {
-                master: 3,
-                at: 180,
-                kind: top_bus::InputKind::Interrupt,
-            },
-            None,
-        );
-        events.probe(&ProbeEvent::InsnEnd { master: 3, at: 184 }, Some(180));
-        events.probe(
-            &ProbeEvent::HandlerEntry {
-                master: 3,
-                at: 184,
-                pc: 0x400,
-            },
-            Some(180),
-        );
-        let [Some(end), Some(handler)] = exec.cd.as_ref().unwrap().history.boundaries[0] else {
-            panic!("both boundary kinds must survive");
-        };
-        assert_eq!((end.master, end.at, end.handler), (7, cd(184), None));
-        assert_eq!(
-            (handler.master, handler.at, handler.handler),
-            (7, cd(184), Some((0x400, Some(cd(180)))))
-        );
-        assert_eq!(exec.cd.as_ref().unwrap().history.irq_at[0], None);
-        assert_eq!(exec.irq_at[3], None);
-        assert!(exec.boundaries[6..8].iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn cd_observer_translates_grants_effects_and_attempted_requests() {
-        const MISSING: ResourceTable = ResourceTable {
-            touchers: &[0; Resource::CdSubBus as usize + 1],
-            ..*ids::tables(TableKind::Audit).1
-        };
-        let kind = TableKind::Audit;
-        let mut inspect = Inspect::trace(CdTrace::default(), kind);
-        let mut exec = Execution::new(&mut inspect, 100, ids::tables(kind).0);
-        exec.install_cd(DomainTimebase::new(top_time::Epoch::NTSC_CD), true);
-        // Trace observers may return Stop for every probe. Only a
-        // collector with a filter should retain those requests.
-        exec.cd_events()
-            .probe(&ProbeEvent::InsnEnd { master: 3, at: 0 }, None);
-        assert!(exec.requests.is_empty());
-        exec.filter = Some(|_, _, _, _, _| true);
-        let attempted = CycleReq {
-            master: 3,
-            addr: 0x80001,
-            request: cd(4),
-            ..CycleReq::default()
-        };
-        let effect = Apply {
-            source: top_bus::SourceId::Master(3),
-            class: Class::Change,
-            at: cd(4),
-            order: 252,
-            addr: 0x80000,
-            written: 0xabcd,
-            sampled: 0,
-            status: CycleStatus::Ok,
-        };
-        let grant = Reservation {
-            master: 3,
-            seq: 10,
-            grant: cd(0),
-            end: Some(cd(4)),
-        };
-        let event = Event::Input {
-            kind: top_bus::InputKind::Wake,
-            at: 4,
-        };
-        let mut events = exec.cd_events();
-        events.event(3, &event);
-        events.grant(Resource::CdSubBus, grant);
-        events.apply(Storage::CdWordRam, &effect);
-        events.committed(3, 4);
-        events.probe(
-            &ProbeEvent::AddressError {
-                attempted,
-                clocks: 4,
-            },
-            None,
-        );
-
-        assert_eq!(exec.exec.obs.events, [(7, event)]);
-        assert_eq!(exec.exec.obs.grants, [Reservation { master: 7, ..grant }]);
-        assert_eq!(
-            exec.exec.obs.applications,
-            [(
-                Storage::CdWordRam as u16,
-                Apply {
-                    source: top_bus::SourceId::Master(7),
-                    order: 248,
-                    ..effect
-                }
-            )]
-        );
-        assert_eq!(
-            exec.requests[0].site,
-            StopSite::Probe(ProbeEvent::AddressError {
-                attempted: CycleReq {
-                    master: 7,
-                    ..attempted
-                },
-                clocks: 4,
-            })
-        );
-        assert_eq!(exec.requests[0].at, cd(4));
-        assert_eq!(exec.requests[0].cut, Time::md(13));
-        assert!(!exec.requests[0].pending); // The earlier application committed at this edge.
-        assert_eq!(exec.last_commit[3], u64::MAX);
-        assert_eq!(exec.audit_error, None);
-
-        // Removing the local bit reports an audit fault under the combined ID.
-        exec.cd.as_mut().unwrap().table = &MISSING;
-        exec.cd_events().apply(Storage::CdWordRam, &effect);
-        assert_eq!(
-            exec.audit_error,
-            Some(AuditError {
-                at: cd(4),
-                storage: Storage::CdWordRam.into(),
-                master: 7,
-                missing: AuditDeclaration::Toucher,
-            })
-        );
     }
 }

@@ -1723,7 +1723,7 @@ fn check_word_results(trace: &Trace, machine: &mut CdMachine) {
 #[test]
 fn split_banks_alias_the_physical_words_and_cell_raster() {
     use top_bus::{CycleKind, Size};
-    let mut island = Island::new(&CdToc::default());
+    let mut island = Island::new(&CdToc::default(), &DomainTimebase::new(Epoch::NTSC_CD));
     let req = CycleReq {
         size: Size::Word,
         ..CycleReq::default()
@@ -1799,7 +1799,7 @@ fn split_banks_alias_the_physical_words_and_cell_raster() {
 #[test]
 fn dot_priority_lanes_and_latent_owner() {
     use top_bus::{CycleKind, Size};
-    let mut island = Island::new(&CdToc::default());
+    let mut island = Island::new(&CdToc::default(), &DomainTimebase::new(Epoch::NTSC_CD));
     let mode = &mut island.gate.word;
     mode.command(Port::Sub, 4);
     mode.command(Port::Main, 0);

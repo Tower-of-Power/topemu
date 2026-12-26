@@ -275,7 +275,7 @@ impl System<S32xCd> {
         let mut announced = matching_receipts(exec, &entry_receipts, from, target, t);
         entry.restore(exec);
         let ceiling = exec
-            .future
+            .future_hits()
             .iter()
             .chain(&announced)
             .fold(target, |ceiling, hit| earlier(t, ceiling, hit.cut));
@@ -322,7 +322,11 @@ impl System<S32xCd> {
         take_ties_by(&mut retained.hits, &mut ties, compare);
         let activity = if ties
             .iter()
-            .chain(exec.future.iter().filter(|hit| compare(hit.cut).is_eq()))
+            .chain(
+                exec.future_hits()
+                    .iter()
+                    .filter(|hit| compare(hit.cut).is_eq()),
+            )
             .any(|hit| needs_activity(t, hit, from, cut))
         {
             Some(self.edge_activity(from, cut, recovery, equality)?)
@@ -331,13 +335,13 @@ impl System<S32xCd> {
         };
         // A post-event may be committed before a fractional horizon but stop at
         // the next MD tick. Earlier boundary announcements are matched afresh.
-        exec.future.extend(
+        exec.future_hits().extend(
             retained
                 .hits
                 .into_iter()
                 .filter(|hit| compare(hit.at).is_lt()),
         );
-        take_ties_by(&mut exec.future, &mut ties, compare);
+        take_ties_by(exec.future_hits(), &mut ties, compare);
         if compare(from).is_lt() {
             exec.resume.clear();
         }
@@ -518,9 +522,7 @@ where
     let t = machine.sys.config.cd.timebase();
     let md_from = t.align_up(&crate::mcd::MD, from);
     let md_target = t.align_up(&crate::mcd::MD, target);
-    let mut run = Execution::new(exec, md_target, S32xCd::table(exec.table_kind()));
-    run.install_cd(t, machine.sys.md.reverse_rank());
-    run.bound_cd(from);
+    let run = Execution::new(exec, md_target, S32xCd::table(exec.table_kind()));
     let mut run = run.with_joint_matches::<S32xCd, _>(md_from, pass, receipts);
     if O::RULE_EVENTS && pass != Pass::Ties {
         for fact in receipts
@@ -569,7 +571,7 @@ where
         );
         ceiling = earlier(t, ceiling, observed);
     }
-    let mut report = run.finish_joint();
+    let mut report = run.finish_joint::<S32xCd>(&machine.sys);
     let mut receipts = receipts.clone();
     if advanced {
         let accepted =
