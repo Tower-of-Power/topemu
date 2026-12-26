@@ -258,23 +258,30 @@ mod tests {
             .collect()
     }
 
+    fn declared_typing(
+        keys: &'static top_host_api::DeviceKeys,
+        profiles: &ProfileBindings,
+    ) -> TypingKeys {
+        let decl = DeviceDecl {
+            id: 0,
+            label: keys.key,
+            controls: None,
+            keys: Some(keys),
+        };
+        TypingKeys::for_declared(
+            &[(DevicePath::CONSOLE, &decl)],
+            DevicePath::CONSOLE,
+            keys,
+            &profiles.declared,
+        )
+    }
+
     #[test]
     fn desktop_keys_match_each_device_declaration() {
         let profiles = ProfileBindings::default();
 
-        // SC-3000: declared keyboard — no Escape, no Ctrl/Alt, no F1-F12.
-        let sc_decl = DeviceDecl {
-            id: 0,
-            label: "SC-3000 keyboard",
-            controls: None,
-            keys: Some(&top_session::SC_KEYBOARD),
-        };
-        let sc = TypingKeys::for_declared(
-            &[(DevicePath::CONSOLE, &sc_decl)],
-            DevicePath::CONSOLE,
-            &top_session::SC_KEYBOARD,
-            &profiles.declared,
-        );
+        // SC-3000 & Odyssey²: declared keyboards — no Escape, no Ctrl/Alt, no F1-F12.
+        let sc = declared_typing(&top_session::SC_KEYBOARD, &profiles);
         assert!(!sc.has_escape());
         assert!(sc.exits(0x29, false, false, false));
         assert!(sc.exits(0x29, true, true, false));
@@ -297,20 +304,7 @@ mod tests {
                 "LAlt",
             ]
         );
-
-        // Odyssey²: declared keyboard — no Escape, no Ctrl/Alt, no F1-F12.
-        let o2_decl = DeviceDecl {
-            id: 0,
-            label: "Odyssey² keyboard",
-            controls: None,
-            keys: Some(&top_session::odyssey2::KEYBOARD),
-        };
-        let o2 = TypingKeys::for_declared(
-            &[(DevicePath::CONSOLE, &o2_decl)],
-            DevicePath::CONSOLE,
-            &top_session::odyssey2::KEYBOARD,
-            &profiles.declared,
-        );
+        let o2 = declared_typing(&top_session::odyssey2::KEYBOARD, &profiles);
         assert!(!o2.has_escape());
         assert_eq!(desktop_keys(&o2), desktop_keys(&sc));
 

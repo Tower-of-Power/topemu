@@ -101,7 +101,8 @@ mod tests {
             })
             .collect();
         let mut session = boot_sc(SmsBoard::Sc3000Ntsc);
-        for field in 0..STEPS.len() as u64 {
+        for (index, step) in STEPS.iter().enumerate() {
+            let field = index as u64;
             let cut = session.cut();
             for (_, ev) in decoded.iter().filter(|(f, _)| *f == field) {
                 session
@@ -112,7 +113,7 @@ mod tests {
                     .unwrap();
             }
             sc::frame(&mut session, ExecutionPhase::Retained);
-            assert_eq!(&session.work_ram()[..9], &STEPS[field as usize].bytes);
+            assert_eq!(&session.work_ram()[..9], &step.bytes);
         }
         (session.work_ram().to_vec(), sc::snapshot(&mut session))
     }
@@ -196,11 +197,7 @@ mod tests {
             if !self.typing {
                 return;
             }
-            if !self.typed.is_empty() {
-                for (_, ev) in std::mem::take(&mut self.typed) {
-                    change(ev);
-                }
-            } else {
+            if self.typed.is_empty() {
                 self.keyboard(capacity, &mut |edge| {
                     change(crate::input::TypedKey {
                         control: edge.control,
@@ -208,6 +205,10 @@ mod tests {
                         character: None,
                     });
                 });
+            } else {
+                for (_, ev) in std::mem::take(&mut self.typed) {
+                    change(ev);
+                }
             }
         }
     }
