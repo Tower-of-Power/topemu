@@ -246,7 +246,7 @@ impl JlpScalars {
     #[must_use]
     pub const fn cold(config: JlpConfig) -> Self {
         Self {
-            ram_enabled: config.active_at_power_on(),
+            ram_enabled: config.mode.active_at_power_on(),
             accel: [0; 16],
             crc: 0,
             rng: COLD_RNG_SEED,
