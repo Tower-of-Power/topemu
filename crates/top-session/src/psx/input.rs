@@ -123,13 +123,22 @@ impl PsxSession {
         input: &DeviceInput,
     ) -> Result<(), EventError> {
         admit_device(self, self.cut(), at, path, input)?;
-        match connector(path) {
-            Some(port) => self.system.psx_set_buttons(port, word(input.actions)),
-            None => self
-                .system
-                .psx_set_reset_button(input.actions & 1 << RESET != 0, &mut ()),
+        if let Some(port) = connector(path) {
+            self.system
+                .psx_set_buttons(port, word(input.actions))
+                .map_err(|_| EventError::Refused)
+        } else {
+            let down = input.actions & 1 << RESET != 0;
+            let pressed = down && !self.system.machine().reset_button();
+            self.system
+                .psx_set_reset_button(down, &mut ())
+                .map_err(|_| EventError::Refused)?;
+            if pressed {
+                self.partial = None;
+                self.debugger.end_step();
+            }
+            Ok(())
         }
-        .map_err(|_| EventError::Refused)
     }
 
     fn move_lid(&mut self, action: LidAction) -> Result<(), ControlError> {
