@@ -2376,7 +2376,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "cartridge page",
-            "9b280e9af6e57e95fbea44ececa91e68234ef8a83e8d8ff3e9553c3ccdffb099",
+            "3495a570c3d4dfabc706921f84f19850718a16ff89e28b61bd19267c4c013dd2",
         );
         let chosen = s.select(
             &page,
