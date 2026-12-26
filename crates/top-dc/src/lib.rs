@@ -62,8 +62,8 @@
 //! 3. The video cable and the broadcast standard are not registers of the
 //!    board: the program reads pins of the processor's general port. Official
 //!    \[1] §6.1. See [`profile`].
-//! 4. The console clock is the AICA's battery-backed seconds counter, not
-//!    the processor's own clock module. Consensus \[4].
+//! 4. The AICA's battery-backed seconds counter keeps console time.
+//!    Software must stop the SH-4 RTC. Official \[1] §§2.2.3, 4.2.3.
 //! 5. The flash ROM holds the console's region; the boot ROM is the same
 //!    image for every region of a revision. Consensus \[3].
 //! 6. The flash ROM part has 256 KiB, of which the console sees the upper
@@ -71,8 +71,8 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-5280: the exact oscillators and whether the processor, video and
-//!   audio clocks are related.
+//! - U-5280: the exact ratio from the 13.5 MHz crystal to the processor
+//!   clock input.
 //! - U-5281: the boot ROM revisions that [`firmware`] does not list.
 //! - U-5282: the factory partition fields of the flash ROM beyond region,
 //!   language and broadcast standard.
@@ -85,8 +85,9 @@
 //!
 //! ## References
 //!
-//! 1. Sega, *Dreamcast / Dev.Box System Architecture*, chapter 2 (system
-//!    mapping) and chapter 3 (sync generator, video output).
+//! 1. Sega, *Dreamcast / Dev.Box System Architecture*, 2 September 1999,
+//!    chapters 2 (mapping and SH-4 setup), 3 (sync generator), 4 (AICA),
+//!    6 (video output) and 8 (registers).
 //! 2. Marcus Comstedt, "Dreamcast Programming", <https://mc.pp.se/dc/>:
 //!    memory map.
 //! 3. Sega Retro, "Sega Dreamcast/Technical specifications" and

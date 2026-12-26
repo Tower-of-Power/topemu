@@ -834,13 +834,13 @@ impl Source {
     }
 
     fn admit_cdi_ready(&mut self) -> Result<bool, DiscError> {
-        use crate::disc::family::boot;
+        use crate::disc::family::cdi;
 
         let track = &self.built.tracks[0];
         if track.data || track.pregap != 0 || !self.built.sessions.is_empty() {
             return Ok(false);
         }
-        let Some(prefix) = boot::ready_prefix(track.stored_gap, None, |frame| {
+        let Some(prefix) = cdi::ready_prefix(track.stored_gap, None, |frame| {
             self.frame(frame)
                 .map(|frame| frame.raw)
                 .map_err(|error| crate::disc::family::read_error(&error))

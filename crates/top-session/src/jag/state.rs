@@ -111,7 +111,7 @@ impl JagSession {
         let (width, height) = crate::SlotInfo::THUMBNAIL_SIZE;
         let thumb = self
             .video
-            .frame()
+            .native_frame()
             .map_or_else(|| vec![0; width * height * 3], thumbnail);
         let mut tools = self.system.jag_file_tools().map_err(file_error)?;
         let payload = self.journal_bytes()?;
@@ -322,6 +322,8 @@ impl JagSession {
     }
 
     fn restored(&mut self, policy: u8, force_private: bool) {
+        self.draws.begin(None);
+        self.prediction = None;
         self.debug
             .restored(self.cut(), self.system.jag_debug_bus_hold());
         self.recording = None;

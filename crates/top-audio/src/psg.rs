@@ -10,10 +10,56 @@
 //! contributes its mean level. That rate-conversion requirement follows
 //! from the tone model \[1] and allows period-one attenuation writes to
 //! supply a baseband signal.
+//!
+//! # PSG and AY on one mono board
+//!
+//! 1. The board clocks both chips. End a hold at each change of either
+//!    output or a PCM edge. A change at an edge starts the next hold.
+//! 2. The four PSG channels and the three AY channels have different
+//!    digital scales \[3]\[4]. The board supplies a gain for each chip.
+//!    The physical balance of the Super Game Module is unknown (U-4002).
+//!
+//! # Digital input references
+//!
+//! 3. `crates/top-psg/src/lib.rs:774-785`, `Psg::output_milli` (project API).
+//! 4. `crates/top-ay/src/chip.rs:9-22`, `AyOutput::mix` (project API).
 
 use top_state::pod_struct;
 
 use crate::{PSG_GAIN_DENOMINATOR, PSG_GAIN_NUMERATOR, grid_tick};
+
+/// Board gains in mixer milli-levels per full-scale channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsgAyMix {
+    pub psg: u16,
+    pub ay: u16,
+}
+
+impl PsgAyMix {
+    /// Unity PSG gain with the expansion disconnected.
+    pub const PSG_ONLY: Self = Self { psg: 1000, ay: 0 };
+
+    /// Combine [`top_psg::Psg::output_milli`] and `AyOutput::mix` for
+    /// [`PsgMixer::hold_until`]. Sum before truncating toward zero and
+    /// saturating to the mixer's signed input range. Mono feeds both sides.
+    #[must_use]
+    pub fn levels(self, psg_milli: i32, ay_sum: u32) -> [i16; 2] {
+        const PSG_FULL: i64 = 1000;
+        const AY_FULL: i64 = 32_767;
+        let psg = i64::from(psg_milli) * i64::from(self.psg) * AY_FULL;
+        let ay = i64::from(ay_sum) * i64::from(self.ay) * PSG_FULL;
+        let level = (psg + ay) / (PSG_FULL * AY_FULL);
+        [i16::try_from(level).unwrap_or(if level < 0 { i16::MIN } else { i16::MAX }); 2]
+    }
+
+    /// Bound for [`PsgMixer::valid_with_level_limit`] with both chips fitted.
+    #[must_use]
+    pub fn level_limit(self) -> u16 {
+        let low = self.levels(-4000, 0)[0];
+        let high = self.levels(4000, 98_301)[0];
+        low.unsigned_abs().max(high.unsigned_abs())
+    }
+}
 
 /// Time-weighted integration of a board's routed PSG levels between PCM
 /// edges (ADR-0015). The board supplies the level held over each interval.
@@ -278,6 +324,63 @@ impl StemHistory {
 mod mixer_tests {
     use super::*;
     const HZ: u64 = 3 * 53_693_175;
+
+    #[test]
+    fn psg_ay_board_gains_scale_native_channels_before_rounding() {
+        let mix = PsgAyMix { psg: 500, ay: 750 };
+        assert_eq!(mix.levels(0, 0), [0; 2]);
+        assert_eq!(mix.levels(1000, 0), [500; 2]);
+        assert_eq!(mix.levels(0, 32_767), [750; 2]);
+        assert_eq!(mix.levels(4000, 98_301), [4250; 2]);
+        assert_eq!(mix.level_limit(), 4250);
+        assert_eq!(mix.levels(-1500, 32_767), [0; 2]);
+        assert_eq!(mix.levels(1, 22), [1; 2]); // Two sub-unit contributions.
+        let loud = PsgAyMix {
+            psg: u16::MAX,
+            ay: u16::MAX,
+        };
+        assert_eq!(loud.levels(i32::MAX, u32::MAX), [i16::MAX; 2]);
+        assert_eq!(loud.levels(i32::MIN, 0), [i16::MIN; 2]);
+        assert_eq!(loud.level_limit(), 32_768);
+        assert_eq!(PsgAyMix { psg: 0, ..loud }.level_limit(), 32_767);
+    }
+
+    #[test]
+    fn psg_ay_disconnected_expansion_preserves_psg_samples_and_partial_area() {
+        let mut original = PsgMixer::SILENT;
+        let mut board = original;
+        let mix = PsgAyMix::PSG_ONLY;
+        assert_eq!(mix.level_limit(), 4000);
+        for level in [0_i16, 794, -3177, 4000] {
+            assert_eq!(original.sample(HZ), board.sample(HZ));
+            let edge = original.next_tick(HZ);
+            original.hold_until(edge, [level; 2]);
+            board.hold_until(edge, mix.levels(i32::from(level), 98_301));
+            assert_eq!(original.partial_area(), board.partial_area());
+        }
+        assert_eq!(original.sample(HZ), board.sample(HZ));
+    }
+
+    #[test]
+    fn psg_ay_mixer_integrates_independent_changes_across_a_cut() {
+        let mix = PsgAyMix { psg: 1000, ay: 500 };
+        let mut board = PsgMixer::SILENT;
+        assert_eq!(board.sample(HZ), [0; 2]);
+        board.hold_until(1000, mix.levels(4000, 0));
+        board.hold_until(2000, mix.levels(4000, 32_767));
+        assert_eq!(board.partial_area(), [8_500_000; 2]);
+        assert!(board.valid_with_level_limit(HZ, mix.level_limit()));
+        assert!(!board.valid(HZ));
+        let mut resumed = board;
+        resumed.hold_until(2500, mix.levels(0, 32_767));
+        resumed.hold_until(3355, mix.levels(0, 32_767));
+        board.hold_until(3355, mix.levels(0, 32_767));
+        assert_eq!(board.partial_area(), [9_177_500; 2]);
+        assert_eq!(board.sample(HZ), [1867; 2]);
+        assert_eq!(resumed.sample(HZ), [1867; 2]);
+        assert_eq!(board.index(), 2);
+        assert_eq!(resumed.partial_area(), [0; 2]);
+    }
 
     #[test]
     fn psg_mixer_integrates_split_stereo_levels_on_the_indexed_grid() {

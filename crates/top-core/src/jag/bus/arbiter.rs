@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_bus::{
-    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, ProbeEvent, SampleAt,
-    Timing, observe::RegisterSample,
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, Observer, ProbeEvent,
+    SampleAt, Timing, observe::RegisterSample,
 };
 use top_state::Pod;
 use top_time::Time;
@@ -13,6 +13,7 @@ use crate::{
 
 use super::super::board::{Board, DRAM_MASK, undriven};
 use super::super::debug::{Capture, DebugAccess, DebugEvent};
+use super::super::draw;
 use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 
 mod play_dram;
@@ -635,11 +636,15 @@ impl Arbiter {
         if D::ENABLED && debug.faults_enabled() && !expired {
             observe_fault(board, req, grant.beat, at, debug);
         }
+        let beat = grant.beat;
         let (data, status) = if expired {
             (0, CycleStatus::OpenBus)
         } else {
-            board.effect(grant.beat, req.owner, req.kind, at, self)
+            board.effect(beat, req.owner, req.kind, at, self)
         };
+        if X::Obs::DRAW_LIST && !expired && req.kind.is_write() && beat.target == Target::Asic {
+            run.present(|obs| draw::external(obs, &board.tom.raster, beat.addr, beat.len));
+        }
         if D::ENABLED {
             observe_dram_beat(board, grant, status, debug);
         }

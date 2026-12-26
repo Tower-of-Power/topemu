@@ -16,7 +16,7 @@ use alloc::sync::Arc;
 use core::num::NonZeroU64;
 
 use top_bus::{
-    CycleKind, CycleStatus, Event, HackId, Limit, Master, Stop,
+    CycleKind, CycleStatus, Event, HackId, Limit, Master, Observer, Stop,
     arbitration::{Deadline, DmaChannel},
     guest::{GuestAccess, GuestCpu, GuestDiagnosticKind},
 };
@@ -167,15 +167,26 @@ pub(super) fn cpu_config(grid: JagTimebase) -> Config {
 }
 
 impl Board {
-    /// The OP's pixel step, reporting stored words only to a debugger.
-    fn tick_pixels<D: Capture>(&mut self, at: u64, debug: &mut D) {
-        if !D::ENABLED {
+    /// The OP's pixel step, reporting only accepted stores.
+    fn tick_pixels<X: Exec, D: Capture>(
+        &mut self,
+        at: u64,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+    ) {
+        if !D::ENABLED && !X::Obs::DRAW_LIST {
             self.op.engine.tick_pixels(&mut self.tom.raster, at);
             return;
         }
         self.op
             .engine
             .tick_pixels_observed(&mut self.tom.raster, at, &mut |first, words| {
+                if X::Obs::DRAW_LIST {
+                    run.present(|obs| super::draw::written(obs, first, words));
+                }
+                if !D::ENABLED {
+                    return;
+                }
                 for (word, &value) in (first..).zip(words) {
                     if let Ok(word) = u16::try_from(word) {
                         debug.push(DebugEvent::OpWrite { word, value });
@@ -403,13 +414,17 @@ impl JagMachine {
         let mut signals = Signals::default();
         let video_edge = board.state.next_system == at;
         if video_edge {
+            let had_pass = X::Obs::DRAW_LIST && board.tom.raster.pass().is_some();
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
             observe_field(debug, &board.tom.raster, at, self.bus.period);
+            if X::Obs::DRAW_LIST {
+                run.present(|obs| super::draw::sample(obs, board, had_pass, at, self.bus.period));
+            }
             board
                 .op
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
             if PLAY {
-                play::video::handoff(board, &mut self.bus, at, &mut signals, hooks);
+                play::video::handoff(board, &mut self.bus, at, &mut signals, run);
             }
         }
         if peripherals_due {
@@ -436,16 +451,31 @@ impl JagMachine {
         board.tom.effects(at, &mut signals);
         if video_edge && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
             let _objects = enter(hooks, Stage::JagObjects, || true);
-            board.tick_pixels(at, debug);
+            board.tick_pixels(at, run, debug);
         }
         {
             let ready = || board.op.waits_for_bus() && self.bus.dma_result_ready(OP);
             let _objects = enter(hooks, Stage::JagObjects, ready);
             let was = board.op.sequence();
-            board
-                .op
-                .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
+            let stage = board.op.finish_bus::<X::Obs, _>(
+                &mut self.bus,
+                &board.tom.raster,
+                &mut signals,
+                debug,
+            );
             let phrases = board.op.sequence().wrapping_sub(was);
+            if let Some(stage) = stage {
+                run.present(|obs| {
+                    super::draw::latched(
+                        obs,
+                        board,
+                        self.bus.state.memcon1,
+                        &board.op.engine,
+                        &board.tom.raster,
+                        stage,
+                    );
+                });
+            }
             if !hooks.is_noop() && phrases != 0 {
                 hooks.work(Stage::JagObjects, u64::from(phrases));
             }
@@ -469,7 +499,7 @@ impl JagMachine {
                     at,
                     &mut signals,
                     &mut self.av.video,
-                    hooks,
+                    run,
                 )
             } else {
                 {
@@ -498,7 +528,7 @@ impl JagMachine {
         let (wait, main_io) = if cpu_wait == CpuWait::Bus && same_ipl {
             (CpuWait::Bus, false)
         } else if PLAY && !self.bus.cpu_in_flight() && self.pending_ready_pc().is_none() {
-            play::main_edge(self, at, cpu_wait, same_ipl, hooks)
+            play::main_edge(self, at, cpu_wait, same_ipl, hooks, run)
         } else {
             #[cfg(feature = "jag-play-stats")]
             if PLAY && self.cpu.now() <= at {

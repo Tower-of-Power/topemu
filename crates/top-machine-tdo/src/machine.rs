@@ -43,8 +43,8 @@ mod system;
 
 pub(super) use system::{KEY, drive, finish_pcm, validate_target};
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-19/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 19;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-20/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 20;
 
 /// Behaviour epoch that states of a machine with `profile` carry.
 pub(super) const fn behaviour_epoch(profile: TdoExecutionProfile) -> u32 {

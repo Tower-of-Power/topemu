@@ -236,6 +236,23 @@ impl Raster {
         &self.buffers[bank as usize]
     }
 
+    /// Raster index at the start of a single, visible 16-bit segment.
+    /// Two reachable display starts or a blanked first word leave no
+    /// unambiguous mapping from the first visible dot to word zero.
+    #[must_use]
+    pub fn single_segment(&self) -> Option<u16> {
+        let mode = self.reg(VMODE);
+        let a = self.reg(0x38);
+        let b = self.reg(0x3a);
+        let reachable = |h| h & HP_MASK <= self.reg(HP);
+        let dot = self.dot?;
+        (self.word == Some(1)
+            && matches!(mode & 0x86, 0x80 | 0x86)
+            && (a == b || !reachable(a) || !reachable(b))
+            && !self.blank(self.beam.hc, self.beam.vc & VP_MASK))
+        .then_some(dot.raster)
+    }
+
     /// The bank video is scanning out.
     #[must_use]
     pub fn scan_bank(&self) -> Bank {

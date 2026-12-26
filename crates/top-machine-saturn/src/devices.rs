@@ -301,6 +301,12 @@ impl Hardware {
         }
     }
 
+    /// The digital pads are combinational. Updating the wires does not
+    /// clock a command, change the select lines or consume a frame.
+    pub(crate) fn refresh_pads(&mut self) {
+        self.with_pads(|smpc, ports| smpc.refresh_ports(ports));
+    }
+
     fn with_pads<T>(
         &mut self,
         run: impl FnOnce(&mut Smpc, &mut (&mut ControlPad, &mut ControlPad)) -> T,
@@ -379,6 +385,7 @@ impl Devices {
             due: LocalTime::from_clocks(0),
         };
         devices.hw.smpc.start(start);
+        devices.hw.refresh_pads();
         devices.sync();
         devices
     }

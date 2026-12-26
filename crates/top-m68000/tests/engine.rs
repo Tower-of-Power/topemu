@@ -511,19 +511,51 @@ fn debugger_fetch_replacement_matches_the_original_grant_and_saved_cpu() {
             let (mut edited, request) = start(old);
             let (reference, expected) = start(new);
             assert_eq!(request, expected);
-            let (ir, irc) = edited
+            let edit = edited
                 .debug_prefetch_edit(
                     |at| new.to_be_bytes().get((at - 0x1000) as usize).copied(),
                     |_| panic!("do not reread latched bytes"),
                 )
                 .unwrap()
                 .unwrap();
-            edited.debug_apply_prefetch_edit(ir, irc);
+            edited.debug_apply_prefetch_edit(&edit);
             assert!(
                 snapshot(&edited) == snapshot(&reference),
                 "{old:x} -> {new:x}"
             );
         }
+    }
+}
+
+#[test]
+fn debugger_rejects_latched_words_after_the_first_bus_cycle() {
+    use top_m68000::DebugPokeError;
+
+    for (opcode, irc) in [
+        (0x33fc, 0x1234), // MOVE.W #$1234,($ff2000).L consumed the immediate.
+        (0x2080, 0x7601), // MOVE.L D0,(A0) already holds the following MOVEQ.
+    ] {
+        let mut chip = cpu(opcode, irc, 0x2000);
+        let mut pins = Pins::new();
+        pins.words.insert(0x1004, 0xff);
+        pins.words.insert(0x1006, 0x2000);
+        run(&mut chip, &mut pins, &Inputs::default(), 5);
+        assert!(pins.requests.len() >= 2);
+        assert_eq!(chip.debug_instruction_pc(), Some(0x1000));
+        // The immediate MOVE also consumed the high address word in
+        // its first sequential refill.
+        let last = if opcode == 0x33fc { 0x1005 } else { 0x1003 };
+        for at in 0x1002..=last {
+            assert!(matches!(
+                chip.debug_prefetch_edit(|addr| (addr == at).then_some(0xab), |_| unreachable!()),
+                Err(DebugPokeError::Unavailable)
+            ));
+        }
+        assert!(
+            chip.debug_prefetch_edit(|addr| (addr == 0x3000).then_some(1), |_| unreachable!())
+                .unwrap()
+                .is_none()
+        );
     }
 }
 

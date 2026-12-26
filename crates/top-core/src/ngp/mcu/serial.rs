@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MCU §§10–11, 19. Disconnected ports have local TX timing but no peer
 //! edges, received bytes or loopback. Provisionally CTS0 is high (U-1320).
-use super::{Interrupts, Link, Pod, Source};
+use super::{Interrupts, Link, Pod, Source, Timers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(super) struct Serial {
@@ -66,7 +66,7 @@ impl Serial {
             _ => {}
         }
     }
-    pub fn write(&mut self, addr: u8, value: u8, mut link: Option<&mut Link>) {
+    pub fn write(&mut self, addr: u8, value: u8, mut link: Option<&mut Link>, timers: &Timers) {
         if addr == 0x50
             && let Some(peer) = &mut link
         {
@@ -78,16 +78,21 @@ impl Serial {
             2 => self.mode = if addr == 0x52 { value } else { value & !0x40 },
             _ => self.baud = value & 63,
         }
-        self.start(link);
+        self.start(link, timers);
     }
-    fn clock(self) -> Option<(u8, u32)> {
+    fn clock(self, timers: &Timers, paired: bool) -> Option<(u8, u32)> {
         let format = (self.mode >> 2) & 3;
         let sync = format == 0;
         if sync && self.control & 1 != 0 {
             return None;
         }
         let source = if sync { 1 } else { self.mode & 3 };
+        // A cable start is a one-shot edge. Do not send it to the peer
+        // or latch it locally until the selected clock can shift bits.
+        // The standalone host endpoint can still queue a frozen frame.
         let period = match source {
+            0 if paired && !timers.t2_clocked() => return None,
+            1 if paired && !timers.prescaler() => return None,
             0 => 16, // T2 matches
             1 => {
                 let divisor = match self.baud & 15 {
@@ -103,14 +108,16 @@ impl Serial {
         };
         Some((source, period))
     }
-    pub(super) fn start(&mut self, link: Option<&mut Link>) {
+    pub(super) fn start(&mut self, link: Option<&mut Link>, timers: &Timers) {
         if !self.queued
             || self.remaining != 0
             || (self.mode & 0x40 != 0 && link.as_ref().is_none_or(|peer| peer.inputs.cts_high))
         {
             return;
         }
-        let Some((source, period)) = self.clock() else {
+        let Some((source, period)) =
+            self.clock(timers, link.as_ref().is_some_and(|peer| peer.paired))
+        else {
             return;
         };
         let format = (self.mode >> 2) & 3;
@@ -122,6 +129,9 @@ impl Serial {
             } else {
                 byte
             };
+            if peer.paired && format == 2 && self.control & 0x20 == 0 {
+                peer.started = byte;
+            }
         }
         self.queued = false;
         self.timer = source == 0;
@@ -187,15 +197,34 @@ impl Serial {
 
 /// A clean 8N1 frame clocked like the selected UART source. Count to
 /// the stop sample, then the remaining half bit before another start.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, Pod)]
 pub(in crate::ngp) struct Receive {
+    #[id(1)]
     byte: u8,
+    #[id(2)]
     source: u8,
+    #[id(3)]
     remaining: u32,
+    #[id(4)]
     tail: u32,
 }
 
 impl Receive {
+    pub(in crate::ngp) fn valid(self) -> bool {
+        let period = match self.source {
+            0 => 16,
+            1 => 131_072,
+            2 => 64,
+            _ => return false,
+        };
+        self.remaining != 0
+            && if self.tail == 0 {
+                self.remaining <= period / 2
+            } else {
+                self.tail <= period / 2 && self.remaining <= 19 * self.tail
+            }
+    }
+
     pub(super) fn next(self, running: bool) -> u64 {
         if self.source == 0 || self.source == 1 && !running {
             u64::MAX
@@ -206,12 +235,20 @@ impl Receive {
 }
 
 impl Serial {
-    pub(super) fn begin_receive(self, link: &mut Link) {
-        if link.wire.receiving.is_some() || self.mode & 0x2c != 0x28 || self.control & 0x20 != 0 {
+    pub(super) fn begin_receive(self, link: &mut Link, start: Option<u8>, timers: &Timers) {
+        // After the stop sample, an actual new start may precede the
+        // final local T2 tap. Queued host data still waits the full bit.
+        if link
+            .wire
+            .receiving
+            .is_some_and(|rx| !link.paired || rx.tail != 0)
+            || self.mode & 0x2c != 0x28
+            || self.control & 0x20 != 0
+        {
             return;
         }
-        if let Some((source, period)) = self.clock()
-            && let Some(byte) = link.take_byte()
+        if let Some((source, period)) = self.clock(timers, link.paired)
+            && let Some(byte) = start.or_else(|| link.take_byte())
         {
             link.wire.receiving = Some(Receive {
                 byte,
