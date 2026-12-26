@@ -1104,7 +1104,7 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
             assert_eq!(gun.active, [left, top, 640, 240]);
             assert_eq!(gun.beam, [320, 240]);
             let info = session.av_info();
-            assert_eq!([info.max_width, info.max_height], [768 * 2, 288 * 4]);
+            assert_eq!([info.max_width, info.max_height], [768 * 4, 288 * 4]);
         }
     }
 }

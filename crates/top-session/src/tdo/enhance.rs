@@ -129,8 +129,21 @@ impl CelEnhance {
     /// CEL edges for each scanned row, and clear the draw list.
     pub(super) fn finish(&mut self, field: &Field<'_>, dot: u64, native: &TdoPresentation) {
         self.canvas.resolve(&mut self.list);
-        self.size = enlarge(native, self.canvas.scale(), &mut self.pixels);
         let win = window(field.info.standard);
+        let has_single_dot_scan = self.list.scans().any(|(scan, _)| {
+            scan.code_bytes == 2
+                && scan.big_endian
+                && usize::from(scan.dots) * 2 > MAX_LINE_DOTS
+                && usize::from(scan.line)
+                    .checked_sub(win.y)
+                    .is_some_and(|y| y < usize::try_from(win.height).unwrap_or(0))
+        });
+        let h_mult = if has_single_dot_scan {
+            self.canvas.scale().factor()
+        } else {
+            horizontal_multiplier(self.canvas.scale())
+        };
+        self.size = enlarge(native, self.canvas.scale(), h_mult, &mut self.pixels);
         let Self {
             list,
             canvas,
@@ -142,7 +155,12 @@ impl CelEnhance {
             line_out,
             ..
         } = self;
-        let view = FieldView { field, dot, win };
+        let view = FieldView {
+            field,
+            dot,
+            win,
+            h_mult,
+        };
         let mut scratch = PaintScratch {
             painter,
             pixels,
@@ -187,6 +205,7 @@ struct FieldView<'a> {
     field: &'a Field<'a>,
     dot: u64,
     win: Window,
+    h_mult: usize,
 }
 
 struct PaintScratch<'a> {
@@ -208,11 +227,10 @@ const fn horizontal_multiplier(scale: Scale) -> usize {
     scale.factor() / 2
 }
 
-/// Copy the canonical `TdoPresentation` enlarged by `horizontal_multiplier`
-/// horizontally and `scale.factor()` vertically.
-fn enlarge(native: &TdoPresentation, scale: Scale, out: &mut Vec<u8>) -> [u32; 2] {
+/// Copy the canonical `TdoPresentation` enlarged by `h_mult` horizontally and
+/// `scale.factor()` vertically.
+fn enlarge(native: &TdoPresentation, scale: Scale, h_mult: usize, out: &mut Vec<u8>) -> [u32; 2] {
     let n = scale.factor();
-    let h_mult = horizontal_multiplier(scale);
     let src_w = usize::try_from(native.image.width).unwrap_or(0);
     let src_h = usize::try_from(native.image.height).unwrap_or(0);
     let src_pitch = usize::try_from(native.image.pitch).unwrap_or(0);
@@ -342,7 +360,12 @@ fn paint_scan(
     codes: &[u8],
     scratch: &mut PaintScratch<'_>,
 ) {
-    let FieldView { field, dot, win } = view;
+    let FieldView {
+        field,
+        dot,
+        win,
+        h_mult,
+    } = view;
     if scan.code_bytes != 2 || !scan.big_endian || scan.dots == 0 {
         return;
     }
@@ -390,11 +413,12 @@ fn paint_scan(
         return;
     }
 
-    write_enhanced_line(canvas.scale(), win.x, row_y, h_start, step, scratch);
+    write_enhanced_line(canvas.scale(), h_mult, win.x, row_y, h_start, step, scratch);
 }
 
 fn write_enhanced_line(
     scale: Scale,
+    h_mult: usize,
     win_x: usize,
     row_y: usize,
     h_start: usize,
@@ -402,9 +426,11 @@ fn write_enhanced_line(
     scratch: &mut PaintScratch<'_>,
 ) {
     let n = scale.factor();
-    let h_mult = horizontal_multiplier(scale);
     let cols_per_dot = step * h_mult;
-    let sample_step = n / cols_per_dot;
+    if cols_per_dot < n || cols_per_dot % n != 0 {
+        return;
+    }
+    let rep_x = cols_per_dot / n;
     let out_width = usize::try_from(scratch.size[0]).unwrap_or(0);
     let out_pitch = out_width * PIXEL_BYTES;
     let line_stride = scratch.native.len() * n;
@@ -413,12 +439,23 @@ fn write_enhanced_line(
     };
 
     for (i, &(_, c0)) in scratch.native.iter().enumerate() {
+        // When CLIO doubles a pixel horizontally and its two encoder dots
+        // differ (H-filter or dither), preserve the native pair untouched.
+        if step == 2
+            && scratch.row_rgb.get(h_start + i * 2) != scratch.row_rgb.get(h_start + i * 2 + 1)
+        {
+            continue;
+        }
         // Keep the enlarged canonical picture untouched for dots with no
-        // distinct sub-dot samples (preserves CLIO horizontal interpolation
-        // on unmodified dots).
+        // distinct sub-dot samples.
         let has_edge = (0..n).any(|sy| {
             let src_row = sy * line_stride + i * n;
-            (0..cols_per_dot).any(|cx| scratch.line_out[src_row + cx * sample_step] != c0)
+            (0..n).any(|sx| {
+                scratch
+                    .line_out
+                    .get(src_row + sx)
+                    .is_some_and(|&rgb| rgb != c0)
+            })
         });
         if !has_edge {
             continue;
@@ -430,19 +467,26 @@ fn write_enhanced_line(
         for sy in 0..n {
             let dst_row = (row_y * n + sy) * out_pitch;
             let src_row = sy * line_stride + i * n;
-            for cx in 0..cols_per_dot {
-                let Ok(cx_i) = isize::try_from(cx) else {
+            for sx in 0..n {
+                let Some(&rgb) = scratch.line_out.get(src_row + sx) else {
                     continue;
                 };
-                let Ok(out_x) = usize::try_from(base_x + cx_i) else {
-                    continue;
-                };
-                if out_x >= out_width {
-                    continue;
+                let bytes = rgb.to_ne_bytes();
+                for rep in 0..rep_x {
+                    let Ok(cx_i) = isize::try_from(sx * rep_x + rep) else {
+                        continue;
+                    };
+                    let Ok(out_x) = usize::try_from(base_x + cx_i) else {
+                        continue;
+                    };
+                    if out_x >= out_width {
+                        continue;
+                    }
+                    let off = dst_row + out_x * PIXEL_BYTES;
+                    if let Some(dst) = scratch.pixels.get_mut(off..off + PIXEL_BYTES) {
+                        dst.copy_from_slice(&bytes);
+                    }
                 }
-                let rgb = scratch.line_out[src_row + cx * sample_step];
-                let off = dst_row + out_x * PIXEL_BYTES;
-                scratch.pixels[off..off + PIXEL_BYTES].copy_from_slice(&rgb.to_ne_bytes());
             }
         }
     }
@@ -549,15 +593,27 @@ mod tests {
                 info: None,
             };
             let mut out = Vec::new();
-            assert_eq!(enlarge(&native, Scale::Two, &mut out), [src_w, src_h * 2]);
+            assert_eq!(
+                enlarge(&native, Scale::Two, 1, &mut out),
+                [src_w, src_h * 2]
+            );
             assert_eq!(out.len(), usize::try_from(src_w * src_h * 2 * 4).unwrap());
             assert_eq!(
-                enlarge(&native, Scale::Four, &mut out),
+                enlarge(&native, Scale::Four, 2, &mut out),
                 [src_w * 2, src_h * 4]
             );
             assert_eq!(
                 out.len(),
                 usize::try_from(src_w * 2 * src_h * 4 * 4).unwrap()
+            );
+            // Special 640 non-doubled mode expands horizontally by the full scale factor.
+            assert_eq!(
+                enlarge(&native, Scale::Two, 2, &mut out),
+                [src_w * 2, src_h * 2]
+            );
+            assert_eq!(
+                out.len(),
+                usize::try_from(src_w * 2 * src_h * 2 * 4).unwrap()
             );
         }
     }

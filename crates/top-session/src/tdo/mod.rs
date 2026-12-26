@@ -187,7 +187,8 @@ struct Predictor {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum FieldMode {
-    Normal { record: bool },
+    Retained { record: bool },
+    Replay,
     Debug { record: bool },
     Speculative,
 }
@@ -195,8 +196,8 @@ enum FieldMode {
 impl FieldMode {
     const fn record(self) -> bool {
         match self {
-            Self::Normal { record } | Self::Debug { record } => record,
-            Self::Speculative => false,
+            Self::Retained { record } | Self::Debug { record } => record,
+            Self::Replay | Self::Speculative => false,
         }
     }
 
@@ -206,6 +207,10 @@ impl FieldMode {
 
     const fn is_speculative(self) -> bool {
         matches!(self, Self::Speculative)
+    }
+
+    const fn allows_enhance(self) -> bool {
+        matches!(self, Self::Retained { .. })
     }
 }
 
@@ -470,13 +475,13 @@ impl TdoSession {
                 "3DO guest-fault detectors are enabled.",
             ));
         }
-        if let Some(reason) = self.settings.claim_refusal_reason(claim) {
-            return Err(DebugError::IntegrityOption(reason));
-        }
         if self.cel_resolution.is_some() {
             return Err(DebugError::IntegrityOption(
                 TDO_CEL_RESOLUTION_CLAIM_REFUSAL,
             ));
+        }
+        if let Some(reason) = self.settings.claim_refusal_reason(claim) {
+            return Err(DebugError::IntegrityOption(reason));
         }
         if self.run_ahead.is_some()
             || self.recording.is_some()
@@ -757,8 +762,7 @@ impl TdoSession {
         }
         self.open_capture(debug);
         let enhance = show
-            && !debug
-            && !predicting
+            && mode.allows_enhance()
             && !self.capture_unenhanced
             && self.cel_enhance.is_some()
             && !(record && (self.faults.is_some() || self.portfolio_swi_resolver.is_some()));
@@ -907,7 +911,7 @@ impl CoreSession for TdoSession {
         AvInfo {
             width,
             height,
-            max_width: 768 * 2,
+            max_width: 768 * 4,
             max_height: 288 * 4,
             aspect: ASPECT,
             fps: Ratio {
@@ -1023,10 +1027,11 @@ impl CoreSession for TdoSession {
             self.debug.state.forget_cut();
             self.debug.interrupt_writers();
         }
-        let mode = if debug {
-            FieldMode::Debug { record: confirmed }
-        } else {
-            FieldMode::Normal { record: confirmed }
+        let mode = match ctl.phase {
+            ExecutionPhase::Retained if debug => FieldMode::Debug { record: confirmed },
+            ExecutionPhase::Retained => FieldMode::Retained { record: confirmed },
+            ExecutionPhase::Replay => FieldMode::Replay,
+            ExecutionPhase::Speculative => FieldMode::Speculative,
         };
         let Ok(stops) = self.finish_field(show, mode) else {
             return self.stopped(target, Vec::new());
@@ -1064,10 +1069,13 @@ impl CoreSession for TdoSession {
                     VideoOut::Software(picture.frame())
                 })
             } else if let Some(picture) = self.picture.as_ref() {
-                let frame = self
-                    .cel_enhance
-                    .as_deref()
-                    .and_then(|cel| cel.frame(picture.info.as_ref()))
+                let frame = (ctl.phase == ExecutionPhase::Retained)
+                    .then(|| {
+                        self.cel_enhance
+                            .as_deref()
+                            .and_then(|cel| cel.frame(picture.info.as_ref()))
+                    })
+                    .flatten()
                     .unwrap_or_else(|| picture.frame());
                 VideoOut::Software(frame)
             } else {

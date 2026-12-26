@@ -530,3 +530,93 @@ fn live_option_switch_changes_output_without_restart_and_works_with_profiling() 
     assert_eq!((f1.width, f1.height), (640, 240));
     assert!(plain.cel_enhance.is_none());
 }
+
+#[test]
+fn speculative_replay_and_hidden_fields_run_native_without_tapping() {
+    let mut session = boot_cel_session(TdoExecutionProfile::Exact, "2x");
+    for _ in 0..3 {
+        let _ = run_captured(&mut session);
+    }
+    let surfaces_before = session.cel_enhance.as_deref().unwrap().surface_count();
+    assert!(surfaces_before > 0);
+
+    // Caller-driven Speculative phase stays native and leaves the retained canvas untouched.
+    let mut audio = Output::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut IgnoreEffects,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Speculative,
+            },
+            &mut out,
+        ),
+        RunOutcome::FrameDone,
+    );
+    let VideoOut::Software(spec_frame) = out.video else {
+        panic!("expected speculative software frame");
+    };
+    assert_eq!((spec_frame.width, spec_frame.height), (640, 240));
+    assert_eq!(
+        session.cel_enhance.as_deref().unwrap().surface_count(),
+        surfaces_before
+    );
+
+    // Caller-driven Replay phase stays native and forgets the shadow canvas.
+    let mut audio = Output::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut IgnoreEffects,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Replay,
+            },
+            &mut out,
+        ),
+        RunOutcome::FrameDone,
+    );
+    let VideoOut::Software(replay_frame) = out.video else {
+        panic!("expected replay software frame");
+    };
+    assert_eq!((replay_frame.width, replay_frame.height), (640, 240));
+    assert_eq!(session.cel_enhance.as_deref().unwrap().surface_count(), 0);
+
+    // Hidden field (video: false) skips tapping and drops any shadow surfaces.
+    let mut hidden = boot_cel_session(TdoExecutionProfile::Exact, "2x");
+    for _ in 0..3 {
+        let _ = run_captured(&mut hidden);
+    }
+    assert!(hidden.cel_enhance.as_deref().unwrap().surface_count() > 0);
+    let mut audio = Output::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut IgnoreEffects,
+    };
+    assert_eq!(
+        hidden.run_frame(
+            RunControl {
+                video: false,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        ),
+        RunOutcome::FrameDone,
+    );
+    assert!(matches!(out.video, VideoOut::None));
+    assert_eq!(hidden.cel_enhance.as_deref().unwrap().surface_count(), 0);
+}
