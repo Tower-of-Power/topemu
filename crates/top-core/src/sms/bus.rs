@@ -215,7 +215,11 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
             self.write(target, &req);
             req.data
         } else {
-            u32::from(self.read(target, &req))
+            let byte = self.read(target, &req);
+            if matches!(req.kind, CycleKind::Fetch | CycleKind::Read) {
+                self.latch_memory_read(byte);
+            }
+            u32::from(byte)
         };
         let status = if matches!(target, Target::Open | Target::Acknowledge)
             || target == Target::ScIo
@@ -295,21 +299,19 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
         self.bios.is_some() && self.state.io.memory_control & 8 == 0
     }
 
-    fn read_media(&self, addr: u16) -> u8 {
-        read_media(self.board, self.bios, self.cartridge, &self.state.io, addr)
-    }
-
-    fn read_memory(&mut self, target: Target, addr: u16) -> u8 {
-        let byte = if target == Target::Wram && self.wram_enabled() {
+    fn read_memory(&self, target: Target, addr: u16) -> u8 {
+        if target == Target::Wram && self.wram_enabled() {
             self.wram.bytes()[usize::from(addr) & (self.wram.len() - 1)]
         } else {
-            self.read_media(addr)
-        };
-        // Both M1 and operand reads leave a byte on the SMS1 bus (U-0440).
+            read_media(self.board, self.bios, self.cartridge, &self.state.io, addr)
+        }
+    }
+
+    // Only the CPU read effect drives the SMS1 open-bus latch (U-0440).
+    fn latch_memory_read(&mut self, byte: u8) {
         if self.board.has_reset_button() {
             self.state.io.last_memory_read = byte;
         }
-        byte
     }
 
     fn read(&mut self, target: Target, req: &CycleReq) -> u8 {
@@ -505,12 +507,14 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
                 // M1 supplies the byte before the input sample. The Z80
                 // still schedules that sample, including opcode extensions.
                 CycleKind::Fetch => {
+                    let byte = self.read_memory(target, address(req));
+                    self.latch_memory_read(byte);
                     return Access::Done(Cycle {
                         grant: timing.grant,
                         sample: timing.sample,
                         effect,
                         end: timing.end.expect("closed SMS cycle"),
-                        data: u32::from(self.read_memory(target, address(req))),
+                        data: u32::from(byte),
                         status: CycleStatus::Ok,
                     });
                 }
@@ -798,6 +802,36 @@ mod tests {
                 memory_control(bus, 8);
                 assert_eq!(sample(bus, 0), 0x5a);
             });
+        }
+    }
+
+    #[test]
+    fn sms1_open_bus_changes_only_at_cpu_read_effects() {
+        use super::super::Z;
+
+        let board = SmsBoard::Sms1ExportNtsc;
+        let program = [0x3e, 0xa5, 0x76]; // LD A,$A5; HALT.
+        let mut exact = boot(board, &program);
+        test_bus(&mut exact, |bus| {
+            assert_eq!(sample(bus, 1), 0xa5);
+            assert_eq!(bus.state.io.open_bus(board), 0xff);
+        });
+        let mut inspect = Inspect::trace(Trace::default(), TableKind::Exact);
+        let mut slot = exact.slot();
+        // The opcode and operand take effect two and seven clocks from reset.
+        // Restart Play so a previous cut cannot force a retained grant.
+        for (cut, byte) in [
+            (2 * Z, 0xff),
+            (2 * Z + 1, 0x3e),
+            (7 * Z, 0x3e),
+            (7 * Z + 1, 0xa5),
+        ] {
+            let mut play = boot(board, &program);
+            let mut play_slot = play.slot();
+            run(&mut play, &mut Play, cut, &mut play_slot);
+            run(&mut exact, &mut inspect, cut, &mut slot);
+            assert_eq!(play.machine().bus.io.open_bus(board), byte, "cut {cut}");
+            assert_eq!(hash(&mut play), hash(&mut exact), "cut {cut}");
         }
     }
 
