@@ -5,6 +5,7 @@
 use super::*;
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
+use top_bus::Transaction;
 use top_state::{
     Form, MachineIdentity, Scratch, StateError, Stateful, Synced, decode, encode, size_bound,
 };
@@ -266,6 +267,10 @@ fn relocated_block_product_and_identification() {
         assert_eq!(b.read_word(0x80_0176), 0xffff);
         assert_eq!(b.read_word(0x80_01fc), 0xffbf);
         assert_eq!(b.read_word(0x80_01d0), 0x408);
+        b.write_main(0x80_01fc, true, 0x1234);
+        b.write_main(0x80_01fd, false, 0x56);
+        assert_eq!(b.video.control.b[30], 0);
+        assert_eq!(b.read_word(0x80_01fc), 0xffbf);
         b.write_main(0x80_015c, true, 0x1234);
         assert_eq!(b.video.control.b[14], 0);
     }

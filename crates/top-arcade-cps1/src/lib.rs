@@ -25,6 +25,8 @@
 //!    then sound bus effects. No contention delays are inferred. Model \[2].
 //! 3. The board supplies numbered actions. The home adapter replaces coin
 //!    pins with pad inputs and has no meters. Single-source \[1].
+//! 4. Unassigned reads, including CPS-A, return all ones. Writes to
+//!    unassigned ports and read-only inputs are ignored (U-5600).
 //!
 //! ## Known unknowns
 //! - U-5600: unpopulated sockets and reset levels (erased reads, zero RAM here).
@@ -57,7 +59,7 @@ pub use state::{Config, Registers, Scalars};
 pub use video::{HEIGHT, WIDTH};
 
 use audio::Sound;
-use top_bus::{CycleKind, Size, Transaction};
+use top_bus::{CycleKind, Size};
 use top_m68000::M68000;
 use top_state::MemBlock;
 use top_z80::Z80;

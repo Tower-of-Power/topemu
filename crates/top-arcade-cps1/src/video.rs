@@ -122,6 +122,19 @@ impl Video {
         self.row = None;
     }
 
+    pub fn writable_b(&self, port: usize) -> bool {
+        port == self.ports.layer
+            || port == self.ports.palette
+            || self
+                .ports
+                .priority
+                .is_some_and(|ports| ports.contains(&port))
+            || self
+                .ports
+                .multiply
+                .is_some_and(|ports| ports[..2].contains(&port))
+    }
+
     pub fn read_b(&self, port: usize) -> u16 {
         let b = &self.control.b;
         if let Some((id, value)) = self.ports.id {
@@ -247,6 +260,8 @@ impl Video {
     }
 
     fn compose(&mut self, rom: &[u8], x: usize, y: usize) -> usize {
+        // Reflect the sample position, including the offset within each
+        // cell. This inverts the effective flip on both axes exactly once.
         let (x, y) = if self.control.a[17] & 0x8000 == 0 {
             (x, y)
         } else {

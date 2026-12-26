@@ -3,11 +3,13 @@
 //! before loading. The row cache is reconstructed from buffered OBJ RAM.
 
 use crate::{
-    AUDIO_HZ, Board, Cps1Variant, Inputs, MASTER_HZ, Outputs, Profile, SOUND_HZ, Transaction,
-    audio::Latches, bus, video::Control,
+    AUDIO_HZ, Board, Cps1Variant, Inputs, MASTER_HZ, Outputs, Profile, SOUND_HZ,
+    audio::{Latches, Sound},
+    bus,
+    video::{Control, Video},
 };
 use core::num::{NonZeroU32, NonZeroU64};
-use top_bus::RecordPhase;
+use top_bus::{RecordPhase, Transaction};
 use top_m68000::{M68000, Registers as CpuRegisters};
 use top_msm6295::Msm6295;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
@@ -15,7 +17,7 @@ use top_time::{ClockDef, DomainId, Ratio, Time};
 use top_ym2151::Ym2151;
 use top_z80::{Silicon, Z80, Z80Config};
 
-pub(super) fn ram(key: u8, len: usize) -> MemBlock {
+pub(crate) fn ram(key: u8, len: usize) -> MemBlock {
     MemBlock::new(
         MemId {
             path: [1, 0, 0, 0],
@@ -131,7 +133,7 @@ impl Board {
         } else {
             dips
         };
-        let sound = crate::Sound::new();
+        let sound = Sound::new();
         Ok(Self {
             config: Config {
                 profile,
@@ -157,7 +159,7 @@ impl Board {
             main: M68000::power_on(MAIN, POWER, 0),
             z80: Z80::power_on(SOUND, 0),
             work: ram(1, 0x1_0000),
-            video: crate::Video::new(profile),
+            video: Video::new(profile),
             sound,
         })
     }

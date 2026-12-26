@@ -103,6 +103,12 @@ fn object_buffer_terminator_low_nibble_wrap_and_screen_flip() {
     assert_eq!(v.compose(&rom, 64, 16), 1);
     assert_eq!(v.compose(&rom, 80, 16), 2);
     assert_eq!(v.compose(&rom, 64, 32), 4);
+    v.control.a[17] = 0x8000;
+    assert_eq!(v.compose(&rom, 447, 239), 1);
+    assert_eq!(v.compose(&rom, 446, 239), 0);
+    assert_eq!(v.compose(&rom, 447, 238), 0);
+    assert_eq!(v.compose(&rom, 431, 239), 2);
+    v.control.a[17] = 0;
     object(&mut v, 0, [64, 16, 0x2f, 0x1160]);
     assert_eq!(v.compose(&rom, 64, 16), 1);
     v.latch();
