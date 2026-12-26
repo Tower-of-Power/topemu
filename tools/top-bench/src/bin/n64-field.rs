@@ -117,13 +117,13 @@ fn main() {
     });
     let iterations = system.machine().cpu().registers.get(6) - before;
     assert!(iterations > 60_000 * u64::from(FIELDS));
-    let state = digest(&mut system);
+    let hash = digest(&mut system);
     let instructions = sample
         .instructions
         .map(|n| n[stage as usize] / u64::from(FIELDS));
     let ms = sample.wall[stage as usize].as_secs_f64() * 1000.0 / f64::from(FIELDS);
     println!(
-        "n64-field fields={FIELDS} iterations={iterations} state={state:016x} instructions/field={instructions:?} ms/field={ms:.6}"
+        "n64-field fields={FIELDS} iterations={iterations} state={hash:016x} instructions/field={instructions:?} ms/field={ms:.6}"
     );
 }
 
