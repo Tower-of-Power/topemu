@@ -37,8 +37,10 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct ChannelfStart {
     model: Model,
+    pub(super) cartridge_ram: Option<std::ops::Range<u32>>,
     pub(super) movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
     firmware: Chips,
+    bios_dir: PathBuf,
     /// The files of the first and the second chip.
     paths: [PathBuf; 2],
     /// Nothing is in the cartridge slot.
@@ -59,11 +61,23 @@ impl ChannelfStart {
             rt::resolve_firmware(model, explicit, bios_dir).map_err(Problem::channelf_firmware)?;
         Ok(Self {
             model,
+            cartridge_ram: None,
             movie: None,
             firmware,
             paths,
+            bios_dir: bios_dir.to_owned(),
             empty_slot: false,
         })
+    }
+
+    pub(super) fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> io::Result<()> {
+        let (model, firmware, first) =
+            rt::from_movie(&movie, &self.firmware, &self.paths[0], &self.bios_dir)?;
+        self.model = model;
+        self.firmware = firmware;
+        self.paths[0] = first;
+        self.movie = Some(std::sync::Arc::new(movie));
+        Ok(())
     }
 
     pub(super) fn model_label(&self) -> &'static str {
@@ -134,12 +148,15 @@ fn stage_start(
     key: String,
     bytes: Vec<u8>,
     resolution: FamilyResolution,
-    start: ChannelfStart,
+    mut start: ChannelfStart,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let from_start = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
     // A trial boot, so that a refusal leaves the running game alone.
-    start.boot(&bytes).map_err(from_start)?;
+    start.cartridge_ram = start
+        .boot(&bytes)
+        .map_err(from_start)?
+        .cartridge_ram_codes();
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(from_start)?;
@@ -304,9 +321,11 @@ pub(crate) mod tests {
     fn authored() -> ChannelfStart {
         ChannelfStart {
             model: Model::FirstNtsc,
+            cartridge_ram: None,
             movie: None,
             firmware: Chips::authored(&[0x90, 0xff]),
             paths: Default::default(),
+            bios_dir: PathBuf::new(),
             empty_slot: false,
         }
     }

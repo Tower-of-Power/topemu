@@ -3055,6 +3055,14 @@ impl Staged {
         }
     }
 
+    /// The mounted Channel F cartridge's writable range in the cheat editor.
+    pub(crate) fn channelf_ram(&self) -> Option<std::ops::Range<u32>> {
+        match &self.launch {
+            Launch::Channelf(start) => start.cartridge_ram.clone(),
+            _ => None,
+        }
+    }
+
     /// The game code of a GBA cartridge's header.
     pub(crate) fn gba_game_id(&self) -> Option<u32> {
         match &self.launch {
@@ -3276,24 +3284,23 @@ impl Staged {
             .map(std::sync::Arc::new)
     }
 
-    /// Start the machine of `movie` instead. False if this is no cartridge
-    /// that a movie can hold.
-    pub fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> bool {
+    /// Prepare a replay using the recorded machine and the local media.
+    pub fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> io::Result<()> {
         if let Launch::Channelf(start) = &mut self.launch {
-            start.movie = Some(std::sync::Arc::new(movie));
-            return true;
+            return start.set_movie(movie);
         }
+        let unsupported = || io::Error::other(top_i18n::t!("shell-notice-movie-not-here"));
         if self.family != Family::MegaDrive || self.mdplus.is_some() {
-            return false;
+            return Err(unsupported());
         }
         let Launch::Md(md) = &mut self.launch else {
-            return false;
+            return Err(unsupported());
         };
         if md.xband.is_some() || md.pro.is_some() {
-            return false;
+            return Err(unsupported());
         }
         md.movie = Some(std::sync::Arc::new(movie));
-        true
+        Ok(())
     }
 
     /// The movie that this start is to play.

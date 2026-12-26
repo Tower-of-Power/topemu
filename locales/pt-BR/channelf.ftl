@@ -27,7 +27,7 @@ game-channelf-empty = Jogos do console: Tennis, Hockey
 
 # Context: Channel F General tab, board and television standard. Room: ~24 characters.
 option-channelf-model = Console
-    .help = O System II requer o SL90025. As alterações entram em vigor na próxima inicialização.
+    .help = O System II requer o SL90025.
 # Context: Original console, product name. Room: ~32 characters.
 option-channelf-model-ntsc = Channel F (NTSC)
 # Context: Second console, product name. Room: ~32 characters.
@@ -42,3 +42,5 @@ settings-bios-detail-channelf-1 = Use o SL31253 ou o SL90025. O System II requer
 settings-bios-detail-channelf-2 = Todos os modelos exigem o SL31254.
 # Context: BIOS page, incompatible first chip selected. Room: a line.
 settings-bios-channelf-system2 = O System II requer o SL90025.
+# Context: Reason a RAM cheat cannot be enabled on this Channel F cartridge. Room: two lines.
+cheats-channelf-unmounted = Este cartucho não tem RAM gravável nesse endereço.

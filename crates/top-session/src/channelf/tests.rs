@@ -344,6 +344,7 @@ fn achievements_follow_the_bus_and_cheats_only_write_mounted_ram() {
         rom: vec![0x5a; 0x800],
     };
     let mut session = console(Model::SecondNtsc, Some(image));
+    assert_eq!(session.cartridge_ram_codes(), Some(0x3040..0x3840));
     let clean = session.save_bytes(StateContext::File).unwrap();
     assert_eq!(
         session.achievement_console(),
@@ -386,6 +387,35 @@ fn achievements_follow_the_bus_and_cheats_only_write_mounted_ram() {
 }
 
 #[test]
+fn channel_f_achievement_reads_follow_the_selected_multi_cartridge_bank() {
+    use top_core::channelf::CartridgeBoard;
+    use top_host_api::AchievementMemory;
+
+    let firmware = Firmware::authored(&[
+        0x2a, 0x30, 0x00, // DCI 3000, the bank latch
+        0x71, 0x17, // LIS 1, ST
+        0x90, 0xff, // branch to itself
+    ]);
+    let mut rom = vec![0x11; 0x4000];
+    rom[0x2000..].fill(0x22);
+    let boot = ChannelFBoot {
+        model: Model::FirstNtsc,
+        firmware,
+        cartridge: Some(Image {
+            board: CartridgeBoard::Multi,
+            rom,
+        }),
+    };
+    let mut session = ChannelFSession::boot(boot, NonZeroU64::MIN).unwrap();
+    assert_eq!(session.read_achievement_byte(0x1040), Some(0x11));
+    assert_eq!(session.cartridge_ram_codes(), Some(0x3040..0x3840));
+    run(&mut session);
+    assert_eq!(session.read_achievement_byte(0x1040), Some(0x22));
+    assert_eq!(session.read_achievement_byte(0x303f), Some(0x22));
+    assert_eq!(session.read_achievement_byte(0x3040), Some(0));
+}
+
+#[test]
 fn both_2102_boards_expose_one_byte_per_bit_and_stop_at_the_last_bit() {
     use top_core::channelf::CartridgeBoard;
     use top_host_api::AchievementMemory;
@@ -393,6 +423,7 @@ fn both_2102_boards_expose_one_byte_per_bit_and_stop_at_the_last_bit() {
     let mut empty = session();
     assert!(empty.set_patches(codes(&["10840:01"])).is_err());
     assert_eq!(empty.descriptors().len(), 1);
+    assert_eq!(empty.cartridge_ram_codes(), None);
     for board in [CartridgeBoard::RamAt20, CartridgeBoard::RamAt24] {
         let mut session = console(
             Model::FirstPal,
@@ -401,6 +432,7 @@ fn both_2102_boards_expose_one_byte_per_bit_and_stop_at_the_last_bit() {
                 rom: vec![0; 1024],
             }),
         );
+        assert_eq!(session.cartridge_ram_codes(), Some(0x1_0840..0x1_0c40));
         session
             .set_patches(codes(&["10840:01", "10c3f:01"]))
             .unwrap();

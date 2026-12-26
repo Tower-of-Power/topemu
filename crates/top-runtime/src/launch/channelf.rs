@@ -115,6 +115,84 @@ pub fn resolve_firmware<'a>(
         })
 }
 
+/// Select the recorded console without changing the user's settings. Use
+/// only the staged chips and known images in the local BIOS folder. The
+/// driver checks the full manifest against the powered machine before play.
+///
+/// # Errors
+/// Refuses a damaged manifest, a different system, unknown model tags or
+/// a firmware pair that cannot be found.
+pub fn from_movie(
+    movie: &crate::movie::BenchMovie,
+    selected: &Firmware,
+    first_path: &Path,
+    bios_dir: &Path,
+) -> std::io::Result<(Model, Firmware, PathBuf)> {
+    use crate::movie::{Mismatch, check_digests};
+    use std::io::Error;
+    use top_workbench::{DigestScheme, Manifest, Medium};
+
+    let unsupported = || Error::other(Mismatch::Consoles);
+    let Manifest::Bound { identity, seats } = &movie.manifest else {
+        return Err(unsupported());
+    };
+    let [seat] = &seats[..] else {
+        return Err(unsupported());
+    };
+    let [console] = &seat.consoles[..] else {
+        return Err(unsupported());
+    };
+    if identity.seats.len() != 1 || seat.law.core != "channelf" || console.name != "channelf" {
+        return Err(unsupported());
+    }
+    check_digests(&movie.manifest).map_err(Error::other)?;
+    let [(key, geometry)] = &console.boot[..] else {
+        return Err(unsupported());
+    };
+    if key != "geometry" || geometry.len() != 6 {
+        return Err(unsupported());
+    }
+    let model = [
+        Model::FirstNtsc,
+        Model::SecondNtsc,
+        Model::FirstPal,
+        Model::SecondPal,
+    ]
+    .into_iter()
+    .find(|model| *model as u8 == geometry[0])
+    .ok_or_else(|| Error::other(Mismatch::Boot(key.clone())))?;
+    let [first, second] = &console.firmware[..] else {
+        return Err(unsupported());
+    };
+    let matches = |slot: Slot, chip: &Medium, (digest, size): ([u8; 32], u64)| {
+        chip.role == slot.key()
+            && chip.scheme == DigestScheme::Sha256
+            && chip.digest == digest
+            && chip.size == size
+    };
+    let missing = |slot: Slot| Error::other(Mismatch::Firmware(slot.key().into()));
+    let [one, two] = selected.media();
+    if !matches(SLOTS[1], second, two) {
+        return Err(missing(SLOTS[1]));
+    }
+    if matches(SLOTS[0], first, one) {
+        return Ok((model, selected.clone(), first_path.to_owned()));
+    }
+    let folder = Folder::scan(bios_dir).map_err(|_| missing(SLOTS[0]))?;
+    for dump in folder.candidates(SLOTS[0]) {
+        if !channelf::accepted(model, SLOTS[0]).any(|image| image.sha1 == dump.sha1) {
+            continue;
+        }
+        if let Ok((bytes, _)) = SLOTS[0].read_identified(&dump.path)
+            && let Ok(pair) = selected.with_first(&bytes)
+            && matches(SLOTS[0], first, pair.media()[0])
+        {
+            return Ok((model, pair, dump.path.clone()));
+        }
+    }
+    Err(missing(SLOTS[0]))
+}
+
 /// Bind replay to the same hardware and media as a state file (ADR-0042).
 /// The cartridge digest covers the resolved payload. Geometry also binds
 /// the board type and RAM range, including for two identical payloads.

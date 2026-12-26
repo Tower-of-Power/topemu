@@ -593,6 +593,12 @@ impl Settings {
         self.page = snapshot(config, &self.default_folder);
     }
 
+    /// Re-evaluate the ordinary firmware slots while keeping the other systems' rows.
+    pub(crate) fn refresh_slots(&mut self, config: &Config) {
+        let cached = self.page.rows.split_off(Slot::ALL.len());
+        self.page = page_with_sms_rows(config, &self.default_folder, cached);
+    }
+
     pub(crate) fn refresh_tdo(&mut self, config: &Config) {
         let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
         for row in tdo::bios_rows(config, directory) {
@@ -819,8 +825,7 @@ impl Settings {
                 *row = sms_row(board, &config.settings, &self.default_folder);
             }
         } else {
-            let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
-            self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
+            self.refresh_slots(&config.settings);
         }
         saved
     }
@@ -1293,6 +1298,11 @@ fn page_with_sms_rows(
             }
             let picked = path(config, key);
             let inspected = picked.map(|path| slot.inspect(path));
+            let compatible = |candidate: &Dump| {
+                slot != Slot::ChannelfFirst
+                    || top_content::firmware::channelf::accepted(channel_f, slot)
+                        .any(|image| image.sha1 == candidate.sha1)
+            };
             let dump = match &inspected {
                 Some(Ok(dump)) => Some(dump),
                 Some(Err(error)) => {
@@ -1308,10 +1318,7 @@ fn page_with_sms_rows(
                 None => folder.detected(slot),
             };
             if let Some(dump) = dump {
-                if slot == Slot::ChannelfFirst
-                    && !top_content::firmware::channelf::accepted(channel_f, slot)
-                        .any(|image| image.sha1 == dump.sha1)
-                {
+                if !compatible(dump) {
                     row.status = t!("settings-bios-channelf-system2");
                     row.warning = true;
                 } else if let Err(error) = dump.check_cd_supported() {
@@ -1337,6 +1344,7 @@ fn page_with_sms_rows(
             }
             row.candidates = folder
                 .candidates(slot)
+                .filter(|candidate| compatible(candidate))
                 .filter(|candidate| dump.is_none_or(|current| candidate.path != current.path))
                 .map(|dump| {
                     (
@@ -1349,7 +1357,13 @@ fn page_with_sms_rows(
                 })
                 .collect();
             if inspected.is_none() {
-                if slot == Slot::Tmss && dump.is_none() {
+                if slot == Slot::ChannelfFirst
+                    && dump.is_none()
+                    && folder.candidates(slot).next().is_some()
+                {
+                    row.status = t!("settings-bios-channelf-system2");
+                    row.warning = true;
+                } else if slot == Slot::Tmss && dump.is_none() {
                     row.status = OPEN_BOOT.into();
                 } else if slot == Slot::GbaBios && dump.is_none() {
                     row.status = "Built-in open BIOS (default) · Stock BIOS absent".into();

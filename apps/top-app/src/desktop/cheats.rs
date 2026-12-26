@@ -184,6 +184,7 @@ pub(super) struct State {
     system: Option<System>,
     /// The running GBA cartridge's game code, which device lists name.
     game_id: Option<u32>,
+    channelf_ram: Option<std::ops::Range<u32>>,
     index: Vec<GameCheat>,
     index_enabled: Vec<bool>,
     user: Vec<UserCheat>,
@@ -252,9 +253,22 @@ impl State {
                 .map(|error| error.to_string());
         }
         for code in codes {
-            match decode(system, kind, code).and_then(|patch| validate(system, patch)) {
-                Ok(()) => {}
+            let patch = match decode(system, kind, code) {
+                Ok(patch) => patch,
                 Err(error) => return Some(error.to_string()),
+            };
+            if let Err(error) = validate(system, patch) {
+                return Some(error.to_string());
+            }
+            if system == System::ChannelF
+                && let top_cheats::Patch::RamByte { address, .. } = patch
+                && address >= 0x40
+                && self
+                    .channelf_ram
+                    .as_ref()
+                    .is_none_or(|ram| !ram.contains(&address))
+            {
+                return Some(t!("cheats-channelf-unmounted"));
             }
         }
         None
@@ -425,6 +439,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.cheats = State::default();
         self.cheats.launch = Some(launch);
         self.cheats.game_id = game.gba_game_id;
+        self.cheats.channelf_ram.clone_from(&game.channelf_ram);
         self.cheats.sha1.clone_from(&sha1);
         self.cheats.system = if unsupported {
             None
@@ -585,6 +600,42 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channelf_unmounted_ram_disables_only_the_invalid_entry() {
+        let mut state = State {
+            system: Some(System::ChannelF),
+            user: ["3f:12", "3040:34", "10840:01"]
+                .map(|code| UserCheat {
+                    name: code.into(),
+                    kind: Kind::Ram,
+                    code: code.into(),
+                    enabled: true,
+                })
+                .into(),
+            ..State::default()
+        };
+        for (ram, expected) in [
+            (None, [true, false, false]),
+            (Some(0x3040..0x3840), [true, true, false]),
+            (Some(0x10840..0x10c40), [true, false, true]),
+        ] {
+            state.channelf_ram = ram;
+            state.refresh_panel();
+            let active: Vec<_> = state
+                .panel
+                .entries
+                .iter()
+                .map(|entry| entry.enabled)
+                .collect();
+            assert_eq!(active, expected);
+            assert_eq!(
+                state.patches().ram_writes().len(),
+                expected.into_iter().filter(|on| *on).count()
+            );
+            assert!(state.panel.support.ram);
+        }
+    }
 
     #[test]
     fn gba_lists_combine_and_name_the_failing_line() {

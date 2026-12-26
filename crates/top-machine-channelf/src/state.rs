@@ -94,6 +94,14 @@ fn medium(image: &[u8]) -> ([u8; 32], u64) {
     (Sha256::digest(image).into(), image.len() as u64)
 }
 
+impl Firmware {
+    /// SHA-256 and length of the chips, in socket order for states and movies.
+    #[must_use]
+    pub fn media(&self) -> [([u8; 32], u64); 2] {
+        self.chips.each_ref().map(|chip| medium(chip.as_slice()))
+    }
+}
+
 /// The board number and its RAM range. Numbers never change meaning.
 fn describe(cartridge: Option<&Image>) -> (u8, u16, u16) {
     match cartridge.map(|image| image.board) {
@@ -117,9 +125,10 @@ impl Parameters {
         cartridge: Option<&Image>,
         slot: &Inserted,
     ) -> Self {
+        let [first, second] = firmware.media();
         let media = [
-            medium(&*firmware.chips[0]),
-            medium(&*firmware.chips[1]),
+            first,
+            second,
             medium(cartridge.map_or(&[], |image| &image.rom)),
         ];
         let (board, ram_base, ram_len) = describe(cartridge);

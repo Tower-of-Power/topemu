@@ -1100,6 +1100,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             self.bios.refresh_tdo(&self.config.settings);
         }
+        if scope.is_none() && changed_key == top_runtime::family::channelf::MODEL_KEY {
+            self.bios.refresh_slots(&self.config.settings);
+        }
         if let Some(jack) = a2600_jack {
             self.pair_keyboard_jacks(scope.as_deref(), jack);
         }

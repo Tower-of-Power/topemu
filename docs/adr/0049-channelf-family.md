@@ -8,7 +8,7 @@
 
 ## Scope note, 2026-12-26
 
-The later profiles in `2 and 9 now run. System II uses the original NTSC
+The later profiles in §2 and §9 now run. System II uses the original NTSC
 grid and the SL90025 and SL31254 set. Both PAL profiles reuse the 16 MHz
 `DomainId::Lynx` grid. A half-dot is 4 ticks, a processor clock is 8, a
 line is 1,024 and a frame is 319,488. The same exclusive cut and event

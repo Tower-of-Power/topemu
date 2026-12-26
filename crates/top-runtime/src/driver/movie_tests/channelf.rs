@@ -7,9 +7,11 @@ use top_session::channelf::{ChannelFBoot, ChannelFSession};
 
 use super::*;
 
+// Loop over the panel and both hand controllers, copying each to scratch.
+const PROGRAM: &[u8] = &[0xa0, 0x50, 0xa1, 0x51, 0xa4, 0x52, 0x90, 0xf9];
+
 fn console(model: Model, board: Option<CartridgeBoard>) -> ChannelFSession {
-    // Loop over the panel and both hand controllers, copying each to scratch.
-    let firmware = Firmware::authored(&[0xa0, 0x50, 0xa1, 0x51, 0xa4, 0x52, 0x90, 0xf9]);
+    let firmware = Firmware::authored(PROGRAM);
     let cartridge = board.map(|board| Image {
         board,
         rom: vec![0x2b; 1024],
@@ -28,6 +30,33 @@ fn console(model: Model, board: Option<CartridgeBoard>) -> ChannelFSession {
 fn point(rig: &mut Rig<'_>) -> (Time, u64) {
     let session = &mut rig.driver.session;
     (session.cut(), session.state_hash().unwrap())
+}
+
+#[test]
+fn channel_f_movie_selects_its_recorded_profile_and_checks_both_local_chips() {
+    use crate::launch::channelf::from_movie;
+
+    let clock = VirtualClock::default();
+    let mut recorder = rig(&clock, console(Model::SecondPal, None), None);
+    recorder.record();
+    recorder.run(2);
+    let movie = recorder.stop();
+    let current = console(Model::FirstNtsc, None);
+    let chips = current.system().machine().firmware();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("selected");
+    let resolve = |selected: &Firmware| from_movie(&movie, selected, &file, dir.path());
+    let (model, pair, path) = resolve(chips).unwrap();
+    assert_eq!(model, Model::SecondPal);
+    assert_eq!(pair.media(), chips.media());
+    assert_eq!(path, file);
+    let mut other = [0x2b; 1025];
+    other[..PROGRAM.len()].copy_from_slice(PROGRAM);
+    for offset in [0, 1024] {
+        let mut changed = other;
+        changed[offset] ^= 1;
+        assert!(resolve(&Firmware::authored(&changed)).is_err());
+    }
 }
 
 #[test]

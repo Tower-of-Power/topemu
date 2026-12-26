@@ -126,6 +126,14 @@ impl Firmware {
         })
     }
 
+    /// Keep the common second chip while selecting a different revision.
+    ///
+    /// # Errors
+    /// Refuses unrecognised contents in either socket.
+    pub fn with_first(&self, image: &[u8]) -> Result<Self, FirmwareError> {
+        Self::new(Some(image), Some(self.chips[1].as_slice()))
+    }
+
     /// A program of this project in place of the firmware, padded with
     /// no-operations. For tests: a launch from files goes through
     /// [`Firmware::new`]. A state names the contents, so it fits no launch

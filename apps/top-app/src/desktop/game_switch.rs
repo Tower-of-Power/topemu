@@ -734,6 +734,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             diagnostic_media,
             diagnostic_sha1,
             cheat_sha1,
+            channelf_ram: staged.channelf_ram(),
             no_disc: staged.no_disc().is_some()
                 || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
                 || staged.tdo_titles().is_some_and(<[String]>::is_empty)

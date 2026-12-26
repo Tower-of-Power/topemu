@@ -105,6 +105,19 @@ fn writable(machine: &Machine, address: u32) -> Option<usize> {
 }
 
 impl ChannelFSession {
+    /// Writable cartridge addresses for the host's cheat editor. ROM can
+    /// cover the beginning of a RAM packet. The multi-cartridge switches
+    /// banks below RAM, so this range stays fixed throughout the session.
+    #[must_use]
+    pub fn cartridge_ram_codes(&self) -> Option<core::ops::Range<u32>> {
+        let region = self.memory.get(1)?;
+        let start = u32::try_from(region.start).ok()?;
+        let limit = if start == BITS { END } else { BITS };
+        let end = limit.min(start.checked_add(u32::try_from(region.len).ok()?)?);
+        let first = (start..end).find(|&addr| writable(self.system.machine(), addr).is_some())?;
+        Some(first..end)
+    }
+
     #[must_use]
     pub const fn cheats(&self) -> &Patches {
         &self.cheats

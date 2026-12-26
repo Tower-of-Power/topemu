@@ -760,6 +760,7 @@ struct Running {
     diagnostic_sha1: Option<String>,
     /// Cartridge or 3DO Redump data-track SHA-1 for per-game cheats.
     cheat_sha1: Option<String>,
+    channelf_ram: Option<std::ops::Range<u32>>,
     no_disc: bool,
     linked: bool,
     patched: Option<std::sync::Arc<Vec<u8>>>,

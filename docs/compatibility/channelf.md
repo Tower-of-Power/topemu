@@ -56,8 +56,10 @@ precedence. PAL firmware assignments are provisional.
   is `0000–003F`. For cartridge RAM add `0840` to the bus address, so
   `3040:05` writes `05` at `2800` on the chess board. On 2102 boards use
   `10840–10C3F` with values `00` or `01`. ROM and video writes are refused.
-- Movies record both controllers and the console buttons. Replay needs
-  the same model, firmware, cartridge board and program. A recording
+- Movies record both controllers and the console buttons. Replay selects
+  the recorded model and checks the firmware, cartridge board and program.
+  If the selected first chip differs, the desktop looks for the recorded
+  revision in the BIOS folder. It leaves your settings unchanged. A recording
   started during play includes the starting state. In the input roll,
   select a device sample to edit its buttons and seek to a later field
   to see the effect.

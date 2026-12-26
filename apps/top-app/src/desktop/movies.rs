@@ -185,9 +185,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
         let mut staged = self.restage(game).map_err(io::Error::other)?;
-        if !staged.set_movie(movie) {
-            return Err(io::Error::other(t!("shell-notice-movie-not-here")));
-        }
+        staged.set_movie(movie)?;
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         staged.trace = self.load_trace.clone();
