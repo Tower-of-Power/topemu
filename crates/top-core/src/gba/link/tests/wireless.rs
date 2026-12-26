@@ -294,18 +294,18 @@ fn rfu_savestates_replay_in_flight_data_and_reverse_clock() {
     run(&mut p.0, end);
     let expected = positional(&p.0);
     p.0.load_gba_link_slot(&mut slot).unwrap();
-    assert!(positional(&p.0) == mid);
+    assert_eq!(positional(&p.0), mid);
     step_to::<true>(&mut p.0, end, &mut ());
-    assert!(positional(&p.0) == expected);
+    assert_eq!(positional(&p.0), expected);
     p.0.load_gba_link_file(&bytes[..len], &mut file_tools)
         .unwrap();
-    assert!(positional(&p.0) == mid);
+    assert_eq!(positional(&p.0), mid);
     run(&mut p.0, end);
-    assert!(positional(&p.0) == expected);
+    assert_eq!(positional(&p.0), expected);
     let mut scratch = p.0.gba_link_scratch();
     p.0.load_gba_link_positional(&mid, &mut scratch).unwrap();
     run(&mut p.0, end);
-    assert!(positional(&p.0) == expected);
+    assert_eq!(positional(&p.0), expected);
     p.event(0, 0x28);
     p.event(1, 0x28);
     assert_eq!(p.command(0, 0x26, &[]), [0x400, 0x9988_7766]);
@@ -463,7 +463,7 @@ fn rfu_waiting_peer_observes_disconnect_and_reset_at_lockstep_cut() {
             let end = after(cycle + delay + 256);
             if exact {
                 step_to::<false>(&mut p.0, end, &mut ());
-                assert!(positional(&p.0) == expected, "cause {cause:x}");
+                assert_eq!(positional(&p.0), expected, "cause {cause:x}");
             } else {
                 run(&mut p.0, end);
                 expected = positional(&p.0);
@@ -514,7 +514,7 @@ fn rfu_quiet_stop_on_anchor_does_not_gate_other_sockets_clock() {
     step_to::<false>(&mut exact.0, end, &mut ());
     assert!(quiet.0.machine().seats[0].firmware.power.stopped);
     assert_eq!(quiet.result(1), 0x9966_0027);
-    assert!(positional(&quiet.0) == positional(&exact.0));
+    assert_eq!(positional(&quiet.0), positional(&exact.0));
 }
 
 #[test]
