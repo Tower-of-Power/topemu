@@ -38,15 +38,20 @@ use crate::{
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Both desktop MCP entry points accept trusted local native ports.
+fn server(options: &[OsString]) -> io::Result<Server> {
+    Ok(Server::new(Box::new(Host::parse(options)?)).with_native_ports())
+}
+
 /// Serve the standard streams until the client closes them.
 pub(crate) fn run(options: &[OsString]) -> io::Result<()> {
-    let mut server = Server::new(Box::new(Host::parse(options)?));
+    let mut server = server(options)?;
     top_mcp::serve(&mut server, io::stdin().lock(), io::stdout().lock())
 }
 
 /// Run one script, print its report and fail when a step failed.
 pub(crate) fn run_script(path: &Path, options: &[OsString]) -> io::Result<()> {
-    let mut server = Server::new(Box::new(Host::parse(options)?));
+    let mut server = server(options)?;
     let report = top_mcp::run_file(&mut server, path).map_err(io::Error::other)?;
     serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
     println!();
@@ -693,6 +698,21 @@ mod tests {
         );
         assert_eq!(system("Mega CD 32X").unwrap(), Some(System::MarsCd));
         assert!(system("toaster").unwrap_err().0.contains("gba"));
+    }
+
+    #[test]
+    fn native_open_bypasses_rom_staging() {
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session.open","arguments":{"system":"native","path":"missing-port","timeout_ms":0}}}"#;
+        let mut reply = Vec::new();
+        top_mcp::serve(&mut server(&[]).unwrap(), &request[..], &mut reply).unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("timeout_ms")
+        );
     }
 
     #[test]

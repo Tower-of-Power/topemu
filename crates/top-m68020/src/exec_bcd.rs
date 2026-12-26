@@ -60,7 +60,7 @@ fn write_word<F: FnMut(u32, Option<u8>) -> u8>(address: u32, value: u16, access:
     let _ = access(address.wrapping_add(1), Some(lo));
 }
 
-fn predec(registers: &mut Registers, reg: usize, size: Size) -> u32 {
+pub(crate) fn predec(registers: &mut Registers, reg: usize, size: Size) -> u32 {
     let step = ea::step_bytes(u8::try_from(reg).unwrap_or(0), size);
     let addr = registers.a[reg].wrapping_sub(step);
     registers.a[reg] = addr;

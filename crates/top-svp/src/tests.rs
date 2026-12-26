@@ -1408,6 +1408,67 @@ fn accelerated_clock_phase_survives_split_restore_reset_and_denial() {
     }
 }
 
+/// Split an external LDI at every tick through the two fetches and the
+/// denied PM write. An interrupt arriving at the split must wait until
+/// after the write, even if an opcode fetch still has four clocks left.
+#[test]
+fn split_rom_fetches_match_clock() {
+    let irom = media(&[]);
+    let mut rom = std::vec![0; 0x804];
+    put(&mut rom, 0x400, 0x08c0); // LDI PM4, immediate
+    put(&mut rom, 0x401, 0xbeef);
+    let build = || {
+        let mut s = start(&irom, &rom, Config::BASELINE);
+        pm_program(&mut s, 0xc, 0x1234, 0x0818, true);
+        s.s.pc = 0x0400;
+        s.s.st = crate::dsp::IE;
+        s
+    };
+    for split in 1..=12 * DSP_TICKS {
+        let (mut one, mut many) = (build(), build());
+        let start = one.next_edge().edge;
+        // Deny the fifth clock of both fetches, then the write on the
+        // same edge as the successful extension fetch.
+        let allow = |r: Request| {
+            !matches!(
+                (r.kind, (r.at.edge - start) / DSP_TICKS),
+                (CycleKind::Fetch, 4 | 10) | (CycleKind::Write, 11)
+            )
+        };
+        for before in [start + split, start + 13 * DSP_TICKS] {
+            let mut expected = Vec::new();
+            let mut edges = 0;
+            while one.next_edge().edge < before {
+                one.clock(before, |r| {
+                    expected.push(r);
+                    allow(r)
+                });
+                edges += 1;
+            }
+            let mut actual = Vec::new();
+            let batch = many.run(before, false, |r| {
+                actual.push(r);
+                allow(r)
+            });
+            assert_eq!(batch.edges, edges, "split {split}");
+            assert_eq!(actual, expected, "split {split}");
+            assert_eq!(
+                top_state::scalar_hash(PATH, Svp::CHUNK, &many.s),
+                top_state::scalar_hash(PATH, Svp::CHUNK, &one.s),
+                "split {split}"
+            );
+            assert_eq!(many.dram.bytes(), one.dram.bytes(), "split {split}");
+            if before == start + split {
+                one.interrupt(1);
+                many.interrupt(1);
+            }
+        }
+        assert_eq!(data_dram(&many, 0x1234), 0xbeef);
+        assert_eq!(many.s.writes[4].cursor, 0x18_1235);
+        assert_eq!(tick(&mut many), Event::Interrupt(0));
+    }
+}
+
 /// `run` must equal one `clock` per edge at every cut, with the same requests
 /// in the same order, over random programs, bounds, denials and host beats.
 #[test]

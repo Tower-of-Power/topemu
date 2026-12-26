@@ -38,6 +38,7 @@ const CENTRES: Registers = Registers {
     clip_x: 0,
     clip_y: 0,
     scaler: 0,
+    y_coeff: 0,
 };
 
 const ALWAYS: u32 = 7 << 29;
