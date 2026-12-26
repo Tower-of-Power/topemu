@@ -32,5 +32,7 @@ transitions, packed samples, header flags, retriggers and a mid-loop bank switch
 
 ## Current implementation choice
 
-No driver yet. Use the newer register model provisionally. Supply banked reads from the
-board and share chip tests with System 32.
+The [shared chip](../../crates/top-multipcm/src/lib.rs) provisionally uses 07 for attack
+and first decay, 0A for tremolo and ignores writes above 0A or through slot holes.
+Both boards supply their own sample reads. The [synthetic tests](../../crates/top-multipcm/src/tests.rs)
+pin this choice pending a hardware capture.
