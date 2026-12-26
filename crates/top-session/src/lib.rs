@@ -122,6 +122,9 @@ pub use dc::DcSession;
 pub mod intv;
 pub use intv::IntvSession;
 mod hd;
+#[cfg(test)]
+#[path = "../tests/support/mcd.rs"]
+mod mcd_fixture;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
 pub mod psx;

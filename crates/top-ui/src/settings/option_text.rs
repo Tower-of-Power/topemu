@@ -394,6 +394,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mega_cd_scaling_detail_and_all_choices_use_the_catalogue() {
+        let settings = top_session::MdSettings::default();
+        let option = settings
+            .schema()
+            .iter()
+            .find(|option| option.key == top_session::MCD_RESOLUTION_KEY)
+            .unwrap();
+        assert_eq!(option.default, "native");
+        let pseudo = LocaleSnapshot::for_tag("en-XA");
+        let (label, help, choices) = with_locale(&pseudo, || {
+            let options: Option<&dyn OptionSet> = Some(&settings);
+            (
+                option_label(options, option),
+                option_help(options, option),
+                option
+                    .values
+                    .iter()
+                    .map(|choice| value_label(options, option, choice))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let id = "option-mcd-internal-resolution";
+        assert_eq!(label, pseudo.t(id));
+        assert_eq!(help, Some(pseudo.t(&format!("{id}.help"))));
+        assert_eq!(choices.len(), 3);
+        for ((choice, text), key) in option
+            .values
+            .iter()
+            .zip(choices)
+            .zip(["native", "2x", "4x"])
+        {
+            assert_eq!(choice.key, key);
+            assert_eq!(text, pseudo.t(&format!("{id}-{key}")));
+        }
+    }
+
     /// The Mega Drive schema's option and value ids never collide.
     #[test]
     fn md_schema_ids_are_distinct() {
