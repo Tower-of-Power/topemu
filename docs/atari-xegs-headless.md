@@ -1,5 +1,11 @@
 # Atari XEGS headless tools
 
+The `a8` selector starts the Atari XEGS console with 64 KiB of RAM. Its only
+external medium is a cartridge. Disk, tape and XEX files cannot start it.
+The desktop also lists the built-in game and BASIC. Its automatic keyboard
+setting attaches the detachable keyboard for BASIC and leaves it detached
+for other starts. The on-screen keyboard uses the shared input panel.
+
 Run a raw or CART cartridge file with `top-run --a8 cartridge.car 120 --bios firmware.bin`.
 Use `-` in place of the cartridge to leave the slot empty. When the resolver
 reports ambiguity, supply `--cart-type ID` using one of its listed CART type IDs.
@@ -7,6 +13,10 @@ Use `--bios-dir DIR` to resolve stock firmware by hash from a directory. The
 combined XEGS image supplies OS, BASIC and built-in game. With a standalone OS,
 `--basic FILE` and `--game FILE` supply the other sockets. `--testboot FILE`
 accepts a project-authored 16 KiB test OS for local execution.
+
+With the slot empty, use `top-run --a8 - 120 --bios-dir DIR --boot game`
+or `--boot basic`. Each needs the OS and the selected built-in ROM.
+A cartridge can start with the OS alone.
 
 `--video ntsc|pal` selects the television standard. `--port1` and `--port2`
 accept `empty`, `joystick`, `paddles` and `lightgun`. The defaults are NTSC, joystick in
@@ -27,7 +37,8 @@ Without `aim` the gun points away from the screen.
   {"frame": 0, "op": "attach", "port": 1, "device": "paddles"},
   {"frame": 0, "op": "paddles", "port": 1, "positions": [30, 200], "buttons": [false, true]},
   {"frame": 1, "tick": 100, "op": "joystick", "port": 0, "left": true},
-  {"frame": 1, "op": "lightgun", "port": 0, "aim": [128, 128], "trigger": true},
+  {"frame": 2, "op": "attach", "port": 0, "device": "lightgun"},
+  {"frame": 2, "op": "lightgun", "port": 0, "aim": [128, 128], "trigger": true},
   {"frame": 2, "op": "console", "key": "start", "pressed": false},
   {"frame": 3, "op": "reset"},
   {"frame": 4, "op": "power"}

@@ -219,8 +219,9 @@ impl<S: Stateful> Slot<S> {
     /// Bytes of host memory that the held cut takes beside the slot.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        let pages = self.held.iter().flat_map(|held| held.pages.values());
-        pages.flatten().map(|page| page.len()).sum()
+        let Some(held) = &self.held else { return 0 };
+        let pages = held.pages.values().flatten().map(|page| page.len());
+        size_of_val(held.scalars.as_ref()) + pages.sum::<usize>()
     }
 }
 

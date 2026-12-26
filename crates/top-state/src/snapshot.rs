@@ -1242,6 +1242,38 @@ mod tests {
         assert_eq!(size_of::<undo::Held<Machine>>(), pointers);
     }
 
+    #[test]
+    fn held_bytes_count_the_heap_scalars_once_and_only_replaced_pages() {
+        let mut live = machine(1, 1, ram());
+        let mut slot = Slot::new(&live, Scalars::default());
+        slot.hold();
+        assert_eq!(slot.held_bytes(), 0);
+
+        // The last page has just one byte. The first is still at its origin.
+        assert!(live.sys.ram.set(PAGE, 1));
+        save(&mut live, &mut slot).unwrap();
+        slot.hold();
+        assert_eq!(slot.held_bytes(), size_of::<Scalars>());
+        for value in [2, 3] {
+            live.sys.st.counter = u16::from(value);
+            assert!(live.sys.ram.set(0, value));
+            assert!(live.sys.ram.set(PAGE, value));
+            save(&mut live, &mut slot).unwrap();
+            slot.hold();
+            assert_eq!(slot.held_bytes(), size_of::<Scalars>() + 1);
+        }
+        slot.release();
+        assert_eq!(slot.held_bytes(), 0);
+        load(&mut live, &mut slot).unwrap();
+        assert_eq!(live.sys.st.counter, 1);
+        assert_eq!(live.sys.ram.get(0), Some(0));
+        assert_eq!(live.sys.ram.get(PAGE), Some(1));
+
+        slot.hold();
+        save_with_undo(&mut live, &mut slot).unwrap();
+        assert_eq!(slot.held_bytes(), 0);
+    }
+
     /// A block of zeros, and one with a base image that is not zero.
     fn origin_blocks() -> [fn() -> MemBlock; 2] {
         [
