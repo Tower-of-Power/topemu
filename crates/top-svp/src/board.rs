@@ -58,6 +58,16 @@ impl HostTarget {
 }
 
 impl Svp<'_> {
+    /// Linear backing for a CPU read at this byte address. Even a byte
+    /// sample comes from a whole word. A short last word drives $FFFF via
+    /// `host_sample` instead. DMA must always go through `dma_source`.
+    #[must_use]
+    pub fn host_rom(&self, address: u32) -> Option<&[u8]> {
+        (matches!(HostTarget::decode(address), HostTarget::Rom)
+            && ((address | 1) as usize) < self.rom.len())
+        .then_some(self.rom.as_ref())
+    }
+
     /// Side-effect-free decode and data sample. The main bus supplies open
     /// lanes and delegates unanswered addresses to its normal decode.
     #[must_use]

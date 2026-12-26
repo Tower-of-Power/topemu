@@ -1050,6 +1050,78 @@ fn svp_rom_contention_and_exclusive_cuts_match_single_edges() {
 }
 
 #[test]
+fn svp_rom_lookahead_matches_interrupt_cuts_and_restore() {
+    let mut rom = header();
+    rom[26 * 4..27 * 4].copy_from_slice(&0x1a0_u32.to_be_bytes());
+    // Keep a second CPU active while the 68000 polls the DSP mailbox.
+    sound_boot(&mut rom, &[0x18, 0xfe]);
+    write(&mut rom, 0xc0_0004, 0x8144, true); // Mode 5, display on
+    write(&mut rom, 0xc0_0004, 0x8002, true); // Latch HV on /HL
+    write(&mut rom, 0xc0_0004, 0x8b08, true); // External interrupt
+    write(&mut rom, 0xa1_0009, 0x80, false); // /HL enabled, TH input
+    emit(
+        &mut rom,
+        &[0x46fc, 0x2000, 0x33f9, 0x00a1, 0x5000, 0x00ff, 0, 0x60f4],
+    );
+    rom.resize(0x1a0, 0);
+    // Level 2 reads the last word of the SVP ROM window into work RAM.
+    emit(&mut rom, &[0x33f9, 0x001f, 0xfffe, 0x00ff, 2, 0x4e73]);
+    rom.resize(0x800, 0);
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    emit(&mut rom, &[0x08b0, 0xbeef, 0x4c00, 0x0400]);
+    rom.resize(0x1f_fffe, 0);
+    emit(&mut rom, &[0x1234]);
+    let mut irom = [0; 2048];
+    irom[0x7f8..0x7fa].copy_from_slice(&0x0400_u16.to_be_bytes());
+    let irq = 30_000;
+    let make = |id| {
+        let mut md = System::load_image(
+            Board::EARLY_NTSC,
+            &rom,
+            top_core::cartridge::Format::Raw,
+            Box::new([]),
+            &irom,
+            MdOptions::default(),
+            NonZeroU64::new(id).unwrap(),
+        )
+        .unwrap();
+        md.submit_input(
+            Time::md(irq),
+            top_core::PortId::One,
+            top_core::InputEvent::ExternalLines {
+                mask: 0x40,
+                high: 0,
+            },
+        )
+        .unwrap();
+        md
+    };
+    let end = Time::md(100_000);
+    let trace = |id, table| {
+        let mut md = make(id);
+        let mut inspect = Inspect::trace(SaveWindowTrace::default(), table);
+        assert_eq!(
+            md.run_until(&mut inspect, end, &mut md.slot()),
+            RunOutcome::Reached(end)
+        );
+        (inspect.obs.0, machine_hash(&mut md))
+    };
+    let (beats, hash) = trace(1, TableKind::Exact);
+    let (observed, observed_hash) = trace(2, TableKind::Fast);
+    assert_eq!(observed, beats);
+    assert_eq!(observed_hash, hash);
+    let &[(grant, effect, 0x1f_fffe, false, 0x1234)] = beats.as_slice() else {
+        panic!("unexpected interrupt handler reads: {beats:?}");
+    };
+    assert!(irq < grant && grant < effect);
+    let cuts = [irq - 1, irq, irq + 1, grant, grant + 1, effect, effect + 1];
+    let mut play = make(3);
+    compare_rom_cuts(&mut play, make(4), cuts, end);
+    assert_eq!(&play.work_ram()[..4], &[0xbe, 0xef, 0x12, 0x34]);
+    assert_eq!(machine_hash(&mut play), hash);
+}
+
+#[test]
 fn svp_shared_rom_grants_after_internal_cpu_work_match_exact() {
     // MULU consumes internal clocks between ROM fetches. The DSP keeps
     // reading the same ROM while the host writes and reads back DRAM.
