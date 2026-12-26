@@ -1,7 +1,7 @@
 ---
 system: dc
 component: "AICA slots"
-question: "What is the exact arithmetic of the amplitude envelope, the filter envelope, the low-pass filter and the ADPCM decoder?"
+question: "Which envelope steps, filter coefficients and ADPCM saturation points can be confirmed on the console?"
 impact: high
 impact_note: "every sound a title plays"
 filed_from: "[hardware research](../research/dc/README.md)"
@@ -9,8 +9,8 @@ filed_from: "[hardware research](../research/dc/README.md)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5252 — AICA: envelope, filter and ADPCM arithmetic
 
-- **Question** — The envelope rate tables and step rule, the decay-level comparison, the filter envelope's interpolation between its five levels, the filter's fixed-point form and resonance, the ADPCM step table and clamp rules, the loop behaviour of the long-stream mode, and the low-frequency oscillator waveforms and depths.
+- **Question** — What are the initial attenuation, rate scaling at negative octaves, attack shape, filter sweep time, feedback precision and order of ADPCM saturation? Loop state is tracked in U-5254 and modulation in U-5257.
 - **Why it matters** — The plan (decision D10) makes the chip exact per sample.
-- **What the references say** — The system architecture document gives the registers, the envelope times by rate, the oscillator frequencies, and the ADPCM decoder with its formula, factors and limits (*official*, high). It does not say how the decoder rounds, and gives no arithmetic for the envelopes and the filter.
-- **How it could be settled** — A research agent describing the reference's arithmetic in our own words (plan ticket R-04); recordings from a console against synthetic samples.
-- **Current implementation choice** — The ADPCM decoder follows the document, drops the fraction of each division and limits the value to 16 bits (`crates/top-aica/src/play.rs`). The envelopes (`crates/top-aica/src/envelope.rs`) move at the speed that gives the documented times, spread evenly over the samples; the tables follow a rule of powers of two and quarters, so the chip probably steps in a pattern of samples, and its nominal times would be 7 % longer. The attack takes a sixteenth of the level away in each step, from `3FF`, like the SCSP; that comes within a twentieth of the documented times. With the loop start link the attack waits for the loop start even at full volume. The filter and the oscillator do not exist yet.
+- **What the references say** — [R-04](../research/dc/aica.md#slot-timing-and-yamaha-adpcm) gives the decoder, [envelopes](../research/dc/aica.md#envelopes) and [filter response](../research/dc/aica.md#filter). Sega's nominal filter times (`official`) are about half Flycast's. The comparison uses Flycast's exponential attack and two-pole filter (`single-source`). Flycast and MAME both truncate a positive ADPCM magnitude and cap it before applying the sign, then saturate the predictor. WashingtonDC lacks these limits.
+- **How it could be settled** — Record the slot monitor over a constant tone with and without loop link, sweep negative octaves, then record isolated impulses at fixed cutoff and several resonances. Decode a run of large positive nibbles followed by a large negative one to expose the intermediate cap.
+- **Current implementation choice** — [Playback](../../crates/top-aica/src/play.rs) limits only the final predictor. [Envelopes](../../crates/top-aica/src/envelope.rs) start amplitude at `3FF`, remove a sixteenth plus one per attack step and move cutoff at nominal speeds. The mixer advances the cutoff envelope without filtering the signal.
