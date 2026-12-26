@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The row of a Magnavox Odyssey in the manifest of a movie, and the console
-//! built from it (ADR-0042 §2.4, "The manifest is also the recipe").
+//! Starting a Magnavox Odyssey from a built-in card or the manifest of a
+//! movie (ADR-0042 §2.4, "The manifest is also the recipe").
 //!
 //! | Part | Content |
 //! | --- | --- |
@@ -18,7 +18,10 @@ use top_core::odyssey::{
     Config, FillProfile, LinkSet, PowerOn, PowerOnError, card_bytes, card_digest, card_from_bytes,
 };
 use top_host_api::entry_binds;
-use top_session::{OdysseySession, odyssey::odyssey_select};
+use top_session::{
+    OdysseySession,
+    odyssey::{ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY, odyssey_select},
+};
 use top_workbench::{
     BenchMovie, Console as Row, DigestScheme, Manifest, Medium, ReplayLaw, SeatManifest,
 };
@@ -53,6 +56,28 @@ pub fn content(card: Card) -> ContentId {
 #[must_use]
 pub fn card_key(card: Card) -> String {
     content_key::odyssey_card(card_digest(&card.links()))
+}
+
+/// Prepare a built-in card, including the rifle if its wiring supplies power.
+/// The board and vertical hold can be set for one card or for all of them.
+/// A movie carries its own settings and accessory choice instead.
+#[must_use]
+pub fn for_card(card: Card, settings: &crate::config::Config) -> Console {
+    let links = card.links();
+    let mut console = Console {
+        rifle: links.powers_rifle(),
+        links,
+        ..Console::default()
+    };
+    let own = settings.game_options.get(&card_key(card));
+    for option in [ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY] {
+        let value = own.and_then(|game| game.get(option));
+        if let Some(value) = value.or_else(|| settings.options.get(option)) {
+            // A value this build does not know leaves the default.
+            odyssey_select(&mut console, option, value);
+        }
+    }
+    console
 }
 
 /// Names in the manifest. They are part of the movie format.
@@ -191,6 +216,31 @@ mod tests {
     use top_core::odyssey::{BoardRun, Card, VerticalLock};
 
     use super::*;
+
+    #[test]
+    fn odyssey_card_wiring_selects_the_rifle_independently_of_board_settings() {
+        let mut settings = crate::config::Config::default();
+        settings
+            .options
+            .insert(ODYSSEY_RUN_KEY.into(), "bk12".into());
+        let own = settings
+            .game_options
+            .entry(card_key(Card::Card9))
+            .or_default();
+        own.insert(ODYSSEY_RUN_KEY.into(), "blak-1".into());
+        own.insert(ODYSSEY_VERTICAL_KEY.into(), "free".into());
+        for card in Card::ALL {
+            let console = for_card(card, &settings);
+            assert_eq!(console.links, card.links());
+            assert_eq!(console.rifle, matches!(card.number(), 9 | 10));
+            let expected = if card == Card::Card9 {
+                (BoardRun::Blak1972Run1, VerticalLock::Free)
+            } else {
+                (BoardRun::Bk12, VerticalLock::Locked)
+            };
+            assert_eq!((console.run, console.lock), expected);
+        }
+    }
 
     /// The text is on players' disks: the digest was computed by a separate
     /// program (ADR-0066 rule K2).

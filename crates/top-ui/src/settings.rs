@@ -1816,6 +1816,10 @@ impl OpenSettings {
                     ui.label(text::help(note));
                     ui.add_space(space::XS);
                 }
+                if system == System::Odyssey {
+                    ui.label(text::help(t!("settings-odyssey-controls")));
+                    ui.add_space(space::XS);
+                }
                 self.controls_page(ui, model, edits, changes);
             }
             SettingsTab::Video => {

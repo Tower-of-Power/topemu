@@ -1325,6 +1325,109 @@ fn the_titles_of_the_build_are_listed_from_the_start() {
     assert!(app.shell.library.tv_game(file).is_some());
 }
 
+/// Exercise the real startup catalogue and the system filter, without
+/// injecting test entries or adding a folder.
+#[test]
+fn odyssey_library_lists_and_starts_all_twelve_cards_without_files() {
+    use top_content::{Family, Locator};
+    use top_runtime::launch::odyssey::{Card, card_key};
+    use top_ui::game_list::{System, ViewMode};
+
+    let scratch = Scratch::new("odyssey-card-list");
+    let mut app = desktop_as_started(&scratch.0.join("config"), SdlInput::default());
+    assert!(app.config.settings.content_paths.is_empty());
+    app.shell.library.view.mode = ViewMode::Table;
+    app.shell.library.view.system = System::Odyssey;
+    pass(&mut app, Vec::new());
+    let shown = app.shell.library.visible_games();
+    assert!(!shown.is_empty());
+    for &id in shown {
+        let row = app.shell.library.tv_game(id).unwrap();
+        assert_eq!(row.catalogue_system, System::Odyssey);
+    }
+
+    let cards: Vec<_> = app
+        .library
+        .built_in()
+        .iter()
+        .filter(|(_, entry)| entry.system() == Some(System::Odyssey))
+        .cloned()
+        .collect();
+    assert_eq!(cards.len(), Card::ALL.len());
+    for (card, (id, entry)) in Card::ALL.into_iter().zip(cards) {
+        let number = card.number();
+        assert_eq!(entry.id.as_str(), format!("odyssey/card-{number}"));
+        let row = app.shell.library.tv_game(id).unwrap();
+        assert!(row.details.built_in && row.details.file.is_none());
+        assert!(row.sha1.is_none() && row.size_bytes.is_none());
+        assert_eq!(row.catalogue_system, System::Odyssey);
+        let title = app.bridge.locale().t(&format!("game-odyssey-card-{number}"));
+        let notes = app.bridge.locale().t(&format!("game-odyssey-notes-{number}"));
+        assert_eq!(row.title, title);
+        assert_eq!(row.details.box_contents.as_deref(), Some(notes.as_str()));
+        let locator = app.library.locator_of(id).unwrap();
+        assert_eq!(locator, Locator::BuiltIn(entry.id));
+        app.open_source(locator).unwrap();
+        let running = game(&mut app);
+        assert_eq!(running.family, Family::Odyssey);
+        assert_eq!(running.title, title);
+        assert_eq!(running.key, card_key(card));
+        assert!(running.locator.file().is_none());
+        command(&mut running.core, Command::Pause);
+        command(&mut running.core, Command::RunField);
+        let ports = running.core.runtime.status().ports;
+        assert_eq!(
+            ports.levels(top_host_api::DevicePath::port(2)).is_some(),
+            matches!(number, 9 | 10)
+        );
+        app.close().unwrap();
+    }
+}
+
+#[test]
+fn odyssey_overlay_and_language_changes_leave_the_card_state_alone() {
+    use top_runtime::launch::odyssey::{Card, card_key};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("odyssey-sheet");
+    let mut app = desktop_as_started(&scratch.0.join("config"), SdlInput::default());
+    let mut cards = app
+        .library
+        .built_in()
+        .iter()
+        .filter(|(_, entry)| entry.system() == Some(System::Odyssey));
+    let (first, card) = cards.next().unwrap().clone();
+    let second = cards.next().unwrap().1.id;
+    app.open_source(card.id).unwrap();
+    let before = settle(&mut app);
+    let id = game(&mut app).id;
+    let file = write_test_sheet(&scratch.0);
+    app.choose_overlay(&card.key, 0, &file);
+    app.present_screen_overlays();
+    assert!(app.presenter.sheets[0].is_some());
+    for language in top_i18n::installed() {
+        app.set_language(top_i18n::LanguageSetting::from_config(language.tag));
+        let locale = app.bridge.locale();
+        let title = locale.t(card.name);
+        assert_eq!(app.shell.library.tv_game(first).unwrap().title, title);
+        let knobs = app.console_rows();
+        assert_eq!(knobs[0].name, locale.t("control-odyssey-console-speed"));
+        assert_eq!(knobs[1].name, locale.t("control-odyssey-console-center"));
+        assert_eq!(game(&mut app).title, title);
+        assert_eq!(game(&mut app).key, card_key(Card::Card1));
+        assert_kept(&mut app, id, &before);
+    }
+    app.close().unwrap();
+    app.open_source(second).unwrap();
+    app.present_screen_overlays();
+    assert!(app.presenter.sheets[0].is_none());
+    app.close().unwrap();
+    app.open_source(card.id).unwrap();
+    app.present_screen_overlays();
+    assert!(app.presenter.sheets[0].is_some());
+    app.close().unwrap();
+}
+
 /// ADR-0066 step 5: the cards of the Odyssey start from the library with no
 /// folder of games. Each keeps its own states and refuses those of another.
 #[test]

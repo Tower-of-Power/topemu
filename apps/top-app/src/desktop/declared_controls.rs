@@ -152,9 +152,23 @@ impl Section {
         self.device().controls.is_some() || self.device().keys.is_some()
     }
 
-    /// A port of the console, which a player has.
+    /// A dedicated light probe uses the pointer. Its rows can be rebound,
+    /// but the accessory jack is not another player to assign or swap.
     fn seat(&self) -> bool {
         is_port(self.port.path)
+            && !(self.port.devices.len() == 1
+                && self.device().controls.is_some_and(has_light_probe))
+    }
+
+    fn title(&self) -> String {
+        match self.device().controls.map(|controls| controls.key) {
+            Some("odyssey-control") => {
+                t!("controls-player-title", number = self.port.path.port + 1)
+            }
+            Some("odyssey-console") => t!("settings-console-heading"),
+            Some("odyssey-rifle") => t!("settings-odyssey-accessory"),
+            _ => self.port.label.into(),
+        }
     }
 }
 
@@ -1153,7 +1167,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     keys.push(key_section);
                 }
                 PortBindings {
-                    title: section.port.label.into(),
+                    title: section.title(),
                     device: port_keys.get(index).map(ToString::to_string),
                     rows,
                 }

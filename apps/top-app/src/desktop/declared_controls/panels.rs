@@ -290,14 +290,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut input = self.input.clone();
         let (sticks, triggers) = (input.raw_sticks(), input.raw_triggers());
         let rows = stored(&self.config.settings, scope.game.as_deref());
-        let name = control_name(open.controls, control);
         let recorded = open.calibration.as_ref().map(|(stick, _)| *stick);
         Some(AdjustPass {
             name: top_i18n::with_locale(self.bridge.locale(), || {
                 t!(
                     "controls-row-name",
-                    action = name,
-                    port = section.port.label.to_lowercase()
+                    action = control_name(open.controls, control),
+                    port = section.title().to_lowercase()
                 )
             }),
             kind: control.kind,
