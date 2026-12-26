@@ -33,7 +33,7 @@ pub(crate) const SPEECH_SCHEMA: Schema<Sp0256> = Schema {
 /// Joins the launch identity only when the Intellivoice is attached, keeping
 /// launches without it unchanged.
 pub(crate) const VOICE_WIRING: &[u8] =
-    b"Intellivoice; SP0256-012 at 3.12 MHz, 312 clocks per sample, SPB640 FIFO, output step 64, revision 1";
+    b"Intellivoice; SP0256-012 at 3.12 MHz, 312 clocks per sample, SPB640 FIFO, output step 64, revision 2";
 
 /// Output amplitude per SP0256 converter step (U-4306). The full swing
 /// (`-128..=127`) is `-8192..=8128`, well within `LEVEL_LIMIT`.
@@ -182,14 +182,17 @@ impl Voice {
             .write(&mut self.scalars.speech, address, data)
     }
 
-    /// Advances the speech processor if a 10 kHz sample boundary fell at or
-    /// before `tick`.
-    pub(crate) fn advance_to(&mut self, tick: u64) {
-        if tick >= self.next_sample {
-            let VoiceScalars { module, speech } = &mut self.scalars;
-            module.level = module.board.sample(speech, &self.rom);
-            self.next_sample = next_sample_after(tick);
+    /// Advance one machine cycle. Return the end tick and level of the
+    /// preceding hold if the speech clock crossed a sample boundary.
+    pub(crate) fn advance_to(&mut self, tick: u64) -> Option<(u64, i32)> {
+        if tick < self.next_sample {
+            return None;
         }
+        let previous = (self.next_sample, self.output_delta());
+        let VoiceScalars { module, speech } = &mut self.scalars;
+        module.level = module.board.sample(speech, &self.rom);
+        self.next_sample = next_sample_after(tick);
+        Some(previous)
     }
 }
 

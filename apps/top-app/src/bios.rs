@@ -568,6 +568,9 @@ pub(crate) struct Settings {
     pub page: BiosPage,
     default_folder: PathBuf,
     ngcd_status: Option<NgcdStatus>,
+    /// Keep a refused selection separate from the configured image. Switching
+    /// language must not depend on the rejected file still being there.
+    pcfx_rejection: Option<(String, crate::load_error::LaunchMessage)>,
     send: Sender<Choice>,
     receive: Receiver<Choice>,
     pending: Option<Picker>,
@@ -581,6 +584,7 @@ impl Settings {
             page,
             default_folder,
             ngcd_status: None,
+            pcfx_rejection: None,
             send,
             receive,
             pending: None,
@@ -589,19 +593,48 @@ impl Settings {
 
     pub fn refresh(&mut self, config: &Config, default_folder: PathBuf) {
         self.default_folder = default_folder;
+        self.rescan(config);
+    }
+
+    fn rescan(&mut self, config: &Config) {
         self.ngcd_status = None;
+        self.pcfx_rejection = None;
         self.page = snapshot(config, &self.default_folder);
     }
 
-    /// Re-evaluate the ordinary firmware slots while keeping the other systems' rows.
-    pub(crate) fn refresh_slots(&mut self, config: &Config) {
-        let cached = self.page.rows.split_off(Slot::ALL.len());
-        self.page = page_with_sms_rows(config, &self.default_folder, cached);
+    pub(crate) fn refresh_channelf(&mut self, config: &Config) {
+        let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
+        let folder = Folder::scan(directory).unwrap_or_default();
+        self.replace_rows(slot_rows(
+            config,
+            &folder,
+            &top_content::firmware::channelf::SLOTS,
+        ));
     }
 
     pub(crate) fn refresh_tdo(&mut self, config: &Config) {
         let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
-        for row in tdo::bios_rows(config, directory) {
+        self.replace_rows(tdo::bios_rows(config, directory));
+    }
+
+    pub(crate) fn refresh_pcfx(&mut self, config: &Config) {
+        let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
+        self.replace_rows(pcfx::bios_rows(config, directory));
+        self.localize_pcfx_rejection();
+    }
+
+    fn localize_pcfx_rejection(&mut self) {
+        if let Some((file, reason)) = &self.pcfx_rejection {
+            self.page.note = Some(top_i18n::t!(
+                "pcfx-bios-rejected",
+                file = file.as_str(),
+                reason = reason.text(&top_i18n::active())
+            ));
+        }
+    }
+
+    fn replace_rows(&mut self, rows: impl IntoIterator<Item = BiosRow>) {
+        for row in rows {
             if let Some(existing) = self
                 .page
                 .rows
@@ -651,10 +684,7 @@ impl Settings {
                 let choice = toml::Table::from_iter([("builtin".into(), true.into())]);
                 self.store(config, Slot::Tmss.key(), Some(choice.into()))?;
             }
-            BiosEdit::Rescan => {
-                self.ngcd_status = None;
-                self.page = snapshot(&config.settings, &self.default_folder);
-            }
+            BiosEdit::Rescan => self.rescan(&config.settings),
             BiosEdit::BrowseFile(key) => {
                 self.pending = slot(key)
                     .map(Picker::Slot)
@@ -722,12 +752,16 @@ impl Settings {
         Ok(())
     }
 
-    pub fn poll(&mut self, config: &mut ConfigFile) -> io::Result<bool> {
+    pub fn poll(
+        &mut self,
+        config: &mut ConfigFile,
+        locale: &top_i18n::LocaleSnapshot,
+    ) -> io::Result<bool> {
         let Ok((picker, choice)) = self.receive.try_recv() else {
             return Ok(false);
         };
         if let Some(path) = choice? {
-            self.choose(config, picker, &path)?;
+            top_i18n::with_locale(locale, || self.choose(config, picker, &path))?;
         }
         Ok(true)
     }
@@ -759,7 +793,14 @@ impl Settings {
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
             Picker::Tdo(slot) => slot.inspect(path),
             Picker::Jag(slot) => slot.inspect(path),
-            Picker::Pcfx(board) => pcfx::inspect(path, board),
+            Picker::Pcfx(board) => {
+                if let Err(reason) = pcfx::inspect(path, board) {
+                    self.pcfx_rejection = Some((images::label(path), reason));
+                    self.localize_pcfx_rejection();
+                    return Ok(());
+                }
+                Ok(())
+            }
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
             Picker::GameBoy(role) => gb::inspect_bios(role, path),
@@ -775,6 +816,7 @@ impl Settings {
         match value {
             Ok(value) => self.store(config, key, Some(value.into())),
             Err(error) => {
+                self.pcfx_rejection = None;
                 self.page.note = Some(format!("Could not use {}. {error}", path.display()));
                 Ok(())
             }
@@ -808,8 +850,7 @@ impl Settings {
             || jag::Slot::from_key(key).is_some()
             || pcfx_board(key).is_some()
         {
-            self.ngcd_status = None;
-            self.page = snapshot(&config.settings, &self.default_folder);
+            self.rescan(&config.settings);
         } else if let Some(slot) = PacSlot::from_key(key) {
             let folder =
                 Folder::scan(path(&config.settings, FOLDER).unwrap_or(&self.default_folder))
@@ -825,7 +866,9 @@ impl Settings {
                 *row = sms_row(board, &config.settings, &self.default_folder);
             }
         } else {
-            self.refresh_slots(&config.settings);
+            self.pcfx_rejection = None;
+            let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
+            self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
         saved
     }
@@ -1137,6 +1180,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Intellivision graphics ROM",
             "Needed to run games on every Intellivision model.",
         ),
+        Slot::IntvSpeech => (
+            "Intellivoice speech ROM",
+            "The 2,048-byte ROM inside the SP0256-012 speech processor.",
+        ),
         Slot::PsxJapan => (
             "PlayStation BIOS · Japan",
             "Needed to run Japanese PlayStation discs.",
@@ -1238,7 +1285,6 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page
 }
 
-#[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
 fn page_with_sms_rows(
     config: &Config,
     default_folder: &Path,
@@ -1252,13 +1298,32 @@ fn page_with_sms_rows(
             Some(format!("Could not scan the BIOS folder. {error}")),
         ),
     };
+    let mut rows = slot_rows(config, &folder, Slot::ALL);
+    // Keep the remaining rows intact when editing an ordinary firmware slot.
+    rows.extend(sms_rows);
+    if !rows.iter().any(|row| PacSlot::from_key(row.key).is_some()) {
+        rows.extend(PacSlot::ALL.map(|slot| slot.row(config, &folder)));
+    }
+    BiosPage {
+        folder: dir.display().to_string(),
+        folder_overridden: path(config, FOLDER).is_some(),
+        note: folder_error,
+        rows,
+        images: CD_REGIONS
+            .map(|region| cd_images(config, &folder, region))
+            .into(),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
+fn slot_rows(config: &Config, folder: &Folder, slots: &[Slot]) -> Vec<BiosRow> {
     let channel_f = top_runtime::family::channelf::model(
         config
             .options
             .get(top_runtime::family::channelf::MODEL_KEY)
             .map(String::as_str),
     );
-    let mut rows: Vec<_> = Slot::ALL
+    slots
         .iter()
         .copied()
         .map(|slot| {
@@ -1279,6 +1344,7 @@ fn page_with_sms_rows(
                 Slot::A8XegsCombined => {
                     Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-combined"))
                 }
+                Slot::IntvSpeech => Cow::Owned(top_i18n::t!("settings-bios-detail-intv-speech")),
                 _ => Cow::Borrowed(detail),
             };
             let key = slot.key();
@@ -1313,7 +1379,7 @@ fn page_with_sms_rows(
                     None
                 }
                 None if slot == Slot::ChannelfFirst => {
-                    top_content::firmware::channelf::detected(&folder, channel_f, slot)
+                    top_content::firmware::channelf::detected(folder, channel_f, slot)
                 }
                 None => folder.detected(slot),
             };
@@ -1395,21 +1461,7 @@ fn page_with_sms_rows(
             }
             row
         })
-        .collect();
-    // Keep the remaining rows intact when editing an ordinary firmware slot.
-    rows.extend(sms_rows);
-    if !rows.iter().any(|row| PacSlot::from_key(row.key).is_some()) {
-        rows.extend(PacSlot::ALL.map(|slot| slot.row(config, &folder)));
-    }
-    BiosPage {
-        folder: dir.display().to_string(),
-        folder_overridden: path(config, FOLDER).is_some(),
-        note: folder_error,
-        rows,
-        images: CD_REGIONS
-            .map(|region| cd_images(config, &folder, region))
-            .into(),
-    }
+        .collect()
 }
 
 fn sms_row(board: SmsBoard, config: &Config, default_folder: &Path) -> BiosRow {
@@ -1448,6 +1500,77 @@ pub(crate) fn diagnostic_open_tmss() -> crate::diagnostic_log::Firmware {
 mod tests {
     use super::*;
     use crate::{launch, load_error::tests::synthetic_cartridge};
+
+    #[test]
+    fn channelf_slot_refresh_localizes_both_chips_and_preserves_other_notes() {
+        let scratch = launch::tests::Scratch::new("channelf-slot-refresh");
+        let config = Config::default();
+        let mut settings = Settings::new(&config, scratch.0.clone());
+        settings.page.note = Some("Other firmware selection".into());
+        for tag in ["de", "ja"] {
+            let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+            let () = top_i18n::with_locale(&locale, || settings.refresh_channelf(&config));
+            for (slot, message) in [
+                (Slot::ChannelfFirst, "settings-bios-detail-channelf-1"),
+                (Slot::ChannelfSecond, "settings-bios-detail-channelf-2"),
+            ] {
+                let row = settings
+                    .page
+                    .rows
+                    .iter()
+                    .find(|row| row.key == slot.key())
+                    .unwrap();
+                assert_eq!(row.detail, locale.format(message, None));
+            }
+            assert_eq!(
+                settings.page.note.as_deref(),
+                Some("Other firmware selection")
+            );
+        }
+    }
+
+    #[test]
+    fn pcfx_picker_localizes_rejections_and_keeps_each_override() {
+        let scratch = launch::tests::Scratch::new("pcfx-picker");
+        let mut config = ConfigFile::open(scratch.0.join("config.toml")).unwrap();
+        let file = scratch.0.join("short.rom");
+        let slots = [
+            (pcfx::BIOS, "console.rom", "pcfx-bios-size"),
+            (pcfx::FXGA_BIOS, "card.rom", "pcfx-fxga-size"),
+        ];
+        for (key, previous, _) in slots {
+            set_path(&mut config.settings, key, Some(previous));
+        }
+        let mut settings = Settings::new(&config.settings, scratch.0.join("BIOS"));
+        let locale = top_i18n::LocaleSnapshot::for_tag("ja");
+        let german = top_i18n::LocaleSnapshot::for_tag("de");
+        for (key, previous, message) in slots {
+            fs::write(&file, [0; 16]).unwrap();
+            assert!(bios_row_belongs_to(top_ui::game_list::System::Pcfx, key));
+            settings
+                .edit(BiosEdit::BrowseFile(key), &mut config)
+                .unwrap();
+            let picker = settings.pending.take().unwrap();
+            settings
+                .send
+                .send((picker, Ok(Some(file.clone()))))
+                .unwrap();
+            assert!(settings.poll(&mut config, &locale).unwrap());
+            let mut args = top_i18n::FluentArgs::new();
+            args.set("bytes", "16");
+            let reason = locale.format(message, Some(&args));
+            let note = settings.page.note.as_ref().unwrap();
+            assert!(note.contains("short.rom") && note.contains(&reason));
+            fs::write(&file, [0; 32]).unwrap();
+            let () = top_i18n::with_locale(&german, || settings.refresh_pcfx(&config.settings));
+            let reason = german.format(message, Some(&args));
+            let note = settings.page.note.as_ref().unwrap();
+            assert!(note.contains("short.rom") && note.contains(&reason));
+            assert_eq!(path(&config.settings, key), Some(Path::new(previous)));
+            settings.edit(BiosEdit::Rescan, &mut config).unwrap();
+            assert!(settings.pcfx_rejection.is_none());
+        }
+    }
 
     #[test]
     fn sms_bios_lookup_prefers_the_explicit_file_and_names_it_on_failure() {

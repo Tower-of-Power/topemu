@@ -12,12 +12,13 @@ use top_systems::{
 #[test]
 fn changer_identity_pad_and_cross_family_state_rejection() {
     let game = REGISTRY.game("sfzch").unwrap();
+    assert_eq!(game.driver.epoch, 2);
     let regions = blank_regions(game.set);
     let boot = || CpsChanger::from_game(game, &regions, INSTANCE).unwrap();
     let mut system = boot();
     assert_eq!(
         u128::from_be_bytes(system.changer_fingerprint()),
-        0xe68b_b989_f6ec_c8bc_5991_777b_7cc3_9782
+        0x0049_4f19_a7ad_8a66_fc9a_8a9b_4de4_c6f3
     );
     let pads = [
         Pad {

@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Desktop, Pending, input};
+use super::{Desktop, Pending, Running, input};
 use std::{io, path::PathBuf};
 use top_runtime::Command;
 use top_session::{PcfxSaveStore, pcfx_backup_filename};
-use top_ui::game_list::GameId;
+use top_ui::{game_list::GameId, shell::DiscKind};
 
 /// The game, whether to export, whether it is the PC-FX card, and the file.
 pub(super) type Choice = (GameId, bool, bool, io::Result<Option<PathBuf>>);
+
+fn has_pcfx_card(game: &Running) -> bool {
+    game.cd
+        .as_ref()
+        .is_some_and(|cd| cd.reading.kind == DiscKind::PcFx { fxbmp: true })
+}
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn choose_bram(
@@ -38,7 +44,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 |media| media.bios.region.bram_filename().into(),
             );
-            if crate::launch::pcfx::game_key(&game.key) {
+            if game.family == top_content::Family::Pcfx {
                 let name = pcfx_backup_filename(PcfxSaveStore::Internal);
                 top_platform_sdl::choose_export(window, name, "bkp", finished)
             } else if crate::launch::tdo::game_key(&game.key) {
@@ -53,11 +59,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Ask where to write a copy of the fitted FX-BMP card.
     pub(super) fn choose_pcfx_card(&mut self, window: &top_platform_sdl::Window) -> io::Result<()> {
-        let Some(game) = self
-            .game
-            .as_ref()
-            .filter(|game| crate::launch::pcfx::game_key(&game.key))
-        else {
+        let Some(game) = self.game.as_ref().filter(|game| has_pcfx_card(game)) else {
             return Ok(());
         };
         let id = game.id;
@@ -72,13 +74,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(game) = self
             .game
             .as_mut()
-            .filter(|game| game.id == id && crate::launch::pcfx::game_key(&game.key))
+            .filter(|game| game.id == id && has_pcfx_card(game))
         else {
             return Ok(());
         };
-        refuse_live_backup(&path, &game.files.save)?;
+        refuse_live_backup(&path, &game.files.save, self.bridge.locale())?;
         let tag = game.core.send(Command::ExportPcfxCard)?;
-        game.pending.insert(tag, Pending::ExportBram(path));
+        game.pending
+            .insert(tag, Pending::ExportPcfx(path, PcfxSaveStore::FxBmp));
         Ok(())
     }
 
@@ -105,12 +108,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     top_i18n::t!("tdo-nvram-export-profile"),
                 ));
             }
-            if crate::launch::pcfx::game_key(&game.key) {
-                refuse_live_backup(&path, &game.files.save)?;
+            if game.family == top_content::Family::Pcfx {
+                refuse_live_backup(&path, &game.files.save, self.bridge.locale())?;
             }
             let tag = game.core.send(Command::ExportCdBram)?;
             let pending = if tdo {
                 Pending::ExportTdoNvram(path)
+            } else if game.family == top_content::Family::Pcfx {
+                Pending::ExportPcfx(path, PcfxSaveStore::Internal)
             } else {
                 Pending::ExportBram(path)
             };
@@ -125,14 +130,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 }
 
 /// An export never replaces either live PC-FX store.
-fn refuse_live_backup(path: &std::path::Path, internal: &std::path::Path) -> io::Result<()> {
+fn refuse_live_backup(
+    path: &std::path::Path,
+    internal: &std::path::Path,
+    locale: &top_i18n::LocaleSnapshot,
+) -> io::Result<()> {
     if PcfxSaveStore::ALL
         .into_iter()
         .any(|store| same_destination(path, &internal.with_file_name(pcfx_backup_filename(store))))
     {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            top_i18n::t!("pcfx-export-live"),
+            top_i18n::t!(locale => "pcfx-export-live"),
         ));
     }
     Ok(())

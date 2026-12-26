@@ -121,24 +121,39 @@ Interrupts: Holly presents three encoded levels to the SH-4's IRL pins. A normal
 
 ## AICA
 
+[AICA sound and ARM7DI interface](aica.md) (R-04, #2869) compares the
+register tables with pinned sources and specifies a frame of sound,
+including the mixer and DSP. Its source review and confidence levels
+apply to that follow-up, separately from the original survey above.
+
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | Yamaha AICA: 64 channels, each 16-bit PCM, 8-bit PCM or 4-bit Yamaha ADPCM (also a long-stream ADPCM mode), with loop, pitch (octave and 10-bit fraction), a four-phase envelope, a low-pass filter envelope, LFO for pitch and amplitude, pan and two send levels; output at 44 100 Hz. | R6 | `official` |
 | A DSP with a 128-step microprogram, coefficient and address tables, 16 mix inputs and 16 effect outputs, working on a ring buffer in wave memory. It descends from the Saturn sound chip's DSP with differences in the tables. | R6 | `official` for the sizes; the descent `recalled` |
 | Sound processor: an ARM7DI core (`ARMv3` instruction set: no Thumb, no long multiply; 32-bit address space; little-endian here) with 2 MiB of wave memory as its whole address space plus the AICA registers at 0x00800000 of its own map. Held in reset by a register bit the SH-4 controls. | R6, R7 | `consensus`; the core variant is `official` in R7 |
-| Clock: the audio master clock is 33.8688 MHz (768 x 44 100 Hz). The ARM clock derived from it is not stated in the documents read. | R6, R10 | 33.8688 MHz `consensus`; ARM rate `unknown`, U-5250 |
-| Three timers, interrupt registers for the ARM (level-encoded FIQ with a cause code) and for the SH-4 (the external interrupt above), the CD-DA input mix from the GD-ROM drive (digital), and the MIDI pins. | R6 | `official` |
+| The 33.8688 MHz input gives 768 periods per output sample. The ARM comparison budget is 512 cycles per sample. | [R-04 clocks](aica.md#arm-clock-and-address-decode) | Input `official`, ARM budget `single-source (F)`, physical rate `unknown` (U-5250) |
+| Three timers, independent ARM and SH-4 interrupts, digital CD-DA input and MIDI pins. The ARM takes FIQ and reads a three-bit level. | R6, [R-04 interrupts](aica.md#interrupt-service) | `official` for registers, `consensus` for FIQ |
 | Real-time clock: a 32-bit seconds counter (two 16-bit halves and a write-enable register) at 0x00710000, battery-backed, counting from 1950-01-01. | R9 | `consensus` |
 
-`top-arm` today holds the ARM7TDMI-S (`ARMv4T`) and the `armv3` module of the 3DO's ARM60 (big-endian). The ARM7DI is `ARMv3` and little-endian, the same shape as the little-endian `ARMv3` variant that module already reserves for another user. So the sound processor is a variant of the existing `armv3` module, not a new core. To check when implementing: the ARM7DI has the debug and ICE extensions (D, I) that no program can see; data-abort and address-exception behaviour on this board (no MMU, nothing aborts) is unknown U-5251.
+The [ARM7DI configuration](../../../crates/top-arm/src/arm7di.rs) uses
+the little-endian ARMv3 core. Its 32-bit configuration excludes 26-bit
+address exceptions. Whether the board asserts abort on an out-of-range
+access remains open (U-5251).
 
 ## GD-ROM
+
+**R-05 (#2880).** The [drive specification](../../../crates/top-gdrom/src/lib.rs)
+supersedes the original survey below for command behaviour. It checks
+Sega's SPI manual against Flycast, MAME and WashingtonDC at the revisions
+listed there. See the [ATA task file](../../../crates/top-gdrom/src/regs.rs)
+and [packet and reply layouts](../../../crates/top-gdrom/src/packet.rs).
 
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | A GD-ROM has three areas: a single-density area readable by any CD drive (session 1: one data track with a warning, one audio track), a security ring, and a high-density area that starts at logical block 45 000 (frame address 45 150) and holds about 1 GB (up to 549 150 frames). The high-density area has its own table of contents: track 3 is data, further tracks are data or CD-DA, the last track is data. | R5, R9, R10 | `consensus` |
 | The boot sector ("IP.BIN") is the first 16 sectors of the first high-density data track: a header with hardware and maker identifiers, product number and version, area symbols (J, U, E), peripheral support flags, the boot file name, followed by the licence screen code and bootstrap. | R5, R9 | `consensus` |
-| The drive is an ATA packet device with its own 12-byte packet set (Sega Packet Interface): test unit, request status, request mode, set mode, request error, get TOC (selecting the single- or high-density area), request session, open tray, play, seek, scan, read (by frame address or MSF, with sector-type and header / subheader / data / error-field selection), read with pre-seek, get subcode. A further vendor command pair is used by the boot ROM's disc check. | R5 | `official`; the check commands are `unknown`, U-5260 |
+| The drive is an ATA packet device with its own 12-byte packet set (Sega Packet Interface): test unit, request status, request mode, set mode, request error, get TOC (selecting the single- or high-density area), request session, open tray, play, seek, scan, read (by frame address or MSF, with sector-type and header / subheader / data / error-field selection), read with pre-seek, get subcode. | R5 pp. 39–75 | `official` |
+| The boot ROM issues `70` and `71` for the disc check. | [Boot ROM 1.01d observation](../../unknowns/U-5260-dc-gdrom-disc-check-packets.md) | `single-source` for this revision, hardware payload `unknown` |
 | Data moves by PIO through the data register or by G1 DMA into main memory; the drive raises the external interrupt. Constant angular velocity, nominally 12x at the edge. Seek and spin-up times are not documented. | R5, R10 | `consensus`; timing `unknown`, U-5261 |
 | CD-DA is delivered digitally to the AICA. | R6 | `recalled` |
 | MIL-CD: a multi-session CD-ROM XA disc whose second session holds a data track with a boot sector; consoles made before the last boot ROM revisions boot it, descrambling the boot file from a documented pseudo-random block permutation. It is the format homebrew uses. | R9, R10 | `consensus` |
@@ -234,7 +249,7 @@ Each has an unknown file in U-5200..U-5299 unless the item says otherwise.
 5. Render time: how long a render takes, which decides when the end-of-render interrupts arrive (U-5228).
 6. The ARM7DI clock and the instruction timing as seen through the AICA (U-5250).
 7. AICA envelope and filter curves and the ADPCM step rule beyond the register description (U-5252).
-8. The disc check command pair (U-5260), drive timing (U-5261), the status, mode and error reply blocks (U-5262).
+8. Disc-check flags and reply variability (U-5260), drive timing (U-5261), identity and session replies (U-5262), unit attention and refusals (U-5263), PIO block boundaries (U-5264) and Mode 2 padding (U-5265).
 9. Whether a protocol-level Visual Memory is indistinguishable from the docked unit (U-5270); Maple frame timing and V-blank overrun (U-5271); the special controllers' condition formats (U-5272).
 10. The exact ratio of the clock generator that makes the processor clock (U-5280).
 11. The hashes of the boot ROM revisions other than 1.01d (U-5281); the flash factory partition fields beyond region, language and broadcast (U-5282); the extent of the area images and unmapped reads (U-5283).

@@ -12,6 +12,10 @@ settings-bios-slot-intv-exec-sears = Sears 版エグゼクティブ ROM
 settings-bios-slot-intv-exec-2 = Intellivision II エグゼクティブ ROM
 # Context: BIOS page and launch-failure text: name of the ROM that holds the Intellivision's letters and shapes. Room: ~40 characters.
 settings-bios-slot-intv-grom = Intellivision グラフィック ROM
+# Context: BIOS page and launch error, resident speech ROM of the optional Intellivoice. Room for about 40 characters.
+settings-bios-slot-intv-speech = Intellivoice 音声 ROM
+# Context: BIOS page, description of the speech image. Room for one line.
+settings-bios-detail-intv-speech = 音声プロセッサー SP0256-012 に内蔵された 2,048 バイトの ROM です。
 # Context: One firmware image in error-intv-firmware-missing and error-intv-firmware-unusable; $slot is the slot's name, $size is a plain number, $sha1 is 40 characters. Room: a line.
 error-intv-firmware-image = { $slot }、{ $size } バイト、SHA-1 { $sha1 }
 # Context: Launch-failure reason: one or both of the ROM images of the chosen Intellivision model were not found; $images lists them, each as error-intv-firmware-image. Room: a paragraph.
@@ -37,6 +41,13 @@ option-intv-model-intellivision = Intellivision
 option-intv-model-sears = Sears Super Video Arcade
 # Context: Intellivision console choice: the smaller, later model. Its name. Room: ~28 characters.
 option-intv-model-intellivision-2 = Intellivision II
+# Context: Console setting for the optional speech module. Intellivoice is the product name.
+option-intv-voice = Intellivoice
+    .help = 音声モジュールを接続します。設定 → BIOS で音声 ROM を追加してください。
+# Context: Board status when the speech module is attached.
+intv-voice-connected = Intellivoice 接続中。
+# Context: Board status when the cartridge supports speech but the module is unplugged.
+intv-voice-disconnected = このカートリッジは音声に対応しています。本体設定で Intellivoice をオンにすると音声が流れます。
 # Context: Controls page: horizontal axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
 control-intv-hand-disc-x = ディスク左右
 # Context: Controls page: vertical axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.

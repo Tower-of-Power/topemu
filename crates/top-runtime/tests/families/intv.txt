@@ -4,6 +4,7 @@ firmware intv-exec 8192
 firmware intv-exec-2 8704
 firmware intv-exec-sears 8192
 firmware intv-grom 2048
+firmware intv-speech 2048
 mark intv 32768 0:a801fe505f
 detect game.int auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | intv Extension
 detect game.int auto - | md sms gg unif ngp ngpc | intv Extension conflict
