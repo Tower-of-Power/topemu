@@ -433,9 +433,15 @@ fn arcade_mvs_launch_keeps_set_settings_and_allocates_a_valid_folder_identity() 
     );
     let key = crate::launch::neogeo_key(&row.source).unwrap();
     assert_eq!(key, "neogeo-samsho2");
-    let config = Config::default();
     let folders = Folders::load(root.join("data"), root.join("legacy")).unwrap();
-    assert!(folders.game(&config, &key, None).is_err());
+    // Desktop startup creates the Config directory for the save-name journal.
+    let (config, notes) = folders.start().unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let config = &config.settings;
+    assert_eq!(
+        folders.game(config, &key, None).unwrap_err().to_string(),
+        "Invalid game identity"
+    );
     let family = Family::Arcade;
     let resolution = FamilyResolution {
         family,
@@ -447,7 +453,7 @@ fn arcade_mvs_launch_keeps_set_settings_and_allocates_a_valid_folder_identity() 
         [(image_medium("mvs", &[1]), Medium::Bytes(vec![1].into()))],
     );
     let staged = stage_prepared(
-        &config,
+        config,
         &folders,
         row.source.clone(),
         key.clone(),
@@ -460,8 +466,8 @@ fn arcade_mvs_launch_keeps_set_settings_and_allocates_a_valid_folder_identity() 
     assert_eq!(staged.family, family);
     assert!(
         folders
-            .library_save_names(&config)
+            .library_save_names(config)
             .contains_key(&crate::game_key(key.as_bytes()))
     );
-    assert!(folders.game(&config, "../invalid", None).is_err());
+    assert!(folders.game(config, "../invalid", None).is_err());
 }
