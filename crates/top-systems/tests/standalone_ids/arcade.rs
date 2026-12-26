@@ -540,7 +540,7 @@ fn cps1_sf2m7_state_preserves_board_identity_even_with_identical_media() {
         )
         .unwrap()
     };
-    let mut system = boot("sf2m7");
+    let system = boot("sf2m7");
     let mut scratch = system.state_scratch();
     let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
     let mut file = vec![0; size];

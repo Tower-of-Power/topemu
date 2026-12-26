@@ -585,7 +585,7 @@ fn set_row(
     source: Source,
     size: u64,
     family: Family,
-    info: top_runtime::family::SetInfo,
+    info: &top_runtime::family::SetInfo,
 ) -> Listed {
     let mut game = listed(source, size, Some(family), None);
     game.details.header_name = Some(info.title.into());
@@ -704,7 +704,7 @@ fn list_sets(found: &mut FileEntry, game: Listed, merged_sets: MergedSets) {
         if !siblings.contains(info.set_name) {
             found
                 .games
-                .push(set_row(source, size, Family::Arcade, info));
+                .push(set_row(source, size, Family::Arcade, &info));
         }
     }
 }
@@ -781,7 +781,7 @@ fn classify(
         } else {
             fs::metadata(path)?.len()
         };
-        let game = set_row(Source::file(path), size, family, info);
+        let game = set_row(Source::file(path), size, family, &info);
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
     if let Some(info) = crate::launch::neogeo::scan_file(path) {
@@ -3850,7 +3850,7 @@ mod metadata_tests {
         let mut found = FileEntry::default();
         for path in [&archive, &loose, &other] {
             let (family, info) = top_runtime::family::scan_set(path).unwrap();
-            let game = set_row(Source::file(path), 1, family, info);
+            let game = set_row(Source::file(path), 1, family, &info);
             list_sets(&mut found, game, merged);
         }
         let sources: Vec<_> = found.games.into_iter().map(|g| g.source).collect();
