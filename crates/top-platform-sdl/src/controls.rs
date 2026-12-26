@@ -464,6 +464,7 @@ impl Controls {
     }
 
     /// One host-keyboard rule for every guest keyboard (ADR-0067 §4.2, H6–H8).
+    #[cfg(test)]
     pub fn capture_key(
         &mut self,
         scan: Scancode,
