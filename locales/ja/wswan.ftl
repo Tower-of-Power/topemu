@@ -3,7 +3,7 @@
 
 # Context: Console model for the next launch. Room: ~28 characters.
 option-wswan-model = 本体
-    .help = 自動選択ではカートリッジのヘッダーにあるカラー対応フラグを使います。変更は次回のゲーム起動時に反映されます。
+    .help = 自動選択ではカートリッジのヘッダーにあるカラー対応フラグを使います。
 # Context: Choose the console from the cartridge header. Room: ~28 characters.
 option-wswan-model-auto = 自動
 # Context: Original monochrome console. Keep the product name.

@@ -180,6 +180,14 @@ impl Clock {
         self.origin.source != ClockSource::Fixed
     }
 
+    pub(super) const fn source(&self) -> &'static str {
+        match self.origin.source {
+            ClockSource::Host => "host",
+            ClockSource::Fixed => "fixed",
+            ClockSource::Entered => "entered",
+        }
+    }
+
     fn confirm(&mut self, chip: S3511a, cut: Time, saves: &mut SaveSet) {
         let last = self.confirmed.chip;
         if self.writes()

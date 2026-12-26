@@ -3,7 +3,7 @@
 
 # Context: Console model for the next launch. Room: ~28 characters.
 option-wswan-model = Console
-    .help = A opção automática usa o indicador de cor do cabeçalho do cartucho. As alterações entram em vigor na próxima vez que o jogo iniciar.
+    .help = A opção automática usa o indicador de cor do cabeçalho do cartucho.
 # Context: Choose the console from the cartridge header. Room: ~28 characters.
 option-wswan-model-auto = Automático
 # Context: Original monochrome console. Keep the product name.

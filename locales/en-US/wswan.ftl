@@ -3,7 +3,7 @@
 
 # Context: Console model for the next launch. Room: ~28 characters.
 option-wswan-model = Console
-    .help = Automatic uses the color flag in the cartridge header. Changes take effect the next time the game starts.
+    .help = Automatic uses the color flag in the cartridge header.
 # Context: Choose the console from the cartridge header. Room: ~28 characters.
 option-wswan-model-auto = Automatic
 # Context: Original monochrome console. Keep the product name.

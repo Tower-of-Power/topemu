@@ -3,7 +3,7 @@
 
 # Context: Console model for the next launch. Room: ~28 characters.
 option-wswan-model = Konsole
-    .help = Die automatische Auswahl verwendet die Farbkennung im Modulheader. Änderungen gelten ab dem nächsten Spielstart.
+    .help = Die automatische Auswahl verwendet die Farbkennung im Modulheader.
 # Context: Choose the console from the cartridge header. Room: ~28 characters.
 option-wswan-model-auto = Automatisch
 # Context: Original monochrome console. Keep the product name.

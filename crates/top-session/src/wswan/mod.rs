@@ -393,8 +393,12 @@ impl CoreSession for WswanSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
+        let mut options = vec![(MODEL_KEY.into(), console(self.model()).into())];
+        if let Some(clock) = &self.clock {
+            options.push((CLOCK_KEY.into(), clock.source().into()));
+        }
         IntegrityReport {
-            options: vec![(MODEL_KEY.into(), console(self.model()).into())],
+            options,
             ..IntegrityReport::default()
         }
     }

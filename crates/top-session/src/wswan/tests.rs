@@ -258,6 +258,12 @@ fn wswan_clock_keeps_its_phase_and_uses_only_the_resolved_time_away() {
     let fixed = ClockChoice::Fixed(CivilTime::Y2000);
     let mut frozen = boot(cart(0, true, &[]), images, fixed);
     assert_eq!(date(&frozen), CivilTime::Y2000.seconds());
+    assert!(
+        frozen
+            .integrity()
+            .options
+            .contains(&(CLOCK_KEY.into(), "fixed".into()))
+    );
     assert!(frozen.save_clock(UTC).is_none());
     let no_stamp = Images {
         clock: Some(&bytes[..bytes.len() - 8]),
