@@ -726,7 +726,7 @@ pub(crate) fn native_running(program: &[u8]) -> top_session::DebugSession {
     native_from_image(&rom, None)
 }
 
-fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
+pub(crate) fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
     use top_core::{Board, MdOptions, System, cartridge::Format};
     use top_session::DebugSession;
 
