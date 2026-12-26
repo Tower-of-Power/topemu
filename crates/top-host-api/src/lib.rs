@@ -32,7 +32,9 @@ pub use entries::{
     IntegrityClaim, cheat_entry, entry_binds, entry_list, entry_list_with, patch_entry,
     refused_class,
 };
-pub use execution::{ExecutionData, ExecutionIdentity, ExecutionProfile, ExecutionReport};
+pub use execution::{
+    ExecutionAlternative, ExecutionData, ExecutionIdentity, ExecutionProfile, ExecutionReport,
+};
 pub use keys::{DeviceKeys, KeySet};
 pub use saves::{SaveDecl, SaveId};
 pub use top_bus::{
@@ -146,6 +148,19 @@ pub trait CoreSession {
     /// or unconverted core supplies no evidence and cannot support a claim.
     fn execution(&self) -> Option<ExecutionReport> {
         None
+    }
+    /// The next qualified choice, with the schedule it would actually use.
+    fn lighter_execution(&self) -> Option<ExecutionAlternative> {
+        None
+    }
+    /// At a cut, enable only Proved paths sharing the entire live identity.
+    /// This host control must never become an input or change guest state.
+    ///
+    /// # Errors
+    /// Refuse without mutation if locked or if the selection would change
+    /// identity. Success must publish the promised report immediately.
+    fn switch_proved(&mut self, _choice: ExecutionProfile) -> Result<(), EventError> {
+        Err(EventError::Unsupported)
     }
     fn integrity(&self) -> IntegrityReport;
     /// Guest diagnostics found since the last call (`guest`). They describe

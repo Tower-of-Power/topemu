@@ -628,11 +628,7 @@ fn configure_settings(mut settings: MdSettings, config: &Config, key: &str) -> M
         }
     }
     if top_host_api::OptionSet::value(&settings, top_session::X32CD_PROFILE_KEY).is_some() {
-        let profile = config.execution_profile(
-            top_ui::game_list::System::X32Cd,
-            Some(key),
-            top_host_api::ExecutionProfile::Play,
-        );
+        let profile = config.launch_profile(top_ui::game_list::System::X32Cd, key);
         let _ = settings.select(top_session::X32CD_PROFILE_KEY, profile.key());
     }
     // An unknown board key, from a newer edition, stays in the file and

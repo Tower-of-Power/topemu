@@ -551,6 +551,14 @@ pub fn is_fullscreen(window: &Window) -> bool {
     window.fullscreen_state() != sdl3::video::FullscreenType::Off
 }
 
+/// A window the player can see, including transitions outside our event pump.
+#[must_use]
+pub fn is_visible(window: &Window) -> bool {
+    use sdl3::video::WindowFlags;
+    !WindowFlags::from(window.window_flags())
+        .intersects(WindowFlags::MINIMIZED | WindowFlags::HIDDEN | WindowFlags::OCCLUDED)
+}
+
 /// Toggle desktop fullscreen on the shared SDL window.
 ///
 /// # Errors

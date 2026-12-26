@@ -4,6 +4,17 @@
 use top_families::{DeclaredProfile, System};
 use top_host_api::ExecutionProfile;
 
+/// Upper bound of the corresponding launcher's constructor, before any
+/// narrower per-game hardware constraint or qualification audit.
+#[must_use]
+pub const fn launch_limit(system: System) -> ExecutionProfile {
+    match system {
+        System::Jaguar | System::JaguarCd | System::Tdo | System::X32Cd => ExecutionProfile::Play,
+        System::S32x => ExecutionProfile::Exact,
+        _ => ExecutionProfile::Fast,
+    }
+}
+
 /// Map every declared variant explicitly. A board may only remove a suffix.
 #[must_use]
 pub fn profiles(system: System, ceiling: ExecutionProfile) -> Vec<ExecutionProfile> {

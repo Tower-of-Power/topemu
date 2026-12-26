@@ -42,18 +42,7 @@ pub(super) struct Selection {
     system: System,
     game: String,
     pub(super) choice: ExecutionProfile,
-}
-
-fn ceiling(config: &Config, system: System, game: Option<&str>) -> ExecutionProfile {
-    let strict = game
-        .and_then(|key| config.game_options.get(key))
-        .and_then(|layer| layer.get("md_strict_video"))
-        .or_else(|| config.options.get("md_strict_video"));
-    if matches!(system, System::S32x | System::X32Cd) && strict.is_some_and(|s| s == "on") {
-        ExecutionProfile::Exact
-    } else {
-        ExecutionProfile::Fast
-    }
+    pub(super) expected: Option<top_host_api::ExecutionReport>,
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
@@ -67,10 +56,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     || status.movie.is_some()
                     || game.linked
                     || game.xband.is_some()
-                    || game
-                        .pending
-                        .values()
-                        .any(|p| matches!(p, Pending::Movie | Pending::MovieAtClose))
+                    || game.pending.values().any(|p| {
+                        matches!(
+                            p,
+                            Pending::Movie | Pending::MovieAtClose | Pending::EnableIntegrity
+                        )
+                    })
             })
     }
 
@@ -87,7 +78,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         } else {
             page
         };
-        let limit = ceiling(config, system, game);
+        let limit = config.profile_ceiling(system, game);
         let choices = profiles(system, limit);
         let muted = config.profile_muted(system);
         if choices.len() < 2 && !muted {
@@ -107,6 +98,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn edit_profile(&mut self, edit: ExecutionEdit) -> io::Result<()> {
+        self.apply_profile(edit, None)
+    }
+
+    pub(super) fn apply_profile(
+        &mut self,
+        edit: ExecutionEdit,
+        expected: Option<top_host_api::ExecutionReport>,
+    ) -> io::Result<()> {
         match edit {
             ExecutionEdit::Mute(system, muted) => {
                 let mut config = self.config.settings.clone();
@@ -123,7 +122,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     return Err(io::Error::other(t!("execution-locked")));
                 }
                 let mut proposed = self.config.settings.clone();
-                let limit = ceiling(&proposed, system, game.as_deref());
+                let limit = proposed.profile_ceiling(system, game.as_deref());
                 if !proposed.set_launch_profile(system, game.as_deref(), limit, choice) {
                     return Err(io::Error::other(t!(
                         "execution-unavailable",
@@ -141,6 +140,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         system,
                         game,
                         choice,
+                        expected,
                     },
                     &proposed,
                 )
@@ -182,7 +182,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     pub(super) fn remember_profile(&mut self, selection: &Selection) {
         let mut config = self.config.settings.clone();
-        let limit = ceiling(&config, selection.system, Some(&selection.game));
+        let limit = config.profile_ceiling(selection.system, Some(&selection.game));
         if config.set_launch_profile(
             selection.system,
             Some(&selection.game),

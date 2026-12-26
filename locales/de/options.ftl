@@ -1327,3 +1327,15 @@ execution-mute = Keine leichteren Profile für { $system } vorschlagen
 execution-unavailable = Das Profil „{ $profile }“ ist in dieser Version für diese Hardware nicht verfügbar. Wähle Exakt oder eine kompatible Version.
 # Context: Config warning. $profile is the stored value and $key is the setting key.
 execution-fallback = Das gespeicherte Profil „{ $profile }“ für { $key } ist nicht verfügbar. Die Einstellung bleibt erhalten. Exakt wird verwendet.
+# Context: Banner during play after sustained slowdown or audio underruns.
+execution-slowdown = Das Spiel läuft zu langsam.
+# Context: Button proposing the next lighter profile. $profile is its localized name.
+execution-switch = Zu { $profile } wechseln
+# Context: Dismiss suggestions until the game closes.
+execution-not-now = Jetzt nicht
+# Context: Disable suggestions for this system across games.
+execution-do-not-ask = Nicht mehr fragen
+# Context: Return from the restart choices to the suggestion.
+execution-back = Zurück
+# Context: The running session refused a live switch.
+execution-switch-failed = Profilwechsel fehlgeschlagen. Prüfe die aktuelle Sitzung in den Einstellungen.
