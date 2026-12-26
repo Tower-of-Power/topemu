@@ -41,6 +41,10 @@ pub struct MdFirmwareIdentity {
 pub enum MdComposition {
     /// One native Mega Drive cartridge in the console slot.
     Cartridge,
+    /// XBAND modem with a game on its pass-through edge.
+    Xband,
+    /// Lock-on unit, with or without a top cartridge.
+    LockOn,
     /// Power Base Converter holding an SMS cartridge or Sega Card.
     Pbc(sms::Board),
 }
@@ -67,9 +71,6 @@ impl NativeSession<Md> {
     /// Mounted media and firmware images in stable order: console-slot
     /// cartridge, fitted pass-through cartridge, Power Base Converter card,
     /// TMSS boot ROM, SVP internal ROM.
-    ///
-    /// Unlike [`Self::sole_cartridge`], this covers XBAND, lock-on and the
-    /// Power Base Converter as well as single cartridges.
     #[must_use]
     pub fn mounted_media(&self) -> Vec<MdMedium> {
         self.system.mounted_media()
@@ -89,7 +90,7 @@ impl NativeSession<Md> {
     /// - SVP cartridges without internal ROM or cartridge-boot workaround;
     /// - network cartridges (`MegaNet`), flash cartridges (`EverDrive`, `MegaSD`),
     ///   `MegaSD` / MD+ tracks, and flash saves;
-    /// - compositions not yet wired for cold-boot replay (XBAND, lock-on).
+    /// - an XBAND modem without a fitted game.
     #[must_use]
     pub fn movie_media(&self) -> Option<(MdComposition, Vec<MdMedium>)> {
         let media = self.mounted_media();
@@ -102,13 +103,19 @@ impl NativeSession<Md> {
             return None;
         }
         let board = self.system.cartridge_board().ok()?;
-        let supported = match board.mapper {
-            Mapper::Svp => {
-                media.iter().any(|medium| medium.role == MdMediumRole::Svp)
-                    || self.using_svp_cartridge_boot()
+        if board.megasd.is_some() || matches!(board.save, Save::Flash(_)) {
+            return None;
+        }
+        let composition = match board.mapper {
+            Mapper::Xband if self.system.is_xband_pair() => MdComposition::Xband,
+            Mapper::LockOnUnit { .. } => MdComposition::LockOn,
+            Mapper::Svp
+                if !self.using_svp_cartridge_boot()
+                    && !media.iter().any(|medium| medium.role == MdMediumRole::Svp) =>
+            {
+                return None;
             }
             Mapper::Xband
-            | Mapper::LockOnUnit { .. }
             | Mapper::MegaNet
             | Mapper::EverDriveX
             | Mapper::EverDriveV2
@@ -116,55 +123,10 @@ impl NativeSession<Md> {
             | Mapper::EverDriveCdRam128
             | Mapper::EverDriveCdRam256
             | Mapper::MegaSdSsf2
-            | Mapper::MegaSdWritable => false,
-            _ => true,
+            | Mapper::MegaSdWritable => return None,
+            _ => MdComposition::Cartridge,
         };
-        if !supported || board.megasd.is_some() || matches!(board.save, Save::Flash(_)) {
-            return None;
-        }
-        Some((MdComposition::Cartridge, media))
-    }
-
-    /// The cartridge, if [`Self::firmware`] names everything else the machine
-    /// was built from and [`Self::persisted_save`] is everything it keeps.
-    /// `None` for:
-    ///
-    /// - the converter, a modem or a lock-on unit, which hold another medium;
-    /// - a machine that a caller built with firmware of its own;
-    /// - an MD+ pack, whose tracks are media too;
-    /// - a flash save, which lies over the image, and a flash cartridge, which
-    ///   keeps more than its save;
-    /// - a network cartridge, whose received bytes are in no log.
-    #[must_use]
-    pub fn sole_cartridge(&self) -> Option<MediumIdentity> {
-        let firmware = self.firmware();
-        if self.is_pbc() || (self.system.md_board().boot_tmss && firmware.tmss.is_none()) {
-            return None;
-        }
-        let board = self.system.cartridge_board().ok()?;
-        let alone = match board.mapper {
-            // The coprocessor runs its firmware unless the workaround starts
-            // it from the cartridge.
-            Mapper::Svp => firmware.svp.is_some() || self.using_svp_cartridge_boot(),
-            Mapper::Xband
-            | Mapper::LockOnUnit { .. }
-            | Mapper::MegaNet
-            | Mapper::EverDriveX
-            | Mapper::EverDriveV2
-            | Mapper::EverDrivePro
-            | Mapper::EverDriveCdRam128
-            | Mapper::EverDriveCdRam256
-            | Mapper::MegaSdSsf2
-            | Mapper::MegaSdWritable => false,
-            _ => true,
-        };
-        if !alone || board.megasd.is_some() || matches!(board.save, Save::Flash(_)) {
-            return None;
-        }
-        Some(MediumIdentity {
-            sha256: self.system.content_hash(),
-            bytes: self.system.debug_cart_rom()?.len() as u64,
-        })
+        Some((composition, media))
     }
 }
 
@@ -173,7 +135,7 @@ mod tests {
     use alloc::{boxed::Box, vec};
     use core::num::NonZeroU64;
     use top_core::{
-        MdMediumRole, MdOptions, PbcHost, PbcMedia, System,
+        MdMediumRole, MdOptions, PbcHost, PbcMedia,
         cartridge::{Format, Image, LockOnMedia, sms},
     };
 
@@ -189,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn session_exposes_mounted_media_while_sole_cartridge_stays_narrow() {
+    fn session_exposes_mounted_media_in_movie_order() {
         let settings = MdSettings::new(Board::EARLY_NTSC, MdOptions::default());
         let mut rom = vec![0; 0x800];
         rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
@@ -201,22 +163,21 @@ mod tests {
             single.mounted_media(),
             vec![medium(MdMediumRole::Cartridge, &rom)]
         );
-        assert!(single.sole_cartridge().is_some());
+        assert_eq!(single.movie_media().unwrap().0, MdComposition::Cartridge);
 
         let base = vec![0x71; 0x20_0000];
         let top = vec![0x72; 0x400];
         let unit =
             LockOnMedia::new(Image::from_raw(base.clone().into_boxed_slice()), None).unwrap();
-        let lock_on_sys = System::load_lock_on(
-            Board::EARLY_NTSC,
-            unit,
-            Some(Image::from_raw(top.clone().into_boxed_slice())),
-            Box::new([]),
-            MdOptions::default(),
-            NonZeroU64::MIN,
-        )
-        .unwrap();
-        let lock_on = NativeSession::configured(lock_on_sys, settings.clone());
+        let lock_on = settings
+            .load_lock_on(
+                unit,
+                Some(Image::from_raw(top.clone().into_boxed_slice())),
+                Box::new([]),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap();
         assert_eq!(
             lock_on.mounted_media(),
             vec![
@@ -224,7 +185,7 @@ mod tests {
                 medium(MdMediumRole::FittedCartridge, &top),
             ]
         );
-        assert_eq!(lock_on.sole_cartridge(), None);
+        assert_eq!(lock_on.movie_media().unwrap().0, MdComposition::LockOn);
 
         let sms_rom = vec![0x76; 0x400];
         let sms_pcb = sms::Board::sega(sms::SegaWiring::Pages3, Some(sms::SramSize::KiB8));
@@ -240,7 +201,10 @@ mod tests {
             sms_cartridge.mounted_media(),
             vec![medium(MdMediumRole::Cartridge, &sms_rom)]
         );
-        assert_eq!(sms_cartridge.sole_cartridge(), None);
+        assert_eq!(
+            sms_cartridge.movie_media().unwrap().0,
+            MdComposition::Pbc(sms_pcb)
+        );
 
         let sega_card = settings
             .load_pbc(
@@ -254,6 +218,5 @@ mod tests {
             sega_card.mounted_media(),
             vec![medium(MdMediumRole::Card, &sms_rom)]
         );
-        assert_eq!(sega_card.sole_cartridge(), None);
     }
 }
