@@ -112,6 +112,17 @@ fn read_pixels(
     result
 }
 
+// CI provisions Mesa for the blocking shards. Developers without Vulkan
+// can still run the remaining surface tests on SDL's software driver.
+fn unavailable(reason: &str) {
+    let error = sdl3::get_error();
+    assert!(
+        std::env::var_os("TOP_REQUIRE_VULKAN").is_none(),
+        "{reason}: {error}"
+    );
+    eprintln!("skipped: {reason}: {error}");
+}
+
 #[test]
 fn offscreen_vulkan_fragment_matches_both_cpu_encoders_and_protects_ui() {
     assert!(sdl3::hint::set_with_priority(
@@ -121,12 +132,12 @@ fn offscreen_vulkan_fragment_matches_both_cpu_encoders_and_protects_ui() {
     ));
     let sdl = sdl3::init().unwrap();
     let Ok(video) = sdl.video() else {
-        eprintln!("skipped: SDL offscreen video driver unavailable");
+        unavailable("SDL offscreen video driver unavailable");
         return;
     };
     assert_eq!(video.current_video_driver(), "offscreen");
     let Ok(gpu) = gpu::Device::new(&video, ShaderFormat::SPIRV, false) else {
-        eprintln!("skipped: no offscreen Vulkan device: {}", sdl3::get_error());
+        unavailable("no offscreen Vulkan device");
         return;
     };
     let renderer = Offscreen::new(&gpu).unwrap();
@@ -163,6 +174,7 @@ fn offscreen_vulkan_fragment_matches_both_cpu_encoders_and_protects_ui() {
             pass.draw(&gpu, &cmd, source, &target, &map.uniforms(output.space))
                 .unwrap();
             let pixels = read_pixels(&gpu, cmd, &target);
+            assert_eq!(pixels.len(), chart.len());
             for (i, (&[r, g, b, _], pixel)) in chart.iter().zip(pixels).enumerate() {
                 let light = if i == 511 {
                     [1.0; 3]
