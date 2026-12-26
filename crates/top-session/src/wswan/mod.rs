@@ -160,12 +160,11 @@ impl WswanSession {
             saves.add(CARTRIDGE, cartridge.battery());
         }
         let factory;
-        let owner = match images.eeprom {
-            Some(bytes) => bytes,
-            None => {
-                factory = first_image(model);
-                &factory
-            }
+        let owner = if let Some(bytes) = images.eeprom {
+            bytes
+        } else {
+            factory = first_image(model);
+            &factory
         };
         saves.add(EEPROM, owner);
         let system = Wswan::power_on_kept(model, cartridge, boot_rom, Some(owner), instance)
