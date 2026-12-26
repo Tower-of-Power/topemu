@@ -86,7 +86,7 @@ const CAPS: SessionCaps = SessionCaps {
     preserves_state_on_load_failure: true,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Input {
     Reset,
     Pad {
@@ -126,6 +126,15 @@ enum Input {
     },
     Tray(bool),
     Disc(Option<u16>),
+    SkunkboardLine(Arc<[u8]>),
+}
+
+impl Input {
+    fn skunkboard_line(bytes: &[u8]) -> Option<Self> {
+        (bytes.len() <= top_core::jag::HOST_FILES_MAX_LINE_LEN
+            && !bytes.iter().any(|b| matches!(b, 0 | b'\r' | b'\n')))
+        .then(|| Self::SkunkboardLine(bytes.into()))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -454,7 +463,7 @@ impl JagSession {
     fn next_input(&self) -> Option<(Time, Input)> {
         self.playback
             .as_ref()
-            .map_or_else(|| self.events.front().copied(), movie::Playback::next)
+            .map_or_else(|| self.events.front().cloned(), movie::Playback::next)
     }
 
     fn apply_inputs(&mut self) {
@@ -468,10 +477,15 @@ impl JagSession {
             } else {
                 self.events.pop_front();
                 if let Some(movie) = &mut self.recording {
-                    movie.events.push((at, input));
+                    movie.events.push((at, input.clone()));
                 }
             }
             match input {
+                Input::SkunkboardLine(line) => {
+                    // Space was reserved at submission. A malformed recording
+                    // cannot displace a pending line on the board.
+                    let _ = self.system.jag_skunkboard_queue_input(&line);
+                }
                 Input::Pad { port, buttons } => self.apply_buttons(port, 0, buttons),
                 Input::Keypad { port, keys } => self.apply_keypad(port, 0, keys),
                 Input::SocketPad {
@@ -541,7 +555,7 @@ impl JagSession {
         let cut = self.cut();
         self.events.iter().take_while(|(at, _)| *at == cut).fold(
             self.system.jag_controller(port),
-            |held, &(_, input)| match input {
+            |held, (_, input)| match *input {
                 Input::Attach { port: at, device } if at == port => device,
                 _ => held,
             },
@@ -550,11 +564,11 @@ impl JagSession {
 
     fn requested_tray(&self) -> (bool, Option<u16>) {
         let mut tray = self.system.jag_cd_tray().unwrap_or_default();
-        for &(at, input) in &self.events {
-            if at != self.cut() {
+        for (at, input) in &self.events {
+            if *at != self.cut() {
                 break;
             }
-            match input {
+            match *input {
                 Input::Tray(open) => tray.0 = open,
                 Input::Disc(disc) => tray.1 = disc,
                 _ => {}
@@ -732,6 +746,21 @@ impl JagSession {
         }
     }
 
+    fn enqueue_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
+        if self.events.len() == INPUT_LIMIT {
+            return Err(EventError::Full);
+        }
+        let insert = self
+            .events
+            .partition_point(|(previous, _)| previous.edge <= at.edge);
+        if matches!(input, Input::Reset) {
+            self.debug.search = None;
+        }
+        self.events.insert(insert, (at, input));
+        self.debug.invalidate_resume();
+        Ok(())
+    }
+
     fn event_cut(&self, requested: Option<Time>) -> Result<Time, EventError> {
         let current = self.cut();
         let at = requested.unwrap_or(current);
@@ -889,18 +918,7 @@ impl CoreSession for JagSession {
             }
             _ => return Err(EventError::Unsupported),
         };
-        if self.events.len() == INPUT_LIMIT {
-            return Err(EventError::Full);
-        }
-        let insert = self
-            .events
-            .partition_point(|(previous, _)| previous.edge <= at.edge);
-        if matches!(input, Input::Reset) {
-            self.debug.search = None;
-        }
-        self.events.insert(insert, (at, input));
-        self.debug.invalidate_resume();
-        Ok(())
+        self.enqueue_input(at, input)
     }
 
     fn run_frame<'frame>(
@@ -989,6 +1007,16 @@ impl CoreSession for JagSession {
                 .options
                 .push((CARTRIDGE_BOARD_KEY.into(), board.into()));
             report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        if self.system.jag_uses_dev_host() {
+            let service = if self.system.jag_host_files_generation().is_some() {
+                "files"
+            } else {
+                "console"
+            };
+            report
+                .options
+                .push(("jag_development_host".into(), service.into()));
         }
         if let Some(depth) = self.run_ahead {
             report

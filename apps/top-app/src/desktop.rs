@@ -1163,6 +1163,7 @@ struct Desktop<I = SdlInput> {
     detached_saves: detached_saves::DetachedSaves,
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
+    jag_export_errors: (Sender<io::Error>, Receiver<io::Error>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     pce_save_choices: (Sender<pce_saves::Choice>, Receiver<pce_saves::Choice>),
     card_choices: (Sender<ereader::Choice>, Receiver<ereader::Choice>),
@@ -1427,6 +1428,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             detached_saves: detached_saves::DetachedSaves::default(),
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
+            jag_export_errors: mpsc::channel(),
             bram_choices: mpsc::channel(),
             pce_save_choices: mpsc::channel(),
             card_choices: mpsc::channel(),
@@ -1620,6 +1622,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 self.report(error);
             }
+            changed = true;
+        }
+        while let Ok(error) = self.jag_export_errors.1.try_recv() {
+            self.report(error);
             changed = true;
         }
         if let Ok(choice) = self.chosen.try_recv() {
@@ -1873,6 +1879,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     compressed,
                 } => {
                     if let Err(error) = save_ym2610_vgm(window, &name, bytes, compressed) {
+                        self.report(error);
+                    }
+                }
+                top_ui::debugger::Command::SaveJagFiles(files) => {
+                    let errors = self.jag_export_errors.0.clone();
+                    let save = move |choice: FileChoice| {
+                        let result = choice.and_then(|path| {
+                            let Some(path) = path else { return Ok(()) };
+                            top_runtime::atomic_replace(
+                                &path,
+                                &top_content::jag_host::encode(&files)?,
+                            )
+                        });
+                        if let Err(error) = result {
+                            let _ = errors.send(error);
+                        }
+                    };
+                    if let Err(error) =
+                        top_platform_sdl::choose_export(window, "Jaguar.jag.zip", "zip", save)
+                    {
                         self.report(error);
                     }
                 }

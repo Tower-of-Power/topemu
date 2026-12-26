@@ -8,16 +8,16 @@ use alloc::{
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, ConsoleView, DebugCpu, DebugError,
-    JagAudioView, JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagProbeExt,
-    JagSaveDevice, JagSaveView, JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location,
-    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchSummary, Probe,
-    ProfilerView, Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId,
-    StepUnit, Time,
+    JagAudioView, JagBusView, JagCdBiosView, JagCdView, JagDeviceCapture, JagHostView, JagLoadView,
+    JagPortsView, JagProbeExt, JagSaveDevice, JagSaveView, JagVideoRequest, JagVideoView,
+    LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchSummary, Probe, ProfilerView, Register, Rule, RuleAction,
+    RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
 };
 use top_probe::listing;
 
 use super::{
-    JagSession,
+    INPUT_LIMIT, Input, JagSession,
     metrics::{Load, Profile},
     stops::{Step, covers},
     video_debug::Recorder,
@@ -161,6 +161,60 @@ impl JagSession {
             return Err(DebugError::RefusedBecause(TIMING_DEBUGGER_REQUIRES_EXACT));
         }
         Ok(())
+    }
+}
+
+impl JagSession {
+    fn skunkboard_input_space(&self) -> Option<usize> {
+        let free = self.system.jag_skunkboard_input_space()?;
+        let queued = self
+            .events
+            .iter()
+            .filter(|(_, event)| matches!(event, Input::SkunkboardLine(_)))
+            .count();
+        Some(
+            free.saturating_sub(queued)
+                .min(INPUT_LIMIT - self.events.len()),
+        )
+    }
+}
+
+impl JagProbeExt for JagSession {
+    fn jag_cd_bios_view(&self) -> Option<JagCdBiosView> {
+        self.debug.devices.as_ref()?.1.cd_bios_view()
+    }
+
+    fn jag_host_view(&self, export: bool) -> Option<JagHostView> {
+        self.system.jag_host_files_generation()?;
+        Some(JagHostView {
+            input_space: if self.playback.is_none() {
+                self.skunkboard_input_space()
+            } else {
+                None
+            },
+            files: if export {
+                self.system.jag_host_files()
+            } else {
+                None
+            },
+        })
+    }
+
+    fn jag_skunkboard_line(&mut self, line: &str) -> Result<(), DebugError> {
+        if self.playback.is_some() {
+            return Err(DebugError::Refused);
+        }
+        if self
+            .skunkboard_input_space()
+            .ok_or(DebugError::Unavailable)?
+            == 0
+        {
+            return Err(DebugError::QueueFull);
+        }
+        let input = Input::skunkboard_line(line.as_bytes()).ok_or(DebugError::InvalidTarget)?;
+        let at = self.event_cut(None).map_err(|_| DebugError::Refused)?;
+        self.enqueue_input(at, input)
+            .map_err(|_| DebugError::QueueFull)
     }
 }
 

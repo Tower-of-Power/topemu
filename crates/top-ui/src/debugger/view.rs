@@ -21,6 +21,7 @@ pub struct ViewRequest {
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
     pub(super) console: bool,
+    pub(super) jag_export: bool,
     /// The storage, address and length of each RAM watch, while the list is
     /// on screen.
     pub(super) watches: Option<Vec<(AddressSpace, u64, usize)>>,
@@ -135,6 +136,7 @@ impl ViewRequest {
             vdp: Some(capture),
             windows: Vec::new(),
             console: false,
+            jag_export: false,
             watches: None,
         }
     }
@@ -151,10 +153,14 @@ impl ViewRequest {
             capture.sample(probe);
         }
         let console = self.console.then(|| probe.kdebug_console()).flatten();
+        let jag_host = console
+            .as_ref()
+            .and_then(|_| probe.jag_ext()?.jag_host_view(self.jag_export));
         let pce_print_address = probe.pce_print_address();
         if !self.cpus && self.windows.is_empty() && self.watches.is_none() {
             return View {
                 console,
+                jag_host,
                 pce_print_address,
                 ..View::default()
             };
@@ -234,6 +240,7 @@ impl ViewRequest {
             searchable: probe.searchable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
+            jag_host,
             pce_print_address,
             data,
             memory,
@@ -383,6 +390,7 @@ pub struct View {
     /// The physical views that the memory search and the watch list read.
     searchable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
+    pub(super) jag_host: Option<top_host_api::JagHostView>,
     pub(super) pce_print_address: Option<top_host_api::PceCodeAddress>,
     cpus: Vec<DebugCpu>,
     /// The session's names for its sources and spaces. Without them a

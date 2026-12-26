@@ -851,3 +851,151 @@ fn memory_search_reads_dram_and_ends_with_the_timeline() {
         Err(DebugError::Unavailable)
     );
 }
+
+/// Send blocks from the second buffer, read replies from the first. The
+/// program writes the first word of the typed line to "x", reopens it,
+/// requests just two bytes, then prints the word it actually got back.
+fn skunkboard_echo() -> Firmware {
+    const ADDRESS: u32 = 0xc0_0000;
+    const DATA: u32 = 0x80_0000;
+    fn store(code: &mut Vec<u8>, port: u32, word: u16) {
+        code.extend([0x33, 0xfc]); // MOVE.W #word,(port).L
+        code.extend(word.to_be_bytes());
+        code.extend(port.to_be_bytes());
+    }
+    fn wait(code: &mut Vec<u8>, at: u16, expected: u16) {
+        store(code, ADDRESS, at);
+        code.extend([0x0c, 0x79]); // CMPI.W #expected,(DATA).L
+        code.extend(expected.to_be_bytes());
+        code.extend(DATA.to_be_bytes());
+        code.extend([0x66, 0xee]); // BNE.S back to setting the address
+    }
+    fn send(code: &mut Vec<u8>, words: &[u16], from_d0: bool, len: u16) {
+        wait(code, 0x37ea, 0xffff);
+        store(code, ADDRESS, 0x2800);
+        if from_d0 && words.is_empty() {
+            code.extend([0x33, 0xc0]); // MOVE.W D0,(DATA).L
+            code.extend(DATA.to_be_bytes());
+            store(code, DATA, 0x0a00);
+        } else {
+            for &word in words {
+                store(code, DATA, word);
+            }
+            if from_d0 {
+                code.extend([0x33, 0xc0]);
+                code.extend(DATA.to_be_bytes());
+            }
+        }
+        store(code, ADDRESS, 0x37ea);
+        store(code, DATA, len);
+    }
+    fn receive(code: &mut Vec<u8>, len: u16) {
+        wait(code, 0x27ea, len);
+        store(code, ADDRESS, 0x1800);
+        code.extend([0x30, 0x39]); // MOVE.W (DATA).L,D0
+        code.extend(DATA.to_be_bytes());
+        store(code, ADDRESS, 0x27ea);
+        store(code, DATA, 0);
+        wait(code, 0x27ea, 0xffff);
+    }
+
+    let mut code = Vec::from([0, 0x20, 0, 0, 0, 0xe0, 0, 8]);
+    store(&mut code, 0xf0_0000, 0x001b);
+    store(&mut code, 0xf0_0002, 0x100c);
+    store(&mut code, ADDRESS, 0x7bad);
+    store(&mut code, ADDRESS, 0x4004);
+    send(&mut code, &[0xffff, 2], false, 4);
+    receive(&mut code, 3);
+    send(&mut code, &[0xffff, 3, 0x7800], false, 6);
+    send(&mut code, &[0xffff, 5], true, 6);
+    send(&mut code, &[0xffff, 7], false, 4);
+    send(&mut code, &[0xffff, 4, 0x7800], false, 6);
+    send(&mut code, &[0xffff, 6], false, 2);
+    receive(&mut code, 2);
+    send(&mut code, &[], true, 4);
+    code.extend([0x60, 0xfe]);
+    Firmware::synthetic(&code)
+}
+
+#[test]
+fn skunkboard_typed_line_file_and_console_survive_state_and_movie() {
+    use top_core::jag::{ExecutionProfile, HostFileImage};
+    use top_host_api::{DebugError, FamilyCommand, JagCommand, JagProbeExt, WorkspaceCommand};
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let start = || {
+            let cart = Cartridge::skunkboard(&[0; 0x2000])
+                .unwrap()
+                .with_host_files(HostFileImage::empty());
+            JagSession::boot_with_options(
+                skunkboard_echo(),
+                Some(cart),
+                Arc::from([]),
+                0,
+                NonZeroU64::MIN,
+                ("Jaguar", &Default::default()),
+                JagOptions {
+                    execution,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let mut live = start();
+        live.set_kdebug_console(false).unwrap();
+        assert!(!live.kdebug_console().unwrap().enabled);
+        assert_eq!(live.jag_host_view(true).unwrap().input_space, Some(4));
+        live.set_kdebug_console(true).unwrap();
+        live.begin_movie().unwrap();
+        assert_eq!(
+            live.jag_skunkboard_line("bad\n"),
+            Err(DebugError::InvalidTarget)
+        );
+        WorkspaceCommand::Family(FamilyCommand::Jag(JagCommand::SkunkboardLine("OK".into())))
+            .apply(&mut live)
+            .unwrap();
+        assert_eq!(live.jag_host_view(false).unwrap().input_space, Some(3));
+        assert!(live.jag_host_view(false).unwrap().files.is_none());
+        let pending = image(&mut live, StateContext::File);
+        let positional = image(&mut live, StateContext::SameBinary);
+        frame(&mut live);
+        let movie = live.finish_movie().unwrap().encode().unwrap();
+        let expected = native(&live);
+        let check = |session: &JagSession| {
+            assert_eq!(
+                session.jag_host_view(true).unwrap().files.unwrap(),
+                alloc::vec![(String::from("x"), b"OK".to_vec())]
+            );
+            let console = session.kdebug_console().unwrap();
+            assert_eq!(console.lines.len(), 1);
+            assert_eq!(console.lines[0].text.as_ref(), "OK");
+            assert_eq!(native(session), expected);
+        };
+        check(&live);
+        let mut replay = start();
+        let decoded = replay.decode_movie(&movie).unwrap();
+        replay.play_movie(Arc::new(decoded)).unwrap();
+        assert_eq!(replay.jag_skunkboard_line("NO"), Err(DebugError::Refused));
+        frame(&mut replay);
+        assert!(replay.movie_finished());
+        check(&replay);
+        for (context, bytes) in [
+            (StateContext::File, pending),
+            (StateContext::SameBinary, positional),
+        ] {
+            let mut restored = start();
+            restored
+                .load_state(context, StateSource::Bytes(&bytes))
+                .unwrap();
+            frame(&mut restored);
+            check(&restored);
+        }
+        for _ in 0..4 {
+            live.jag_skunkboard_line("").unwrap();
+        }
+        assert_eq!(
+            live.jag_skunkboard_line("extra"),
+            Err(DebugError::QueueFull)
+        );
+    }
+}

@@ -518,6 +518,104 @@ mod tests {
     }
 
     #[test]
+    fn gamedrive_gdbios_reads_card_text_and_exports_a_copy_across_movies_and_states() {
+        use top_core::jag::HostFileImage;
+        use top_host_api::{DebugError, JagProbeExt};
+
+        // The 68000 calls the stand-in GDBIOS table at $E01000. Read "in"
+        // into DRAM, print that string, then copy its four bytes to "out".
+        let mut rom = vec![0; 0x1000];
+        let words: &[u16] = &[
+            0x0020, 0, 0x00e0, 8, // SP and PC
+            0x33fc, 0x001b, 0x00f0, 0, // MEMCON1
+            0x33fc, 0x100c, 0x00f0, 2, // MEMCON2
+            0x207c, 0x00e0, 0x0800, 0x7001, 0x4eb9, 0x00e0, 0x1028, // open
+            0x2400, 0x207c, 0, 0x1000, 0x7204, 0x4eb9, 0x00e0, 0x1034, // read
+            0x2002, 0x4eb9, 0x00e0, 0x102c, // close
+            0x207c, 0, 0x1000, 0x4eb9, 0x00e0, 0x1068, // print
+            0x207c, 0x00e0, 0x0810, 0x700a, 0x4eb9, 0x00e0, 0x1028, // create
+            0x2400, 0x207c, 0, 0x1000, 0x7204, 0x4eb9, 0x00e0, 0x1038, // write
+            0x2002, 0x4eb9, 0x00e0, 0x102c, 0x60fe, // close and spin
+        ];
+        for (pair, word) in rom.chunks_exact_mut(2).zip(words) {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
+        rom[0x800..0x802].copy_from_slice(b"in");
+        rom[0x810..0x813].copy_from_slice(b"out");
+        rom.extend_from_slice(&top_cart::gamedrive::gdbios::block());
+        let dir = tempfile::tempdir().unwrap();
+        for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+            let open = |data: &[u8]| {
+                let image = HostFileImage::from_entries(&[("in", data)]).unwrap();
+                let cart = Cartridge::gamedrive(&[0; 0x2000])
+                    .unwrap()
+                    .with_host_files(image);
+                JagLaunch {
+                    firmware: Firmware::synthetic(&rom),
+                    cartridge: Some(cart),
+                    machine_options: JagOptions {
+                        execution,
+                        ..Default::default()
+                    },
+                    ..launch_track(dir.path(), 0)
+                }
+                .open_with_discs(Arc::from([]))
+                .unwrap()
+            };
+            let mut live = open(b"GD\n\0");
+            assert_eq!(
+                live.session.jag_skunkboard_line("no"),
+                Err(DebugError::Unavailable)
+            );
+            live.session.begin_movie().unwrap();
+            run_field(&mut live);
+            let movie = live.session.finish_movie().unwrap().encode().unwrap();
+            let mut state = Snapshot::default();
+            live.session
+                .save_state(StateContext::File, &mut state)
+                .unwrap();
+            let exported = |runtime: &JagRuntime| {
+                let view = runtime.session.jag_host_view(true).unwrap();
+                assert_eq!(view.input_space, None);
+                assert_eq!(
+                    view.files.unwrap(),
+                    vec![
+                        (String::from("in"), b"GD\n\0".to_vec()),
+                        (String::from("out"), b"GD\n\0".to_vec()),
+                    ]
+                );
+            };
+            exported(&live);
+            let mut other = open(b"NO\n\0");
+            assert!(other.session.decode_movie(&movie).is_err());
+            assert!(
+                other
+                    .session
+                    .load_state(StateContext::File, StateSource::Bytes(&state.0))
+                    .is_err()
+            );
+            other.close_stores();
+            let mut replay = open(b"GD\n\0");
+            replay
+                .session
+                .load_state(StateContext::File, StateSource::Bytes(&state.0))
+                .unwrap();
+            exported(&replay);
+            let decoded = replay.session.decode_movie(&movie).unwrap();
+            replay.session.play_movie(Arc::new(decoded)).unwrap();
+            run_field(&mut replay);
+            assert!(replay.session.movie_finished());
+            exported(&replay);
+            for runtime in [live, replay] {
+                let text = runtime.session.kdebug_console().unwrap();
+                assert_eq!(text.lines.len(), 1);
+                assert_eq!(text.lines[0].text.as_ref(), "GD");
+                runtime.close_stores();
+            }
+        }
+    }
+
+    #[test]
     fn the_panel_counts_the_bus_away_from_the_stage_sample() {
         use crate::performance::{SAMPLE_PERIOD, Stage, measure_sampled};
 
