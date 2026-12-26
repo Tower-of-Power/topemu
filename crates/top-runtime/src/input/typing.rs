@@ -151,7 +151,7 @@ impl TypingKeys {
                 if usage == 0 {
                     continue;
                 }
-                let contact = u16::try_from(row * 16 + bit).expect("seven rows");
+                let contact = u16::try_from(row * 16 + bit).unwrap_or(0);
                 if let Some(bound) = custom.and_then(|rows| rows.get(&contact)) {
                     if let Some(Control::Key(u)) = *bound {
                         table.insert(u);
