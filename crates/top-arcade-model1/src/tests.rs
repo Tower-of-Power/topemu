@@ -362,6 +362,14 @@ fn serial_start(b: &mut Board, data: u8) {
     write(b, 0xc4_0000, u16::from(data));
 }
 
+fn arm_sound_receiver(b: &mut Board) {
+    b.bus.sound.uart[1].write_control(0x4e);
+    b.bus.sound.uart[1].write_control(5);
+    // The 8251 needs to sample idle high before the first falling edge
+    // after reset (top-i8251, quirk 9). One RxC period is 160 board ticks.
+    b.advance(160, |_, _| {});
+}
+
 #[test]
 fn sound_68000_acknowledges_serial_and_keys_two_sample_buses() {
     let mut rom = regions();
@@ -395,13 +403,18 @@ fn sound_68000_acknowledges_serial_and_keys_two_sample_buses() {
 #[test]
 fn serial_ready_empty_overrun_and_mid_byte_reset() {
     let mut b = board(regions());
-    b.bus.sound.uart[1].write_control(0x4e);
-    b.bus.sound.uart[1].write_control(5);
+    arm_sound_receiver(&mut b);
     serial_start(&mut b, 0x15);
     b.advance(160, |_, _| {});
     assert!(b.bus.sound.uart[0].tx_ready());
     assert!(!b.bus.sound.uart[0].tx_empty());
-    b.advance(25599, |_, _| {});
+    // Receive at the stop-bit midpoint, then finish the full 8N1 frame.
+    b.advance(152 * 160 - 1, |_, _| {});
+    assert!(!b.bus.sound.uart[1].rx_ready());
+    b.advance(1, |_, _| {});
+    assert!(b.bus.sound.uart[1].rx_ready());
+    assert_eq!(b.bus.sound.uart[1].peek_data(), 0x15);
+    b.advance(8 * 160 - 1, |_, _| {});
     assert!(!b.bus.sound.uart[0].tx_empty());
     b.advance(1, |_, _| {});
     assert!(b.bus.sound.uart[0].tx_empty());
@@ -617,15 +630,16 @@ fn snapshot(b: &mut Synced<Board>) -> Vec<u8> {
 #[test]
 fn replay_mid_serial_stop_bit_half_fifo_and_timer_across_slices() {
     let mut live = synced(regions());
-    live.sys.bus.sound.uart[1].write_control(0x4e);
-    live.sys.bus.sound.uart[1].write_control(5);
+    arm_sound_receiver(&mut live.sys);
     serial_start(&mut live.sys, 0x97);
     write(&mut live.sys, 0xe0_0008, 3);
     write(&mut live.sys, 0xe0_0002, 0xfe);
     write(&mut live.sys, FIFO, 0x4567);
     write(&mut live.sys, 0x40_0000, 0xcafe);
-    live.sys.advance(24537, |_, _| {});
+    // Stop starts at tick 23,360. The receiver samples it at 24,640.
+    live.sys.advance(24_537 - live.sys.tick(), |_, _| {});
     assert!(!live.sys.bus.sound.uart[0].tx_empty());
+    assert!(!live.sys.bus.sound.uart[1].rx_ready());
     assert!(live.sys.dsp(0).unwrap().held_word().is_some());
     let saved = snapshot(&mut live);
     let mut copy = synced(regions());
@@ -756,9 +770,17 @@ fn ym3438_slots_banks_busy_and_timer_flag_on_low_lane() {
         b.advance(24 * 60, |_, _| {});
     };
     set(&mut b, 2, 0xa6, 0x27);
-    set(&mut b, 0, 0xa0, 0x5a);
-    assert_eq!(b.bus.sound.fm.state().channels[0].pitch, 0x275a);
     assert_eq!(fm(&mut b, 3, None) & 0x80, 0x80);
+    // Data arrived in slot c. A second strobe at c+25 does not restart
+    // the busy counter (top-opn2, note 2). D7 drops at c+33.
+    fm(&mut b, 0, Some(0xa0));
+    b.advance(60, |_, _| {});
+    fm(&mut b, 1, Some(0x5a));
+    b.advance(8 * 60, |_, _| {});
+    assert_eq!(fm(&mut b, 3, None) & 0x80, 0x80);
+    b.advance(60, |_, _| {});
+    assert_eq!(fm(&mut b, 3, None) & 0x80, 0);
+    assert_eq!(b.bus.sound.fm.state().channels[0].pitch, 0x275a);
     set(&mut b, 0, 0x24, 0xff);
     set(&mut b, 0, 0x25, 3);
     set(&mut b, 0, 0x27, 5);
