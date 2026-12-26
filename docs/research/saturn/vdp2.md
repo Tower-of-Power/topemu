@@ -135,7 +135,9 @@ Mednafen** (M4–M7) except where Sega specifies the event below.
 | 098–09E | ZMCTL, SCRCTL, VCSTA | Line, including the vertical cell scroll address. |
 | 0A0–0A6 | LSTA0/1 | Field for both words of each line scroll base. |
 | 0A8–0AE | LCTA, BKTA | Field for addresses, line for the per-line advance bits. |
-| 0B0–0BE | RPMD, RPRCTL, KTCTL, KTAOF, OVPNR, RPTA | Line, including the rotation table address. RPRCTL requests a reload on the next parameter read. |
+| 0B0–0B4 | RPMD, RPRCTL, KTCTL | Line. RPRCTL requests a reload on the next parameter read. |
+| 0B6 | KTAOF | Field or explicit KAst reload for the selected parameter set (consensus M7, Y5). |
+| 0B8–0BE | OVPNRA/B, RPTA | Line, including the rotation table address. |
 | 0C0–0CE | WPSX/Y, WPEX/Y for both windows | Line for X. Y compares at the line counter step in H-sync. |
 | 0D0–0D6 | WCTLA–D | Line. |
 | 0D8–0DE | LWTA0/1 | Field for addresses, line for window enables. |
@@ -154,15 +156,19 @@ Mednafen** (M4–M7) except where Sega specifies the event below.
 - **Official** (pp. 125, 128). Sega allows scroll and increment changes
   in horizontal retrace. **Single-source Mednafen** (M6). Without mosaic
   or line scroll, writing SCYN2 = 10 after line 40 gives row 10 on line
-  41 and row 11 on line 42 in non-interlace. Changing a table base does
-  not redirect a running pointer. Changing data ahead of that pointer
-  can affect the current field.
-- **Official** (pp. 152, 157–158). Xst, Yst and KAst initialise on the
+  41 and row 11 on line 42 in non-interlace. Changing a field-latched
+  base leaves its running pointer alone. Changing data ahead of that
+  pointer can affect the current field.
+- **Official** (pp. 152, 157–158, 170). Xst, Yst and KAst initialise on the
   first line. RPRCTL selects which to reload on the next parameter read
-  and those request bits clear on that read. **Single-source Mednafen**
-  (M7). A vertical window starts on a match with the new line number and
-  ends after a match with the previous one. Changing Y after that compare
-  can miss the edge even before dot 0.
+  and those request bits clear on that read. KTAOF supplies the high
+  address bits when KAst is read. **Consensus** (M7, Y5). A mid-field
+  KTAOF write alone leaves the coefficient address advancing by its line
+  increment. Set RPRCTL bit 2 for A or bit 10 for B to apply the new
+  offset on the next parameter read.
+- **Single-source Mednafen** (M7). A vertical window starts on a match
+  with the new line number and ends after a match with the previous one.
+  Changing Y after that compare can miss the edge even before dot 0.
 
 **Unknown** ([U-4821](../../unknowns/U-4821-saturn-vdp2-register-latching.md)).
 The exact hardware sampling dots, effects within a line and illegal TV
@@ -249,13 +255,13 @@ two operations (Y4).
 
 At TopEmu `dd5bbe395`, the bank gates and diagnostics are separate.
 The checker uses the first name's window. The latch classifier groups
-whole words, and drawing still reads live registers. The mixer selects
-the front dot. The sampling and colour rules above specify work for the
-renderer beyond that coverage.
+whole words and labels KTAOF as line state. Drawing still reads live
+registers. The mixer selects the front dot. The sampling and colour rules
+above specify work for the renderer beyond that coverage.
 
-- TopEmu, relative to `crates/top-vdp2/src/` — `access.rs:44–200`,
-  `plane.rs:328–369,426–447`, `latch.rs:18–42,61–98`,
-  `lib.rs:889–900`, `raster.rs:136–170`, `mix.rs:79–104`.
+- TopEmu, relative to `crates/top-vdp2/src/` — `access.rs:37–200`,
+  `plane.rs:328–410,426–447`, `latch.rs:18–42,61–98`,
+  `lib.rs:889–900`, `raster.rs:136–170`, `mix.rs:79–126`.
 - Sega, [VDP2 User's Manual, ST-058-R2-060194](https://antime.kapsi.fi/sega/files/ST-058-R2-060194.pdf).
   Page citations above use printed numbers. In this PDF add 18 for the
   viewer page.
@@ -268,10 +274,10 @@ relative to `src/ss/`
 - M3 — `vdp2.cpp:234–290,467,757–772`.
 - M4 — `vdp2.cpp:479–514,551–564`, `vdp2_render.cpp:542–938,3261–3278,3462–3474,3508–3521`.
 - M5 — `vdp2.cpp:196–211,323–339,403–438,623–675,712–745`.
-- M6 — `vdp2_render.cpp:718–740,761–773,817–827,2724–2771,2791–2842,2851–2886,3160–3161`.
+- M6 — `vdp2_render.cpp:718–773,817–827,2724–2771,2791–2842,2851–2886,3160–3161`.
 - M7 — `vdp2.cpp:119–177,443–467,500–515,561–564,678–700`.
 - M8 — `vdp2_render.cpp:1270–1325,1466–1485,1504–1554,2116–2136,2171–2183,2319–2348,3066–3094`.
-- M9 — `vdp2_render.cpp:926–934,2368–2408,2416–2606,3121–3147`.
+- M9 — `vdp2_render.cpp:923–934,2368–2408,2416–2606,3121–3147`.
 
 [Ymir](https://github.com/StrikerX3/Ymir/tree/e12c8689a1fb8d85d679315abc815a6add9fd310/libs/ymir-core),
 relative to `libs/ymir-core/`
@@ -280,4 +286,6 @@ relative to `libs/ymir-core/`
 - Y2 — `src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:5098–5139,5152–5174,5288–5305`.
 - Y3 — `include/ymir/hw/vdp/vdp2_regs.hpp:380–401`, `src/ymir/hw/vdp/vdp.cpp:777–794,920–927`.
 - Y4 — `include/ymir/hw/vdp/vdp2_regs.hpp:3044–3045,3098–3133`,
-  `src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:3668–3715,4137–4230`.
+  `src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:3668–3715,3810–3823,4137–4239`.
+- Y5 — `include/ymir/hw/vdp/vdp2_regs.hpp:2060–2068,2137–2140`,
+  `src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:2132–2171,2509–2513`.
