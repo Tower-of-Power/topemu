@@ -31,6 +31,57 @@ fn point(rig: &mut Rig<'_>) -> (Time, u64) {
 }
 
 #[test]
+fn channel_f_roll_seeks_and_replays_an_edited_hand_from_a_saved_pal_cut() {
+    use crate::movie::{RollCommand, RollEdit};
+
+    let clock = VirtualClock::default();
+    let start = || rig(&clock, console(Model::FirstPal, None), None);
+    let mut game = start();
+    game.run(2);
+    let saved = point(&mut game);
+    game.movie(MovieCommand::RecordFromHere {
+        system: "channelf".into(),
+    })
+    .unwrap();
+    let hand = |actions| HostEventKind::Device {
+        path: DevicePath::port(1),
+        input: DeviceInput {
+            actions,
+            ..DeviceInput::default()
+        },
+    };
+    let event = HostEvent {
+        at: None,
+        kind: hand(1 << 18),
+    };
+    game.driver.command(Command::Input(event)).unwrap();
+    game.run(3);
+    let original = point(&mut game);
+
+    let page = game.roll(RollCommand::Open);
+    assert_eq!(page.samples.len(), 1);
+    assert_eq!(page.samples[0].kind, hand(1 << 18));
+    game.roll(RollCommand::Seek(2));
+    assert_eq!(point(&mut game), saved);
+    game.roll(RollCommand::Edit(RollEdit::Sample {
+        turn: 2,
+        index: page.samples[0].index,
+        kind: hand(1 << 19),
+    }));
+    game.roll(RollCommand::Seek(5));
+    let edited = point(&mut game);
+    assert_eq!(edited.0, original.0);
+    assert_ne!(edited.1, original.1);
+    let movie = game.stop();
+    assert_eq!(point(&mut game), original);
+
+    let mut player = start();
+    player.play(&movie).unwrap();
+    player.run(3);
+    assert_eq!(point(&mut player), edited);
+}
+
+#[test]
 fn channel_f_movies_replay_panel_and_both_hands_from_power_and_saved_cuts() {
     for (model, board) in [
         (Model::SecondNtsc, None),

@@ -58,7 +58,9 @@ precedence. PAL firmware assignments are provisional.
   `10840–10C3F` with values `00` or `01`. ROM and video writes are refused.
 - Movies record both controllers and the console buttons. Replay needs
   the same model, firmware, cartridge board and program. A recording
-  started during play includes the starting state.
+  started during play includes the starting state. In the input roll,
+  select a device sample to edit its buttons and seek to a later field
+  to see the effect.
 - `top-bench channelf` measures a synthetic F8 drawing and tone loop
   without external firmware or a cartridge.
 
