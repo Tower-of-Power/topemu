@@ -451,8 +451,8 @@ fn restore_mid_scanline_bus_adc_and_serial_then_replay_across_exchange() {
     b.hw.write(0xd0_0008, 1);
     b.hw.write(0x60_0000, 31);
     b.hw.write(0x40_0001, 0xc0);
-    run(b, 1599);
-    for _ in 0..12 {
+    run(b, 1551);
+    for _ in 0..48 {
         if b.hw.sound.regs.bus.pending_effect().is_some() {
             break;
         }
@@ -523,4 +523,29 @@ fn profile_socket_and_clock_validation_precede_mutation() {
         Board::validate(&state, other.config()),
         Err(StateError::Identity)
     );
+}
+
+#[test]
+fn reset_pin_during_z80_cycles_keeps_every_cut_restorable() {
+    let mut rom = regions();
+    // Load from the paged area, store to shared RAM and repeat.
+    rom.audio[..8].copy_from_slice(&[0x3a, 0, 0xa0, 0x32, 0, 0xe0, 0x18, 0xf8]);
+    let mut b = Board::new(Cabinet::Driving, rom, 0, TIMING).unwrap();
+    for offset in 0..36 {
+        b.hw.write(0xc0_001c, 4);
+        run(&mut b, 64 + offset * 4 + 2);
+        b.hw.write(0xc0_001c, 0);
+        for _ in 0..36 {
+            let at = b.tick();
+            assert_eq!(
+                Board::validate(&b.scalars(), b.config()),
+                Ok(()),
+                "tick {at}"
+            );
+            run(&mut b, 1);
+        }
+        assert!(b.z80.held_in_reset());
+        b.reset();
+        assert_eq!(Board::validate(&b.scalars(), b.config()), Ok(()));
+    }
 }

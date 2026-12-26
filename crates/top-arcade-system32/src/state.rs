@@ -100,14 +100,14 @@ impl Scalars {
         Z80::validate(&self.z80, &SOUND)?;
         let edge = tick / 4;
         let pin = self.audio.reset;
-        // A newly asserted pin may still await its sampling T-state.
+        // A newly asserted pin can arrive while a granted cycle or
+        // internal operation has already scheduled a future sample.
         let check = |decided| Z80::validate_transaction(&self.z80, &self.audio.bus, decided);
         let now = match check(pin.edge_id) {
-            Err(_) if edge <= pin.since + 1 => check(pin.edge_id - 1)?,
+            Err(_) if edge <= pin.since + u64::from(u8::MAX) => check(pin.edge_id - 1)?,
             result => result?,
         };
-        let lag = if self.z80.dormant_position() { 3 } else { 0 };
-        if now < edge.saturating_sub(lag) || now > edge + u64::from(u8::MAX) {
+        if now < edge || now > edge + u64::from(u8::MAX) {
             return Err(StateError::InvalidScalar);
         }
         Ok(())

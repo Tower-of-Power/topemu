@@ -214,3 +214,46 @@ fn alternate_exchange_indirect_table_end_codes_and_loop_limit() {
     v.control.ports[3] = 0;
     assert_eq!(v.service(&rom), Some(true));
 }
+
+#[test]
+fn eight_bit_ram_objects_keep_original_pitch_and_shadow_existing_colour() {
+    let mut v = Video::new();
+    let rom = vec![0; 0x40_0000];
+    v.control.ports[3] = 2;
+    v.control.ports[5] = 1;
+    v.control.ports[0] = 3;
+    // The last pen of the first fetch ends row zero. Row one starts
+    // two fetches later, and is horizontally reversed at readout.
+    list(&mut v, 0, [0x060a, 0x202, 2, 8, 0, 0, 0x200, 0x8100]);
+    list(&mut v, 1, [0x0e0a, 0x101, 1, 4, 0, 0, 0x204, 0]);
+    list(&mut v, 2, [0xc000; 8]);
+    assert!(v.list.write(0x800, &[4, 5, 6, 255, 7, 8, 9, 10]));
+    assert!(v.list.write(0x808, &[3, 5, 7, 9, 11, 13, 15, 17]));
+    assert!(v.list.write(0x810, &[0, 1, 0, 0]));
+    assert_eq!(v.service(&rom), Some(false));
+    v.control.ports[2] = 1;
+    v.control.ports[0] = 1;
+    assert_eq!(v.service(&rom), Some(false));
+    assert_eq!(v.object(319, 0), (0x8104, 0x81));
+    assert_eq!(v.object(318, 0), (0x0105, 0x81));
+    assert_eq!(v.object(315, 0).0, 0xffff);
+    assert_eq!(v.object(319, 1).0, 0x8103);
+    assert_eq!(v.object(312, 1).0, 0x8111);
+}
+
+#[test]
+fn scanout_observes_writes_between_neighbouring_dots() {
+    let mut v = Video::new();
+    let mut tiles = [0; 128];
+    tiles[0] = 0x11;
+    reg(&mut v, 2, 0x3e);
+    reg(&mut v, 0x50, 512);
+    mix(&mut v, 0x22, 1);
+    put(&mut v.palette, 2, 31);
+    v.dot(&tiles, true, 0, 0, 0);
+    put(&mut v.palette, 2, 31 << 5);
+    v.dot(&tiles, true, 0, 1, 0);
+    assert_eq!(&v.frame.bytes()[..6], &[248, 0, 0, 0, 248, 0]);
+    v.dot(&tiles, false, 0, 0, 0);
+    assert_eq!(&v.frame.bytes()[..3], &[0; 3]);
+}

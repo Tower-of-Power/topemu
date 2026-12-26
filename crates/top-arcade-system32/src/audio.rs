@@ -38,7 +38,7 @@
 //!   crates/top-audio/src/rf5c68.rs:22-46,140-163 and
 //!   crates/top-opn2/src/lib.rs:497-537,635-664.
 
-use crate::{Event, Regions, state::ram};
+use crate::{AUDIO_HZ, Event, MASTER_HZ, Regions, state::ram};
 use top_audio::rf5c68::{Rf5c68, WAVE_BYTES, WAVE_FILL};
 use top_bus::{AsyncIn, CycleKind, Transaction};
 use top_opn2::{Config, Opn2, SLOT_TICKS};
@@ -122,6 +122,10 @@ impl Registers {
     pub fn valid(&self, tick: u64, released: bool) -> bool {
         let edge = tick / 4;
         let pin = self.reset;
+        // FM slots on an exact output boundary contribute to that sample.
+        let output = u128::from(tick) * u128::from(AUDIO_HZ) / u128::from(MASTER_HZ);
+        let mixed = output * u128::from(MASTER_HZ) / (24 * u128::from(AUDIO_HZ));
+        let start = mixed.max(u128::from(self.reset_at / 24));
         self.reset_at <= tick
             && pin.level == u8::from(!released)
             && (1..=edge + 1).contains(&pin.edge_id)
@@ -133,7 +137,7 @@ impl Registers {
             && self.bank <= 511
             && self.pending <= 7
             && self.chip.valid()
-            && self.count <= 28
+            && start + u128::from(self.count) == u128::from(tick / 24)
             && self
                 .sum
                 .iter()
