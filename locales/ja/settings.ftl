@@ -436,8 +436,8 @@ settings-controls-reset-game = このゲームを全体の設定に戻す
 settings-howto-sega-mouse = Ctrl+Shift+M でマウスを捕捉または解放します。左右のボタンで遊びます。
 # Context: How to use card for the Mega Mouse. Ctrl+Shift+M is a shortcut; Start is a pad button. Room: two lines.
 settings-howto-mega-mouse = Ctrl+Shift+M でマウスを捕捉または解放します。左・右・中ボタンを使います。そのキーをパッドが使っていなければ Enter で Start を押します。
-# Context: How to use card for keyboards. "Input → Capture keyboard" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
-settings-howto-keyboard = キーボード：入力 → キーボードを捕捉 で物理キーをゲームに送ります。Ctrl+Alt+Esc で解放します。入力中はアプリのショートカットが止まります。
+# Context: How to use card for keyboards. "Keyboard → Type in the game" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
+settings-howto-keyboard = キーボード → ゲーム内で入力 で割り当てキーをゲームへ送ります。Ctrl+Alt+Esc で終了。未使用のショートカットは有効です。
 # Context: How to use card for light guns. Room: one line.
 settings-howto-gun-aim = マウスで狙います。
 # Context: How to use card for the Menacer light gun. A, B, C and Start are gun buttons. Room: two lines.

@@ -1417,9 +1417,14 @@ impl Input {
         self.provider = Host::new(provider);
     }
 
-    /// Whether the session reads a whole keyboard matrix.
+    /// Whether the session reads keyboard events from the host typing queue.
     pub(crate) fn reads_matrix(&self) -> bool {
-        self.board == InputBoard::Sc || self.layout == Layout::Odyssey2
+        self.board == InputBoard::Sc
+            || matches!(
+                self.layout,
+                Layout::Odyssey2 | Layout::Atari2600 | Layout::Atari8Bit
+            )
+            || self.declared.has_keys()
     }
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {

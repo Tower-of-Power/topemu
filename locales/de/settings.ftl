@@ -437,8 +437,8 @@ settings-controls-reset-game = Dieses Spiel auf global zurücksetzen
 settings-howto-sega-mouse = Strg+Umschalt+M fängt die Maus ein oder gibt sie frei. Spiele mit der linken und rechten Taste.
 # Context: How to use card for the Mega Mouse. Ctrl+Shift+M is a shortcut; Start is a pad button. Room: two lines.
 settings-howto-mega-mouse = Strg+Umschalt+M fängt die Maus ein oder gibt sie frei. Nutze die linke, rechte und mittlere Taste; Eingabe drückt Start, wenn kein Pad diese Taste nutzt.
-# Context: How to use card for keyboards. "Input → Capture keyboard" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
-settings-howto-keyboard = Tastatur: Eingabe → Tastatur einfangen sendet die physischen Tasten an das Spiel. Strg+Alt+Esc gibt sie frei. App-Kürzel pausieren beim Tippen.
+# Context: How to use card for keyboards. "Keyboard → Type in the game" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
+settings-howto-keyboard = Tastatur → Im Spiel tippen sendet gebundene Tasten ans Spiel. Strg+Alt+Esc gibt sie frei. Freie App-Kürzel bleiben aktiv.
 # Context: How to use card for light guns. Room: one line.
 settings-howto-gun-aim = Ziele mit der Maus.
 # Context: How to use card for the Menacer light gun. A, B, C and Start are gun buttons. Room: two lines.

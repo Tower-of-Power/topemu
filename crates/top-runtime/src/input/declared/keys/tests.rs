@@ -581,22 +581,26 @@ fn typing_mode_routes_all_keys_to_one_path_and_keeps_controllers_working() {
     rig.key(0x1e, false);
     assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
 
-    // Typing mode on CONSOLE: non-quick key A reaches CONSOLE, PAD's quick key
-    // on the keyboard stays silent, while PAD's controller button still works.
+    // Typing mode on CONSOLE: non-quick key A (code 64) reaches CONSOLE, PAD's
+    // quick key on the keyboard stays silent, while PAD's controller button
+    // (Hint::Pad(10), code 200, tap 3) still works.
     rig.set_typing(Some(DevicePath::CONSOLE));
     rig.type_key(0x04, true);
     rig.key(0x59, true); // PAD column 1 quick key on keyboard -> silent in typing mode.
     rig.host(Control::Gamepad(0, Button::L), true); // PAD hint button -> still works!
     assert_eq!(
         rig.field(),
-        [(DevicePath::CONSOLE, vec![4]), (PORT, vec![4])]
+        [(DevicePath::CONSOLE, vec![64]), (PORT, vec![200])]
     );
 
-    // Leaving typing mode releases the typed key.
+    // Leaving typing mode releases the typed key on the next field; PAD keeps
+    // code 200 down for its configured tap duration of 3 fields before releasing.
     rig.set_typing(None);
     rig.key(0x59, false);
     rig.host(Control::Gamepad(0, Button::L), false);
-    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![]), (PORT, vec![])]);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+    assert_eq!(rig.field(), []);
+    assert_eq!(rig.field(), [(PORT, vec![])]);
 }
 
 #[test]

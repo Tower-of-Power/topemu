@@ -481,27 +481,28 @@ impl Controls {
             }
         }
         let control = Control::Key(usage);
-        // Always release a key that was previously pressed into the guest,
-        // even if a modifier changed before release.
-        if !pressed && self.keyboard_held.remove(&control) {
-            self.queue_key(ControlChange {
-                control,
-                pressed: false,
-            });
-            return CaptureKey::Guest;
+        if !pressed {
+            // Always release a key that was previously pressed into the guest,
+            // even if a modifier changed before release. A release for a key
+            // not held by the guest belongs to the host (e.g. a hotkey held
+            // before typing mode started).
+            if self.keyboard_held.remove(&control) {
+                self.queue_key(ControlChange {
+                    control,
+                    pressed: false,
+                });
+                return CaptureKey::Guest;
+            }
+            return CaptureKey::Host;
         }
         if !target.keys.takes(usage, ctrl, alt, gui) {
             return CaptureKey::Host;
         }
-        if !repeat {
-            let changed = if pressed {
-                self.keyboard_held.insert(control)
-            } else {
-                self.keyboard_held.remove(&control)
-            };
-            if changed {
-                self.queue_key(ControlChange { control, pressed });
-            }
+        if !repeat && self.keyboard_held.insert(control) {
+            self.queue_key(ControlChange {
+                control,
+                pressed: true,
+            });
         }
         CaptureKey::Guest
     }
@@ -566,12 +567,16 @@ impl Controls {
     }
 
     pub fn release_keys(&mut self) {
-        for control in std::mem::take(&mut self.keyboard_held) {
-            self.queue_key(ControlChange {
-                control,
-                pressed: false,
-            });
+        self.keyboard_held.clear();
+        let mut levels = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        levels.keyboard_held.clear();
+        if !levels.suspended {
+            levels.sync_keyboard();
         }
+        drop(levels);
         self.release_controls(|control| !control.is_key());
     }
 
@@ -1217,6 +1222,39 @@ mod sc_tests {
             controls.capture_key(Scancode::Escape, Mod::LCTRLMOD | Mod::LALTMOD, true, false),
             CaptureKey::Exit
         );
+    }
+
+    #[test]
+    fn host_held_key_releases_to_host_and_target_switch_drops_unconsumed_press() {
+        let mut controls = Controls::default();
+        let mut provider = controls.provider();
+        let port0 = TypingTarget {
+            path: DevicePath::port(0),
+            keys: TypingKeys::for_md_keyboard(
+                0,
+                Profile::SaturnKeyboard,
+                &ProfileBindings::default(),
+            ),
+        };
+        let port1 = TypingTarget {
+            path: DevicePath::port(1),
+            keys: port0.keys,
+        };
+        controls.set_typing(Some(port0));
+        // Space was pressed before typing started, so its release returns to the host.
+        assert_eq!(
+            controls.capture_key(Scancode::Space, Mod::NOMOD, false, false),
+            CaptureKey::Host
+        );
+        // Queue a press on port 0, then switch to port 1 before the runtime drains it.
+        assert_eq!(
+            controls.capture_key(Scancode::A, Mod::NOMOD, true, false),
+            CaptureKey::Guest
+        );
+        controls.set_typing(Some(port1));
+        let mut events = Vec::new();
+        provider.keyboard(16, &mut |change| events.push(change));
+        assert!(events.is_empty());
     }
 }
 

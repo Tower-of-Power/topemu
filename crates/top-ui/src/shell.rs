@@ -1215,6 +1215,10 @@ impl Shell {
         if typing.devices.is_empty() {
             self.open_typing_menu = false;
         }
+        if self.typing.active != typing.active && typing.active.is_some() {
+            self.fast_forward_key = false;
+            self.rewind_key = false;
+        }
         self.typing = typing;
     }
 

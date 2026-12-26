@@ -437,8 +437,8 @@ settings-controls-reset-game = Restablecer este juego a global
 settings-howto-sega-mouse = Ctrl+Shift+M captura o libera el ratón. Usa los botones izquierdo y derecho para jugar.
 # Context: How to use card for the Mega Mouse. Ctrl+Shift+M is a shortcut; Start is a pad button. Room: two lines.
 settings-howto-mega-mouse = Ctrl+Shift+M captura o libera el ratón. Usa los botones izquierdo, derecho y central; Intro pulsa Start cuando ningún mando usa esa tecla.
-# Context: How to use card for keyboards. "Input → Capture keyboard" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
-settings-howto-keyboard = Teclado: Entrada → Capturar teclado envía las teclas físicas al juego. Ctrl+Alt+Esc lo libera. Los atajos de la app se pausan mientras escribes.
+# Context: How to use card for keyboards. "Keyboard → Type in the game" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
+settings-howto-keyboard = Teclado → Escribir en el juego envía las teclas asignadas al juego. Ctrl+Alt+Esc lo libera. Los atajos libres siguen activos.
 # Context: How to use card for light guns. Room: one line.
 settings-howto-gun-aim = Apunta con el ratón.
 # Context: How to use card for the Menacer light gun. A, B, C and Start are gun buttons. Room: two lines.

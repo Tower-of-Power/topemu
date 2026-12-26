@@ -300,6 +300,17 @@ impl super::Running {
     }
 }
 
+/// Normalize a keypad panel path to its canonical typing-mode target path.
+/// Odyssey²'s panel uses `DevicePath::port(0)` for its card, while typing mode
+/// registers its console keyboard at `DevicePath::CONSOLE`.
+const fn typing_path(family: top_content::Family, path: DevicePath) -> DevicePath {
+    if matches!(family, top_content::Family::Odyssey2) {
+        DevicePath::CONSOLE
+    } else {
+        path
+    }
+}
+
 /// The device and game waiting for the picture file chooser.
 struct PictureChoice {
     game_key: String,
@@ -503,8 +514,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         });
         let (picture, card_area, typing) = active_device(&devices, self.a5200.keypad.path())
             .map_or((None, None, None), |(path, keys)| {
-                let typing =
-                    top_runtime::input::has_non_quick_keys(keys).then(|| game.typing == Some(path));
+                let target = typing_path(game.family, path);
+                let typing = top_runtime::input::has_non_quick_keys(keys)
+                    .then(|| game.typing == Some(target));
                 (
                     card_picture_option(&self.config.settings, &game.key, keys.key, path)
                         .map(PathBuf::from),
@@ -529,7 +541,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             match action {
                 KeypadAction::Keys { path, keys } => self.send_keys(path, keys),
                 KeypadAction::SetTyping { path, active } => {
-                    self.set_typing(active.then_some(path));
+                    let target = self
+                        .game
+                        .as_ref()
+                        .map(|game| typing_path(game.family, path))
+                        .unwrap_or(path);
+                    self.set_typing(active.then_some(target));
                 }
                 KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
                 KeypadAction::RemovePicture => {
