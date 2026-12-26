@@ -67,7 +67,7 @@ use alloc::{boxed::Box, vec::Vec};
 use top_bus::{CycleKind, Size};
 use top_sh7604::Sh7604;
 use top_state::{MemBlock, MemClass, MemId, Pod, Put, Xxh64};
-use top_time::{DomainId, SH2_TICKS};
+use top_time::SH2_TICKS;
 
 pub const GRID_HZ: u32 = 175_000_000;
 pub const CRYSTAL_HZ: u32 = 42_954_545;
@@ -164,8 +164,7 @@ impl Board {
             population: flash.population,
             timing,
         };
-        let mut cpu =
-            Sh7604::new_in_domain(state::CPU, [2, 0, 0, 0], state::POWER, DomainId::Arcade);
+        let mut cpu = Sh7604::new(state::CPU, [2, 0, 0, 0], state::POWER);
         cpu.set_fast_paths(false);
         Ok(Self {
             regs: state::Registers::power(config.identity),

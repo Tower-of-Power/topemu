@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The SH7604 marks its requests as Mega Drive time. Only the `processor`
-//! module of the machine may touch such a request, and no Saturn module may
-//! build that time (`docs/process/HACKS.md`). The 68000 marks its requests with
-//! the domain of its clock, so the `sound` module may use them. Its tests
-//! check the label on each request of a field.
+//! Only the 68000 sound adapter uses board-stamped cycles. CPU and DMA
+//! requests from the SH7604 use processor-local time until the Saturn
+//! adapter maps them onto the board clock.
 
 use std::{
     fs,
@@ -44,8 +42,6 @@ fn no_saturn_module_uses_mega_drive_time() {
             }
         }
     }
-    let adapter = Path::new("top-machine-saturn/src/processor.rs");
-    assert!(files.iter().any(|file| file.ends_with(adapter)));
     let sound = Path::new("top-machine-saturn/src/sound.rs");
     assert!(files.iter().any(|file| file.ends_with(sound)));
     let itself = Path::new("top-machine-saturn/tests/time_labels.rs");
@@ -64,8 +60,7 @@ fn no_saturn_module_uses_mega_drive_time() {
             for label in ["Time::md", "DomainId::Md", "domain:"] {
                 assert!(!code.contains(label), "{}: {label}", place());
             }
-            // The request of the SH7604 carries the wrong label.
-            if !file.ends_with(adapter) && !file.ends_with(sound) {
+            if !file.ends_with(sound) {
                 assert!(!code.contains("CycleReq"), "{}: CycleReq", place());
             }
         }

@@ -30,12 +30,11 @@
 
 use crate::{Board, CLOCK, Event, state::Registers};
 use top_bus::{
-    Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
-    SampleAt, Size,
+    Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, Master, Received, SampleAt,
+    Size,
 };
-use top_sh7604::{Inputs, Scalars};
+use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime, Scalars};
 use top_state::Pod;
-use top_time::DomainId;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AccessClass {
@@ -159,7 +158,6 @@ impl Registers {
             if let Some(p) = pending {
                 let r = p.req;
                 if usize::from(r.master) != i
-                    || r.request.domain != DomainId::Arcade
                     || r.request.edge > self.tick
                     || r.request.edge % CLOCK != 0
                     || (i == 1 && !matches!(r.kind, CycleKind::Read | CycleKind::Write))
@@ -228,14 +226,14 @@ impl Registers {
 
     fn pins(&self) -> Inputs {
         Inputs {
-            external_break: false,
+            external_break: Inputs::BREAK_LOW,
             reset: AsyncIn {
                 level: 0,
                 edge_id: 0,
                 since: 0,
                 released: None,
             },
-            nmi: true,
+            nmi: Inputs::NMI_HIGH,
             irl: Received {
                 level: 15 ^ self.level(),
                 since: self.irl_since,
@@ -257,9 +255,10 @@ struct Pins<'a> {
     held: bool,
 }
 
-impl Bus for Pins<'_> {
-    fn cycle(&mut self, r: &CycleReq) -> Access {
-        debug_assert_eq!(r.request.domain, DomainId::Arcade);
+impl Bus<ProcessorTime> for Pins<'_> {
+    fn cycle(&mut self, r: &ProcessorRequest) -> Access {
+        // The Arcade grid has seven ticks per SH-2 clock too.
+        debug_assert_eq!(r.request.edge % CLOCK, 0);
         let at = self.regs.tick;
         let slot = &mut self.regs.slots[usize::from(r.master)];
         if slot.width != 0 {
@@ -396,7 +395,7 @@ impl Board {
         self.cpu.run(&mut bus, &inputs, limit);
     }
 
-    fn strobe(&mut self, req: CycleReq, emit: &mut impl FnMut(u64, Event)) {
+    fn strobe(&mut self, req: ProcessorRequest, emit: &mut impl FnMut(u64, Event)) {
         let at = self.tick();
         let index = usize::from(req.master);
         let s = self.regs.slots[index];

@@ -2,9 +2,9 @@
 //! Unobserved B/3 executor. Records remain the serial driver's pending actions.
 use super::{
     Access, Bus, Cycle, CycleReq, CycleStatus, Exec, Execution, Finish, Limit, Master, MemBlock,
-    NEVER, ProbeEvent, Receipt, RecordPhase, Retry, SLOTS, SampleAt, Sh2Pair, Stop, Storage,
-    Timing, Transaction, inline_sdram_offset, io, pair_timing, sdram_data, sdram_offset, storage,
-    target_timing,
+    NEVER, ProbeEvent, ProcessorRequest, ProcessorTime, Receipt, RecordPhase, Retry, SLOTS,
+    SampleAt, Sh2Pair, Stop, Storage, Timing, Transaction, board_request, inline_sdram_offset, io,
+    pair_timing, processor_request, sdram_data, sdram_offset, storage, target_timing,
 };
 use crate::x32::{S32xMachine, devices, input, map, pwm, video};
 
@@ -84,7 +84,7 @@ impl Targets<'_> {
                 false,
                 None,
             );
-            pair.cpu[slot].synchronize_external(&mut port, &req);
+            pair.cpu[slot].synchronize_external(&mut port, &processor_request(req));
             count(exec, "play.device.ready", 1);
         }
         for (hit, name) in [
@@ -217,9 +217,10 @@ impl<'a> PlayPort<'a> {
         }
     }
 }
-impl Bus for PlayPort<'_> {
+impl Bus<ProcessorTime> for PlayPort<'_> {
     const OBSERVED: bool = false;
-    fn cycle(&mut self, req: &CycleReq) -> Access {
+    fn cycle(&mut self, local: &ProcessorRequest) -> Access {
+        let req = &board_request(*local);
         if let Some(Receipt::Grant(key, timing)) = self.receipt
             && key == Retry::new(req, timing.grant)
         {
@@ -790,7 +791,7 @@ mod tests {
                 16,
             );
             let mut port = PlayPort::new(&mut records, &mut ram, bound, peer, 0, true, None);
-            let access = port.cycle(&req);
+            let access = port.cycle(&processor_request(req));
             assert_eq!(matches!(access, Access::Done(_)), direct);
             assert_eq!(port.direct, u64::from(direct));
             assert_eq!(port.records[0].phase() == RecordPhase::Posted, !direct);

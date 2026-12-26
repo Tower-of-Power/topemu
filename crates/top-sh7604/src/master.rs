@@ -17,9 +17,19 @@ use crate::{
     isa::{Action, IsaHypotheses, Operand, Registers},
 };
 pub use play::{Admission, FetchLine, PlayPort, PlayState};
-use top_bus::{Access, AsyncIn, Bus, CycleKind, CycleReq, Finish, Limit, Master, Size, Stop};
+use top_bus::{Access, AsyncIn, Bus, CycleKind, Finish, Limit, Master, Size, Stop};
 use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
-use top_time::{DomainId, SH2_TICKS, Time};
+use top_time::SH2_TICKS;
+
+/// A processor-local instant in sevenths of an SH7604 clock.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ProcessorTime {
+    pub edge: u64,
+}
+pod_struct!(ProcessorTime { 1 => edge: u64 });
+
+/// CPU and DMAC requests carry the same local stamp, including on retry.
+pub type ProcessorRequest = top_bus::CycleReq<ProcessorTime>;
 
 #[derive(Clone, Copy, Debug)]
 #[allow(clippy::struct_excessive_bools)] // Independent hardware hypotheses.
@@ -113,29 +123,32 @@ pub struct PrivatePrefix {
 
 /// The pins as the board samples them for one `run`.
 ///
-/// `reset` and `irl` carry an edge identity or a time, so the core can tell a
-/// new edge from an old level. `nmi` and `external_break` are plain levels.
+/// The receiver counts qualifying edges, including pulses that have ended
+/// by the time the processor samples its pins (ADR-0004 §2.3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Inputs {
     pub reset: AsyncIn,
-    /// NMI pin level, high when idle. The core finds the edge that ICR.NMIE
-    /// selects by comparing this level with the one it last observed, in
-    /// [`Sh7604::observe_pins_at`]. A pulse that starts and ends between two
-    /// observations is therefore lost, and so is a second edge that arrives
-    /// before the first is taken.
-    ///
-    /// This has no effect on a board that never moves the pin (the 32X ties it
-    /// high). A board that drives NMI must supply an edge identity, as ADR-0004
-    /// §2.3 requires for edge-latched inputs. This field cannot carry one:
-    /// replace it with a `top_bus::Received` and keep the accepted `edge_id` in
-    /// the core's state, which changes the saved layout.
-    pub nmi: bool,
+    /// High when idle. Count edges selected by ICR.NMIE at delivery.
+    pub nmi: top_bus::Received,
     pub irl: top_bus::Received,
-    /// External user break request, active high, sampled only at an
-    /// instruction boundary. A pulse between two boundaries is lost. No board
-    /// drives it: construction refuses `Config::external_break`. A board that
-    /// needs it must supply an edge identity, as for `nmi`.
-    pub external_break: bool,
+    /// Count assertions of the active-high external break input.
+    pub external_break: top_bus::Received,
+}
+
+impl Inputs {
+    /// NMI high since power on.
+    pub const NMI_HIGH: top_bus::Received = top_bus::Received {
+        level: 1,
+        since: 0,
+        edge_id: 0,
+    };
+
+    /// External break inactive since power on.
+    pub const BREAK_LOW: top_bus::Received = top_bus::Received {
+        level: 0,
+        since: 0,
+        edge_id: 0,
+    };
 }
 // tablegen: selector
 #[derive(Clone, Copy, Debug)]
@@ -526,7 +539,7 @@ struct Memory {
     active: bool,
     grant: bool,
     open_wait: bool,
-    req: CycleReq,
+    req: ProcessorRequest,
     fill: bool,
     beat: u8,
     way: u8,
@@ -536,7 +549,7 @@ struct Memory {
 pod_struct!(Memory {
     1 => active: bool,
     2 => grant: bool,
-    3 => req: CycleReq,
+    3 => req: ProcessorRequest,
     4 => fill: bool,
     5 => beat: u8 => 0..4,
     6 => way: u8 => 0..4,
@@ -546,15 +559,12 @@ pod_struct!(Memory {
 });
 
 impl Memory {
-    fn idle(domain: DomainId) -> Self {
+    fn idle() -> Self {
         Self {
             active: false,
             grant: false,
             open_wait: false,
-            req: CycleReq {
-                request: Time { domain, edge: 0 },
-                ..CycleReq::default()
-            },
+            req: ProcessorRequest::default(),
             fill: false,
             beat: 0,
             way: 0,
@@ -617,8 +627,9 @@ pub struct Scalars {
     last_bus: u32,
     fetch_addr: u32,
     irq_defer: bool,
-    nmi: bool,
-    nmi_pending: bool,
+    nmi_seen: u64,
+    nmi_accepted: u64,
+    break_accepted: u64,
 
     qualified: u8,
     filter: IrlFilter,
@@ -628,12 +639,22 @@ pub struct Scalars {
 /// saved continuation, including whether the chip has accepted the grant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PendingTransfer {
-    pub req: CycleReq,
+    pub req: ProcessorRequest,
     pub granted: bool,
     pub next: u64,
 }
 
 impl Scalars {
+    fn nmi_pending(&self) -> bool {
+        self.nmi_seen != self.nmi_accepted
+    }
+
+    /// Check the receiver wired to this processor at a board cut.
+    #[must_use]
+    pub fn nmi_seen(&self) -> u64 {
+        self.nmi_seen
+    }
+
     #[must_use]
     pub fn pending_transfers(&self) -> [Option<PendingTransfer>; 2] {
         let cpu = self.mem.active.then_some(PendingTransfer {
@@ -683,8 +704,7 @@ pod_struct!(Scalars {
     21 => last_bus: u32,
     22 => fetch_addr: u32,
     23 => irq_defer: bool,
-    24 => nmi: bool,
-    25 => nmi_pending: bool,
+    // 24 and 25 were the NMI level and pending bit through v7.
     28 => qualified: u8,
     30 => peripherals: crate::peripherals::PeripheralState,
     31 => pending_pair: Option<u32>,
@@ -716,6 +736,9 @@ pod_struct!(Scalars {
     57 => ma_level: u8 => 0..16,
     58 => nmi_ready: u64,
     59 => left_power_on_reset: bool,
+    60 => nmi_seen: u64,
+    61 => nmi_accepted: u64,
+    62 => break_accepted: u64,
 });
 impl Scalars {
     fn continuation(&self) -> (u8, u16, u16) {
@@ -818,7 +841,6 @@ pub struct Sh7604 {
     decoded_ram: alloc::boxed::Box<[[Decoded; 2]]>,
     dirty_code: [bool; 256],
     config: Config,
-    domain: DomainId,
     // Observations: neither feeds behaviour, so neither is saved or hashed.
     retired: u64,
     last_interrupt: Option<u64>,
@@ -837,7 +859,11 @@ impl Sh7604 {
     ///
     /// # Panics
     /// The request must match an open transfer with a resolved bus record.
-    pub fn synchronize_external<B: Bus>(&mut self, bus: &mut B, req: &CycleReq) {
+    pub fn synchronize_external<B: Bus<ProcessorTime>>(
+        &mut self,
+        bus: &mut B,
+        req: &ProcessorRequest,
+    ) {
         self.invalidate_calendar();
         if req.master != self.config.master {
             self.s.peripherals.dma.synchronize_external(bus, req);
@@ -856,18 +882,6 @@ impl Sh7604 {
     /// Panics if the board requests an unsupported pipeline hypothesis.
     #[must_use]
     pub fn new(config: Config, path: [u8; 4], regs: Registers) -> Self {
-        Self::new_in_domain(config, path, regs, DomainId::Md)
-    }
-
-    /// Tag CPU and DMAC requests with the board's clock domain. All edges
-    /// still use `SH2_TICKS` ticks per CPU clock. Restore on the same grid.
-    ///
-    /// # Panics
-    /// Panics for unsupported pipeline hypotheses or the drive domain,
-    /// which cannot be encoded in a saved chip request.
-    #[must_use]
-    pub fn new_in_domain(config: Config, path: [u8; 4], regs: Registers, domain: DomainId) -> Self {
-        assert_ne!(domain, DomainId::Drive);
         assert!(
             config.supports_hypotheses(),
             "unsupported SH7604 pipeline hypothesis"
@@ -884,7 +898,6 @@ impl Sh7604 {
             horizon_inputs: None,
             peripheral_boundary: 0,
             config,
-            domain,
             data: cache::ram(path),
             instruction: Decoded::new(0),
             queue: None,
@@ -932,7 +945,7 @@ impl Sh7604 {
                 pending_addr: 0,
                 now: 0,
                 stage: Stage::ResetPc,
-                mem: Memory::idle(domain),
+                mem: Memory::idle(),
                 seq: 0,
                 slot: None,
                 word: 0,
@@ -950,8 +963,9 @@ impl Sh7604 {
                 last_bus: 0,
                 fetch_addr: 0,
                 irq_defer: false,
-                nmi: false,
-                nmi_pending: false,
+                nmi_seen: 0,
+                nmi_accepted: 0,
+                break_accepted: 0,
 
                 qualified: 0,
                 filter: IrlFilter::IDLE,
@@ -962,9 +976,11 @@ impl Sh7604 {
         cpu
     }
 
+    /// Level into which a transition currently counts as NMI. The receiver
+    /// checks it at the transition, before any subsequent write to ICR.
     #[must_use]
-    pub const fn domain(&self) -> DomainId {
-        self.domain
+    pub fn nmi_rising(&self) -> bool {
+        self.s.peripherals.nmi_rising()
     }
 
     /// Select the optimized execution path for differential qualification.
@@ -994,11 +1010,11 @@ impl Sh7604 {
         if !self.fast_paths
             || s.mem.active
             || s.slot.is_some()
-            || s.nmi_pending
+            || s.nmi_pending()
             || self.horizon_inputs.as_ref() != Some(inputs)
             || s.now >= self.irq_horizon
             || inputs.reset.edge_id != s.reset_id
-            || inputs.external_break
+            || self.config.external_break && inputs.external_break.edge_id != s.break_accepted
             || s.peripherals.ubc.enabled()
         {
             return None;
@@ -1177,7 +1193,12 @@ impl Sh7604 {
     /// Settle the watchdog before starts at a board deadline. The caller
     /// settles any irrevocable bus effect first. The chip still decides the
     /// reset and revokes its own requests through the bus contract.
-    pub fn service_watchdog<B: Bus>(&mut self, bus: &mut B, inputs: &Inputs, at: u64) -> bool {
+    pub fn service_watchdog<B: Bus<ProcessorTime>>(
+        &mut self,
+        bus: &mut B,
+        inputs: &Inputs,
+        at: u64,
+    ) -> bool {
         self.invalidate_calendar();
         if self.peripheral_clocks_stopped() {
             return false;
@@ -1262,12 +1283,17 @@ impl Sh7604 {
         self.irq_horizon = 0;
         self.s.peripherals.dma.sample_dreq(channel, pin, at);
     }
-    pub fn run_dma<B: Bus>(&mut self, bus: &mut B, master: u8, limit: Limit) -> Stop {
+    pub fn run_dma<B: Bus<ProcessorTime>>(
+        &mut self,
+        bus: &mut B,
+        master: u8,
+        limit: Limit,
+    ) -> Stop {
         self.run_dma_at(bus, master, limit, 0)
     }
 
     /// Drive the DMAC without starting a new beat before the board frontier.
-    pub fn run_dma_at<B: Bus>(
+    pub fn run_dma_at<B: Bus<ProcessorTime>>(
         &mut self,
         bus: &mut B,
         master: u8,
@@ -1289,10 +1315,7 @@ impl Sh7604 {
             serial,
             limit,
             &mut self.s.peripherals.ubc,
-            Time {
-                domain: self.domain,
-                edge: not_before,
-            },
+            not_before,
         )
     }
     /// Drop all derived leaves on composition/observer entry or restore.
@@ -1443,7 +1466,7 @@ impl Sh7604 {
             } else {
                 self.s.peripherals.next_edge()
             };
-            if self.s.nmi_pending {
+            if self.s.nmi_pending() {
                 peripheral.min(self.s.nmi_ready)
             } else {
                 peripheral
@@ -1546,7 +1569,7 @@ impl Sh7604 {
         s.slot = None;
         s.stage = Stage::ResetPc;
         s.irq_defer = false;
-        s.nmi_pending = false;
+        s.nmi_accepted = s.nmi_seen;
         s.qualified = 0;
         s.filter = IrlFilter::IDLE;
 
@@ -1557,7 +1580,7 @@ impl Sh7604 {
         s.vector_gap = false;
     }
     /// Report a change of the core's own run state at its current edge.
-    fn probe_accept<B: Bus>(&self, bus: &mut B, kind: top_bus::InputKind) {
+    fn probe_accept<B: Bus<ProcessorTime>>(&self, bus: &mut B, kind: top_bus::InputKind) {
         if B::OBSERVED {
             bus.probe(&top_bus::ProbeEvent::Accept {
                 master: self.config.master,
@@ -1566,7 +1589,12 @@ impl Sh7604 {
             });
         }
     }
-    fn accept_watchdog_reset<B: Bus>(&mut self, bus: &mut B, inputs: &Inputs, at: u64) -> bool {
+    fn accept_watchdog_reset<B: Bus<ProcessorTime>>(
+        &mut self,
+        bus: &mut B,
+        inputs: &Inputs,
+        at: u64,
+    ) -> bool {
         let Some((manual, remaining)) = self.s.peripherals.watchdog_reset() else {
             return false;
         };
@@ -1581,6 +1609,7 @@ impl Sh7604 {
         self.s.peripherals.dma.abandon(bus, at);
         self.s.now = at;
         self.reset(manual);
+        self.reset_edges(inputs);
         self.s.peripherals.wdt = wdt;
         self.s
             .filter
@@ -1620,7 +1649,7 @@ impl Sh7604 {
         s.regs.r[15] = s.regs.r[15].wrapping_sub(4);
     }
     #[allow(clippy::too_many_lines)]
-    fn access<B: Bus>(&mut self, bus: &mut B, op: Operand) {
+    fn access<B: Bus<ProcessorTime>>(&mut self, bus: &mut B, op: Operand) {
         if op.address >= 0xffff_fe00 {
             self.invalidate_calendar();
         }
@@ -1840,7 +1869,7 @@ impl Sh7604 {
             way: fill.unwrap_or(0).to_le_bytes()[0],
             original: op.address,
             size: op.size,
-            req: CycleReq {
+            req: ProcessorRequest {
                 master: self.config.master,
                 seq: s.seq,
                 kind: op.kind,
@@ -1851,10 +1880,7 @@ impl Sh7604 {
                 },
                 size: if fill.is_some() { Size::Long } else { op.size },
                 data: op.data,
-                request: Time {
-                    domain: self.domain,
-                    edge: s.now,
-                },
+                request: ProcessorTime { edge: s.now },
                 fc: 0,
                 refresh: None,
                 extra_clocks: 0,
@@ -1863,7 +1889,13 @@ impl Sh7604 {
     }
     /// Apply a granted on-chip register strobe independently of whether
     /// its initiating transfer still has a consumer.
-    pub fn io_effect(&mut self, req: CycleReq, mut data: u32, effect: u64, end: u64) -> u32 {
+    pub fn io_effect(
+        &mut self,
+        req: ProcessorRequest,
+        mut data: u32,
+        effect: u64,
+        end: u64,
+    ) -> u32 {
         self.invalidate_calendar();
         let s = &mut self.s;
         let commit = if req.kind.is_write() && (0xffff_fe10..=0xffff_fe19).contains(&req.addr) {
@@ -2102,7 +2134,7 @@ impl Sh7604 {
         s.pending_mask = mask;
         s.pending_addr = s.fetch_addr & !3;
     }
-    fn issue(&mut self, bus: &mut impl Bus, refill: bool) {
+    fn issue(&mut self, bus: &mut impl Bus<ProcessorTime>, refill: bool) {
         let s = &mut self.s;
         s.irq_defer = false;
         s.operand = 0;
@@ -2176,7 +2208,7 @@ impl Sh7604 {
         );
         s.stage = Stage::Execute;
     }
-    fn finish_multiplier_ma(&mut self, bus: &mut impl Bus, run: u64) {
+    fn finish_multiplier_ma(&mut self, bus: &mut impl Bus<ProcessorTime>, run: u64) {
         if self.s.peripherals.stop_multiplier() || (self.config.early_mac && run == 0) {
             return;
         }
@@ -2187,7 +2219,7 @@ impl Sh7604 {
             self.s.interlocks.multiplier_free = self.s.now.saturating_add(run * 7);
         }
     }
-    fn charge(&mut self, bus: &mut impl Bus, slots: u16) {
+    fn charge(&mut self, bus: &mut impl Bus<ProcessorTime>, slots: u16) {
         if slots != 0 {
             self.s.now = self
                 .s
@@ -2306,7 +2338,7 @@ fn late_fetch(op: I) -> bool {
     )
 }
 
-impl Master for Sh7604 {
+impl Master<ProcessorTime> for Sh7604 {
     type Inputs = Inputs;
     fn now(&self) -> u64 {
         self.s.now
@@ -2318,7 +2350,7 @@ impl Master for Sh7604 {
             } else {
                 u64::MAX
             };
-            let bound = if self.s.nmi_pending {
+            let bound = if self.s.nmi_pending() {
                 bound.min(self.s.nmi_ready)
             } else {
                 bound
@@ -2329,7 +2361,12 @@ impl Master for Sh7604 {
             }
         }
     }
-    fn run<B: Bus>(&mut self, bus: &mut B, inputs: &Inputs, mut limit: Limit) -> Stop {
+    fn run<B: Bus<ProcessorTime>>(
+        &mut self,
+        bus: &mut B,
+        inputs: &Inputs,
+        mut limit: Limit,
+    ) -> Stop {
         if self.horizon_inputs.as_ref() != Some(inputs) {
             self.irq_horizon = 0;
             self.horizon_inputs = Some(*inputs);
@@ -2405,7 +2442,7 @@ impl Master for Sh7604 {
 }
 impl Sh7604 {
     #[allow(clippy::too_many_lines)]
-    fn execute<B: Bus>(&mut self, bus: &mut B, at: u64, steps: &mut u32) {
+    fn execute<B: Bus<ProcessorTime>>(&mut self, bus: &mut B, at: u64, steps: &mut u32) {
         let s = &mut self.s;
         let old_pc = s.regs.pc;
         if s.operand == 2 && matches!(self.instruction.op, I::Macw | I::Macl)
@@ -2781,7 +2818,7 @@ impl Sh7604 {
     // no interrupt or UBC work. Keep both budget cuts and materialize the
     // saved latches before returning to the stage machine or the caller.
     #[inline]
-    fn drain_private<B: Bus>(
+    fn drain_private<B: Bus<ProcessorTime>>(
         &mut self,
         bus: &mut B,
         until: u64,
@@ -2798,7 +2835,7 @@ impl Sh7604 {
     }
 
     #[inline(never)]
-    fn drain_registers<B: Bus>(
+    fn drain_registers<B: Bus<ProcessorTime>>(
         &mut self,
         bus: &mut B,
         until: u64,
@@ -2926,7 +2963,7 @@ impl Sh7604 {
     // cut and materializing the same continuation when we have to yield.
     #[inline(never)]
     #[allow(clippy::too_many_lines)]
-    fn drain_loads<B: Bus>(
+    fn drain_loads<B: Bus<ProcessorTime>>(
         &mut self,
         bus: &mut B,
         until: u64,
@@ -3148,7 +3185,7 @@ impl Sh7604 {
     // Their bus cycles still use the ordinary request and saved continuation.
     #[inline(never)]
     #[allow(clippy::too_many_lines)]
-    fn drain_stores<B: Bus>(
+    fn drain_stores<B: Bus<ProcessorTime>>(
         &mut self,
         bus: &mut B,
         until: u64,
@@ -3396,7 +3433,7 @@ impl Sh7604 {
     }
 
     #[inline]
-    fn target_lead(&mut self, bus: &mut impl Bus) {
+    fn target_lead(&mut self, bus: &mut impl Bus<ProcessorTime>) {
         let s = &mut self.s;
         s.id_sample = None;
         // P figs. 7.80, 7.82, 7.92: target IF shares the last branch slot.
@@ -3412,7 +3449,7 @@ impl Sh7604 {
     // exhaust the budget, even when both IFs hit in the cache.
     #[inline(never)]
     #[allow(clippy::too_many_lines)]
-    fn drain_branches<B: Bus>(
+    fn drain_branches<B: Bus<ProcessorTime>>(
         &mut self,
         bus: &mut B,
         until: u64,
@@ -3614,7 +3651,7 @@ impl Sh7604 {
 
     fn drain_slot_load(
         &mut self,
-        bus: &mut impl Bus,
+        bus: &mut impl Bus<ProcessorTime>,
         until: u64,
         steps: &mut u32,
         decoded: Decoded,
@@ -3771,7 +3808,7 @@ impl Sh7604 {
     // Complete the same bus turn the stage loop would run next. Keep its
     // request and continuation intact for Posted and Granted delivery.
     #[inline]
-    fn cycle_uncached_fetch<B: Bus>(&mut self, bus: &mut B) -> Result<(), Stop> {
+    fn cycle_uncached_fetch<B: Bus<ProcessorTime>>(&mut self, bus: &mut B) -> Result<(), Stop> {
         match bus.cycle(&self.s.mem.req) {
             Access::Done(c) => {
                 self.result(c.data, c.effect, c.end);
@@ -3802,7 +3839,7 @@ impl Sh7604 {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn fetch(&mut self, bus: &mut impl Bus, at: u64) {
+    fn fetch(&mut self, bus: &mut impl Bus<ProcessorTime>, at: u64) {
         let addr = self.s.fetch_addr;
         let space = addr >> 29;
         let pair = matches!(space, 0 | 1 | 6) || (space == 4 && self.config.array_mirrors);
@@ -3835,7 +3872,7 @@ impl Sh7604 {
             }
         }
     }
-    fn retire<B: Bus>(&mut self, bus: &mut B) {
+    fn retire<B: Bus<ProcessorTime>>(&mut self, bus: &mut B) {
         let n = self.s.slots.saturating_sub(self.s.external_slots);
         self.charge(bus, n);
         self.s.stage = self
@@ -3883,22 +3920,31 @@ impl Sh7604 {
         // inside the loop, and reset cannot create another NMI edge.
         let irl_samples = self.config.irl_samples.get();
         self.s.filter.observe(inputs.irl, irl_samples);
-        if self.s.nmi != inputs.nmi {
+        if inputs.nmi.edge_id != self.s.nmi_seen {
+            self.irq_horizon = 0;
             self.calendar.dma.invalidate();
-            self.s.nmi = inputs.nmi;
-            if inputs.nmi == self.s.peripherals.nmi_rising() {
-                if !self.s.nmi_pending {
-                    self.s.nmi_ready = at.saturating_add(2 * u64::from(SH2_TICKS));
-                }
-                // NMI wake reaches exception(), which invalidates all leaves.
-                self.s.nmi_pending = true;
-                self.s.peripherals.dma.nmi();
+            if !self.s.nmi_pending() {
+                self.s.nmi_ready = at.saturating_add(2 * u64::from(SH2_TICKS));
             }
+            self.s.nmi_seen = inputs.nmi.edge_id;
+            self.s.peripherals.dma.nmi();
         }
     }
+
+    fn reset_edges(&mut self, inputs: &Inputs) {
+        self.s.nmi_seen = inputs.nmi.edge_id;
+        self.s.nmi_accepted = inputs.nmi.edge_id;
+        self.s.break_accepted = inputs.external_break.edge_id;
+    }
+
     #[inline(never)]
     #[allow(clippy::too_many_lines)]
-    fn run_inner<B: Bus>(&mut self, bus: &mut B, inputs: &Inputs, limit: Limit) -> Stop {
+    fn run_inner<B: Bus<ProcessorTime>>(
+        &mut self,
+        bus: &mut B,
+        inputs: &Inputs,
+        limit: Limit,
+    ) -> Stop {
         let mut steps = limit.steps;
         self.observe_pins_at(inputs, self.s.now);
         loop {
@@ -3952,6 +3998,7 @@ impl Sh7604 {
                     self.s.last_bus = self.io_effect(req, cycle.data, cycle.effect, cycle.end);
                 }
                 self.s.reset_id = inputs.reset.edge_id;
+                self.reset_edges(inputs);
                 // H reset captures are always accepted (ADR-0007 §6).
                 let free = bus.abandon(self.config.master, edge);
                 self.s.now = free;
@@ -4041,7 +4088,8 @@ impl Sh7604 {
                         }
                         self.s.now = release;
                         self.probe_accept(bus, top_bus::InputKind::Wake);
-                        self.reset(!inputs.nmi && self.config.manual_reset);
+                        self.reset(inputs.nmi.level == 0 && self.config.manual_reset);
+                        self.reset_edges(inputs);
                         if self.config.warm_restart_vectors && self.s.left_power_on_reset {
                             self.s.reset_base = 8;
                         }
@@ -4274,9 +4322,11 @@ impl Sh7604 {
                             self.accept_watchdog_reset(bus, inputs, at);
                             continue;
                         }
-                        s.break_after |= self.config.external_break && inputs.external_break;
+                        let pin_break = self.config.external_break
+                            && inputs.external_break.edge_id != s.break_accepted;
+                        s.break_after |= pin_break;
                         s.break_after |= s.peripherals.dma.take_break(at);
-                        let nmi = s.nmi_pending && id_edge >= s.nmi_ready;
+                        let nmi = s.nmi_pending() && id_edge >= s.nmi_ready;
                         if s.peripherals.dma.address_error()
                             && s.slot.is_none()
                             && !s.dma_fault_seen
@@ -4315,7 +4365,9 @@ impl Sh7604 {
                                 && s.peripherals.external_vectors();
                             let (v, priority) = if nmi { (11, 15) } else { (vector, level) };
                             if nmi {
-                                s.nmi_pending = false;
+                                s.nmi_accepted = s.nmi_seen;
+                            } else if pin_break {
+                                s.break_accepted = inputs.external_break.edge_id;
                             }
                             s.break_after = false;
                             let accepted = if maskable || nmi { id_edge } else { at };
@@ -4363,7 +4415,7 @@ impl Sh7604 {
                             } else {
                                 s.peripherals.next_edge()
                             };
-                            let next = if s.nmi_pending {
+                            let next = if s.nmi_pending() {
                                 peripheral.min(s.nmi_ready)
                             } else {
                                 peripheral
@@ -4379,11 +4431,11 @@ impl Sh7604 {
                             // eager path (including an ID sampled before FRT ready).
                             // Mask writes and every on-chip access invalidate this proof.
                             if self.fast_paths
-                                && !s.nmi_pending
+                                && !s.nmi_pending()
                                 && !s.break_after
                                 && !s.peripherals.ubc.enabled()
                                 && !s.peripherals.dma.address_error()
-                                && !inputs.external_break
+                                && !pin_break
                                 && u32::from(s.peripherals.irq_at(0, u64::MAX).0) <= mask
                                 && u32::from(s.id_level.max(s.ma_level)) <= mask
                             {
@@ -4522,7 +4574,7 @@ impl Stateful for Sh7604 {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SH2 ";
-    const VERSION: u16 = 7;
+    const VERSION: u16 = 8;
     fn config(&self) -> &Config {
         &self.config
     }
@@ -4548,6 +4600,7 @@ impl Stateful for Sh7604 {
         if !config.supports_hypotheses()
             || (s.class_id, s.class_rev, s.behaviour_rev) != s.continuation()
             || s.regs.sr & !0x3f3 != 0
+            || s.nmi_accepted > s.nmi_seen
             || s.operand > 2
             // An IRL code. It indexes `odd_vectors` at the next sample.
             || s.qualified > 15
@@ -4559,16 +4612,6 @@ impl Stateful for Sh7604 {
             || s.cache.tags.iter().flatten().any(|t| t & !0x1fff_fc04 != 0)
             || s.mem.active && (s.mem.req.master != config.master || s.mem.req.seq != s.seq)
             || s.mem.grant && !s.mem.active
-        {
-            return Err(StateError::InvalidScalar);
-        }
-        Ok(())
-    }
-    fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        if s.pending_transfers()
-            .into_iter()
-            .flatten()
-            .any(|pending| pending.req.request.domain != self.domain)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -4633,7 +4676,7 @@ mod deadline_tests;
 mod drain_latches {
     use super::*;
     use crate::isa::IsaHypotheses;
-    use top_bus::{CycleReq, Finish};
+    use top_bus::Finish;
 
     pub(super) const CONFIG: Config = Config {
         master: 1,
@@ -4740,14 +4783,14 @@ mod drain_latches {
     }
 
     struct PrivateBus;
-    impl Bus for PrivateBus {
+    impl Bus<ProcessorTime> for PrivateBus {
         fn until(&self) -> u64 {
             u64::MAX
         }
         fn charge(&mut self, n: u16) -> u32 {
             u32::from(n)
         }
-        fn cycle(&mut self, _: &CycleReq) -> Access {
+        fn cycle(&mut self, _: &ProcessorRequest) -> Access {
             panic!("no bus cycle")
         }
         fn finish(&mut self, _: u8, _: u32) -> Finish {
@@ -4802,13 +4845,13 @@ mod drain_latches {
             since: 0,
             released: None,
         },
-        nmi: false,
+        nmi: Inputs::NMI_HIGH,
         irl: top_bus::Received {
             level: 15,
             edge_id: 0,
             since: 0,
         },
-        external_break: false,
+        external_break: Inputs::BREAK_LOW,
     };
 
     #[derive(Default)]
@@ -4817,7 +4860,7 @@ mod drain_latches {
         first_write: Option<u64>,
         interrupt_accept: Option<u64>,
     }
-    impl Bus for OutwardAudit {
+    impl Bus<ProcessorTime> for OutwardAudit {
         const OBSERVED: bool = true;
         fn until(&self) -> u64 {
             u64::MAX
@@ -4825,7 +4868,7 @@ mod drain_latches {
         fn charge(&mut self, n: u16) -> u32 {
             u32::from(n)
         }
-        fn cycle(&mut self, req: &CycleReq) -> Access {
+        fn cycle(&mut self, req: &ProcessorRequest) -> Access {
             self.first.get_or_insert(req.request.edge);
             if req.kind.is_write() {
                 self.first_write.get_or_insert(req.request.edge);
@@ -5075,7 +5118,10 @@ mod drain_latches {
         let mut cpu = at(0x80, 0x88);
         cpu.horizon_inputs = Some(ENTRY_PINS);
         let pins = Inputs {
-            nmi: true,
+            nmi: top_bus::Received {
+                edge_id: 1,
+                ..Inputs::NMI_HIGH
+            },
             ..ENTRY_PINS
         };
         let mut limit = Limit {
@@ -5083,10 +5129,10 @@ mod drain_latches {
             steps: 0,
         };
         assert_eq!(cpu.run(&mut PrivateBus, &pins, limit), Stop::Bound);
-        assert!(!cpu.s.nmi);
+        assert_eq!(cpu.s.nmi_seen, 0);
         limit.steps = 1;
         assert_eq!(cpu.run(&mut PrivateBus, &pins, limit), Stop::Bound);
-        assert!(cpu.s.nmi);
+        assert_eq!(cpu.s.nmi_seen, 1);
     }
 
     #[test]

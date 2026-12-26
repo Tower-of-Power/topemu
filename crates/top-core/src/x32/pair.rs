@@ -13,7 +13,7 @@ use top_bus::{
     Master, ProbeEvent, Received, RecordPhase, SampleAt, Size, Stop, Timing, Transaction,
 };
 use top_sh7604::{
-    Config, Inputs, Scalars, Sh7604,
+    Config, Inputs, ProcessorRequest, ProcessorTime, Scalars, Sh7604,
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
@@ -83,6 +83,17 @@ const CONFIG: Config = Config {
     irl_samples: NonZeroU8::MIN,
 };
 
+// The 32X bus counts one Mega Drive tick per seventh of an SH-2 clock.
+// Only the bus record has a board stamp. The CPU keeps its local retry.
+fn board_request(req: ProcessorRequest) -> CycleReq {
+    req.map_time(|at| top_time::Time::md(at.edge))
+}
+
+fn processor_request(req: CycleReq) -> ProcessorRequest {
+    debug_assert_eq!(req.request.domain, DomainId::Md);
+    req.map_time(|at| ProcessorTime { edge: at.edge })
+}
+
 const QUIET: Inputs = Inputs {
     reset: AsyncIn {
         level: 0,
@@ -90,13 +101,13 @@ const QUIET: Inputs = Inputs {
         since: 0,
         released: None,
     },
-    nmi: true,
+    nmi: Inputs::NMI_HIGH,
     irl: Received {
         level: 15,
         since: 0,
         edge_id: 0,
     },
-    external_break: false,
+    external_break: Inputs::BREAK_LOW,
 };
 
 const fn master(slot: usize) -> u8 {
@@ -114,11 +125,11 @@ const fn config(chip: usize) -> Config {
 #[derive(Clone, Copy)]
 pub(super) struct Lines {
     reset: AsyncIn,
-    nmi: bool,
     irl: Received,
+    nmi: Received,
 }
 
-pod_struct!(Lines { 1 => reset: AsyncIn, 2 => nmi: bool, 3 => irl: Received });
+pod_struct!(Lines { 1 => reset: AsyncIn, 3 => irl: Received, 4 => nmi: Received });
 
 impl Lines {
     const QUIET: Self = Self {
@@ -251,7 +262,7 @@ impl PairState {
             *b"XBUS",
             &top_state::file::Schema {
                 tag: *b"XBUS",
-                version: 1,
+                version: 2,
                 previous: None,
             },
             &mut board,
@@ -1173,7 +1184,7 @@ impl Sh2Pair {
             bound: at + 1,
             exec,
         };
-        self.cpu[slot % CHIP].synchronize_external(&mut port, &req);
+        self.cpu[slot % CHIP].synchronize_external(&mut port, &processor_request(req));
     }
 
     pub(super) fn state(&self) -> PairState {
@@ -1244,6 +1255,15 @@ impl Sh2Pair {
         let mut occupied = false;
         for (chip, cpu) in s.cpu.iter().enumerate() {
             Sh7604::validate(cpu, &config(chip))?;
+            let nmi = s.lines[chip].nmi;
+            if nmi.level > 1
+                || nmi.edge_id != cpu.nmi_seen()
+                || s.inputs[chip].is_some_and(|change| {
+                    change.lines.nmi.level > 1 || change.lines.nmi.edge_id < nmi.edge_id
+                })
+            {
+                return Err(StateError::InvalidScalar);
+            }
             let private_cut = peer.map_or(s.edge, |p| p.clocks[chip]);
             if let Some(turns) = peer {
                 if let Some(captured) = turns.fills[chip] {
@@ -1280,7 +1300,7 @@ impl Sh2Pair {
                     || if record.is_abandoned() {
                         pending.is_some()
                     } else {
-                        Some(*req) != pending.map(|p| p.req)
+                        Some(*req) != pending.map(|p| board_request(p.req))
                     }
                     || req.master != master(slot)
                     || req.request.domain != DomainId::Md
@@ -2294,7 +2314,7 @@ impl Sh2Pair {
             if X::OBSERVED
                 && let Some(Receipt::Effect(_, mut cycle)) = receipt
                 && let Some(pending) = cpu.state().pending_transfers()[0]
-                && io(&pending.req)
+                && io(&board_request(pending.req))
             {
                 let _ = cpu.run(
                     &mut port,
@@ -2305,7 +2325,12 @@ impl Sh2Pair {
                     },
                 );
                 cycle.data = cpu.last_external_data();
-                record_cycle(port.exec, pending.req, cycle, Storage::X32Sh2Io);
+                record_cycle(
+                    port.exec,
+                    board_request(pending.req),
+                    cycle,
+                    Storage::X32Sh2Io,
+                );
             }
             // Exact spends one stop point per call. Continue at the same
             // edge until that CPU has exhausted its eligible phases.
@@ -2567,7 +2592,7 @@ impl Sh2Pair {
                     (
                         p.req.seq,
                         census_target(storage(
-                            &p.req,
+                            &board_request(p.req),
                             slot,
                             self.fixture,
                             self.boot_len,
@@ -2669,7 +2694,7 @@ impl Sh2Pair {
                 }
                 let data = if record.is_abandoned() {
                     self.cpu[slot % CHIP].io_effect(
-                        req,
+                        processor_request(req),
                         req.data,
                         retry.at,
                         record.timing().end.expect("closed pair timing"),
@@ -2920,7 +2945,7 @@ struct Port<'a, 'e, X: Exec> {
     exec: &'a mut Execution<'e, X>,
 }
 
-impl<X: Exec> Bus for Port<'_, '_, X> {
+impl<X: Exec> Bus<ProcessorTime> for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
     const CACHED_READS: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
 
@@ -2939,7 +2964,8 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     #[allow(clippy::too_many_lines)] // Match the exact bus receipt before considering a new request.
-    fn cycle(&mut self, req: &CycleReq) -> Access {
+    fn cycle(&mut self, local: &ProcessorRequest) -> Access {
+        let req = &board_request(*local);
         let _bus_scope =
             crate::profile::Hooks::scope(self.exec.exec.hooks(), crate::profile::Stage::XPair);
 
