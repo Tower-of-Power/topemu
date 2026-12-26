@@ -554,6 +554,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 /// player's side of the game rectangle (ADR-0067 §5.3, C2).
 pub(super) fn show_key_pickers(
     ui: &Ui,
+    screen: u8,
     game_rect: Option<top_gfx::Rect>,
     status: Option<&top_runtime::Status>,
     game: Option<&super::Running>,
@@ -574,12 +575,12 @@ pub(super) fn show_key_pickers(
             path: picker.path,
             keys: picker.keys,
             selected: picker.selected,
-            pressed: picker.pressed,
+            held: picker.held,
             key_names: &key_names,
             labels,
         })
         .collect();
-    top_ui::keypad::show_key_pickers(ui.ctx(), game_rect, &models);
+    top_ui::keypad::show_key_pickers_for(ui.ctx(), screen, game_rect, &models);
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {

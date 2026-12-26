@@ -741,7 +741,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if let Some(line) = picker_line {
             raw_lines.push(line);
         }
-        let card_names = self.game_key_names(scope);
+        let card_names = if section.device().keys.is_some() {
+            self.game_key_names(scope)
+        } else {
+            Vec::new()
+        };
         let mut all = self.rows_for_lines(scope, sections, section, raw_lines, &card_names);
         let mut key_rows = all.split_off(control_count);
         let picker = picker_line.and_then(|_| key_rows.pop());
@@ -1155,6 +1159,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 return t!("controls-row-unbound", row = row);
             }
             let control = match by {
+                // South confirms the selected key inside the picker, so it
+                // cannot be bound as the hold button itself.
+                HostMove::Control(Control::Gamepad(_, Button::B)) => {
+                    return t!("controls-row-cancelled", row = row);
+                }
                 HostMove::Control(control) => control,
                 HostMove::Trigger { slot, side } => Control::Gamepad(
                     slot,

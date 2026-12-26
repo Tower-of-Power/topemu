@@ -62,8 +62,8 @@ pub struct KeyPickerState {
     pub keys: &'static DeviceKeys,
     /// Selected index into the device's quick caps (row-major order).
     pub selected: u16,
-    /// Whether the player is currently pressing the selected key.
-    pub pressed: bool,
+    /// Guest key code currently held down by the picker, if any.
+    pub held: Option<u8>,
 }
 
 /// Open in-play key pickers published in [`crate::Status`] (ADR-0067 §5.3).
@@ -403,10 +403,14 @@ impl Device {
 
     /// Resolve this device's picker button: stored setting if present, else
     /// `R3` on `slot` when no control of that player uses `R3` (ADR-0067 §5.3).
+    /// South (`Button::B`) is rejected because it confirms the selected key.
     fn bind_picker(&mut self, bindings: &DeclaredBindings, slot: u8, r3_used: bool) {
         let next = if self.has_quick() {
             let default = (!r3_used).then_some(Control::Gamepad(slot, Button::R3));
-            bindings.picker(self.path, self.keys.key).unwrap_or(default)
+            bindings
+                .picker(self.path, self.keys.key)
+                .unwrap_or(default)
+                .filter(|control| !matches!(control, Control::Gamepad(_, Button::B)))
         } else {
             None
         };
@@ -562,7 +566,7 @@ impl Device {
             path: self.path,
             keys: self.keys,
             selected: self.picker.selected,
-            pressed: self.picker.held_code.is_some(),
+            held: self.picker.held_code,
         })
     }
 
@@ -858,6 +862,14 @@ impl State {
             .iter()
             .flat_map(|device| device.lines.iter().flatten())
             .any(|&control| control == target)
+    }
+
+    /// First host controller slot referenced by resolved key bindings at `path`.
+    pub(super) fn controller(&self, path: DevicePath) -> Option<u8> {
+        self.devices
+            .iter()
+            .find(|device| device.path == path)
+            .and_then(|device| device.lines.iter().flatten().find_map(|c| c.slot()))
     }
 
     pub(super) fn device_players(&self) -> Vec<(DevicePath, u8)> {

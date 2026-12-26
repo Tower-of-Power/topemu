@@ -1162,8 +1162,8 @@ pub struct KeyPickerModel<'a> {
     pub keys: &'static DeviceKeys,
     /// Selected index into the device's quick caps (row-major order).
     pub selected: u16,
-    /// Whether the selected key is currently held down.
-    pub pressed: bool,
+    /// Guest key code currently held down by the picker, if any.
+    pub held: Option<u8>,
     /// Declared printed-card key names for this game (ADR-0067 C1, C2).
     pub key_names: &'a [KeyCardNames],
     /// Legacy Atari 5200 `mark=name|...` catalogue labels.
@@ -1208,10 +1208,26 @@ pub fn show_key_pickers(
     game_rect: Option<top_gfx::Rect>,
     pickers: &[KeyPickerModel<'_>],
 ) {
+    show_key_pickers_for(ctx, 0, game_rect, pickers);
+}
+
+/// Same as [`show_key_pickers`], scoped to `screen` so Compare screen 1 and
+/// screen 2 use distinct overlay IDs when both show pickers at once.
+pub fn show_key_pickers_for(
+    ctx: &Context,
+    screen: u8,
+    game_rect: Option<top_gfx::Rect>,
+    pickers: &[KeyPickerModel<'_>],
+) {
     if pickers.is_empty() {
         return;
     }
-    let scale = ctx.pixels_per_point().max(1.0);
+    let raw_scale = ctx.pixels_per_point();
+    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+        raw_scale
+    } else {
+        1.0
+    };
     let bounds = game_rect
         .filter(|rect| rect.width > 0 && rect.height > 0)
         .map_or_else(
@@ -1225,44 +1241,63 @@ pub fn show_key_pickers(
             },
         );
     let max_width = (bounds.width() * 0.42).max(120.);
-    for picker in pickers {
-        let (caps, row_count, span_quarters) = quick_places(picker.keys);
-        if caps.is_empty() || row_count == 0 {
+    for right_side in [false, true] {
+        let mut side: Vec<_> = pickers
+            .iter()
+            .filter(|picker| !picker.player.is_multiple_of(2) == right_side)
+            .filter_map(|picker| {
+                let (caps, row_count, span_quarters) = quick_places(picker.keys);
+                (!caps.is_empty() && row_count > 0).then_some((
+                    picker,
+                    caps,
+                    row_count,
+                    span_quarters,
+                ))
+            })
+            .collect();
+        if side.is_empty() {
             continue;
         }
-        let across = f32::from(span_quarters.max(4)) / 4.;
-        let fit_w = ((max_width - 2. * space::SM + GAP) / across - GAP).clamp(28., PICKER_KEY.x);
-        let key = vec2(fit_w, PICKER_KEY.y);
-        #[allow(clippy::cast_precision_loss)] // A handful of rows.
-        let top = |row: usize| row as f32 * (key.y + GAP);
-        let grid_size = vec2(
-            width(span_quarters.max(4), key.x).max(key.x),
-            (top(row_count) - GAP).max(key.y),
-        );
-        let plate_size = grid_size + vec2(2. * space::SM, 2. * space::SM);
-        let right_side = !picker.player.is_multiple_of(2);
-        let x = if right_side {
-            (bounds.right() - space::MD - plate_size.x).max(bounds.left() + space::XS)
-        } else {
-            bounds.left() + space::MD
-        };
-        let band = picker.player / 2;
-        let y = if band == 0 {
-            bounds.center().y - plate_size.y * 0.5
-        } else {
-            bounds.bottom() - space::MD - plate_size.y
-        }
-        .clamp(
-            bounds.top() + space::XS,
-            (bounds.bottom() - plate_size.y - space::XS).max(bounds.top() + space::XS),
-        );
-        Area::new(Id::unique(("key_picker", picker.player, picker.path)))
+        side.sort_by_key(|(picker, ..)| picker.player);
+        let count = side.len();
+        #[allow(clippy::cast_precision_loss)] // At most a few players per side.
+        let slot_h = ((bounds.height() - (count + 1) as f32 * space::XS) / count as f32).max(40.);
+        for (slot_idx, (picker, caps, row_count, span_quarters)) in side.into_iter().enumerate() {
+            let across = f32::from(span_quarters.max(4)) / 4.;
+            let fit_w =
+                ((max_width - 2. * space::SM + GAP) / across - GAP).clamp(28., PICKER_KEY.x);
+            #[allow(clippy::cast_precision_loss)] // A handful of rows.
+            let rows_f = row_count as f32;
+            let fit_h = ((slot_h - 2. * space::SM + GAP) / rows_f - GAP).clamp(18., PICKER_KEY.y);
+            let key = vec2(fit_w, fit_h);
+            #[allow(clippy::cast_precision_loss)] // A handful of rows.
+            let top = |row: usize| row as f32 * (key.y + GAP);
+            let grid_size = vec2(
+                width(span_quarters.max(4), key.x).max(key.x),
+                (top(row_count) - GAP).max(key.y),
+            );
+            let plate_size = grid_size + vec2(2. * space::SM, 2. * space::SM);
+            let x = if right_side {
+                (bounds.right() - space::MD - plate_size.x).max(bounds.left() + space::XS)
+            } else {
+                bounds.left() + space::MD
+            };
+            #[allow(clippy::cast_precision_loss)] // Small player count.
+            let slot_top = bounds.top() + space::XS + slot_idx as f32 * (slot_h + space::XS);
+            let y = slot_top + ((slot_h - plate_size.y) * 0.5).max(0.);
+            Area::new(Id::unique((
+                "key_picker",
+                screen,
+                picker.player,
+                picker.path,
+            )))
             .interactable(false)
             .order(Order::Foreground)
             .fixed_pos(pos2(x, y))
             .show(ctx, |ui| {
                 paint_picker_plate(ui, picker, &caps, key, plate_size);
             });
+        }
     }
 }
 
@@ -1294,7 +1329,7 @@ fn paint_picker_plate(
             vec2(width(place.width, key.x), key.y),
         );
         let is_selected = index == selected;
-        let is_pressed = is_selected && picker.pressed;
+        let is_pressed = picker.held == Some(place.code);
         let (fill, stroke, ink) = if is_pressed {
             (
                 design::DARK.accent,

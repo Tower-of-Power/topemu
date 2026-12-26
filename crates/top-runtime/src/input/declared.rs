@@ -409,6 +409,10 @@ impl DeclaredBindings {
             let Ok(picker) = serde_json::from_str::<Option<Control>>(value) else {
                 return false;
             };
+            // South confirms the picked key, so it cannot be the hold button.
+            if matches!(picker, Some(Control::Gamepad(_, Button::B))) {
+                return false;
+            }
             self.settings
                 .insert(name.to_owned(), DeviceSetting::Picker(picker));
             return true;
@@ -894,6 +898,8 @@ struct Host<'a> {
     probe: Probe,
     calibrations: &'a Calibrations,
     controllers: Controllers,
+    /// Controller slots currently holding a key picker open stay neutral (§5.3).
+    picking: PickingSlots,
 }
 
 /// The host controller in each slot. A route of the bench may put any
@@ -934,6 +940,9 @@ impl Host<'_> {
         match binding.source {
             AxisSource::None => Reading::Lean(0.0),
             AxisSource::Stick { slot, stick, axis } => {
+                if self.picking.contains(slot) {
+                    return Reading::Lean(0.0);
+                }
                 let [lx, ly, rx, ry] = self
                     .sticks
                     .get(usize::from(slot))
@@ -958,6 +967,9 @@ impl Host<'_> {
                 Reading::Lean((value * scale).clamp(-1.0, 1.0))
             }
             AxisSource::Trigger { slot, side } => {
+                if self.picking.contains(slot) {
+                    return Reading::Pull(0.0);
+                }
                 let [left, right] = self
                     .triggers
                     .get(usize::from(slot))
@@ -1487,7 +1499,10 @@ impl State {
             .device_players()
             .into_iter()
             .map(|(path, player)| {
-                let slot = self.controller(path).unwrap_or(player);
+                let slot = self
+                    .controller(path)
+                    .or_else(|| self.keys.controller(path))
+                    .unwrap_or(player);
                 let r3 = Control::Gamepad(slot, Button::R3);
                 let r3_used = self
                     .devices
@@ -1615,22 +1630,6 @@ fn filter_host_controls(
         .collect()
 }
 
-fn zero_picking_axes(
-    mut sticks: Sticks,
-    mut triggers: Triggers,
-    picking: PickingSlots,
-) -> (Sticks, Triggers) {
-    if !picking.is_empty() {
-        for slot in 0..PADS {
-            if picking.contains(u8::try_from(slot).unwrap_or(u8::MAX)) {
-                sticks[slot] = [0; 4];
-                triggers[slot] = [0; 2];
-            }
-        }
-    }
-    (sticks, triggers)
-}
-
 impl Input {
     /// The session's declared devices before the next sample.
     pub(crate) fn observe_declared(&mut self, seen: &[Declared]) {
@@ -1726,17 +1725,16 @@ impl Input {
         } else {
             (&self.pressed, edges)
         };
-        let (sticks, triggers) =
-            zero_picking_axes(self.provider.sticks(), self.provider.triggers(), picking);
         let host = Host {
             pressed,
             edges,
-            sticks,
-            triggers,
+            sticks: self.provider.sticks(),
+            triggers: self.provider.triggers(),
             mouse: self.provider.mouse(),
             probe: probe.unwrap_or_default(),
             calibrations: &self.declared.bindings.calibrations,
             controllers: self.declared.controllers,
+            picking,
         };
         let mut result = Ok(());
         for device in &mut self.declared.devices {

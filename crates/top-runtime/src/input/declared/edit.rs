@@ -178,10 +178,31 @@ pub fn default_picker(
             })
             .collect()
     };
+    let resolved_keys = |device: &Declared| -> Vec<Vec<HostSource>> {
+        let Some(keys) = device.keys else {
+            return Vec::new();
+        };
+        let key_defaults = super::keys::defaults(&devices, device.path);
+        keys.keys
+            .iter()
+            .zip(key_defaults)
+            .map(|(key, default)| {
+                bindings
+                    .row(device.path, keys.key, key.key)
+                    .map_or(default, <[HostSource]>::to_vec)
+            })
+            .collect()
+    };
     let slot = resolved_controls(target, player)
         .iter()
         .flatten()
         .find_map(|source| source.slot())
+        .or_else(|| {
+            resolved_keys(target)
+                .iter()
+                .flatten()
+                .find_map(|source| source.slot())
+        })
         .unwrap_or(player);
     let r3 = Control::Gamepad(slot, Button::R3);
     let r3_used = older.iter().any(|binding| binding.control == r3)
@@ -190,16 +211,10 @@ pub fn default_picker(
                 .into_iter()
                 .flatten()
                 .any(|source| source.uses(r3))
-                || device.keys.is_some_and(|keys| {
-                    let key_defaults = super::keys::defaults(&devices, device.path);
-                    keys.keys.iter().zip(key_defaults).any(|(key, default)| {
-                        bindings
-                            .row(device.path, keys.key, key.key)
-                            .map_or(default.as_slice(), |row| row)
-                            .iter()
-                            .any(|source| source.uses(r3))
-                    })
-                })
+                || resolved_keys(device)
+                    .into_iter()
+                    .flatten()
+                    .any(|source| source.uses(r3))
         });
     (!r3_used).then_some(r3)
 }
@@ -530,6 +545,7 @@ pub fn reading(
         probe: Probe::default(),
         calibrations: &bindings.calibrations,
         controllers: Controllers::default(),
+        picking: super::PickingSlots::default(),
     };
     let mut furthest = 0.0_f64;
     for source in row {

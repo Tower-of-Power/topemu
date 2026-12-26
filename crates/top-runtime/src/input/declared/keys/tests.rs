@@ -1030,7 +1030,7 @@ fn key_picker_navigates_with_dpad_and_left_stick_and_keeps_controller_neutral() 
     let active: Vec<_> = rig.input.key_pickers().iter().copied().collect();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].selected, 1);
-    assert!(!active[0].pressed);
+    assert_eq!(active[0].held, None);
     // Picking controller stayed completely neutral for the guest (zero actions, stick, trigger).
     assert!(rig.machine.rest.iter().all(|event| match event {
         HostEventKind::Device { input, .. } => input.actions == 0 && input.axes == [0; 8],
@@ -1043,7 +1043,7 @@ fn key_picker_navigates_with_dpad_and_left_stick_and_keeps_controller_neutral() 
     rig.host(Control::Gamepad(0, Button::Down), true);
     rig.host(Control::Gamepad(0, Button::B), true);
     assert_eq!(rig.field(), [(PORT, vec![4])]);
-    assert!(rig.input.key_pickers().iter().next().unwrap().pressed);
+    assert_eq!(rig.input.key_pickers().iter().next().unwrap().held, Some(4));
     // South did NOT fire the guest's Fire action while picking.
     assert!(rig.machine.rest.iter().all(|event| match event {
         HostEventKind::Device { input, .. } => input.actions == 0 && input.axes == [0; 8],
@@ -1120,22 +1120,12 @@ fn two_controllers_pick_at_once_while_neutral_for_guest_and_other_player_plays()
     let both: Vec<_> = rig.input.key_pickers().iter().copied().collect();
     assert_eq!(both.len(), 2);
     assert_eq!(
-        (
-            both[0].player,
-            both[0].path,
-            both[0].selected,
-            both[0].pressed
-        ),
-        (0, PORT, 0, true)
+        (both[0].player, both[0].path, both[0].selected, both[0].held),
+        (0, PORT, 0, Some(1))
     );
     assert_eq!(
-        (
-            both[1].player,
-            both[1].path,
-            both[1].selected,
-            both[1].pressed
-        ),
-        (1, SECOND, 3, true)
+        (both[1].player, both[1].path, both[1].selected, both[1].held),
+        (1, SECOND, 3, Some(4))
     );
     // Both ports are neutral for the guest while picking (Port 1's Fire/stick returned to 0).
     assert!(rig.machine.rest.iter().any(|event| matches!(
@@ -1164,7 +1154,7 @@ fn key_picker_does_not_fire_if_south_held_before_open_and_closes_on_load() {
     // Picker opens, but South was already held so cap 0 is NOT pressed yet.
     assert_eq!(rig.field(), []);
     let picker = rig.input.key_pickers().iter().next().copied().unwrap();
-    assert!(!picker.pressed);
+    assert_eq!(picker.held, None);
 
     // Releasing and re-pressing South while R3 is held presses cap 0.
     rig.host(Control::Gamepad(0, Button::B), false);
@@ -1240,4 +1230,8 @@ fn device_without_quick_keys_has_no_picker() {
     rig.host(Control::Gamepad(0, Button::L3), true);
     rig.field();
     assert!(rig.input.key_pickers().is_empty());
+
+    // South (Button::B) is rejected as a picker binding because it confirms keys.
+    let mut bindings = DeclaredBindings::default();
+    assert!(!bindings.read("input.picker-grid.0.picker", r#"{"Gamepad":[0,"B"]}"#));
 }

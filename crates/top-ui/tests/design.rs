@@ -7834,14 +7834,15 @@ fn declared_card_names_appear_on_panel_and_borderless_key_picker_overlay() {
     shown.node(Role::Button, "1: Pass");
     shown.node(Role::Button, "2: Shield");
 
-    // Two players' borderless key pickers render side by side without any Window.
+    // Players 1, 2, and 3 borderless key pickers render without any Window
+    // (including two same-side players 1 & 3 partitioned vertically).
     let pickers = [
         KeyPickerModel {
             player: 0,
             path: DevicePath::port(0),
             keys: &top_session::intv::KEYS,
             selected: 0,
-            pressed: true,
+            held: Some(top_session::intv::KEYS.keys[0].code),
             key_names: &cards,
             labels: None,
         },
@@ -7850,8 +7851,17 @@ fn declared_card_names_appear_on_panel_and_borderless_key_picker_overlay() {
             path: DevicePath::port(1),
             keys: &top_session::intv::KEYS,
             selected: 4,
-            pressed: false,
+            held: None,
             key_names: &cards,
+            labels: None,
+        },
+        KeyPickerModel {
+            player: 2,
+            path: DevicePath::port(2),
+            keys: &top_session::A5200_KEYPAD,
+            selected: 0,
+            held: None,
+            key_names: &[],
             labels: None,
         },
     ];
