@@ -38,6 +38,12 @@ impl Arcade {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
+        if crate::REGISTRY
+            .game(game.set.set_name)
+            .is_some_and(|known| known.driver.board_id != game.driver.board_id)
+        {
+            return Err(StateError::Identity);
+        }
         let banks = game.driver.dips;
         if banks.len() != dips.len()
             || !banks
@@ -57,6 +63,10 @@ impl Arcade {
                     regions,
                     [*a, *b, *c],
                 )?),
+                instance,
+            ),
+            (BoardId::Cps2, []) => Self::start(
+                Machine::Cps2(crate::drivers::cps2::Cabinet::new(game, regions, kept)?),
                 instance,
             ),
             (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
@@ -79,7 +89,7 @@ impl Arcade {
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         let machine = match board {
-            BoardId::Cps1 => return Err(StateError::InvalidScalar),
+            BoardId::Cps1 | BoardId::Cps2 => return Err(StateError::InvalidScalar),
             BoardId::Frogger => {
                 return Self::from_game(&frogger::GAME, regions, &[dips], kept, instance);
             }

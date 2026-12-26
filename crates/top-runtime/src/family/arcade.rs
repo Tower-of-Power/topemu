@@ -15,7 +15,7 @@ use top_content::{
     Profile,
     arcade::{self, Error, MARKER},
 };
-use top_core::arcade::{GameDef, LoadedRegions, REGISTRY, assemble_regions, test_board::NVRAM_LEN};
+use top_core::arcade::{GameDef, LoadedRegions, REGISTRY, assemble_regions};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, OptionDef, PortSet, SaveDecl, StateError, Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
@@ -23,7 +23,7 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, JOYSTICK, NVRAM, board_options,
+        BANK_KEYS, JOYSTICK, board_options, cabinet_save,
         devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2},
         dip_options, option_schema,
     },
@@ -35,16 +35,28 @@ mod mvs;
 
 pub static RUNTIME: &dyn FamilyRuntime = &Cabinets;
 struct Cabinets;
-const SAVES: &[SaveDecl] = &[SaveDecl {
-    key: "battery",
-    label: "Cabinet memory",
-    owner: SaveOwner::Content { role: "cartridge" },
-    size: SaveSize::Fixed(256),
-    form: SaveForm::Raw,
-    clock: ClockPart::None,
-    extension: "sav",
-    first: FirstImage::Fill(0),
-}];
+const SAVES: &[SaveDecl] = &[
+    SaveDecl {
+        key: "battery",
+        label: "Cabinet memory",
+        owner: SaveOwner::Content { role: "cartridge" },
+        size: SaveSize::Fixed(256),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "sav",
+        first: FirstImage::Fill(0),
+    },
+    SaveDecl {
+        key: "eeprom",
+        label: "Cabinet EEPROM",
+        owner: SaveOwner::Content { role: "cartridge" },
+        size: SaveSize::Fixed(128),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "eep",
+        first: FirstImage::Fill(0xff),
+    },
+];
 const PORTS: &[PortDecl] = &[
     PortDecl {
         path: DevicePath::port(0),
@@ -284,20 +296,27 @@ struct Start {
     digest: [u8; 32],
 }
 impl Start {
-    fn files(&self) -> io::Result<SaveFiles> {
-        save_files("arcade", SAVES, 0, Holder::Content(self.digest))
-            .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
+    fn files(&self, id: top_host_api::SaveId) -> io::Result<SaveFiles> {
+        save_files(
+            "arcade",
+            SAVES,
+            usize::from(id.decl),
+            Holder::Content(self.digest),
+        )
+        .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
     }
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
+        let save = cabinet_save(self.game);
         let mut files = saves
-            .filter(|_| !self.game.driver.nvram.is_empty())
+            .filter(|_| save.is_some())
             .map(SaveStore::open)
             .transpose()?;
-        let found = match &mut files {
-            Some(store) => {
-                store.attach(NVRAM, &self.files()?, FileSize::Exactly(NVRAM_LEN as u64))?
+        let found = match (&mut files, save) {
+            (Some(store), Some(id)) => {
+                let len = self.game.driver.nvram[0].length;
+                store.attach(id, &self.files(id)?, FileSize::Exactly(len as u64))?
             }
-            None => Attached::default(),
+            _ => Attached::default(),
         };
         let mut session = ArcadeSession::boot(
             self.game,
@@ -307,8 +326,8 @@ impl Start {
             NonZeroU64::MIN,
         )
         .map_err(|e| io::Error::other(format!("Arcade boot: {e:?}")))?;
-        if let Some(why) = found.detached {
-            session.saves().detach(NVRAM, why);
+        if let (Some(why), Some(id)) = (found.detached, save) {
+            session.saves().detach(id, why);
         }
         Ok(Console { session, files })
     }
@@ -327,10 +346,13 @@ impl FamilyStart for Start {
         Runtime::spawn_with(clock, None, options, move |_| start.boot(saves))
     }
     fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
-        if self.game.driver.nvram.is_empty() {
+        let Some(id) = cabinet_save(self.game) else {
             return Ok(None);
-        }
-        Ok(self.files()?.memory.map(|name| (name, NVRAM_LEN)))
+        };
+        Ok(self
+            .files(id)?
+            .memory
+            .map(|name| (name, self.game.driver.nvram[0].length)))
     }
     fn facts(&self) -> StartFacts {
         StartFacts {
@@ -396,6 +418,7 @@ mod tests {
         tests::Scratch,
         tool,
     };
+    use top_core::arcade::test_board::NVRAM_LEN;
     use top_host_api::{AddressSpace, DeviceInput, HostEvent, HostEventKind};
 
     fn board() -> Start {
@@ -408,6 +431,40 @@ mod tests {
             dips: vec![0],
             digest: image_medium("cartridge", MARKER).digest,
         }
+    }
+
+    #[test]
+    fn cps2_cabinet_attaches_only_a_128_byte_eeprom() {
+        let scratch = Scratch::new();
+        let game = REGISTRY.game("cps2_test").unwrap();
+        let start = Start {
+            game,
+            regions: Arc::new(
+                top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap(),
+            ),
+            dips: Vec::new(),
+            digest: image_medium("cartridge", descriptor(game)).digest,
+        };
+        let (name, len) = start.expected_save().unwrap().unwrap();
+        assert_eq!(len, 128);
+        assert!(name.ends_with("-eeprom.eep"));
+        let path = scratch.0.join(name);
+        let open = || start.boot(Some(scratch.0.clone().into()));
+        std::fs::write(&path, [0; 256]).unwrap();
+        assert!(open().is_err());
+        let retained = [0x53; 128];
+        std::fs::write(&path, retained).unwrap();
+        let mut console = open().unwrap();
+        let id = cabinet_save(game).unwrap();
+        assert_eq!(console.session.saves().image(id), Some(retained.as_slice()));
+        let mut bytes = [0; 128];
+        console
+            .session
+            .probe()
+            .unwrap()
+            .peek(AddressSpace(0), 0, &mut bytes)
+            .unwrap();
+        assert_eq!(bytes, retained);
     }
 
     #[test]

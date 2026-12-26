@@ -10,6 +10,7 @@ pub enum BoardId {
     TestBoard = 1,
     Cps1 = 2,
     Frogger = 3,
+    Cps2 = 4,
 }
 
 impl BoardId {
@@ -19,6 +20,7 @@ impl BoardId {
             Self::TestBoard => "test_board",
             Self::Cps1 => "cps1",
             Self::Frogger => "frogger",
+            Self::Cps2 => "cps2",
         }
     }
 }

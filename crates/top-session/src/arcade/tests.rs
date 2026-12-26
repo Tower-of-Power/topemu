@@ -179,3 +179,32 @@ fn frogger_portrait_raw_dips_and_pcm_follow_rewind() {
     assert_eq!(replay.first, expected.first);
     assert_eq!(replay.frames, expected.frames);
 }
+
+#[test]
+fn cps2_pcm_indices_and_picture_survive_restore() {
+    let game = REGISTRY.game("cps2_test").unwrap();
+    let regions = top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap();
+    let mut session = ArcadeSession::boot(game, &regions, &[], None, NonZeroU64::MIN).unwrap();
+    assert!(session.schema().is_empty());
+    assert_eq!(session.ticks_per_second().get(), 240_000_000);
+    let first = run(&mut session, 1);
+    assert_eq!(first.first, [0]);
+    assert_eq!(first.frames.len(), 805);
+    assert_eq!(first.frames[0], [0, 0]);
+    assert_eq!(first.frames[1], [0x1234, -292]);
+    let picture = session.retained_picture();
+    assert_eq!((picture.width, picture.height), (384, 224));
+    assert_eq!(picture.aspect, ratio(4, 3));
+    let pixels = picture.pixels.to_vec();
+    let state = session.save_named_slot("cps2").unwrap();
+    let next = run(&mut session, 1);
+    assert_eq!(next.first, [805]);
+    assert_eq!(next.frames.len(), 805);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&state))
+        .unwrap();
+    assert_eq!(session.retained_picture().pixels, pixels);
+    let replay = run(&mut session, 1);
+    assert_eq!(next.first, replay.first);
+    assert_eq!(next.frames, replay.frames);
+}
