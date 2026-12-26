@@ -205,6 +205,13 @@ pub trait SaturnExt {
     /// Refuses a provisional machine.
     fn saturn_set_pad(&mut self, port: usize, pressed: u16) -> Result<(), StateError>;
 
+    /// Set the physical reset button. The SMPC samples it at V-blank-in.
+    /// A press does not directly reset the processors.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn saturn_set_reset_button(&mut self, pressed: bool) -> Result<(), StateError>;
+
     /// The memory that the battery keeps, as its save file.
     fn saturn_backup(&self) -> &[u8];
 
@@ -263,6 +270,13 @@ impl SaturnExt for System<Saturn> {
     fn saturn_set_pad(&mut self, port: usize, pressed: u16) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.set_pad(port, pressed);
+            Ok(())
+        })
+    }
+
+    fn saturn_set_reset_button(&mut self, pressed: bool) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.set_reset_button(pressed);
             Ok(())
         })
     }

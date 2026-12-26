@@ -225,6 +225,25 @@ pub(super) fn machine(rom: &[u8]) -> Machine {
     machine_in(Area::Japan, rom)
 }
 
+/// Sleep with maskable interrupts disabled. The NMI handler installed by
+/// `rom` counts calls in work RAM, which needs clearing on a seeded console.
+pub(super) fn reset_button_rom(enable: bool) -> Vec<u8> {
+    let mut image = rom(false, |_| {});
+    let mut code = Assembly::at(ENTRY);
+    code.poke(UNCACHED_RAM + NMIS, 0);
+    if enable {
+        // Write RESENAB to COMREG.
+        code.load(4, 0x2010_001F).op(0xE519).op(0x2450);
+    }
+    code.op(0x001B).op(0xAFFD).op(NOP); // sleep, bra back, nop
+    code.put(&mut image);
+    image
+}
+
+pub(super) fn nmi_count(machine: &Machine) -> u32 {
+    word(machine, NMIS)
+}
+
 fn word(machine: &Machine, address: u32) -> u32 {
     let at = address as usize;
     let bytes = machine.devices.hw.ram_high.bytes();
@@ -588,6 +607,42 @@ fn a_vertical_blank_reaches_both_processors() {
     assert!(word(&machine, SLAVE_BLANKS) > 3);
     assert!(word(&machine, SLAVE_LINES) > 3 * 200);
     assert_eq!(word(&machine, NMIS), 0);
+}
+
+#[test]
+fn a_button_nmi_and_a_command_can_share_a_blank_edge() {
+    // At the eighth NTSC V-blank-in a 4 MHz edge rounds up to the
+    // very same system clock as the VDP2 edge. Hold from the sixth.
+    for command in [Command::Sshon, Command::Nmireq] {
+        let mut machine = machine(&reset_button_rom(true));
+        let time = machine.devices.time;
+        let clock = time.system_clock(SaturnClock::Dots320);
+        let field = 263 * time.line();
+        let blank = (223 * 427 + 347) * 4 * clock + 7 * field;
+        let period = time.smpc_clock();
+        assert!(blank % period < clock);
+        machine.run_until(Time::saturn(5 * field)).unwrap();
+        machine.set_reset_button(true);
+
+        let duration = top_saturn::profile::COMMAND_PERIODS[command.index()];
+        let start = Time::saturn((blank / period - u64::from(duration)) * period);
+        machine.run_until(start).unwrap();
+        let at = machine.devices.hw.board.clock.origin().clock_at(start);
+        assert!(machine.devices.reach(at, false));
+        machine
+            .devices
+            .transact(Access::write(0x0010_001F, Width::Byte), command as u32);
+        machine.run_until(Time::saturn(blank)).unwrap();
+        assert_eq!(machine.devices.hw.smpc.state().button_blanks, 2);
+        assert_eq!(machine.devices.hw.board.nmi.edge_id(), 0);
+        machine.step().unwrap();
+        let hw = &machine.devices.hw;
+        assert_eq!(hw.board.now.clocks() * clock, blank);
+        assert_eq!(hw.smpc.state().button_blanks, 4);
+        assert_eq!(hw.smpc.next_event(), None);
+        assert_eq!(hw.board.nmi.edge_id(), 1);
+        assert_eq!(hw.board.resets[1].is_held(), command != Command::Sshon);
+    }
 }
 
 #[test]
