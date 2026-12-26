@@ -60,9 +60,12 @@ const JUMP_AFTER_PUSH: u8 = 7;
 const WRITE_SECOND: u8 = 8;
 const BREAKPOINT_ACK: u8 = 9;
 const DRIVE_RESET: u8 = 10;
-pub(super) const RESET_PREFETCH: u8 = 11;
+pub(super) const EXCEPTION_PREFETCH: u8 = 11;
 const CPU_READ_BERR: u8 = 12;
 const CPU_WRITE_BERR: u8 = 13;
+// 14–27 are local to CALLM and RTM.
+pub(super) const MASTER_FRAME: u8 = 28;
+pub(super) const RESUME_RESPONSE: u8 = 29;
 
 /// Number of words before the EA extensions. Leave an unimplemented
 /// instruction in the pipe, including its address.
@@ -91,7 +94,7 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
 impl Cpu {
     pub(super) fn in_instruction(&self) -> bool {
         self.sequencer.place == PLACE_DISPATCH
-            && !matches!(self.sequencer.mode_field, FETCH | RESET_PREFETCH)
+            && !matches!(self.sequencer.mode_field, FETCH | EXCEPTION_PREFETCH)
     }
 
     /// The final grant ends the indivisible sequence. A split write or
@@ -212,10 +215,9 @@ impl Cpu {
             return false;
         }
         match self.sequencer.mode_field {
-            // After the reset vectors, the bus must supply three words
-            // even if the first opcode needs no extensions (UM fig. 6-1).
-            RESET_PREFETCH if self.bus.pipe.has_room() => return false,
-            FETCH | RESET_PREFETCH => {
+            // All vector fetches require a full pipe (UM §6.1 and fig. 6-1).
+            EXCEPTION_PREFETCH if self.bus.pipe.has_room() => return false,
+            FETCH | EXCEPTION_PREFETCH => {
                 self.sequencer.mode_field = FETCH;
                 return !self.bus.rmw_lock && self.fetch_instruction();
             }
@@ -229,7 +231,7 @@ impl Cpu {
                     self.retire();
                 }
             }
-            CPU_READ_BERR | CPU_WRITE_BERR => self.tick_unanswered_cycle(),
+            CPU_READ_BERR | CPU_WRITE_BERR | RESUME_RESPONSE => self.tick_unanswered_cycle(),
             RETIRE => self.retire(),
             _ => {
                 let op = self.sequencer.words[0];
