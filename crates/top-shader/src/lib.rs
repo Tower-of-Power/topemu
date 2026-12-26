@@ -34,11 +34,7 @@ impl Preset {
     pub fn load(&self) -> Result<ShaderPresetPack, String> {
         match self {
             Self::BuiltIn(builtin) => Ok(builtin.pack()),
-            Self::GbPixelGrid => Ok(pack(
-                include_str!("../presets/gb-pixel-grid.slang"),
-                1,
-                None,
-            )),
+            Self::GbPixelGrid => Ok(pack(&[include_str!("../presets/gb-pixel-grid.slang")], 1.0)),
             Self::File(path) => {
                 let preset = ShaderPreset::try_parse_with_driver_context(
                     path,
@@ -82,17 +78,19 @@ impl fmt::Display for Preset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuiltIn {
     Scanlines,
+    CrtBeam,
     Scale2x,
     Scale4x,
 }
 
 impl BuiltIn {
-    pub const ALL: [Self; 3] = [Self::Scanlines, Self::Scale2x, Self::Scale4x];
+    pub const ALL: [Self; 4] = [Self::Scanlines, Self::CrtBeam, Self::Scale2x, Self::Scale4x];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Scanlines => "scanlines",
+            Self::CrtBeam => "crt-beam",
             Self::Scale2x => "scale2x",
             Self::Scale4x => "scale4x",
         }
@@ -101,32 +99,50 @@ impl BuiltIn {
     fn pack(self) -> ShaderPresetPack {
         let scale2x = include_str!("../presets/scale2x.slang");
         match self {
-            Self::Scanlines => pack(include_str!("../presets/scanlines.slang"), 1, None),
-            Self::Scale2x => pack(scale2x, 1, Some(2.0)),
-            Self::Scale4x => pack(scale2x, 2, Some(2.0)),
+            Self::Scanlines => pack(&[include_str!("../presets/scanlines.slang")], 1.0),
+            Self::CrtBeam => {
+                let mut preset = pack(
+                    &[
+                        include_str!("../presets/crt-linear.slang"),
+                        include_str!("../presets/crt-beam.slang"),
+                    ],
+                    1.0,
+                );
+                preset.passes[0].data.format = ImageFormat::R16G16B16A16Sfloat;
+                preset.passes[0].meta.float_framebuffer = true;
+                preset.passes[1].meta.filter = FilterMode::Linear;
+                preset
+            }
+            Self::Scale2x => pack(&[scale2x], 2.0),
+            Self::Scale4x => pack(&[scale2x, scale2x], 2.0),
         }
     }
 }
 
-fn pack(source: &str, pass_count: i32, input_scale: Option<f32>) -> ShaderPresetPack {
+fn stages(source: &str) -> ShaderSource {
     let (common, stages) = source.split_once("#pragma stage vertex\n").unwrap();
     let (vertex, fragment) = stages.split_once("#pragma stage fragment\n").unwrap();
-    let stage_source = ShaderSource {
+    ShaderSource {
         vertex: format!("{common}{vertex}"),
         fragment: format!("{common}{fragment}"),
         name: None,
         parameters: FastHashMap::default(),
         format: ImageFormat::R8G8B8A8Unorm,
-    };
-    let double_input = Scaling {
+    }
+}
+
+fn pack(sources: &[&str], input_scale: f32) -> ShaderPresetPack {
+    let pass_count = i32::try_from(sources.len()).unwrap();
+    let scaling = Scaling {
         scale_type: ScaleType::Input,
-        factor: ScaleFactor::Float(input_scale.unwrap_or(1.0)),
+        factor: ScaleFactor::Float(input_scale),
     };
     ShaderPresetPack {
         language: ShaderSourceLanguage::Glsl,
         pass_count,
         passes: (0..pass_count)
-            .map(|index| PassResource {
+            .zip(sources)
+            .map(|(index, source)| PassResource {
                 meta: PassMeta {
                     id: index,
                     alias: None,
@@ -138,11 +154,11 @@ fn pack(source: &str, pass_count: i32, input_scale: Option<f32>) -> ShaderPreset
                     mipmap_input: false,
                     scaling: Scale2D {
                         valid: index + 1 < pass_count,
-                        x: double_input.clone(),
-                        y: double_input.clone(),
+                        x: scaling.clone(),
+                        y: scaling.clone(),
                     },
                 },
-                data: stage_source.clone(),
+                data: stages(source),
             })
             .collect(),
         textures: Vec::new(),
