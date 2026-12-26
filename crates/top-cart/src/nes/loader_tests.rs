@@ -566,6 +566,74 @@ fn disk_and_audio_magic_route_away_from_cartridge_execution() {
 }
 
 #[test]
+fn raw_catalogue_constructs_nrom_without_overriding_a_supplied_header() {
+    use alloc::string::ToString;
+
+    let mut raw = vec![0xab; 32 * KIB];
+    raw.resize(40 * KIB, 0x87);
+    let found = cart(loader::load(&raw, &EMPTY));
+    assert_eq!(found.container, NesContainer::Headerless);
+    assert_eq!(found.effective_timing.value, Timing::Pal);
+    assert_eq!(
+        found.board.mapper.provenance,
+        Provenance::HashVerified { issue: 4488 }
+    );
+    let board = found.to_nrom().unwrap();
+    assert_eq!(board.mirroring(), Mirroring::Vertical);
+    assert_eq!(board.peek_prg(0x8000), Some(0xab));
+    assert_eq!(board.peek_chr(0), 0x87);
+
+    let mut wrapped = vec![0; 16];
+    wrapped[..4].copy_from_slice(b"NES\x1a");
+    wrapped[4] = 2;
+    wrapped[5] = 1;
+    wrapped.extend_from_slice(&raw);
+    let supplied = cart(loader::load(&wrapped, &EMPTY));
+    assert_eq!(supplied.payload_sha256, found.payload_sha256);
+    assert_eq!(supplied.effective_timing.value, Timing::Ntsc);
+    assert_eq!(
+        supplied.to_nrom().unwrap().mirroring(),
+        Mirroring::Horizontal
+    );
+
+    *raw.last_mut().unwrap() ^= 1;
+    let error = loader::load(&raw, &EMPTY).unwrap_err();
+    assert_eq!(error, LoadError::ForeignUnidentified);
+    assert!(
+        error
+            .to_string()
+            .contains("header or a known payload SHA-256")
+    );
+}
+
+#[test]
+fn raw_catalogue_layouts_are_unique_and_build_supported_boards() {
+    for row in corrections::HEADERLESS {
+        let found = corrections::lookup(corrections::HEADERLESS, row.payload_sha256).unwrap();
+        assert_eq!(found.board, Some(row));
+        let layout = row.headerless.unwrap();
+        // A synthetic NES 2.0 envelope frames the chips. Supply the row's
+        // fields explicitly so every recipe reaches its board constructor.
+        let mut bytes = vec![0; 16 + layout.prg_bytes + layout.chr_bytes];
+        bytes[..4].copy_from_slice(b"NES\x1a");
+        bytes[4] = u8::try_from(layout.prg_bytes / (16 * KIB)).unwrap();
+        bytes[5] = u8::try_from(layout.chr_bytes / (8 * KIB)).unwrap();
+        bytes[7] = 8;
+        let resolved = cart(loader::load(&bytes, &row.fields));
+        assert_eq!(resolved.chips.prg_len(), layout.prg_bytes);
+        assert_eq!(resolved.chips.chr_len(), layout.chr_bytes);
+        match resolved.board.mapper.value {
+            0 => resolved.to_nrom().map(drop),
+            1 => resolved.to_mmc1().map(drop),
+            2 | 3 | 7 => resolved.to_discrete().map(drop),
+            4 => resolved.to_mmc3().map(drop),
+            other => panic!("missing board check for mapper {other}"),
+        }
+        .unwrap();
+    }
+}
+
+#[test]
 fn only_verified_hash_and_layout_admit_headerless_images() {
     let mut raw = vec![0; 16 * KIB];
     let choice = HardwareFields {
@@ -578,10 +646,10 @@ fn only_verified_hash_and_layout_admit_headerless_images() {
         Err(LoadError::ForeignUnidentified)
     );
     assert_eq!(
-        loader::load_with_table(&raw, &choice, COMPAT_TABLE),
+        loader::load_with_tables(&raw, &choice, &[], COMPAT_TABLE),
         Err(LoadError::ForeignUnidentified)
     );
-    let resolved = cart(loader::load_with_table(&raw, &EMPTY, RAW_TABLE));
+    let resolved = cart(loader::load_with_tables(&raw, &EMPTY, &[], RAW_TABLE));
     assert_eq!(resolved.container, NesContainer::Headerless);
     assert_eq!(resolved.payload_sha256, SYNTHETIC_HASH);
     assert_eq!(
@@ -592,7 +660,7 @@ fn only_verified_hash_and_layout_admit_headerless_images() {
     assert_eq!(resolved.board.prg_ram_bytes.provenance, Provenance::Default);
     raw[0] = 1;
     assert_eq!(
-        loader::load_with_table(&raw, &choice, RAW_TABLE),
+        loader::load_with_tables(&raw, &choice, &[], RAW_TABLE),
         Err(LoadError::ForeignUnidentified)
     );
 }
@@ -603,7 +671,7 @@ fn selective_compatibility_correction_yields_to_explicit_and_preserves_lower_tie
         let mut image = ines(nes2);
         image[6] = 1;
         image[12] = u8::from(nes2);
-        let resolved = cart(loader::load_with_table(&image, &EMPTY, COMPAT_TABLE));
+        let resolved = cart(loader::load_with_tables(&image, &EMPTY, COMPAT_TABLE, &[]));
         assert_eq!(resolved.timing.value, Timing::Dendy);
         assert!(resolved.timing.conflicting_hints);
         assert_eq!(
@@ -631,7 +699,7 @@ fn selective_compatibility_correction_yields_to_explicit_and_preserves_lower_tie
             console: Some(Console::AvFamicom),
             ..EMPTY
         };
-        let retry = cart(loader::load_with_table(&image, &choice, COMPAT_TABLE));
+        let retry = cart(loader::load_with_tables(&image, &choice, COMPAT_TABLE, &[]));
         assert_eq!(retry.timing.value, Timing::Ntsc);
         assert_eq!(retry.timing.provenance, Provenance::Explicit);
         assert!(retry.timing.conflicting_hints);
@@ -663,7 +731,12 @@ fn correction_tiers_are_validated_and_board_evidence_wins_per_field() {
         Err(TableError::InvalidHeaderlessLayout)
     );
     let image = ines(true);
-    let resolved = cart(loader::load_with_table(&image, &EMPTY, DUAL_TIER_TABLE));
+    let resolved = cart(loader::load_with_tables(
+        &image,
+        &EMPTY,
+        DUAL_TIER_TABLE,
+        &[],
+    ));
     assert_eq!(resolved.timing.value, Timing::Pal);
     assert_eq!(
         resolved.timing.provenance,

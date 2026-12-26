@@ -237,8 +237,6 @@ error-a7800-firmware-image = Este arquivo é uma BIOS de console ou a ROM do car
 error-a7800-header = O cabeçalho do cartucho está danificado ou indica um hardware que o { -product-name } não conhece.
 # Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
 error-a7800-unsupported = Este cartucho usa um hardware que o { -product-name } ainda não suporta.
-# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
-error-a7800-board-needed = Nada neste arquivo diz qual placa de cartucho ele usa. Escolha uma na seção Cartucho das configurações do jogo.
 # Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
 error-a7800-no-layout = Nenhuma placa de cartucho suportada pelo { -product-name } serve para um arquivo deste tamanho.
 # Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.

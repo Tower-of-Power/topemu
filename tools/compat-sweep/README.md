@@ -56,7 +56,38 @@ sweep writes full-aperture `measured/1` PNGs after completed fields 600,
 1800, and 3600. The private index holds original basenames. Share only the
 report by hash and class. PNGs and the private index stay local.
 
-The primary class uses this precedence:
+### Reading Mega Drive boot coverage
+
+For each SHA-1, `idle` records a normal power-on run without input, including
+status, completed fields, first and last picture, longest backdrop run, signal
+flags and class. It uses the same board, thresholds and budget. If no press
+falls within the budget (including an empty script), the sweep reuses the
+normal pass. Otherwise this costs one additional pass. Only the requested
+run produces captures, performance measurements and a strict replay.
+
+The top-level `class`, flags and field numbers still describe the requested run.
+`scripted` indicates a scheduled press in the budget of a loaded image.
+`summary --hashes` lists the same hash under both `md idle` and `md scripted`
+(or `md normal` without a press). Count only the idle group for boot coverage.
+An idle pass with no picture before the black threshold is `no_picture_yet`.
+The Markdown renderer uses the idle class for new rows and keeps the requested
+class in Notes. Historic rows retain their original class and resume key.
+Use a fresh output directory to collect controls for those hashes.
+
+`input_sensitive` marks a scripted black or stuck flag when both passes
+completed the same budget and idle showed a picture without either flag or
+an inconclusive stuck probe. This evidence calls for manual reproduction.
+It cannot distinguish a legitimate menu or transition from an emulation bug.
+`recent_inputs` holds up to six changes through the last picture and the next
+six changes within completed fields. With no picture it retains the last six.
+Input index N immediately follows completed field N. Keep the original custom
+script to replay longer sequences.
+
+The four full hashes identified in issue #225 carry an `environment` label
+(`exercise_peripheral` or `receiver_service`). They run normally and appear
+in separate groups outside ordinary MD boot counts.
+
+The requested run's primary class uses this precedence:
 
 1. Panic, needs board profile, load error, runner error, or device stop.
    The board profile result means the cartridge loader needs more mapper or
@@ -65,12 +96,10 @@ The primary class uses this precedence:
 2. Stuck, no picture, black, then silent. These flags are independent.
    A stuck candidate has, at the end of each of the last 600 completed
    fields, interrupt mask 7, a 68000 PC within one 16-byte window, and work
-   RAM unchanged since the previous field. A candidate is then probed after
-   the scripted fields: Start is pressed on port one for six fields, and if
-   within 120 fields work RAM changes, the mask drops, or the PC leaves the
-   window, `stuck_probe` is `responsive` and the title is not stuck. This
-   keeps paused games and games that poll the VDP with interrupts masked
-   out of the class. Black means every unblanked code matched the live
+   RAM unchanged since the previous field. A change to RAM, a lower mask or
+   a PC outside the loop during the probe makes `stuck_probe` `responsive`.
+   Only an `unresponsive` probe confirms the flag. Black means every
+   unblanked code matched the live
    backdrop for the last 600 completed fields, including the backdrop's
    shadow gain where enabled. No picture is black where no field ever showed
    a non-backdrop dot. `first_picture_field`, `last_picture_field` and
@@ -87,6 +116,13 @@ The primary class uses this precedence:
    with at least one default hypothesis. Ok means it completed in strict
    video. Only the first round is `strict_video`, so strict-only checks such
    as U-0300 cover the fields before the first recorded hypothesis.
+
+A stuck candidate or a black tail after a picture triggers up to 120 extra
+fields outside the measured budget. The probe releases port one, then pulses
+Start, A, B and C for six fields each with one released field between pulses.
+`black_probe` records `picture` or `no_picture` without revising the measured
+black flag or last picture. Interrupted probes report `incomplete` for any
+unresolved observation. Progress during a probe can be automatic.
 
 `--stuck-fields`, `--black-fields`, `--silent-below`, and `--fields`
 override the defaults. The Linux PMU records retired user-mode instructions
