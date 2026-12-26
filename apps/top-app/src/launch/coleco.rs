@@ -239,6 +239,24 @@ mod tests {
     }
 
     #[test]
+    fn game_board_override_leaves_other_cartridges_on_automatic() {
+        let mut config = Config::default();
+        config.options.insert(rt::BOARD_KEY.into(), "auto".into());
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(rt::BOARD_KEY.into(), "24c08".into());
+        let mut image = vec![0; 65536];
+        image[..2].copy_from_slice(&[0x55, 0xaa]);
+        let board = |key| hardware(&config, key).cartridge(&image).unwrap();
+        assert_eq!(board("game").eeprom().unwrap().capacity(), 1024);
+        assert!(board("other").eeprom().is_none());
+        assert!(cartridge_status(&config, "game", &image[..8192]).1);
+        assert!(!cartridge_status(&config, "other", &image[..8192]).1);
+    }
+
+    #[test]
     fn an_image_without_a_board_is_refused_before_the_firmware_check() {
         let dir = tempfile::tempdir().unwrap();
         let refusal = stage_file(dir.path(), vec![0; 0xc001]);

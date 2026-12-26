@@ -563,15 +563,7 @@ impl Activision {
     /// position and the other seven bits are not documented (U-4006).
     pub fn access(&mut self, address: u16, access: Access, sda_in: bool) -> Option<u8> {
         match access {
-            Access::Read => {
-                let rom = self.peek(address)?;
-                if address == Self::EEPROM_READ && self.eeprom.is_some() {
-                    let level = self.state.sda && sda_in;
-                    Some((rom & 0xfe) | u8::from(level))
-                } else {
-                    Some(rom)
-                }
-            }
+            Access::Read => self.read(address, sda_in),
             Access::Write(_) => {
                 match address {
                     Self::SELECT_BANK_1 => self.state.bank = 1,
@@ -585,6 +577,18 @@ impl Activision {
                 }
                 None
             }
+        }
+    }
+
+    /// Byte on the bus, including the EEPROM line on D0 at `$FF80`.
+    #[must_use]
+    pub fn read(&self, address: u16, sda_in: bool) -> Option<u8> {
+        let rom = self.peek(address)?;
+        if address == Self::EEPROM_READ && self.eeprom.is_some() {
+            let level = self.state.sda && sda_in;
+            Some((rom & 0xfe) | u8::from(level))
+        } else {
+            Some(rom)
         }
     }
 

@@ -12,7 +12,8 @@ use top_session::{coleco::COLECO_ROLLER, save_set::DetachReason};
 use super::*;
 use crate::{
     input::{
-        Button, Control, ControlChange, Input, InputProvider, TrackballInput, declared_devices,
+        Button, Control, ControlChange, Input, InputProvider, Layout, TrackballInput,
+        declared_devices,
     },
     save_media::SaveMedia,
 };
@@ -86,7 +87,7 @@ fn roller_guest_sees_both_axes_and_the_second_hand_controller() {
         .session;
     assert_eq!(session.device(0), Some(COLECO_ROLLER));
     assert_eq!(session.device(1), Some(COLECO_ROLLER));
-    let mut input = Input::new(Desk, Vec::new());
+    let mut input = Input::for_layout(Desk, Vec::new(), Layout::Declared);
     input.observe_declared(&declared_devices(session.ports()));
     input
         .latch(0, session.cut(), [None; 2], |event| {
@@ -121,6 +122,7 @@ const LOW: u8 = 0xc0;
 const HIGH: u8 = 0xd0;
 const ZERO: u8 = 0xe0;
 const ONE: u8 = 0xf0;
+const BLANK_CART: &[u8] = &[0; 65536];
 
 fn pins(code: &mut Vec<u8>, edges: &[u8]) {
     for &edge in edges {
@@ -261,7 +263,7 @@ fn activision_guest_addresses_the_last_page_of_each_part() {
         pins(&mut code, &[ZERO, HIGH, ONE]);
         code.push(0x76);
         let setup = Hardware::from_options(|key| (key == BOARD_KEY).then_some(setting));
-        let mut console = open(&[0; 65536], &program(&code), setup, None, NonZeroU64::MIN).unwrap();
+        let mut console = open(BLANK_CART, &program(&code), setup, None, NonZeroU64::MIN).unwrap();
         field(&mut console.session, ExecutionPhase::Retained);
         let mut expected = vec![0xff; capacity];
         expected[capacity - 1] = 0x35;
@@ -286,7 +288,7 @@ fn activision_guest_resumes_inside_a_transfer_and_a_busy_page() {
         code.extend_from_slice(&write.bytes[..2048]);
         let firmware = program(&code);
         let boot = || {
-            open(&[0; 65536], &firmware, setup, None, NonZeroU64::MIN)
+            open(BLANK_CART, &firmware, setup, None, NonZeroU64::MIN)
                 .unwrap()
                 .session
         };
@@ -299,6 +301,13 @@ fn activision_guest_resumes_inside_a_transfer_and_a_busy_page() {
         let file = session.save_bytes(StateContext::File).unwrap();
         let mut next = boot();
         next.load_bytes(StateContext::File, &file).unwrap();
+        let mut unplugged = boot();
+        unplugged.load_bytes(StateContext::File, &file).unwrap();
+        unplugged.reset(ResetKind::PowerOn).unwrap();
+        assert_eq!(
+            unplugged.system().machine().board().eeprom_bytes().unwrap(),
+            [0xff; 1024]
+        );
         field(&mut session, ExecutionPhase::Retained);
         field(&mut next, ExecutionPhase::Retained);
         assert_eq!(session.state_hash().unwrap(), next.state_hash().unwrap());

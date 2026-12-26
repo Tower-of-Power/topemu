@@ -207,8 +207,8 @@ impl Board {
 
     /// Level on the cartridge data wire after both drivers.
     #[must_use]
-    pub fn eeprom_line(&self) -> Option<bool> {
-        self.eeprom.as_ref().map(|chip| chip.state.line())
+    pub(crate) fn eeprom_line(&self) -> bool {
+        self.eeprom.as_ref().is_none_or(|chip| chip.state.line())
     }
 
     #[must_use]
@@ -357,7 +357,7 @@ impl Board {
                 self.module.as_ref().map(|module| module.read_ram(address))
             }
             Region::Cartridge(address) => {
-                let sda = self.eeprom_line().unwrap_or(true);
+                let sda = self.eeprom_line();
                 self.cartridge.access(address, Access::Read, sda)
             }
         }
