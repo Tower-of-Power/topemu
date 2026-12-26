@@ -2,6 +2,7 @@
 # ADR-0035 — Atari Jaguar family
 
 - Status: Accepted
+  [ADR-0076](0076-execution-profiles-and-downgrade.md) amends the classification of Play approximations.
 - Date: 2026-12-21
 - Scope: Atari Jaguar cartridge and Jaguar CD, [M-JAG #523] and [architecture #575]
 - Inputs: [board], [bus], [RISC], [Tom], [OP], [blitter], [Jerry], [Butch],

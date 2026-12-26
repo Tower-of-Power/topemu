@@ -2,6 +2,7 @@
 # ADR-0059 — Nintendo 64 family
 
 - Status: Accepted
+  [ADR-0076](0076-execution-profiles-and-downgrade.md) amends §9 on classification, default and claims.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/n64/plan.md) (decisions D1 to D17), [hardware note](../research/n64/hardware.md), the specifications in `crates/top-n64`, `crates/top-vr4300`, `crates/top-rsp`, `crates/top-rdp` and `crates/top-joybus`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0053](0053-playstation-family.md), [ADR-0056](0056-saturn-family.md), [ADR-0060](0060-dreamcast-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), epic #2822

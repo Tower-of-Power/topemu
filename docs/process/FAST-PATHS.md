@@ -55,18 +55,17 @@ The classes map to what the player selects:
 | **Play** | No known difference that a game or a player can observe. | proved, accepted |
 | **Fast** | The differences are stated. | proved, accepted, approximate |
 
-Play is the default. Fast is for computers that cannot hold full speed in Play.
+Exact is the default. Each system declares which lighter profiles it offers.
+[ADR-0076](../adr/0076-execution-profiles-and-downgrade.md) defines identity,
+integrity claims and when the host may suggest a change.
 
 ## Where we are
 
 - Exact and Play exist. The 32X and Mega CD Play profiles synchronise at the
   granularity of their reference emulators, which makes them accepted fast
   paths ([ADR-0012](../adr/0012-32x-composition-amendments.md) for the 32X).
-- Fast is not built. Adding the third profile, and deciding what the integrity
-  modes admit in each one, changes a shared contract and needs an
-  [architecture decision record](../adr/README.md). Until it exists, a
-  family's Play profile may carry an approximate fast path, with the difference
-  stated in the profile's help text and in the module header.
+- Fast is not built. Existing Play profiles need review against ADR-0076
+  before migration. Known approximations belong in Fast.
 - Fast paths written before this policy are brought under it when they are next
   touched: the header first, then the test.
 
