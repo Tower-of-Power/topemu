@@ -122,9 +122,17 @@ impl Drive {
         }
         let mut frame = Frame::default();
         disc.read_normalized(request.frame, &mut frame)?;
-        if frame.kind == SectorKind::Audio
-            && (request.kind == ReadKind::Cdda || !hidden_data(request.frame, &mut frame.raw))
-        {
+        // A stored pause can be labelled as data independently of the
+        // track. Use the same sync and address test as the Ready probe.
+        let audio = frame.kind == SectorKind::Audio;
+        let first_pause = disc
+            .tracks()
+            .first()
+            .is_some_and(|track| !track.data && request.frame < track.index_one);
+        let recovered = request.kind != ReadKind::Cdda
+            && (audio || first_pause)
+            && mode2::recover_data(&mut frame.raw, msf(request.frame));
+        if audio && !recovered {
             swap(&mut frame.raw);
         }
         let packs = frame.subcode.iter().any(|symbol| symbol & PACK_BITS != 0);
@@ -140,28 +148,6 @@ fn swap(raw: &mut [u8; SECTOR_BYTES]) {
     for sample in raw.chunks_exact_mut(2) {
         sample.reverse();
     }
-}
-
-/// Finds a data sector in a frame of an audio track, as in the pause of a
-/// CD-i Ready disc, and brings it into the order that a data track has
-/// (note 19 of the crate header). Leaves any other frame alone.
-fn hidden_data(frame: u32, raw: &mut [u8; SECTOR_BYTES]) -> bool {
-    let mut sector = *raw;
-    if !sector.starts_with(&mode2::SYNC) {
-        swap(&mut sector);
-        if !sector.starts_with(&mode2::SYNC) {
-            return false;
-        }
-    }
-    let address = msf(frame);
-    if sector[12..15] != address {
-        mode2::scramble(&mut sector);
-        if sector[12..15] != address {
-            return false;
-        }
-    }
-    *raw = sector;
-    true
 }
 
 /// Two decimal digits of a number below 100.

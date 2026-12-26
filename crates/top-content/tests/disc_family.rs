@@ -1306,6 +1306,56 @@ fn open_and_scan_legacy(path: &std::path::Path) -> (ResidentDisc, top_content::D
 }
 
 #[test]
+fn cdi_bridge_needs_the_primary_system_id_and_a_valid_volume() {
+    use top_disc::DiscType;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bridge.iso");
+    let check = |sectors: &[[u8; BLOCK]], bridge: bool| {
+        std::fs::write(&path, sectors.as_flattened()).unwrap();
+        let (disc, evidence) = open_and_scan_legacy(&path);
+        assert_eq!(evidence.cdi.bridge, bridge);
+        assert_eq!(
+            disc.cdi_media().unwrap().lead_in().disc_type,
+            bridge.then_some(DiscType::Xa)
+        );
+    };
+    let mut sectors = playstation_volume();
+    // A boot record at block 16 precedes the primary descriptor.
+    sectors.copy_within(PVD..=PVD + 1, PVD + 1);
+    sectors[PVD][0] = 0;
+    sectors[PVD][8..25].copy_from_slice(b"CD-RTOS CD-BRIDGE");
+    check(&sectors, false);
+    sectors[PVD + 1][8..25].copy_from_slice(b"CD-RTOS CD-BRIDGE");
+    check(&sectors, true);
+    for bad in [b'X', 0, b'\t'] {
+        sectors[PVD + 1][39] = bad;
+        check(&sectors, false);
+    }
+    sectors[PVD + 1][39] = b' ';
+    sectors[PVD + 1][156] = 0; // Missing root record.
+    check(&sectors, false);
+}
+
+#[test]
+fn cdi_later_label_is_evidence_but_does_not_set_the_lead_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let cue = dir.path().join("later.cue");
+    let mut sectors = vec![[0; BIN]; 18];
+    sectors[17] = cdi_label_sector();
+    std::fs::write(dir.path().join("later.bin"), sectors.as_flattened()).unwrap();
+    std::fs::write(
+        &cue,
+        "FILE \"later.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n\
+         TRACK 02 MODE2/2352\nINDEX 01 00:00:01\n",
+    )
+    .unwrap();
+    let (disc, evidence) = open_and_scan_legacy(&cue);
+    assert!(evidence.cdi.plain);
+    assert_eq!(disc.cdi_media().unwrap().lead_in().disc_type, None);
+}
+
+#[test]
 fn cdi_program_and_ready_pregap_are_distinct() {
     let dir = tempfile::tempdir().unwrap();
     let cue = dir.path().join("format.cue");
@@ -1318,12 +1368,17 @@ fn cdi_program_and_ready_pregap_are_distinct() {
         "FILE \"format.bin\" BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n",
     )
     .unwrap();
-    let (_, plain) = open_and_scan_legacy(&cue);
+    let (disc, plain) = open_and_scan_legacy(&cue);
+    assert_eq!(
+        disc.cdi_media().unwrap().lead_in().disc_type,
+        Some(top_disc::DiscType::Cdi)
+    );
     assert_eq!(
         plain.identification,
         DiscIdentification::Identified(DiscFamily::Cdi)
     );
     assert!(plain.cdi.plain && !plain.cdi.ready && !plain.cdi.bridge);
+    drop(disc);
 
     for (prefix, index) in [(0, "00:30:00"), (150, "00:28:00")] {
         let mut sectors = vec![[0; BIN]; 2251 - prefix];
@@ -1347,6 +1402,14 @@ fn cdi_program_and_ready_pregap_are_distinct() {
         let resident = import_cue(&cue, &ImportOptions::new()).unwrap();
         assert_eq!(identify_disc(Some(&resident)).unwrap(), ready);
         assert_eq!(streamed.fingerprint(), resident.fingerprint());
+        for disc in [&streamed, &resident] {
+            let mounted = disc.cdi_media().unwrap();
+            assert_eq!(
+                mounted.lead_in().disc_type,
+                Some(top_disc::DiscType::Standard)
+            );
+            assert_eq!(mounted.fingerprint(), Some(disc.fingerprint()));
+        }
         assert_eq!(
             ready.identification,
             DiscIdentification::Identified(DiscFamily::Cdi)

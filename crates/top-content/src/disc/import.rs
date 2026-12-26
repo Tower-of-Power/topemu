@@ -1129,7 +1129,7 @@ fn lone_binary_member(prepared: &[Prepared]) -> Option<&Path> {
 }
 
 fn cue_ready_prefix(file: &mut Prepared) -> Result<Option<u32>, DiscError> {
-    use super::family::boot;
+    use super::family::cdi;
 
     let Some(track) = file.tracks.first() else {
         return Ok(None);
@@ -1148,7 +1148,7 @@ fn cue_ready_prefix(file: &mut Prepared) -> Result<Option<u32>, DiscError> {
     else {
         return Ok(None);
     };
-    boot::ready_prefix(stored_gap, track.pregap, |frame| {
+    cdi::ready_prefix(stored_gap, track.pregap, |frame| {
         let mut raw = [0; SECTOR];
         file.file
             .seek(SeekFrom::Start(u64::from(frame) * SECTOR as u64))
@@ -1252,8 +1252,8 @@ fn publish(
     fill(options, cue, built, prepared, &mut sectors, &mut anomalies)?;
     if built.markers.is_none()
         && built.tracks[0].stored_gap != 0
-        && !super::family::boot::ready_label(
-            &sectors[super::family::boot::READY_LABEL_FRAME as usize].raw,
+        && !super::family::cdi::ready_label(
+            &sectors[super::family::cdi::READY_LABEL_FRAME as usize].raw,
         )
     {
         return Err(changed(cue, "CD-i Ready label changed during admission"));
