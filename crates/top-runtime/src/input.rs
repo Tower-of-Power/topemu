@@ -1421,7 +1421,7 @@ impl Input {
     pub(crate) fn reads_matrix(&self) -> bool {
         self.board == InputBoard::Sc
             || matches!(self.layout, Layout::Odyssey2 | Layout::Atari2600)
-            || self.a8.observed.is_some_and(|observed| observed.keyboard)
+            || self.has_a8_keyboard()
             || self.declared.has_keys()
     }
 

@@ -225,6 +225,10 @@ impl Input {
         self.a8.observed = observed;
     }
 
+    pub(super) fn has_a8_keyboard(&self) -> bool {
+        self.a8.observed.is_some_and(|observed| observed.keyboard)
+    }
+
     pub(super) fn sample_a8_keyboard(
         &mut self,
         cut: Time,
