@@ -9,6 +9,7 @@ use top_arcade_cps1::{Board, Config, Scalars as CpsState};
 use top_arcade_cps2::{Board as Cps2Board, Scalars as Cps2State};
 use top_arcade_cps3::{Board as Cps3Board, Config as Cps3Config, Scalars as Cps3State};
 use top_arcade_frogger::Board as FroggerBoard;
+use top_arcade_model1 as model1;
 use top_arcade_system32 as sys32;
 use top_state::Get;
 use top_state::{
@@ -27,6 +28,7 @@ pub(crate) enum DriverConfig {
     Cps2(top_arcade_cps2::Config),
     Cps3(Cps3Config),
     System32(sys32::Config),
+    Model1(model1::Config, u8),
 }
 
 #[derive(Clone, Copy)]
@@ -66,7 +68,9 @@ impl Parameters {
             | DriverConfig::Frogger(_)
             | DriverConfig::System32(_)
             | DriverConfig::Cps3(_) => {}
-            DriverConfig::Cps1(_, profile) => hash.update([profile]),
+            DriverConfig::Cps1(_, profile) | DriverConfig::Model1(_, profile) => {
+                hash.update([profile]);
+            }
             DriverConfig::Cps2(cfg) => hash.update(cfg.wiring()),
         }
         hash.update(regions.digest);
@@ -79,7 +83,7 @@ impl Parameters {
             config,
             continuations: match config {
                 DriverConfig::Test | DriverConfig::Cps3(_) => [0; 2],
-                DriverConfig::Cps1(..) | DriverConfig::Cps2(_) => {
+                DriverConfig::Cps1(..) | DriverConfig::Cps2(_) | DriverConfig::Model1(..) => {
                     top_core::cpu_identity::continuation_identity()
                 }
                 DriverConfig::Frogger(_) => [top_core::cpu_identity::z80_continuations(); 2],
@@ -127,7 +131,7 @@ impl Parameters {
                     bytes: &self.banks[..1],
                 }
             }
-            DriverConfig::Cps1(..) => IdentityField {
+            DriverConfig::Cps1(..) | DriverConfig::Model1(..) => IdentityField {
                 name: "dips",
                 bytes: &self.banks,
             },
@@ -196,6 +200,7 @@ enum Driver {
     Cps2(Cps2State),
     Cps3(Cps3State),
     System32(sys32::Scalars),
+    Model1(model1::Scalars),
 }
 
 impl Scalars {
@@ -208,6 +213,7 @@ impl Scalars {
             Driver::Cps2(s) => s.put(w),
             Driver::Cps3(s) => s.put(w),
             Driver::System32(s) => s.put(w),
+            Driver::Model1(s) => s.put(w),
         }
     }
     fn get_active<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
@@ -219,6 +225,7 @@ impl Scalars {
             Driver::Cps2(s) => s.get(r),
             Driver::Cps3(s) => s.get(r),
             Driver::System32(s) => s.get(r),
+            Driver::Model1(s) => s.get(r),
         }
     }
     fn len(&self) -> usize {
@@ -230,6 +237,7 @@ impl Scalars {
                 Driver::Cps2(_) => Cps2State::WIRE_LEN,
                 Driver::Cps3(_) => Cps3State::WIRE_LEN,
                 Driver::System32(_) => sys32::Scalars::WIRE_LEN,
+                Driver::Model1(_) => model1::Scalars::WIRE_LEN,
             }
     }
 }
@@ -245,6 +253,7 @@ impl Pod for Scalars {
             Cps2State::WIRE_LEN,
             Cps3State::WIRE_LEN,
             sys32::Scalars::WIRE_LEN,
+            model1::Scalars::WIRE_LEN,
         ];
         let mut i = 0;
         while i < sizes.len() {
@@ -278,6 +287,7 @@ impl Pod for Scalars {
         Cps2State::describe(w);
         Cps3State::describe(w);
         sys32::Scalars::describe(w);
+        model1::Scalars::describe(w);
     }
 }
 
@@ -298,9 +308,10 @@ impl Parameters {
             continuations: match p.config {
                 DriverConfig::Test | DriverConfig::Cps3(_) => &[],
                 DriverConfig::System32(_) => &p.continuations[..1],
-                DriverConfig::Cps1(..) | DriverConfig::Cps2(_) | DriverConfig::Frogger(_) => {
-                    &p.continuations
-                }
+                DriverConfig::Cps1(..)
+                | DriverConfig::Cps2(_)
+                | DriverConfig::Frogger(_)
+                | DriverConfig::Model1(..) => &p.continuations,
             },
             host_event_capacity: 0,
         }
@@ -324,6 +335,7 @@ impl ArcadeMachine {
                 Self::Cps2(b) => Driver::Cps2(b.board.scalars()),
                 Self::Cps3(b) => Driver::Cps3(b.board.scalars()),
                 Self::System32(b) => Driver::System32(b.board.scalars()),
+                Self::Model1(b) => Driver::Model1(b.board.scalars()),
                 Self::Frogger(b) => Driver::Frogger(frogger::State {
                     input: b.input,
                     board: b.board.scalars(),
@@ -354,6 +366,7 @@ impl Stateful for ArcadeMachine {
             (Self::Cps2(b), Driver::Cps2(state)) => b.board.load_scalars(state),
             (Self::Cps3(b), Driver::Cps3(state)) => b.board.load_scalars(state),
             (Self::System32(b), Driver::System32(state)) => b.board.load_scalars(state),
+            (Self::Model1(b), Driver::Model1(state)) => b.board.load_scalars(state),
             (Self::Frogger(b), Driver::Frogger(state)) => {
                 b.input = state.input;
                 b.board.load_scalars(&state.board);
@@ -379,6 +392,9 @@ impl Stateful for ArcadeMachine {
             (Driver::System32(c), DriverConfig::System32(cfg)) => {
                 sys32::Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
             }
+            (Driver::Model1(c), DriverConfig::Model1(cfg, _)) => {
+                model1::Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
+            }
             (Driver::Frogger(state), DriverConfig::Frogger(cfg))
                 if state.input.valid() && state.board.holds(frogger::contacts(state.input)) =>
             {
@@ -401,6 +417,7 @@ impl Stateful for ArcadeMachine {
             (Self::Cps3(b), Driver::Cps3(c)) => b.board.validate_attachments(c),
             (Self::Frogger(b), Driver::Frogger(s)) => b.board.validate_attachments(&s.board),
             (Self::System32(b), Driver::System32(s)) => b.board.validate_attachments(s),
+            (Self::Model1(b), Driver::Model1(s)) => b.board.validate_attachments(s),
             _ => Err(StateError::Identity),
         }
     }
@@ -412,6 +429,7 @@ impl Stateful for ArcadeMachine {
             Self::Cps2(b) => b.board.blocks(f),
             Self::Cps3(b) => b.board.blocks(f),
             Self::System32(b) => b.board.blocks(f),
+            Self::Model1(b) => b.board.blocks(f),
         }
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
@@ -422,6 +440,7 @@ impl Stateful for ArcadeMachine {
             Self::Cps2(b) => b.board.blocks_mut(f),
             Self::Cps3(b) => b.board.blocks_mut(f),
             Self::System32(b) => b.board.blocks_mut(f),
+            Self::Model1(b) => b.board.blocks_mut(f),
         }
     }
     // This static hook describes the original test board only. The positional
@@ -455,6 +474,10 @@ impl Stateful for ArcadeMachine {
                 describe::<Header>(w, 0, Self::CHUNK);
                 top_state::describe_instance::<sys32::Board, _>([1, 0, 0, 0], w);
             }
+            Self::Model1(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                top_state::describe_instance::<model1::Board, _>([1, 0, 0, 0], w);
+            }
         }
     }
     fn positional_scalar_len(&self) -> usize {
@@ -466,6 +489,7 @@ impl Stateful for ArcadeMachine {
                 Self::Cps2(_) => Cps2State::WIRE_LEN,
                 Self::Cps3(_) => Cps3State::WIRE_LEN,
                 Self::System32(_) => sys32::Scalars::WIRE_LEN,
+                Self::Model1(_) => model1::Scalars::WIRE_LEN,
             }
     }
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -489,6 +513,7 @@ impl Stateful for ArcadeMachine {
             Driver::Cps2(c) => c.hashes(f),
             Driver::Cps3(c) => Cps3Board::scalar_instances(c, f),
             Driver::System32(c) => c.hashes(f),
+            Driver::Model1(c) => c.hashes(f),
             Driver::Frogger(state) => {
                 let path = [1, 0, 0, 0];
                 let tag = FroggerBoard::CHUNK;
@@ -541,6 +566,7 @@ impl FileMachine for ArcadeMachine {
             Driver::Cps2(c) => c.visit_file(v),
             Driver::Cps3(c) => Cps3Board::visit(c, v),
             Driver::System32(c) => c.visit_file(v),
+            Driver::Model1(c) => c.visit_file(v),
             Driver::Frogger(state) => {
                 let mut file = state.file();
                 v.instance(

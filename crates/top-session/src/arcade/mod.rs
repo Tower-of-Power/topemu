@@ -14,7 +14,8 @@ use top_core::{
     Slot, System,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, NvramKind, PlayerInput,
-        ScreenOrientation, drivers::cps3, frogger, test_board::RATE,
+        ScreenOrientation, drivers::cps3, drivers::model1::DrivingInputs, frogger,
+        test_board::RATE,
     },
 };
 use top_host_api::{
@@ -36,6 +37,7 @@ pub const NVRAM: SaveId = SaveId {
     decl: 0,
     at: DevicePath::CONSOLE,
 };
+pub const EEPROM: SaveId = SaveId { decl: 1, ..NVRAM };
 
 // Indices 0 and 1 already identify content-owned battery RAM and EEPROM.
 pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
@@ -107,6 +109,22 @@ impl ArcadeSession {
         Ok(Self::started(system, dips))
     }
 
+    /// Mount retained serial memory independently of the main battery.
+    ///
+    /// # Errors
+    /// The board rejects an incompatible cabinet, region, DIP bank or image.
+    pub fn boot_with_eeprom(
+        game: &'static GameDef,
+        regions: &LoadedRegions,
+        dips: &[u8],
+        kept: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, top_state::StateError> {
+        let system = Arcade::from_game_with_eeprom(game, regions, dips, kept, eeprom, instance)?;
+        Ok(Self::started(system, dips))
+    }
+
     /// Mount independently owned cabinet settings, cartridge FRAM and SIMMs.
     ///
     /// # Errors
@@ -126,6 +144,9 @@ impl ArcadeSession {
         let mut saves = SaveSet::new();
         if let Some(id) = cabinet_save(game) {
             saves.add(id, system.machine().nvram());
+        }
+        if let Some(bytes) = system.machine().eeprom() {
+            saves.add(EEPROM, bytes);
         }
         let mut flash_revision = 0;
         if let ArcadeMachine::Cps3(board) = system.machine() {
@@ -149,6 +170,7 @@ impl ArcadeSession {
             BoardId::TestBoard => ASPECT,
             BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 => ratio(4, 3),
             BoardId::Frogger => ratio(7, 8),
+            BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
         Self {
             recovery: system.slot(),
@@ -234,6 +256,14 @@ impl ArcadeSession {
     pub const fn saves(&mut self) -> &mut SaveSet {
         &mut self.saves
     }
+    /// Apply a raw wheel and pedal sample at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a panel without those channels.
+    pub fn set_driving_inputs(&mut self, axes: DrivingInputs) -> Result<(), top_state::StateError> {
+        self.system.arcade_set_driving_inputs(axes)
+    }
+
     fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
         self.video.samples.clear();
         match self.system.machine() {
@@ -260,6 +290,9 @@ impl ArcadeSession {
         let machine = self.system.machine();
         if let Some(id) = cabinet_save(machine.game()) {
             record(id, machine.nvram());
+        }
+        if let Some(bytes) = machine.eeprom() {
+            record(EEPROM, bytes);
         }
         if let ArcadeMachine::Cps3(board) = machine {
             if let Some(fram) = board.fram() {
@@ -493,7 +526,7 @@ impl CoreSession for ArcadeSession {
 pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
-        BoardId::Cps1 => dip_options(),
+        BoardId::Cps1 | BoardId::Model1 => dip_options(),
         BoardId::Cps2 | BoardId::Cps3 => Vec::new(),
         BoardId::Frogger => frogger::DIPS
             .switches
@@ -595,7 +628,7 @@ impl OptionSet for ArcadeSession {
     fn value(&self, key: &str) -> Option<&str> {
         if matches!(
             self.system.machine().game().driver.board_id,
-            BoardId::Cps1 | BoardId::System32
+            BoardId::Cps1 | BoardId::System32 | BoardId::Model1
         ) {
             let index = self.options.iter().position(|row| row.key == key)?;
             return Some(if self.dips[index / 8] & (1 << (index % 8)) == 0 {

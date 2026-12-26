@@ -221,9 +221,9 @@ pub struct TestBoard {
 }
 
 impl TestBoard {
-    pub(crate) fn new(params: Parameters, nvram: [u8; NVRAM_LEN]) -> Self {
+    pub(crate) fn new(params: &Parameters, nvram: [u8; NVRAM_LEN]) -> Self {
         Self {
-            params,
+            params: *params,
             now: 0,
             state: State::new(nvram),
             pixels: vec![0; usize::from(WIDTH) * usize::from(HEIGHT)].into_boxed_slice(),
