@@ -352,6 +352,7 @@ impl NativeSession<MdCd> {
             ));
         }
         self.integrity_gate.check_entry(self.cut().edge)?;
+        crate::execution::check_session(self, claim)?;
         self.clear_cheats_for_integrity();
         self.disable_rewind();
         self.palette = None;

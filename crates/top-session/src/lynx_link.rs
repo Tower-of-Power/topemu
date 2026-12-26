@@ -452,10 +452,6 @@ impl LynxLinkSession {
         let system = System::lynx_link_from_seats_with_anchor(machines, anchor, instance)
             .map_err(LynxLinkLaunchError::State)?;
         let (scratch, hash) = system.hash_tools();
-        let mut gate = IntegrityGate::default();
-        if let Some(claim) = claim {
-            gate.enter(claim);
-        }
         let rotations: Vec<_> = seats
             .iter()
             .map(|seat| seat.presentation.rotation)
@@ -484,10 +480,15 @@ impl LynxLinkSession {
                 label: "Atari Lynx controls".into(),
             }],
             schema: link_option_schema(count),
-            gate,
+            gate: IntegrityGate::default(),
             detached: false,
             detach_told: false,
         };
+        if let Some(claim) = claim {
+            session
+                .enter_integrity_claim(claim)
+                .map_err(|error| seat_error(anchor, LynxLaunchError::Integrity(error)))?;
+        }
         session.compose();
         Ok(session)
     }
@@ -628,6 +629,7 @@ impl LynxLinkSession {
         if self.seats.iter().any(|seat| !seat.stock || seat.informed) {
             return Err(DebugError::Refused);
         }
+        crate::execution::check_session(self, claim)?;
         self.gate.enter(claim);
         Ok(())
     }
@@ -1319,6 +1321,10 @@ impl VerifyGate for LynxLinkSession {
 }
 
 impl CoreSession for LynxLinkSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }
@@ -1564,8 +1570,9 @@ mod tests {
             boot: None,
             initial: LynxInitialSaves::default(),
         });
-        let session = LynxLinkSession::boot(seats, LynxSeat::A, None, NonZeroU64::MIN).unwrap();
-        let mut netplay = LynxNetplaySession::new(session, 1).unwrap();
+        let mut session = LynxLinkSession::boot(seats, LynxSeat::A, None, NonZeroU64::MIN).unwrap();
+        let peer = session.netplay_identity().unwrap();
+        let mut netplay = LynxNetplaySession::new(session, &[peer], 1).unwrap();
         let opening = netplay.export_resync_state().unwrap();
         for seat in &LynxSeat::ALL[..7] {
             netplay

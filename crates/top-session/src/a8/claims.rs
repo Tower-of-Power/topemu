@@ -22,6 +22,7 @@ pub enum A8Operation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum A8RefusalReason {
+    Execution(crate::execution::ClaimRefusal),
     Cheats,
     Firmware,
     CartridgeProvenance,
@@ -83,7 +84,12 @@ impl A8Session {
         if self.staging.ahead.is_some() {
             return Err(refusal(A8RefusalReason::Prediction));
         }
-        Ok(())
+        crate::execution::admit_claim(
+            top_host_api::CoreSession::execution(self).as_ref(),
+            claim,
+            &top_host_api::entry_list(&[], &top_host_api::CoreSession::integrity(self)),
+        )
+        .map_err(|error| refusal(A8RefusalReason::Execution(error)))
     }
 
     /// Restricted local drivers must enter through an approved host driver.

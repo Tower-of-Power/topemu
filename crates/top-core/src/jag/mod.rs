@@ -336,6 +336,8 @@ pub use open_boot::OPEN_BOOT_SHA1;
 pub use open_cd::{OPEN_CD_SHA1, image as open_cd_image};
 pub use options::{CdSpeed, ClockScale, ExecutionProfile, JagOptions};
 pub use play::PLAY_BEHAVIOUR_EPOCH;
+/// Version and turn length bound by the Play fingerprint.
+pub const PLAY_SCHEDULE: (u32, u64) = (play::SCHEDULE_VERSION, play::TURN_CLOCKS);
 #[cfg(feature = "jag-play-stats")]
 pub use play::stats::{
     BatchStopStats, BlitterFallbackCount, BlitterFallbackStats, CpuFallbackStats, EdgeStats,

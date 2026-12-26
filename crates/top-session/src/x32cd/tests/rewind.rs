@@ -64,7 +64,35 @@ fn x32cd_rewinds_to_a_queued_input() {
 
 #[test]
 fn x32cd_claims_refuse_rewind() {
-    cases::claims_refuse(session);
+    cases::claims_refuse(|| super::exact(&boot_program()));
+}
+
+#[test]
+fn x32cd_refused_play_claim_keeps_rewind_history() {
+    use top_host_api::{DebugError, IntegrityClaim};
+
+    let mut play = session();
+    assert!(play.configure_rewind(64 << 20, 10));
+    play.capture_rewind().unwrap().unwrap();
+    let opening = play.hash();
+    let history = play.rewind_storage();
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert_eq!(
+            play.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(
+                crate::execution::EXACT_REQUIRED
+            ))
+        );
+        assert_eq!(play.active_integrity_claim(), None);
+        assert_eq!(play.rewind_storage(), history);
+    }
+    assert_eq!(super::debug_frame(&mut play), RunOutcome::FrameDone);
+    play.rewind(1).unwrap();
+    assert_eq!(play.hash(), opening);
 }
 
 #[test]

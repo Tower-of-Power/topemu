@@ -463,6 +463,19 @@ fn setup_meganet(
         })
 }
 
+fn admit_hardcore(
+    session: &mut dyn RuntimeSession,
+    content: &[top_host_api::wire::Entry],
+) -> Result<(), DebugError> {
+    let live = crate::Inspected::of(session, content);
+    top_session::execution::admit_claim(
+        live.execution.as_ref(),
+        top_host_api::IntegrityClaim::Hardcore,
+        &live.entries,
+    )
+    .map_err(DebugError::from)
+}
+
 #[allow(clippy::too_many_lines)] // Session/save/audio/hook initialization sequence.
 fn setup<S: RuntimeSession + 'static>(
     clock: &dyn Clock,
@@ -473,7 +486,17 @@ fn setup<S: RuntimeSession + 'static>(
     audio_config: AudioConfig,
 ) -> io::Result<(Driver<'_>, Option<PauseHandle>)> {
     let (worker, initial) = save?.map_or((None, None), |(worker, bytes)| (Some(worker), bytes));
-    let mut session = match create(initial.as_deref()) {
+    let mut session = match create(initial.as_deref()).and_then(|mut session| {
+        if endpoints
+            .achievement_hook
+            .as_ref()
+            .is_some_and(|hook| hook.is_hardcore())
+        {
+            admit_hardcore(&mut session, &endpoints.content)
+                .map_err(|error| io::Error::other(format!("Hardcore refused: {error:?}")))?;
+        }
+        Ok(session)
+    }) {
         Ok(session) => session,
         Err(error) => {
             if let Some(worker) = worker {
@@ -1258,10 +1281,10 @@ impl Driver<'_> {
     }
 
     fn set_integrity(&mut self, enabled: bool) -> Result<(), CommandError> {
-        self.set_rewinding(false);
         self.session
             .set_integrity_mode(enabled)
             .map_err(CommandError::Debug)?;
+        self.set_rewinding(false);
         if enabled {
             self.stepping = None;
             if self.session.pce_session().is_some() {
@@ -1353,6 +1376,9 @@ impl Driver<'_> {
 
     #[allow(clippy::too_many_lines)] // Dispatch commands at the runtime's admission boundary.
     fn command(&mut self, command: Command) -> Result<Reply, CommandError> {
+        if matches!(command, Command::SetIntegrityMode(true)) {
+            admit_hardcore(&mut *self.session, &self.io.content).map_err(CommandError::Debug)?;
+        }
         self.enter(&command)?;
         match command {
             Command::Movie(command) => return self.movie_command(command),
@@ -2519,7 +2545,11 @@ impl Driver<'_> {
                 self.emit(Event::MegaNetDialFailed(reason));
             }
         }
-        if finished && let Some(hook) = self.io.achievement_hook.as_mut() {
+        if finished
+            && let Some(hook) = self.io.achievement_hook.as_mut()
+            && (!hook.is_hardcore()
+                || self.session.core().execution() == Some(top_host_api::ExecutionReport::EXACT))
+        {
             if let Some(memory) = self.session.achievement_memory() {
                 hook.on_confirmed_frame(memory);
             } else if let Some(hosted) = self.session.hosted_achievement_memory() {

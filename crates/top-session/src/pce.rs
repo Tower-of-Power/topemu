@@ -997,6 +997,10 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 }
 
 impl CoreSession for PceSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

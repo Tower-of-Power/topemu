@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The one list for launch, Settings and slowdown suggestions (ADR-0076 §1).
+
+use top_families::{DeclaredProfile, System};
+use top_host_api::ExecutionProfile;
+
+/// Map every declared variant explicitly. A board may only remove a suffix.
+#[must_use]
+pub fn profiles(system: System, ceiling: ExecutionProfile) -> Vec<ExecutionProfile> {
+    map_profiles(system.info().execution_profiles, ceiling)
+}
+
+fn map_profiles(declared: &[DeclaredProfile], ceiling: ExecutionProfile) -> Vec<ExecutionProfile> {
+    declared
+        .iter()
+        .map(|profile| match profile {
+            DeclaredProfile::Exact => ExecutionProfile::Exact,
+            DeclaredProfile::Play => ExecutionProfile::Play,
+            DeclaredProfile::Fast => ExecutionProfile::Fast,
+        })
+        .take_while(|profile| match ceiling {
+            ExecutionProfile::Exact => *profile == ExecutionProfile::Exact,
+            ExecutionProfile::Play => *profile != ExecutionProfile::Fast,
+            ExecutionProfile::Fast => true,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ExecutionProfile::{Exact, Fast, Play};
+
+    #[test]
+    fn hardware_limits_only_remove_a_suffix() {
+        let full = [
+            DeclaredProfile::Exact,
+            DeclaredProfile::Play,
+            DeclaredProfile::Fast,
+        ];
+        assert_eq!(map_profiles(&full, Exact), [Exact]);
+        assert_eq!(map_profiles(&full, Play), [Exact, Play]);
+        assert_eq!(map_profiles(&full, Fast), [Exact, Play, Fast]);
+        assert_eq!(map_profiles(&full[..2], Fast), [Exact, Play]);
+        assert_eq!(map_profiles(&full[..1], Play), [Exact]);
+    }
+
+    #[test]
+    fn every_system_and_listed_board_can_narrow_its_choices() {
+        for &system in System::ROWS {
+            let all = profiles(system, Fast);
+            assert_eq!(all.len(), system.info().execution_profiles.len());
+            assert!([Exact, Play, Fast].starts_with(&all));
+            assert_eq!(profiles(system, Play), all[..all.len().min(2)]);
+            assert_eq!(profiles(system, Exact), [Exact]);
+        }
+    }
+}

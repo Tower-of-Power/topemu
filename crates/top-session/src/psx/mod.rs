@@ -410,6 +410,10 @@ const fn event_error(error: ControlError) -> EventError {
 }
 
 impl CoreSession for PsxSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

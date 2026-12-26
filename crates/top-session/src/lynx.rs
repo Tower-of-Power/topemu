@@ -237,10 +237,8 @@ impl LynxSession {
             Model::LynxI => config.model == LynxModel::LynxI,
             Model::LynxII => config.model == LynxModel::LynxII,
         });
-        let mut gate = IntegrityGate::default();
-        if let Some(claim) = claim {
+        if claim.is_some() {
             check_stock(&system, verified_cart, model_compatible)?;
-            gate.enter(claim);
         }
         let eeprom = initial
             .eeprom
@@ -263,7 +261,7 @@ impl LynxSession {
             model_compatible,
             initial,
         );
-        Ok(Self {
+        let mut session = Self {
             states: Box::new(state::States::new(&system)),
             system,
             arena: LynxVideoArena::new(),
@@ -282,7 +280,7 @@ impl LynxSession {
                 systems: vec!["Atari Lynx".into()],
                 content_types: ["lnx", "lyx", "o"].into_iter().map(String::from).collect(),
             },
-            gate,
+            gate: IntegrityGate::default(),
             verified_cart,
             model_compatible,
             image_sha1: resolved.image_sha1(),
@@ -306,7 +304,13 @@ impl LynxSession {
             candidate: None,
             cadence: None,
             digests: None,
-        })
+        };
+        if let Some(claim) = claim {
+            session
+                .enter_integrity_claim(claim)
+                .map_err(LynxLaunchError::Integrity)?;
+        }
+        Ok(session)
     }
 
     #[must_use]
@@ -408,6 +412,7 @@ impl LynxSession {
         }
         check_stock(&self.system, self.verified_cart, self.model_compatible)
             .map_err(|_| DebugError::Refused)?;
+        crate::execution::check_session(self, claim)?;
         self.memory_tools.on_enter_claim();
         self.gate.enter(claim);
         self.disable_rewind();
@@ -830,6 +835,10 @@ impl VerifyGate for LynxSession {
 }
 
 impl CoreSession for LynxSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }
