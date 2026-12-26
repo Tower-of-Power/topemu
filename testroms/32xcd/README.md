@@ -203,9 +203,11 @@ change.
 ### Fixture-only variant
 
 `same_line_fixture_only` runs the `same` disc on fixed cuts in the normal
-CI shards. It assembles the fixtures in a temporary directory with
-`TOP_X32_SDK` (default `~/.local/opt/top-x32-binutils-2.44`). To reuse an
-existing build, set `TOP_32XCD_FIXTURE_DIR` as below.
+CI shards. It runs `build.sh "$out" --same-only` in a temporary directory
+to assemble just the disc and its four firmware doubles with `TOP_X32_SDK`
+(default `~/.local/opt/top-x32-binutils-2.44`). Missing assemblers fail CI
+and print a skip locally. To reuse an existing build, set
+`TOP_32XCD_FIXTURE_DIR` as below.
 
 ```sh
 TOP_32XCD_FIXTURE_DIR="$out" cargo test -p top-core --lib same_line_fixture_only -- --nocapture

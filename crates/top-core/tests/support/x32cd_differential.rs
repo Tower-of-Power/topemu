@@ -525,33 +525,46 @@ const FIXED_LIMIT: u64 = 56_000_000;
 
 // The normal nextest shards already have the pinned 32X SDK. Keep the
 // output private to this test and leave the process environment untouched.
-fn same_disc() -> super::Power<'static> {
+fn same_disc() -> Option<super::Power<'static>> {
     use std::{env, path::PathBuf, process::Command};
 
     let sh = ["doubles/sh-master.bin", "doubles/sh-slave.bin"];
     let disc = "same/pure-disc.bin";
     if env::var_os("TOP_32XCD_FIXTURE_DIR").is_some() {
-        return fixture::disc_fixture(disc, sh);
+        return Some(fixture::disc_fixture(disc, sh));
     }
-    let out = tempfile::tempdir().unwrap();
     let sdk = env::var_os("TOP_X32_SDK").map_or_else(
-        || PathBuf::from(env::var_os("HOME").unwrap()).join(".local/opt/top-x32-binutils-2.44"),
+        || {
+            PathBuf::from(env::var_os("HOME").unwrap_or_default())
+                .join(".local/opt/top-x32-binutils-2.44")
+        },
         PathBuf::from,
     );
+    if !sdk.join("bin/m68k-elf-as").is_file() || !sdk.join("bin/sh-elf-as").is_file() {
+        assert!(env::var_os("CI").is_none(), "missing 32X SDK in CI");
+        std::eprintln!(
+            "Skipping same_line_fixture_only: no 32X SDK in {}",
+            sdk.display()
+        );
+        return None;
+    }
+    let out = tempfile::tempdir().unwrap();
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testroms/32xcd/build.sh");
     let status = Command::new("bash")
-        .arg("../../testroms/32xcd/build.sh")
+        .arg(script)
         .arg(out.path())
+        .arg("--same-only")
         .env("CROSS", sdk.join("bin/m68k-elf-"))
         .env("SH_CROSS", sdk.join("bin/sh-elf-"))
         .status()
         .unwrap();
     assert!(status.success(), "assemble the 32X CD fixtures");
-    fixture::disc_fixture_in(out.path(), disc, sh)
+    Some(fixture::disc_fixture_in(out.path(), disc, sh))
 }
 
 #[test]
 fn same_line_fixture_only() {
-    let mut power = same_disc();
+    let Some(mut power) = same_disc() else { return };
     power.profile = Profile::Play;
     let mut system = build(power).unwrap();
     let mut recovery = system.slot();

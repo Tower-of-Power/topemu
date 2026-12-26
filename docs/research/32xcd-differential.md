@@ -19,8 +19,10 @@ The [test](../../crates/top-core/tests/support/x32cd_differential.rs)
 measures from Main's command to Sub's first accept in each machine's own
 clock domain. The recorded Play interval in units of 1/176 MD tick is
 `567 × Sub edge − 176 × Main edge`. The eight expectations come from the
-Play event edges recorded in `same_line_differential`. The 14-clock
-`control` reuses the `same` disc.
+first two entries of each recorded Play tuple in `same_line_differential`,
+the command and accept edges. For `same`, the interval is
+`567 × 15,140,764 − 176 × 48,777,120 = 40,068`. The 14-clock `control`
+reuses the `same` disc.
 
 The interpreter recording is pinned separately by
 [trace digest](../../testroms/32xcd/ares.sha256). The differential uses that
