@@ -519,6 +519,17 @@ mod tests {
 
     #[test]
     fn gamedrive_gdbios_reads_card_text_and_exports_a_copy_across_movies_and_states() {
+        // The unoptimized launch and restore frames exceed the test thread's
+        // 2 MiB stack. Use the same stack size as Runtime::spawn_with.
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(exercise_gamedrive)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn exercise_gamedrive() {
         use top_core::jag::HostFileImage;
         use top_host_api::{DebugError, JagProbeExt};
 
