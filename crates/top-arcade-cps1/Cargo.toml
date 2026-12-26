@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-arcade-cps1"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Capcom CP System board for cabinets and CPS Changer"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-bus = { path = "../top-bus" }
+top-m68000 = { path = "../top-m68000" }
+top-msm6295 = { path = "../top-msm6295" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-ym2151 = { path = "../top-ym2151" }
+top-z80 = { path = "../top-z80" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-m68000", "top-msm6295", "top-ym2151", "top-z80"]

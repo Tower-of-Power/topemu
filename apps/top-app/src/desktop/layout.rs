@@ -122,6 +122,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return self.layout_living_room(input, events);
         }
         self.settings_window
+            .set_preload_game_in_ram(self.config.settings.preload_game_in_ram);
+        self.settings_window
             .set_living_room(Some(top_ui::settings::LivingRoomSettings {
                 start: self.config.settings.start_in_living_room,
                 sounds: self.config.settings.living_room_sounds,
@@ -531,6 +533,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
+            }
+            let screen_one_rect = if self.compare.is_some() {
+                output.video_rect.or(output.game_rect)
+            } else {
+                output.game_rect
+            };
+            super::a5200::show_key_pickers(
+                ui,
+                0,
+                screen_one_rect,
+                status.as_ref(),
+                self.game.as_ref(),
+            );
+            if let Some(compare) = self.compare.as_ref() {
+                super::a5200::show_key_pickers(
+                    ui,
+                    1,
+                    output.compare_rect,
+                    status_two.as_ref(),
+                    Some(&compare.running),
+                );
             }
             screen_overlay_action = self.screen_overlay.show(ui, screen_overlay_model.as_ref());
             if let Some(model) = a8_model {

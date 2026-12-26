@@ -135,6 +135,90 @@ pub fn default_key_sources(
     super::keys::defaults(&found(plugged), path)
 }
 
+/// The default key-picker button for the device at `path` (ADR-0067 §5.3):
+/// `R3` on that player's controller when no control of that player uses `R3`,
+/// and otherwise `None`. Always `None` when the device has no quick keys.
+#[must_use]
+pub fn default_picker(
+    plugged: &[(DevicePath, &DeviceDecl)],
+    path: DevicePath,
+    older: &[Binding],
+    bindings: &DeclaredBindings,
+) -> Option<Control> {
+    let devices = found(plugged);
+    let players = players(&devices);
+    let (target, &player) = devices
+        .iter()
+        .zip(&players)
+        .find(|(device, _)| device.path == path)?;
+    let keys = target.keys?;
+    if !keys.keys.iter().any(|key| key.quick) {
+        return None;
+    }
+    let resolved_controls = |device: &Declared, player: u8| -> Vec<Vec<HostSource>> {
+        let Some(controls) = device.controls else {
+            return Vec::new();
+        };
+        let defaults = defaults(
+            device.path,
+            controls,
+            device.keys,
+            player,
+            first_of_kind(&devices, device),
+            older,
+        );
+        controls
+            .controls
+            .iter()
+            .zip(defaults)
+            .map(|(control, default)| {
+                bindings
+                    .row(device.path, controls.key, control.key)
+                    .map_or(default, <[HostSource]>::to_vec)
+            })
+            .collect()
+    };
+    let resolved_keys = |device: &Declared| -> Vec<Vec<HostSource>> {
+        let Some(keys) = device.keys else {
+            return Vec::new();
+        };
+        let key_defaults = super::keys::defaults(&devices, device.path);
+        keys.keys
+            .iter()
+            .zip(key_defaults)
+            .map(|(key, default)| {
+                bindings
+                    .row(device.path, keys.key, key.key)
+                    .map_or(default, <[HostSource]>::to_vec)
+            })
+            .collect()
+    };
+    let slot = resolved_controls(target, player)
+        .iter()
+        .flatten()
+        .find_map(|source| source.slot())
+        .or_else(|| {
+            resolved_keys(target)
+                .iter()
+                .flatten()
+                .find_map(|source| source.slot())
+        })
+        .unwrap_or(player);
+    let r3 = Control::Gamepad(slot, Button::R3);
+    let r3_used = older.iter().any(|binding| binding.control == r3)
+        || devices.iter().zip(&players).any(|(device, &p)| {
+            resolved_controls(device, p)
+                .into_iter()
+                .flatten()
+                .any(|source| source.uses(r3))
+                || resolved_keys(device)
+                    .into_iter()
+                    .flatten()
+                    .any(|source| source.uses(r3))
+        });
+    (!r3_used).then_some(r3)
+}
+
 /// The default sources of each control of the device at `path`, when `plugged`
 /// are the devices of the machine and `older` is the family's older binding
 /// table. Empty for a path that declares no controls.
@@ -461,6 +545,7 @@ pub fn reading(
         probe: Probe::default(),
         calibrations: &bindings.calibrations,
         controllers: Controllers::default(),
+        picking: super::PickingSlots::default(),
     };
     let mut furthest = 0.0_f64;
     for source in row {

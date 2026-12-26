@@ -148,6 +148,8 @@ struct DeskState {
     changes: Vec<ControlChange>,
     typing: Option<DevicePath>,
     keyboard: Vec<TypedKey>,
+    sticks: Sticks,
+    triggers: super::super::super::Triggers,
 }
 
 #[derive(Clone, Default)]
@@ -157,6 +159,14 @@ impl InputProvider for Desk {
     fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
         let changes = std::mem::take(&mut self.0.lock().unwrap().changes);
         changes.into_iter().for_each(change);
+    }
+
+    fn sticks(&mut self) -> Sticks {
+        self.0.lock().unwrap().sticks
+    }
+
+    fn triggers(&mut self) -> super::super::super::Triggers {
+        self.0.lock().unwrap().triggers
     }
 
     fn typing_target(&self) -> Option<DevicePath> {
@@ -237,6 +247,14 @@ impl Rig {
 
     fn key(&self, usage: u16, pressed: bool) {
         self.host(Control::Key(usage), pressed);
+    }
+
+    fn set_stick(&self, slot: u8, axes: [i16; 4]) {
+        self.desk.0.lock().unwrap().sticks[usize::from(slot)] = axes;
+    }
+
+    fn set_trigger(&self, slot: u8, triggers: [i16; 2]) {
+        self.desk.0.lock().unwrap().triggers[usize::from(slot)] = triggers;
     }
 
     fn panel(&mut self, path: DevicePath, codes: &[u8]) {
@@ -879,4 +897,341 @@ fn character_mode_emits_same_guest_events_as_position_mode_for_movie_replay() {
 
     assert_eq!(french_down, us_down);
     assert_eq!(french_up, us_up);
+}
+
+/// Two rows of quick keys (2x2) + one non-quick key (ignored by picker).
+const PICKER_GRID: DeviceKeys = DeviceKeys {
+    key: "picker-grid",
+    size: KeySize::Pad,
+    rows: &[&[cap(1), cap(2)], &[cap(3), cap(4)], &[cap(99)]],
+    keys: &[
+        key(1, "k1", [0, 0], true),
+        key(2, "k2", [0, 0], true),
+        key(3, "k3", [0, 0], true),
+        KeySpec {
+            hint: Hint::Pad(10),
+            ..key(4, "k4", [0, 0], true)
+        },
+        key(99, "extra", [0, 0], false),
+    ],
+    characters: &[],
+    serial: false,
+    tap: 1,
+};
+
+const STICK_AND_BUTTON: DeviceControls = DeviceControls {
+    key: "picker-grid",
+    controls: &[
+        ControlSpec {
+            key: "fire",
+            label: "Fire",
+            kind: ControlKind::Action {
+                bit: 0,
+                latching: false,
+            },
+            hint: Hint::Pad(0),
+        },
+        ControlSpec {
+            key: "x",
+            label: "X",
+            kind: ControlKind::Absolute {
+                slot: 0,
+                low: -128,
+                high: 127,
+                rest: Rest::Springs(0),
+            },
+            hint: Hint::Stick {
+                index: 0,
+                axis: super::super::Axis::X,
+            },
+        },
+        ControlSpec {
+            key: "pedal",
+            label: "Pedal",
+            kind: ControlKind::Absolute {
+                slot: 1,
+                low: 0,
+                high: 255,
+                rest: Rest::Springs(0),
+            },
+            hint: Hint::Trigger(Side::Right),
+        },
+    ],
+    motors: &[],
+};
+
+const USES_R3: DeviceControls = DeviceControls {
+    key: "picker-grid",
+    controls: &[ControlSpec {
+        key: "r3-action",
+        label: "R3 action",
+        kind: ControlKind::Action {
+            bit: 0,
+            latching: false,
+        },
+        hint: Hint::Pad(15),
+    }],
+    motors: &[],
+};
+
+#[test]
+fn key_picker_defaults_to_r3_unless_used_and_honors_override_or_null() {
+    assert_eq!(PICKER_GRID.validate(), Ok(()));
+
+    // When a control uses R3 (Hint::Pad(15)), default picker is None (ADR-0067 §5.3).
+    let mut rig = Rig::new(&[(PORT, &PICKER_GRID)]);
+    rig.machine.controls.insert(PORT, &USES_R3);
+    rig.field();
+    rig.host(Control::Gamepad(0, Button::R3), true);
+    rig.field();
+    assert!(rig.input.key_pickers().is_empty());
+    assert!(rig.machine.rest.iter().any(|event| matches!(
+        event,
+        HostEventKind::Device { path, input } if *path == PORT && input.actions == 1
+    )));
+    rig.host(Control::Gamepad(0, Button::R3), false);
+    rig.field();
+
+    // Explicit override (L3) enables the picker even when R3 is used.
+    rig.rebind(&[("input.picker-grid.0.picker", r#"{"Gamepad":[0,"L3"]}"#)]);
+    rig.host(Control::Gamepad(0, Button::L3), true);
+    rig.field();
+    let pickers: Vec<_> = rig.input.key_pickers().iter().copied().collect();
+    assert_eq!(pickers.len(), 1);
+    assert_eq!(pickers[0].path, PORT);
+    assert_eq!(pickers[0].selected, 0);
+    rig.host(Control::Gamepad(0, Button::L3), false);
+    rig.field();
+    assert!(rig.input.key_pickers().is_empty());
+
+    // Explicit `null` disables the default R3 picker even when R3 is free.
+    let mut free = Rig::new(&[(PORT, &PICKER_GRID)]);
+    free.rebind(&[("input.picker-grid.0.picker", "null")]);
+    free.host(Control::Gamepad(0, Button::R3), true);
+    free.field();
+    assert!(free.input.key_pickers().is_empty());
+}
+
+#[test]
+fn key_picker_navigates_with_dpad_and_left_stick_and_keeps_controller_neutral() {
+    let mut rig = Rig::new(&[(PORT, &PICKER_GRID)]);
+    rig.machine.controls.insert(PORT, &STICK_AND_BUTTON);
+    rig.field();
+    rig.machine.rest.clear();
+
+    // Hold R3 to open picker (starts at quick cap 0 = code 1).
+    rig.host(Control::Gamepad(0, Button::R3), true);
+    // Also press Fire (B), direct key binding (L -> code 4), lean stick, pull trigger.
+    rig.host(Control::Gamepad(0, Button::L), true);
+    rig.set_stick(0, [28_000, 0, 0, 0]);
+    rig.set_trigger(0, [0, 30_000]);
+    // Stick right moved selection from cap 0 (code 1) to cap 1 (code 2).
+    assert_eq!(rig.field(), []);
+    let active: Vec<_> = rig.input.key_pickers().iter().copied().collect();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].selected, 1);
+    assert_eq!(active[0].held, None);
+    // Picking controller stayed completely neutral for the guest (zero actions, stick, trigger).
+    assert!(rig.machine.rest.iter().all(|event| match event {
+        HostEventKind::Device { input, .. } => input.actions == 0 && input.axes == [0; 8],
+        _ => true,
+    }));
+
+    // Return stick to center, move Down with D-pad (cap 1 -> cap 3 = code 4), press South (B).
+    rig.set_stick(0, [0, 0, 0, 0]);
+    rig.host(Control::Gamepad(0, Button::L), false);
+    rig.host(Control::Gamepad(0, Button::Down), true);
+    rig.host(Control::Gamepad(0, Button::B), true);
+    assert_eq!(rig.field(), [(PORT, vec![4])]);
+    assert_eq!(rig.input.key_pickers().iter().next().unwrap().held, Some(4));
+    // South did NOT fire the guest's Fire action while picking.
+    assert!(rig.machine.rest.iter().all(|event| match event {
+        HostEventKind::Device { input, .. } => input.actions == 0 && input.axes == [0; 8],
+        _ => true,
+    }));
+
+    // Pressing Down again stays on bottom row (does not select non-quick code 99).
+    rig.host(Control::Gamepad(0, Button::Down), false);
+    rig.host(Control::Gamepad(0, Button::B), false);
+    assert_eq!(rig.field(), [(PORT, vec![])]);
+    rig.host(Control::Gamepad(0, Button::Down), true);
+    rig.host(Control::Gamepad(0, Button::B), true);
+    assert_eq!(rig.field(), [(PORT, vec![4])]);
+
+    // Letting go of R3 closes the picker and releases the held key.
+    rig.host(Control::Gamepad(0, Button::R3), false);
+    rig.host(Control::Gamepad(0, Button::Down), false);
+    rig.host(Control::Gamepad(0, Button::B), false);
+    assert_eq!(rig.field(), [(PORT, vec![])]);
+    assert!(rig.input.key_pickers().is_empty());
+
+    // Normal play resumes immediately on the next field.
+    rig.set_trigger(0, [0, 0]);
+    rig.host(Control::Gamepad(0, Button::B), true);
+    rig.field();
+    assert!(rig.machine.rest.iter().any(|event| matches!(
+        event,
+        HostEventKind::Device { path, input } if *path == PORT && input.actions == 1
+    )));
+}
+
+/// Step 8 proof (ADR-0067 §11): two controllers pick at once, each picking
+/// controller stays neutral for the guest, and a non-picking player keeps
+/// playing normally.
+#[test]
+fn two_controllers_pick_at_once_while_neutral_for_guest_and_other_player_plays() {
+    let mut rig = Rig::new(&[(PORT, &PICKER_GRID), (SECOND, &PICKER_GRID)]);
+    rig.machine.controls.insert(PORT, &STICK_AND_BUTTON);
+    rig.machine.controls.insert(SECOND, &STICK_AND_BUTTON);
+    rig.field();
+    rig.machine.rest.clear();
+
+    // Player 1 opens picker (R3) and presses cap 0 (code 1).
+    // Player 2 does NOT open picker and plays normally (Fire + stick right).
+    rig.host(Control::Gamepad(0, Button::R3), true);
+    rig.host(Control::Gamepad(0, Button::B), true);
+    rig.host(Control::Gamepad(1, Button::B), true);
+    rig.set_stick(1, [30_000, 0, 0, 0]);
+    assert_eq!(rig.field(), [(PORT, vec![1])]);
+    assert_eq!(rig.input.key_pickers().iter().count(), 1);
+    // Port 0 is neutral; Port 1 received Fire and stick right.
+    assert!(rig.machine.rest.iter().all(|event| match event {
+        HostEventKind::Device { path, input } if *path == PORT => {
+            input.actions == 0 && input.axes == [0; 8]
+        }
+        _ => true,
+    }));
+    assert!(rig.machine.rest.iter().any(|event| matches!(
+        event,
+        HostEventKind::Device { path, input }
+            if *path == SECOND && input.actions == 1 && input.axes[0] > 0
+    )));
+
+    // Now Player 2 ALSO opens their picker (R3) while Player 1 is still picking!
+    rig.machine.rest.clear();
+    rig.host(Control::Gamepad(1, Button::B), false);
+    rig.set_stick(1, [0, 0, 0, 0]);
+    rig.host(Control::Gamepad(1, Button::R3), true);
+    rig.host(Control::Gamepad(1, Button::Right), true);
+    rig.host(Control::Gamepad(1, Button::Down), true);
+    rig.host(Control::Gamepad(1, Button::B), true);
+    // Player 1 keeps holding code 1; Player 2 moved to (row 1, col 1) = code 4!
+    assert_eq!(rig.field(), [(SECOND, vec![4])]);
+    let both: Vec<_> = rig.input.key_pickers().iter().copied().collect();
+    assert_eq!(both.len(), 2);
+    assert_eq!(
+        (both[0].player, both[0].path, both[0].selected, both[0].held),
+        (0, PORT, 0, Some(1))
+    );
+    assert_eq!(
+        (both[1].player, both[1].path, both[1].selected, both[1].held),
+        (1, SECOND, 3, Some(4))
+    );
+    // Both ports are neutral for the guest while picking (Port 1's Fire/stick returned to 0).
+    assert!(rig.machine.rest.iter().any(|event| matches!(
+        event,
+        HostEventKind::Device { path, input }
+            if *path == SECOND && input.actions == 0 && input.axes == [0; 8]
+    )));
+
+    // Release both pickers.
+    rig.host(Control::Gamepad(0, Button::R3), false);
+    rig.host(Control::Gamepad(0, Button::B), false);
+    rig.host(Control::Gamepad(1, Button::R3), false);
+    rig.host(Control::Gamepad(1, Button::B), false);
+    assert_eq!(rig.field(), [(PORT, vec![]), (SECOND, vec![])]);
+    assert!(rig.input.key_pickers().is_empty());
+}
+
+#[test]
+fn key_picker_does_not_fire_if_south_held_before_open_and_closes_on_load() {
+    let mut rig = Rig::new(&[(PORT, &PICKER_GRID)]);
+
+    // Player is holding South (B) before opening picker with R3.
+    rig.host(Control::Gamepad(0, Button::B), true);
+    rig.field();
+    rig.host(Control::Gamepad(0, Button::R3), true);
+    // Picker opens, but South was already held so cap 0 is NOT pressed yet.
+    assert_eq!(rig.field(), []);
+    let picker = rig.input.key_pickers().iter().next().copied().unwrap();
+    assert_eq!(picker.held, None);
+
+    // Releasing and re-pressing South while R3 is held presses cap 0.
+    rig.host(Control::Gamepad(0, Button::B), false);
+    rig.field();
+    rig.host(Control::Gamepad(0, Button::B), true);
+    assert_eq!(rig.field(), [(PORT, vec![1])]);
+
+    // State load closes the picker and releases held picker keys.
+    rig.input.loaded();
+    assert!(rig.input.key_pickers().is_empty());
+}
+
+/// B1 proof: on the legacy pad path (`latch_older` / `pad_masks`), a picking
+/// controller stays neutral (`HostEventKind::Pad { buttons: 0 }`) while the
+/// other player's pad continues reaching the guest.
+#[test]
+fn legacy_pad_path_stays_neutral_while_picking_and_other_player_plays() {
+    let desk = Desk::default();
+    let mut rig = Rig {
+        input: Input::for_layout(desk.clone(), Layout::Libretro.defaults(), Layout::Libretro),
+        desk,
+        machine: Machine {
+            keys: [(PORT, &PICKER_GRID), (SECOND, &PICKER_GRID)].into(),
+            ..Machine::default()
+        },
+        field: 0,
+    };
+    rig.field();
+    rig.machine.rest.clear();
+
+    // Player 1 opens picker (R3) and presses South (B) + East (A); Player 2 presses B.
+    rig.host(Control::Gamepad(0, Button::R3), true);
+    rig.host(Control::Gamepad(0, Button::B), true);
+    rig.host(Control::Gamepad(0, Button::A), true);
+    rig.host(Control::Gamepad(1, Button::B), true);
+    assert_eq!(rig.field(), [(PORT, vec![1])]);
+    assert!(rig.machine.rest.iter().any(|event| matches!(
+        event,
+        HostEventKind::Pad {
+            port: 0,
+            buttons: 0
+        }
+    )));
+    assert!(rig.machine.rest.iter().all(|event| !matches!(
+        event,
+        HostEventKind::Pad { port: 0, buttons } if *buttons != 0
+    )));
+    assert!(rig.machine.rest.iter().any(|event| matches!(
+        event,
+        HostEventKind::Pad { port: 1, buttons } if *buttons != 0
+    )));
+}
+
+/// N1 proof: a keyed device with no quick keys never opens a key picker.
+#[test]
+fn device_without_quick_keys_has_no_picker() {
+    const NO_QUICK: DeviceKeys = DeviceKeys {
+        key: "no-quick",
+        size: KeySize::Wide,
+        rows: &[&[cap(10)]],
+        keys: &[key(10, "a", [A, 0], false)],
+        characters: &[],
+        serial: false,
+        tap: 1,
+    };
+    assert_eq!(NO_QUICK.validate(), Ok(()));
+    let mut rig = Rig::new(&[(PORT, &NO_QUICK)]);
+    rig.host(Control::Gamepad(0, Button::R3), true);
+    rig.field();
+    assert!(rig.input.key_pickers().is_empty());
+
+    rig.rebind(&[("input.no-quick.0.picker", r#"{"Gamepad":[0,"L3"]}"#)]);
+    rig.host(Control::Gamepad(0, Button::L3), true);
+    rig.field();
+    assert!(rig.input.key_pickers().is_empty());
+
+    // South (Button::B) is rejected as a picker binding because it confirms keys.
+    let mut bindings = DeclaredBindings::default();
+    assert!(!bindings.read("input.picker-grid.0.picker", r#"{"Gamepad":[0,"B"]}"#));
 }

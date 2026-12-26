@@ -29,7 +29,11 @@
 Reset values, big-endian parameters, linear volume and fades, gapless loops and
 the 80% mix level did not change; they now have citations.
 
-- Savestates: layouts and identities are unchanged. A pending command from an
+- The command model leaves the device clock independent of audio output.
+  [The shared CD resampler](../../crates/top-audio/src/cd_resampler.rs)
+  reconstructs the post-volume pairs at 48 kHz before the 80% mix gain
+  (#261). MACH v10 saves the filter and the last admitted frame.
+- The command model kept its CART layout and identity. A pending command from an
   older state completes at its saved tick. The saved `hack_active` flag and the
   identity byte of the former switch are frozen and carry no meaning.
 - Evidence still wanted: run `testroms/megasd` and the probes in the unknowns on

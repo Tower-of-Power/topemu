@@ -467,7 +467,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Install a session that has started in place of the held game.
     pub(super) fn finish_switch(&mut self, start: Start) -> io::Result<()> {
         let Start {
-            staged,
+            mut staged,
             core,
             setup,
         } = start;
@@ -494,8 +494,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let close_span = staged.trace.step("close_previous_runtime_and_stream");
         let closed = self.close();
         drop(close_span);
-        if let Some(message) = staged.files.notice.clone() {
-            self.dialog = Some(Dialog::plain("Game data", vec![message]));
+        let messages = staged.files.take_launch_notices();
+        if !messages.is_empty() {
+            self.dialog = Some(Dialog::plain("Game data", messages));
         }
         let media_span = staged.trace.step("media_identity");
         let diagnostic_media =
@@ -720,6 +721,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     profiles,
                     labels: staged.a5200_labels(),
                 }),
+            key_names: staged
+                .content_id(self.library.declared(&staged.locator))
+                .and_then(|content_id| {
+                    let family = staged.hardware_family();
+                    self.families
+                        .iter()
+                        .find(|(listed, _)| *listed == family)
+                        .map(|(_, runtime)| runtime.key_names(&content_id))
+                })
+                .unwrap_or_default(),
             typing: None,
             cd,
             palette_notice_seen: false,

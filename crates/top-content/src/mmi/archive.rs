@@ -35,6 +35,7 @@ impl Entry {
 }
 
 pub(super) struct Archive {
+    pub preload: Option<crate::GamePreload>,
     file: Arc<Mutex<File>>,
     before: Metadata,
     entries: BTreeMap<String, Entry>,
@@ -112,6 +113,7 @@ impl Archive {
             validate_descriptor(&whole, *start, *end, limit, entry)?;
         }
         Ok(Self {
+            preload: None,
             file,
             before,
             entries,
@@ -136,8 +138,16 @@ impl Archive {
             .ok_or_else(|| archive_error(format!("missing ZIP member {name:?}")))?;
         let compressed = FileRange::new(self.file.clone(), entry.start, entry.compressed);
         let (data, hash) = if entry.stored() {
-            let hash = verify_payload(entry, &mut compressed.reader(0), &mut std::io::sink())?;
-            (compressed, hash)
+            let data = compressed.preload(self.preload.as_ref());
+            let hash = verify_payload(entry, &mut data.reader(0), &mut std::io::sink())?;
+            (data, hash)
+        } else if let Some(mut ram) = self
+            .preload
+            .as_ref()
+            .and_then(|game| game.reserve(entry.len))
+        {
+            let hash = inflate(entry, &compressed, &mut ram.data.as_mut_slice())?;
+            (FileRange::memory(Arc::new(ram)), hash)
         } else {
             let mut staged = tempfile::tempfile_in(staging_dir)
                 .map_err(|error| member_error(entry, "create deflate staging file", error))?;

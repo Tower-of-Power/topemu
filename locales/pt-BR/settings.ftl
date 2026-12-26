@@ -694,6 +694,8 @@ controls-key-layout = Layout do teclado
 controls-key-layout-position = Por posição
 # Context: Choice in the keyboard layout selector: character produced by host layout (ADR-0067 H13). Room: ~18 characters.
 controls-key-layout-character = Por caractere
+# Context: Controls tab, binding row name for holding a button to open the in-play key picker (ADR-0067 §5.3). Room: ~16 characters.
+controls-key-picker = Seletor de teclas
 # Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
 controls-binding-none = Nenhum
 # Context: Controls tab, a binding row's accessible description. $keyboard and $controller are bindings or "None". Read by screen readers only.
@@ -1127,3 +1129,15 @@ jag-saves-exported = Save exportado.
 jag-saves-imported = Save importado.
 # Context: Confirmation after deleting a Jaguar save. Room: one line.
 jag-saves-deleted = Save excluído.
+
+# Context: Global General settings toggle for loading game media into host memory.
+settings-preload-game = Pré-carregar o jogo na RAM
+
+# Context: Help below the game preload toggle. The budget is shared across discs.
+settings-preload-game-help = A partir da próxima inicialização, carrega o jogo inteiro na RAM para evitar pausas em redes ou discos rígidos lentos. O carregamento pode demorar mais. Os dados que excederem 2 GiB serão lidos durante a partida.
+
+# Context: Game data notice when the preload budget runs out.
+settings-preload-limit = Este jogo excede o limite de pré-carregamento de 2 GiB. Parte dos dados será lida durante a partida.
+
+# Context: Game data notice after a preload read or allocation failure.
+settings-preload-unavailable = O TopEmu não conseguiu ler o jogo inteiro ou reservar memória para ele. Parte dos dados será lida durante a partida.

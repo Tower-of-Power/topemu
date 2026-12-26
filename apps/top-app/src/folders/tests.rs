@@ -8,6 +8,29 @@ fn layout(dir: &Path) -> Folders {
 }
 
 #[test]
+fn preload_notices_expire_without_losing_migration_paths_or_warnings() {
+    let mut files = GameFiles {
+        save: "legacy.sav".into(),
+        slots: GameFiles::numbered_slots(Path::new("legacy"), "cart"),
+        notice: None,
+    };
+    files.set_preload_notice(Some("streaming".into()));
+    assert_eq!(files.take_launch_notices(), ["streaming"]);
+    assert!(files.notice.is_none());
+
+    files.notice = Some("migration".to_owned().into());
+    files.set_preload_notice(Some("streaming".into()));
+    files.set_preload_notice(Some("streaming".into()));
+    assert_eq!(files.take_launch_notices(), ["migration", "streaming"]);
+    let mut reopened = files.clone();
+    assert_eq!(reopened.take_launch_notices(), ["migration"]);
+    reopened.set_preload_notice(None);
+    assert_eq!(reopened.take_launch_notices(), ["migration"]);
+    assert_eq!(reopened.save, files.save);
+    assert_eq!(reopened.slots, files.slots);
+}
+
+#[test]
 fn jaguar_cd_library_slots_accept_the_disc_fingerprint_key() {
     let temp = tempfile::tempdir().unwrap();
     let folders = layout(temp.path());

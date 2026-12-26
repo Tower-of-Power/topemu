@@ -465,8 +465,6 @@ impl DiscSet {
     /// Reports an unreadable member, or another system's disc with the text
     /// of `foreign`.
     pub(super) fn prepare(
-        config: &Config,
-        folders: &Folders,
         choice: ngcd::Choice,
         system: DiscFamily,
         foreign: impl Fn() -> String,
@@ -486,12 +484,8 @@ impl DiscSet {
         for (index, path) in paths.iter().enumerate() {
             let probe = match opened.take_if(|_| index == probed_at) {
                 Some(probe) => probe,
-                None => ngcd::probe(
-                    path,
-                    &top_content::ImportOptions::new(),
-                    &ngcd::stream_options(folders, config),
-                )
-                .map_err(|error| refuse(error.to_string()))?,
+                None => ngcd::probe(path, &top_content::ImportOptions::new(), &choice.streaming)
+                    .map_err(|error| refuse(error.to_string()))?,
             };
             // A later disc of a set may carry no boot record of its own.
             let fits = match probe.evidence.identification {
@@ -541,7 +535,7 @@ pub(crate) fn stage(
         Some(choice) => {
             let foreign = || t!("pcfx-disc-foreign");
             Some(
-                DiscSet::prepare(config, folders, choice, DiscFamily::PcFx, foreign)
+                DiscSet::prepare(choice, DiscFamily::PcFx, foreign)
                     .map_err(|problem| refuse(*problem))?,
             )
         }

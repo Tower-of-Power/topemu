@@ -25,7 +25,7 @@ use top_session::{
 use top_ui::{
     ColorImage, TextureHandle, TextureOptions, Ui,
     calibration::{Calibration, CalibrationAction, CalibrationModel},
-    keypad::{CardArea, Keypad, KeypadAction, KeypadModel},
+    keypad::{CardArea, KeyCardNames, KeyPickerModel, Keypad, KeypadAction, KeypadModel},
     shell::ShellCommand,
 };
 
@@ -335,12 +335,24 @@ pub(super) struct A5200Model {
     /// The game's controllers have a stick to calibrate.
     calibrate: bool,
     labels: Option<&'static str>,
+    key_names: Vec<KeyCardNames>,
     picture: Option<PathBuf>,
     card_area: Option<CardArea>,
     /// The raw position of the stick being calibrated.
     position: [i16; 2],
     /// Whether typing mode is available and active on the shown device (H4).
     typing: Option<bool>,
+}
+
+pub(super) fn ui_key_names(cards: &[top_runtime::family::KeyNames]) -> Vec<KeyCardNames> {
+    cards
+        .iter()
+        .map(|card| KeyCardNames {
+            device: card.device,
+            port: card.port,
+            names: card.names,
+        })
+        .collect()
 }
 
 /// What the screens asked for in a pass.
@@ -423,6 +435,7 @@ impl A5200Desk {
                 &KeypadModel {
                     devices: &model.devices,
                     labels: model.labels,
+                    key_names: &model.key_names,
                     picture,
                     picture_problem: problem,
                     card_area: model.card_area,
@@ -528,13 +541,49 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             devices,
             calibrate: kind == KeypadKind::Atari5200,
             labels,
+            key_names: ui_key_names(&game.key_names),
             picture,
             card_area,
             position,
             typing,
         })
     }
+}
 
+/// Draw any open in-play key pickers without a window at each picking
+/// player's side of the game rectangle (ADR-0067 §5.3, C2).
+pub(super) fn show_key_pickers(
+    ui: &Ui,
+    screen: u8,
+    game_rect: Option<top_gfx::Rect>,
+    status: Option<&top_runtime::Status>,
+    game: Option<&super::Running>,
+) {
+    let Some(status) = status.filter(|status| !status.key_pickers.is_empty()) else {
+        return;
+    };
+    let Some(game) = game else {
+        return;
+    };
+    let key_names = ui_key_names(&game.key_names);
+    let labels = game.a5200.and_then(|running| running.labels);
+    let models: Vec<_> = status
+        .key_pickers
+        .iter()
+        .map(|picker| KeyPickerModel {
+            player: picker.player,
+            path: picker.path,
+            keys: picker.keys,
+            selected: picker.selected,
+            held: picker.held,
+            key_names: &key_names,
+            labels,
+        })
+        .collect();
+    top_ui::keypad::show_key_pickers_for(ui.ctx(), screen, game_rect, &models);
+}
+
+impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Act on what the screens asked for.
     pub(super) fn handle_a5200(&mut self, actions: A5200Actions) {
         for action in actions.keypad {

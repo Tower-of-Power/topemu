@@ -387,6 +387,13 @@ struct Runner<'a, B> {
     sdl: &'a top_platform_sdl::Headless,
 }
 
+fn disc_options(config: Option<&top_runtime::config::Config>) -> top_content::StreamOptions {
+    top_content::StreamOptions {
+        preload: config.and_then(top_runtime::config::Config::game_preload),
+        ..top_content::StreamOptions::default()
+    }
+}
+
 fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
     if prepared
         .manifest
@@ -857,6 +864,9 @@ impl<B: GfxBackend> Runner<'_, B> {
             &crate::load_trace::Trace::default(),
         )
         .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
+        for message in staged.files.take_launch_notices() {
+            eprintln!("topemu: {message}");
+        }
         if staged.pcfx().is_none() && staged.psx_titles().is_none() && staged.dc_titles().is_none()
         {
             return Err(io::Error::other(
@@ -911,6 +921,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         let folders = crate::folders::headless_folders()?;
         let mut staged =
             crate::launch::overlay::stage(config.unwrap_or(&defaults), &folders, rom, packs)?;
+        for message in staged.files.take_launch_notices() {
+            eprintln!("topemu: {message}");
+        }
         if let Some(saves) = &self.saves
             && let Some(name) = staged.files.save.file_name()
         {
@@ -1347,7 +1360,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             return Err(io::Error::other("open_mega_cd after quit"));
         }
         let options = top_content::ImportOptions::new();
-        let streaming = top_content::StreamOptions::default();
+        let streaming = disc_options(config);
         // The disc chooses the console only when the script leaves both the
         // region and the BIOS to its settings file.
         let automatic = config.is_some() && region.is_none() && bios.is_none();
@@ -1382,6 +1395,9 @@ impl<B: GfxBackend> Runner<'_, B> {
         } else {
             media
         };
+        if let Some(message) = crate::launch::preload_message(streaming.preload.as_ref()) {
+            eprintln!("topemu: {message}");
+        }
         let saves = match &self.saves {
             Some(path) => path.clone(),
             None => crate::folders::headless_saves(config)?,
@@ -1491,6 +1507,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         });
         let firmware =
             crate::bios::MdFirmware::resolve(config, &crate::game_key(&rom), rom_path, None);
+        let streaming = disc_options(config);
         let mut prepared = top_runtime::build_mdcd_session(top_runtime::MdCdLaunch {
             settings: &settings,
             rom: &rom,
@@ -1499,10 +1516,13 @@ impl<B: GfxBackend> Runner<'_, B> {
             svp_path: firmware.svp.as_deref(),
             save: None,
             cue: &cue,
-            streaming: &top_content::StreamOptions::default(),
+            streaming: &streaming,
             bios: bios_path,
             instance: std::num::NonZeroU64::MIN,
         })?;
+        if let Some(message) = crate::launch::preload_message(streaming.preload.as_ref()) {
+            eprintln!("topemu: {message}");
+        }
         let saves = match &self.saves {
             Some(path) => path.clone(),
             None => crate::folders::headless_saves(config)?,

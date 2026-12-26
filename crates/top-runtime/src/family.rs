@@ -24,7 +24,7 @@
 
 use std::{collections::BTreeSet, io, path::Path, ptr};
 
-use top_content::Family;
+use top_content::{ContentId, Family};
 use top_host_api::{
     DeviceControls, DeviceKeys, DevicePath, EnhancementClass, OptionDef, OptionValue, PortSet,
     SaveDecl, SaveId,
@@ -205,6 +205,12 @@ pub trait FamilyRuntime: Sync {
     fn keeps_older_controls(&self) -> bool {
         false
     }
+
+    /// The printed card's names for keys of a title, keyed by the medium's
+    /// hash (ADR-0067 C1, C1a). Names are not translated.
+    fn key_names(&self, _content: &ContentId) -> Vec<KeyNames> {
+        Vec::new()
+    }
 }
 
 impl dyn FamilyRuntime {
@@ -369,6 +375,43 @@ pub struct UnitFile {
     pub id: UnitFileId,
     pub title: String,
     pub blocks: u32,
+}
+
+/// The printed card's key names for one device (and optionally one port) of a
+/// title, keyed by [`KeySpec::key`](top_host_api::keys::KeySpec::key)
+/// (ADR-0067 C1, C1a).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyNames {
+    pub device: &'static str,
+    pub port: Option<u32>,
+    pub names: &'static [(&'static str, &'static str)],
+}
+
+/// Look up the card name of `key` for `device` at `path`, preferring a
+/// port-specific card over a shared one (ADR-0067 C1).
+#[must_use]
+pub fn key_name(
+    cards: &[KeyNames],
+    device: &str,
+    path: DevicePath,
+    key: &str,
+) -> Option<&'static str> {
+    let find = |port| {
+        cards
+            .iter()
+            .filter(|card| card.device == device && card.port == port)
+            .find_map(|card| {
+                card.names
+                    .iter()
+                    .find_map(|&(k, name)| (k == key).then_some(name))
+            })
+    };
+    if path != DevicePath::CONSOLE
+        && let Some(name) = find(Some(path.port))
+    {
+        return Some(name);
+    }
+    find(None)
 }
 
 /// One place that takes a device.

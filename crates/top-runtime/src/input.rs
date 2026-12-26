@@ -29,8 +29,8 @@ pub use atari::ConsoleAction;
 pub use calibration::{STICK_DEAD_ZONE, StickCalibration, Sticks, Triggers};
 pub use declared::{
     AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, KeyLayout,
-    SECOND_PAD_KEYS, TypingStart, calibration_key, edit, has_light_probe, layout_key, option_key,
-    picker_key, stays, typing_key, vibration_key,
+    KeyPickerState, KeyPickers, SECOND_PAD_KEYS, TypingStart, calibration_key, edit,
+    has_light_probe, layout_key, option_key, picker_key, stays, typing_key, vibration_key,
 };
 pub(crate) use declared::{Declared, declared_devices, older_controls, older_pairs, sees_picture};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
@@ -1542,6 +1542,12 @@ impl Input {
         self.keyboard_capacity = capacity;
     }
 
+    /// Open in-play key pickers for [`crate::Status`] (ADR-0067 §5.3).
+    #[must_use]
+    pub(crate) fn key_pickers(&self) -> KeyPickers {
+        self.declared.key_pickers()
+    }
+
     pub(crate) fn loaded(&mut self) {
         self.clear_gun_pulses();
         self.adapter_keys.clear();
@@ -1712,7 +1718,20 @@ impl Input {
         // The PC-FX MODE switches sit above the twelve pad buttons, so they
         // bind per device rather than through the shared rows.
         let extra = (self.layout == Layout::PcFx).then_some(&self.profiles);
+        let declared = &self.declared;
         let masks = |pressed: &BTreeSet<Control>, capture| {
+            let picking = declared.picking_controllers(pressed, capture);
+            let filtered;
+            let pressed = if picking.is_empty() {
+                pressed
+            } else {
+                filtered = pressed
+                    .iter()
+                    .copied()
+                    .filter(|c| !c.slot().is_some_and(|slot| picking.contains(slot)))
+                    .collect();
+                &filtered
+            };
             let mut masks = pad_masks(bindings, pressed, capture);
             if let Some(extra) = extra {
                 for (port, mask) in masks.iter_mut().enumerate() {

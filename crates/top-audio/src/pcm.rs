@@ -75,6 +75,14 @@ impl PcmInput {
         self.elapsed = elapsed;
     }
 
+    /// Whether the last publication in this interval precedes the grid edge.
+    /// A tied CD-DA pair belongs to the following interval even if the drive
+    /// ran before the console at the coincidence.
+    #[must_use]
+    pub fn published_before(&self, tick: u64) -> bool {
+        self.elapsed < tick.saturating_sub(self.start).saturating_mul(self.scale)
+    }
+
     /// Called once per canonical grid tick, before the final mix saturation.
     ///
     /// # Panics

@@ -731,6 +731,15 @@ pub(crate) fn stream_options(folders: &Folders, config: &Config) -> StreamOption
     }
 }
 
+/// Only game launches get a budget. Library scans and settings lookups
+/// share the identity cache but never preload an image.
+pub(crate) fn launch_options(folders: &Folders, config: &Config) -> StreamOptions {
+    StreamOptions {
+        preload: config.game_preload(),
+        ..stream_options(folders, config)
+    }
+}
+
 pub(crate) fn probe(
     path: &Path,
     options: &ImportOptions<'_>,
@@ -753,6 +762,7 @@ impl Probed {
 }
 
 pub(crate) struct Choice {
+    pub streaming: StreamOptions,
     pub path: PathBuf,
     pub probe: Probed,
 }
@@ -760,6 +770,7 @@ pub(crate) struct Choice {
 /// Family evidence from bounded reads. A large image is hashed for its
 /// identity only when it is opened, after its system is known.
 pub(crate) struct Inspected {
+    pub preload: Option<top_content::GamePreload>,
     image: PathBuf,
     pub evidence: DiscEvidence,
     disc: Option<ResidentDisc>,
@@ -767,8 +778,13 @@ pub(crate) struct Inspected {
 
 impl Inspected {
     /// A disc that is open already and need not match the file at `image`.
-    pub(crate) fn opened(image: &Path, disc: ResidentDisc) -> Result<Self, top_content::DiscError> {
+    pub(crate) fn opened(
+        image: &Path,
+        disc: ResidentDisc,
+        preload: Option<top_content::GamePreload>,
+    ) -> Result<Self, top_content::DiscError> {
         Ok(Self {
+            preload,
             image: image.to_owned(),
             evidence: top_content::identify_disc(Some(&disc))?,
             disc: Some(disc),
@@ -783,6 +799,7 @@ pub(crate) fn inspect(
 ) -> Result<Inspected, top_content::DiscError> {
     let probe = top_content::probe_disc(path, options, streaming)?;
     Ok(Inspected {
+        preload: streaming.preload.clone(),
         image: path.to_owned(),
         evidence: probe.evidence,
         disc: probe.disc,
@@ -798,6 +815,7 @@ pub(crate) struct Candidate {
 impl Candidate {
     pub(crate) fn open(self, streaming: &StreamOptions) -> Result<Choice, top_content::DiscError> {
         let Inspected {
+            preload: _,
             image,
             evidence,
             disc,
@@ -807,6 +825,7 @@ impl Candidate {
             None => probe(&image, &ImportOptions::new(), streaming)?,
         };
         Ok(Choice {
+            streaming: streaming.clone(),
             path: self.path,
             probe,
         })
@@ -832,7 +851,7 @@ struct DiscSet {
 
 impl DiscSet {
     #[allow(clippy::result_large_err)] // Cold launch-error path.
-    fn prepare(choice: Choice, streaming: &StreamOptions) -> Result<Self, Problem> {
+    fn prepare(choice: Choice) -> Result<Self, Problem> {
         let problem = |summary| Problem::new(summary, "Neo Geo CD disc set");
         let paths = top_runtime::mdcd::disc_set_paths(&choice.path)
             .map_err(|error| problem(error.to_string()))?;
@@ -843,7 +862,7 @@ impl DiscSet {
                 set.selected = u8::try_from(index).ok();
                 primary.take().expect("unique disc path")
             } else {
-                let sibling = probe(&path, &ImportOptions::new(), streaming)
+                let sibling = probe(&path, &ImportOptions::new(), &choice.streaming)
                     .map_err(|error| problem(format!("{}: {error}", path.display())))?;
                 if sibling.evidence.identification
                     != DiscIdentification::Identified(DiscFamily::NeoGeoCd)
@@ -984,7 +1003,7 @@ pub(crate) fn stage(
         });
     #[allow(clippy::result_large_err)] // Cold launch-error path.
     let prepared = mounted
-        .map(|choice| DiscSet::prepare(choice, &stream_options(folders, config)))
+        .map(DiscSet::prepare)
         .transpose()
         .map_err(refuse)?
         .unwrap_or_default();

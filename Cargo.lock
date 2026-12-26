@@ -3391,6 +3391,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-cps1"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-m68000",
+ "top-msm6295",
+ "top-state",
+ "top-time",
+ "top-ym2151",
+ "top-z80",
+]
+
+[[package]]
 name = "top-arm"
 version = "0.1.0"
 dependencies = [

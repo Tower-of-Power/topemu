@@ -751,6 +751,8 @@ struct Running {
     gb_on_gba: bool,
     /// The controllers in the jacks of a running Atari 5200, fixed at start.
     a5200: Option<a5200::A5200Running>,
+    /// Declared printed-card key names for this running title (ADR-0067 C1, C2).
+    key_names: Vec<top_runtime::family::KeyNames>,
     ngcd: bool,
     /// The one keyboard device currently receiving the host keyboard in typing
     /// mode (ADR-0067 §4.2, H5).
@@ -989,6 +991,8 @@ struct Desktop<I = SdlInput> {
         top_content::Family,
         &'static dyn top_runtime::family::FamilyRuntime,
     )],
+    /// Cached declared key names for one non-running game on the Controls page.
+    key_names_cache: std::cell::RefCell<Option<(String, Vec<top_runtime::family::KeyNames>)>>,
     /// The settings window's schema: the session's and the desktop's rows.
     options: DesktopOptions,
     /// The preset in effect (Q88).
@@ -1325,6 +1329,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             console_panel: top_ui::console_panel::ConsolePanel::default(),
             start_hint: declared_controls::StartHint::default(),
             families: top_runtime::family::FAMILIES,
+            key_names_cache: std::cell::RefCell::new(None),
             options,
             shader: None,
             shader_off: None,

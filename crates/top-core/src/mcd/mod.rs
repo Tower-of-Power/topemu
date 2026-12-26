@@ -239,6 +239,14 @@
 //! and publication U-0213
 //! remain `unknown`. Existing baseline behavior is not promoted to measurement.
 //!
+//! Mode 1 / MSU-MD and disc boot publish every post-fader stereo pair,
+//! including repeats, on the 44.1 kHz drive clock. The canonical mixer
+//! reconstructs CD-DA with `top_audio::CdResampler` (ADR-0005 §4, model
+//! choice). Its roughly 0.6 ms delay affects only sound. The CDD, stem
+//! events and drive deadlines remain on their original clocks. The FIR
+//! history and a pending publication travel in MACH v10. The analogue
+//! response is unknown (U-3610).
+//!
 //! H1/H2 must register any new compatibility hypothesis under
 //! HACKS (`HACKS.md`), with visibility, owner/debt, disabling and state
 //! identity. This docs PR introduces no implementation or unregistered bypass.
@@ -420,7 +428,7 @@
 //! | S5 | Memory: streaming a 700 MiB authored image (generated on the fly, never stored) keeps resident memory under the cache bound plus a fixed overhead. |
 //! | S6 | Tray: a guest D then C with no disc. A host open, select disc 2, close. The state saved with disc 2 inserted loads in a session with the same set and is refused with a different set. A movie with a swap replays. |
 //! | S7 | Drive: cmd 0xA reply, DEF store, seek latency vectors (0, 1, 270,000 frames), pregap countdown in fmt 1 across a VAUDIO stored gap and a virtual gap. |
-//! | S8 | CD-DA box mean: a constant level passes unchanged. A one-sector pulse gives the hand-computed weights for NTSC and PAL. Save/load mid-interval continues byte for byte. |
+//! | S8 | CD-DA FIR: a one-sector pulse spans 640 output ticks on NTSC and PAL. Save/load mid-interval continues byte for byte. The 16 kHz image at 19.9 kHz is at least 70 dB down. |
 //! | S9 | Exact-cut gate on S3, S6, S7 (Play vs Global Exact at every exclusive cut). |
 //! ```
 //!
@@ -1195,6 +1203,15 @@ pub(crate) struct CdPlayView<'a> {
 }
 
 impl CdMachine {
+    fn describe_cd<W: Put>(w: &mut W, pac: bool) {
+        MdMachine::describe_console(w, pac);
+        top_state::describe_instance::<M68000, _>(*b"CSUB", w);
+        w.put(b"MCD ");
+        w.put(&Self::CHUNK);
+        Self::VERSION.put(w);
+        BoardScalars::describe(w);
+    }
+
     pub(crate) fn split_port(&mut self) -> (&mut MdMachine, CdPlayView<'_>) {
         (&mut self.md, self.expansion.port(&self.config))
     }
@@ -2709,16 +2726,12 @@ impl Stateful for CdMachine {
         self.expansion.island.c.blocks_mut(f);
     }
     fn describe_instances<W: Put>(w: &mut W) {
-        MdMachine::describe_instances(w);
-        top_state::describe_instance::<M68000, _>(*b"CSUB", w);
-        w.put(b"MCD ");
-        w.put(&Self::CHUNK);
-        Self::VERSION.put(w);
-        BoardScalars::describe(w);
+        Self::describe_cd(w, false);
     }
     fn describe_positional<W: Put>(&self, w: &mut W) {
-        Self::describe_instances(w);
-        if self.config.board == CdBoard::SegaPac {
+        let pac = self.config.board == CdBoard::SegaPac;
+        Self::describe_cd(w, pac);
+        if pac {
             w.put(&Bridge::TAG);
             w.put(&Bridge::TAG);
             Bridge::VERSION.put(w);
@@ -2727,18 +2740,21 @@ impl Stateful for CdMachine {
     }
 
     fn positional_scalar_len(&self) -> usize {
-        MdScalars::WIRE_LEN
-            + top_m68000::Scalars::WIRE_LEN
+        top_m68000::Scalars::WIRE_LEN
             + BoardScalars::WIRE_LEN
             + if self.config.board == CdBoard::SegaPac {
-                Bridge::WIRE_LEN
+                MdScalars::PAC_LEN + Bridge::WIRE_LEN
             } else {
-                0
+                MdScalars::WIRE_LEN
             }
     }
 
     fn put_positional<W: Put>(&self, s: &CdScalars, w: &mut W) {
-        s.md.put(w);
+        if self.config.board == CdBoard::SegaPac {
+            s.md.put_pac(w);
+        } else {
+            s.md.put(w);
+        }
         s.cpu.put(w);
         s.board.put(w);
         if let Some(pac) = s.pac {
@@ -2751,7 +2767,11 @@ impl Stateful for CdMachine {
         s: &mut CdScalars,
         r: &mut R,
     ) -> Result<(), StateError> {
-        s.md.get(r)?;
+        if self.config.board == CdBoard::SegaPac {
+            s.md.get_pac(r)?;
+        } else {
+            s.md.get(r)?;
+        }
         s.cpu.get(r)?;
         s.board.get(r)?;
         s.pac = if self.config.board == CdBoard::SegaPac {

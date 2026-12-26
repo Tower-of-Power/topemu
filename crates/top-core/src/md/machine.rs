@@ -414,17 +414,7 @@ impl MdMachine {
         if at > self.chips.console.timing.audio.at() {
             self.chips.sound_to((), at);
         }
-        if self.chips.av.cd_mix_mode == chips::CdMixMode::Combined {
-            self.change_cdda_deferred(edge, epoch, held);
-            return;
-        }
-        self.chips
-            .av
-            .cdda
-            .as_mut()
-            .expect("CD-DA input")
-            .0
-            .change(edge, epoch, held);
+        self.chips.av.change_cdda(edge, epoch, held);
     }
 
     pub(crate) fn set_defer_cd_mix(&mut self, defer: bool) {
@@ -698,14 +688,39 @@ pub struct MdScalars {
     psg: top_psg::PsgState,
     svp: Option<SvpImage>,
     xband_game: Option<XbandGameImage>,
+    expansion_audio: chips::ExpansionAudio,
 }
 
-pod_struct!(MdScalars {
+// The PAC routes its own two disc stems and has no CD-DA filter. Keep
+// its original positional prefix and the full codec in the same field order.
+macro_rules! md_scalar_codec {
+    ($($id:literal => $field:ident: $ty:ty),+ $(,)?) => {
+        pod_struct!(MdScalars {
+            $($id => $field: $ty,)+
+            10 => expansion_audio: chips::ExpansionAudio,
+        });
+        impl MdScalars {
+            pub(crate) const PAC_LEN: usize = 0 $(+ <$ty as Pod>::WIRE_LEN)+;
+
+            pub(crate) fn put_pac<W: Put>(&self, w: &mut W) {
+                $(self.$field.put(w);)+
+            }
+
+            pub(crate) fn get_pac<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+                $(self.$field.get(r)?;)+
+                self.expansion_audio = chips::ExpansionAudio::SILENT;
+                Ok(())
+            }
+        }
+    };
+}
+
+md_scalar_codec! {
     1 => island: board::IslandScalars<3>, 2 => timing: TimingState,
     3 => cart: top_cart::CartScalars, 4 => io: top_io::IoState, 5 => vdp: top_vdp::PortScalars,
     6 => fm: top_opn2::Opn2State, 7 => psg: top_psg::PsgState, 8 => svp: Option<SvpImage>,
     9 => xband_game: Option<XbandGameImage>,
-});
+}
 
 fn cart_cycle(state: &super::board::Scalars<3>) -> Option<top_bus::Transaction> {
     state
@@ -1821,6 +1836,28 @@ impl MdMachine {
         self.config.board.reverse_priority
     }
 
+    pub(crate) fn describe_console<W: Put>(w: &mut W, pac: bool) {
+        MdIsland::<3>::describe_instances(w);
+        w.put(b"CLK ");
+        w.put(&Self::CHUNK);
+        if pac {
+            file::BOARD_CLOCK_VERSION.put(w);
+            TimingState::describe(w);
+        } else {
+            Self::VERSION.put(w);
+            file::ExpansionClock::describe(w);
+        }
+        describe_instance::<Cartridge, _>(chips::CART_PATH, w);
+        describe_instance::<top_opn2::Opn2, _>(chips::FM_PATH, w);
+        describe_instance::<top_io::Io, _>(chips::IO_PATH, w);
+        describe_instance::<top_psg::Psg, _>(chips::PSG_PATH, w);
+        w.put(&chips::SVP_PATH);
+        w.put(&Svp::CHUNK);
+        <u16 as top_state::Pod>::put(&Svp::VERSION, w);
+        <Option<SvpImage> as top_state::Pod>::describe(w);
+        describe_instance::<top_vdp::Ports, _>(chips::VDP_PATH, w);
+    }
+
     pub(crate) fn seed(&self) -> MdScalars {
         let mut s = MdScalars {
             island: board::IslandScalars {
@@ -1829,6 +1866,7 @@ impl MdMachine {
                 board: self.island.board.state,
             },
             timing: self.chips.console.timing,
+            expansion_audio: self.chips.av.expansion_audio,
             cart: top_cart::CartScalars::power_on(),
             xband_game: None,
             io: self.chips.console.io.snapshot(),
@@ -1851,9 +1889,9 @@ impl Stateful for MdMachine {
     type Scalars = MdScalars;
     type Config = MachineConfig;
     const CHUNK: [u8; 4] = *b"MACH";
-    // 8 adds the board output filter to the timing block. Native MD and
-    // 32X Files write the same layout as 9 (`machine/file.rs`).
-    const VERSION: u16 = 8;
+    // The full clock includes expansion audio. Files without a 44.1 kHz
+    // source retain their earlier clock layout (`machine/file.rs`).
+    const VERSION: u16 = 10;
 
     fn config(&self) -> &MachineConfig {
         &self.config
@@ -1862,6 +1900,7 @@ impl Stateful for MdMachine {
     fn save_scalars(&self, out: &mut MdScalars) {
         self.island.save_scalars(&mut out.island);
         out.timing = self.chips.console.timing;
+        out.expansion_audio = self.chips.av.expansion_audio;
         if let Some(cart) = self.chips.slot.cart.native() {
             cart.save_scalars(&mut out.cart);
             out.xband_game = cart.unit_scalars(SlotPath::THROUGH).map(XbandGameImage);
@@ -1885,6 +1924,7 @@ impl Stateful for MdMachine {
         self.chips.console.diagnostics.restored();
         self.island.load_scalars(&s.island);
         self.chips.console.timing = s.timing;
+        self.chips.av.expansion_audio = s.expansion_audio;
         self.chips.console.timing.seed_fm_history(s.fm.slot);
         self.chips.console.error = None;
         self.chips.av.pending_cd_audio.clear();
@@ -1942,7 +1982,7 @@ impl Stateful for MdMachine {
             return Err(StateError::InvalidScalar);
         }
         s.timing.validate(config.board)?;
-        if !s.timing.fm_phase_matches(s.fm.slot) {
+        if !s.expansion_audio.filter.valid() || !s.timing.fm_phase_matches(s.fm.slot) {
             return Err(StateError::InvalidScalar);
         }
         if s.cart.megasd_pcm_hz() != 0
@@ -2061,20 +2101,7 @@ impl Stateful for MdMachine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        MdIsland::<3>::describe_instances(w);
-        w.put(b"CLK ");
-        w.put(&Self::CHUNK);
-        <u16 as top_state::Pod>::put(&Self::VERSION, w);
-        <TimingState as top_state::Pod>::describe(w);
-        describe_instance::<Cartridge, _>(chips::CART_PATH, w);
-        describe_instance::<top_opn2::Opn2, _>(chips::FM_PATH, w);
-        describe_instance::<top_io::Io, _>(chips::IO_PATH, w);
-        describe_instance::<top_psg::Psg, _>(chips::PSG_PATH, w);
-        w.put(&chips::SVP_PATH);
-        w.put(&Svp::CHUNK);
-        <u16 as top_state::Pod>::put(&Svp::VERSION, w);
-        <Option<SvpImage> as top_state::Pod>::describe(w);
-        describe_instance::<top_vdp::Ports, _>(chips::VDP_PATH, w);
+        Self::describe_console(w, false);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &MdScalars, mut f: F) {
@@ -2082,7 +2109,14 @@ impl Stateful for MdMachine {
         f(
             *b"CLK ",
             Self::CHUNK,
-            scalar_hash(*b"CLK ", Self::CHUNK, &s.timing.compared()),
+            scalar_hash(
+                *b"CLK ",
+                Self::CHUNK,
+                &file::ExpansionClock {
+                    timing: s.timing.compared(),
+                    audio: s.expansion_audio,
+                },
+            ),
         );
         f(
             chips::CART_PATH,
@@ -3354,12 +3388,11 @@ mod combined_audio_tests {
         assert_ne!(pwm_frame, [0; 2]);
         assert_eq!(
             actual.audio[1].map(i32::from),
-            [16_001 + pwm_frame[0], -15_003 + pwm_frame[1]]
+            [4000 + pwm_frame[0], -5000 + pwm_frame[1]]
         );
-        // CD-DA's old hold covers the box ending at the tie. PCM's new
-        // hold covers the final half tick. PWM sees the rate change before
-        // sampling, and its freshly reset interpolator outputs zero.
-        assert_eq!(actual.audio[2], [15_999, -15_002]);
+        // CD-DA is still in the FIR delay. PCM's new hold covers the final
+        // half tick. PWM's freshly reset interpolator outputs zero.
+        assert_eq!(actual.audio[2], [3998, -4999]);
         assert_eq!(deferred.pwm_integration().unwrap().grid(), grid_tick(5, HZ));
     }
 
@@ -3381,7 +3414,7 @@ mod combined_audio_tests {
             start(md);
         }
         let sector = grid_tick(640, HZ);
-        let end = grid_tick(643, HZ);
+        let end = grid_tick(710, HZ);
         let change = |md: &mut MdMachine| {
             md.change_cdda(sector, DRIVE, [-12004, 10008]);
             pwm_edge(md, sector);

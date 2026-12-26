@@ -173,7 +173,7 @@ pub(crate) fn stage(
     };
     let key = disc_key(&choice.probe.disc);
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
-    let set = DiscSet::prepare(config, folders, choice, DiscFamily::PlayStation, || {
+    let set = DiscSet::prepare(choice, DiscFamily::PlayStation, || {
         t!("error-psx-disc-foreign")
     })
     .map_err(|problem| refuse(*problem))?;

@@ -79,7 +79,7 @@ pub(super) fn stage(
     let family = resolution.family;
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let content = content(config, &key, family, runtime, &bytes).map_err(&refuse)?;
-    stage_content(config, folders, source, key, bytes, resolution, &content)
+    stage_content(config, folders, source, key, bytes, resolution, content)
 }
 
 /// Try an intact archive or folder before selecting an individual member.
@@ -131,7 +131,7 @@ pub(crate) fn stage_set(
             key,
             bytes,
             resolution,
-            &content,
+            content,
         )
     })())
 }
@@ -143,7 +143,7 @@ fn stage_content(
     key: String,
     bytes: Vec<u8>,
     resolution: FamilyResolution,
-    content: &Content,
+    content: Content,
 ) -> Result<Staged, Refusal> {
     let family = resolution.family;
     let runtime = top_runtime::family::starting(family).expect("a declared start");
@@ -153,7 +153,7 @@ fn stage_content(
         .prepare(&StartRequest {
             config,
             key: &key,
-            content,
+            content: &content,
             firmware: &folders.path(DataFolder::Bios, config),
         })
         .map_err(|error| match error {
@@ -176,7 +176,7 @@ fn stage_content(
 
     let mut board = super::system_status(resolution);
     let facts = start.facts();
-    let line = crate::family::of(family).medium_line(config, &key, content);
+    let line = crate::family::of(family).medium_line(config, &key, &content);
     let line = line.map(|(line, _)| line);
     let full: Vec<_> = facts
         .model
@@ -191,11 +191,8 @@ fn stage_content(
             ..board
         };
     }
-    let files = state_files(
-        folders,
-        config,
-        &stem(family, &key, content.id.media.clone()),
-    );
+    let content_id = content.id.clone();
+    let files = state_files(folders, config, &stem(family, &key, content.id.media));
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,
@@ -211,7 +208,11 @@ fn stage_content(
         family,
         disc_targets: Vec::new(),
         machine_key: None,
-        launch: Launch::Family(Box::new(FamilyLaunch { start, unfit })),
+        launch: Launch::Family(Box::new(FamilyLaunch {
+            start,
+            content_id,
+            unfit,
+        })),
         save_enabled: !runtime.saves().is_empty(),
         bytes,
     })

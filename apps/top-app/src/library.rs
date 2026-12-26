@@ -2736,6 +2736,15 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(staged.system_label(), "Arcade");
         assert_eq!(staged.key, key);
+        let id = staged.content_id(None).unwrap();
+        assert_eq!(id.profile.key(), "arcade");
+        assert_eq!(
+            id.media,
+            [top_runtime::attachment::image_medium(
+                "cartridge",
+                top_content::arcade::MARKER,
+            )]
+        );
     }
 
     #[test]
