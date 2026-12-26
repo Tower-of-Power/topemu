@@ -19,7 +19,7 @@ bus (S pp. 16–18, figs. 2.2–2.3).
 | Source → destination | Software rule | Direct request in the references |
 |---|---|---|
 | A → B or C | Permitted, subject to device and add rules (official S p. 17) | Accepted (consensus M1, Y1) |
-| C → B | Permitted, including VDP2 writes (official S pp. 17, 23–25) | Accepted (consensus M1, Y1) |
+| C → B | Permitted, including VDP2 writes (official S p. 17, P2, P18) | Accepted (consensus M1, Y1) |
 | B → C | Permitted from readable SCSP and VDP1 areas. VDP2 reads prohibited (official S p. 17, P2) | Both accept even VDP2 as a B source (M1, M3, Y1). Returned data on a forbidden read is unknown |
 | B or C → A | Prohibited (official P1, supersedes S fig. 2.2) | Both attempt writes (M1, M3, Y1). Device effects unknown |
 | A → A, B → B, C → C | Outside the routes in S fig. 2.2, including transfers between different B devices | No payload write or normal end. DMA-illegal instead (consensus M1–M2, Y1, F1) |
@@ -56,7 +56,7 @@ VDP1 registers even on its paired path (M1, M3, Y1). Exact odd-address
 effects and register writeback outside the contract remain
 [U-4830](../../unknowns/U-4830-saturn-scu-dma-legal-setups.md).
 
-- **Official** (P20–23, P35, S pp. 41–42, 47–48). Enable gates each
+- **Official** (P20–23, P35, S pp. 41–42, 45–48). Enable gates each
   level. Factors 0–6 select V-blank-in, V-blank-out, H-blank-in, timer 0,
   timer 1, sound request or sprite draw end. Factor 7 additionally requires
   the start bit. One retrigger waits for completion. Never rewrite an active
