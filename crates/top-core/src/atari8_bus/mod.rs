@@ -10,6 +10,13 @@
 //! Cuts are exclusive. The board retains the slot phase and any pending CPU
 //! receipt, while the arbiter settles all deferred chip clocks before returning.
 //!
+//! On boards opting into `COALESCE_DMA`, Play can follow `open_slot` with
+//! `transfer` without another scheduler dispatch. This requires a closed,
+//! coalescible slot, HALT from ANTIC and both edges strictly before the next
+//! cut, input or pin deadline. HALT precludes a CPU grant. Both line samples,
+//! DMA strobes and mixer edges still run in order. Inspect and partial slots
+//! always dispatch the edges separately.
+//!
 //! The board owns the address maps, pin wiring, resource table, fingerprint,
 //! and observation vocabulary. See ADR-0036 and ADR-0039 for the tie orders.
 
@@ -149,6 +156,9 @@ pub enum Phase {
 /// callbacks receive the real edge, so CPU and ANTIC can have distinct maps,
 /// strobes, and retention. A held read must use a pure peek.
 pub trait Board {
+    /// The opening cannot schedule an intervening pin edge or input, and
+    /// `begin_edge` has no work at the second edge of a coalescible DMA slot.
+    const COALESCE_DMA: bool = false;
     const COLOUR_TICKS: u64;
     const SLOT_TICKS: u64 = 2 * Self::COLOUR_TICKS;
     const PCM_RATE: u32;
@@ -388,7 +398,7 @@ impl Arbiter {
                     self.video.settle(board, &mut output);
                     self.settle_audio(board, &mut output);
                 }
-                self.transfer(board, run, at, pot_inputs_changed, &mut output);
+                self.transfer::<false, _, _>(board, run, at, pot_inputs_changed, &mut output);
             } else {
                 if pins_due {
                     self.video.settle(board, &mut output);
@@ -400,6 +410,15 @@ impl Arbiter {
                 }
                 if clock_due {
                     self.open_slot(board, run, at, try_granted, &mut output);
+                    if B::COALESCE_DMA && try_granted && board.phase() == Phase::Dma {
+                        self.play_audio_edge(board, at, &mut output);
+                        let phi2 = at + B::COLOUR_TICKS;
+                        board.set_next_half(phi2);
+                        self.transfer::<true, _, _>(board, run, phi2, false, &mut output);
+                        self.play_audio_edge(board, phi2, &mut output);
+                        board.set_next_half(at + B::SLOT_TICKS);
+                        continue;
+                    }
                 }
             }
             if clock_due {
@@ -697,7 +716,7 @@ impl Arbiter {
         }
     }
 
-    fn transfer<B: Board, X: Exec>(
+    fn transfer<const DMA: bool, B: Board, X: Exec>(
         &mut self,
         board: &mut B,
         run: &mut Execution<'_, X>,
@@ -710,7 +729,12 @@ impl Arbiter {
             board.observe_timing(run, at, beam, true, false);
         }
         board.before_pokey(at, output);
-        let grant = board.cpu().in_flight().map(|(request, _, _)| request);
+        let grant = if DMA {
+            debug_assert!(board.cpu().in_flight().is_none());
+            None
+        } else {
+            board.cpu().in_flight().map(|(request, _, _)| request)
+        };
         let transfer = grant.map(|request| {
             let selected = board.cpu_select(request.pin_address, request.direction);
             (request, selected)
@@ -760,7 +784,8 @@ impl Arbiter {
         if let Some(address) = board.antic().playfield_address() {
             let kind = X::OBSERVED.then(|| board.antic().transfer_dma());
             self.dma_read(board, run, at, address, kind, output);
-        } else if board.phase() == Phase::Rdy
+        } else if !DMA
+            && board.phase() == Phase::Rdy
             && let Some(request) = board.cpu().proposal()
         {
             self.drive_held_read::<B, X>(board, request.pin_address, output);
