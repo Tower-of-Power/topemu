@@ -130,6 +130,61 @@ fn a_timing_write_keeps_the_predicted_cut_and_recovers_on_the_new_grid() {
 }
 
 #[test]
+fn mid_field_height_writes_keep_raster_numbers_and_only_the_true_blank_edge_aligns() {
+    // Both runs open and close in 240-line mode. Only the second is in
+    // 224-line mode when the line counter steps to 224.
+    for (restore, aligned) in [(216, true), (230, false)] {
+        let mut system = launch(Area::Japan, 0x10);
+        let mut slot = system.slot();
+        let mut video = Video::default();
+        let time = system.machine().devices.time;
+        let dot = 4 * time.system_clock(SaturnClock::Dots320);
+        let first = Time::saturn((239 * 427 + 347) * dot);
+        assert_eq!(
+            system.run_until(&mut Play, first, &mut slot),
+            RunOutcome::Reached(first)
+        );
+        let end = system.saturn_next_field_cut();
+        assert_eq!(end.edge, first.edge + 263 * time.line());
+        let capture = Capture::begin(&system, 1, end, mem::take(&mut video.storage));
+        let mut machine = system.into_machine(&owner::KEY).unwrap();
+        machine.devices.hw.capture = Some(capture);
+        let tvmd = Access::write(0x05F8_0000, Width::Word);
+        for (line, value) in [(210, 0x8000), (restore, 0x8010)] {
+            let at = Time::saturn((263 + line) * time.line() + 40 * dot);
+            machine.run_until(at).unwrap();
+            let devices = &mut machine.devices;
+            let clock = devices.hw.board.clock.origin().clock_at(at);
+            assert!(devices.reach(clock, false));
+            devices.transact(tvmd, value);
+            assert_eq!(u64::from(devices.hw.vdp2.state().line), line);
+        }
+        machine.run_until(end).unwrap();
+        let devices = &mut machine.devices;
+        assert_eq!(devices.hw.at_vblank_in(end.edge), aligned);
+        // A board access can have stepped through sync before publication.
+        // Check the served edge too, including a few dots of its porch.
+        let after = Time::saturn(end.edge + 7 * dot);
+        let clock = devices.hw.board.clock.origin().clock_at(after);
+        assert!(devices.reach(clock, false));
+        assert_eq!(devices.hw.vdp2.state().line, 240);
+        assert_eq!(devices.hw.vdp2.horizontal_sync_age(), Some(7));
+        assert_eq!(devices.hw.at_vblank_in(end.edge), aligned);
+        let capture = devices.hw.capture.take().unwrap();
+        let field = capture.finish(&devices.hw, &mut video);
+        assert_eq!(field.info.aligned, aligned);
+        assert!(field.info.complete);
+        assert_eq!(field.info.parity, Parity::Progressive);
+        assert_eq!(field.info.end, end.edge);
+        assert_eq!(field.lines.len(), 263);
+        for (n, line) in (0_u16..).zip(field.lines) {
+            assert_eq!(line.raster, (240 + n) % 263);
+        }
+        assert!(field.digest().is_some());
+    }
+}
+
+#[test]
 fn the_upper_pal_field_is_even_and_one_raster_shorter() {
     let mut system = launch(Area::EuropePal, 0xC2);
     let mut recovery = system.slot();
@@ -211,6 +266,7 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
         (0, 2, 0, 0),      // rotated word buffer
         (0, 3, 0, 0),      // rotated byte buffer
         (4, 0, 0, 0),      // exclusive monitor
+        (0x40, 0, 0, 0),   // undefined interlace
     ]) {
         system.access(&owner::KEY).drive(|machine| {
             let hw = &mut machine.devices.hw;
@@ -233,7 +289,7 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
         hw.vdp2.write(reg::CCCTL, 0x0300);
     });
     let supported = system
-        .run_saturn_field(9, &mut video, &mut recovery)
+        .run_saturn_field(10, &mut video, &mut recovery)
         .unwrap();
     assert!(supported.info.complete);
     assert!(supported.digest().is_some());

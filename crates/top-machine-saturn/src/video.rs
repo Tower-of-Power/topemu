@@ -7,8 +7,9 @@
 //! 2. A raster starts at horizontal sync, where VDP2 steps the line counter.
 //!    At dot zero sample both chips, before VDP1 erases the row. The next sync
 //!    closes the row. Blanking has the dot period too. A driven black border
-//!    is distinct from blanking. Raster zero is the first top border line,
-//!    placing the whole standard display area first in raster number order.
+//!    is distinct from blanking. Raster zero is the first top border line
+//!    as of the opening cut. A height write can move the live V-blank edge
+//!    but cannot renumber part of the interval.
 //! 3. Parity describes the picture after vertical sync. VDP2's odd field
 //!    occupies the upper rows. Its skipped counter value falls in blanking.
 //! 4. Only the session owns the picture. The board borrows its storage for
@@ -34,7 +35,7 @@ use top_time::{SaturnClock, SaturnStandard, SaturnTimebase, Time};
 use top_vdp1::{FrameShape, Vdp1};
 use top_vdp2::{
     Colour, FIELD_LINES_PAL, Interlace, LINE_DOTS_320, LINE_DOTS_352, LINE_WIDTH, Layer, LineKind,
-    Vdp2,
+    Vdp2, Vertical,
 };
 
 use crate::devices::Hardware;
@@ -102,7 +103,14 @@ impl Hardware {
         if self.vblank_edges()[0] == tick {
             return true;
         }
-        let Some(age) = self.vdp2.vblank_in_age() else {
+        // A bus access may have already served the edge at this cut.
+        // The SMPC saw the rise at LineStep. The following HBlankStart
+        // records blank_from, which stays set until V-blank-out. Thus only
+        // the first sync in V-blank can qualify, even if TVMD changed.
+        if !self.smpc.state().blank || self.board.blank_from.is_some() || !self.vdp2.vblank_out() {
+            return false;
+        }
+        let Some(age) = self.vdp2.horizontal_sync_age() else {
             return false;
         };
         let dot = self.board.now.clocks() / DOT;
@@ -142,6 +150,7 @@ struct Row {
 pub(crate) struct Capture {
     storage: Storage,
     info: FieldInfo,
+    window: Vertical,
     origin: u64,
     row: Option<Row>,
 }
@@ -155,8 +164,10 @@ impl Capture {
         let hw = &devices.hw;
         let start = system.cut().edge;
         let aligned = hw.at_vblank_in(start);
+        let pal = devices.time.standard() == SaturnStandard::Pal;
         let mut capture = Self {
             storage,
+            window: hw.vdp2.state().registers.vertical(pal),
             info: FieldInfo {
                 index,
                 complete: aligned || start == 0,
@@ -234,8 +245,7 @@ impl Capture {
             self.interrupt();
             return;
         }
-        let vertical = registers.vertical(self.info.standard == VideoStandard::Pal);
-        let raster = (state.line + vertical.total - vertical.top_border) % vertical.total;
+        let raster = (state.line + self.window.total - self.window.top_border) % self.window.total;
         let first = storage.codes.len();
         storage.codes.resize(first + prefix, BLANK);
         let picture = storage.codes.len();
@@ -288,6 +298,20 @@ impl Capture {
         }
         self.origin = end;
     }
+
+    fn finish<'a>(mut self, hw: &Hardware, video: &'a mut Video) -> Field<'a> {
+        self.sync(self.info.end);
+        self.info.aligned &= hw.at_vblank_in(self.info.end);
+        video.storage = self.storage;
+        Field {
+            info: self.info,
+            source: SOURCE,
+            lines: &video.storage.lines,
+            spans: &video.storage.spans,
+            codes: &video.storage.codes,
+            select: &[],
+        }
+    }
 }
 
 /// False when the requested picture needs more than the front-layer mixer.
@@ -331,23 +355,14 @@ pub(crate) fn run<'a>(
         machine.devices.hw.capture = Some(capture);
     });
     let outcome = system.run_until(&mut Play, end, recovery);
-    let mut capture = system
+    let capture = system
         .access(&owner::KEY)
         .with_auxiliary(|machine| machine.devices.hw.capture.take().expect("capture attached"));
-    capture.sync(end.edge);
-    video.storage = capture.storage;
     if outcome != RunOutcome::Reached(end) {
+        video.storage = capture.storage;
         return Err(outcome);
     }
-    capture.info.aligned &= system.machine().devices.hw.at_vblank_in(end.edge);
-    Ok(Field {
-        info: capture.info,
-        source: SOURCE,
-        lines: &video.storage.lines,
-        spans: &video.storage.spans,
-        codes: &video.storage.codes,
-        select: &[],
-    })
+    Ok(capture.finish(&system.machine().devices.hw, video))
 }
 
 #[cfg(test)]

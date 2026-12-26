@@ -203,9 +203,9 @@ fn vblank_prediction_matches_the_live_counter_in_both_fields() {
                     }
                 }
                 assert_eq!(elapsed, first);
-                assert_eq!(chip.vblank_in_age(), Some(0));
+                assert_eq!(chip.horizontal_sync_age(), Some(0));
                 assert_eq!(chip.advance(&mut 7), None);
-                assert_eq!(chip.vblank_in_age(), Some(7));
+                assert_eq!(chip.horizontal_sync_age(), Some(7));
                 assert_eq!(elapsed + 7 + chip.vblank_in_dots()[0], second);
             }
         }

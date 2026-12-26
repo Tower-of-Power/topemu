@@ -199,12 +199,13 @@ impl Vdp2 {
         })
     }
 
-    /// Dots since the rising edge while still in the sync that raised it.
-    /// A board access can have brought the chip just past a published cut.
+    /// Normal dots since horizontal sync began, while still in that phase
+    /// and assuming unchanged horizontal timing. Whether this sync raised
+    /// V-blank is a separate question, independent of the current height.
     #[must_use]
-    pub const fn vblank_in_age(&self) -> Option<u32> {
+    pub const fn horizontal_sync_age(&self) -> Option<u32> {
         let s = &self.state;
-        if s.h_phase == H_SYNC && s.past_active && s.line == self.vertical().active_end {
+        if s.h_phase == H_SYNC {
             (s.dot as u32).checked_sub(s.registers.horizontal()[1])
         } else {
             None
