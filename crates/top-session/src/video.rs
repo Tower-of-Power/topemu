@@ -157,38 +157,38 @@ const JAG_VIDEO: SourceId = SourceId(top_core::av::SourceId::JagTom as u32);
 
 /// One profile table made ready for a run of dots. The choices that are the
 /// same for every dot are taken here, not in the dot loop.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Palette<'a> {
     /// Empty for a missing or invalid table, so that every dot is black.
     rgb: &'a [u32],
-    bits: u32,
+    colour_mask: u16,
+    bank_shift: u8,
     /// A Mega Drive table too narrow to hold the Mode 4 colours.
     lacks_mode4: bool,
 }
 
 impl<'a> Palette<'a> {
     pub(crate) fn new(table: Option<&'a DacTable>) -> Self {
-        table.filter(|table| table.colour_bits <= 15).map_or(
-            Self {
-                rgb: &[],
-                bits: 0,
-                lacks_mode4: false,
-            },
-            |table| Self {
-                rgb: table.rgb,
-                bits: u32::from(table.colour_bits),
-                lacks_mode4: table.colour_bits <= 12 && table.source == crate::MD_VIDEO,
-            },
-        )
+        let Some(table) = table.filter(|table| table.colour_bits <= 15) else {
+            return Self::default();
+        };
+        // Only the four gain banks are addressable. Keeping this limit even
+        // for longer tables lets the blank bit select a missing bank.
+        let entries = 4 << table.colour_bits;
+        Self {
+            rgb: &table.rgb[..table.rgb.len().min(entries)],
+            colour_mask: (1 << table.colour_bits) - 1,
+            bank_shift: 16 - table.colour_bits,
+            lacks_mode4: table.colour_bits <= 12 && table.source == crate::MD_VIDEO,
+        }
     }
 
     #[inline]
     pub(crate) fn colour(self, code: PixelCode) -> [u8; 4] {
-        if code.0 & (1 << 18) != 0 {
-            return [0; 4];
-        }
-        let gain = (code.0 >> 16) & 3;
-        let index = (gain << self.bits) | (code.0 & ((1 << self.bits) - 1));
+        // Put bits 16..=18 (gain and blank) immediately above the colour.
+        // A blank dot and a short table now share the same bounds check.
+        let bank = (code.0 & ((3 << 16) | PixelCode::SOURCE_BLANK)) >> self.bank_shift;
+        let index = bank | (code.0 & u32::from(self.colour_mask));
         (self.rgb.get(index as usize).copied().unwrap_or(0) & 0x00ff_ffff).to_ne_bytes()
     }
 }
@@ -1345,6 +1345,30 @@ pub(crate) mod tests {
             i += 1;
         }
         rgb
+    }
+
+    #[test]
+    fn indexed_gain_and_blanking_match_scalar_lookup_at_every_width() {
+        // The same table is oversized below 12 bits, exact at 12 and short
+        // above it. Use a non-MD source to test the lookup after mode selection.
+        static RGB: [u32; 16384] = helper_palette();
+        for colour_bits in 0..=15 {
+            let table = DacTable {
+                source: SourceId(1),
+                colour_bits,
+                rgb: &RGB,
+            };
+            let palette = Palette::new(Some(&table));
+            for raw in 0..(1 << 19) {
+                // Higher flags must contribute neither gain nor colour.
+                let code = PixelCode(raw | 0xfff8_0000);
+                assert_eq!(
+                    palette.colour(code),
+                    reference(Some(&table), code).to_ne_bytes(),
+                    "bits={colour_bits} code={code:?}"
+                );
+            }
+        }
     }
 
     fn assert_resolved_profile(

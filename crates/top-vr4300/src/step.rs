@@ -29,12 +29,12 @@
 //!   is clean now, so the same request does not come twice, and no register
 //!   has changed that would make a difference.
 //! - Interrupts are looked at before the fetch only.
-//! - `Count` advances at the end of the instruction, by all its clocks.
+//! - `Count` advances by a bus wait when the processor resumes, before the
+//!   instruction can read or write CP0. The final part accounts for its own
+//!   clocks, including exception entry (crate quirk 4 and [`crate::EXCEPTION_CLOCKS`]).
 //!
 //! Not here yet: the watch exception, and coprocessor 2, whose instructions
-//! stop the step with [`Step::Unsupported`] when enabled. The clocks of a
-//! step that ends with an exception are not reported; the pipeline adds
-//! [`EXCEPTION_CLOCKS`](crate::EXCEPTION_CLOCKS) to them.
+//! stop the step with [`Step::Unsupported`] when enabled.
 
 use top_state::pod_struct;
 
@@ -70,12 +70,12 @@ pub const IDLE_CLOCKS: u32 = 2;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
 pub enum Step {
-    /// The instruction completed in this many pipeline clocks, without
-    /// interlocks, cache misses or bus waits.
+    /// Pipeline clocks including interlocks and waits, excluding any
+    /// clocks already returned by [`Part::Wait`].
     Done(u32),
-    /// The exception was taken; the program counter is at its vector.
+    /// The exception was taken. The final part costs [`crate::EXCEPTION_CLOCKS`].
     Exception(Exception),
-    /// This crate cannot execute the instruction yet. No state changed.
+    /// The instruction did not execute. Its fetch may already have taken place.
     Unsupported(u32),
 }
 
@@ -97,7 +97,7 @@ pub struct Pending {
     /// The instruction word is known.
     fetched: bool,
     word: u32,
-    /// Clocks that parts reported so far.
+    /// Clocks reported by the last wait, still owed to the timer.
     waited: u32,
 }
 
@@ -364,7 +364,11 @@ impl Cpu {
     /// most one request.
     pub fn part(&mut self, bus: &mut impl Bus) -> Part {
         let mut port = Port::new(bus);
-        if !self.pending.fetched {
+        if self.pending.fetched {
+            // A timer match during a fetch cannot preempt the instruction
+            // that made it. Its CP0 access must nevertheless see that time.
+            self.cp0.advance(self.pending.waited);
+        } else {
             if self.cp0.interrupt_pending() {
                 return Part::End(self.enter(Exception::Interrupt.into()));
             }
@@ -417,18 +421,19 @@ impl Cpu {
             .saturating_add(own)
             .saturating_add(port.clocks);
         self.cp0.step_random();
-        self.cp0.advance(self.pending.waited.saturating_add(clocks));
+        self.cp0.advance(clocks);
         self.pending = Pending::default();
         Part::End(Step::Done(clocks))
     }
 
     /// Ends a part whose request took `clocks`.
     const fn wait(&mut self, clocks: u32) -> Part {
-        self.pending.waited = self.pending.waited.saturating_add(clocks);
+        self.pending.waited = clocks;
         Part::Wait(clocks)
     }
 
     fn enter(&mut self, fault: Fault) -> Step {
+        self.cp0.advance(crate::EXCEPTION_CLOCKS);
         let in_delay_slot = self.registers.delay != Delay::None;
         self.registers.pc = self.cp0.enter(
             fault.exception,

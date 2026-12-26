@@ -120,7 +120,7 @@ pub use top_time::civil::CivilTime;
 
 /// Machine tag in saved states (ADR-0059 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"N64C";
-/// First behaviour profile of the console (ADR-0059 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Epoch 2 counts processor cache transfers and their effect on the CP0 timer.
+pub const BEHAVIOUR_EPOCH: u16 = 2;
 /// Revision of the order in crate note 1 (ADR-0059 §4).
 pub const TIE_REVISION: u16 = 1;
