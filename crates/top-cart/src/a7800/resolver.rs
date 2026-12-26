@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
+//! Family detection and board selection share the project's measured
+//! `facts-v1.tsv` rows (parent module, notes 4–5). For a raw BIN the key
+//! is the whole file's SHA-1 and byte count. The recipe gives media role,
+//! mapper, window, region, sound, IRQ, controllers and expansion. Only
+//! a matching row can supply those facts without a header or manual choice.
+
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
@@ -11,7 +17,15 @@ use super::{
     RamDecode, Region, Window,
 };
 
+#[cfg(not(test))]
 const FACTS: &str = include_str!("facts-v1.tsv");
+
+#[cfg(test)]
+const FACTS: &str = concat!(
+    include_str!("facts-v1.tsv"),
+    "\n87430b96d3e863a62e4288ea9ae5d39e70ffa2e1\t131072\t-\t-\t-\tsynthetic\t",
+    "game\tsupergame\texfix\tpal\t0450\toff\tproline\tlightgun\t-\n",
+);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Firmware {
@@ -136,6 +150,17 @@ pub enum ResolveError {
         role: MediaRole,
         requested: Option<BoardConfig>,
     },
+}
+
+impl core::fmt::Display for ResolveError {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Ambiguous { .. } | Self::MissingEvidence => out.write_str(
+                "Automatic board selection needs an A78 header or a known payload SHA-1. Choose the cartridge board manually.",
+            ),
+            other => write!(out, "{other:?}"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -684,6 +709,37 @@ mod tests {
         bytes[1..10].copy_from_slice(b"ATARI7800");
         bytes[0x31..0x35].copy_from_slice(&size.to_be_bytes());
         bytes
+    }
+
+    #[test]
+    fn raw_bin_uses_exact_catalogue_board_or_requests_a_choice() {
+        use alloc::string::ToString;
+
+        let mut bytes = vec![0x56; 131_072];
+        bytes[131_071] = 0xab;
+        let found = resolve(&bytes, BoardChoice::Auto).unwrap();
+        assert!(found.is_catalogued_game());
+        assert_eq!(found.board().mapper, Mapper::SuperGame);
+        assert_eq!(found.board().window, Window::ExFix);
+        assert_eq!(found.board().region, Region::Pal);
+        assert_eq!(found.board().pokey, Pokey::At0450);
+        assert_eq!(
+            found.board().controllers,
+            [Controller::ProLine, Controller::LightGun]
+        );
+        let board = *found.board();
+
+        bytes[131_071] ^= 1;
+        let error = resolve(&bytes, BoardChoice::Auto).unwrap_err();
+        assert!(matches!(error, ResolveError::Ambiguous { .. }));
+        assert!(
+            error
+                .to_string()
+                .contains("A78 header or a known payload SHA-1")
+        );
+        let manual = resolve(&bytes, BoardChoice::Explicit(board)).unwrap();
+        assert_eq!(manual.board(), &board);
+        assert!(!manual.is_catalogued_game());
     }
 
     #[test]
