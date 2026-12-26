@@ -142,6 +142,9 @@ impl Station {
         if self.transmit == Some(edge) {
             self.transmit = None;
             if self.linked(other) {
+                // The old packet and its unread completion share one slot.
+                // Replacing it withdraws both until the new reply is sampled.
+                other.notice = 0;
                 other.incoming = self.outgoing;
             }
             self.response = Some(edge.saturating_add(SLOT_ZERO));

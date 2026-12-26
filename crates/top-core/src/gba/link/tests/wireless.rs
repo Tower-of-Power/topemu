@@ -392,6 +392,28 @@ fn rfu_immediate_client_rearm_keeps_consecutive_rounds_separate() {
 }
 
 #[test]
+fn rfu_replacing_unread_data_withdraws_its_completion() {
+    let mut p = Pair::new();
+    p.connect(0);
+    p.ack(0, 0x24, &[4, 21]);
+    p.wait(55_000);
+    // Neither read nor wait for the first packet. Start waiting during
+    // the next transmission, before the client slot opens.
+    let tx = p.next_slot();
+    p.ack(0, 0x24, &[4, 22]);
+    run(&mut p.0, GbaCut::new(tx + 1));
+    assert!(p.command(1, 0x26, &[]).is_empty());
+    p.ack(1, 0x25, &[0x400, 12]);
+    p.start(1, LISTEN, SLAVE);
+    p.wait(300);
+    assert_eq!(p.lines(1) & 0x80, 0x80);
+    run(&mut p.0, GbaCut::new(tx + board::reference(6000)));
+    p.event(1, 0x28);
+    assert_eq!(p.command(1, 0x26, &[]), [4, 22]);
+    assert_eq!(p.command(0, 0x26, &[]), [0x400, 12]);
+}
+
+#[test]
 fn rfu_client_departure_reserves_slot_without_spurious_local_wake() {
     let mut p = Pair::new();
     p.connect(0);
@@ -511,8 +533,12 @@ fn rfu_stop_holds_a_partial_reverse_word_until_keypad_wake() {
     let at = p.cycle() + 34;
     keypad_stop(&mut p.0, at);
     assert_eq!(p.0.machine().wireless.as_ref().unwrap().next(), u64::MAX);
+    let mut slot = p.0.gba_link_slot();
+    p.0.save_gba_link_slot(&mut slot).unwrap();
     p.wait(500);
     assert_eq!(p.lines(1) & 0x80, 0x80);
+    p.0.load_gba_link_slot(&mut slot).unwrap();
+    assert_eq!(p.0.machine().wireless.as_ref().unwrap().next(), u64::MAX);
     wake_keypad(&mut p.0, at + 600);
     p.wait(300);
     p.event(1, 0x27);
