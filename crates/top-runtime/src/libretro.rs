@@ -132,7 +132,9 @@ mod native {
 
     impl HostedRuntimeSession {
         pub(crate) fn for_comparison(launch: &HostedLaunch) -> io::Result<Self> {
-            let mut hosted = Self::open(launch, None)?;
+            // A core can read or write its own preferences during load, even
+            // when the frontend supplies no initial save RAM.
+            let mut hosted = Self::open_with_saves(launch, None, None)?;
             hosted.session.require_video();
             Ok(hosted)
         }
@@ -144,9 +146,17 @@ mod native {
         /// Returns invalid input for embedded NULs, or a wrapped `LoadError`
         /// if the library cannot be loaded or rejects the content.
         pub fn open(launch: &HostedLaunch, initial_sram: Option<&[u8]>) -> io::Result<Self> {
+            Self::open_with_saves(launch, initial_sram, launch.save_dir.as_deref())
+        }
+
+        fn open_with_saves(
+            launch: &HostedLaunch,
+            initial_sram: Option<&[u8]>,
+            save_dir: Option<&Path>,
+        ) -> io::Result<Self> {
             let config = HostConfig {
                 system_directory: c_path(launch.system_dir.as_deref())?,
-                save_directory: c_path(launch.save_dir.as_deref())?,
+                save_directory: c_path(save_dir)?,
                 assets_directory: c_path(launch.assets_dir.as_deref())?,
                 variables: launch
                     .variables

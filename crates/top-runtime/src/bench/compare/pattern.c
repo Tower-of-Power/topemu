@@ -56,6 +56,12 @@ bool retro_load_game(const struct game *game) {
         return false;
     fps = game->size == 1 ? *(const uint8_t *)game->data : 60;
     field = 0;
+    /* Before the first field, report whether the core saw a save directory
+       at load time in the first mapped byte. */
+    const char *save_dir = NULL;
+    if (!environment(31, &save_dir))
+        return false;
+    ram[1] = save_dir != NULL;
     int xrgb8888 = 1;
     bool duplicate = false;
     static const struct descriptor counter = {6, ram, 1, 0, 0, 0, 8, "WRAM"};

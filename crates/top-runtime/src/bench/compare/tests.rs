@@ -82,13 +82,16 @@ impl RuntimeSession for Pattern {
 
 fn rig(fps: u8) -> (LibretroBench, mpsc::Receiver<(u64, HostEvent)>) {
     let dir = tempfile::tempdir().unwrap();
-    let launch = launch(&dir, vec![fps]);
+    open_pattern(&launch(&dir, vec![fps]))
+}
+
+fn open_pattern(launch: &HostedLaunch) -> (LibretroBench, mpsc::Receiver<(u64, HostEvent)>) {
     let (pad_events, received) = mpsc::channel();
     let (send, script) = mpsc::channel();
     for _ in 0..32 {
         send.send(Duration::ZERO).unwrap();
     }
-    let bench = LibretroBench::open("pattern", &launch, |content| {
+    let bench = LibretroBench::open("pattern", launch, |content| {
         assert_eq!(content, &launch.content);
         Ok(Box::new(Pattern(ScriptedPattern {
             fps: 60,
@@ -129,6 +132,20 @@ fn with_ram() -> Comparison {
         }],
         ..Comparison::default()
     }
+}
+
+#[test]
+fn libretro_bench_withholds_the_save_directory_during_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = launch(&dir, vec![60]);
+    launch.save_dir = Some(dir.path().to_owned());
+    let mut ordinary = HostedRuntimeSession::open(&launch, None).unwrap();
+    assert_eq!(ordinary.core().memory().view(0).unwrap()[0], 1);
+    drop(ordinary);
+
+    let (mut bench, _) = open_pattern(&launch);
+    let hosted = bench.bench.seat_mut(HOSTED).unwrap();
+    assert_eq!(hosted.session.core().memory().view(0).unwrap()[0], 0);
 }
 
 #[test]
@@ -325,6 +342,48 @@ fn libretro_bench_replays_a_native_movie_to_the_first_difference() {
         ..with_ram()
     };
     assert!(other.replay(&movie, &rules).unwrap().is_none());
+}
+
+#[test]
+fn libretro_bench_feeds_final_pad_changes_without_an_extra_field() {
+    for fields in [0, 1] {
+        let (bench, received) = rig(60);
+        let mut recorder = recording(&bench);
+        for _ in 0..fields {
+            recorder.end_turn();
+        }
+        let cut = Time::md(fields * FIELD);
+        recorder.input(NATIVE, cut, pad(1, A));
+        // A spurious extra field would shut down the hosted seat.
+        recorder.input(NATIVE, cut, pad(0, SHUTDOWN));
+        let movie = recorder.finish(None).unwrap();
+        assert!(bench.replay(&movie, &with_ram()).unwrap().is_none());
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [(fields, pad(1, A)), (fields, pad(0, SHUTDOWN))]
+        );
+    }
+}
+
+#[test]
+fn libretro_bench_rejects_late_invalid_records_before_an_early_difference() {
+    for taint in [false, true] {
+        let (bench, received) = rig(60);
+        let mut recorder = recording(&bench);
+        recorder.input(NATIVE, Time::md(0), pad(0, BLUE));
+        recorder.end_turn();
+        if taint {
+            recorder.taint(NATIVE, TaintReason::DEBUGGER);
+        } else {
+            recorder.input(NATIVE, Time::md(FIELD), pad(2, A));
+        }
+        let movie = recorder.finish(None).unwrap();
+        assert_eq!(
+            bench.replay(&movie, &Comparison::default()).unwrap_err(),
+            CompareError::UnsupportedRecord(1)
+        );
+        assert!(received.try_recv().is_err());
+    }
 }
 
 #[test]

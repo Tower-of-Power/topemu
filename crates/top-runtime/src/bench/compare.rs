@@ -117,7 +117,9 @@ impl LibretroBench {
     /// Open both cores on the calling thread. Supply a trusted software core
     /// and build the native session from the same content, with pristine saves.
     /// The caller selects the system and any firmware for the native machine.
-    /// No save files or playback devices are attached by the bench.
+    /// Keep path-backed media stable through both loads. The bench ignores
+    /// [`HostedLaunch::save_dir`] and attaches no save files or playback
+    /// devices. The trusted core still runs with the caller's permissions.
     ///
     /// # Errors
     /// Reports content, core launch and bench power-on failures.
@@ -298,8 +300,9 @@ impl LibretroBench {
     }
 
     /// Replay one native power-on movie, stopping at the first differing
-    /// field. Both machines receive each accepted pad change in log order,
-    /// including several changes at the same cut. No live controls are polled.
+    /// field. Check the entire log before feeding either seat. Both machines
+    /// receive each pad change in log order, including changes at the final
+    /// cut, which has no following field. No live controls are polled.
     ///
     /// # Errors
     /// Refuses another machine's recording, unsupported events, taints, and
@@ -323,21 +326,24 @@ impl LibretroBench {
         {
             return Err(CompareError::InvalidMovie);
         }
+        // A difference in an early field must not mask a later taint.
+        for record in movie.log.records() {
+            let Record::Input {
+                seat: NATIVE,
+                event:
+                    HostEvent {
+                        at: None,
+                        kind: HostEventKind::Pad { port: 0..=1, .. },
+                    },
+                ..
+            } = record
+            else {
+                return Err(CompareError::UnsupportedRecord(record.turn()));
+            };
+        }
         let mut records = movie.log.records().iter().peekable();
-        for field in 0..movie.end {
-            while let Some(record) = records.next_if(|r| r.turn() == field) {
-                let Record::Input {
-                    seat: NATIVE,
-                    event:
-                        event @ HostEvent {
-                            at: None,
-                            kind: HostEventKind::Pad { port: 0..=1, .. },
-                        },
-                    ..
-                } = record
-                else {
-                    return Err(CompareError::UnsupportedRecord(field));
-                };
+        for field in 0..=movie.end {
+            while let Some(Record::Input { event, .. }) = records.next_if(|r| r.turn() == field) {
                 for seat in [NATIVE, HOSTED] {
                     self.bench
                         .admit(seat, event.clone())
@@ -345,13 +351,13 @@ impl LibretroBench {
                         .map_err(CompareError::Refused)?;
                 }
             }
+            if field == movie.end {
+                break;
+            }
             let pair = self.step(&[], rules)?;
             if pair.difference.is_some() {
                 return Ok(Some(pair));
             }
-        }
-        if let Some(record) = records.next() {
-            return Err(CompareError::UnsupportedRecord(record.turn()));
         }
         Ok(None)
     }
