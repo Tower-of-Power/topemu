@@ -44,7 +44,7 @@ const ROWS: &[&[Cap]] = &[
     &[cap("*", STAR), cap("0", 0), cap("#", HASH)],
 ];
 
-/// The number row with `[` and `]`, and the numeric keypad with `*` and `+`,
+/// The number row with `[` and `]`, and the numeric keypad with `*` and `Enter`,
 /// by USB keyboard usage.
 const KEYS: &[KeySpec] = &[
     key(0, "digit-0", "0", [0x27, 0x62]),
@@ -58,7 +58,7 @@ const KEYS: &[KeySpec] = &[
     key(8, "digit-8", "8", [0x25, 0x60]),
     key(9, "digit-9", "9", [0x26, 0x61]),
     key(STAR, "star", "*", [0x2f, 0x55]),
-    key(HASH, "hash", "#", [0x30, 0x57]),
+    key(HASH, "hash", "#", [0x30, 0x58]),
 ];
 
 /// The three units share the table; the settings of each are its own.

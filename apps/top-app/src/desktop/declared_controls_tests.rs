@@ -1090,7 +1090,7 @@ fn declared_key_bindings_and_key_settings_round_trip_to_disk() {
     );
     app.config.save().unwrap();
 
-    let reloaded = ConfigFile::open(config_path).unwrap();
+    let reloaded = ConfigFile::open(config_path.join("config.toml")).unwrap();
     assert_eq!(reloaded.settings.bindings(Layout::MegaDrive), md_before);
     assert_eq!(
         reloaded

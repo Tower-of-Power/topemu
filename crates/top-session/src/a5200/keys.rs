@@ -55,7 +55,7 @@ pub const A5200_KEYPAD: DeviceKeys = DeviceKeys {
         key(Key::Reset, "reset", "Reset", [0; 2]),
         key(Key::Star, "star", "*", [0x2f, 0x55]),
         key(Key::Zero, "digit-0", "0", [0x27, 0x62]),
-        key(Key::Hash, "hash", "#", [0x30, 0x57]),
+        key(Key::Hash, "hash", "#", [0x30, 0x58]),
     ],
     characters: &[],
     serial: false,

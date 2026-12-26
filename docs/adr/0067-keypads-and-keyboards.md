@@ -548,7 +548,7 @@ test compares the two.
 
 Codes are decimal unless they have a `$`. "Digits" have the number row and the
 numeric keypad as defaults. `*` is `[` and the numeric `*`; `#` is `]` and the
-numeric `+`. That is what the Jaguar has today for its two ports.
+numeric Enter (numeric `+` collides with Volume up).
 
 **ColecoVision** (`crates/top-coleco/src/controller.rs`)
 
