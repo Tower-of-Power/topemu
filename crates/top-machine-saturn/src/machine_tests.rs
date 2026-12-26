@@ -815,6 +815,44 @@ fn a_transfer_between_the_outer_buses_leaves_the_processors_running() {
 }
 
 #[test]
+fn an_illegal_direct_scu_dma_delivers_vector_4c_to_the_master() {
+    const ILLEGAL_COUNT: u32 = 0x30;
+    const SRC_OFFSET: u32 = 0x100;
+    const DST_OFFSET: u32 = 0x200;
+    const HANDLER: u32 = 0x900;
+    const ILLEGAL_ONLY: u32 = 0xBFFF & !(1 << 12);
+
+    let mut image = rom(false, |code| {
+        code.poke(UNCACHED_RAM + ILLEGAL_COUNT, 0)
+            .poke(UNCACHED_RAM + SRC_OFFSET, 0xDEAD_BEEF)
+            .poke(UNCACHED_RAM + DST_OFFSET, 0x1122_3344)
+            .poke(0x25FE_00A0, ILLEGAL_ONLY);
+        // Same-bus C->C direct transfer is illegal (R-07 consensus).
+        transfer(code, 0x0600_0000 + SRC_OFFSET, 0x0600_0000 + DST_OFFSET, 16);
+    });
+    // Install external vector 0x4C (DMA-illegal, level 3).
+    image[4 * 0x4C..4 * 0x4C + 4].copy_from_slice(&HANDLER.to_be_bytes());
+    let mut handler = Assembly::at(HANDLER);
+    handler
+        .op(0x2F06)
+        .op(0x2F16)
+        .load(1, UNCACHED_RAM + ILLEGAL_COUNT)
+        .count(0, 1)
+        .op(0x61F6)
+        .op(0x60F6)
+        .op(0x002B)
+        .op(NOP);
+    handler.put(&mut image);
+
+    let mut machine = machine(&image);
+    until(&mut machine, |machine| word(machine, MASTER_LOOPS) > 10);
+    assert_eq!(word(&machine, ILLEGAL_COUNT), 1);
+    assert_eq!(word(&machine, DST_OFFSET), 0x1122_3344);
+    assert!(!dma_runs(&machine));
+    assert_eq!(machine.devices.scu.state().status & (1 << 11), 0);
+}
+
+#[test]
 fn an_input_capture_reaches_the_other_processor() {
     let mut machine = machine(&rom(true, |_| {}));
     until(&mut machine, |machine| word(machine, SLAVE_LOOPS) > 3);

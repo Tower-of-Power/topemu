@@ -60,8 +60,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 2 connects the pads at power-on and keeps the SMPC pins live.
-pub const BEHAVIOUR_EPOCH: u16 = 2;
+/// Epoch 3 applies the R-07 SCU DMA legality, indirect count and DSP flag/port rules.
+pub const BEHAVIOUR_EPOCH: u16 = 3;
 
 mod devices;
 pub mod machine;

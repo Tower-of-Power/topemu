@@ -20,9 +20,22 @@
 //!    unit, by its update bit (p. 22).
 //! 5. **Indirect mode** reads entries of three long words from the address
 //!    in `DnW`: count, write address, read address. Bit 31 of the read
-//!    address marks the last entry (item 25). With the write address update
-//!    bit `DnW` moves to the entry after the last one (p. 25).
-//! 6. **End.** The level raises its DMA end interrupt.
+//!    address marks the last entry (item 25). Every level loads a 20-bit byte
+//!    count from the entry and expands zero to `100000h` bytes (R-07
+//!    consensus, reference 5 of the crate header). Descriptor fetches step by
+//!    the level's read add value (0 or 4 bytes) from the word-aligned table
+//!    pointer. With the write address update bit `DnW` moves to the entry
+//!    after the last one (p. 25).
+//! 6. **Legality.** Direct mode validates both 27-bit endpoints against the
+//!    A (`0200_0000..=058F_FFFF`), B (`05A0_0000..=05FB_FFFF`) and C
+//!    (`0600_0000..=07FF_FFFF`) buses. Same-bus requests or endpoints outside
+//!    those buses reject the transfer before any payload access, leave
+//!    address registers unchanged and raise [`Source::DmaIllegal`] (vector
+//!    `4Ch`, level 3, IST bit 12; R-07 consensus). Indirect mode never raises
+//!    [`Source::DmaIllegal`] (item 24): an undecodable table pointer or a bad
+//!    first entry declines silently without a normal end, a bad middle entry
+//!    skips its payload and a bad last entry ends without a normal end.
+//! 7. **End.** A completed transfer raises its DMA end interrupt.
 //!
 //! ## Choices the documents leave open (U-4830)
 //!
@@ -31,11 +44,10 @@
 //! - A read address inside a long word reads both long words it touches, so
 //!   the bytes stay in order. A B-bus write ignores address bit 0.
 //! - Outside the B-bus every write add code other than 0 adds 4.
-//! - An entry count uses the width of the level, and 0 is the maximum, as in
-//!   the count register.
+//! - Cross-bus B→C (including VDP2) and B/C→A direct routes pass the bus
+//!   check; device effects on those software-forbidden routes remain U-4830.
 //! - A forced stop ends every level without an interrupt or an address
 //!   update. Item 14 withdraws the function.
-//! - No setup raises the DMA illegal interrupt.
 
 use super::{
     DMA_ADDRESS_MASK, DMA_LEVELS, DmaLevel, Scu, ScuState, Source, StartFactor, dma_status,
@@ -54,10 +66,28 @@ const INDIRECT: u32 = 1 << 3;
 const LAST_ENTRY: u32 = 1 << 4;
 const FLAGS: u32 = ACTIVE | BEGUN | HELD | INDIRECT | LAST_ENTRY;
 
-/// Bytes in one table entry.
-const ENTRY_BYTES: u32 = 12;
 /// Bit 31 of the read address of an entry.
 const END_CODE: u32 = 1 << 31;
+/// Byte count mask of an indirect table entry on every level (20 bits, R-07).
+pub const INDIRECT_COUNT_MASK: u32 = 0x000F_FFFF;
+
+/// Outcome of attempting to start a DMA level.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StartOutcome {
+    /// Level activated, or a retrigger was queued while already active.
+    Started,
+    /// Direct route failed the bus check and raised [`Source::DmaIllegal`].
+    Illegal,
+    /// Indirect table pointer was undecodable; declined silently (item 24).
+    Ignored,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EndpointBus {
+    A,
+    B,
+    C,
+}
 
 /// Progress of one level.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,16 +117,50 @@ pub trait DmaBus {
     fn write(&mut self, address: u32, bytes: &[u8]);
 }
 
-/// The address is on the A-bus.
+/// The address is on the A-bus (`0200_0000..=058F_FFFF`, R-07 M1/Y1).
 #[must_use]
 pub const fn on_a_bus(address: u32) -> bool {
-    matches!(address, 0x0200_0000..=0x059F_FFFF)
+    matches!(address, 0x0200_0000..=0x058F_FFFF)
 }
 
-/// The address is on the B-bus: SCSP, VDP1 or VDP2.
+/// The address is on the B-bus: SCSP, VDP1 or VDP2 (`05A0_0000..=05FB_FFFF`, R-07 M1/Y1).
 #[must_use]
 pub const fn on_b_bus(address: u32) -> bool {
-    matches!(address, 0x05A0_0000..=0x05FD_FFFF)
+    matches!(address, 0x05A0_0000..=0x05FB_FFFF)
+}
+
+/// The address is on the C-bus: high work RAM (`0600_0000..=07FF_FFFF`, R-07 M1/Y1).
+#[must_use]
+pub const fn on_c_bus(address: u32) -> bool {
+    matches!(address, 0x0600_0000..=0x07FF_FFFF)
+}
+
+const fn endpoint_bus(address: u32) -> Option<EndpointBus> {
+    if on_a_bus(address) {
+        Some(EndpointBus::A)
+    } else if on_b_bus(address) {
+        Some(EndpointBus::B)
+    } else if on_c_bus(address) {
+        Some(EndpointBus::C)
+    } else {
+        None
+    }
+}
+
+/// Whether the SCU DMA bus check accepts a payload transfer between two 27-bit
+/// addresses: both endpoints must decode to A, B or C and sit on different
+/// buses (R-07 consensus).
+#[must_use]
+pub const fn route_legal(read_address: u32, write_address: u32) -> bool {
+    match (endpoint_bus(read_address), endpoint_bus(write_address)) {
+        (Some(src), Some(dst)) => !matches!(
+            (src, dst),
+            (EndpointBus::A, EndpointBus::A)
+                | (EndpointBus::B, EndpointBus::B)
+                | (EndpointBus::C, EndpointBus::C)
+        ),
+        _ => false,
+    }
 }
 
 impl DmaRun {
@@ -130,25 +194,33 @@ impl DmaRun {
 
     /// Whether a savestate may hold this value for `level`.
     pub(super) const fn fits(&self, level: usize) -> bool {
+        let max_remaining = if self.has(INDIRECT) {
+            INDIRECT_COUNT_MASK + 1
+        } else {
+            DmaLevel::count_mask(level) + 1
+        };
         let known = self.flags & !FLAGS == 0
             && self.read & !DMA_ADDRESS_MASK == 0
             && self.write & !DMA_ADDRESS_MASK == 0
             && self.table & !DMA_ADDRESS_MASK == 0
-            && self.remaining <= DmaLevel::count_mask(level) + 1;
+            && self.remaining <= max_remaining;
         // Only an indirect level between two entries has nothing left.
         let resumable =
             !self.has(ACTIVE) || self.remaining != 0 || self.has(INDIRECT) && !self.has(LAST_ENTRY);
         known && resumable
     }
 
-    fn load_entry(&mut self, level: usize, bus: &mut impl DmaBus) {
-        let [count, write, read] = [0, 4, 8].map(|at| bus.read((self.table + at) & !3));
-        self.table = (self.table + ENTRY_BYTES) & DMA_ADDRESS_MASK;
-        let mask = DmaLevel::count_mask(level);
-        self.remaining = if count & mask == 0 {
-            mask + 1
+    fn load_entry(&mut self, registers: &DmaLevel, bus: &mut impl DmaBus) {
+        let step = registers.read_add();
+        let base = self.table & !3;
+        let [count, write, read] = [0, step, step * 2]
+            .map(|offset| bus.read(base.wrapping_add(offset) & DMA_ADDRESS_MASK));
+        self.table = base.wrapping_add(step * 3) & DMA_ADDRESS_MASK;
+        let masked = count & INDIRECT_COUNT_MASK;
+        self.remaining = if masked == 0 {
+            INDIRECT_COUNT_MASK + 1
         } else {
-            count & mask
+            masked
         };
         self.write = write & DMA_ADDRESS_MASK;
         self.read = read & DMA_ADDRESS_MASK;
@@ -199,13 +271,24 @@ impl ScuState {
         self.running_level().is_some()
     }
 
-    pub(super) fn start_level(&mut self, level: usize) {
+    pub(super) fn start_level(&mut self, level: usize) -> StartOutcome {
         let run = &mut self.runs[level];
         if run.has(ACTIVE) {
             run.flags |= HELD;
-        } else {
-            *run = DmaRun::start(&self.dma[level], level);
+            return StartOutcome::Started;
         }
+        let registers = self.dma[level];
+        if registers.indirect() {
+            if endpoint_bus(registers.write_address).is_none() {
+                return StartOutcome::Ignored;
+            }
+        } else if !route_legal(registers.read_address, registers.write_address) {
+            self.status |= Source::DmaIllegal.bit();
+            self.present();
+            return StartOutcome::Illegal;
+        }
+        self.runs[level] = DmaRun::start(&registers, level);
+        StartOutcome::Started
     }
 
     pub(super) fn stop_dma(&mut self) {
@@ -232,7 +315,7 @@ impl ScuState {
         };
         for level in 0..DMA_LEVELS {
             if self.dma[level].enabled() && self.dma[level].factor() == factor {
-                self.start_level(level);
+                let _ = self.start_level(level);
             }
         }
     }
@@ -302,10 +385,22 @@ impl Scu {
     pub fn step_dma(&mut self, bus: &mut impl DmaBus) -> Option<usize> {
         let level = self.state.running_level()?;
         let registers = self.state.dma[level];
+        let was_begun = self.state.runs[level].has(BEGUN);
         let run = &mut self.state.runs[level];
         run.flags |= BEGUN;
         if run.remaining == 0 {
-            run.load_entry(level, bus);
+            run.load_entry(&registers, bus);
+            if !route_legal(run.read, run.write) {
+                if !was_begun || run.has(LAST_ENTRY) {
+                    let held = run.has(HELD);
+                    self.state.runs[level] = DmaRun::IDLE;
+                    if held {
+                        let _ = self.state.start_level(level);
+                    }
+                } else {
+                    run.remaining = 0;
+                }
+            }
             return Some(level);
         }
         run.move_unit(&registers, bus);
@@ -337,7 +432,7 @@ impl Scu {
             _ => Source::Dma2End,
         });
         if run.has(HELD) {
-            self.state.start_level(level);
+            let _ = self.state.start_level(level);
         }
     }
 }

@@ -61,9 +61,12 @@
 //! 15 LE  load the program counter from bits 7..0
 //! ```
 //!
-//! Official \[1] pp. 51..52. A read clears V and E. The pause bits act only
-//! while EX is set, a step only while it is clear, and LE cannot load the
-//! program counter while the program runs.
+//! Official \[1] pp. 51..52. A read clears V and E, and reports EX clear while
+//! paused (R-07 consensus \[3]). Pause commands (EP with precedence over PR)
+//! preserve execution state and bypass EX/ES/LE updates; ES steps and LE
+//! loads PC when not actively running. While running, PPD and PDD writes are
+//! ignored, PDD reads return all ones without advancing PDA, and PDA still
+//! updates (official \[1] pp. 53..54, R-07 consensus \[3]).
 //!
 //! ## Execution
 //!
@@ -78,6 +81,7 @@
 //!
 //! 1. Sega, *SCU User's Manual*, third version, DSP chapter.
 //! 2. Sega, *SCU Final Specifications* technical bulletin.
+//! 3. Tower of Power, `docs/research/saturn/scu.md` (R-07).
 
 use top_state::pod_struct;
 
@@ -239,42 +243,66 @@ impl DspState {
         self.flags & control::EXECUTE != 0
     }
 
+    /// Whether the DSP is actively executing instructions (EX set and not paused).
+    #[must_use]
+    pub const fn running(&self) -> bool {
+        self.executing() && !self.paused
+    }
+
     /// Value of the control port: flags and the program counter. The read
     /// clears V and E, official \[1] pp. 51..52, so this is a bus read,
-    /// never a debugger peek.
+    /// never a debugger peek. Reports EX clear while paused (R-07 consensus).
     pub fn control_read(&mut self) -> u32 {
-        let value = self.flags & control::FLAGS | u32::from(self.pc);
+        let mut flags = self.flags & control::FLAGS;
+        if self.paused {
+            flags &= !control::EXECUTE;
+        }
+        let value = flags | u32::from(self.pc);
         self.flags &= !(control::V | control::E);
         value
     }
 
-    /// Write to the control port. The conditions on EX look at its value
-    /// before this write, which is a reading of \[1]: U-4832.
+    /// Write to the control port. EP takes precedence over PR and pause
+    /// commands bypass the EX/ES/LE update while preserving execution state
+    /// (R-07 consensus \[3]). LE requires the DSP not to be running unpaused
+    /// (U-4832).
     pub fn control_write(&mut self, value: u32) {
-        if self.executing() {
-            if value & control::PAUSE != 0 {
+        if value & control::PAUSE != 0 {
+            if self.executing() {
                 self.paused = true;
             }
-            if value & control::PAUSE_RELEASE != 0 {
+            return;
+        }
+        if value & control::PAUSE_RELEASE != 0 {
+            if self.executing() {
                 self.paused = false;
             }
-        } else if value & control::LOAD != 0 {
+            return;
+        }
+        let was_running = self.running();
+        if value & control::EXECUTE != 0 {
+            self.flags |= control::EXECUTE;
+            self.paused = false;
+            self.step = false;
+        } else {
+            self.flags &= !control::EXECUTE;
+            self.paused = false;
+            self.step = value & control::STEP != 0;
+        }
+        if !was_running && value & control::LOAD != 0 {
             self.pc = value.to_be_bytes()[3];
             self.branch = false;
             self.repeat = false;
         }
-        if value & control::EXECUTE == 0 {
-            self.flags &= !control::EXECUTE;
-            self.step = value & control::STEP != 0;
-        } else {
-            self.flags |= control::EXECUTE;
-            self.step = false;
-        }
     }
 
     /// Write to the program RAM port: stores at the program counter and
-    /// advances it.
+    /// advances it. Ignored while the DSP is running (official \[1] p. 53,
+    /// R-07 \[3]).
     pub fn program_port_write(&mut self, value: u32) {
+        if self.running() {
+            return;
+        }
         self.program[usize::from(self.pc)] = value;
         self.pc = self.pc.wrapping_add(1);
     }
@@ -284,15 +312,23 @@ impl DspState {
     }
 
     /// Write to the data RAM port: stores at the data address and advances it.
+    /// Ignored while the DSP is running (official \[1] p. 54, R-07 \[3]).
     pub fn data_port_write(&mut self, value: u32) {
+        if self.running() {
+            return;
+        }
         let (page, word) = self.data_cell();
         self.data[page][word] = value;
         self.data_address = self.data_address.wrapping_add(1);
     }
 
     /// Read of the data RAM port: returns the addressed word and advances
-    /// the data address.
+    /// the data address. Returns all ones without advancing the address while
+    /// the DSP is running (official \[1] p. 54, R-07 \[3]).
     pub fn data_port_read(&mut self) -> u32 {
+        if self.running() {
+            return u32::MAX;
+        }
         let (page, word) = self.data_cell();
         self.data_address = self.data_address.wrapping_add(1);
         self.data[page][word]

@@ -400,3 +400,264 @@ fn only_a_transfer_between_the_outer_buses_leaves_the_processor_bus() {
     assert!(on_cpu_bus(0, WORK_RAM, 7 | 1 << 24));
     assert!(!on_cpu_bus(0, A_BUS, 7 | 1 << 24));
 }
+
+#[test]
+fn direct_illegal_same_bus_routes_raise_dma_illegal_without_touching_memory() {
+    let same_bus = [
+        (A_BUS, A_BUS + 0x10),
+        (B_BUS, B_BUS + 0x10),
+        (WORK_RAM, WORK_RAM + 0x10),
+    ];
+    for level in 0..3_u32 {
+        for (read, write) in same_bus {
+            let mut chip = scu();
+            let mut bus = Bus::new();
+            // Request both address updates to prove neither register moves.
+            set(&mut chip, level, [read, write, 16, 0x101, 0x0001_0107]);
+            assert_eq!(
+                enable(&mut chip, level, 0x101),
+                Effect::Interrupts,
+                "level {level} {read:08X}->{write:08X}"
+            );
+            assert!(!chip.dma_active());
+            assert_eq!(chip.step_dma(&mut bus), None);
+            assert_eq!(bus.writes, 0);
+            assert_eq!(chip.state().status, Source::DmaIllegal.bit());
+            let base = level * reg::LEVEL_STRIDE;
+            assert_eq!(chip.read(base + reg::DNR), Some(read));
+            assert_eq!(chip.read(base + reg::DNW), Some(write));
+        }
+    }
+}
+
+#[test]
+fn direct_illegal_endpoints_and_event_triggers_raise_dma_illegal() {
+    let forbidden = [
+        0x0000_0000, // boot ROM
+        0x0010_0000, // SMPC
+        0x0018_0000, // backup RAM
+        0x0020_0000, // low work RAM (P4)
+        0x0590_0000, // gap above A-bus CS2
+        0x05FC_0000, // gap above B-bus VDP2 regs
+        0x05FE_0000, // SCU registers
+    ];
+    for address in forbidden {
+        for (read, write) in [(address, B_BUS), (WORK_RAM, address)] {
+            let mut chip = scu();
+            // Unmask only DMA-illegal so it goes straight to the pins.
+            chip.write(reg::IMS, IMS_MASK & !Source::DmaIllegal.bit());
+            set(&mut chip, 0, [read, write, 8, 0x101, 7]);
+            assert_eq!(enable(&mut chip, 0, 0x101), Effect::Interrupts);
+            assert!(!chip.dma_active());
+            assert_eq!(
+                chip.request(),
+                Some(Request {
+                    level: 3,
+                    vector: 0x4C,
+                    status_bit: Source::DmaIllegal.bit(),
+                })
+            );
+            assert!(Scu::validate(chip.state(), chip.config()).is_ok());
+        }
+    }
+
+    // Event-triggered illegal direct transfer also raises DMA-illegal and
+    // presents it to the pins when unmasked.
+    let mut chip = scu();
+    chip.write(reg::IMS, IMS_MASK & !Source::DmaIllegal.bit());
+    set(&mut chip, 1, [0x0020_0000, B_BUS, 8, 0x101, 0]);
+    assert_eq!(enable(&mut chip, 1, 0x100), Effect::None);
+    chip.raise(Source::VBlankIn);
+    assert!(!chip.dma_active());
+    assert_eq!(chip.request().map(|r| (r.level, r.vector)), Some((3, 0x4C)));
+    assert!(Scu::validate(chip.state(), chip.config()).is_ok());
+}
+
+#[test]
+fn direct_cross_bus_routes_between_a_b_and_c_are_accepted() {
+    let routes = [
+        (A_BUS, B_BUS),
+        (A_BUS, WORK_RAM),
+        (WORK_RAM, B_BUS),
+        (B_BUS, WORK_RAM),
+        (B_BUS, A_BUS),
+        (WORK_RAM, A_BUS),
+    ];
+    for (read, write) in routes {
+        assert!(dma::route_legal(read, write));
+        let mut chip = scu();
+        let mut bus = Bus::new();
+        set(&mut chip, 0, [read, write, 4, 0x101, 7]);
+        assert_eq!(enable(&mut chip, 0, 0x101), Effect::DmaStart(0));
+        assert_eq!(finish(&mut chip, &mut bus), 1);
+        assert_eq!(chip.state().status, Source::Dma0End.bit());
+    }
+}
+
+/// Counting bus for large indirect transfers without allocating 1 MiB.
+struct CountingBus {
+    table: [u32; 3],
+    reads: usize,
+    writes: usize,
+    written_bytes: usize,
+}
+
+impl DmaBus for CountingBus {
+    fn read(&mut self, address: u32) -> u32 {
+        assert_eq!(address & 3, 0);
+        if (WORK_RAM + 0x40..WORK_RAM + 0x4C).contains(&address) {
+            let slot = usize::try_from((address - (WORK_RAM + 0x40)) / 4).unwrap();
+            return self.table[slot];
+        }
+        self.reads += 1;
+        0x1122_3344
+    }
+
+    fn write(&mut self, _address: u32, bytes: &[u8]) {
+        self.writes += 1;
+        self.written_bytes += bytes.len();
+    }
+}
+
+#[test]
+fn indirect_mode_loads_twenty_bit_counts_on_all_levels() {
+    // R-07 probe: entry count 0x1004 on levels 1 and 2 transfers 4100 bytes
+    // (1025 long words + 1 table read), not 4 bytes.
+    for (index, level) in (0_usize..).zip([0_u32, 1, 2]) {
+        let mut chip = scu();
+        let mut bus = CountingBus {
+            table: [0x1004, B_BUS, A_BUS | 1 << 31],
+            reads: 0,
+            writes: 0,
+            written_bytes: 0,
+        };
+        set(
+            &mut chip,
+            level,
+            [0, WORK_RAM + 0x40, 0, 0x101, 0x0100_0007],
+        );
+        assert_eq!(enable(&mut chip, level, 0x101), Effect::DmaStart(index));
+        // Step 1 loads the descriptor; savestate must accept remaining = 0x1004.
+        assert_eq!(chip.step_dma(&mut bus), Some(index));
+        let mut reloaded = reload(&chip);
+        let mut steps = 0;
+        while reloaded.step_dma(&mut bus).is_some() {
+            steps += 1;
+        }
+        assert_eq!(steps, 0x1004 / 4, "level {level}");
+        assert_eq!(bus.reads, 0x1004 / 4, "level {level}");
+        assert_eq!(bus.writes, 0x1004 / 2, "level {level}");
+        assert_eq!(bus.written_bytes, 0x1004, "level {level}");
+    }
+
+    // Entry count 0 expands to 1 MiB (0x10_0000 bytes) on levels 1 and 2 too.
+    for (index, level) in [(1_usize, 1_u32), (2, 2)] {
+        let mut chip = scu();
+        let mut bus = CountingBus {
+            table: [0, B_BUS, A_BUS | 1 << 31],
+            reads: 0,
+            writes: 0,
+            written_bytes: 0,
+        };
+        set(
+            &mut chip,
+            level,
+            [0, WORK_RAM + 0x40, 0, 0x101, 0x0100_0007],
+        );
+        enable(&mut chip, level, 0x101);
+        assert_eq!(chip.step_dma(&mut bus), Some(index));
+        // Savestate validation must accept remaining = 1 MiB on level 1/2 indirect.
+        let mut reloaded = reload(&chip);
+        // Advance past 0x1000 bytes (direct max for level 1/2) and verify still active.
+        for _ in 0..0x401 {
+            assert_eq!(reloaded.step_dma(&mut bus), Some(index));
+        }
+        assert!(reloaded.dma_active(), "level {level} should exceed 4 KiB");
+        assert!(Scu::validate(reloaded.state(), reloaded.config()).is_ok());
+    }
+}
+
+#[test]
+fn indirect_mode_never_raises_dma_illegal_on_bad_tables_or_entries() {
+    // Undecodable table pointer in low work RAM declines silently (P24, R-07 M2).
+    let mut chip = scu();
+    set(&mut chip, 0, [0, 0x0020_0000, 0, 0x101, 0x0100_0007]);
+    assert_eq!(enable(&mut chip, 0, 0x101), Effect::None);
+    assert!(!chip.dma_active());
+    assert_eq!(chip.state().status, 0);
+
+    // Bad first entry (C->C): declines silently without normal end or illegal.
+    let mut chip = scu();
+    let mut bus = Bus::new();
+    bus.put(
+        WORK_RAM + 0x40,
+        &[
+            4,
+            WORK_RAM,
+            WORK_RAM + 0x10,
+            4,
+            B_BUS,
+            (A_BUS + 0x10) | 1 << 31,
+        ],
+    );
+    set(&mut chip, 0, [0, WORK_RAM + 0x40, 0, 0x101, 0x0100_0107]);
+    assert_eq!(enable(&mut chip, 0, 0x101), Effect::DmaStart(0));
+    assert_eq!(chip.step_dma(&mut bus), Some(0));
+    assert!(!chip.dma_active());
+    assert_eq!(bus.writes, 0);
+    assert_eq!(chip.state().status, 0);
+    assert_eq!(chip.read(reg::DNW), Some(WORK_RAM + 0x40));
+
+    // Bad middle entry skips payload without DMA-illegal; valid entries run.
+    let mut chip = scu();
+    let mut bus = Bus::new();
+    bus.put(
+        WORK_RAM + 0x40,
+        &[
+            4,
+            B_BUS,
+            A_BUS + 4,
+            4,
+            WORK_RAM + 0x80,
+            WORK_RAM,
+            4,
+            B_BUS + 8,
+            (A_BUS + 8) | 1 << 31,
+        ],
+    );
+    set(&mut chip, 0, [0, WORK_RAM + 0x40, 0, 0x101, 0x0100_0007]);
+    enable(&mut chip, 0, 0x101);
+    while chip.step_dma(&mut bus).is_some() {
+        assert!(Scu::validate(chip.state(), chip.config()).is_ok());
+    }
+    assert_eq!(bus.bytes(B_BUS, 12), [4, 5, 6, 7, 0, 0, 0, 0, 8, 9, 10, 11]);
+    assert_eq!(chip.state().status, Source::Dma0End.bit());
+
+    // Bad last entry ends without illegal write, DMA-illegal or normal end.
+    let mut chip = scu();
+    let mut bus = Bus::new();
+    bus.put(
+        WORK_RAM + 0x40,
+        &[4, B_BUS, A_BUS + 4, 4, B_BUS + 8, (B_BUS + 0x20) | 1 << 31],
+    );
+    set(&mut chip, 0, [0, WORK_RAM + 0x40, 0, 0x101, 0x0100_0007]);
+    enable(&mut chip, 0, 0x101);
+    finish(&mut chip, &mut bus);
+    assert_eq!(bus.bytes(B_BUS, 12), [4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(chip.state().status, 0);
+}
+
+#[test]
+fn indirect_table_walk_uses_read_add_and_aligns_pointer() {
+    // Fixed read add (DnAD bit 8 = 0) repeats the aligned first word for all
+    // three fields, yielding identical source and destination (declined silently).
+    let mut chip = scu();
+    let mut bus = Bus::new();
+    bus.put(WORK_RAM + 0x40, &[B_BUS | 1 << 31, B_BUS, A_BUS | 1 << 31]);
+    set(&mut chip, 0, [0, WORK_RAM + 0x42, 0, 0x001, 0x0100_0007]);
+    enable(&mut chip, 0, 0x101);
+    assert_eq!(chip.step_dma(&mut bus), Some(0));
+    assert!(!chip.dma_active());
+    assert_eq!(bus.writes, 0);
+    assert_eq!(chip.state().status, 0);
+}
