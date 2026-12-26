@@ -286,6 +286,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.movie_lost(&io::ErrorKind::TimedOut.into());
     }
 
+    /// Clear the panels after finishing the movie, since draining pending
+    /// replies can deliver one last page of the roll.
+    pub(super) fn reset_movie_ui(&mut self) {
+        self.input_roll.close();
+        self.bench_fields = top_ui::input_roll::Fields::default();
+        self.movie_file = None;
+    }
+
     fn movie_lost(&mut self, error: &io::Error) {
         self.report(t!(
             "shell-notice-movie-not-saved",
