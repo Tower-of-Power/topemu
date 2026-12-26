@@ -38,10 +38,11 @@
 //!
 //! - A page counter moves by one even when several fields increment it.
 //! - A D1 store into a data RAM bank read in parallel in the same instruction
-//!   is suppressed, along with its own counter increment (R-07 consensus for
-//!   suppression; counter side effect remains U-4832).
+//!   (including a D1 move reading and writing the same bank) is suppressed,
+//!   along with its own counter increment (R-07 M5–M6/Y3–Y4 for parallel
+//!   suppression; D1 self-bank and counter side effects remain U-4832).
 //! - A D1-bus write to a register or counter wins over the other fields
-//!   (Mednafen contract reference, plan D1).
+//!   (R-07 M5; Ymir and MiSTer protect X, U-4832).
 //! - Unused D1 sources supply `FFFF_FFFFh`; unassigned D1 destinations (8, 9)
 //!   discard the write while still advancing the source counter (R-07
 //!   consensus).

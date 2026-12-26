@@ -62,11 +62,11 @@
 //! ```
 //!
 //! Official \[1] pp. 51..52. A read clears V and E, and reports EX clear while
-//! paused (R-07 consensus \[3]). Pause commands (EP with precedence over PR)
-//! preserve execution state and bypass EX/ES/LE updates; ES steps and LE
-//! loads PC when not actively running. While running, PPD and PDD writes are
-//! ignored, PDD reads return all ones without advancing PDA, and PDA still
-//! updates (official \[1] pp. 53..54, R-07 consensus \[3]).
+//! paused (R-07 M8/Y6/F4 consensus \[3]). Pause commands (EP with precedence
+//! over PR) preserve execution state and bypass EX/ES updates (R-07 M8/Y6/F4);
+//! ES steps and LE loads PC only when not actively running. While running, PPD
+//! and PDD writes are ignored, PDD reads return all ones without advancing PDA,
+//! and PDA still updates (official \[1] pp. 53..54, R-07 M8/Y6 \[3]).
 //!
 //! ## Execution
 //!
@@ -263,31 +263,27 @@ impl DspState {
     }
 
     /// Write to the control port. EP takes precedence over PR and pause
-    /// commands bypass the EX/ES/LE update while preserving execution state
-    /// (R-07 consensus \[3]). LE requires the DSP not to be running unpaused
-    /// (U-4832).
+    /// commands bypass the EX/ES update while preserving execution state
+    /// (R-07 M8/Y6/F4 \[3]). ES and LE require the DSP not to be running
+    /// unpaused (official \[1] pp. 51..52, U-4832).
     pub fn control_write(&mut self, value: u32) {
+        let was_running = self.running();
         if value & control::PAUSE != 0 {
             if self.executing() {
                 self.paused = true;
             }
-            return;
-        }
-        if value & control::PAUSE_RELEASE != 0 {
+        } else if value & control::PAUSE_RELEASE != 0 {
             if self.executing() {
                 self.paused = false;
             }
-            return;
-        }
-        let was_running = self.running();
-        if value & control::EXECUTE != 0 {
+        } else if value & control::EXECUTE != 0 {
             self.flags |= control::EXECUTE;
             self.paused = false;
             self.step = false;
         } else {
             self.flags &= !control::EXECUTE;
             self.paused = false;
-            self.step = value & control::STEP != 0;
+            self.step = !was_running && value & control::STEP != 0;
         }
         if !was_running && value & control::LOAD != 0 {
             self.pc = value.to_be_bytes()[3];

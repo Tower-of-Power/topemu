@@ -436,3 +436,38 @@ impl Scu {
         }
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::Config;
+    use top_state::Stateful;
+
+    #[test]
+    fn validate_bounds_remaining_by_mode_and_level() {
+        let config = Config { version: 4 };
+        for level in [1_usize, 2] {
+            let mut state = ScuState::power_on();
+            // Direct mode on levels 1 and 2 rejects 20-bit remaining (> 4 KiB).
+            state.runs[level] = DmaRun {
+                flags: ACTIVE,
+                read: 0x0200_0000,
+                write: 0x05C0_0000,
+                remaining: 0x1004,
+                table: 0,
+            };
+            assert!(Scu::validate(&state, &config).is_err());
+
+            // Indirect mode on levels 1 and 2 accepts 20-bit remaining up to 1 MiB.
+            for remaining in [0x1004, 0x0010_0000] {
+                state.runs[level].flags = ACTIVE | INDIRECT;
+                state.runs[level].remaining = remaining;
+                assert!(Scu::validate(&state, &config).is_ok());
+            }
+
+            // More than 1 MiB is rejected even in indirect mode.
+            state.runs[level].remaining = 0x0010_0001;
+            assert!(Scu::validate(&state, &config).is_err());
+        }
+    }
+}

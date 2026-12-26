@@ -107,10 +107,11 @@
 //!    the board).
 //! 8. **DSP control port** (PPAF) and execution: see the [`dsp`] and
 //!    [`exec`] modules. Signed overflow latches in V until cleared by reading
-//!    PPAF; paused readback reports EX clear; EP overrides PR and pause
-//!    writes preserve execution state; running PPD/PDD writes are ignored and
-//!    running PDD reads return all ones while PDA still updates (consensus
-//!    \[5]). Remaining hardware questions: U-4832.
+//!    PPAF, paused readback reports EX clear, and EP overrides PR while pause
+//!    writes preserve execution state (R-07 M5/M8/Y3/Y6/F3/F4 consensus \[5]).
+//!    Running PPD/PDD writes are ignored and running PDD reads return all ones
+//!    while PDA still updates (official \[1] pp. 53..54, R-07 M8/Y6 \[5]).
+//!    Remaining hardware questions: U-4832.
 //! 9. **Write-only registers.** `DnAD`, `DnEN`, `DnMD`, DSTP, PPD, PDA, T0C, T1S,
 //!    T1MD, IMS, ASR0, ASR1 and AREF are write only; the other registers can
 //!    be read. Official \[1] §3.2 to §3.7. What a read of a write-only

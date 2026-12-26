@@ -661,3 +661,24 @@ fn indirect_table_walk_uses_read_add_and_aligns_pointer() {
     assert_eq!(bus.writes, 0);
     assert_eq!(chip.state().status, 0);
 }
+
+#[test]
+fn held_retrigger_after_bad_first_indirect_entry_runs_replacement_table() {
+    let mut chip = scu();
+    let mut bus = Bus::new();
+    // Table 1 at +0x40 has a bad first entry (C->C); table 2 at +0x60 is valid.
+    bus.put(WORK_RAM + 0x40, &[4, WORK_RAM, WORK_RAM + 0x10]);
+    bus.put(WORK_RAM + 0x60, &[4, B_BUS, (A_BUS + 4) | 1 << 31]);
+    set(&mut chip, 0, [0, WORK_RAM + 0x40, 0, 0x101, 0x0100_0007]);
+    assert_eq!(enable(&mut chip, 0, 0x101), Effect::DmaStart(0));
+    // Repoint DnW to table 2 and queue a HELD retrigger before the first step.
+    chip.write(reg::DNW, WORK_RAM + 0x60);
+    assert_eq!(enable(&mut chip, 0, 0x101), Effect::DmaStart(0));
+    // Step 1 declines bad first entry of table 1 and starts the held table 2.
+    assert_eq!(chip.step_dma(&mut bus), Some(0));
+    assert!(chip.dma_active());
+    assert_eq!(chip.state().status, 0);
+    assert_eq!(finish(&mut chip, &mut bus), 2);
+    assert_eq!(bus.bytes(B_BUS, 4), [4, 5, 6, 7]);
+    assert_eq!(chip.state().status, Source::Dma0End.bit());
+}

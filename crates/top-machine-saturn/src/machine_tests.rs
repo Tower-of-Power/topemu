@@ -853,6 +853,55 @@ fn an_illegal_direct_scu_dma_delivers_vector_4c_to_the_master() {
 }
 
 #[test]
+fn scu_dma_bus_classification_matches_saturn_memory_map() {
+    use top_saturn::map::{Bus, Region, decode};
+    use top_scu::dma::{on_a_bus, on_b_bus, on_c_bus};
+
+    let boundaries = [
+        0x0000_0000,
+        0x001F_FFFF,
+        0x0020_0000,
+        0x002F_FFFF,
+        0x01FF_FFFF,
+        0x0200_0000,
+        0x058F_FFFF,
+        0x0590_0000,
+        0x059F_FFFF,
+        0x05A0_0000,
+        0x05CF_FFFF,
+        0x05D8_0000,
+        0x05E0_0000,
+        0x05FB_FFFF,
+        0x05FC_0000,
+        0x05FD_FFFF,
+        0x05FE_0000,
+        0x05FF_FFFF,
+        0x0600_0000,
+        0x07FF_FFFF,
+    ];
+    for address in boundaries {
+        let region = decode(address);
+        // 0x05D8_0000..=0x05DF_FFFF is a hole inside the B-bus decode range (R-07 M1/Y1).
+        let in_b_hole = (0x05D8_0000..=0x05DF_FFFF).contains(&address);
+        assert_eq!(
+            on_a_bus(address),
+            region.bus() == Some(Bus::ABus),
+            "A-bus {address:08X}"
+        );
+        assert_eq!(
+            on_b_bus(address),
+            region.bus() == Some(Bus::BBus) || in_b_hole,
+            "B-bus {address:08X}"
+        );
+        assert_eq!(
+            on_c_bus(address),
+            matches!(region, Region::WorkRamHigh(_)),
+            "C-bus {address:08X}"
+        );
+    }
+}
+
+#[test]
 fn an_input_capture_reaches_the_other_processor() {
     let mut machine = machine(&rom(true, |_| {}));
     until(&mut machine, |machine| word(machine, SLAVE_LOOPS) > 3);

@@ -350,9 +350,10 @@ fn control_port_conditions_on_the_execute_flag() {
     let mut dsp = DspState::power_on();
     dsp.control_write(control::PAUSE);
     assert!(!dsp.paused);
-    // EP also bypasses EX when written while stopped.
-    dsp.control_write(control::PAUSE | control::EXECUTE);
+    // EP also bypasses EX when written while stopped, while LE still loads PC.
+    dsp.control_write(control::PAUSE | control::EXECUTE | control::LOAD | 0x33);
     assert!(!dsp.executing() && !dsp.paused);
+    assert_eq!(dsp.pc, 0x33);
     dsp.control_write(control::LOAD | control::EXECUTE | 0x10);
     assert!(dsp.executing());
     assert_eq!(dsp.pc, 0x10);
@@ -374,6 +375,10 @@ fn control_port_conditions_on_the_execute_flag() {
     assert_eq!(dsp.control_read(), 0x10);
     dsp.control_write(control::EXECUTE | control::PAUSE_RELEASE);
     assert!(!dsp.paused);
+    // Writing ES while running unpaused stops EX without arming a single step.
+    dsp.control_write(control::STEP);
+    assert!(!dsp.step && !dsp.executing());
+    // Once stopped, ES arms a single step.
     dsp.control_write(control::STEP);
     assert!(dsp.step && !dsp.executing());
 }
