@@ -882,6 +882,31 @@ fn sms_positional_refuses_pre_gg_behaviour_epoch_atomically() {
     assert_eq!(hash(&mut target), before);
 }
 
+fn raster_irq_program(board: SmsBoard, line_irq: bool) -> Vec<u8> {
+    let mut rom = irq_program_prefix();
+    out_port(&mut rom, 0xbf, 0x00);
+    out_port(&mut rom, 0xbf, 0x7f);
+    out_port(&mut rom, 0xbe, 0xd0); // Terminate the SAT before evaluation starts.
+    if board.is_gg() {
+        write_vdp_register(&mut rom, 5, 0x7e); // Point the GG SAT at the terminator.
+        write_vdp_register(&mut rom, 10, 0xbd); // Reloaded at line 1, underflows at line 191.
+        wait_tstates(&mut rom, 2 * 228 - 10 - 54 - 72);
+        rom.extend([0xdb, 0xbf]); // Clear the line-1 request before enabling IRQs.
+        write_vdp_register(&mut rom, 0, 0x16);
+        write_vdp_register(&mut rom, 1, 0xa0);
+    } else if line_irq {
+        write_vdp_register(&mut rom, 1, 0x80); // Frame pending stays hidden from INT.
+        write_vdp_register(&mut rom, 10, 0); // Reloads during blanking.
+        // Clear any pending frame in blanking before enabling Z80 interrupts.
+        wait_tstates(&mut rom, 193 * 228 - 10 - 72 - 54);
+        rom.extend([0xdb, 0xbf]);
+    } else {
+        write_vdp_register(&mut rom, 0, 0x26); // Line IRQ disabled.
+    }
+    rom.extend([0xed, 0x56, 0xfb, 0x76]); // IM 1; EI; HALT.
+    rom
+}
+
 // Exercise cuts around assertion and acknowledgment for separate SMS IRQ
 // edges and the coincident GG frame and line edge.
 #[test]
@@ -897,30 +922,7 @@ fn sms_raster_line_and_frame_irq_edges_replay_at_exclusive_cuts() {
             0x1f,
         ),
     ] {
-        let mut rom = irq_program_prefix();
-        out_port(&mut rom, 0xbf, 0x00);
-        out_port(&mut rom, 0xbf, 0x7f);
-        out_port(&mut rom, 0xbe, 0xd0); // Terminate the SAT before evaluation starts.
-        if board.is_gg() {
-            write_vdp_register(&mut rom, 5, 0x7e); // Point the GG SAT at the terminator.
-            write_vdp_register(&mut rom, 10, 0xbd); // Reloaded at line 1, underflows at line 191.
-            wait_tstates(&mut rom, 2 * 228 - 10 - 54 - 72);
-            rom.extend([0xdb, 0xbf]); // Clear the line-1 request before enabling IRQs.
-            write_vdp_register(&mut rom, 0, 0x16);
-            write_vdp_register(&mut rom, 1, 0xa0);
-        } else if line_irq {
-            write_vdp_register(&mut rom, 1, 0x80); // Frame pending stays hidden from INT.
-            write_vdp_register(&mut rom, 10, 0); // Reloads during blanking.
-        } else {
-            write_vdp_register(&mut rom, 0, 0x26); // Line IRQ disabled.
-        }
-        // If a frame is already pending when the line IRQ comes, clear it in
-        // blanking before enabling Z80 interrupts and entering HALT.
-        if line_irq && !board.is_gg() {
-            wait_tstates(&mut rom, 193 * 228 - 10 - 72 - 54);
-            rom.extend([0xdb, 0xbf]);
-        }
-        rom.extend([0xed, 0x56, 0xfb, 0x76]); // IM 1; EI; HALT.
+        let rom = raster_irq_program(board, line_irq);
         let end = assert_at + 60 * Z;
         let mut whole = boot(board, &rom);
         let mut recovery = whole.slot();
