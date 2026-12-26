@@ -804,6 +804,7 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
     assert_eq!(file::layout::<Mcu>(), 0xa4f8_b1cb_9371_107c);
     // NRTC v1 (0x2f36_fb00_35fa_d4ce) and v2 (0xd7d0_9115_f936_9aee) kept their rows in
     // schemas/ngp.lock. v3 adds the count of date writes.
+    assert_eq!(file::layout::<top_ngp::rtc::RtcV2>(), 0xd7d0_9115_f936_9aee);
     assert_eq!((Rtc::CHUNK, Rtc::VERSION), (*b"NRTC", 3));
     assert_eq!(file::layout::<Rtc>(), 0x6c7c_ba7f_0e88_d907);
 }
@@ -848,6 +849,14 @@ fn ngp_board_identity() {
             top_state::file::layout::<top_cart::ngp::Flash>()
         ),
         (*b"NFLA", 1, 0x65de_a99d_5c8c_27cf)
+    );
+    assert_eq!(
+        (
+            top_ngp::shutdown::Off::CHUNK,
+            top_ngp::shutdown::Off::VERSION,
+            top_state::file::layout::<top_ngp::shutdown::OffState>()
+        ),
+        (*b"NSDN", 1, 0x2fd6_28e8_e281_b868)
     );
     assert_eq!(
         (
@@ -1511,9 +1520,9 @@ fn nes_standalone_identity_and_file_round_trip() {
     use top_core::{
         RunOutcome, Time,
         nes::{
-            ExpansionAudioRouting, FamilyBasicState, NESC_CHUNK, NESC_VERSION, NVRC_CHUNK,
-            NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation, NesHostEvent, NesMachine,
-            PowerOnRamPattern, Vrc7AudioState,
+            DatachState, ExpansionAudioRouting, FamilyBasicState, NESC_CHUNK, NESC_VERSION,
+            NVRC_CHUNK, NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation, NesHostEvent,
+            NesMachine, PowerOnRamPattern, Vrc7AudioState,
         },
     };
     use top_state::{Stateful, file};
@@ -1527,6 +1536,10 @@ fn nes_standalone_identity_and_file_round_trip() {
 
     assert_eq!((NVRC_CHUNK, NVRC_VERSION), (*b"NVRC", 1));
     assert_eq!(file::layout::<Vrc7AudioState>(), 0x123f_086e_6048_b62c);
+
+    let datach_layout = file::layout::<DatachState>();
+    assert_eq!(datach_layout, 0x2933_27ad_34ae_c3d7);
+    file::assert_locked_layout(*b"NDAT", 1, datach_layout);
 
     let family_basic_layout = file::layout::<FamilyBasicState>();
     assert_eq!(family_basic_layout, 0x8caa_a594_3ec4_246e);

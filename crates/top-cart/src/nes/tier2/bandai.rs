@@ -13,6 +13,7 @@ impl Tier2Board {
         }
         let regs = &mut self.state.regs;
         match addr & 15 {
+            index @ 0..=7 if self.config.mapper == 157 => self.datach_clock(index, value, m2_cycle),
             index @ 0..=7 => {
                 regs.chr[usize::from(index)] = value;
                 if self.config.mapper == 153 {
@@ -24,6 +25,7 @@ impl Tier2Board {
             10 => self.state.irq.bandai_control(value, early),
             register @ (11 | 12) => self.state.irq.bandai_byte(register == 12, value, early),
             13 if self.config.mapper == 153 => regs.ram_control = (value >> 5) & 1,
+            13 if self.config.mapper == 157 => self.datach_control(value, m2_cycle),
             13 => {
                 self.advance_eeprom(m2_cycle);
                 if let Some((chip, mem)) = self.eeprom.zip(self.prg_ram.as_ref()) {

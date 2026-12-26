@@ -126,6 +126,7 @@ impl PippinSession {
         self.saves.restored_with_clock(
             PARAMETER_RAM,
             &self.system.pippin_kept().parameters,
+            Lineage::Foreign,
             loaded.base.is_some() && self.clock.setting() != loaded.setting(),
         );
         if attached && self.saves.detached(PARAMETER_RAM).is_some() {

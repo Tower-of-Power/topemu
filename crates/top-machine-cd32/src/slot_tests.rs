@@ -3,15 +3,17 @@
 use alloc::vec::Vec;
 
 use top_aga::copper::Instruction;
-use top_aga::slot::{BLTEN, BLTPRI, BPLEN, COPEN, DMAEN, SPREN};
+use top_aga::slot::{AUD0EN, BLTEN, BLTPRI, BPLEN, COPEN, DMAEN, DSKEN, SPREN};
 use top_bus::DevicePath;
 use top_cd32::pad::Buttons;
 use top_m68020::ea::Size;
+use top_paula::{INT_BLIT, INT_COPER, INT_DSKBLK, INT_INTEN, SET_CLR};
 use top_state::Stateful;
 
 use super::*;
 use crate::testing::{
-    console, finish, launch, open_write, read_register, steps, store, write, write_register,
+    console, finish, launch, open_write, program, read_register, steps, store, write,
+    write_register,
 };
 use crate::{Device, Held, Standard};
 
@@ -253,4 +255,152 @@ fn reset_keeps_memory_and_the_ports() {
     steps(machine, 20);
     assert_eq!(machine.cpu.bus.pipe.words[0], 0x4E71);
     assert_eq!(finish(machine), 0);
+}
+
+/// Single-source half-clock delay (crate note 13). Two matching samples
+/// wake STOP exactly at the end of the Copper MOVE slot.
+#[test]
+fn copper_request_reaches_the_stopped_cpu_in_the_second_half_slot() {
+    let mut image = launch(Standard::Pal);
+    program(&mut image, 0x100, &[0x4E72, 0x2000]);
+    let machine = &mut Machine::new(image).unwrap();
+    steps(machine, 20);
+    assert!(machine.cpu.registers.stopped);
+    let (end, mask) = Instruction::END;
+    store(
+        machine,
+        LIST,
+        &[Reg::INTREQ.offset(), SET_CLR | INT_COPER, end, mask],
+    );
+    write_register(machine, Reg::INTENA, SET_CLR | INT_INTEN | INT_COPER);
+    write_register(machine, Reg::COP1LCL, 0x1000);
+    write_register(machine, Reg::DMACON, SET_CLR | DMAEN | COPEN);
+    write_register(machine, Reg::COPJMP1, 0);
+    until(machine, |machine, owner| {
+        if machine.interrupt_level() == 0 {
+            assert!(machine.cpu.registers.stopped);
+            return false;
+        }
+        assert_eq!(owner, Owner::Copper);
+        true
+    });
+    assert_eq!(machine.cpu.pending.ipl, 3);
+    assert!(!machine.cpu.registers.stopped);
+    assert_eq!(
+        machine.cpu.pending.exception_step,
+        top_m68020::pending::EXCEPTION_ACK
+    );
+    assert!(machine.cpu.bus.transfer.is_none());
+    step(machine);
+    assert_eq!(machine.cpu.pending.vector, 27);
+    assert_eq!(machine.paula.intreq & INT_COPER, INT_COPER);
+}
+
+/// Channel 0 plays four words over and over, each from its slot.
+#[test]
+fn sound_words_reach_paula_from_their_slots() {
+    let machine = &mut console(Standard::Pal);
+    store(machine, FROM, &[0x0102, 0x0304, 0x0506, 0x0708]);
+    for (reg, value) in [
+        (Reg::AUD0LCH, 0),
+        (Reg::AUD0LCL, 0x4000),
+        (Reg::AUD0LEN, 4),
+        (Reg::AUD0PER, 300),
+        (Reg::AUD0VOL, 64),
+        (Reg::DMACON, 0x8000 | DMAEN | AUD0EN),
+    ] {
+        write_register(machine, reg, value);
+    }
+    let mut played = Vec::new();
+    let mut pointers = Vec::new();
+    for _ in 0..12 * LINE {
+        if step(machine) == Owner::Audio(0) {
+            assert_eq!(machine.alice.counter.clock, 0x0D + 3);
+            pointers.push(machine.alice.dma.audio_pointer[0]);
+        }
+        let sample = machine.paula.output()[0];
+        if sample != 0 && played.last() != Some(&sample) {
+            played.push(sample);
+        }
+    }
+    // Discard the first fetch, play four words, then prefetch the first
+    // word of the next block while the last pair of samples plays.
+    assert_eq!(pointers, [0x4000, 0x4002, 0x4004, 0x4006, 0x4000, 0x4002]);
+    assert_eq!(played, [64, 128, 192, 256, 320, 384, 448, 512]);
+}
+
+/// Without a drive a read stores zeros and ends with its interrupt.
+#[test]
+fn a_disk_read_clears_its_words() {
+    let machine = &mut console(Standard::Pal);
+    store(machine, TO, &[0xFFFF; 12]);
+    for (reg, value) in [
+        (Reg::DSKPTH, 0),
+        (Reg::DSKPTL, 0x5000),
+        (Reg::DSKSYNC, 0),
+        (Reg::ADKCON, 0x8100),
+        (Reg::DMACON, 0x8000 | DMAEN | DSKEN),
+        (Reg::DSKLEN, 0x800A),
+        (Reg::DSKLEN, 0x800A),
+    ] {
+        write_register(machine, reg, value);
+    }
+    let mut words = 0;
+    until(machine, |machine, owner| {
+        words += u32::from(owner == Owner::Disk);
+        machine.paula.intreq & INT_DSKBLK != 0
+    });
+    assert_eq!(words, 10);
+    assert_eq!(machine.alice.dma.disk_pointer, 0x5014);
+    let memory = machine.chip_ram();
+    assert_eq!(memory[TO..TO + 20], [0; 20]);
+    assert_eq!(memory[TO + 20..TO + 24], [0xFF; 4]);
+}
+
+/// A disk write with no drive consumes the last word in Chip RAM and
+/// wraps to zero. The CPU overlay has no bearing on the DMA address.
+#[test]
+fn disk_output_consumes_words_across_the_chip_ram_wrap() {
+    let machine = &mut console(Standard::Ntsc);
+    store(machine, CHIP_RAM_BYTES - 2, &[0x1234]);
+    store(machine, 0, &[0x5678]);
+    for (reg, value) in [
+        (Reg::DSKPTH, 0x1F),
+        (Reg::DSKPTL, 0xFFFE),
+        (Reg::DMACON, SET_CLR | DMAEN | DSKEN),
+        (Reg::DSKLEN, 0xC002),
+        (Reg::DSKLEN, 0xC002),
+    ] {
+        write_register(machine, reg, value);
+    }
+    let mut addresses = Vec::new();
+    until(machine, |machine, owner| {
+        if owner == Owner::Disk {
+            addresses.push(machine.alice.dma.disk_pointer);
+        }
+        machine.paula.intreq & INT_DSKBLK != 0
+    });
+    assert_eq!(addresses, [0, 2]);
+    assert_eq!(&machine.chip_ram()[CHIP_RAM_BYTES - 2..], &[0x12, 0x34]);
+    assert_eq!(&machine.chip_ram()[..2], &[0x56, 0x78]);
+}
+
+/// Crate note 11.
+#[test]
+fn the_fire_button_of_port_two_freezes_the_beam_position() {
+    let machine = &mut console(Standard::Pal);
+    let port = DevicePath::port(1);
+    machine.plug(port, Some(Device::Joystick)).unwrap();
+    until(machine, |machine, _| position(machine) == (100, 50));
+    write_register(machine, Reg::BPLCON0, 8);
+    let held = Held {
+        directions: 0,
+        buttons: Buttons(Buttons::RED),
+    };
+    let first = read_register(machine, Reg::VHPOSR);
+    assert_ne!(first, read_register(machine, Reg::VHPOSR));
+    machine.set_held(port, held).unwrap();
+    let frozen = read_register(machine, Reg::VHPOSR);
+    steps(machine, 300);
+    assert_eq!(read_register(machine, Reg::VHPOSR), frozen);
 }

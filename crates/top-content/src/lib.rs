@@ -39,6 +39,7 @@ pub mod a5200 {
     };
 }
 
+pub mod facts;
 pub mod floppy;
 pub mod gba;
 pub mod gsf;

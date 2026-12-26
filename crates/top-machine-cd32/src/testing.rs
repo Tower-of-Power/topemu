@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! A console for the tests. The processor does not execute instructions yet, so
-//! the tests open its transfers themselves.
+//! Synthetic reset vectors and program words. Bus tests use an idle pipe
+//! and open transfers directly. Execution tests supply their own program.
 
 use alloc::{boxed::Box, vec};
 
@@ -39,6 +39,13 @@ pub(crate) fn launch(standard: Standard) -> Launch {
             (0x104, PROGRAM[1]),
         ]),
         extended: rom(&[(0x20, 0xCAFE_F00D)]),
+    }
+}
+
+/// Place a synthetic instruction stream at a byte offset in the test image.
+pub(crate) fn program(launch: &mut Launch, offset: usize, words: &[u16]) {
+    for (at, word) in (offset..).step_by(2).zip(words) {
+        launch.kickstart[at..at + 2].copy_from_slice(&word.to_be_bytes());
     }
 }
 

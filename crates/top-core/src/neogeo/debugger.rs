@@ -339,6 +339,15 @@ impl NeoGeoDebugExt for System<NeoGeo> {
             }
         }
         let sys = self.machine();
+        if sys.sound.debug_consumed_bytes().any(|at| {
+            resolve_write(self, NeoGeoWriteSpace::Sound, u64::from(at)).is_ok_and(|target| {
+                moved
+                    .iter()
+                    .any(|&(block, offset, _)| (block, offset) == target)
+            })
+        }) {
+            return Err(DebugWriteMemoryError::Unavailable);
+        }
         let refill = sys
             .main
             .debug_prefetch_edit(
@@ -359,8 +368,8 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                     let ok = machine.memory.ram[block].write(offset, &[after]);
                     assert!(ok, "a validated debugger write stays inside its block");
                 }
-                if let Some((ir_ird, irc)) = refill {
-                    machine.main.debug_apply_prefetch_edit(ir_ird, irc);
+                if let Some(edit) = &refill {
+                    machine.main.debug_apply_prefetch_edit(edit);
                 }
                 let edited = !changes.is_empty();
                 Ok((changes, edited))

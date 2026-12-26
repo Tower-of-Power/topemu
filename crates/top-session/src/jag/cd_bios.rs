@@ -4,12 +4,43 @@
 
 use alloc::vec::Vec;
 
-use top_core::jag::cd_bios::{Instruction, slot};
-use top_host_api::{JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagCdBiosRow, JagHistory};
+use top_core::jag::cd_bios::{Instruction, Player, Transport};
+use top_host_api::{
+    JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagCdBiosRow, JagCdPlayer, JagCdPosition,
+    JagCdTransport, JagHistory,
+};
 
 use super::device_debug::History;
 
 const LIMIT: usize = 512;
+
+pub(super) fn player(sample: Player) -> JagCdPlayer {
+    JagCdPlayer {
+        transport: match sample.transport {
+            Transport::Reset => JagCdTransport::Reset,
+            Transport::TrayOpen => JagCdTransport::TrayOpen,
+            Transport::NoDisc => JagCdTransport::NoDisc,
+            Transport::SpinUp => JagCdTransport::SpinUp,
+            Transport::Stopped => JagCdTransport::Stopped,
+            Transport::Seeking => JagCdTransport::Seeking,
+            Transport::Playing => JagCdTransport::Playing,
+            Transport::Paused => JagCdTransport::Paused,
+        },
+        volume: sample.volume,
+        to_jerry: sample.to_jerry,
+        sub_control: sample.sub_control,
+        sub_data: sample.sub_data,
+        position: sample.position.map(|q| JagCdPosition {
+            track: q.track,
+            index: q.index,
+            data: q.data,
+            relative: q.relative,
+            absolute: q.absolute,
+        }),
+        dsp_pc: sample.dsp_pc,
+        gpu_pc: sample.gpu_pc,
+    }
+}
 
 /// A call that has not returned.
 struct Open {
@@ -50,8 +81,10 @@ impl Calls {
                 },
             );
         }
-        let Some(&call) = slot(now.pc).and_then(|slot| JagCdBiosCall::ALL.get(usize::from(slot)))
-        else {
+        let Some((slot, sample)) = now.entry else {
+            return;
+        };
+        let Some(&call) = JagCdBiosCall::ALL.get(usize::from(slot)) else {
             return;
         };
         let return_pc = now.stack.map(|pc| pc & 0x00ff_ffff);
@@ -71,6 +104,7 @@ impl Calls {
             data: now.data,
             address: now.address,
             version: now.version,
+            player: player(sample),
             end: JagCdBiosEnd::Running,
         });
         let first = self.rows.omitted;
@@ -120,6 +154,7 @@ mod tests {
             stack: Some(stack),
             version: None,
             err_flag: Some(7),
+            entry: top_core::jag::cd_bios::slot(pc).map(|slot| (slot, Player::default())),
         }
     }
 

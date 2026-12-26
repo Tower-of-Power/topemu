@@ -71,6 +71,7 @@ impl Profile {
 pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
     let (submappers, prg, chr) = match mapper {
         16 => (0x31, (32, 16, 256), (1, 256, true)),
+        157 => (1, (32, 16, 256), (8, 0, false)),
         159 => (1, (32, 16, 256), (1, 256, true)),
         153 => (1, (512, 16, 512), (8, 0, false)),
         118 => (1, (32, 8, 512), (1, 128, false)),
@@ -215,7 +216,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 16 | 18 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156 | 159 | 165 | 167 | 172 | 176..=178 | 187 | 189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 264 | 268 | 422 | 518 | 519 | 534 | 552, _) | (32, 0) | (210, 2)
+        (12 | 16 | 18 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156 | 157 | 159 | 165 | 167 | 172 | 176..=178 | 187 | 189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 264 | 268 | 422 | 518 | 519 | 534 | 552, _) | (32, 0) | (210, 2)
     )
 }
 
@@ -232,7 +233,7 @@ pub(in crate::nes) const fn memory_aperture(
         (199, _) => return Some((0x5000, 0x3000, 32 * KIB)),
         (176, 2) => return Some((0x5000, 0x3000, 32 * KIB)),
         (16, 0 | 5) => 256,
-        (159, _) => 128,
+        (157 | 159, _) => 128,
         (210, 1) => 2 * KIB,
         (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
@@ -267,6 +268,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
     let allowed = match (mapper, submapper) {
         (16, 0) => ram == 0 && nvram == 256,
         (16, 5) => ram == 0 && matches!(nvram, 0 | 256),
+        (157, _) => ram == 0 && matches!(nvram, 0 | 128),
         (159, _) => ram == 0 && nvram == 128,
         (153, _) => capacity == 8 * KIB,
         (73, _) => matches!(capacity, 0 | 8192),
@@ -292,7 +294,8 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
     if !allowed || ram.min(nvram) != 0 {
         return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
     }
-    if !trainer.is_empty() && (trainer.len() != 512 || capacity < 512 || matches!(mapper, 16 | 159))
+    if !trainer.is_empty()
+        && (trainer.len() != 512 || capacity < 512 || matches!(mapper, 16 | 157 | 159))
     {
         return Err(LoadError::Geometry(GeometryError::Trainer));
     }
