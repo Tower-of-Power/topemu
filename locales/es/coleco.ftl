@@ -6,8 +6,21 @@ coleco-board-standard = Cartucho de { $size } KB
 coleco-board-megacart = MegaCart de { $size } KB
 # Context: Game details and settings, cartridge line: the bank-switched board Activision made; $size is in kilobytes. Room: ~40 characters.
 coleco-board-activision = Cartucho Activision de { $size } KB
-# Context: BIOS settings row and launch-failure text: the console ROM of the ColecoVision. Room: ~32 characters.
-settings-bios-slot-coleco-bios = BIOS de ColecoVision
+# Context: ColecoVision General tab, which console to emulate. Room: ~24 characters.
+option-coleco-video = Perfil de consola
+    .help = Elige la norma de vídeo. Cada consola necesita su propia BIOS.
+# Context: Console profile choice, original 60 Hz console. Room: ~24 characters.
+option-coleco-video-ntsc = 60 Hz (NTSC)
+# Context: Console profile choice, European 50 Hz console. Room: ~24 characters.
+option-coleco-video-pal = 50 Hz (PAL)
+# Context: BIOS settings row and launch-failure text, original console. Room: ~32 characters.
+settings-bios-slot-coleco-bios = BIOS de ColecoVision (60 Hz)
+# Context: BIOS settings row and launch-failure text, European console. Room: ~32 characters.
+settings-bios-slot-coleco-pal-bios = BIOS de ColecoVision (50 Hz)
+# Context: BIOS row detail for the original console. Room: one sentence.
+settings-bios-detail-coleco-bios = Para la consola de 60 Hz (NTSC).
+# Context: BIOS row detail for the European console. Room: one sentence.
+settings-bios-detail-coleco-pal-bios = Para la consola de 50 Hz (PAL).
 # Context: Launch-failure reason: a ColecoVision game opened without the console ROM; $slot names it. Room: a paragraph.
 error-coleco-bios-missing = No se ha encontrado { $slot }. Elige tu copia en Ajustes → BIOS.
 # Context: Launch-failure reason: the chosen ColecoVision console ROM cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.

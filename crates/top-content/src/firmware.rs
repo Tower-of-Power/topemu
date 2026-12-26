@@ -376,6 +376,7 @@ pub enum Slot {
     A8XegsGame,
     A8XegsCombined,
     ColecoBios,
+    ColecoPalBios,
     /// The ROM inside the Game.com's processor.
     GamecomInternal,
     /// The Game.com's system ROM.
@@ -420,6 +421,16 @@ pub enum Slot {
 }
 
 impl Slot {
+    /// The original key remains the 60 Hz console's slot.
+    #[must_use]
+    pub const fn for_coleco(video: top_core::coleco::VideoStandard) -> Self {
+        use top_core::coleco::VideoStandard;
+        match video {
+            VideoStandard::Ntsc => Self::ColecoBios,
+            VideoStandard::Pal => Self::ColecoPalBios,
+        }
+    }
+
     #[must_use]
     pub const fn for_cd(region: top_core::CdRegion) -> Self {
         match region {
@@ -454,6 +465,7 @@ impl Slot {
         Self::A8XegsGame,
         Self::A8XegsCombined,
         Self::ColecoBios,
+        Self::ColecoPalBios,
         Self::GamecomInternal,
         Self::GamecomSystem,
         Self::Odyssey2Firmware,
@@ -503,6 +515,7 @@ impl Slot {
             Self::A8XegsGame => "a8-xegs-game",
             Self::A8XegsCombined => "a8-xegs-combined",
             Self::ColecoBios => "coleco-bios",
+            Self::ColecoPalBios => "coleco-pal-bios",
             Self::GamecomInternal => "gamecom-internal",
             Self::GamecomSystem => "gamecom-system",
             Self::Odyssey2Firmware => "odyssey2-firmware",
@@ -556,7 +569,7 @@ impl Slot {
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
             Self::VoiceInternal => odyssey2::VOICE_INTERNAL_LEN as u64,
             Self::VoiceSpeech => odyssey2::VOICE_ROM_LEN as u64,
-            Self::ColecoBios | Self::IntvExec | Self::IntvSearsExec => 0x2000,
+            Self::ColecoBios | Self::ColecoPalBios | Self::IntvExec | Self::IntvSearsExec => 0x2000,
             Self::IntvTwoExec => 0x2200,
             Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope => psx::LEN,
             Self::N64PifNtsc | Self::N64PifPal | Self::N64PifMpal => n64::BOOT_ROM_LEN,
@@ -713,6 +726,13 @@ const CATALOG: &[Known] = &[
         slot: Slot::ColecoBios,
         sha1: "45bedc4cbdeac66c7df59e9e599195c778d86a92",
         revision: "Original (60 Hz)",
+        cd: None,
+    },
+    // Single-source (MAME): docs/research/coleco/README.md §1.9.
+    Known {
+        slot: Slot::ColecoPalBios,
+        sha1: "160077afb139943725c634d6539898db59f33657",
+        revision: "European (50 Hz)",
         cd: None,
     },
     Known {
@@ -1125,6 +1145,7 @@ impl Dump {
                     | Slot::A5200Stock
                     | Slot::A5200Open
                     | Slot::ColecoBios
+                    | Slot::ColecoPalBios
                     | Slot::GamecomInternal
                     | Slot::GamecomSystem
                     | Slot::IntvExec
@@ -1296,6 +1317,8 @@ impl Folder {
                                 | Slot::A7800HscRom
                                 | Slot::A5200Stock
                                 | Slot::A5200Open
+                                | Slot::ColecoBios
+                                | Slot::ColecoPalBios
                                 | Slot::GamecomInternal
                                 | Slot::GamecomSystem
                                 | Slot::IntvExec
@@ -2020,6 +2043,52 @@ mod tests {
             })
         ));
         assert!(check_x32cd_cd(&dump, CdRegion::Usa, true).is_ok());
+    }
+
+    #[test]
+    fn coleco_slots_only_take_their_recorded_profile_images() {
+        use top_core::coleco::VideoStandard;
+
+        // The European identity is single-source (MAME). Compare metadata
+        // with the board's records without needing either ROM.
+        for (video, other) in [
+            (VideoStandard::Ntsc, Slot::ColecoPalBios),
+            (VideoStandard::Pal, Slot::ColecoBios),
+        ] {
+            let slot = Slot::for_coleco(video);
+            assert_ne!(slot, other);
+            let rows: Vec<_> = CATALOG.iter().filter(|row| row.slot == slot).collect();
+            assert_eq!(rows.len(), 1);
+            let image = video.recorded_firmware().next().unwrap();
+            assert_eq!(slot.size(), image.len as u64);
+            let digest = sha1::digest::Output::<Sha1>::from(image.sha1);
+            assert_eq!(rows[0].sha1, format!("{digest:x}"));
+
+            let dump = Dump {
+                path: "console.bin".into(),
+                size: slot.size(),
+                sha1: rows[0].sha1.into(),
+                known: Some(*rows[0]),
+                pac: None,
+            };
+            dump.validate_slot(slot).unwrap();
+            assert!(dump.validate_slot(other).is_err());
+            let folder = Folder { dumps: vec![dump] };
+            assert!(folder.detected(slot).is_some());
+            assert!(folder.detected(other).is_none());
+        }
+    }
+
+    #[test]
+    fn unknown_8k_images_are_not_coleco_bios_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("console.bin");
+        fs::write(&path, [0; 8192]).unwrap();
+        let folder = Folder::scan(dir.path()).unwrap();
+        for slot in [Slot::ColecoBios, Slot::ColecoPalBios] {
+            assert_eq!(folder.candidates(slot).count(), 0);
+            assert!(slot.read(&path).is_err());
+        }
     }
 
     #[test]
