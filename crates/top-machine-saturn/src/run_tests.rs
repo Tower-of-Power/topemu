@@ -160,7 +160,7 @@ fn a_held_button_replays_from_a_slot_and_a_file_before_the_third_blank() {
         assert!(replay.machine().devices.hw.board.reset_button);
         sample_button(replay);
         assert_eq!(nmi_count(replay.machine()), 1);
-        assert!(hash(replay) == expected);
+        assert_eq!(hash(replay), expected);
     }
 }
 
@@ -204,7 +204,7 @@ fn a_v5_board_file_restores_the_reset_switch_released() {
         top_state::file::Compatibility::Migrated
     );
     assert!(!system.machine().devices.hw.board.reset_button);
-    assert!(hash(&mut system) == expected);
+    assert_eq!(hash(&mut system), expected);
 }
 
 /// A cut inside a long transfer does not run the rest of it, and a run in
