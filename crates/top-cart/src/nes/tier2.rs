@@ -1339,6 +1339,7 @@ mod latch_boards;
 mod licensed;
 mod mapper112;
 mod mapper165;
+mod mapper167;
 mod mapper216;
 mod mapper519;
 mod maxi15;
@@ -1508,6 +1509,7 @@ impl Registers {
             13 => self.only_latches(0, [0, 3]),
             126 | 422 | 534 => simple && ing022::registers_valid(&self),
             165 => simple && mapper165::registers_valid(&self),
+            167 => simple && mapper167::registers_valid(&self),
             89 => {
                 self.only_latches(7, [15, 0])
                     && (self.mirroring == Mirroring::OneScreenLow as u8
@@ -2012,6 +2014,7 @@ impl Tier2Board {
                 }
             }
             105 => event::prg_fixed(regs),
+            167 => mapper167::prg_fixed(regs),
             73 => [false, false, true, true],
             79 | 113 | 140 | 148 => [false, false, false, false],
             234 => [false, false, false, false],
@@ -2144,7 +2147,7 @@ impl Tier2Board {
             73 => true,
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
             552 => self.x1_017_ram_enabled(addr),
-            126 | 162 | 163 | 178 | 422 | 534 | 551 => true,
+            126 | 162 | 163 | 167 | 178 | 422 | 534 | 551 => true,
             156 | 518 => true,
             177 | 227 | 240 | 241 | 242 => true,
             190 => true,
@@ -2384,6 +2387,7 @@ impl NesBoardTrait for Tier2Board {
             95 => self.write_namco_tengen(addr, value),
             177 | 240 | 241 => self.write_data_latch(addr, value),
             227 | 242 => self.write_address_latch(addr),
+            167 => self.write_mapper167(addr, value),
             216 => self.write_mapper216(addr),
             234 => self.latch_maxi15(addr, value),
             519 => self.write_mapper519(addr, value),
