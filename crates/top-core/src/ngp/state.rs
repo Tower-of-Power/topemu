@@ -27,9 +27,9 @@ use top_state::{
 #[derive(Clone, Copy, Pod)]
 pub struct Scalars {
     #[id(1)]
-    board: Board,
+    pub(super) board: Board,
     #[id(2)]
-    mcu: Mcu,
+    pub(super) mcu: Mcu,
     #[id(3)]
     cpu: top_tlcs900::Scalars,
     #[id(4)]
@@ -119,69 +119,115 @@ impl Stateful for Machine {
         self.memory.flash.iter_mut().flatten().for_each(f);
     }
     fn describe_instances<W: Put>(w: &mut W) {
-        w.put(&PATH);
+        Self::describe_seat(b'N', w);
+    }
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, f: F) {
+        Self::seat_instances(s, b'N', f);
+    }
+    fn validate(s: &Scalars, c: &Config) -> Result<(), StateError> {
+        Self::validate_seat(s, &c.into())
+    }
+    fn validate_cut(s: &Scalars, c: &Config, cut: Time) -> Result<(), StateError> {
+        Self::validate_seat_cut(s, &c.into(), cut)
+    }
+}
+
+/// Only the immutable properties needed to validate a seat, without cloning media.
+#[derive(Clone, Copy)]
+pub struct SeatConfig {
+    model: super::Model,
+    hle: bool,
+    profile: top_cart::ngp::Profile,
+}
+
+impl From<&Config> for SeatConfig {
+    fn from(c: &Config) -> Self {
+        Self {
+            model: c.model,
+            hle: c.hle,
+            profile: c.profile,
+        }
+    }
+}
+
+/// Standalone paths start with N. Each paired seat owns a disjoint subtree.
+pub(super) const fn scoped(prefix: u8, path: [u8; 4]) -> [u8; 4] {
+    [prefix, path[1], path[2], path[3]]
+}
+
+impl Machine {
+    pub(super) fn describe_seat<W: Put>(prefix: u8, w: &mut W) {
+        w.put(&scoped(prefix, PATH));
         w.put(&Self::CHUNK);
         Self::VERSION.put(w);
         Board::describe(w);
-        describe_instance::<Mcu, W>(*b"NPMC", w);
-        describe_instance::<Rtc, W>(*b"NPRT", w);
-        describe_instance::<Cpu, W>(*b"NPTL", w);
-        describe_instance::<Z80, W>(*b"NPZ8", w);
-        describe_instance::<T6w28, W>(T6w28::PATH, w);
-        describe_instance::<NgpMixer, W>(NgpMixer::PATH, w);
-        describe_instance::<Flash, W>(FLASH_PATH, w);
-        describe_instance::<Off, W>(OFF_PATH, w);
-        describe_instance::<Hle, W>(Hle::PATH, w);
+        describe_instance::<Mcu, W>(scoped(prefix, *b"NPMC"), w);
+        describe_instance::<Rtc, W>(scoped(prefix, *b"NPRT"), w);
+        describe_instance::<Cpu, W>(scoped(prefix, *b"NPTL"), w);
+        describe_instance::<Z80, W>(scoped(prefix, *b"NPZ8"), w);
+        describe_instance::<T6w28, W>(scoped(prefix, T6w28::PATH), w);
+        describe_instance::<NgpMixer, W>(scoped(prefix, NgpMixer::PATH), w);
+        describe_instance::<Flash, W>(scoped(prefix, FLASH_PATH), w);
+        describe_instance::<Off, W>(scoped(prefix, OFF_PATH), w);
+        describe_instance::<Hle, W>(scoped(prefix, Hle::PATH), w);
     }
-    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
-        f(PATH, Self::CHUNK, scalar_hash(PATH, Self::CHUNK, &s.board));
+    pub(super) fn seat_instances<F: FnMut([u8; 4], [u8; 4], u64)>(
+        s: &Scalars,
+        prefix: u8,
+        mut f: F,
+    ) {
         f(
-            *b"NPMC",
+            scoped(prefix, PATH),
+            Self::CHUNK,
+            scalar_hash(scoped(prefix, PATH), Self::CHUNK, &s.board),
+        );
+        f(
+            scoped(prefix, *b"NPMC"),
             Mcu::CHUNK,
-            scalar_hash(*b"NPMC", Mcu::CHUNK, &s.mcu),
+            scalar_hash(scoped(prefix, *b"NPMC"), Mcu::CHUNK, &s.mcu),
         );
         f(
-            *b"NPRT",
+            scoped(prefix, *b"NPRT"),
             Rtc::CHUNK,
-            scalar_hash(*b"NPRT", Rtc::CHUNK, &s.rtc),
+            scalar_hash(scoped(prefix, *b"NPRT"), Rtc::CHUNK, &s.rtc),
         );
         f(
-            *b"NPTL",
+            scoped(prefix, *b"NPTL"),
             Cpu::CHUNK,
-            scalar_hash(*b"NPTL", Cpu::CHUNK, &s.cpu),
+            scalar_hash(scoped(prefix, *b"NPTL"), Cpu::CHUNK, &s.cpu),
         );
         f(
-            *b"NPZ8",
+            scoped(prefix, *b"NPZ8"),
             Z80::CHUNK,
-            scalar_hash(*b"NPZ8", Z80::CHUNK, &s.sound),
+            scalar_hash(scoped(prefix, *b"NPZ8"), Z80::CHUNK, &s.sound),
         );
         f(
-            T6w28::PATH,
+            scoped(prefix, T6w28::PATH),
             T6w28::CHUNK,
-            scalar_hash(T6w28::PATH, T6w28::CHUNK, &s.psg),
+            scalar_hash(scoped(prefix, T6w28::PATH), T6w28::CHUNK, &s.psg),
         );
         f(
-            NgpMixer::PATH,
+            scoped(prefix, NgpMixer::PATH),
             NgpMixer::CHUNK,
-            scalar_hash(NgpMixer::PATH, NgpMixer::CHUNK, &s.mixer),
+            scalar_hash(scoped(prefix, NgpMixer::PATH), NgpMixer::CHUNK, &s.mixer),
         );
         f(
-            FLASH_PATH,
+            scoped(prefix, FLASH_PATH),
             Flash::CHUNK,
-            scalar_hash(FLASH_PATH, Flash::CHUNK, &s.flash),
+            scalar_hash(scoped(prefix, FLASH_PATH), Flash::CHUNK, &s.flash),
         );
         f(
-            OFF_PATH,
+            scoped(prefix, OFF_PATH),
             Off::CHUNK,
-            scalar_hash(OFF_PATH, Off::CHUNK, &s.off),
+            scalar_hash(scoped(prefix, OFF_PATH), Off::CHUNK, &s.off),
         );
         f(
-            Hle::PATH,
+            scoped(prefix, Hle::PATH),
             Hle::CHUNK,
-            scalar_hash(Hle::PATH, Hle::CHUNK, &s.hle),
+            scalar_hash(scoped(prefix, Hle::PATH), Hle::CHUNK, &s.hle),
         );
     }
-    fn validate(s: &Scalars, c: &Config) -> Result<(), StateError> {
+    pub(super) fn validate_seat(s: &Scalars, c: &SeatConfig) -> Result<(), StateError> {
         Rtc::validate(&s.rtc, &())?;
         Off::validate(&s.off, &())?;
         Hle::validate(&s.hle, &())?;
@@ -244,8 +290,12 @@ impl Stateful for Machine {
         }
         Ok(())
     }
-    fn validate_cut(s: &Scalars, c: &Config, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, c)?;
+    pub(super) fn validate_seat_cut(
+        s: &Scalars,
+        c: &SeatConfig,
+        cut: Time,
+    ) -> Result<(), StateError> {
+        Self::validate_seat(s, c)?;
         let b = &s.board;
         let t = cut.edge;
         s.flash.check(&c.profile, Some(t))?;
@@ -297,8 +347,18 @@ fn upgrade_rtc(prior: Prior<'_>, rtc: &mut Rtc) -> Result<(), Error> {
 
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
+        Self::visit_seat(s, b'N', v)
+    }
+}
+
+impl Machine {
+    pub(super) fn visit_seat<V: Visitor>(
+        s: &mut Scalars,
+        prefix: u8,
+        v: &mut V,
+    ) -> Result<(), Error> {
         v.instance(
-            PATH,
+            scoped(prefix, PATH),
             &Schema {
                 tag: Self::CHUNK,
                 version: Self::VERSION,
@@ -307,7 +367,7 @@ impl FileMachine for Machine {
             &mut s.board,
         )?;
         v.instance(
-            *b"NPMC",
+            scoped(prefix, *b"NPMC"),
             &Schema {
                 tag: Mcu::CHUNK,
                 version: Mcu::VERSION,
@@ -316,7 +376,7 @@ impl FileMachine for Machine {
             &mut s.mcu,
         )?;
         v.instance(
-            *b"NPRT",
+            scoped(prefix, *b"NPRT"),
             &Schema {
                 tag: Rtc::CHUNK,
                 version: Rtc::VERSION,
@@ -324,10 +384,10 @@ impl FileMachine for Machine {
             },
             &mut s.rtc,
         )?;
-        s.cpu.visit_file(*b"NPTL", v)?;
-        s.sound.visit_file(*b"NPZ8", v)?;
+        s.cpu.visit_file(scoped(prefix, *b"NPTL"), v)?;
+        s.sound.visit_file(scoped(prefix, *b"NPZ8"), v)?;
         v.instance(
-            T6w28::PATH,
+            scoped(prefix, T6w28::PATH),
             &Schema {
                 tag: T6w28::CHUNK,
                 version: T6w28::VERSION,
@@ -336,7 +396,7 @@ impl FileMachine for Machine {
             &mut s.psg,
         )?;
         v.instance(
-            NgpMixer::PATH,
+            scoped(prefix, NgpMixer::PATH),
             &Schema {
                 tag: NgpMixer::CHUNK,
                 version: NgpMixer::VERSION,
@@ -345,7 +405,7 @@ impl FileMachine for Machine {
             &mut s.mixer,
         )?;
         v.instance(
-            FLASH_PATH,
+            scoped(prefix, FLASH_PATH),
             &Schema {
                 tag: Flash::CHUNK,
                 version: Flash::VERSION,
@@ -354,7 +414,7 @@ impl FileMachine for Machine {
             &mut s.flash,
         )?;
         v.instance(
-            OFF_PATH,
+            scoped(prefix, OFF_PATH),
             &Schema {
                 tag: Off::CHUNK,
                 version: Off::VERSION,
@@ -363,7 +423,7 @@ impl FileMachine for Machine {
             &mut s.off,
         )?;
         v.instance(
-            Hle::PATH,
+            scoped(prefix, Hle::PATH),
             &Schema {
                 tag: Hle::CHUNK,
                 version: Hle::VERSION,

@@ -809,6 +809,22 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
 }
 
 #[test]
+fn ngp_pair_identity() {
+    use top_core::ngp::pair::{Cable, NgpPair, NgpPairMachine};
+    use top_state::Stateful;
+
+    assert_eq!(NgpPair::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
+    assert_eq!(
+        (
+            NgpPairMachine::CHUNK,
+            NgpPairMachine::VERSION,
+            top_state::file::layout::<Cable>()
+        ),
+        (*b"NGPR", 1, 0x99ca_2508_1e0c_fbf5)
+    );
+}
+
+#[test]
 fn ngp_board_identity() {
     use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp, NgpExt, NgpStateExt};
     use top_state::Stateful;

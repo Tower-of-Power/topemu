@@ -518,6 +518,7 @@ mod hle;
 mod inspect;
 mod link;
 mod mutation;
+pub mod pair;
 mod session;
 mod sound;
 mod state;
@@ -1532,25 +1533,9 @@ impl NgpExt for System<Ngp> {
     }
 
     fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
-        if !Grid.is_live(at) || at.edge == u64::MAX || matches!(input, Input::Pad(128..)) {
-            return Err(SubmitError::Invalid);
-        }
-        if at.edge < self.cut().edge {
-            return Err(SubmitError::Past);
-        }
-        self.access(&KEY).admit_with(
-            |_| SubmitError::Invalid,
-            |m| {
-                let queue = &mut m.board.events;
-                if queue[CAPACITY - 1].is_some() {
-                    return Err(SubmitError::Full);
-                }
-                let index = queue.partition_point(|e| e.is_some_and(|e| e.at <= at.edge));
-                queue[index..].rotate_right(1);
-                queue[index] = Some(board::Change::new(at.edge, input));
-                Ok(())
-            },
-        )
+        let cut = self.cut();
+        self.access(&KEY)
+            .admit_with(|_| SubmitError::Invalid, |m| m.submit(cut, at, input))
     }
 
     fn run_ngp_with_audio<X: Exec>(
@@ -1595,14 +1580,7 @@ impl NgpExt for System<Ngp> {
     }
 
     fn ngp_field_end(&self) -> Time {
-        let cut = self.cut().edge;
-        let entry = self.machine().entry_tick();
-        let terminal = u64::from(self.machine().board.kge.raster_view().terminal);
-        Time::ngp(if entry > cut {
-            entry
-        } else {
-            entry + (terminal + 1) * LINE_TICKS
-        })
+        self.machine().field_end(self.cut().edge)
     }
 
     fn ngp_field_aligned(&self) -> bool {
@@ -1644,9 +1622,14 @@ impl NgpExt for System<Ngp> {
     }
 
     fn ngp_xrgb8888(&self, out: &mut [u32]) {
-        let sys = self.machine();
-        let kind = sys.config.model.kind();
-        for (word, &pixel) in out.iter_mut().zip(sys.frame.pixels()) {
+        self.machine().xrgb8888(out);
+    }
+}
+
+impl Machine {
+    fn xrgb8888(&self, out: &mut [u32]) {
+        let kind = self.config.model.kind();
+        for (word, &pixel) in out.iter_mut().zip(self.frame.pixels()) {
             let [r, g, b] = top_k2ge::rgb8(kind, pixel);
             *word = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
         }
@@ -1719,6 +1702,23 @@ impl Composition for Ngp {
 }
 
 impl Machine {
+    fn submit(&mut self, cut: Time, at: Time, input: Input) -> Result<(), SubmitError> {
+        if !Grid.is_live(at) || at.edge == u64::MAX || matches!(input, Input::Pad(128..)) {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < cut.edge {
+            return Err(SubmitError::Past);
+        }
+        let queue = &mut self.board.events;
+        if queue[CAPACITY - 1].is_some() {
+            return Err(SubmitError::Full);
+        }
+        let index = queue.partition_point(|e| e.is_some_and(|e| e.at <= at.edge));
+        queue[index..].rotate_right(1);
+        queue[index] = Some(board::Change::new(at.edge, input));
+        Ok(())
+    }
+
     /// See [`NgpExt::ngp_console_profile`].
     fn console_profile(&self, at: u64) -> ConsoleProfile {
         ConsoleProfile {
@@ -1744,6 +1744,16 @@ impl Machine {
             [base[0].as_deref(), base[1].as_deref()],
             current,
         ))
+    }
+
+    fn field_end(&self, cut: u64) -> Time {
+        let entry = self.entry_tick();
+        let terminal = u64::from(self.board.kge.raster_view().terminal);
+        Time::ngp(if entry > cut {
+            entry
+        } else {
+            entry + (terminal + 1) * LINE_TICKS
+        })
     }
 
     /// The tick of the next entry into line 152 at or after the cut. It equals
@@ -1782,16 +1792,19 @@ impl Machine {
             self.step::<X, P>(exec, at)
                 .map_err(|reason| (Time::ngp(at), RunFault::UnknownHardware(reason)))?;
         }
-        let hooks = exec.policy().hooks();
+        self.finish_cut(exec.target(), exec.policy().hooks());
+        Ok(())
+    }
+
+    fn finish_cut(&mut self, target: u64, hooks: impl Hooks) {
         {
             let _scope = hooks.scope(Stage::NgpMcu);
             hooks.work(Stage::NgpMcu, 1);
             self.mcu
-                .advance_link(exec.target().saturating_sub(1), self.link.as_deref_mut());
+                .advance_link(target.saturating_sub(1), self.link.as_deref_mut());
         }
         // `[0, T)` holds exactly `ceil(T / 256)` pairs. A deadline at `T` stays pending.
-        self.audio.advance(exec.target(), hooks);
-        Ok(())
+        self.audio.advance(target, hooks);
     }
 
     fn next(&self) -> u64 {

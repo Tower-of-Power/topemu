@@ -807,9 +807,18 @@ impl Mcu {
         link.wire.poll = None;
         if !self.gated {
             self.serial[0].start(Some(link));
-            if !rts_high {
-                self.serial[0].begin_receive(link);
+            if !link.paired && !rts_high {
+                self.serial[0].begin_receive(link, None);
             }
+        }
+    }
+
+    /// A physical start is lost if the receiver is busy, disabled or gated.
+    /// RTS inhibits flow-controlled transmitters, never the receive shifter.
+    pub(super) fn cable_start(&mut self, at: u64, link: &mut Link, byte: u8) {
+        self.advance_link(at, Some(link));
+        if !self.gated {
+            self.serial[0].begin_receive(link, Some(byte));
         }
     }
 
