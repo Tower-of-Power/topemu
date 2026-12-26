@@ -308,17 +308,29 @@ const fn mvi_at(ptr: u16, dst: u16) -> u16 {
     0x0280 | ((ptr & 7) << 3) | (dst & 7)
 }
 
+fn jlp_test_cartridge(mode: JlpMode, flash_sectors: u16) -> Cartridge {
+    let map = MapDescription {
+        rom: vec![RomSegment {
+            image_offset: 0,
+            start: 0x8040,
+            end: 0x8041,
+            width: Width::Sixteen,
+            page: None,
+        }],
+        ram: alloc::vec::Vec::new(),
+        features: Features {
+            jlp: JlpConfig {
+                mode,
+                flash_sectors,
+            },
+            ..Features::default()
+        },
+    };
+    Cartridge::new(map, vec![0x55aa, 0xaa55].into_boxed_slice()).unwrap()
+}
+
 #[test]
-fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
-    // Program executed from Executive ROM ($1000) using SDBD + indirect R1/R4:
-    // 1. Store 0x1234 into JLP RAM at $8040 and 0xABCD at $8041.
-    // 2. Multiply (-7) * 100 via MPYSS ($9F80/$9F81) -> R2 = lo (-700 = 0xFD44), R3 = hi (0xFFFF).
-    // 3. Feed 0x1234 into CRC-16 ($9FFD = 0xFFFF, $9FFC = 0x1234) -> store result in $0200.
-    // 4. Read PRNG ($9FFE) twice -> store first in $0201, second in $0202.
-    // 5. Copy 96 words from JLP RAM $8040 to flash row 0 ($8025=$8040, $8026=0, $802D=$C0DE).
-    // 6. Overwrite JLP RAM $8040 with 0x0000, read flash row 0 back into $8040 ($802E=$DEC0),
-    //    and load restored $8040 into R5.
-    // 7. Halt.
+fn cp1610_exercises_jlp_ram_accelerators_crc_prng_and_flash_poll() {
     let mut program = alloc::vec::Vec::new();
     // Write JLP RAM $8040 = 0x1234, $8041 = 0xABCD via auto-inc R4.
     sdbd_mvii(&mut program, 4, jlp::RAM_START);
@@ -346,7 +358,7 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     program.push(mvo_at(0, 1));
     sdbd_mvii(&mut program, 1, jlp::REG_CRC_ACCUM);
     program.push(mvi_at(1, 0));
-    program.extend([0x0240, 0x0200]); // MVO R0, $0200
+    program.extend([0x0240, 0x0200]);
 
     // PRNG: read $9FFE twice into $0201 and $0202.
     sdbd_mvii(&mut program, 1, jlp::REG_RNG);
@@ -355,7 +367,7 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     program.push(mvi_at(1, 0));
     program.extend([0x0240, 0x0202]);
 
-    // Flash write row 0 from JLP RAM $8040, followed by IntyBASIC's `ADD@ R1, PC` poll loop.
+    // Flash write row 0 from JLP RAM $8040, followed by IntyBASIC's `ADD@ R1, PC` poll.
     sdbd_mvii(&mut program, 1, jlp::REG_FLASH_RAM_ADDR);
     sdbd_mvii(&mut program, 0, jlp::RAM_START);
     program.push(mvo_at(0, 1));
@@ -367,7 +379,7 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     program.push(mvo_at(0, 1));
     program.push(0x02cf); // ADD@ R1, PC (polls $802D: 0 falls through, -1 loops)
 
-    // Clobber $8040 = 0x0000, read flash row 0 back into $8040 with `ADD@ R1, PC` poll, load -> R5.
+    // Clobber $8040 = 0x0000, read flash row 0 back into $8040 with `ADD@ R1, PC` poll.
     sdbd_mvii(&mut program, 1, jlp::RAM_START);
     sdbd_mvii(&mut program, 0, 0x0000);
     program.push(mvo_at(0, 1));
@@ -379,26 +391,7 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     program.push(mvi_at(1, 5));
     program.push(0x0000); // HLT
 
-    let jlp_cfg = JlpConfig {
-        mode: JlpMode::SwitchableOn,
-        flash_sectors: 2,
-    };
-    let map = MapDescription {
-        rom: vec![RomSegment {
-            image_offset: 0,
-            start: 0x8040,
-            end: 0x8041,
-            width: Width::Sixteen,
-            page: None,
-        }],
-        ram: alloc::vec::Vec::new(),
-        features: Features {
-            jlp: jlp_cfg,
-            ..Features::default()
-        },
-    };
-    let image: Box<[u16]> = vec![0x55aa, 0xaa55].into_boxed_slice();
-    let cartridge = Cartridge::new(map, image).unwrap();
+    let cartridge = jlp_test_cartridge(JlpMode::SwitchableOn, 2);
     assert_eq!(cartridge.flash_bytes(), 2 * jlp::FLASH_SECTOR_BYTES);
     assert!(cartridge.flash().unwrap().iter().all(|&b| b == 0xff));
 
@@ -411,9 +404,7 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     }
     assert!(machine.cpu().halted());
     let r = machine.cpu().registers().r;
-    assert_eq!(r[2], 0xfd44);
-    assert_eq!(r[3], 0xffff);
-    assert_eq!(r[5], 0x1234);
+    assert_eq!([r[2], r[3], r[5]], [0xfd44, 0xffff, 0x1234]);
     assert_eq!(
         machine.board().ram().read_system(0),
         jlp::crc16_step(0xffff, 0x1234)
@@ -426,12 +417,21 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     assert_eq!(machine.board().peek(jlp::REG_RNG), peeked);
     assert_ne!(peeked, rng2);
 
-    // Flash row 0 holds 0x1234, 0xABCD big-endian.
     let flash = machine.board().cartridge().unwrap().flash().unwrap();
     assert_eq!(&flash[0..4], &[0x12, 0x34, 0xab, 0xcd]);
+}
 
-    // Switching JLP RAM off via $8034 exposes underlying cartridge ROM at $8040.
+#[test]
+fn jlp_switchable_rom_flash_and_reset_semantics() {
+    let cartridge = jlp_test_cartridge(JlpMode::SwitchableOn, 2);
+    let mut machine = Machine::power_on(PROFILE, firmware(&[0x0000]), Some(cartridge)).unwrap();
     let cart = machine.board_mut().cartridge_mut().unwrap();
+
+    // Write row 0 = 0x1234, then switch JLP RAM off via $8034 to expose underlying ROM.
+    cart.write(jlp::RAM_START, 0x1234);
+    cart.write(jlp::REG_FLASH_RAM_ADDR, jlp::RAM_START);
+    cart.write(jlp::REG_FLASH_ROW, 0);
+    cart.write(jlp::REG_FLASH_WRITE, jlp::MAGIC_FLASH_WRITE);
     cart.write(jlp::REG_RAM_DISABLE, jlp::MAGIC_RAM_DISABLE);
     assert_eq!(cart.read(0x8040), Some(0x55aa));
     assert_eq!(cart.read(0x8041), Some(0xaa55));
@@ -439,8 +439,6 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     // Flash programming without erase applies bitwise AND; sector erase restores 0xFFFF.
     cart.write(jlp::REG_RAM_ENABLE, jlp::MAGIC_RAM_ENABLE);
     cart.write(jlp::RAM_START, 0x0ff0);
-    cart.write(jlp::REG_FLASH_RAM_ADDR, jlp::RAM_START);
-    cart.write(jlp::REG_FLASH_ROW, 0);
     cart.write(jlp::REG_FLASH_WRITE, jlp::MAGIC_FLASH_WRITE);
     assert_eq!(&cart.flash().unwrap()[0..2], &[0x02, 0x30]);
 
@@ -452,14 +450,15 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
             .all(|&b| b == 0xff)
     );
 
-    // Re-write row 0, then verify soft reset resets JLP registers while keeping flash.
+    // Re-write row 0, mutate CRC, disable RAM, then soft-reset.
     cart.write(jlp::RAM_START, 0x7788);
     cart.write(jlp::REG_FLASH_ROW, 0);
     cart.write(jlp::REG_FLASH_WRITE, jlp::MAGIC_FLASH_WRITE);
+    cart.write(jlp::REG_CRC_ACCUM, 0xbeef);
     cart.write(jlp::REG_RAM_DISABLE, jlp::MAGIC_RAM_DISABLE);
     assert_eq!(cart.read(0x8040), Some(0x55aa));
     machine.reset();
-    // Soft reset restores SwitchableOn RAM enable and clears CRC while preserving flash.
+    // Soft reset restores SwitchableOn RAM enable and clears CRC while preserving RAM & flash.
     assert_eq!(machine.board().peek(jlp::REG_CRC_ACCUM), 0);
     assert_eq!(machine.board().peek(0x8040), 0x7788);
     assert_eq!(
