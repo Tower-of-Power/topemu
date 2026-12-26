@@ -3,6 +3,7 @@
 
 - Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation.
   Amended 2026-12-24 in §2.5 by [ADR-0070](0070-save-media.md)
+  and in §2.3 on 2026-12-26 by [ADR-0076](0076-execution-profiles-and-downgrade.md).
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: the registration lists in the pull requests #3772 (Game.com) and
