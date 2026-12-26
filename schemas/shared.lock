@@ -108,5 +108,7 @@
 51534e44 1 cfb50bf672f013b1
 # Microwire 93C46.
 45393343 1 7c3e4344c7b25fcc
+# NEC V60 / V70 registers, operand sequencer and pending bus transfer.
+56363020 1 65387bb374abd995
 # PowerPC 603 soft reset input and pending edge (#3125).
 50363033 3 f3bb005d99934b77
