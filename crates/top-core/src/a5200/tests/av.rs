@@ -785,6 +785,9 @@ fn text_raster(instruction: u8, midline: bool) -> System<A5200> {
         }
         m.bus_write(0xd404, 1);
         m.bus_write(0xd40e, 0x80);
+        // M0PL powers on with all four bits set. Clear it before the first
+        // visible line so only collisions from this fixture count.
+        m.bus_write(0xc01e, 0); // HITCLR
         // Overlap P0 and M0 after the first odd line supplies their images.
         m.bus_write(0xc000, 88);
         m.bus_write(0xc004, 88);
