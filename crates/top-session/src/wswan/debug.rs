@@ -24,12 +24,11 @@ use top_host_api::{
     AddressSpace, BeamPosition, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe,
     Register, RegisterFlag, Rule, RuleId, SourceId, StepUnit, Time, WSWAN_BUS, WSWAN_CART_EEPROM,
     WSWAN_CPU, WSWAN_EEPROM, WSWAN_MAP_CELLS, WSWAN_PALETTES, WSWAN_PORT_COUNT, WSWAN_PORTS,
-    WSWAN_RAM, WSWAN_ROM, WSWAN_SAVE, WSWAN_SPRITES, WSWAN_TILE_PIXELS, WSWAN_WAVE_STEPS,
-    WswanCartridgeView, WswanCpuView, WswanDmaView, WswanEepromView, WswanIrqView,
-    WswanMapCellView, WswanMapperKind, WswanMapsView, WswanModel, WswanPalettesView, WswanProbeExt,
-    WswanScreenView, WswanSerialView, WswanSoundChannelView, WswanSoundView, WswanSpriteEntryView,
-    WswanSpritesView, WswanSystemView, WswanTilesView, WswanTimerView, WswanVideoMode,
-    WswanWindowView, wswan_physical_address,
+    WSWAN_RAM, WSWAN_ROM, WSWAN_SAVE, WSWAN_SPRITES, WSWAN_TILE_PIXELS, WswanCartridgeView,
+    WswanCpuView, WswanDmaView, WswanEepromView, WswanIrqView, WswanMapCellView, WswanMapperKind,
+    WswanMapsView, WswanModel, WswanPalettesView, WswanProbeExt, WswanScreenView, WswanSerialView,
+    WswanSoundChannelView, WswanSoundView, WswanSpriteEntryView, WswanSpritesView, WswanSystemView,
+    WswanTilesView, WswanTimerView, WswanVideoMode, WswanWindowView, wswan_physical_address,
 };
 
 use super::WswanSession;
@@ -704,12 +703,16 @@ impl Probe for WswanSession {
         if u64::from(pc) >= BUS_BYTES {
             return Err(DebugError::InvalidTarget);
         }
-        let board = &self.system.machine().board;
+        let machine = self.system.machine();
+        let board = &machine.board;
+        let cs_base = u32::from(machine.cpu.regs.seg(Seg::Cs)) << 4;
         let mut cursor = pc;
-        let mut out = Vec::with_capacity(rows);
+        let mut out = Vec::with_capacity(rows.min(1024));
         for _ in 0..rows {
             let base = cursor;
-            let ip = u16::try_from(base & 0xFFFF).unwrap_or(0);
+            let rel = base.wrapping_sub(cs_base) & map::ADDRESS_MASK;
+            let ip =
+                u16::try_from(rel).unwrap_or_else(|_| u16::try_from(base & 0xFFFF).unwrap_or(0));
             let insn = disasm::decode(ip, |offset| {
                 let delta = u32::from(offset.wrapping_sub(ip));
                 board.peek_memory((base.wrapping_add(delta)) & map::ADDRESS_MASK)

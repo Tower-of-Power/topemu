@@ -534,7 +534,7 @@ pub struct WswanMapsView {
 #[allow(clippy::struct_excessive_bools)] // Independent sprite attribute bits.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WswanSpriteEntryView {
-    /// Table slot index (`0..128`).
+    /// Scan-order slot index (`0..128`), starting from the first sprite.
     pub index: u8,
     pub raw_attributes: u16,
     /// Tile index (`0..511`; sprites always use bank 0).
@@ -588,20 +588,22 @@ pub trait WswanProbeExt: Probe {
     fn wswan_system(&self) -> Result<WswanSystemView, DebugError>;
 
     /// Sound generator channels, decoded wave tables, sweep, noise, Hyper
-    /// Voice and mixer state at the current cut, read without side effects.
+    /// Voice and mixer state, read directly from the sound unit without
+    /// running pending catch-up clocks.
     ///
     /// # Errors
     /// Returns `Unavailable` when the session has no sound unit to inspect.
     fn wswan_sound(&self) -> Result<WswanSoundView, DebugError>;
 
     /// Shade table, monochrome palettes, colour palette RAM and resolved
-    /// 12-bit `0x0RGB` palette entries at the current cut.
+    /// 12-bit `0x0RGB` palette entries from the live display registers and
+    /// video mode.
     ///
     /// # Errors
     /// Returns `Unavailable` when the session has no display unit to inspect.
     fn wswan_palettes(&self) -> Result<WswanPalettesView, DebugError>;
 
-    /// Decoded 8x8 tile patterns for the active video mode (`512` tiles in
+    /// Decoded 8x8 tile patterns for the live video mode (`512` tiles in
     /// monochrome mode, `1024` tiles in colour modes).
     ///
     /// # Errors
@@ -609,7 +611,7 @@ pub trait WswanProbeExt: Probe {
     fn wswan_tiles(&self) -> Result<WswanTilesView, DebugError>;
 
     /// Screen 1 and Screen 2 tile maps, scroll offsets and Screen 2 window
-    /// state at the current cut.
+    /// state from the live display registers and internal RAM.
     ///
     /// # Errors
     /// Returns `Unavailable` when the session has no display unit to inspect.

@@ -1659,23 +1659,25 @@ fn pure_inspection_getters_do_not_mutate_units() {
     controller.write_base(0x28);
     controller.write_enable(irq::Source::SerialReceive.mask());
     controller.set_level(irq::Source::SerialReceive, true);
+    let irq_before = controller;
     assert_eq!(controller.base(), 0x28);
     assert_eq!(controller.levels(), irq::Source::SerialReceive.mask());
+    assert_eq!(controller, irq_before);
 
     let mut port = serial::Port::default();
     port.write_control(0xC0);
     port.receive(0xA5);
+    let serial_before = port;
     assert_eq!(port.control(), 0xC0);
     assert_eq!(port.receive_buffer(), 0xA5);
     assert!(port.status().receive_ready());
-    // Peeking receive_buffer does not clear receive_ready.
-    assert_eq!(port.receive_buffer(), 0xA5);
-    assert!(port.status().receive_ready());
+    assert_eq!(port, serial_before);
 
     let mut clock = rtc::Interface::new(Some(rtc::new_clock()));
     clock.write_command(0x15, 0);
+    let rtc_before = clock;
     assert!(clock.busy());
     assert_eq!(clock.peek_status(), 0x15);
     assert_eq!(clock.peek_data(), 0);
-    assert!(clock.busy());
+    assert_eq!(clock, rtc_before);
 }

@@ -81,4 +81,55 @@ mod tests {
         assert_eq!(colour.board.peek_port(0x54), 0x00);
         assert_eq!(colour.board.peek_port(0xCA), 0x00);
     }
+
+    #[test]
+    fn peek_port_matches_port_in_on_quiescent_board() {
+        for colour_mode in [false, true] {
+            let mut machine = sample_machine(
+                Model::Sphinx,
+                Mapper::Bandai2003,
+                SaveType::Ram { bytes: 0x8000 },
+            );
+            if colour_mode {
+                machine
+                    .board
+                    .port_out(u16::from(port::SYSTEM_CONTROL_2), 0x80, 0);
+            }
+            for port_index in 0..=u8::MAX {
+                let port_number = u16::from(port_index);
+                let peeked = machine.board.peek_port(port_number);
+                let read = machine.board.port_in(port_number, 0);
+                assert_eq!(
+                    peeked, read,
+                    "port 0x{port_index:02X} diverged (colour={colour_mode})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn peek_leaves_flash_and_pending_sound_catchup_untouched() {
+        let mut rom = vec![0xFFu8; top_wswan::flash::BYTES];
+        rom[0] = 0x5A;
+        let mut cartridge = Cartridge::new(Box::from(rom), Mapper::Bandai2003, SaveType::None);
+        assert!(cartridge.fit_flash(top_wswan::flash::DEVELOPMENT_PROTECTION));
+        let mut machine = Machine::new(Model::Sphinx, cartridge, None);
+        // Enable ROM/flash in save window and start a flash byte program.
+        machine
+            .board
+            .port_out(u16::from(port::CART_FLASH_ENABLE), 1, 0);
+        machine.board.port_out(u16::from(port::CART_BANK_RAM), 0, 0);
+        machine.board.write(0x1_0AAA, 0xAA, 0);
+        machine.board.write(0x1_0555, 0x55, 0);
+        machine.board.write(0x1_0AAA, 0xA0, 0);
+        machine.board.write(0x1_0000, 0x12, 0);
+        // Advance 10 clocks so sound catch-up is pending without completing program.
+        machine.board.advance(10);
+
+        let before = machine.scalars();
+        assert_eq!(machine.board.peek_memory(0x1_0000), 0x5A);
+        let _ = machine.board.peek_port(u16::from(port::SOUND_NOISE_VALUE));
+        let _ = machine.board.peek_port(u16::from(port::SOUND_OUTPUT_SUM));
+        assert_eq!(machine.scalars(), before);
+    }
 }

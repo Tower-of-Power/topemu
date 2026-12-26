@@ -407,6 +407,8 @@ impl Cartridge {
     }
 
     /// Byte of the ROM windows (`0x20000-0xFFFFF`) without side effects.
+    /// On a flash development cartridge this reads the underlying flash
+    /// array directly rather than toggling status or product-ID latches.
     #[must_use]
     pub fn peek_rom(&self, address: u32) -> Option<u8> {
         self.registers
@@ -416,6 +418,8 @@ impl Cartridge {
     }
 
     /// Byte of the save RAM window (`0x10000-0x1FFFF`) without side effects.
+    /// When ROM/flash is mapped into the save window, this reads the
+    /// underlying flash array directly without toggling status bits.
     #[must_use]
     pub fn peek_save(&self, address: u32) -> Option<u8> {
         if self.registers.rom_in_save_window {
