@@ -1601,6 +1601,36 @@ pub(crate) fn sees_picture(seen: &[Declared]) -> bool {
         .any(|device| device.controls.is_some_and(has_light_probe))
 }
 
+fn filter_host_controls(
+    set: &BTreeSet<Control>,
+    typing_active: bool,
+    picking: PickingSlots,
+) -> BTreeSet<Control> {
+    set.iter()
+        .copied()
+        .filter(|control| {
+            !(typing_active && control.is_key()
+                || control.slot().is_some_and(|slot| picking.contains(slot)))
+        })
+        .collect()
+}
+
+fn zero_picking_axes(
+    mut sticks: Sticks,
+    mut triggers: Triggers,
+    picking: PickingSlots,
+) -> (Sticks, Triggers) {
+    if !picking.is_empty() {
+        for slot in 0..PADS {
+            if picking.contains(u8::try_from(slot).unwrap_or(u8::MAX)) {
+                sticks[slot] = [0; 4];
+                triggers[slot] = [0; 2];
+            }
+        }
+    }
+    (sticks, triggers)
+}
+
 impl Input {
     /// The session's declared devices before the next sample.
     pub(crate) fn observe_declared(&mut self, seen: &[Declared]) {
@@ -1690,31 +1720,14 @@ impl Input {
             .picking_controllers(&self.pressed, typing_active);
         let (filtered_pressed, filtered_edges);
         let (pressed, edges) = if typing_active || !picking.is_empty() {
-            let keep = |set: &BTreeSet<Control>| -> BTreeSet<Control> {
-                set.iter()
-                    .copied()
-                    .filter(|control| {
-                        !(typing_active && control.is_key())
-                            && !control.slot().is_some_and(|slot| picking.contains(slot))
-                    })
-                    .collect()
-            };
-            filtered_pressed = keep(&self.pressed);
-            filtered_edges = keep(edges);
+            filtered_pressed = filter_host_controls(&self.pressed, typing_active, picking);
+            filtered_edges = filter_host_controls(edges, typing_active, picking);
             (&filtered_pressed, &filtered_edges)
         } else {
             (&self.pressed, edges)
         };
-        let mut sticks = self.provider.sticks();
-        let mut triggers = self.provider.triggers();
-        if !picking.is_empty() {
-            for slot in 0..PADS {
-                if picking.contains(u8::try_from(slot).unwrap_or(u8::MAX)) {
-                    sticks[slot] = [0; 4];
-                    triggers[slot] = [0; 2];
-                }
-            }
-        }
+        let (sticks, triggers) =
+            zero_picking_axes(self.provider.sticks(), self.provider.triggers(), picking);
         let host = Host {
             pressed,
             edges,

@@ -1033,7 +1033,7 @@ fn key_picker_navigates_with_dpad_and_left_stick_and_keeps_controller_neutral() 
     assert!(!active[0].pressed);
     // Picking controller stayed completely neutral for the guest (zero actions, stick, trigger).
     assert!(rig.machine.rest.iter().all(|event| match event {
-        HostEventKind::Device { input, .. } => input.actions == 0 && input.axes == [0; 4],
+        HostEventKind::Device { input, .. } => input.actions == 0 && input.axes == [0; 8],
         _ => true,
     }));
 
@@ -1046,7 +1046,7 @@ fn key_picker_navigates_with_dpad_and_left_stick_and_keeps_controller_neutral() 
     assert!(rig.input.key_pickers().iter().next().unwrap().pressed);
     // South did NOT fire the guest's Fire action while picking.
     assert!(rig.machine.rest.iter().all(|event| match event {
-        HostEventKind::Device { input, .. } => input.actions == 0 && input.axes == [0; 4],
+        HostEventKind::Device { input, .. } => input.actions == 0 && input.axes == [0; 8],
         _ => true,
     }));
 
@@ -1097,7 +1097,7 @@ fn two_controllers_pick_at_once_while_neutral_for_guest_and_other_player_plays()
     // Port 0 is neutral; Port 1 received Fire and stick right.
     assert!(rig.machine.rest.iter().all(|event| match event {
         HostEventKind::Device { path, input } if *path == PORT => {
-            input.actions == 0 && input.axes == [0; 4]
+            input.actions == 0 && input.axes == [0; 8]
         }
         _ => true,
     }));
@@ -1141,7 +1141,7 @@ fn two_controllers_pick_at_once_while_neutral_for_guest_and_other_player_plays()
     assert!(rig.machine.rest.iter().any(|event| matches!(
         event,
         HostEventKind::Device { path, input }
-            if *path == SECOND && input.actions == 0 && input.axes == [0; 4]
+            if *path == SECOND && input.actions == 0 && input.axes == [0; 8]
     )));
 
     // Release both pickers.

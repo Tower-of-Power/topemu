@@ -191,8 +191,7 @@ fn move_selection(caps: &[QuickCap], index: usize, dir: PickerDir) -> usize {
         PickerDir::Left => caps
             .iter()
             .enumerate()
-            .filter(|(_, cap)| cap.row == from.row && cap.column < from.column)
-            .next_back()
+            .rfind(|(_, cap)| cap.row == from.row && cap.column < from.column)
             .map(|(i, _)| i),
         PickerDir::Right => caps
             .iter()
@@ -201,8 +200,7 @@ fn move_selection(caps: &[QuickCap], index: usize, dir: PickerDir) -> usize {
             .map(|(i, _)| i),
         PickerDir::Up => caps
             .iter()
-            .filter(|cap| cap.row < from.row)
-            .next_back()
+            .rfind(|cap| cap.row < from.row)
             .map(|cap| cap.row)
             .and_then(|target_row| {
                 caps.iter()
@@ -813,7 +811,7 @@ fn columns(devices: &[(&'static DeviceKeys, u8)]) -> Vec<[bool; 2]> {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
-    pub(super) devices: Vec<Device>,
+    devices: Vec<Device>,
 }
 
 impl State {
