@@ -178,5 +178,5 @@ pub use top_psx::{
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";
-/// First behaviour profile of the console (ADR-0053 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Epoch 2 times GPU drawing and channel 2 writes (ADR-0003 §6.3, note 9).
+pub const BEHAVIOUR_EPOCH: u16 = 2;
