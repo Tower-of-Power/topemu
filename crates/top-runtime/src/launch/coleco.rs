@@ -22,7 +22,7 @@ use top_core::coleco::{BoardChoice, Config, ControllerBay, EepromPart, Expansion
 pub use top_core::coleco::{BoardKind, BoardProfile, Cartridge, CartridgeError, VideoStandard};
 use top_session::{
     ColecoSession,
-    coleco::{ColecoBoot, EEPROM_SAVE},
+    coleco::{COLECO_HAND, COLECO_ROLLER, ColecoBoot, EEPROM_SAVE},
 };
 
 use crate::{
@@ -71,6 +71,15 @@ impl Hardware {
                 Some("24c256") => activision(Some(EepromPart::C24c256)),
                 _ => None,
             },
+        }
+    }
+
+    /// The two declared device IDs for a controls page before power-on.
+    #[must_use]
+    pub const fn ports(self) -> [u32; 2] {
+        match self.controllers {
+            ControllerBay::Roller(_) => [COLECO_ROLLER; 2],
+            ControllerBay::Separate(_) => [COLECO_HAND; 2],
         }
     }
 

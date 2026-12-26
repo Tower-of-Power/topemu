@@ -667,6 +667,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::Atari5200 => crate::launch::a5200::profiles(config, game.unwrap_or(""))
                         .map(|unit| unit as u32)
                         .to_vec(),
+                    System::Coleco => top_runtime::launch::coleco::Hardware::from_options(|name| {
+                        self.port_setting(game, name)
+                    })
+                    .ports()
+                    .to_vec(),
                     System::Jaguar | System::JaguarCd => {
                         crate::launch::jag::ports(config, game.unwrap_or("")).to_vec()
                     }

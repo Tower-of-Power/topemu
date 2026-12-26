@@ -311,7 +311,7 @@ impl Serial {
             && self.ptr < part.capacity()
             && self.base < part.capacity()
             && self.high < part.capacity()
-            && self.high & 0xff == 0
+            && self.high.is_multiple_of(256)
             && (matches!(part, Part::C24c65 | Part::C24c256)
                 || (self.phase != Phase::High && self.after_ack != Phase::High))
             && self.slot < part.grouping()

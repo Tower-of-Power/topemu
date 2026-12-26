@@ -7,7 +7,7 @@ use top_host_api::{
     CoreSession, DevicePath, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, PortSet,
     ResetKind, RunControl, RunOutcome, StateContext, VideoOut, keys::KeySet,
 };
-use top_session::{coleco::COLECO_ROLLER, save_set::DetachReason};
+use top_session::save_set::DetachReason;
 
 use super::*;
 use crate::{
