@@ -5,10 +5,14 @@ use top_state::file::{assert_locked_layout, layout};
 use top_vr4300::cp0::{cause, status};
 use top_vr4300::{Access, Bus, CPU_CHUNK, CPU_VERSION, Cpu, Delay, Exception, Part, Step};
 
+#[path = "parts/blocks.rs"]
+mod blocks;
+
 const CACHED: u64 = 0xffff_ffff_8000_0000;
 const UNCACHED: u64 = 0xffff_ffff_a000_0000;
 
 /// Memory that notes its requests. Each one takes ten clocks.
+#[derive(Clone)]
 struct Ram {
     bytes: Vec<u8>,
     seen: Vec<(Access, u32)>,
