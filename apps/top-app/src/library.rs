@@ -2980,6 +2980,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rar_library_members_reopen_through_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("collection.RAR");
+        fs::write(
+            &path,
+            include_bytes!("../../../crates/top-content/tests/fixtures/rar5.rar"),
+        )
+        .unwrap();
+        let found = scan(&[dir.path().to_owned()], &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.games.len(), 2);
+        for game in &found.games {
+            assert_eq!(game.family, Some(Family::MegaDrive));
+            let (bytes, source) = crate::launch::read(&game.source).unwrap();
+            assert_eq!(source, game.source);
+            assert_eq!(source.path, path);
+            let mark = match source.game_path().to_str().unwrap() {
+                "first.md" => 1,
+                "second.md" => 2,
+                other => panic!("unexpected RAR member {other}"),
+            };
+            assert_eq!(bytes.last(), Some(&mark));
+        }
+    }
+
+    #[test]
     fn solid_archive_rescans_reuse_results_and_keep_member_ids() {
         use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
 

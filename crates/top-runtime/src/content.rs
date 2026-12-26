@@ -465,8 +465,8 @@ fn is_media(path: &Path) -> bool {
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
         "a52", "car", "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "gba",
         "agb", "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue",
-        "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx", "atr", "xfd", "atx",
-        "cas", "xex", "obx", "exe", "com", "col",
+        "chd", "zip", "7z", "rar", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx", "atr", "xfd",
+        "atx", "cas", "xex", "obx", "exe", "com", "col",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

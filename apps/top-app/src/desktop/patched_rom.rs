@@ -119,7 +119,7 @@ fn extension(source: &Source) -> String {
         .filter(|extension| {
             !extension.is_empty()
                 && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                && !matches!(extension.as_str(), "zip" | "7z")
+                && !matches!(extension.as_str(), "zip" | "7z" | "rar")
         })
         .unwrap_or_else(|| "bin".into())
 }
@@ -177,6 +177,7 @@ mod tests {
         for (path, expected) in [
             ("game.SFC", "sfc"),
             ("game.zip", "bin"),
+            ("game.RAR", "bin"),
             ("game", "bin"),
             ("game.a b", "bin"),
         ] {
