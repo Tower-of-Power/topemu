@@ -7,7 +7,7 @@ use top_core::{
     Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, RunFault, System,
     TableKind,
 };
-use top_saturn::profile::Profile;
+use top_saturn::profile::{FirmwareError, Model, Profile};
 use top_smpc::rtc::{Battery, Start};
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, StateError, Stateful, Synced, xxh64};
@@ -46,6 +46,7 @@ pub struct Launch<'a> {
 /// Construction failed before the machine reached its first edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PowerOnError {
+    Firmware(FirmwareError),
     BootRom(BootRomSize),
     /// The save file has another size than the backup memory.
     BackupSize,
@@ -55,6 +56,7 @@ pub enum PowerOnError {
 impl fmt::Display for PowerOnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Firmware(error) => fmt::Display::fmt(error, f),
             Self::BootRom(BootRomSize) => f.write_str("the boot ROM is not an image of 512 KiB"),
             Self::BackupSize => f.write_str("the backup memory has a file of another size"),
             Self::State(error) => write!(f, "the machine cannot start: {error:?}"),
@@ -65,7 +67,33 @@ impl fmt::Display for PowerOnError {
 impl core::error::Error for PowerOnError {}
 
 impl Saturn {
-    /// Powers a console on at tick zero.
+    /// Start a console from a user-supplied boot ROM. The model determines
+    /// both the required firmware and the wiring presented to the chips.
+    ///
+    /// # Errors
+    /// Reports a missing, invalid or incompatible image before allocating
+    /// the machine. Otherwise returns the errors of [`Self::power_on`].
+    pub fn power_on_console(
+        model: Model,
+        boot_rom: Option<&[u8]>,
+        start: Start,
+        backup: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let launch = Launch {
+            profile: model.profile(),
+            boot_rom: model
+                .firmware()
+                .verify(boot_rom)
+                .map_err(PowerOnError::Firmware)?,
+            start,
+            backup,
+        };
+        Self::power_on(launch, instance)
+    }
+
+    /// Power on at tick zero with already identified bytes or a program
+    /// authored for a test. Use [`Self::power_on_console`] for files.
     ///
     /// # Errors
     /// The boot ROM or the save file has the wrong size, or the kernel cannot

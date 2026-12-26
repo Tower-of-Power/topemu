@@ -52,6 +52,7 @@ pub fn registers(regs: &CoreRegs) -> Registers {
         clip_x: regs.read(reg::FB_X_CLIP),
         clip_y: regs.read(reg::FB_Y_CLIP),
         scaler: regs.read(reg::SCALER_CTL),
+        y_coeff: regs.read(reg::Y_COEFF),
     }
 }
 

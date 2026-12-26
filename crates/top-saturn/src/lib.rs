@@ -43,6 +43,11 @@
 //!    address returns, and the extent of each mirror, is U-4801. The one
 //!    rule used here is [`bus::undriven`].
 //! 6. **Access costs.** See [`bus`].
+//! 7. **Boot ROM.** The SMPC area and video standard come from the console.
+//!    Sega boards with Japan or Asia NTSC jumpers take the Japanese ROM,
+//!    the rest take the overseas ROM (single source \[7]). Victor and Hitachi
+//!    have Japanese timing and their own ROMs (consensus \[8]\[9]). Samsung's
+//!    Korean revision is separate (\[9]). See [`profile`] for image selection.
 //!
 //! ## Known unknowns
 //!
@@ -63,11 +68,17 @@
 //!    `src/ss/sh7095.inc`: read for behaviour that the documents leave open.
 //! 6. Sega, *SCU User's Manual*, document ST-097-R5-072694: the buses and the
 //!    memory map.
+//! 7. Mednafen 1.32.1, `src/ss/ss.cpp:1431-1461,1476-1479`, console firmware
+//!    and area checks. The measured hashes are in
+//!    `docs/research/saturn/README.md` §11.
+//! 8. MAME at `043dda967f580d5d926124c2f866b9e5ce46f663`,
+//!    `src/mame/sega/sat_console.cpp:988-1045`, revisions and boards.
+//! 9. Ymir at `e12c8689a1fb8d85d679315abc815a6add9fd310`,
+//!    `libs/ymir-core/src/ymir/db/ipl_db.cpp:9-18`, licensee revisions.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
-#[cfg(test)]
 extern crate alloc;
 
 pub mod backup;

@@ -563,31 +563,35 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         exec: &mut Execution<'_, X>,
         from: u64,
     ) {
-        use super::map::CartridgeSlot;
+        use super::{CartridgeSchedule, map::CartridgeSlot};
 
         if !machine.slot.harness.fixture_endpoints {
-            // Select once at cold power. A debugger or a save/load must never
-            // reinterpret a live SH continuation on the other board.
-            if from == 0 && machine.config.cooperative {
-                machine.slot.island.cooperative.active = !exec.table.global;
-            }
+            let schedule = machine.config.play_schedule.select(
+                from,
+                exec.table.global,
+                &mut machine.slot.island.cooperative,
+            );
             let slot = machine.slot.island.pair.cartridge_slot;
             let pro = slot == CartridgeSlot::Pro;
-            match (machine.slot.island.cooperative.active, pro) {
-                (true, false) => machine.run_cooperative::<_, false>(exec, from),
-                (true, true) => machine.run_cooperative::<_, true>(exec, from),
+            match (schedule, pro) {
+                (CartridgeSchedule::Cooperative, false) => {
+                    machine.run_cooperative::<_, false>(exec, from);
+                }
+                (CartridgeSchedule::Cooperative, true) => {
+                    machine.run_cooperative::<_, true>(exec, from);
+                }
                 #[cfg(test)]
-                (false, false) if slot == CartridgeSlot::PagedRam => {
+                (CartridgeSchedule::Serial, false) if slot == CartridgeSlot::PagedRam => {
                     machine
                         .serial::<true, false>()
                         .run_adapter::<NoExpansion, _>(exec, from, exec.target, None);
                 }
-                (false, false) => {
+                (CartridgeSchedule::Serial, false) => {
                     machine
                         .serial::<false, false>()
                         .run_adapter::<NoExpansion, _>(exec, from, exec.target, None);
                 }
-                (false, true) => {
+                (CartridgeSchedule::Serial, true) => {
                     machine
                         .serial::<true, true>()
                         .run_adapter::<NoExpansion, _>(exec, from, exec.target, None);
