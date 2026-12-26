@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-arcade-cps2"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Capcom CP System II cabinet board with DSP16A sound"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha1 = { version = "0.10", default-features = false }
+top-bus = { path = "../top-bus" }
+top-dsp16 = { path = "../top-dsp16" }
+top-eeprom-93c46 = { path = "../top-eeprom-93c46" }
+top-m68000 = { path = "../top-m68000" }
+top-qsound = { path = "../top-qsound" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-z80 = { path = "../top-z80" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-dsp16", "top-eeprom-93c46", "top-m68000", "top-qsound", "top-z80"]
