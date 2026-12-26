@@ -261,6 +261,7 @@ fn stale_target_parameters_prevent_even_a_next_launch_write() {
         samples: crate::tests::FIELD,
         fixture: top_test_pattern::TestPatternSession::new().with_execution(Some(current.clone())),
         mark_audio: false,
+        pad_color: None,
         pad_events: mpsc::channel().0,
         clock: VirtualClock::default(),
         started: mpsc::channel().0,

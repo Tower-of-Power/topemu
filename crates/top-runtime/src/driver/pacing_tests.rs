@@ -72,6 +72,7 @@ fn the_timer_holds_75_47_hz_with_sound_in_step() {
                     samples: SAMPLES,
                     fixture: TestPatternSession::new(),
                     mark_audio: false,
+                    pad_color: None,
                     pad_events: mpsc::channel().0,
                     clock: session_clock,
                     started: mpsc::channel().0,

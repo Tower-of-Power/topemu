@@ -363,7 +363,6 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         wanted.driver.clear();
         app.audio.configure(wanted);
     }
-    platform.set_clock(app.clock.clone());
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -527,6 +526,12 @@ fn event_loop(
         let mut seat_windows = app.lynx_link.window_ids();
         seat_windows.extend(app.gba_link.window_ids());
         platform.set_aux_windows(&seat_windows);
+        let trace_input = app.recording.is_some()
+            || app
+                .game
+                .as_ref()
+                .is_some_and(|game| game.core.diagnostic_log.is_some());
+        platform.set_clock(trace_input.then(|| app.clock.clone()));
         let (batch, music_events) = platform.pump_with_tool(
             window,
             &app.bridge,
@@ -659,6 +664,10 @@ fn event_loop(
             app.report(error);
         }
         let (changed, ticket) = app.refresh_game();
+        if !drawable {
+            app.presenter.field_timing = None;
+            app.presenter.field_input = None;
+        }
         let changed = app.refresh_compare() || changed;
         if app.sync_display(window)? {
             redraw_state.request_immediate();
@@ -942,7 +951,7 @@ struct Desktop<I = SdlInput> {
     libretro: libretro::DesktopLibretro,
     performance: Option<performance::History>,
     recording: Option<top_runtime::performance::recording::Recorder>,
-    last_present: Option<Instant>,
+    last_present: Option<Duration>,
     recording_underruns: u64,
     paint_started: Option<Instant>,
     frontend_sleep: Duration,

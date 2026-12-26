@@ -53,6 +53,12 @@ pub(crate) enum Picture {
     Native(Arc<SealedField>, u32),
 }
 
+struct HeldPicture {
+    picture: Picture,
+    timing: Option<crate::performance::FieldTiming>,
+    input: Option<FieldInput>,
+}
+
 struct Delivery {
     picture: Picture,
     /// The position of the picture in the order of posting.
@@ -101,6 +107,15 @@ impl FrameReceiver {
     /// Take a packet and its presentation ticket, if the core is paced by
     /// the presenter. A ticket must be acknowledged even for a duplicate.
     pub fn take_for_present(&mut self) -> Option<(FramePacket, Option<u64>)> {
+        self.take_timed(None)
+    }
+
+    /// As in [`Self::take_for_present`], timing the take before resolving
+    /// colour codes or weaving the selected picture.
+    pub fn take_timed(
+        &mut self,
+        clock: Option<&dyn crate::Clock>,
+    ) -> Option<(FramePacket, Option<u64>)> {
         self.woken.store(false, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         let reclaim = |picture| match picture {
@@ -119,6 +134,7 @@ impl FrameReceiver {
             timing,
             input,
         } = self.mailbox.take(|packet| reclaim(packet.picture))?;
+        let taken = clock.map(crate::Clock::now);
         if serial < self.taken {
             // The core took this picture back for a ticket while the shell
             // took a newer one. Only the ticket still counts.
@@ -131,7 +147,8 @@ impl FrameReceiver {
         // A repeated picture cannot show what its field latched.
         self.input = input
             .filter(|_| !matches!(picture, Picture::Frame(FramePacket::Duplicate)))
-            .and_then(|input| self.shown_input.take(input));
+            .and_then(|input| self.shown_input.take(input))
+            .map(|input| FieldInput { taken, ..input });
         let frame = match picture {
             Picture::Frame(FramePacket::Software(frame)) => {
                 FramePacket::Software(self.weave(frame))
@@ -196,7 +213,7 @@ pub(crate) struct FrameSender {
     /// The synchronized presents, which the driver counts.
     pub refresh: crate::RefreshActivity,
     /// The picture of a field that was made up, until a newer one is posted.
-    held: Option<Picture>,
+    held: Option<HeldPicture>,
     pub timing: Option<crate::performance::FieldTiming>,
     pub input: Option<FieldInput>,
     mailbox: Arc<Mailbox<Delivery>>,
@@ -281,7 +298,12 @@ impl FrameSender {
 
     /// Keep the picture of a made-up field back. It is shown only if the next
     /// field repeats it, or by [`Self::show_held`] if none follows.
-    pub(crate) fn hold(&mut self, mut packet: Picture, active_lines: Option<u32>) {
+    pub(crate) fn hold(
+        &mut self,
+        mut packet: Picture,
+        active_lines: Option<u32>,
+        input: Option<FieldInput>,
+    ) {
         if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
             return;
         }
@@ -290,15 +312,21 @@ impl FrameSender {
         {
             set_lines(frame, lines);
         }
-        if let Some(older) = self.held.replace(packet) {
-            self.reclaim(older);
+        if let Some(older) = self.held.replace(HeldPicture {
+            picture: packet,
+            timing: self.timing.take(),
+            input,
+        }) {
+            self.reclaim(older.picture);
         }
     }
 
     /// Show a picture that was held back when no newer one follows.
-    pub(crate) fn show_held(&mut self) {
-        if self.held.is_some() {
-            self.post(Picture::Frame(FramePacket::Duplicate), None, None);
+    pub(crate) fn show_held(&mut self, posted: Option<std::time::Duration>) {
+        if let Some(held) = self.held.take() {
+            self.timing = held.timing;
+            self.input = held.input.map(|input| FieldInput { posted, ..input });
+            self.post(held.picture, None, None);
         }
     }
 
@@ -318,9 +346,12 @@ impl FrameSender {
     ) {
         if let Some(held) = self.held.take() {
             if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
-                packet = held;
+                packet = held.picture;
+                self.timing = held.timing;
+                let posted = self.input.and_then(|field| field.posted);
+                self.input = held.input.map(|field| FieldInput { posted, ..field });
             } else {
-                self.reclaim(held);
+                self.reclaim(held.picture);
             }
         }
         if let (Picture::Frame(FramePacket::Software(frame)), Some(lines)) =
@@ -340,6 +371,9 @@ impl FrameSender {
                 packet = pending.picture;
                 serial = pending.serial;
                 self.input = pending.input;
+                if !matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
+                    self.timing = pending.timing;
+                }
             }
         }
         let delivery = Delivery {
@@ -503,6 +537,8 @@ mod tests {
         let mut trace = InputTrace::default();
         let stamp = InputStamp {
             publication: 1,
+            published: Some(ms(11)),
+            sampled: None,
             change: Some(InputChange {
                 sequence: 1,
                 dequeued: ms(10),
@@ -525,6 +561,59 @@ mod tests {
         video.post(Picture::Frame(FramePacket::Blank), None, None);
         assert!(receiver.take_for_present().is_some());
         assert_eq!(receiver.input, None);
+    }
+
+    #[test]
+    fn latency_follows_the_held_picture_through_a_duplicate_and_ticket_transfer() {
+        use crate::{
+            Clock as _, input::InputStamp, performance::latency::InputTrace, tests::VirtualClock,
+        };
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let (mut video, mut receiver) = frames();
+        let mut trace = InputTrace::default();
+        let clock = VirtualClock::default();
+        let mut latch = |publication| {
+            trace.latch(
+                ms(publication),
+                InputStamp {
+                    publication,
+                    ..InputStamp::default()
+                },
+            )
+        };
+        let held = video.copy(row(&[1; 16]));
+        video.timing = Some(crate::performance::FieldTiming {
+            emulation: ms(2),
+            idle: ms(1),
+        });
+        video.hold(
+            Picture::Frame(FramePacket::Software(held)),
+            None,
+            Some(latch(1)),
+        );
+        video.input = Some(FieldInput {
+            posted: Some(ms(4)),
+            ..latch(2)
+        });
+        video.post(Picture::Frame(FramePacket::Duplicate), None, None);
+        video.input = Some(latch(5));
+        video.post(Picture::Frame(FramePacket::Duplicate), None, Some(8));
+        clock.wait_until(ms(7));
+        let (FramePacket::Software(frame), Some(8)) = receiver.take_timed(Some(&clock)).unwrap()
+        else {
+            panic!("lost the held picture or its ticket");
+        };
+        assert_eq!(frame.as_frame().pixels, [1; 16]);
+        let input = receiver.input.unwrap();
+        assert_eq!(receiver.timing.unwrap().emulation, ms(2));
+        assert_eq!(input.publication, 1);
+        assert_eq!(input.posted, Some(ms(4)));
+        assert_eq!(input.taken, Some(ms(7)));
+        let row = input.latency(Some(ms(8)), ms(9));
+        assert_eq!(row.latch_to_post_ms, Some(3.));
+        assert_eq!(row.post_to_take_ms, Some(3.));
+        assert_eq!(row.latch_to_submit_ms, Some(7.));
     }
 
     #[test]

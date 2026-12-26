@@ -1084,6 +1084,10 @@ pub struct InputChange {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InputStamp {
     pub publication: u64,
+    /// When this publication became available, even on an idle pump.
+    pub published: Option<std::time::Duration>,
+    /// When the provider sampled that publication under its lock.
+    pub sampled: Option<std::time::Duration>,
     /// The newest change it holds, if any was ever published.
     pub change: Option<InputChange>,
 }
@@ -1197,6 +1201,7 @@ impl InputProvider for ScriptedInput {
 struct Host {
     provider: Box<dyn InputProvider>,
     changes: Vec<ControlChange>,
+    sampled: Option<InputStamp>,
     typed: Vec<TypedKey>,
     typing_capacity: usize,
     shared: Option<Shared>,
@@ -1220,6 +1225,7 @@ impl Host {
         Self {
             provider: Box::new(provider),
             changes: Vec::new(),
+            sampled: None,
             typed: Vec::new(),
             typing_capacity: 0,
             shared: None,
@@ -1280,6 +1286,7 @@ impl Host {
             self.changes.push(next);
             change(next);
         });
+        self.sampled = self.provider.stamp();
         // The poll selects the field and its typing target. Both the console
         // and the keyboard must see the same captured transitions from it.
         self.typed.clear();
@@ -1372,7 +1379,7 @@ impl Input {
 
     /// The publication behind the last latch.
     pub(crate) fn stamp(&self) -> Option<InputStamp> {
-        self.provider.stamp()
+        self.provider.sampled
     }
 
     #[must_use]
@@ -1550,6 +1557,7 @@ impl Input {
         self.forget_older();
         self.a8.loaded();
         self.declared.loaded();
+        self.provider.sampled = None;
         self.last_field = None;
     }
 
@@ -1576,6 +1584,7 @@ impl Input {
         if self.last_field == Some(field) {
             return Ok(());
         }
+        self.provider.sampled = None;
         self.last_field = Some(field);
         let held = self.declared.has_keys().then(|| self.pressed.clone());
         self.provider.changes.clear();
@@ -2408,6 +2417,35 @@ fn pad_masks(bindings: &[Binding], pressed: &BTreeSet<Control>, capture: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latency_keeps_the_first_poll_of_a_field_until_restore() {
+        struct Counted(u64);
+        impl InputProvider for Counted {
+            fn poll(&mut self, _: u64, _: &mut dyn FnMut(ControlChange)) {
+                self.0 += 1;
+            }
+            fn stamp(&self) -> Option<InputStamp> {
+                Some(InputStamp {
+                    publication: self.0,
+                    ..InputStamp::default()
+                })
+            }
+        }
+        let mut input = Input::new(Counted(0), default_bindings());
+        for _ in 0..2 {
+            input
+                .latch(7, Time::md(900), [None; 2], |_| Ok(()))
+                .unwrap();
+            assert_eq!(input.stamp().unwrap().publication, 1);
+        }
+        input.loaded();
+        assert_eq!(input.stamp(), None);
+        input
+            .latch(7, Time::md(100), [None; 2], |_| Ok(()))
+            .unwrap();
+        assert_eq!(input.stamp().unwrap().publication, 2);
+    }
 
     #[test]
     #[allow(clippy::too_many_lines)] // Keep the host, explicit edges and replay in lockstep.
