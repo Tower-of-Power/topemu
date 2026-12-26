@@ -47,7 +47,7 @@ fn console() -> Console {
         ]);
     }
     code.extend([0x1000_ffff, 0]); // Loop with a NOP in the delay slot.
-    let bytes = std::sync::Arc::make_mut(&mut launch.firmware.bytes);
+    let bytes = std::sync::Arc::get_mut(&mut launch.firmware.bytes).unwrap();
     for (out, word) in bytes.chunks_exact_mut(4).zip(code) {
         out.copy_from_slice(&word.to_le_bytes());
     }
@@ -121,8 +121,14 @@ fn present(mode: Interlace) {
             // The program sets the mode during the initial progressive field.
             assert_eq!(info.parity, Parity::Progressive);
             assert_eq!(picture.height, 240);
+            assert_eq!(shown.integer_lines(), 240);
+            assert_eq!(shown.row_step(), 1);
         } else {
             assert_eq!(shown.integer_lines(), 480);
+            assert_eq!(
+                shown.row_step(),
+                if mode == Interlace::Weave { 2 } else { 1 }
+            );
             let odd = index % 2 == 1;
             assert_eq!(info.parity, if odd { Parity::Odd } else { Parity::Even });
             let picture = if mode == Interlace::Bob {
