@@ -312,17 +312,7 @@ impl NativeSession<S32xCd> {
     /// Create a session from an admitted machine.
     #[must_use]
     pub fn new_x32cd(system: System<S32xCd>) -> Self {
-        let mut settings = MdSettings::new(
-            system.x32cd_board(),
-            top_core::MdOptions {
-                video_hacks: Some(system.video_hacks()),
-                ..top_core::MdOptions::default()
-            },
-        );
-        settings.add_x32cd_options();
-        if system.x32cd_profile() == S32xCdProfile::Exact {
-            let _ = settings.select(crate::X32CD_PROFILE_KEY, "exact");
-        }
+        let settings = MdSettings::from_x32cd(&system);
         Self::configured_x32cd(system, settings)
     }
 
@@ -1263,7 +1253,14 @@ mod tests {
         program: &[u8],
         pcb: Option<top_core::PcbConfig>,
     ) -> NativeSession<S32xCd> {
-        with_profile_program(region, members, program, pcb, S32xCdProfile::Play)
+        with_profile_program(
+            region,
+            members,
+            program,
+            pcb,
+            S32xCdProfile::Play,
+            top_core::MdOptions::default(),
+        )
     }
 
     fn with_profile_program(
@@ -1272,6 +1269,7 @@ mod tests {
         program: &[u8],
         pcb: Option<top_core::PcbConfig>,
         profile: S32xCdProfile,
+        options: top_core::MdOptions,
     ) -> NativeSession<S32xCd> {
         let mut cd = vec![0; top_core::CD_BIOS_LEN];
         cd[..8].copy_from_slice(&0xff_ff00_0000_0200_u64.to_be_bytes());
@@ -1318,7 +1316,6 @@ mod tests {
         let discs = members
             .map(|id| toc.clone().with_fingerprint([id; 32]))
             .into();
-        let options = top_core::MdOptions::default();
         let instance = NonZeroU64::MIN;
         let system = if let Some(pcb) = pcb {
             System::<S32xCd>::power_on_32xcd_pcb(
@@ -1459,7 +1456,14 @@ mod tests {
     }
 
     fn exact(program: &[u8]) -> NativeSession<S32xCd> {
-        with_profile_program(CdRegion::Usa, [7, 8], program, None, S32xCdProfile::Exact)
+        with_profile_program(
+            CdRegion::Usa,
+            [7, 8],
+            program,
+            None,
+            S32xCdProfile::Exact,
+            top_core::MdOptions::default(),
+        )
     }
 
     fn debug_frame(session: &mut NativeSession<S32xCd>) -> HostOutcome {
@@ -1929,6 +1933,47 @@ mod tests {
         assert_eq!(session.persisted_cd_bram(), changed);
         assert!(session.cd_bram_write().is_none());
         assert!(audio.0 > 0);
+    }
+
+    #[test]
+    fn x32cd_claims_use_boot_options_before_video_filtering() {
+        use top_core::{HackId, MdOptions};
+        use top_host_api::{DebugError, IntegrityClaim, entry_list};
+
+        for (mut live, profile) in [(exact(&[0x60, 0xfe]), "exact"), (session(), "play")] {
+            let report = live.integrity();
+            let entries = entry_list(live.options().schema(), &report);
+            assert!(entries.iter().any(|e| e.id == "HACK-0010" && e.default));
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.id == crate::X32CD_PROFILE_KEY && e.value == profile)
+            );
+        }
+
+        // An actual non-default video option must still refuse an Exact seat.
+        let defaults = MdOptions::DEFAULT_HACKS;
+        let hack = HackId::DisplayTransition;
+        let mut changed = with_profile_program(
+            CdRegion::Usa,
+            [7, 8],
+            &[0x60, 0xfe],
+            None,
+            S32xCdProfile::Exact,
+            MdOptions {
+                video_hacks: Some(defaults.with(hack, !defaults.used(hack))),
+                ..MdOptions::default()
+            },
+        );
+        let before = changed.x32cd_state_hash().unwrap();
+        assert_eq!(
+            changed.enter_integrity_claim(IntegrityClaim::Ranked),
+            Err(DebugError::IntegrityOption(
+                crate::execution::SETTINGS_REFUSED
+            ))
+        );
+        assert_eq!(changed.active_integrity_claim(), None);
+        assert_eq!(changed.x32cd_state_hash().unwrap(), before);
     }
 
     #[test]
