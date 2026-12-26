@@ -3,7 +3,7 @@
 //!
 //! ## Overview
 //!
-//! The machine puts the first NTSC console board on the kernel (ADR-0049):
+//! The machine puts each console profile on the kernel (ADR-0049):
 //! the 3850, the two firmware chips, the video and tone circuits, the panel
 //! and a cartridge. Hardware facts are in the headers of `top-f8` and
 //! `top-channelf`; this crate holds the clock, the cuts, the firmware check
@@ -11,8 +11,10 @@
 //!
 //! ## Notes
 //!
-//! 1. **Clock.** Time runs in the `Md` domain, 90 ticks for one CPU clock.
-//!    A frame is 2,661,120 ticks (ADR-0049 §2).
+//! 1. **Clock.** NTSC uses `Md` at 90 ticks per CPU clock and 2,661,120 per
+//!    frame (ADR-0049 §2). PAL uses the existing 16 MHz `Lynx` domain at 8
+//!    ticks per CPU clock, 1,024 per line and 319,488 per frame. System II
+//!    and both PAL timings are single-source (MAME, U-4080, see `top-channelf`).
 //! 2. **Cuts.** A cut is any CPU clock. A run executes the events of every
 //!    clock before the target and leaves those of the target itself for the
 //!    next run, so a cycle that ends on a cut has had no effect there
@@ -25,9 +27,9 @@
 //! 5. **State.** Paths and tags are those of ADR-0049 §3. A state names the
 //!    firmware, the cartridge ROM and the cartridge board, and contains none
 //!    of the ROMs. A state file holds only the chips the cartridge has.
-//! 6. **Picture.** The source `ChannelfCells` delivers all 264 lines of a
+//! 6. **Picture.** The source `ChannelfCells` delivers all 264 NTSC or 312 PAL lines of a
 //!    frame, each with its 128 cells as a [`Colour`] number. The eight
-//!    lines of rows 64 and 65, which have no cells, are blank. No cell changes
+//!    NTSC lines of rows 64 and 65, which have no cells, are blank. No cell changes
 //!    during a line, so a line is a snapshot at its start: its span counts
 //!    cells, not ticks (`start` 0, `period` 1), because a dot is not a whole
 //!    number of ticks (ADR-0049 §2). Which columns and rows a television
@@ -39,6 +41,7 @@
 //!
 //! ## Known unknowns
 //!
+//! - U-4080 — Physical clocks and second-board tone taps.
 //! - U-4082 — Whether a line that ends together with a machine cycle comes before it.
 //! - U-4103 — Memory contents at power-on.
 //!
@@ -63,9 +66,9 @@ pub use machine::{LaunchError, Machine};
 pub use output::{FieldTarget, LINE_CODES, LINES};
 pub use run::{ChannelF, ChannelFExt, PowerOnError};
 pub use state::{Parameters, Scalars};
-pub use top_cart::channelf::{Image, ImageError, load as load_cartridge};
+pub use top_cart::channelf::{Board as CartridgeBoard, Image, ImageError, load as load_cartridge};
 pub use top_channelf::{
-    MACHINE_TAG, Model,
+    MACHINE_TAG, Model, Timing,
     ports::{Panel, button, switch},
     video::Colour,
 };

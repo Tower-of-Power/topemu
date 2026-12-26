@@ -76,31 +76,53 @@ impl core::error::Error for FirmwareError {}
 /// The contents of the two firmware chips.
 #[derive(Clone)]
 pub struct Firmware {
+    first: Option<KnownImage>,
     pub(crate) chips: [Box<[u8; ROM_LEN]>; 2],
 }
 
-fn check(chip: Chip, image: Option<&[u8]>) -> Result<Box<[u8; ROM_LEN]>, FirmwareError> {
+fn check(
+    chip: Chip,
+    image: Option<&[u8]>,
+) -> Result<(Box<[u8; ROM_LEN]>, KnownImage), FirmwareError> {
     let image = image.ok_or(FirmwareError::Missing(chip))?;
     let rom: &[u8; ROM_LEN] = image.try_into().map_err(|_| FirmwareError::Unknown(chip))?;
     let sha1 = format!("{:x}", Sha1::digest(rom));
-    if KNOWN
+    if let Some(&known) = KNOWN
         .iter()
-        .any(|known| known.chip == chip && known.sha1 == sha1)
+        .find(|known| known.chip == chip && known.sha1 == sha1)
     {
-        Ok(Box::new(*rom))
+        Ok((Box::new(*rom), known))
     } else {
         Err(FirmwareError::Unknown(chip))
     }
 }
 
 impl Firmware {
+    /// Revision in the first socket. An authored test program has no part number.
+    #[must_use]
+    pub const fn first(&self) -> Option<KnownImage> {
+        self.first
+    }
+
+    /// The original and later firmware sets (plan D10). PAL board assignments
+    /// are preferences only, since no model-specific dumps are known (Q8).
+    #[must_use]
+    pub const fn preferred(model: crate::Model) -> KnownImage {
+        match model {
+            crate::Model::FirstNtsc | crate::Model::FirstPal => KNOWN[0],
+            crate::Model::SecondNtsc | crate::Model::SecondPal => KNOWN[1],
+        }
+    }
+
     /// Takes the images of the two chips.
     ///
     /// # Errors
     /// Names the chip whose image is missing or not a known one.
     pub fn new(first: Option<&[u8]>, second: Option<&[u8]>) -> Result<Self, FirmwareError> {
+        let (first, revision) = check(Chip::First, first)?;
         Ok(Self {
-            chips: [check(Chip::First, first)?, check(Chip::Second, second)?],
+            first: Some(revision),
+            chips: [first, check(Chip::Second, second)?.0],
         })
     }
 
@@ -117,6 +139,7 @@ impl Firmware {
         image[..program.len()].copy_from_slice(program);
         let (first, second) = image.split_at(ROM_LEN);
         Self {
+            first: None,
             chips: [first, second].map(|half| Box::new(half.try_into().unwrap())),
         }
     }

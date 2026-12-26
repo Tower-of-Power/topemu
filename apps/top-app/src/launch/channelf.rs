@@ -16,7 +16,10 @@ use top_content::{
 };
 use top_i18n::t;
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions, config::Config, content_key::CHANNELF_EMPTY,
+    Clock, Runtime, RuntimeOptions,
+    config::Config,
+    content_key::CHANNELF_EMPTY,
+    family::channelf::{MODEL_KEY, model, model_name},
     launch::channelf as rt,
 };
 use top_session::channelf::{ChannelFBoot, ChannelFSession};
@@ -33,6 +36,8 @@ use crate::{
 /// Everything a start needs beyond the file.
 #[derive(Clone)]
 pub(crate) struct ChannelfStart {
+    model: Model,
+    pub(super) movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
     firmware: Chips,
     /// The files of the first and the second chip.
     paths: [PathBuf; 2],
@@ -42,21 +47,35 @@ pub(crate) struct ChannelfStart {
 
 impl ChannelfStart {
     #[allow(clippy::result_large_err)] // Cold launch-error path.
-    fn new(config: &Config, bios_dir: &Path) -> Result<Self, Problem> {
+    fn new(config: &Config, bios_dir: &Path, key: &str) -> Result<Self, Problem> {
+        let value = config
+            .game_options
+            .get(key)
+            .and_then(|options| options.get(MODEL_KEY))
+            .or_else(|| config.options.get(MODEL_KEY));
+        let model = model(value.map(String::as_str));
         let explicit = |slot: top_content::firmware::Slot| crate::bios::path(config, slot.key());
         let (firmware, paths) =
-            rt::resolve_firmware(explicit, bios_dir).map_err(Problem::channelf_firmware)?;
+            rt::resolve_firmware(model, explicit, bios_dir).map_err(Problem::channelf_firmware)?;
         Ok(Self {
+            model,
+            movie: None,
             firmware,
             paths,
             empty_slot: false,
         })
     }
 
+    pub(super) fn model_label(&self) -> &'static str {
+        model_name(self.model)
+    }
+
     pub(super) fn diagnostic_firmware(&self) -> impl Iterator<Item = Firmware> {
         [
-            "Channel F first firmware ROM",
-            "Channel F second firmware ROM",
+            self.firmware
+                .first()
+                .map_or("Channel F first firmware ROM", |image| image.name),
+            "SL31254",
         ]
         .into_iter()
         .zip(self.paths.clone())
@@ -71,8 +90,7 @@ impl ChannelfStart {
         };
         ChannelFSession::boot(
             ChannelFBoot {
-                // The timing of the other boards is not known (U-4080).
-                model: Model::FirstNtsc,
+                model: self.model,
                 firmware: self.firmware.clone(),
                 cartridge,
             },
@@ -104,7 +122,7 @@ pub(super) fn stage(
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     load_cartridge(&bytes).map_err(|error| refuse(Problem::channelf_cartridge(error)))?;
     let bios_dir = folders.path(DataFolder::Bios, config);
-    let start = ChannelfStart::new(config, &bios_dir).map_err(refuse)?;
+    let start = ChannelfStart::new(config, &bios_dir, &key).map_err(refuse)?;
     stage_start(config, folders, source, key, bytes, resolution, start)
 }
 
@@ -185,7 +203,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 #[allow(clippy::result_large_err)] // Cold launch-error path.
 fn stage_entry(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Refusal> {
     let bios_dir = folders.path(DataFolder::Bios, config);
-    let start = ChannelfStart::new(config, &bios_dir)
+    let start = ChannelfStart::new(config, &bios_dir, &entry.key)
         .map_err(|problem| Refusal::of(entry.id.into(), Some(entry.key.clone()), problem))?;
     stage_empty(config, folders, entry, start)
 }
@@ -241,7 +259,7 @@ pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameF
 /// Returns cartridge, firmware or boot errors.
 pub(crate) fn headless(config: &Config, rom: &[u8]) -> io::Result<ChannelFSession> {
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
-    ChannelfStart::new(config, bios_dir)
+    ChannelfStart::new(config, bios_dir, &crate::game_key(rom))
         .map_err(|problem| io::Error::other(problem.summary))?
         .boot(rom)
 }
@@ -285,6 +303,8 @@ pub(crate) mod tests {
     /// firmware.
     fn authored() -> ChannelfStart {
         ChannelfStart {
+            model: Model::FirstNtsc,
+            movie: None,
             firmware: Chips::authored(&[0x90, 0xff]),
             paths: Default::default(),
             empty_slot: false,
@@ -335,6 +355,24 @@ pub(crate) mod tests {
         }
         let folder = dir.path().to_string_lossy();
         assert!(!problem.summary.contains(&*folder));
+    }
+
+    #[test]
+    fn a_game_model_override_selects_system_ii_firmware_for_the_empty_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_path_buf());
+        let entry = &entries()[0];
+        let mut config = Config::default();
+        config.options.insert(MODEL_KEY.into(), "pal".into());
+        config
+            .game_options
+            .entry(entry.key.clone())
+            .or_default()
+            .insert(MODEL_KEY.into(), "system2".into());
+        let refusal = stage_entry(&config, &folders, entry).err().unwrap();
+        let text = &refusal.problem.summary;
+        assert!(text.contains("SL90025") && text.contains("SL31254"));
+        assert!(!text.contains("SL31253"));
     }
 
     #[test]

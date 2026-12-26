@@ -36,7 +36,10 @@ pub(super) fn can_record(game: &Running) -> bool {
     game.hosted.is_none()
         && game.cd.is_none()
         && !game.no_disc
-        && game.hardware_family == top_content::Family::MegaDrive
+        && matches!(
+            game.hardware_family,
+            top_content::Family::MegaDrive | top_content::Family::Channelf
+        )
 }
 
 fn recording(game: &Running) -> bool {

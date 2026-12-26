@@ -199,7 +199,15 @@ impl SmiBoard {
         (offset < self.rom.len()).then_some(offset)
     }
 
-    fn ram_offset(&self, address: u16) -> Option<usize> {
+    /// Start of the RAM window on the bus.
+    #[must_use]
+    pub const fn ram_base(&self) -> u16 {
+        self.ram_base
+    }
+
+    /// Physical byte of writable RAM decoded at this bus address.
+    #[must_use]
+    pub fn ram_offset(&self, address: u16) -> Option<usize> {
         if self.rom_offset(address).is_some() {
             return None;
         }
@@ -215,7 +223,9 @@ impl SmiBoard {
         self.rom_offset(address).is_some() || self.ram_offset(address).is_some()
     }
 
-    fn read(&self, address: u16) -> Option<u8> {
+    /// Read the current ROM bank or RAM without moving the address registers.
+    #[must_use]
+    pub fn read(&self, address: u16) -> Option<u8> {
         if let Some(offset) = self.rom_offset(address) {
             Some(self.rom[offset])
         } else {

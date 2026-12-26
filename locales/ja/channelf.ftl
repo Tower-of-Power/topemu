@@ -24,3 +24,21 @@ error-channelf-cart-damaged = このカートリッジファイルは壊れて�
 error-channelf-cart-board = このカートリッジファイルには、エミュレートされていないカートリッジ基板が必要です。
 # Context: Library, title of the Fairchild Channel F with no cartridge in it: the two games in its firmware. The names are those of the games: keep them. Room: ~60 characters, cut at the end if longer.
 game-channelf-empty = 内蔵ゲーム: Tennis、Hockey
+
+# Context: Channel F General tab, board and television standard. Room: ~24 characters.
+option-channelf-model = 本体
+    .help = System II には SL90025 が必要です。変更は次回の起動時に反映されます。
+# Context: Original console, product name. Room: ~32 characters.
+option-channelf-model-ntsc = Channel F (NTSC)
+# Context: Second console, product name. Room: ~32 characters.
+option-channelf-model-system2 = Channel F System II (NTSC)
+# Context: First PAL model. Room: ~32 characters.
+option-channelf-model-pal = 第1世代 (PAL)
+# Context: Second PAL model. Room: ~32 characters.
+option-channelf-model-pal2 = 第2世代 (PAL)
+# Context: BIOS page, accepted first firmware chip. Room: a line.
+settings-bios-detail-channelf-1 = SL31253 または SL90025 を使用します。System II には SL90025 が必要です。
+# Context: BIOS page, shared second firmware chip. Room: a line.
+settings-bios-detail-channelf-2 = すべてのモデルで SL31254 が必要です。
+# Context: BIOS page, incompatible first chip selected. Room: a line.
+settings-bios-channelf-system2 = System II には SL90025 が必要です。

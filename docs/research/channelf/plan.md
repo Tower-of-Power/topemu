@@ -2,7 +2,7 @@
 # Fairchild Channel F: implementation plan
 
 - **Date:** 2026-12-23
-- **Status:** plan r1, written from [hardware.md](hardware.md). Epic #2836. Tickets 1 to 13 (`CHF-REF0` to `CHF-DESK1`), 15, 16, 19 and 21 are built. The work stopped on 2026-12-24 at the project's focus; the debugger views (14), the other models (17, 18) and the closing check (20) are open. No released firmware or cartridge has been run ([compatibility](../../compatibility/channelf.md)).
+- **Status:** plan r1, written from [hardware.md](hardware.md). Epic #2836. Tickets 1 to 13, 15 to 19 and 21 are built. Ticket 20 has achievements, RAM cheats, movies and a synthetic `top-bench channelf` row. Retail compatibility runs belong to the hosted workflow. The debugger views (14) are a separate track. For firmware and cartridge coverage see [compatibility](../../compatibility/channelf.md).
 - **Slug:** `channelf`. **Unknown range:** U-4060..U-4119 (4060–4079 processor family, 4080–4099 console, 4100–4119 cartridges).
 - **Size:** small. Twenty-one tickets, one new processor.
 

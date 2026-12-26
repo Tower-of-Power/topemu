@@ -26,7 +26,6 @@ use top_time::Time;
 
 use crate::{
     BEHAVIOUR_EPOCH, Firmware, MACHINE_TAG, Machine,
-    machine::{TICKS_PER_PHI, TIMING},
     output::{Sound, mixer_valid},
     run::{valid_cut, valid_panel},
 };
@@ -133,7 +132,7 @@ impl Parameters {
         hash.update(WIRING);
         hash.update(geometry);
         hash.update(tables.to_be_bytes());
-        hash.update(TICKS_PER_PHI.to_be_bytes());
+        hash.update(u64::from(model.timing().ticks_per_phi).to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
         for (digest, len) in &media {
@@ -296,6 +295,19 @@ impl Machine {
         }
     }
 
+    /// SHA-256 and length of the two firmware chips and cartridge payload,
+    /// in state identity order. The empty slot has length zero.
+    #[must_use]
+    pub const fn media(&self) -> [([u8; 32], u64); 3] {
+        self.params().media
+    }
+
+    /// The model and cartridge board identity used by both movies and states.
+    #[must_use]
+    pub const fn geometry(&self) -> [u8; 6] {
+        self.params().geometry
+    }
+
     /// Captures every scalar of the machine.
     #[must_use]
     pub fn scalars(&self) -> Scalars {
@@ -381,7 +393,7 @@ impl Stateful for Machine {
             *board.smi_mut().state_mut() = s.smi;
         }
         self.panel = panel_of(s);
-        self.sound = Sound::new(s.audio);
+        self.sound = Sound::new(s.audio, self.timing().tick_rate);
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
@@ -413,17 +425,19 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, params)?;
-        let phi = cut.edge / TICKS_PER_PHI;
+        let timing = params.model.timing();
+        let period = u64::from(timing.ticks_per_phi);
+        let phi = cut.edge / period;
         // The events of the cut itself have not run: a cycle or a line that
         // ends there is still in progress (ADR-0049 §5).
-        let lines = phi.saturating_sub(1) / u64::from(TIMING.phi_per_line);
-        if !valid_cut(cut)
-            || cut.edge % TICKS_PER_PHI != 0
+        let lines = phi.saturating_sub(1) / u64::from(timing.phi_per_line);
+        if !valid_cut(params.model, cut)
+            || cut.edge % period != 0
             || s.board.phi != phi
             || (s.board.cycle_phi == 0) != (phi == 0)
             || u64::from(s.board.cycle_phi) > phi
-            || !mixer_valid(&s.audio, cut.edge)
-            || u64::from(s.video.line) != lines % u64::from(TIMING.lines_per_frame())
+            || !mixer_valid(&s.audio, cut.edge, timing.tick_rate)
+            || u64::from(s.video.line) != lines % u64::from(timing.lines_per_frame())
         {
             return Err(StateError::InvalidScalar);
         }

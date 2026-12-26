@@ -601,23 +601,27 @@ fn channelf_firmware_text(
     error: &top_runtime::launch::channelf::FirmwareError,
 ) -> String {
     use top_runtime::launch::channelf::{FirmwareError, accepted};
-    let name = |slot| {
+    let name = |model, slot| {
         let label = slot_name(locale, slot);
         t!(
             locale => "error-channelf-firmware-image",
             slot = label.as_str(),
             size = slot.size().to_string(),
-            images = accepted(slot)
+            images = accepted(model, slot)
         )
     };
     match error {
-        FirmwareError::Missing(slots) => {
-            let names: Vec<_> = slots.iter().map(|&slot| name(slot)).collect();
+        FirmwareError::Missing { model, slots } => {
+            let names: Vec<_> = slots.iter().map(|&slot| name(*model, slot)).collect();
             t!(locale => "error-channelf-firmware-missing", images = names.join("; "))
         }
-        FirmwareError::Unusable { slot, detail } => t!(
+        FirmwareError::Unusable {
+            model,
+            slot,
+            detail,
+        } => t!(
             locale => "error-channelf-firmware-unusable",
-            image = name(*slot),
+            image = name(*model, *slot),
             detail = detail.as_str()
         ),
     }

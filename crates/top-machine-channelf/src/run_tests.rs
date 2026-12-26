@@ -81,7 +81,7 @@ fn with(board: CartridgeBoard) -> System<ChannelF> {
 }
 
 fn at(phi: u64) -> Time {
-    Time::md(phi * TICKS_PER_PHI)
+    Time::md(phi * 90)
 }
 
 fn run_to(system: &mut System<ChannelF>, phi: u64) {
@@ -195,7 +195,7 @@ fn the_oracle_program_runs_as_on_the_board_alone() {
     let program = oracle::firmware();
     let firmware = Firmware::authored(&program);
     let mut board = Board::new(
-        TIMING,
+        crate::Timing::FIRST_NTSC,
         firmware.chips.clone(),
         MemId {
             path: *b"CELL",
@@ -448,12 +448,55 @@ fn a_state_of_another_board_is_refused() {
 }
 
 #[test]
-fn a_model_without_sourced_timing_is_refused() {
-    for model in [Model::SecondNtsc, Model::FirstPal, Model::SecondPal] {
-        let launch = ChannelF::power_on(model, Firmware::authored(&[]), None, NonZeroU64::MIN);
+fn profile_cuts_round_trip_and_refuse_other_models() {
+    let models = [
+        Model::FirstNtsc,
+        Model::SecondNtsc,
+        Model::FirstPal,
+        Model::SecondPal,
+    ];
+    let launch = |model| {
+        ChannelF::power_on(
+            model,
+            Firmware::authored(&[0x90, 0xff]),
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    for model in models {
+        let mut system = launch(model);
+        let pal = matches!(model, Model::FirstPal | Model::SecondPal);
+        let (target, foreign) = if pal {
+            (Time::lynx(319_489), Time::md(0))
+        } else {
+            (Time::md(2_661_121), Time::lynx(0))
+        };
+        assert_eq!(ChannelF::normalize_target(system.machine(), foreign), None);
+        let mut recovery = system.slot();
+        assert!(matches!(
+            system.run_until(&mut Play, target, &mut recovery),
+            RunOutcome::Reached(_)
+        ));
         assert_eq!(
-            launch.err(),
-            Some(PowerOnError::Launch(LaunchError::Model(model)))
+            system.cut(),
+            if pal {
+                Time::lynx(319_496)
+            } else {
+                Time::md(2_661_210)
+            }
         );
+        assert_eq!(system.machine().board().video().state().line, 0);
+        let file = save_file(&system);
+        for other in models {
+            let mut fresh = launch(other);
+            let before = hash(&mut fresh);
+            assert_eq!(load_file(&mut fresh, &file).is_ok(), model == other);
+            if model == other {
+                assert_eq!(hash(&mut fresh), hash(&mut system));
+            } else {
+                assert_eq!(hash(&mut fresh), before);
+            }
+        }
     }
 }

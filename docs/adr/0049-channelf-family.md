@@ -1,10 +1,22 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0049 — Fairchild Channel F family
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation; read whole by the guardian at 373bf6d2f
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation; read whole by the guardian at 373bf6d2f. See the [scope note](#scope-note-2026-12-26).
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/channelf/plan.md) (decisions D1 to D14), [hardware research](../research/channelf/hardware.md), [differential run](../research/channelf/oracle.md), the specifications in `crates/top-f8/src/lib.rs` and `crates/top-channelf/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0045](0045-colecovision-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), [ADR-0064](0064-family-declaration.md), [ADR-0065](0065-controls-pointers-and-vibration.md), [ADR-0066](0066-content-identity-and-media-list.md), epic #2836
+
+## Scope note, 2026-12-26
+
+The later profiles in `2 and 9 now run. System II uses the original NTSC
+grid and the SL90025 and SL31254 set. Both PAL profiles reuse the 16 MHz
+`DomainId::Lynx` grid. A half-dot is 4 ticks, a processor clock is 8, a
+line is 1,024 and a frame is 319,488. The same exclusive cut and event
+order apply on that grid. The last row of the 312-line raster is partial.
+The rates are single-source (MAME `43299ee9`, `channelf.cpp:213–287`).
+[U-4080](../unknowns/U-4080-channelf-second-board-and-pal-timing.md) stays
+open. The existing model byte in the state geometry distinguishes all four
+profiles. No chunk, tag or first-board continuation changed.
 
 ## Context
 

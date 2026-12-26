@@ -20,16 +20,11 @@ const CARTRIDGE_RAM: MemId = MemId {
     key: 1,
 };
 
-/// The clocks of the only model that runs (U-4080).
-pub(crate) const TIMING: Timing = Timing::FIRST_NTSC;
-/// Kernel ticks in one CPU clock.
-pub(crate) const TICKS_PER_PHI: u64 = TIMING.ticks_per_phi as u64;
-
 /// Why a console cannot be built.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaunchError {
-    /// The model's video timing is not sourced (U-4080).
-    Model(Model),
+    /// The System II profile requires SL90025 in the first socket.
+    SystemIiRequiresSl90025,
 }
 
 /// A Channel F at a CPU clock.
@@ -47,20 +42,24 @@ impl Machine {
     /// Powers the machine on, at the start of the reset sequence.
     ///
     /// # Errors
-    /// Refuses a model that cannot run yet.
+    /// Refuses the original first chip on System II.
     pub fn power_on(
         model: Model,
         firmware: Firmware,
         cartridge: Option<Image>,
     ) -> Result<Self, LaunchError> {
-        if model.timing() != Some(TIMING) {
-            return Err(LaunchError::Model(model));
+        if model == Model::SecondNtsc
+            && firmware
+                .first()
+                .is_some_and(|image| image != Firmware::preferred(model))
+        {
+            return Err(LaunchError::SystemIiRequiresSl90025);
         }
         let slot = cartridge.clone().map_or(Inserted::Empty(Empty), |image| {
             Inserted::new(image, CARTRIDGE_RAM)
         });
         Ok(Self {
-            board: Board::new(TIMING, firmware.chips.clone(), CELLS),
+            board: Board::new(model.timing(), firmware.chips.clone(), CELLS),
             params: Parameters::new(model, &firmware, cartridge.as_ref(), &slot),
             slot,
             panel: Panel::default(),
@@ -68,6 +67,17 @@ impl Machine {
             firmware,
             cartridge,
         })
+    }
+
+    /// The launch profile, including the television standard.
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        self.params.model()
+    }
+
+    #[must_use]
+    pub const fn timing(&self) -> Timing {
+        self.model().timing()
     }
 
     /// The console board.
@@ -100,10 +110,27 @@ impl Machine {
         self.cartridge.as_ref()
     }
 
+    /// Read the program bus without issuing a ROMC cycle. Unoccupied
+    /// addresses and the tail of a partially populated PSU read high.
+    #[must_use]
+    pub fn program_byte(&self, address: u16) -> u8 {
+        let index = usize::from(address);
+        if index < 0x800 {
+            return self.firmware.chips[index / 0x400][index % 0x400];
+        }
+        if let Some(board) = self.slot.smi() {
+            return board.read(address).unwrap_or(0xff);
+        }
+        self.cartridge()
+            .and_then(|image| image.rom.get(index - 0x800))
+            .copied()
+            .unwrap_or(0xff)
+    }
+
     /// The tick the machine stands at.
     #[must_use]
     pub const fn now(&self) -> u64 {
-        self.board.state().phi * TICKS_PER_PHI
+        self.board.state().phi * self.timing().ticks_per_phi as u64
     }
 
     pub(crate) const fn params(&self) -> &Parameters {
@@ -113,12 +140,14 @@ impl Machine {
     /// Runs every event before the tick `target`, which is a CPU clock.
     /// Returns the number of machine cycles that ended.
     pub(crate) fn run_until(&mut self, target: u64, sink: &mut impl BoardSink) -> u64 {
+        let timing = self.timing();
         let mut output = Wired {
+            timing,
             sound: &mut self.sound,
             sink,
         };
         self.board.run_until(
-            target / TICKS_PER_PHI,
+            target / u64::from(timing.ticks_per_phi),
             &mut self.slot,
             self.panel,
             &mut output,

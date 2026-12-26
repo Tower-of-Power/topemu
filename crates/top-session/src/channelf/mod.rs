@@ -8,7 +8,9 @@
 //!    two palette columns. A choice: the edges on a real screen vary.
 //! 2. **Shape.** A dot is 78.75 ticks of the 161,079,525 Hz clock, three times
 //!    as wide as a square dot of a progressive NTSC line (135/22 MHz). Each
-//!    row is four lines, so a cell is 3 wide and 4 high.
+//!    NTSC row is four lines, so a cell is 3 wide and 4 high. For PAL
+//!    keep the same display aspect over five lines per row (presentation
+//!    choice pending measurements, U-4080).
 //! 3. **Grid.** The machine's spans count cells, so the surface has a grid of
 //!    one unit for each cell (`top-machine-channelf` note 6).
 
@@ -20,9 +22,7 @@ use core::{
 
 use top_core::{
     Play, Slot, System, av,
-    channelf::{
-        ChannelF, ChannelFExt, Firmware, Image, LINE_CODES, LINES, Machine, Model, PowerOnError,
-    },
+    channelf::{ChannelF, ChannelFExt, Firmware, Image, LINE_CODES, Machine, Model, PowerOnError},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
@@ -40,6 +40,7 @@ use crate::{
     video::CHANNELF_COLOURS,
 };
 
+mod cheats;
 mod input;
 #[cfg(test)]
 mod tests;
@@ -50,21 +51,16 @@ const MAGIC: &[u8; 8] = b"TOPCHNF\x01";
 /// Room for a line in the surface, which allots a pixel for every 6 units.
 #[allow(clippy::cast_possible_truncation)] // 768.
 const LINE_ROOM: NonZeroU16 = NonZeroU16::new(6 * LINE_CODES as u16).unwrap();
-#[allow(clippy::cast_possible_truncation)] // 264.
-const FIELD_LINES: NonZeroU16 = NonZeroU16::new(LINES as u16).unwrap();
 const WINDOW_CELLS: Range<usize> = 4..106;
-const WINDOW_LINES: Range<u16> = 4 * 4..62 * 4;
 /// 102 cells of 3 by 58 rows of 4.
 const ASPECT: Ratio = Ratio {
     numerator: 153,
     denominator: NonZeroU64::new(116).unwrap(),
 };
-const FRAME_TICKS: NonZeroU64 = NonZeroU64::new(264 * 10_080).unwrap();
 const PCM_RATE: Ratio = Ratio {
     numerator: SAMPLE_RATE as u64,
     denominator: NonZeroU64::MIN,
 };
-const HZ: NonZeroU64 = NonZeroU64::new(161_079_525).unwrap();
 
 const CAPS: SessionCaps = SessionCaps {
     probe: false,
@@ -94,6 +90,8 @@ pub struct ChannelFSession {
     shown: bool,
     digests: Option<FrameDigests>,
     devices: Vec<PortDevice>,
+    cheats: top_cheats::Patches,
+    memory: Vec<MemoryDescriptor>,
     info: CoreInfo,
 }
 
@@ -101,7 +99,7 @@ impl ChannelFSession {
     /// Power the console on.
     ///
     /// # Errors
-    /// Refuses a model whose timing is not known.
+    /// Refuses a firmware mismatch or an invalid machine state.
     pub fn boot(boot: ChannelFBoot, instance: NonZeroU64) -> Result<Self, PowerOnError> {
         let ChannelFBoot {
             model,
@@ -109,13 +107,21 @@ impl ChannelFSession {
             cartridge,
         } = boot;
         let system = ChannelF::power_on(model, firmware, cartridge, instance)?;
-        let mut surface = Surface::new(LINE_ROOM, FIELD_LINES, ASPECT);
+        let timing = model.timing();
+        let height = u16::try_from(timing.lines_per_frame())
+            .ok()
+            .and_then(NonZeroU16::new)
+            .unwrap_or(NonZeroU16::MIN);
+        let repeat = u16::try_from(timing.lines_per_row).unwrap_or(1);
+        let mut surface = Surface::new(LINE_ROOM, height, ASPECT);
         surface.set_native_aperture(1, LINE_CODES);
         surface.start_grid(1);
-        surface.set_rectangle(WINDOW_CELLS, WINDOW_LINES);
-        let lines = usize::from(FIELD_LINES.get());
+        surface.set_rectangle(WINDOW_CELLS, 4 * repeat..62 * repeat);
+        let lines = usize::from(height.get());
         Ok(Self {
             recovery: Box::new(system.slot()),
+            memory: cheats::descriptors(system.machine()),
+            cheats: top_cheats::Patches::new(),
             system,
             instance,
             capture: Capture::with_capacity(lines, lines, lines * LINE_CODES),
@@ -139,8 +145,8 @@ impl ChannelFSession {
     }
 
     #[must_use]
-    pub const fn ticks_per_second() -> NonZeroU64 {
-        HZ
+    pub fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(self.system.machine().timing().tick_rate).unwrap_or(NonZeroU64::MIN)
     }
 
     #[must_use]
@@ -171,6 +177,11 @@ impl ChannelFSession {
         let Some(field) = self.system.channelf_field_target() else {
             return Err(stopped(from, from));
         };
+        let period = u64::from(self.system.machine().timing().ticks_per_frame());
+        if from.edge % period == 0 {
+            self.apply_cheats()
+                .map_err(|_| stopped(from, field.target))?;
+        }
         let pcm = &mut self.capture.pcm;
         pcm.first = self.system.channelf_audio_position();
         pcm.frames.clear();
@@ -302,8 +313,11 @@ impl CoreSession for ChannelFSession {
             max_height: height,
             aspect: self.surface.aspect(),
             fps: Ratio {
-                numerator: HZ.get(),
-                denominator: FRAME_TICKS,
+                numerator: self.ticks_per_second().get(),
+                denominator: NonZeroU64::new(u64::from(
+                    self.system.machine().timing().ticks_per_frame(),
+                ))
+                .unwrap_or(NonZeroU64::MIN),
             },
             sample_rate: PCM_RATE,
         }
@@ -413,7 +427,13 @@ impl CoreSession for ChannelFSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        let mut report = IntegrityReport::default();
+        if !self.cheats.is_empty() {
+            report
+                .enhancements
+                .push(top_host_api::EnhancementClass::MachineAltering);
+        }
+        report
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
@@ -441,10 +461,15 @@ impl OptionSet for ChannelFSession {
 
 impl MemoryMap for ChannelFSession {
     fn descriptors(&self) -> &[MemoryDescriptor] {
-        &[]
+        &self.memory
     }
 
-    fn view(&self, _: usize) -> Option<&[u8]> {
-        None
+    fn view(&self, region: usize) -> Option<&[u8]> {
+        let machine = self.system.machine();
+        match region {
+            0 => Some(&machine.board().cpu().registers().scratchpad),
+            1 => Some(machine.slot().ram()?.bytes()),
+            _ => None,
+        }
     }
 }
