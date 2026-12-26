@@ -166,6 +166,7 @@ fn cocoa_matches_llvmpipe_and_trips_watchdog() {
                     );
                     break;
                 }
+                Drawn::Retry => panic!("offscreen rendering needs no drawable"),
                 Drawn::Shown { notice, .. } => assert_eq!(notice, None),
             }
             // Readback finishes this offscreen submission before the next

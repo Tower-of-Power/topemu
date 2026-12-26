@@ -32,8 +32,8 @@ use std::collections::HashMap;
 use program::{BODY, Costs, Image, MAILBOX, PEER_XOR, Program, STACK, VBR};
 use std::num::NonZeroU64;
 use top_bus::{
-    Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, InputKind, Limit,
-    Master, ProbeEvent, Received, SampleAt,
+    Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, InputKind, Limit, Master,
+    ProbeEvent, Received, SampleAt,
 };
 use top_sh2_reference as r;
 use top_sh7604 as f;
@@ -554,10 +554,10 @@ const AFTER: u64 = 120;
 /// before END sees the same pins as without the cut.
 const IRL_RESPONSE: u64 = 5;
 
-impl Bus for FoldBus {
+impl Bus<f::ProcessorTime> for FoldBus {
     const OBSERVED: bool = true;
 
-    fn cycle(&mut self, req: &CycleReq) -> Access {
+    fn cycle(&mut self, req: &f::ProcessorRequest) -> Access {
         let size = req.size as u8;
         let (k, w) = match req.kind {
             CycleKind::Fetch => ('F', false),
@@ -721,9 +721,9 @@ pub fn run_fold(
             since: 0,
             released: None,
         },
-        nmi: true,
+        nmi: f::Inputs::NMI_HIGH,
         irl: idle,
-        external_break: false,
+        external_break: f::Inputs::BREAK_LOW,
     };
     let mut insns: Vec<InsnRec> = Vec::new();
     let mut open: Option<usize> = None;

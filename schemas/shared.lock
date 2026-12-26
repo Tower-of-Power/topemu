@@ -116,3 +116,5 @@
 594d3231 1 039f1302af07d5e7
 # 8251 serial controller, including both shift registers.
 49383235 1 abdce3ed03c1a35e
+# SH7604 local request times, NMI reception and accepted interrupt edges.
+53483220 8 7a4724cc43d78a72

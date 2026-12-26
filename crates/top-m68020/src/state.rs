@@ -271,7 +271,7 @@ pod_struct!(Cache {
 });
 
 impl Cache {
-    /// An empty cache, as after reset or a clear.
+    /// An empty cache at power-on.
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -313,6 +313,11 @@ impl Cache {
         self.tag[index] = Self::tag_of(address, supervisor);
         self.data[index] = data;
         self.valid |= 1 << index;
+    }
+
+    /// Reset and [`CACR_C`] invalidate every entry (UM §§4.2–4.3.1).
+    pub fn clear(&mut self) {
+        self.valid = 0;
     }
 
     /// Invalidates the entry `CAAR` selects ([`CACR_CE`]).
