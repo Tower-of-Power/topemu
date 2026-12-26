@@ -16,8 +16,8 @@ an SH-4 word load of `01000000`. LE means little-endian. Counts exclude the
 header. Confidence applies to the cited behaviour, using the
 [clean-room levels](../../process/CLEAN-ROOM.md#confidence-levels).
 `official` here refers to Sega sections already checked in the pinned project
-headers [1][2]. Firmware observations
-are `single-source` for the specified revision unless corroborated.
+headers [1][2]. Firmware observations are `single-source` for the specified
+revision unless corroborated.
 
 ## Host and DMA
 
@@ -193,17 +193,21 @@ from this firmware. Timing while flash programming masks interrupts remains
 [U-5275].
 
 **Discovery** (`consensus` [9][11]). Mask `0000000E` has definitions
-`7E7E3F40` (timer), `00051000` (LCD), `000F4100` (storage). A plain
-card can advertise storage alone. Decode its own definition before using
-VMU geometry. In descending byte order the storage word gives partitions
+`7E7E3F40` (timer), `00051000` (LCD), `000F4100` (storage). Standby and
+maximum currents on this unit are LE, 12.4 and 13.0 mA. The controller
+question [U-5274] remains open. A plain card can advertise storage alone.
+Decode its own definition before using VMU geometry. From the most to
+least significant byte (increasing RAM address), the storage word gives partitions
 minus one, block size in 32-byte units minus one, write/read phase counts
 (high/low nibble), then flags including removable bit 7 and CRC bit 6
-(`single-source` [8]). This VMU has one partition, 256 blocks of 512 bytes,
+(`single-source`, DreamPicoPort [8]). This VMU has one partition, 256 blocks of 512 bytes,
 one read and four writes per block.
 
 **Storage** [8][9][11].
 
-1. Media info for partition 0 gives 24 bytes after F. The US firmware
+1. Command 10 selects a partition in byte 0 of the word after F, with
+   the other bytes zero (`single-source` [3]). Media info for partition 0
+   gives 24 bytes after F. The US firmware
    defaults, as decimal LE halfwords, are last block 255, partition 0,
    root 255, FAT start 254 and length 1, directory start 253 and length 13,
    icon 0, user block count 200, then 31, 0, 128. When the root begins
@@ -246,8 +250,11 @@ firmware writes zero on read and ignores it on set. Nonzero locations
 get `FC`. Keep the emulated calendar independent of host time.
 The condition word starts with active-low up, down, left, right, A, B
 (bits 0–5). Mode and Sleep are forced released and the next three bytes
-are zero in this revision. The sound word consists of two period/duty
-pairs. The mono unit uses only the first pair to drive timer PWM.
+are zero in this revision. The sound word consists of two period/compare
+pairs. The mono unit uses only the first pair to drive timer PWM. The
+timer reload is 255 minus the period byte. The compare byte is an offset
+from reload. KOS sends period minus the requested high time for this
+offset and documents `00 00` as silence.
 `consensus` for field layout, `single-source` for these firmware details.
 
 ## Controllers and other conditions
@@ -286,15 +293,21 @@ the first pad also present. The six remaining bytes are `00 00 80 80 80 80`
 `005F80C4` (SH-4 alias `A05F80C4`). A missed pulse supplies no new
 coordinate [3]. Test a trigger with no beam separately from a beam event.
 
-**Keyboard** [13]. Byte 0 is a pressed-modifier mask, left Ctrl/Shift/Alt/S1
+**Keyboard** [13]. The first definition byte identifies the layout
+(`consensus`). KOS assigns 1–7 to Japan, US, UK, Germany, France, Italy
+and Spain in that order. Flycast follows the layout with a key-count code
+(2 for 92 keys, 5 for 104, 6 for 105), zero and `80` for keyboard-controlled
+LEDs (`single-source`). In the condition, byte 0 is a pressed-modifier mask, left Ctrl/Shift/Alt/S1
 then right Ctrl/Shift/Alt/S2 from bit 0. Byte 1 is LED state (Num, Caps,
 Scroll in bits 0–2, Kana, Power, Shift in bits 5–7). Bytes 2–7 are six
 simultaneous key codes, zero for unused, 1 for rollover, 4 for A. These
 are key identities before layout translation or repeat. Flycast returns
 zero for LEDs. `consensus` for layout, `single-source` for bit assignments.
 
-**Mouse** [16]. After F the first four bytes carry buttons, options,
-overflow and reserved space. Eight LE halfwords follow. X, Y and wheel
+**Mouse** [16]. Flycast advertises definition `000E0700` for three buttons
+and three axes. It treats the first four bytes after F as buttons, options,
+overflow and reserved space (`single-source`). KOS reads a 16-bit button
+field and skips the next two bytes. Eight LE halfwords follow. X, Y and wheel
 are relative with zero at 512, so `01 02` means +1. Left and right are
 active-low bits 2 and 1 (`consensus`). Flycast clamps to 0–1023, centres
 unused channels and names bit 3 as wheel click. KOS names bit 0 middle
@@ -351,11 +364,11 @@ KOS paths start at `kernel/arch/dreamcast/`, with H for
 - V — [gyrovorbis, American VMU firmware analysis](https://github.com/gyrovorbis/vmu-bios-disassembly/tree/33343542c051ec85c93835fc770c02b55c42a527), `33343542c051ec85c93835fc770c02b55c42a527`. US v1.05, MD5 `322054c6d7b7ea5fd0388eee7b636fb0` (`american_v1.05.md5:1`).
 
 1. Sega, *Dreamcast / Dev.Box System Architecture*, 2 September 1999,
-   §§5.1.1, 5.1.6, 8.4.1.2, 8.5.2 via T `crates/top-holly/src/maple.rs:23–102,125–140,365–370,444–469`
+   §§5.1.1, 5.1.6, 8.4.1.2, 8.5.2 via T `crates/top-holly/src/maple.rs:23–102,125–140,365–370,444–471`
    and `crates/top-holly/src/sb.rs:151–154,199–202`.
 2. Sega, *FT0 Controller Function* rev 0.90 §§3–5 and *Dreamcast Controller*
    rev 1.00 §§3–4 via T `crates/top-maple/src/device.rs:4–29`,
-   `controller.rs:11–44,52–57`, `frame.rs:4–18`, `function.rs:21–39`
+   `controller.rs:11–44,52–57`, `frame.rs:4–20`, `function.rs:4–39`
    and `lib.rs:26–57,70–96` in the same directory.
 3. Marcus Comstedt, [Maple Bus](https://mc.pp.se/dc/maplebus.html),
    4 February 2001, HTML lines 35–145, 393–491, 549–665, 859–878, and
@@ -366,17 +379,17 @@ KOS paths start at `kernel/arch/dreamcast/`, with H for
 6. P `measurements/README.md:1`, [power-up capture](https://github.com/OrangeFox86/DreamPicoPort/blob/ae7ed77e21b825e5126bfa4f33deb82a39aa841c/measurements/Dreamcast-Power-Up-Digital-and-Analog-Player1-Controller-VMU-JumpPack.sal),
    Git blob `3693a75dd748909f8699d78bc2dc27b883291e76`, digital sample
    ranges above. See also P `README.md:84`, `inc/configuration.h:44–67`.
-7. T `crates/top-machine-dc/src/lib.rs:51–55`, `maple.rs:61–101`,
+7. T `crates/top-machine-dc/src/lib.rs:51–55`, `maple.rs:61–133`,
    `schedule.rs:249–275` in the same directory.
-8. K `H/vmu.c:56–90,104–152,346–419,464–509,542–600,665–669,713–757`,
-   `I/vmu.h:246–269,405–413,544–551`. P `src/hostLib/peripherals/DreamcastStorage.hpp:121–131`.
+8. K `H/vmu.c:56–90,104–155,346–419,464–509,542–600,665–672,713–757`,
+   `I/vmu.h:246–269,405–452,544–551`. P `src/hostLib/peripherals/DreamcastStorage.hpp:121–131`.
 9. V `tools/annotate/annotations.txt:287–312,385–461,473–532,1548–1554`
-   and `american_v1.05.s:630–890,959–1023,1051–1199,1201–1323,1331–1442,1451–1646,1652–1762,1837–1882,8659–8690`.
-10. T `docs/unknowns/U-5271-dc-maple-frame-timing.md:11–14` and
-    `docs/unknowns/U-5273-dc-maple-reply-storage.md:11–14`.
-11. F `D:488–519,531–674,679–801`.
-12. K `H/sip.c:19–58,132–149,212–236`, F `D:901–976`.
-13. K `I/keyboard.h:74–82,139–146,195–201,433–441`, `H/keyboard.c:579–604`,
+   and `american_v1.05.s:630–890,959–1048,1051–1199,1201–1323,1331–1442,1451–1646,1652–1896,8659–8690`.
+10. T `docs/unknowns/U-5271-dc-maple-frame-timing.md:12–14` and
+    `docs/unknowns/U-5273-dc-maple-reply-storage.md:12–13`.
+11. F `D:488–524,531–674,679–801`.
+12. K `H/sip.c:19–58,132–149,212–260`, `I/sip.h:89–96`, F `D:901–976`.
+13. K `I/keyboard.h:74–82,139–146,177–183,195–201,433–441`, `H/keyboard.c:579–604,789–795`,
     F `D:1156–1216`.
 14. F `D:1323–1415`, K `H/lightgun.c:13–22`.
 15. K `I/purupuru.h:71–95`, `H/purupuru.c:20–33`, F `D:1020–1129`,
@@ -385,4 +398,4 @@ KOS paths start at `kernel/arch/dreamcast/`, with H for
 17. K `I/controller.h:242–317,328–334,400–426,444–462`,
     `H/controller.c:28–38,148–181`.
 18. F `D:26–31,77–115,137–212,245–282,289–314,1428–1559`,
-    `shell/libretro/libretro.cpp:1855–1869,1896–1915,3303–3375,3450–3474`.
+    `shell/libretro/libretro.cpp:1855–1869,1896–1920,3303–3375,3450–3474`.
