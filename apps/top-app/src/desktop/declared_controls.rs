@@ -1165,6 +1165,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some(device) = section.device().keys else {
             return;
         };
+        if device.characters.is_empty() {
+            return;
+        }
         let key = layout_key(section.port.path, device.key);
         let chosen = match layout {
             KeyLayoutChoice::Position => KeyLayout::Position,

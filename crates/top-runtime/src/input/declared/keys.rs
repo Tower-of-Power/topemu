@@ -123,6 +123,8 @@ impl Device {
             .collect();
         if layout_changed {
             self.strokes.clear();
+            self.left.clear();
+            self.waiting.clear();
             self.host = KeySet::EMPTY;
             self.settle();
         }
@@ -140,7 +142,9 @@ impl Device {
     ) {
         let is_target = typing == Some(self.path);
         let any_typing = typing.is_some();
-        if is_target && self.layout == KeyLayout::Character && !self.keys.characters.is_empty() {
+        let character_mode =
+            is_target && self.layout == KeyLayout::Character && !self.keys.characters.is_empty();
+        if character_mode {
             if let Some(TypedKey {
                 control: Control::Key(usage),
                 pressed,
@@ -171,7 +175,7 @@ impl Device {
             self.strokes.clear();
         }
 
-        let has_strokes = is_target && !self.strokes.is_empty();
+        let has_strokes = character_mode && !self.strokes.is_empty();
         let mut host = self
             .keys
             .keys
@@ -181,10 +185,13 @@ impl Device {
                 line.iter().any(|control| {
                     if let Control::Key(usage) = *control {
                         if is_target {
-                            // Active strokes own their physical keys (H13) and
-                            // guest modifiers (H14).
-                            if has_strokes
-                                && (key.modifier || self.strokes.iter().any(|&(u, _)| u == usage))
+                            // In character mode the host's Shift is never passed
+                            // along, and active strokes own their physical keys
+                            // and guest modifiers (ADR-0067 §4.4, H13–H14).
+                            if (character_mode && matches!(usage, 0xe1 | 0xe5))
+                                || (has_strokes
+                                    && (key.modifier
+                                        || self.strokes.iter().any(|&(u, _)| u == usage)))
                             {
                                 false
                             } else {
