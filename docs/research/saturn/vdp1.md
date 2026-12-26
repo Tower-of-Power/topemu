@@ -17,11 +17,16 @@ The examples are predictions derived from the rules, with no console run.
    Commands 3, 7 and B hex repeat 2 (distorted sprite), 5 (polyline) and
    8 (user clip). After END and skip have been ruled out, C–F stop the list
    without draw-end in Mednafen (single-source M1). Read signed 13-bit
-   vertices and add the signed 11-bit local offset to positions only.
-   Use signed 13-bit differences for geometry. A line visits A to B.
+   vertices. Add the signed 11-bit local offset to positions only
+   (single-source M1). Ymir takes 13 bits for the offset (Y1).
+   Both take signed 13-bit differences along the two edges (M3, Y2).
+   Use signed 13-bit differences across spans and for lines too
+   (single-source M3). Ymir keeps the full 32-bit difference there (Y2).
+   A line visits A to B.
    A polyline visits AB, BC, CD, DA in order, including both ends each
    time. A point gets one visit.
-2. **Construct corners** (single-source M2). A normal sprite extends from A
+2. **Construct corners** (consensus M2, Y1 for ordinary non-interlaced
+   coordinates). A normal sprite extends from A
    by the pattern dimensions minus one, with zero extent for a zero size.
    For a scaled sprite resolve X and Y independently. Zoom selector 0
    uses A and C directly. For selectors 1, 2, 3 the signed B component is
@@ -183,7 +188,9 @@ eight times the inclusive rectangle area (official S pp. 49–50). These
 formulas differ in both the interval and the work charged. Ymir samples
 VBE at the right border but applies the change at the last line's left
 border, subtracts 113 per raster and checks the budget after individual
-word writes. It batches display erase at V-blank-in (single-source Y4–Y5).
+word writes. Ymir batches display erase when blanking and sync begin,
+after the bottom border. In NTSC 224-line mode V-blank-in occurs on
+line 224 and display erase on line 232 (single-source Y4–Y5).
 The exact dot, throughput and last completed word are unknown on hardware.
 
 ## U-4812 Draw budget and completion
@@ -260,10 +267,11 @@ relative to `src/ss/`.
 **Y** [Ymir, e12c8689a1fb8d85d679315abc815a6add9fd310](https://github.com/ymir-emu/Ymir/tree/e12c8689a1fb8d85d679315abc815a6add9fd310/libs/ymir-core),
 relative to `libs/ymir-core/`.
 
-- **Y1** `include/ymir/hw/vdp/vdp1_defs.hpp:59–75`, `src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:1562–1584,1754–1771,1928–1960`.
+- **Y1** `include/ymir/hw/vdp/vdp1_defs.hpp:59–75`,
+  `src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:1562–1771,1928–1960,2015–2020`.
 - **Y2** `include/ymir/hw/vdp/renderer/common/vdp1_steppers.hpp:15–171,234–303,402–452,489–568,627–644,676–689,707–722`.
 - **Y3** `src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:1092–1135,1202–1243,1248–1418,1532–1558,1792–1797,1974–1977`.
-- **Y4** `src/ymir/hw/vdp/vdp.cpp:788–815,826–868,889–911,935–981,1005–1015`,
+- **Y4** `src/ymir/hw/vdp/vdp.cpp:620–655,788–815,826–868,886–911,935–981,1005–1015`,
   `include/ymir/hw/vdp/vdp1_regs.hpp:224–238,317–325`.
 - **Y5** `src/ymir/hw/vdp/vdp.cpp:694–723`, `src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:936–998`.
 - **Y6** `src/ymir/hw/vdp/vdp.cpp:266–305,389–409,1017–1044,1106–1236`.
