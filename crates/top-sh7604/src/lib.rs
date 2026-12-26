@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Hitachi SH7604 (SH-2) — the 32X master and slave CPUs.
+//! Hitachi SH7604 (SH-2) — folded processor and on-chip peripherals.
 //!
 //! # Used in
 //!
-//! Sega 32X (cartridge and Mega CD compositions), one processor per role,
-//! independently. This crate is the folded implementation; the stage-level
+//! Sega 32X (cartridge and Mega CD compositions) and Saturn, one processor
+//! per role. This crate is the folded implementation. The stage-level
 //! reference in `crates/top-sh2-reference` implements the same contract from
 //! the pipeline tables in its `pipeline` sibling module here.
 //!
 //! # Overview
+//!
+//! The board selects the request domain at construction. Each CPU clock
+//! spans seven local ticks, including on the 175 MHz Arcade grid for a
+//! 25 MHz SH-2 \[14]. The default constructor preserves the MD label used by
+//! the 32X and the Saturn adapter \[15]. Pin edges, deadlines and probes
+//! use the same local tick counts. The board owns the conversion to time.
 //!
 //! Evidence convention: \[1] is the Hitachi SH-1/SH-2 Programming Manual (P),
 //! \[2] the SH7604 Hardware Manual (H), \[3] the Sega 32X Hardware Manual
@@ -226,6 +232,8 @@
 //!     board-bus register-access minimums (BSC/DMAC/DIVU/UBC 3, INTC/CCR/SBYCR 4, FRT/WDT/SCI 11).
 //! 13. Tower of Power test-ROM census §1.5 (no public SH-2 single-step set found) and the
 //!     ADR-0004 §6.3 lockstep reports against the stage reference and this fold.
+//! 14. `docs/research/cps3/plan.md:67–83`, CPU domain and board grid (proposal).
+//! 15. `crates/top-machine-saturn/src/processor.rs:50–56`, local clock adapter.
 
 #![no_std]
 #![forbid(unsafe_code)]

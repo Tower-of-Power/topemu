@@ -38,7 +38,7 @@
 use crate::ubc::{Sample, Ubc};
 use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, Finish, Limit, Size, Stop};
 use top_state::pod_struct;
-use top_time::{SH2_TICKS, Time};
+use top_time::{DomainId, SH2_TICKS, Time};
 /// CHCR bit 6, DREQ select: 0 level, 1 edge.
 const DS: u32 = 0x40;
 /// CHCR bit 5, DREQ level: 0 low or falling, 1 high or rising.
@@ -394,7 +394,7 @@ impl Dma {
                     })
         })
     }
-    fn next_request(&mut self, id: u8) {
+    fn next_request(&mut self, id: u8, domain: DomainId) {
         let c = self.unit;
         let size = c.width();
         let len = c.length();
@@ -430,7 +430,10 @@ impl Dma {
             } else {
                 0
             },
-            request: Time::md(self.now),
+            request: Time {
+                domain,
+                edge: self.now,
+            },
             fc: 0,
             refresh: None,
             extra_clocks: 0,
@@ -500,7 +503,7 @@ impl Dma {
         serial: [bool; 2],
         limit: Limit,
         ubc: &mut Ubc,
-        not_before: u64,
+        not_before: Time,
     ) -> Stop {
         for _ in 0..limit.steps {
             let bound = limit.until.min(bus.until());
@@ -511,7 +514,7 @@ impl Dma {
                 {
                     self.active = false;
                 }
-                let Some((at, i)) = self.next_selection(not_before, serial) else {
+                let Some((at, i)) = self.next_selection(not_before.edge, serial) else {
                     return if self.now >= bound {
                         Stop::Bound
                     } else {
@@ -533,7 +536,7 @@ impl Dma {
                     self.beat = 0;
                     self.active = true;
                 }
-                self.next_request(id);
+                self.next_request(id, not_before.domain);
             }
             let Some(req) = self.req else {
                 return Stop::Dormant;
@@ -563,7 +566,7 @@ impl Dma {
                 }
             }
             #[cfg(feature = "phase-measurement")]
-            bus.phase_step(not_before);
+            bus.phase_step(not_before.edge);
             if B::COUNT_STEPS {
                 bus.step();
             }
@@ -669,7 +672,14 @@ mod tests {
 
     fn step(dma: &mut Dma, bus: &mut TestBus, serial: [bool; 2], until: u64, floor: u64) {
         let mut ubc = Ubc::POWER;
-        dma.run(bus, 2, serial, Limit { until, steps: 1 }, &mut ubc, floor);
+        dma.run(
+            bus,
+            2,
+            serial,
+            Limit { until, steps: 1 },
+            &mut ubc,
+            Time::md(floor),
+        );
     }
 
     #[test]
