@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    ops::{Deref, DerefMut},
     path::PathBuf,
     sync::mpsc,
 };
@@ -17,16 +18,27 @@ use crate::{
     breakpoints::Point,
     catalog::Cpu,
     coverage::Coverage,
+    native::NativeBridge,
     tools::{self, Tool},
 };
+
+/// Native ports have a fixed rational frame rate. Preserve the integer
+/// remainder exactly, including across saves and best-frame searches.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum FrameRemainder {
+    #[default]
+    Zero,
+    Native(u128),
+    Host(f64),
+}
 
 /// Saved in-memory checkpoint including deterministic stepping and pad state.
 #[derive(Clone, Debug)]
 pub(crate) struct SavedSlot {
     pub data: Vec<u8>,
     pub frame: u64,
-    pub time_remainder_frames: f64,
-    pub pads: BTreeMap<u32, u16>,
+    pub time_remainder_frames: FrameRemainder,
+    pub pads: BTreeMap<u32, u64>,
     pub picture: Option<Picture>,
 }
 
@@ -42,11 +54,37 @@ impl From<Value> for Output {
     }
 }
 
+/// Keep TPB1 extensions local to MCP. Both variants share Machine for the
+/// ordinary frame, audio and state tools.
+pub(crate) enum Backend {
+    Host(Box<dyn Machine>),
+    Native(Box<NativeBridge>),
+}
+
+impl Deref for Backend {
+    type Target = dyn Machine;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Host(m) => m.as_ref(),
+            Self::Native(m) => m.as_ref(),
+        }
+    }
+}
+
+impl DerefMut for Backend {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Host(m) => m.as_mut(),
+            Self::Native(m) => m.as_mut(),
+        }
+    }
+}
+
 pub(crate) struct Session {
     pub handle: String,
     /// Optional human-friendly alias (e.g. `"neogeo"`, `"32x"`).
     pub name: Option<String>,
-    pub machine: Box<dyn Machine>,
+    pub machine: Backend,
     pub info: MachineInfo,
     pub path: PathBuf,
     /// Empty when the system has no debugger.
@@ -60,7 +98,7 @@ pub(crate) struct Session {
     pub stopped: Option<Value>,
     /// Register values at the last `cpu.registers`, by processor.
     pub seen: BTreeMap<String, BTreeMap<&'static str, u64>>,
-    pub pads: BTreeMap<u32, u16>,
+    pub pads: BTreeMap<u32, u64>,
     pub states: BTreeMap<String, SavedSlot>,
     pub coverage: Coverage,
     /// The open `trace.start` window: its handle, frame and clock edge.
@@ -68,7 +106,7 @@ pub(crate) struct Session {
     /// Rolling canonical stereo PCM buffer captured during `run.*` calls.
     pub audio: AudioBuffer,
     /// Fractional frame remainder carried across `compare.step` `duration_ms` calls.
-    pub time_remainder_frames: f64,
+    pub time_remainder_frames: FrameRemainder,
     /// Fallback picture captured at `state.save`, valid immediately after
     /// `state.load` until the next field runs or reset occurs.
     pub restored_picture: Option<Picture>,
@@ -132,11 +170,15 @@ impl Session {
 
     pub fn status(&self) -> Value {
         let cut = self.machine.cut();
+        let domain = match self.machine {
+            Backend::Native(_) => "native_frame".into(),
+            Backend::Host(_) => format!("{:?}", cut.domain),
+        };
         let mut value = json!({
             "running": false,
             "frame": self.frame,
             "masterClock": cut.edge,
-            "clock_domain": format!("{:?}", cut.domain),
+            "clock_domain": domain,
             "stopped_at": self.stopped,
         });
         if let Some(ms) = self.virtual_time_ms() {
@@ -152,6 +194,7 @@ impl Session {
 /// One MCP server that can hold one or more open sessions side by side.
 pub struct Server {
     pub(crate) opener: Box<dyn Opener>,
+    pub(crate) native_ports: bool,
     pub(crate) sessions: BTreeMap<String, Session>,
     /// Default session handle when a call omits `session`.
     pub(crate) active: Option<String>,
@@ -167,6 +210,7 @@ impl Server {
     pub fn new(opener: Box<dyn Opener>) -> Self {
         Self {
             opener,
+            native_ports: false,
             sessions: BTreeMap::new(),
             active: None,
             target: None,
@@ -174,6 +218,14 @@ impl Server {
             handles: 0,
             recording: None,
         }
+    }
+
+    /// Allow trusted clients and scripts to launch local executables with
+    /// the permissions and environment of this process.
+    #[must_use]
+    pub fn with_native_ports(mut self) -> Self {
+        self.native_ports = true;
+        self
     }
 
     pub(crate) fn next_session(&mut self) -> String {

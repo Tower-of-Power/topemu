@@ -4,15 +4,16 @@
 
     save          record every tracked file, with its content hash, beside the build
     restore       give an old time to what is the same as in the record
-    check <log>   after the build: fail when a watched folder changed and the
-                  crate that watches it did not compile, or when a build script
-                  watches a folder that WATCHED does not name
+    check <log>   check selected packages (-p NAME, repeated, or --workspace)
+                  for missed rebuilds and all new build scripts for folders
+                  that WATCHED does not name
 
 Cargo compares times, and a checkout writes every file and folder now. After
 `restore`, only what differs from the recorded build looks new. Any doubt about
 the record, such as another compiler, leaves everything new.
 """
 
+import argparse
 import os
 from pathlib import Path
 import re
@@ -122,13 +123,13 @@ def unlisted(build):
     return sorted(found)
 
 
-def check(log):
+def check(log, packages=None):
     """Return the faults, and the number of crates that compiled."""
     crates = compiled(log)
     faults = [
         f"{crate} watches {', '.join(folders)}, which changed, and it did not compile again"
         for crate, folders in changed_folders(recorded(tools()), tree()).items()
-        if crate not in crates
+        if (packages is None or crate in packages) and crate not in crates
     ]
     faults += [
         f"the build script of {crate} watches {folder}: add it to WATCHED in tools/ci/target_times.py"
@@ -142,8 +143,14 @@ def main(args):
         save()
     elif args == ["restore"]:
         restore()
-    elif len(args) == 2 and args[0] == "check":
-        faults, count = check(Path(args[1]).read_text(encoding="utf-8"))
+    elif args[:1] == ["check"]:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("log", type=Path)
+        scope = parser.add_mutually_exclusive_group()
+        scope.add_argument("--workspace", action="store_true")
+        scope.add_argument("-p", dest="packages", action="append")
+        options = parser.parse_args(args[1:])
+        faults, count = check(options.log.read_text(encoding="utf-8"), options.packages)
         print(f"{count} crates compiled.")
         for fault in faults:
             print(f"::error::{fault}")
