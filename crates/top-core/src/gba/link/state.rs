@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atomic state of the cable and its ordered seats.
+//! Atomic state of the link, its optional wireless adapters and its ordered seats.
 
 use alloc::vec::Vec;
 use top_state::{
@@ -13,9 +13,16 @@ use top_time::Time;
 
 use super::{
     BAUD, Cable, FRAME_BITS, GBA_BEHAVIOR_EPOCH, GBA_LINK_TAG, GbaLink, GbaLinkMachine,
-    GbaLinkScalars, MAX_SEATS, Machine, MemBlock, MountedLink, System, scope,
+    GbaLinkScalars, GbaLinkTopology, MAX_SEATS, Machine, MemBlock, MountedLink, System,
+    WirelessPair, scope,
 };
 use crate::gba::{GbaContent, GbaLinkStateExt, OWNER, layout_identity};
+
+const RFU: Schema<WirelessPair> = Schema {
+    tag: *b"GRFU",
+    version: 1,
+    previous: None,
+};
 
 impl Stateful for GbaLinkMachine {
     type Scalars = GbaLinkScalars;
@@ -33,6 +40,7 @@ impl Stateful for GbaLinkMachine {
 
     fn load_scalars(&mut self, src: &GbaLinkScalars) {
         self.cable = src.cable;
+        self.wireless = src.wireless;
         for (seat, state) in self.seats.iter_mut().zip(&src.seats) {
             seat.load_scalars(state);
         }
@@ -55,6 +63,11 @@ impl Stateful for GbaLinkMachine {
         Self::VERSION.put(w);
         Cable::describe(w);
         self.cable.count.put(w);
+        if self.wireless.is_some() {
+            w.put(&RFU.tag);
+            RFU.version.put(w);
+            WirelessPair::describe(w);
+        }
         for seat in &self.seats {
             Machine::describe_instances(w);
             seat.describe_reader(w);
@@ -65,6 +78,7 @@ impl Stateful for GbaLinkMachine {
 
     fn positional_scalar_len(&self) -> usize {
         Cable::WIRE_LEN
+            + self.wireless.as_ref().map_or(0, |_| WirelessPair::WIRE_LEN)
             + self.seats.len() * super::Scalars::LINK_BASE_LEN
             + self
                 .seats
@@ -75,6 +89,9 @@ impl Stateful for GbaLinkMachine {
 
     fn put_positional<W: Put>(&self, s: &GbaLinkScalars, w: &mut W) {
         s.cable.put(w);
+        if let Some(pair) = &s.wireless {
+            pair.put(w);
+        }
         for seat in &s.seats[..self.seats.len()] {
             seat.put_link(w);
         }
@@ -82,6 +99,10 @@ impl Stateful for GbaLinkMachine {
 
     fn get_positional<R: Get>(&self, s: &mut GbaLinkScalars, r: &mut R) -> Result<(), StateError> {
         s.cable.get(r)?;
+        s.wireless = self.wireless;
+        if let Some(pair) = &mut s.wireless {
+            pair.get(r)?;
+        }
         for (seat, state) in self.seats.iter().zip(&mut s.seats) {
             state.get_link(r)?;
             seat.get_reader(state, r)?;
@@ -97,6 +118,13 @@ impl Stateful for GbaLinkMachine {
             GBA_LINK_TAG,
             top_state::scalar_hash([0; 4], GBA_LINK_TAG, &s.cable),
         );
+        if let Some(pair) = &s.wireless {
+            f(
+                [0; 4],
+                RFU.tag,
+                top_state::scalar_hash([0; 4], RFU.tag, pair),
+            );
+        }
         for (i, seat) in s.seats.iter().take(usize::from(s.cable.count)).enumerate() {
             Machine::scalar_instances(seat, |path, tag, digest| f(scope(i, path), tag, digest));
         }
@@ -104,8 +132,19 @@ impl Stateful for GbaLinkMachine {
 
     fn validate(s: &GbaLinkScalars, config: &MountedLink) -> Result<(), StateError> {
         let count = config.identities.len();
-        if usize::from(s.cable.count) != count || s.cable.topology != config.topology as u8 {
+        if usize::from(s.cable.count) != count
+            || s.cable.topology != config.topology as u8
+            || s.wireless.is_some() != (config.topology == GbaLinkTopology::Wireless)
+        {
             return Err(StateError::InvalidScalar);
+        }
+        if let Some(pair) = &s.wireless {
+            if s.cable.round.is_some()
+                || !pair.valid([&s.seats[0].sio, &s.seats[1].sio])
+                || s.seats[..count].iter().any(|seat| seat.sio.multi_busy())
+            {
+                return Err(StateError::InvalidScalar);
+            }
         }
         if let Some(round) = s.cable.round {
             if usize::from(round.baud) >= BAUD.len()
@@ -140,6 +179,12 @@ impl Stateful for GbaLinkMachine {
 
     fn validate_cut(s: &GbaLinkScalars, config: &MountedLink, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
+        if s.wireless
+            .as_ref()
+            .is_some_and(|pair| pair.next() < cut.edge)
+        {
+            return Err(StateError::InvalidScalar);
+        }
         if let Some(round) = s.cable.round {
             let parent = &s.seats[0];
             let next = round.next(s.cable.count);
@@ -199,10 +244,18 @@ fn visit<V: Visitor>(s: &mut GbaLinkScalars, count: usize, v: &mut V) -> Result<
         },
         &mut s.cable,
     )?;
+    if let Some(pair) = &mut s.wireless {
+        v.instance([0; 4], &RFU, pair)?;
+    }
     for (index, seat) in s.seats[..count].iter_mut().enumerate() {
         Machine::visit(seat, &mut SeatVisitor { index, visitor: v })?;
     }
     Ok(())
+}
+
+#[must_use]
+pub fn gba_wireless_layout() -> ([u8; 4], u16, u64) {
+    (RFU.tag, RFU.version, file::layout::<WirelessPair>())
 }
 
 #[must_use]

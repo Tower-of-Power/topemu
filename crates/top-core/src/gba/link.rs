@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Local GBA link cable (ADR-0034 D14).
+//! Local GBA serial links (ADR-0034 D14).
 //!
 //! Serial timing and electrical behavior are specified in [`super::sio`].
 //! The ordered seats have a shared SC and SD, with a crossed or daisy-chained
 //! Normal data path. Multiplayer uses the ordered token chain in both cases.
+//! Wireless seats have separate pins and a shared radio schedule.
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
@@ -13,6 +14,7 @@ use top_bus::{
     av::{FrameSink, PcmBatch, PixelCode, Span},
 };
 use top_gba::link_cable::{BAUD, Cable, FRAME_BITS, Round};
+use top_gba::sio::rfu::WirelessPair;
 use top_state::{MachineIdentity, MemBlock, Pod, StateError, Stateful, Synced, file};
 use top_time::{DomainId, Time, civil::ClockAct};
 
@@ -29,7 +31,7 @@ use crate::{
 };
 
 mod state;
-pub use state::{GbaLinkFileTools, GbaLinkSlot, gba_link_layout};
+pub use state::{GbaLinkFileTools, GbaLinkSlot, gba_link_layout, gba_wireless_layout};
 pub use top_gba::link_cable::GbaLinkTopology;
 
 const MAX_SEATS: usize = 4;
@@ -105,6 +107,8 @@ pub struct GbaLinkScalars {
     cable: Cable,
     #[id(2)]
     seats: [Scalars; MAX_SEATS],
+    #[id(3)]
+    wireless: Option<WirelessPair>,
 }
 
 #[doc(hidden)]
@@ -117,6 +121,7 @@ pub struct GbaLinkMachine {
     seats: Vec<Machine>,
     config: MountedLink,
     cable: Cable,
+    wireless: Option<WirelessPair>,
     fingerprint: [u8; 16],
     /// RAM overwritten by each seat's current lead. Empty between runs.
     undo: [Vec<Overwritten>; MAX_SEATS],
@@ -129,15 +134,13 @@ impl MachineOwner for GbaLink {
 }
 
 impl GbaLink {
-    /// Mount every seat and the common cable before the first instruction.
+    /// Mount every seat and its serial attachment before the first instruction.
     ///
     /// # Errors
     /// Rejects invalid topology, invalid seat media or incompatible state layout.
     pub fn power_on(config: GbaLinkConfig) -> Result<System<Self>, GbaLinkError> {
         let count = config.seats.len();
-        if !(2..=MAX_SEATS).contains(&count)
-            || (config.topology == GbaLinkTopology::Crossed && count != 2)
-        {
+        if !config.topology.accepts(count) {
             return Err(GbaLinkError::Topology);
         }
         let cable = Cable {
@@ -149,6 +152,13 @@ impl GbaLink {
         hash.update(GBA_LINK_TAG);
         hash.update([cable.topology, cable.count]);
         hash.update(file::layout::<Cable>().to_be_bytes());
+        let wireless = (config.topology == GbaLinkTopology::Wireless).then(|| {
+            let (tag, version, layout) = gba_wireless_layout();
+            hash.update(tag);
+            hash.update(version.to_be_bytes());
+            hash.update(layout.to_be_bytes());
+            WirelessPair::default()
+        });
         let mut seats = Vec::with_capacity(count);
         for (i, seat) in config.seats.into_iter().enumerate() {
             let err = |error| GbaLinkError::Seat(seat_id(i), error);
@@ -177,6 +187,7 @@ impl GbaLink {
                 identities: seats.iter().map(|s| s.identity).collect(),
             },
             cable,
+            wireless,
             fingerprint,
             seats,
             undo: Default::default(),
@@ -240,6 +251,7 @@ impl GbaLinkMachine {
     fn scalars(&self) -> GbaLinkScalars {
         GbaLinkScalars {
             cable: self.cable,
+            wireless: self.wireless,
             seats: core::array::from_fn(|i| self.seats.get(i).unwrap_or(&self.seats[0]).scalars()),
         }
     }
@@ -248,7 +260,12 @@ impl GbaLinkMachine {
         let wire = self.cable.round.map_or(u64::MAX, |r| {
             self.seats[0].firmware.power.next(r.next(self.cable.count))
         });
-        self.seats.iter().map(Machine::next).fold(wire, u64::min)
+        let next = wire.min(self.radio_deadline());
+        self.seats.iter().map(Machine::next).fold(next, u64::min)
+    }
+
+    fn radio_deadline(&self) -> u64 {
+        self.wireless.as_ref().map_or(u64::MAX, WirelessPair::next)
     }
 
     fn ready(&self) -> bool {
@@ -293,6 +310,20 @@ impl GbaLinkMachine {
     }
 
     fn resolve<const REVERSE: bool>(&mut self, edge: u64, shift: bool) -> [SioSignals; MAX_SEATS] {
+        if let Some(pair) = &mut self.wireless {
+            let mut signals = [SioSignals::default(); MAX_SEATS];
+            for (i, seat) in self.seats.iter_mut().enumerate() {
+                let running = shift && seat.sio_running(edge);
+                signals[i] = pair.resolve(
+                    i,
+                    &mut seat.devices.sio,
+                    top_time::gba::MasterCycle(seat.board.tick),
+                    edge,
+                    running,
+                );
+            }
+            return signals;
+        }
         if shift {
             let pins = self.levels();
             for i in indices::<REVERSE>(self.seats.len()) {
@@ -391,6 +422,9 @@ impl GbaLinkMachine {
     }
 
     fn bus_wires(&mut self, edge: u64) -> [SioSignals; MAX_SEATS] {
+        if self.wireless.is_some() {
+            return [SioSignals::default(); MAX_SEATS];
+        }
         let ready = self.ready();
         let can_start = ready
             && self.cable.round.is_none()
@@ -432,6 +466,7 @@ impl GbaLinkMachine {
     /// progress act next. When one of them is about to store, the seats ahead
     /// fall back to that edge, which all of them then take together.
     fn run_quiet(&mut self, limit: u64, out: &mut dyn GbaLinkOutput) {
+        let limit = limit.min(self.radio_deadline());
         let edge = |seat: &Machine| seat.firmware.power.next(seat.board.tick);
         let first = edge(&self.seats[0]);
         if self.seats.iter().any(|seat| edge(seat) != first)
@@ -548,6 +583,9 @@ impl GbaLinkMachine {
         for i in indices::<REVERSE>(count) {
             let seat = &mut self.seats[i];
             if seat.resets_at(edge) {
+                if let Some(pair) = &mut self.wireless {
+                    pair.reset(i);
+                }
                 out.reset(seat_id(i), GbaCut::new(edge));
             }
             let (_, cart_irq) = seat.begin_edge(
@@ -559,6 +597,9 @@ impl GbaLinkMachine {
                 false,
             );
             cart_irqs[i] = cart_irq;
+        }
+        if let Some(pair) = &mut self.wireless {
+            pair.advance(edge);
         }
         let input = self.resolve::<REVERSE>(edge, true);
         let round = self.round_edge(edge);

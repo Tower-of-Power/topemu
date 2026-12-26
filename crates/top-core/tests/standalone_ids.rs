@@ -2046,6 +2046,13 @@ fn gba_link_identity() {
 }
 
 #[test]
+fn gba_wireless_identity() {
+    let (tag, version, digest) = top_core::gba::link::gba_wireless_layout();
+    assert_eq!((tag, version), (*b"GRFU", 1));
+    top_state::file::assert_locked_layout(tag, version, digest);
+}
+
+#[test]
 fn king_chip_chunk_identity() {
     use top_huc6272::{CHUNK, KRAM_ID, KingState, SCHEMA, VERSION};
     use top_state::file;
