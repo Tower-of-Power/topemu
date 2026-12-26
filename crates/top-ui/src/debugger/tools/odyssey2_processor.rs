@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Odyssey² / Videopac processor beyond its registers: register banks,
-//! stack, timer, interrupts, ports and the cartridge bank. The snapshot comes
+//! stack, timer, interrupts, ports, The Voice and the cartridge bank. The snapshot comes
 //! from the probe; this module only paints it.
 use egui::{Grid, RichText, Ui};
 use top_host_api::{Odyssey2ProcessorView, Odyssey2TimerMode, Rule};
@@ -22,6 +22,14 @@ pub(super) fn show(
         ui.label(t!("debug-odyssey2-processor-none"));
         return None;
     };
+    if let Some(voice) = view.voice {
+        ui.label(t!(
+            "debug-odyssey2-voice",
+            reset = state(voice.reset),
+            t0 = u8::from(voice.t0),
+            position = format!("${:04X}.{}", voice.address, voice.bit)
+        ));
+    }
     let command = cartridge(ui, view, rule);
     ui.separator();
     registers(ui, view);
@@ -156,6 +164,12 @@ mod tests {
             stack: vec![Odyssey2StackEntry::default(); 7],
             timer_mode: Odyssey2TimerMode::Cycles,
             in_service: true,
+            voice: Some(top_host_api::Odyssey2VoiceView {
+                reset: false,
+                t0: true,
+                address: 0x4034,
+                bit: 6,
+            }),
             cartridge: Some(Odyssey2BankView {
                 bank: 3,
                 banks: 4,

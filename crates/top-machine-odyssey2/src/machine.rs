@@ -15,7 +15,7 @@ use top_odyssey2::{
     controls::{ExternalRam, Joysticks, Key, Keyboard},
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
     profile::{Clock, Model, VideoStandard},
-    voice::CARTRIDGE_SPEECH_MAX_LEN,
+    voice::{CARTRIDGE_SPEECH_MAX_LEN, VoiceBoard},
 };
 use top_sp0256::Sp0256;
 use top_time::{Odyssey2Timebase, Odyssey2TimingProfile};
@@ -195,6 +195,10 @@ pub(crate) struct Console {
 }
 
 impl Console {
+    fn t0(&self) -> bool {
+        self.voice.as_ref().is_some_and(Voice::t0)
+    }
+
     /// Runs the video chip through every half dot up to and including
     /// `tick`.
     fn run_video(&mut self, tick: u64, sink: &mut (impl Sink + ?Sized)) {
@@ -305,7 +309,7 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         self.console.run_states(SAMPLE_STATES, self.sink);
         let signals = self.console.video.signals();
         Inputs {
-            t0: self.console.voice.as_ref().is_some_and(Voice::t0),
+            t0: self.console.t0(),
             t1: signals.t1,
             int_low: signals.int_low,
         }
@@ -556,6 +560,18 @@ impl Machine {
     #[must_use]
     pub const fn video(&self) -> &I8244 {
         &self.console.video
+    }
+
+    /// The reset latch and serial ROM counters, without advancing the stream.
+    #[must_use]
+    pub fn voice_board(&self) -> Option<&VoiceBoard> {
+        Some(&self.console.voice.as_ref()?.scalars.module.board)
+    }
+
+    /// Level at the 8048's T0 pin. High while a speech command waits.
+    #[must_use]
+    pub fn t0(&self) -> bool {
+        self.console.t0()
     }
 
     /// The speech processor of The Voice, if the module is plugged in.
