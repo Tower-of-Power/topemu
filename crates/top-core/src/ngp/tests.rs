@@ -1128,24 +1128,33 @@ fn rejects_future_shared_hold_without_a_grant() {
     assert_eq!(hash(&mut live), before);
 }
 
-/// The checked-in File of the epoch-9 `hello` fixture, when it is present. Its
-/// calendar chunk is `NRTC` v2, so loading it also proves that migration.
-fn epoch_9_fixture() -> Option<Vec<u8>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ngp-hello-epoch-9.topstate");
-    std::fs::read(path).ok()
-}
+/// The checked-in File of the epoch-9 `hello` fixture. Its calendar chunk is
+/// `NRTC` v2, so loading it also proves that migration to `NRTC` v3.
+const EPOCH_9_FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/ngp-hello-epoch-9.topstate");
 
 /// Load `bytes` into a fresh `hello` and prove it continues like a straight run.
-fn assert_hello_file_continues(bytes: &[u8]) {
+fn assert_hello_file_continues(
+    bytes: &[u8],
+    expected_epoch: u32,
+    expected_compatibility: top_state::file::Compatibility,
+) -> System<Ngp> {
+    assert_eq!(top_state::file::image_epoch(bytes), Ok(expected_epoch));
     let mut resumed = hello(Model::Ngpc);
     let mut scratch = resumed.state_scratch();
     let (_, chunks) = resumed.ngp_file_requirements(&mut scratch).unwrap();
-    resumed
+    let report = resumed
         .load_ngp_file(bytes, &mut scratch, &mut Directory::new(chunks))
         .unwrap();
+    assert_eq!(
+        report,
+        top_state::file::LoadReport {
+            compatibility: expected_compatibility,
+            tainted: false,
+        }
+    );
     assert_eq!(resumed.cut(), Time::ngp(16_384));
     assert_eq!(resumed.ngp_peek(0x4000), 0xa5);
+    assert_eq!(resumed.machine().rtc.date_writes(), 0);
 
     let mut straight = hello(Model::Ngpc);
     run(&mut straight, 16_384);
@@ -1165,6 +1174,7 @@ fn assert_hello_file_continues(bytes: &[u8]) {
     assert_eq!(resumed_trace.obs.0, straight_trace.obs.0);
     assert_eq!(resumed_trace.obs.1, straight_trace.obs.1);
     assert_eq!(hash(&mut resumed), hash(&mut straight));
+    resumed
 }
 
 /// The File bytes of the assembled `hello` pair at tick 16,384 (NGPC, fixed RTC).
@@ -1182,7 +1192,7 @@ fn hello_file() -> Vec<u8> {
 #[test]
 fn hello_file_continues_from_tick_16384() {
     // Saved from this build, so the check holds in every epoch.
-    assert_hello_file_continues(&hello_file());
+    assert_hello_file_continues(&hello_file(), EPOCH, top_state::file::Compatibility::Exact);
 }
 
 // The checked-in epoch-9 fixture proves later builds still read this File.
@@ -1190,11 +1200,27 @@ fn hello_file_continues_from_tick_16384() {
 // `hello_file_fixture_writer` with `NGP_WRITE_FIXTURE=1` is for the next epoch.
 #[test]
 fn hello_file_epoch_9_fixture_continues() {
-    let Some(bytes) = epoch_9_fixture() else {
-        std::println!("SKIPPED hello_file_epoch_9_fixture_continues: fixture not generated yet");
-        return;
-    };
-    assert_hello_file_continues(&bytes);
+    let mut migrated =
+        assert_hello_file_continues(EPOCH_9_FIXTURE, 9, top_state::file::Compatibility::Migrated);
+    let mut scratch = migrated.state_scratch();
+    let (len, chunks) = migrated.ngp_file_requirements(&mut scratch).unwrap();
+    let mut resaved = vec![0; len];
+    let used = migrated.save_ngp_file(&mut resaved, &mut scratch).unwrap();
+    resaved.truncate(used);
+    assert_eq!(top_state::file::image_epoch(&resaved), Ok(EPOCH));
+
+    let mut reloaded = hello(Model::Ngpc);
+    let report = reloaded
+        .load_ngp_file(&resaved, &mut scratch, &mut Directory::new(chunks))
+        .unwrap();
+    assert_eq!(
+        report,
+        top_state::file::LoadReport {
+            compatibility: top_state::file::Compatibility::Exact,
+            tainted: false,
+        }
+    );
+    assert_eq!(hash(&mut reloaded), hash(&mut migrated));
 }
 
 #[test]

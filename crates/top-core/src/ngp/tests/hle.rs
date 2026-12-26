@@ -144,8 +144,38 @@ fn hle_syscalls_via_swi1_and_subroutine_call_work_and_roundtrip_state() {
     assert_eq!(hash(&mut restored), hash(&mut s));
     assert_eq!(restored.machine().hle.state, s.machine().hle.state);
 
+    let mut scratch = s.state_scratch();
+    let (len, chunks) = s.ngp_file_requirements(&mut scratch).unwrap();
+    let mut file_bytes = vec![0; len];
+    let used = s.save_ngp_file(&mut file_bytes, &mut scratch).unwrap();
+    file_bytes.truncate(used);
+    assert_eq!(top_state::file::image_epoch(&file_bytes), Ok(EPOCH));
+
+    let mut file_restored = boot_hle(Model::Ngpc, 0x10, &program);
+    let report = file_restored
+        .load_ngp_file(&file_bytes, &mut scratch, &mut Directory::new(chunks))
+        .unwrap();
+    assert_eq!(
+        report,
+        top_state::file::LoadReport {
+            compatibility: top_state::file::Compatibility::Exact,
+            tainted: false,
+        }
+    );
+    assert_eq!(hash(&mut file_restored), hash(&mut s));
+    assert_eq!(file_restored.machine().hle.state, s.machine().hle.state);
+
+    // Loading an HLE File into a stock (non-HLE) machine fails atomically.
+    let mut stock = hello(Model::Ngpc);
+    let stock_before = hash(&mut stock);
+    assert_eq!(
+        stock.load_ngp_file(&file_bytes, &mut scratch, &mut Directory::new(chunks)),
+        Err(top_state::file::Error::Identity("NGP board and fixture"))
+    );
+    assert_eq!(stock.cut(), Time::ngp(0));
+    assert_eq!(hash(&mut stock), stock_before);
+
     // Non-HLE validation rejects non-default HleState.
-    let stock = hello(Model::Ngpc);
     let mut forged = stock.machine().scalars();
     forged.hle = HleState {
         gear_auto_restore: true,
