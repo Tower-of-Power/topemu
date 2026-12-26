@@ -1021,3 +1021,42 @@ pub(crate) fn sh_listing(
         })
         .collect()
 }
+
+/// The field driver switches to the stoppable entry only while active.
+/// Check that selection directly, without a host timing threshold.
+#[test]
+fn unarmed_sh2_debugger_leaves_play_unobserved() {
+    use top_core::{Exec, Play};
+
+    const _: () = {
+        assert!(!Play::OBSERVED);
+        assert!(!<<Play as Exec>::Obs as Observer>::SH2_DATA);
+    };
+    let mut debug = MarsDebugger::<S32xMachine>::default();
+    assert!(!debug.active());
+    let id = debug
+        .set_rule(Rule {
+            source: SH_SLAVE,
+            selector: RuleSelector::Access {
+                space: AccessSpace::Architectural(SH_SLAVE_SPACE),
+                addresses: 0x0600_0000..=0x0600_0003,
+                kind: AccessKind::Read,
+                lanes: LANES,
+                phase: AccessPhase::Post,
+                value: None,
+                status: None,
+                action: RuleAction::Stop,
+            },
+        })
+        .unwrap();
+    assert!(debug.active());
+    debug.clear_rule(id).unwrap();
+    assert!(!debug.active());
+
+    debug
+        .set_trace_logging(Some(TraceConfig::for_cpus(TRACE_CPUS)))
+        .unwrap();
+    assert!(debug.active());
+    debug.set_trace_logging(None).unwrap();
+    assert!(!debug.active());
+}

@@ -796,6 +796,24 @@ fn irq_step_reports_acceptance_and_handler_on_both_cpus() {
 }
 
 #[test]
+fn single_view_probe_lends_only_the_original_field() {
+    use top_host_api::{ViewId, ViewSet};
+
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    pause_at(&mut debug, 1_000_000);
+    let probe = debug.probe().unwrap();
+    assert_eq!(probe.view_set(), ViewSet::Single);
+    assert!(probe.field_for_view(ViewId::RIGHT).is_none());
+    let first = probe.field_for_view(ViewId::FIRST).unwrap();
+    let original = probe.field().unwrap();
+    assert_eq!(first.info, original.info);
+    assert_eq!(first.lines, original.lines);
+    assert_eq!(first.spans, original.spans);
+    assert_eq!(first.codes, original.codes);
+    assert_eq!(first.select, original.select);
+}
+
+#[test]
 fn file_load_inside_a_field_omits_only_the_incomplete_digest() {
     let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
     pause_at(&mut debug, 1_000_000);

@@ -24,9 +24,7 @@
 use top_state::pod_struct;
 
 use crate::transfer::{self, Memory};
-use crate::{
-    Op, PC_MASK, Program, Registers, Timing, VectorUnit, decode, execute_vector, move_element,
-};
+use crate::{Op, PC_MASK, Program, Registers, Timing, VectorUnit, decode, execute, move_element};
 
 /// The interface registers as coprocessor 0 of the core sees them. The board
 /// implements it: registers 0 to 7 belong to the RSP, 8 to 15 to the display
@@ -105,7 +103,7 @@ impl Core {
         interface: &mut impl Interface,
     ) -> Step {
         let word = self.word(instructions);
-        self.execute(decode(word), word, data, interface)
+        self.execute(decode(word), word, data, interface, false)
     }
 
     /// [`Core::step`], with the clocks since the instruction before it. The
@@ -122,7 +120,7 @@ impl Core {
         let pc = self.registers.pc;
         let word = self.word(instructions);
         let op = program.at(pc, word);
-        let step = self.execute(op, word, data, interface);
+        let step = self.execute(op, word, data, interface, program.fast_multiplies);
         let jumps = self.registers.next_pc != (self.registers.pc + 4) & PC_MASK;
         (step, timing.count(program, pc, jumps))
     }
@@ -138,6 +136,7 @@ impl Core {
         word: u32,
         data: &mut Memory,
         interface: &mut impl Interface,
+        fast_multiplies: bool,
     ) -> Step {
         let pc = self.registers.pc;
         self.registers.pc = self.registers.next_pc;
@@ -224,7 +223,7 @@ impl Core {
             }
             Op::Break => return Step::Break,
             _ => {
-                self.act(op, word, (s, t), data, interface);
+                self.act(op, word, (s, t), data, interface, fast_multiplies);
                 return Step::Continue;
             }
         };
@@ -241,6 +240,7 @@ impl Core {
         (s, t): (u32, u32),
         data: &mut Memory,
         interface: &mut impl Interface,
+        fast_multiplies: bool,
     ) {
         let register = rd(word);
         let address = s.wrapping_add(immediate(word));
@@ -255,7 +255,7 @@ impl Core {
                 t,
             ),
             Op::Ctc2 => self.vector.write_control(register, t),
-            Op::Vector(_) => execute_vector(&mut self.vector, word),
+            Op::Vector(op) => execute::decoded(&mut self.vector, op, word, fast_multiplies),
             Op::Load(form) => transfer::load(&mut self.vector, data, form, word, s),
             Op::Store(form) => transfer::store(&self.vector, data, form, word, s),
             _ => {}

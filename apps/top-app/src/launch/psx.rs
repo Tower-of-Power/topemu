@@ -30,7 +30,9 @@ use top_runtime::{
 };
 use top_ui::{game_list::System, settings::DataFolder};
 
-use super::{BoardStatus, GameRuntime, Launch, Refusal, Source, Staged, ngcd, pcfx::DiscSet};
+use super::{
+    BoardSource, BoardStatus, GameRuntime, Launch, Refusal, Source, Staged, ngcd, pcfx::DiscSet,
+};
 use crate::{
     diagnostic_log::{self, Firmware},
     folders::{Folders, GameFiles},
@@ -74,12 +76,31 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     (vec![general], vec![region])
 }
 
-/// The region of the console for a game: the choice of the player, or else
-/// the region of the first disc.
-fn region(config: &Config, key: &str, first: &CdToc) -> ConsoleRegion {
-    chosen_region(ngcd::option(config, key, REGION_KEY))
-        .or_else(|| disc_region(first))
-        .unwrap_or(ConsoleRegion::NorthAmerica)
+struct ConsoleChoice<'a> {
+    region: ConsoleRegion,
+    bios: Option<&'a Path>,
+    source: BoardSource,
+}
+
+/// The disc's licence text supplies the region unless the player chose one.
+/// Choosing a BIOS for that region also selects the console model.
+fn console<'a>(config: &'a Config, key: &str, disc: &CdToc) -> ConsoleChoice<'a> {
+    let chosen = chosen_region(ngcd::option(config, key, REGION_KEY));
+    let header = disc_region(disc);
+    let region = chosen.or(header).unwrap_or(ConsoleRegion::NorthAmerica);
+    let bios = crate::bios::path(config, firmware::psx::slot(region).key());
+    let source = if chosen.is_some() || bios.is_some() {
+        BoardSource::Explicit
+    } else if header.is_some() {
+        BoardSource::Header
+    } else {
+        BoardSource::Detected
+    };
+    ConsoleChoice {
+        region,
+        bios,
+        source,
+    }
 }
 
 /// An admitted console with its discs, ready to start any number of times.
@@ -187,11 +208,10 @@ pub(crate) fn stage(
         })
         .collect::<Result<Vec<_>, top_content::DiscError>>()
         .map_err(|error| refuse(Problem::new(error.to_string(), "Disc import")))?;
-    let region = region(config, &key, &discs[set.initial]);
-    let slot = firmware::psx::slot(region);
+    let choice = console(config, &key, &discs[set.initial]);
     let firmware = resolve_firmware(
-        region,
-        crate::bios::path(config, slot.key()),
+        choice.region,
+        choice.bios,
         &folders.path(DataFolder::Bios, config),
     )
     .map_err(|error| refuse(Problem::psx_firmware(error)))?;
@@ -204,14 +224,14 @@ pub(crate) fn stage(
         })
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let media = Media {
-        region,
+        region: choice.region,
         firmware,
         discs,
         initial: set.initial,
         cards,
         titles: set.titles,
     };
-    Ok(staged(source, key, files, media, trace))
+    Ok(staged(source, key, files, media, choice.source, trace))
 }
 
 /// The state files of a game and the file of the card in the first slot.
@@ -226,7 +246,14 @@ pub(crate) fn save_files(folders: &Folders, config: &Config, stem: &str) -> Game
     }
 }
 
-fn staged(source: &Source, key: String, files: GameFiles, media: Media, trace: &Trace) -> Staged {
+fn staged(
+    source: &Source,
+    key: String,
+    files: GameFiles,
+    media: Media,
+    board_source: BoardSource,
+    trace: &Trace,
+) -> Staged {
     let name = Family::Psx.label();
     let short = format!(
         "{} · {}",
@@ -251,7 +278,7 @@ fn staged(source: &Source, key: String, files: GameFiles, media: Media, trace: &
         board: BoardStatus {
             short,
             full,
-            source: super::BoardSource::Explicit,
+            source: board_source,
             sms_profile: None,
         },
         svp_cartridge_boot: false,
@@ -278,14 +305,14 @@ pub(crate) mod tests {
         let mut bytes = vec![0; 0x8_0000];
         // BEQ R0, R0, -1.
         bytes[..4].copy_from_slice(&0x1000_ffff_u32.to_le_bytes());
-        let region = ConsoleRegion::NorthAmerica;
         let key = content_key::psx_disc([0x33; 32]);
+        let choice = console(config, &key, &CdToc::default());
         let media = Media {
-            region,
+            region: choice.region,
             cards: chosen_cards(|name| ngcd::option(config, &key, name)).unwrap(),
             firmware: ConsoleFirmware {
                 bytes: Arc::from(bytes),
-                profile: ConsoleProfile::new(MainBoard::Pu18, region),
+                profile: ConsoleProfile::new(MainBoard::Pu18, choice.region),
                 version: "Version 0.0",
                 path: "firmware.bin".into(),
             },
@@ -299,6 +326,7 @@ pub(crate) mod tests {
             key,
             files,
             media,
+            choice.source,
             &Trace::default(),
         )
     }
@@ -317,29 +345,57 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_games_own_region_wins_over_the_general_one_and_the_disc() {
+    fn board_source_follows_region_precedence() {
         let mut lead_in = CdToc::default().lead_in();
         lead_in.wobble = Some(*b"SCEE");
         let disc = CdToc::default().with_lead_in(lead_in);
         let mut config = Config::default();
-        assert_eq!(region(&config, "game", &disc), ConsoleRegion::Europe);
-        let unknown = CdToc::default();
-        assert_eq!(
-            region(&config, "game", &unknown),
-            ConsoleRegion::NorthAmerica
-        );
+        let resolved = |config: &Config, key| {
+            let choice = console(config, key, &disc);
+            (choice.region, choice.source)
+        };
+        let europe = (ConsoleRegion::Europe, BoardSource::Header);
+        assert_eq!(resolved(&config, "game"), europe);
         config.options.insert(REGION_KEY.into(), "japan".into());
-        assert_eq!(region(&config, "game", &disc), ConsoleRegion::Japan);
+        let japan = (ConsoleRegion::Japan, BoardSource::Explicit);
+        assert_eq!(resolved(&config, "game"), japan);
         let own = config.game_options.entry("game".into()).or_default();
         own.insert(REGION_KEY.into(), "usa".into());
-        assert_eq!(region(&config, "game", &disc), ConsoleRegion::NorthAmerica);
-        assert_eq!(region(&config, "other", &disc), ConsoleRegion::Japan);
+        assert_eq!(
+            resolved(&config, "game"),
+            (ConsoleRegion::NorthAmerica, BoardSource::Explicit)
+        );
+        assert_eq!(resolved(&config, "other"), japan);
+        for value in ["auto", "invalid"] {
+            let own = config.game_options.entry("game".into()).or_default();
+            own.insert(REGION_KEY.into(), value.into());
+            assert_eq!(resolved(&config, "game"), europe);
+        }
+    }
+
+    #[test]
+    fn board_source_counts_only_the_bios_for_the_resolved_region() {
+        let mut config = Config::default();
+        let disc = CdToc::default();
+        crate::bios::set_path(&mut config, firmware::Slot::PsxJapan.key(), Some("jp.bin"));
+        let slot = firmware::Slot::PsxAmerica.key();
+        crate::bios::set_path(&mut config, slot, Some(""));
+        let choice = console(&config, "game", &disc);
+        assert_eq!(choice.region, ConsoleRegion::NorthAmerica);
+        assert_eq!(choice.bios, None);
+        assert_eq!(choice.source, BoardSource::Detected);
+
+        crate::bios::set_path(&mut config, slot, Some("us.bin"));
+        let choice = console(&config, "game", &disc);
+        assert_eq!(choice.bios, Some(Path::new("us.bin")));
+        assert_eq!(choice.source, BoardSource::Explicit);
     }
 
     #[test]
     fn the_console_has_the_titles_of_its_discs() {
         let folders = Folders::legacy("root".into());
         let staged = synthetic(&folders, &Config::default());
+        assert_eq!(staged.board.source, BoardSource::Detected);
         assert_eq!(staged.psx_titles().unwrap(), ["Disc 1"]);
         assert!(!staged.save_enabled);
     }

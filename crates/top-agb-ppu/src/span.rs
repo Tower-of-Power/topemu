@@ -5,6 +5,12 @@
 //! only through line buffers that are filled well before they are read. The
 //! caller settles the cycle after the span with the per-cycle path, which
 //! leaves the busy flags of that cycle.
+//!
+//! **Proved.** With only one text background fetching, no other layer can
+//! change the shared BG data latch between its slots. [`AgbPpu::text_span`]
+//! can then consume whole packets. In bitmap modes only BG2's odd slot
+//! (cycle 3 of each dot) does work in [`AgbPpu::affine_fetch`]. Mixed
+//! layers retain slot order. Advancing one cycle at a time bypasses spans.
 
 use top_time::gba::MasterCycle;
 
@@ -45,7 +51,7 @@ impl AgbPpu {
                 self.object_span(LINE_CYCLES - 40 + first, LINE_CYCLES - 40 + last);
             }
         }
-        if line < HEIGHT {
+        if line < HEIGHT && first <= 1005 && last >= 47 {
             let compositor = Compositor::new(self);
             let slots = |ppu: &mut Self, out: &mut _, first: u16, last: u16| {
                 for cycle in (first | 1..=last).step_by(2) {
@@ -77,8 +83,21 @@ impl AgbPpu {
         if active == [false; 4] {
             return;
         }
+        if mode >= 3 {
+            for cycle in (first | 3..=last).step_by(4) {
+                self.affine_fetch(mode, 2, cycle);
+            }
+            return;
+        }
+        if affine == [false; 2]
+            && let Some(bg) = text.iter().position(|&on| on)
+            && !text[bg + 1..].contains(&true)
+        {
+            self.text_span(bg, first, last);
+            return;
+        }
         let mut first = first;
-        if text == [false; 4] && mode < 3 {
+        if text == [false; 4] {
             // Whole dots take the short path, the ends go cycle by cycle.
             let dots = first.div_ceil(4)..(last + 1) / 4;
             if !dots.is_empty() {
