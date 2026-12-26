@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! A Mode 2 program that redraws one rotated cell each VBlank and tiles the
 //! active picture with it. No injected observations or pre-rendered pixels.
-extern crate std;
-
 use super::{Native, Sink, session_with};
 use crate::MCD_RESOLUTION_KEY;
 use alloc::{vec, vec::Vec};
-use std::time::{Duration, Instant};
 use top_host_api::{
     CoreSession, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, RunControl,
     RunOutcome, VideoOut,
@@ -109,8 +106,8 @@ fn check_tile(frame: &FrameRef<'_>, scale: usize) -> bool {
     flipped
 }
 
-fn play(program: &[u8], detail: Option<&str>, scale: usize) -> Vec<Native> {
-    let mut session = session_with(program);
+fn play(detail: Option<&str>, scale: usize, fields: usize) -> Vec<Native> {
+    let mut session = session_with(&program());
     if let Some(value) = detail {
         session
             .push_event(HostEvent {
@@ -130,47 +127,63 @@ fn play(program: &[u8], detail: Option<&str>, scale: usize) -> Vec<Native> {
     };
     let mut evidence = Vec::new();
     let mut previous = None;
-    let mut elapsed = Duration::ZERO;
-    for field in 0..8 {
+    for field in 0..fields {
         let mut output = FrameOutputs {
             video: VideoOut::None,
             audio: &mut Sink,
             effects: &mut Sink,
         };
-        let start = Instant::now();
-        let outcome = session.run_frame(control, &mut output);
-        let cost = start.elapsed();
-        assert_eq!(outcome, RunOutcome::FrameDone);
+        assert_eq!(
+            session.run_frame(control, &mut output),
+            RunOutcome::FrameDone
+        );
         let VideoOut::Software(frame) = output.video else {
             panic!("missing field {field}");
         };
         if field >= 3 {
-            elapsed += cost;
             let flip = check_tile(&frame, scale);
             assert_ne!(previous, Some(flip), "stale field {field}");
             previous = Some(flip);
-            assert!(session.digests().is_some() && session.surface_digest().is_some());
         }
         assert_eq!(session.staging.hd.is_some(), scale > 1);
-        evidence.push((
-            session.state_hash().unwrap(),
-            session.digests(),
-            session.surface_digest(),
-        ));
+        let digests = session.digests();
+        let surface = session.surface_digest();
+        if field >= 3 {
+            assert!(digests.is_some() && surface.is_some());
+        }
+        evidence.push((session.state_hash().unwrap(), digests, surface));
     }
-    // Diagnostic only. Neither CI load nor build profile decides correctness.
-    std::println!(
-        "{detail:?} mean run_frame over five fields: {:?}",
-        elapsed / 5
-    );
     evidence
 }
 
 #[test]
-fn scaled_rotation_reaches_the_picture_and_preserves_native_digests() {
-    let program = program();
-    let native = play(&program, None, 1);
+fn scaled_rotation_preserves_native_digests() {
+    let native = play(None, 1, 5);
     for (detail, scale) in [("native", 1), ("2x", 2), ("4x", 4)] {
-        assert_eq!(play(&program, Some(detail), scale), native, "{detail}");
+        assert_eq!(play(Some(detail), scale, 5), native, "{detail}");
     }
+}
+
+// Keep the same eight-field workload separately timed by the test runner.
+// The measured duration never decides correctness.
+fn check_picture(detail: Option<&str>, scale: usize) {
+    let fields = play(detail, scale, 8);
+    for pair in fields[3..].windows(2) {
+        assert_ne!(pair[0].1.unwrap().vid2, pair[1].1.unwrap().vid2);
+    }
+}
+
+#[test]
+fn rotated_picture_default() {
+    check_picture(None, 1);
+}
+
+#[test]
+fn rotated_picture_2x() {
+    check_picture(Some("2x"), 2);
+}
+
+#[test]
+fn rotated_picture_4x() {
+    check_picture(Some("4x"), 4);
 }
