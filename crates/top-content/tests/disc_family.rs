@@ -1430,7 +1430,8 @@ fn chd_cdi_ready_can_omit_the_initial_150_frames() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ready.chd");
     let mut units = vec![[0; BIN + 96]; 2104];
-    let label = cdi_label_sector();
+    let mut label = cdi_label_sector();
+    top_disc::mode2::scramble(&mut label);
     units[16][..BIN].copy_from_slice(&label);
     chd_fixture::synthetic_with_data(
         &path,
@@ -1445,6 +1446,10 @@ fn chd_cdi_ready_can_omit_the_initial_150_frames() {
         DiscIdentification::Identified(DiscFamily::Cdi)
     );
     assert!(evidence.cdi.ready);
+    assert_eq!(
+        disc.cdi_media().unwrap().lead_in().disc_type,
+        Some(top_disc::DiscType::Standard)
+    );
     let toc = disc.toc();
     let track = toc.layout().unwrap().track(1).unwrap();
     assert_eq!((track.stored_start, track.index_one), (150, 2250));
