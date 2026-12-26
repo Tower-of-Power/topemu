@@ -180,7 +180,6 @@ fn a_tap_inside_one_pump_is_seen() {
 fn a_tablet_reports_its_own_counts_with_and_without_a_press() {
     for scale in [2, 5] {
         let mut window = Window::new(scale);
-        window.reader.set_contact_pointer(false);
         window.device = POSITION;
         window.geometry = whole([400, 320]);
         let at = |x, y, buttons| GunInput {
@@ -200,7 +199,9 @@ fn a_tablet_reports_its_own_counts_with_and_without_a_press() {
                 ..hover
             }
         );
+        assert_eq!(window.reader.gun(), Some(down));
         let moved = window.pump(&[Move([120, 80])]);
+        assert_eq!(window.reader.gun(), Some(moved));
         assert!((240..242).contains(&moved.x) && moved.buttons == 1);
         assert_eq!(
             window.pump(&[Up([120, 80])]),

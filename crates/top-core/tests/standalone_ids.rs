@@ -2589,3 +2589,10 @@ fn pce_laseractive_rejects_unidentified_firmware() {
         assert_eq!(result.err(), Some(expected));
     }
 }
+
+#[test]
+fn sg_tablet_file_layout_is_locked() {
+    let layout = top_state::file::layout::<top_core::cartridge::sms::tablet::GraphicBoard>();
+    assert_eq!(layout, 0x4779_3a16_3381_0c4a);
+    assert_eq!(locked_layout(*b"SGBT", 1), Some(layout));
+}

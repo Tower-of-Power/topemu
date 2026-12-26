@@ -685,6 +685,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 device: plugged(port, &status),
             })
             .collect();
+        // A dedicated pointer has no editable rows and uses the first
+        // player's mouse. Keep the older console and keyboard indices.
+        if scope.mixed {
+            sections.retain(|section| {
+                section.device().keys.is_some()
+                    || section
+                        .device()
+                        .controls
+                        .is_none_or(|c| edit::rows(c).next().is_some())
+            });
+        }
         sections.sort_by_key(|section| order(section.port.path));
         sections
     }

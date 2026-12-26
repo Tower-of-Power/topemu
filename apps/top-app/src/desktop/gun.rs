@@ -409,7 +409,7 @@ impl Presentation {
             (self.sports_pad && aim.is_some() && !self.picking)
                 .then(|| trackball(ui, image, self.presses.mouse_buttons)),
         );
-        input.set_contact_pointer(self.device.as_deref() == Some(CONTACT));
+        input.set_contact_pointer(matches!(self.device.as_deref(), Some(CONTACT | POSITION)));
         input.set_gun(aim);
         self.crosshair = position
             .filter(|_| self.show_crosshair && self.device.as_deref().is_some_and(aims))
@@ -509,10 +509,13 @@ pub(super) fn sample(
         tapped[index] || state.owners[index] && active[index]
     });
     state.mouse_buttons = u8::from(active[0]) | u8::from(active[1]) << 1;
-    if device == CONTACT {
+    if matches!(device, CONTACT | POSITION) {
         state.last_aim = [None; 3];
         state.free = None;
         let down = active[0] && ui.input(|input| input.pointer.primary_down());
+        if device == POSITION && !down && !tapped[0] {
+            return (Some(aim), position);
+        }
         let point = (down && !covered && !picking).then_some(aim);
         return (Some(stylus(point, tap_position[0].zip(picture))), None);
     }

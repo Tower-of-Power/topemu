@@ -205,6 +205,17 @@ const BOARD_V4: Schema<BoardV4> = Schema {
 impl FileMachine for SmsMachine {
     fn visit<V: Visitor>(s: &mut SmsScalars, v: &mut V) -> Result<(), Error> {
         if let Some(ti) = &mut s.ti {
+            if let Some(tablet) = &mut s.tablet {
+                v.instance(
+                    super::TABLET_TAG,
+                    &Schema {
+                        tag: super::TABLET_TAG,
+                        version: super::TABLET_VERSION,
+                        previous: None,
+                    },
+                    tablet,
+                )?;
+            }
             return visit_discrete(&mut s.base, ti, &mut s.sc, v);
         }
         let enhanced = &mut s.enhanced;
@@ -638,6 +649,7 @@ impl GgPairFileSeat {
                 fm: None,
             },
             enhanced: self.enhanced,
+            tablet: None,
             ti: None,
             sc: None,
         })

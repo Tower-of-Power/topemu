@@ -303,7 +303,14 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
         if target == Target::Wram && self.wram_enabled() {
             self.wram.bytes()[usize::from(addr) & (self.wram.len() - 1)]
         } else {
-            read_media(self.board, self.bios, self.cartridge, &self.state.io, addr)
+            read_media(
+                self.board,
+                self.bios,
+                self.cartridge,
+                &self.state.io,
+                addr,
+                self.at,
+            )
         }
     }
 
@@ -395,6 +402,8 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
                     cart.then_some(&mut *self.cartridge),
                     address,
                     value,
+                    self.at,
+                    self.board.ticks_per_second(),
                 );
             }
             Target::FmControl => self.state.io.fm_control = value & 3,
