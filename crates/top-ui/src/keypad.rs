@@ -1256,7 +1256,7 @@ pub fn show_key_pickers(
             bounds.top() + space::XS,
             (bounds.bottom() - plate_size.y - space::XS).max(bounds.top() + space::XS),
         );
-        Area::new(Id::new(("key_picker", picker.player, picker.path)))
+        Area::new(Id::unique(("key_picker", picker.player, picker.path)))
             .interactable(false)
             .order(Order::Foreground)
             .fixed_pos(pos2(x, y))
