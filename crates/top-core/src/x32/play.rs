@@ -219,8 +219,7 @@ impl<'a> PlayPort<'a> {
 }
 impl Bus<ProcessorTime> for PlayPort<'_> {
     const OBSERVED: bool = false;
-    fn cycle(&mut self, local: &ProcessorRequest) -> Access {
-        let req = &board_request(*local);
+    fn cycle(&mut self, req: &ProcessorRequest) -> Access {
         if let Some(Receipt::Grant(key, timing)) = self.receipt
             && key == Retry::new(req, timing.grant)
         {
@@ -255,7 +254,7 @@ impl Bus<ProcessorTime> for PlayPort<'_> {
             }
         }
         if self.records[slot].phase() == RecordPhase::Idle {
-            self.records[slot] = Transaction::posted(*req);
+            self.records[slot] = Transaction::posted(board_request(*req));
         }
         Access::Posted
     }
@@ -320,7 +319,7 @@ impl Sh2Pair {
             crate::profile::Hooks::scope(exec.exec.hooks(), crate::profile::Stage::XChip);
         let stop = self.cpu[chip].run(
             &mut port,
-            &self.lines[chip].inputs(),
+            &self.lines[chip],
             Limit {
                 until: bound,
                 steps: u32::MAX,
@@ -657,8 +656,7 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
         {
             Some("play.decline.abandoned")
         } else if (0..2).any(|i| {
-            self.slot.island.pair.cpu[i]
-                .external_reset_pending(&self.slot.island.pair.lines[i].inputs())
+            self.slot.island.pair.cpu[i].external_reset_pending(&self.slot.island.pair.lines[i])
         }) {
             Some("play.decline.reset")
         } else {

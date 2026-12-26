@@ -2,7 +2,7 @@
 # Rev 10: the DMAC reads DS from CHCR bit 6 and DL from bit 5 (#203).
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
-behaviour_rev 12 b0b00f05870a1f17 Since the first SH2 v8 revision, the request type has a new name and reset ignores a disconnected break pin. Every board with the pin disconnected supplies BREAK_LOW with edge id zero. Validation rejects only an impossible accepted id on those boards. Wired pins and valid continuations are unchanged.
+behaviour_rev 12 37468b9d81d00a34 The derived interrupt horizon now checks the saved receiver latches directly and expires when the IRL filter changes. The phase loop sees the same samples. Boards without a break pin supply BREAK_LOW with id zero and reject any other accepted id. The SH2 v8 latches and valid continuations are unchanged.
 Instruction 1 Next 9b95a9142d912661 store, branch and Load::decode became const fn, so the Play class table is built from them at compile time. Before that, isa.rs wrote out the blank Operand that Default derived, with the same values (#1919), and earlier gained an #[inline] hint on Load::decode (#114); the expanded forms, interlocks and continuation layout are unchanged.
-Transfer 9 Next 1c44480b48e4e432 StampedCycle<ProcessorTime> keeps the fields of the original revision 9 request. The disconnected break pin stays at id zero across reset. No pending transfer changes its stamp, retry token, grant or next phase.
+Transfer 9 Next f064a17b7f056fbd The phase loop borrows the parked StampedCycle<ProcessorTime> on a retry. The pin guard only controls reuse of the derived interrupt horizon. The disconnected break pin stays at id zero across reset. No pending transfer changes its stamp, retry token, grant or next phase.
 Dma 5 Next

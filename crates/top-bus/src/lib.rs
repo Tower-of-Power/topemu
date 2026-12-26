@@ -250,6 +250,7 @@ impl<T> StampedCycle<T> {
     /// Translate the issue edge at a clock boundary. All pins and the retry
     /// token stay as the master drove them.
     #[must_use]
+    #[inline]
     pub fn map_time<U>(self, stamp: impl FnOnce(T) -> U) -> StampedCycle<U> {
         StampedCycle {
             master: self.master,

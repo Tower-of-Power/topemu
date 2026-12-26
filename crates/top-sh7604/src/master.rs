@@ -6,6 +6,11 @@
 //! bus and BSC, test expectations and known unknowns); instruction forms in
 //! `decode`, slot timing in `pipeline`, cache in `cache`, DMA in `dma`, and
 //! the divider/timer/serial peripherals in `peripherals`.
+//!
+//! A private drain can reuse the interrupt horizon only while the pin
+//! samples used by `run_inner` still match the receiver latches. Otherwise
+//! `run` observes the pins and returns to the ordinary phase loop. With
+//! fast paths disabled every nonempty run observes the pins.
 
 #[path = "play.rs"]
 mod play;
@@ -827,7 +832,6 @@ pub struct Sh7604 {
     /// First master tick at which Issue must arbitrate again for these inputs.
     irq_horizon: u64,
     horizon_frt_only: bool,
-    horizon_inputs: Option<Inputs>,
     /// Last eager instruction boundary skipped in this run.
     peripheral_boundary: u64,
     /// Derived: `decode(s.word)`, valid from `Execute` to the end of the instruction.
@@ -895,7 +899,6 @@ impl Sh7604 {
             last_interrupt: None,
             irq_horizon: 0,
             horizon_frt_only: false,
-            horizon_inputs: None,
             peripheral_boundary: 0,
             config,
             data: cache::ram(path),
@@ -983,6 +986,19 @@ impl Sh7604 {
         self.s.peripherals.nmi_rising()
     }
 
+    // IRL is level-sensitive. Its filter reads the delivery time only on
+    // a level change. NMI and break use edge counts even after release.
+    // Reset captures by identity. Only Held consults its release time and
+    // the NMI level for manual reset, and Held never runs a private drain.
+    #[inline]
+    fn pins_match(&self, inputs: &Inputs) -> bool {
+        inputs.reset.edge_id == self.s.reset_id
+            && inputs.nmi.edge_id == self.s.nmi_seen
+            && self.s.filter.matches(&inputs.irl)
+            && (!self.config.external_break
+                || inputs.external_break.edge_id == self.s.break_accepted)
+    }
+
     /// Select the optimized execution path for differential qualification.
     /// Finite decoder/configuration compatibility check, not a proof of runtime
     /// certificate guards. Independent action/cut audits qualify those guards. Runtime
@@ -1011,10 +1027,8 @@ impl Sh7604 {
             || s.mem.active
             || s.slot.is_some()
             || s.nmi_pending()
-            || self.horizon_inputs.as_ref() != Some(inputs)
             || s.now >= self.irq_horizon
-            || inputs.reset.edge_id != s.reset_id
-            || self.config.external_break && inputs.external_break.edge_id != s.break_accepted
+            || !self.pins_match(inputs)
             || s.peripherals.ubc.enabled()
         {
             return None;
@@ -2278,11 +2292,15 @@ impl IrlFilter {
         }
     }
 
-    fn observe(&mut self, pin: top_bus::Received, samples: u8) {
-        let raw = !pin.level & 15;
-        if self.raw == raw {
-            return;
+    fn matches(&self, pin: &top_bus::Received) -> bool {
+        self.raw == !pin.level & 15
+    }
+
+    fn observe(&mut self, pin: top_bus::Received, samples: u8) -> bool {
+        if self.matches(&pin) {
+            return false;
         }
+        let raw = !pin.level & 15;
         let tick = u64::from(SH2_TICKS);
         let qualified =
             pin.since.saturating_sub(self.since) >= u64::from(samples.clamp(2, 5)) * tick;
@@ -2298,6 +2316,7 @@ impl IrlFilter {
         });
         self.raw = raw;
         self.since = pin.since;
+        true
     }
 }
 
@@ -2367,9 +2386,11 @@ impl Master<ProcessorTime> for Sh7604 {
         inputs: &Inputs,
         mut limit: Limit,
     ) -> Stop {
-        if self.horizon_inputs.as_ref() != Some(inputs) {
+        if !self.fast_paths || !self.pins_match(inputs) {
             self.irq_horizon = 0;
-            self.horizon_inputs = Some(*inputs);
+            if limit.steps != 0 {
+                self.observe_pins_at(inputs, self.s.now);
+            }
         }
         #[cfg(feature = "fold-coverage")]
         if self.s.now < self.irq_horizon {
@@ -2379,12 +2400,7 @@ impl Master<ProcessorTime> for Sh7604 {
         // On this path the bus has no request to complete and reset has
         // already been captured. A cached Issue can use the existing drains
         // without entering the general phase loop.
-        if !B::OBSERVED
-            && !B::COUNT_STEPS
-            && self.s.now < self.irq_horizon
-            && !self.s.mem.active
-            && inputs.reset.edge_id == self.s.reset_id
-        {
+        if !B::OBSERVED && !B::COUNT_STEPS && self.s.now < self.irq_horizon && !self.s.mem.active {
             while limit.steps != 0 {
                 if self.s.now >= limit.until.min(bus.until()) {
                     limit.steps = 0;
@@ -3916,10 +3932,15 @@ impl Sh7604 {
     /// posted transfer holds the CPU's execution frontier behind that edge.
     #[inline]
     pub fn observe_pins_at(&mut self, inputs: &Inputs, at: u64) {
-        // Pins are fixed for this run. Only reset clears the IRL history
-        // inside the loop, and reset cannot create another NMI edge.
-        let irl_samples = self.config.irl_samples.get();
-        self.s.filter.observe(inputs.irl, irl_samples);
+        // The board can deliver several transitions between runs. Even if
+        // IRL returns to the old level, its comparator history has changed.
+        if self
+            .s
+            .filter
+            .observe(inputs.irl, self.config.irl_samples.get())
+        {
+            self.irq_horizon = 0;
+        }
         if inputs.nmi.edge_id != self.s.nmi_seen {
             self.irq_horizon = 0;
             self.calendar.dma.invalidate();
@@ -3948,7 +3969,6 @@ impl Sh7604 {
         limit: Limit,
     ) -> Stop {
         let mut steps = limit.steps;
-        self.observe_pins_at(inputs, self.s.now);
         loop {
             if steps == 0 {
                 return Stop::Bound;
@@ -4014,7 +4034,7 @@ impl Sh7604 {
                 self.invalidate_calendar();
                 self.s.stage = Stage::Held;
             } else if self.s.mem.active {
-                let req = self.s.mem.req;
+                let req = &self.s.mem.req;
                 if self.s.mem.grant {
                     match bus.finish(self.config.master, req.seq) {
                         Finish::Done(c) => self.result(c.data, c.effect, c.end),
@@ -4030,7 +4050,7 @@ impl Sh7604 {
                     if at >= bound && !take_receipt {
                         return Stop::Bound;
                     }
-                    match bus.fill_cycle(&req, self.s.fill_beat()) {
+                    match bus.fill_cycle(req, self.s.fill_beat()) {
                         Access::Done(c) => self.result(c.data, c.effect, c.end),
                         Access::Posted => return Stop::Blocked,
                         Access::Granted(t) => {
@@ -4908,7 +4928,6 @@ mod drain_latches {
         let mut cpu = at(pc, pc + 8);
         cpu.s.queue_addr = pc & !3;
         cpu.s.stage = Stage::Issue;
-        cpu.horizon_inputs = Some(ENTRY_PINS);
         install_line(&mut cpu, 0x84, NOPS);
         cpu
     }
@@ -5030,7 +5049,6 @@ mod drain_latches {
             cpu.s.filter.observe(pins.irl, 2);
             cpu.s.id_level = cpu.s.filter.sample(cut);
             cpu.s.ma_level = cpu.s.id_level;
-            cpu.horizon_inputs = Some(pins);
             cpu.irq_horizon = cpu.s.filter.next_above(0, 0);
             cpu
         };
@@ -5119,9 +5137,26 @@ mod drain_latches {
     }
 
     #[test]
+    fn a_delivered_irl_pulse_expires_the_private_prefix_even_after_release() {
+        let mut cpu = certified_issue(false);
+        assert!(cpu.private_outward_prefix(&ENTRY_PINS).is_some());
+        let mut pins = ENTRY_PINS;
+        pins.irl.level = 0;
+        pins.irl.edge_id = 1;
+        cpu.observe_pins_at(&pins, 0);
+        pins.irl.level = 15;
+        pins.irl.since = 21;
+        pins.irl.edge_id = 2;
+        cpu.observe_pins_at(&pins, 21);
+        cpu.s.now = 21;
+        assert_eq!(cpu.s.filter.raw, 0);
+        assert_eq!(cpu.s.filter.sample(35), 15);
+        assert!(cpu.private_outward_prefix(&pins).is_none());
+    }
+
+    #[test]
     fn zero_steps_do_not_sample_pins_and_a_positive_cut_does() {
         let mut cpu = at(0x80, 0x88);
-        cpu.horizon_inputs = Some(ENTRY_PINS);
         let pins = Inputs {
             nmi: top_bus::Received {
                 edge_id: 1,
@@ -5143,7 +5178,6 @@ mod drain_latches {
     #[test]
     fn warm_entry_still_faults_an_odd_pc_with_a_matching_queue() {
         let mut cpu = at(0x81, 0x88);
-        cpu.horizon_inputs = Some(ENTRY_PINS);
         let limit = Limit {
             until: u64::MAX,
             steps: 1,

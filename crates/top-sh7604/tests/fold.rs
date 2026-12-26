@@ -2356,6 +2356,68 @@ fn warmed_register_runs_match_at_entry_and_exit() {
 }
 
 #[test]
+fn warmed_runs_observe_each_interrupt_pin_like_the_phase_loop() {
+    let mut words = [0x7001; 32];
+    words[30] = 0xafe0;
+    words[31] = 0x7101;
+    for vector in [11, 12, 71] {
+        let mut bus = Ram::program(&words, false);
+        bus.bytes[vector * 4..vector * 4 + 4].copy_from_slice(&128_u32.to_be_bytes());
+        let mut cpu = chip_with(
+            Config {
+                external_break: true,
+                ..CONFIG
+            },
+            true,
+        );
+        step(&mut cpu, &mut bus, 128);
+        let mut state = *cpu.state();
+        state.regs.sr = 0;
+        cpu.load_scalars(&state);
+        let mut reference = copy_chip(&cpu);
+        reference.set_fast_paths(false);
+        let mut peer = bus.clone();
+        step(&mut cpu, &mut bus, 2048);
+        step(&mut reference, &mut peer, 2048);
+        assert_eq!(hash(&cpu), hash(&reference));
+        assert_eq!(cpu.last_interrupt(), None);
+
+        // NMI and break have returned to idle. IRL stays asserted long
+        // enough to propagate through all five comparator stages.
+        let mut pins = INPUTS;
+        let pin = match vector {
+            11 => &mut pins.nmi,
+            12 => &mut pins.external_break,
+            _ => {
+                pins.irl.level = 0;
+                &mut pins.irl
+            }
+        };
+        pin.edge_id = 1;
+        pin.since = cpu.now();
+        for steps in [0, 1, 2, 4, 8, 16, 64, 128] {
+            let limit = Limit {
+                until: u64::MAX,
+                steps,
+            };
+            assert_eq!(
+                cpu.run(&mut bus, &pins, limit),
+                reference.run(&mut peer, &pins, limit),
+                "{vector} {steps}"
+            );
+            assert_eq!(hash(&cpu), hash(&reference), "{vector} {steps}");
+            assert_eq!(cpu.last_interrupt(), reference.last_interrupt());
+            assert_eq!(cpu.cache_data(), reference.cache_data());
+            assert_eq!(bus.bytes, peer.bytes);
+            assert_eq!(bus.pending, peer.pending);
+            assert_eq!(bus.cycles, peer.cycles);
+        }
+        assert!(cpu.last_interrupt().is_some(), "{vector}");
+        assert!((128..=192).contains(&cpu.state().regs.pc));
+    }
+}
+
+#[test]
 fn warmed_run_captures_a_reset_that_was_past_the_previous_bound() {
     let words = [0x0009, 0x0009, 0xaffc, 0x0009];
     let mut bus = StoreBus::new(Ram::program(&words, false), StoreDelivery::Inline);

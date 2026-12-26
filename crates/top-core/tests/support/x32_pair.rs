@@ -2750,7 +2750,7 @@ fn external_input_frontier_includes_dormant_and_posted_slots() {
     let pair = &mut system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[1].phase(), RecordPhase::Posted);
     let at = TICK;
-    let mut lines = pair.lines[1];
+    let mut lines = Lines::from(pair.lines[1]);
     lines.nmi = Received {
         level: 0,
         since: at,
@@ -2795,6 +2795,10 @@ fn pair_image_checks_queued_and_received_nmi_times() {
     pair.drive_irq_at([0, 1], at).unwrap();
     let queued = pair.state();
     assert_eq!(Sh2Pair::validate(&queued), Ok(()));
+    let mut restored = Sh2Pair::new(queued.sci_link, CartridgeSlot::Inserted);
+    restored.load(&queued);
+    assert_eq!(restored.lines, pair.lines);
+    assert_eq!(restored.input_frontier(), at);
     for since in [at - 1, at, at + TICK] {
         let mut bad = queued;
         bad.inputs[1].as_mut().unwrap().lines.nmi.since = since;
@@ -2802,8 +2806,13 @@ fn pair_image_checks_queued_and_received_nmi_times() {
     }
 
     run_pair(&mut system, &mut Play, at + 1);
-    let delivered = system.machine.sys.slot.island.pair.state();
+    let pair = &system.machine.sys.slot.island.pair;
+    let delivered = pair.state();
     assert_eq!(Sh2Pair::validate(&delivered), Ok(()));
+    restored.load(&delivered);
+    assert_eq!(restored.lines, pair.lines);
+    assert_eq!(restored.lines[1].irl.level, 14);
+    assert_eq!(restored.lines[1].external_break, Inputs::BREAK_LOW);
     for since in [at - 1, at, at + TICK] {
         let mut bad = delivered;
         bad.lines[1].nmi.since = since;
@@ -2871,7 +2880,7 @@ fn external_input_frontier_times_a_sleeping_nmi_from_delivery() {
     run_pair(&mut system, &mut Play, at);
     let pair = &mut system.machine.sys.slot.island.pair;
     assert!(pair.dormant[1]);
-    let mut lines = pair.lines[1];
+    let mut lines = Lines::from(pair.lines[1]);
     lines.nmi = Received {
         level: 0,
         since: at,
@@ -2973,7 +2982,7 @@ fn reset_at_dma_effect_discards_the_dma_receipt() {
     run_pair(&mut system, &mut Play, at + 1);
     let pair = &mut system.machine.sys.slot.island.pair;
     let due = pair.records[CHIP].pending_effect().unwrap();
-    let mut lines = pair.lines[0];
+    let mut lines = Lines::from(pair.lines[0]);
     lines.reset = AsyncIn {
         level: 1,
         since: due,
@@ -3003,7 +3012,7 @@ fn reset_preserves_a_granted_on_chip_register_write() {
         }
         let due = record.pending_effect().unwrap();
         let at = due - TICK;
-        let mut lines = pair.lines[0];
+        let mut lines = Lines::from(pair.lines[0]);
         lines.reset = AsyncIn {
             level: 1,
             since: at,
@@ -3091,7 +3100,7 @@ fn boot_comm_uncontested_grant_is_in_the_cpu_at_the_next_cut() {
     let mut system = boot_machine(1);
     // Hold the slave at reset so the master's real COMM select has no wait.
     let pair = &mut system.machine.sys.slot.island.pair;
-    let mut lines = pair.lines[1];
+    let mut lines = Lines::from(pair.lines[1]);
     lines.reset = AsyncIn {
         level: 1,
         since: 0,
