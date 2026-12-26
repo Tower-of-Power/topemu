@@ -606,9 +606,12 @@ fn a_debugger_write_taints_the_recording_and_is_refused_while_playing() {
 }
 
 /// The test pattern, which ignores its input and is fast.
-struct Pattern(TestPatternSession);
+struct Pattern(TestPatternSession, Option<Box<DebugSession>>);
 
 impl RuntimeSession for Pattern {
+    fn verify_gate(&mut self) -> Option<&mut dyn top_session::VerifyGate> {
+        self.1.as_deref_mut()?.verify_gate()
+    }
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.0
     }
@@ -625,7 +628,7 @@ impl RuntimeSession for Pattern {
     fn replay_law(&mut self) -> Option<ReplayLaw> {
         Some(ReplayLaw {
             core: "pattern".into(),
-            profile: "exact".into(),
+            profile: self.0.execution()?.identity.tag().into(),
             epoch: EPOCH,
             schema: SCHEMA,
             field_cut: 0,
@@ -637,7 +640,7 @@ impl RuntimeSession for Pattern {
 }
 
 fn pattern(clock: &VirtualClock) -> Rig<'_> {
-    rig(clock, Pattern(TestPatternSession::new()), None)
+    rig(clock, Pattern(TestPatternSession::new(), None), None)
 }
 
 #[test]

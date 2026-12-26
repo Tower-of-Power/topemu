@@ -125,7 +125,7 @@ impl Lamp {
         };
         let places = (0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y)));
         Self {
-            pattern: Pattern(TestPatternSession::new()),
+            pattern: Pattern(TestPatternSession::new(), None),
             socket: Socket(DeviceInput::default(), PACK, None),
             seen: Vec::new(),
             units: Vec::new(),
@@ -189,6 +189,10 @@ impl RuntimeSession for Lamp {
 }
 
 impl CoreSession for Lamp {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        self.pattern.0.execution()
+    }
+
     fn info(&self) -> &CoreInfo {
         self.pattern.0.info()
     }

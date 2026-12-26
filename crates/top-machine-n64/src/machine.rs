@@ -34,7 +34,7 @@ use top_rdp::dp::status;
 use top_state::StateError;
 use top_time::civil::CivilTime;
 use top_time::{N64Standard, N64Timebase};
-use top_vr4300::{Cpu, EXCEPTION_CLOCKS, IDLE_CLOCKS, Part, Step};
+use top_vr4300::{Cpu, DecodedBlocks, EXCEPTION_CLOCKS, IDLE_CLOCKS, Part, Step};
 
 use crate::output::{Beam, Converter, Picture};
 use crate::plugs::{Pak, PathError, Plugs};
@@ -125,6 +125,8 @@ pub enum Stopped {
 pub struct Machine {
     pub(crate) params: Parameters,
     pub(crate) cpu: Cpu,
+    /// Derived only from fetched words, outside the saved CPU.
+    pub(crate) decoded_blocks: Option<DecodedBlocks>,
     pub(crate) board: Board,
     pub(crate) boot_rom: Box<[u8]>,
     pub(crate) plugs: Plugs,
@@ -229,6 +231,7 @@ impl Machine {
         let mut machine = Self {
             params,
             cpu,
+            decoded_blocks: None,
             board,
             boot_rom,
             plugs: Plugs::new(cartridge, save, pak_banks, clock, clock_start, clock_away),
@@ -686,7 +689,9 @@ impl Machine {
         let next = loop {
             bus.board.time.now = now;
             bus.program_counter = self.cpu.registers.pc;
-            let part = self.cpu.part(&mut bus);
+            let part = self
+                .cpu
+                .part_with_blocks(&mut bus, self.decoded_blocks.as_mut());
             parts += 1;
             let clocks = match part {
                 Part::Wait(clocks) | Part::End(Step::Done(clocks)) => clocks,

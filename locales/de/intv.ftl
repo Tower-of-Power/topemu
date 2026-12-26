@@ -41,6 +41,8 @@ option-intv-model-intellivision-2 = Intellivision II
 control-intv-hand-disc-x = Scheibe, links und rechts
 # Context: Controls page: vertical axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
 control-intv-hand-disc-y = Scheibe, hoch und runter
+# Context: Intellivision status chip. $keys names bound keys and $panel the keypad panel. Some games also start with the controller disc. Room: ~55 characters.
+shell-chip-start-keys-intv-hand = Mit { $keys } oder der Scheibe starten · { $panel }
 # Context: Controls page: the two upper side action buttons on the Intellivision hand controller (wired as one contact). Room: ~28 characters.
 control-intv-hand-top = Obere Tasten
 # Context: Controls page: the lower left side action button on the Intellivision hand controller. Room: ~28 characters.

@@ -650,3 +650,55 @@ future_setting = "kept"
     let legacy_text = std::fs::read_to_string(&legacy_path).unwrap();
     assert!(!legacy_text.contains("[retroachievements]"));
 }
+
+#[test]
+fn every_profile_ticks_softcore_but_only_exact_may_enter_hardcore() {
+    use top_host_api::{ExecutionIdentity, ExecutionProfile, ExecutionReport};
+    let clock = VirtualClock::default();
+    for report in [
+        Some(ExecutionReport::EXACT),
+        Some(ExecutionReport {
+            selected: ExecutionProfile::Play,
+            identity: ExecutionIdentity::Exact,
+        }),
+        Some(ExecutionReport {
+            selected: ExecutionProfile::Fast,
+            identity: ExecutionIdentity::Scheduled {
+                tag: "fixture-fast",
+                version: 1,
+                parameters: Vec::new(),
+                data: Vec::new(),
+            },
+        }),
+        None,
+    ] {
+        let state = Arc::new(Mutex::new(HookState::default()));
+        let mut driver = driver_with(
+            &clock,
+            MediaFixture {
+                core: top_test_pattern::TestPatternSession::new().with_execution(report.clone()),
+                stop_mid_field: false,
+            },
+            Arc::clone(&state),
+        );
+        let exact = report == Some(ExecutionReport::EXACT);
+        if !exact {
+            assert!(matches!(
+                driver.command(Command::SetIntegrityMode(true)),
+                Err(CommandError::Debug(DebugError::IntegrityOption(
+                    top_session::execution::EXACT_REQUIRED
+                )))
+            ));
+            assert!(driver.movie.fresh);
+            assert!(!driver.integrity_active());
+        }
+        driver.run(false);
+        assert_eq!(state.lock().unwrap().confirmed_frames, 1);
+        state.lock().unwrap().hardcore = true;
+        driver.run(false);
+        assert_eq!(
+            state.lock().unwrap().confirmed_frames,
+            1 + usize::from(exact)
+        );
+    }
+}

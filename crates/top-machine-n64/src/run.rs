@@ -40,6 +40,8 @@ pub struct FastPaths {
     pub rsp_multiplies: bool,
     /// Group consecutive parts of the same processor up to its next peer.
     pub processor_turns: bool,
+    /// Reuse decoded VR4300 instruction cache lines.
+    pub decoded_blocks: bool,
 }
 
 /// Why the machine did not take what the host asked for. Nothing changed.
@@ -209,6 +211,9 @@ impl Machine {
     fn set_fast_paths(&mut self, paths: FastPaths) {
         self.board.signal.program.fast_multiplies = paths.rsp_multiplies;
         self.processor_turns = paths.processor_turns;
+        self.decoded_blocks = paths
+            .decoded_blocks
+            .then(top_vr4300::DecodedBlocks::default);
     }
 
     /// The paths selected at power-on, independent of the loaded state.
@@ -217,6 +222,7 @@ impl Machine {
         FastPaths {
             rsp_multiplies: self.board.signal.program.fast_multiplies,
             processor_turns: self.processor_turns,
+            decoded_blocks: self.decoded_blocks.is_some(),
         }
     }
 

@@ -13,8 +13,8 @@ use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
     arcade::{
-        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, PlayerInput,
-        test_board::RATE,
+        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, NvramKind, PlayerInput,
+        ScreenOrientation, frogger, test_board::RATE,
     },
 };
 use top_host_api::{
@@ -36,6 +36,17 @@ pub const NVRAM: SaveId = SaveId {
     decl: 0,
     at: DevicePath::CONSOLE,
 };
+
+/// Arcade save declarations are append-only. A cabinet presents one
+/// fitted part, either the original battery RAM or the serial EEPROM.
+#[must_use]
+pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
+    let part = game.driver.nvram.first()?;
+    Some(SaveId {
+        decl: u8::from(part.kind == NvramKind::Eeprom93c46),
+        ..NVRAM
+    })
+}
 pub const JOYSTICK: u32 = 1;
 pub const WHEEL: u32 = 5;
 pub const TEST_MODE: &str = "arcade_test_mode";
@@ -86,22 +97,32 @@ impl ArcadeSession {
     ) -> Result<Self, top_state::StateError> {
         let system = Arcade::from_game(game, regions, dips, kept, instance)?;
         let mut saves = SaveSet::new();
-        if !game.driver.nvram.is_empty() {
-            saves.add(NVRAM, system.machine().nvram());
+        if let Some(id) = cabinet_save(game) {
+            saves.add(id, system.machine().nvram());
         }
         let screen = game.driver.screen;
-        let width = screen.visible.width;
-        let height = screen.visible.height;
+        let visible = screen.visible;
+        let (width, height) = match screen.orientation {
+            ScreenOrientation::Rot0 | ScreenOrientation::Rot180 | ScreenOrientation::FlipY => {
+                (visible.width, visible.height)
+            }
+            ScreenOrientation::Rot90 | ScreenOrientation::Rot270 => (visible.height, visible.width),
+        };
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
-        let synthetic = game.driver.board_id == BoardId::TestBoard;
+        let aspect = match game.driver.board_id {
+            BoardId::TestBoard => ASPECT,
+            BoardId::Cps1 | BoardId::Cps2 | BoardId::System32 => ratio(4, 3),
+            BoardId::Frogger => ratio(7, 8),
+        };
         Ok(Self {
             recovery: system.slot(),
             system,
             video: Output {
                 width,
                 height,
-                aspect: if synthetic { ASPECT } else { ratio(4, 3) },
+                aspect,
+                orientation: screen.orientation,
                 pixels: vec![0; usize::from(width) * usize::from(height) * 4].into(),
                 samples: Vec::new(),
             },
@@ -173,17 +194,17 @@ impl ArcadeSession {
     fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
         self.video.samples.clear();
         if let ArcadeMachine::System32(c) = self.system.machine() {
-            c.restore_picture(&mut self.video);
-        } else if let Some(rgb) = self.system.machine().frame_rgb() {
+            self.video.width = c.visible_width();
+        }
+        if let Some(rgb) = self.system.machine().frame_rgb() {
             self.video.restore_rgb(rgb);
         } else {
             self.video.restore(picture);
         }
-        if self.system.machine().nvram().is_empty() {
-            return;
+        if let Some(id) = cabinet_save(self.system.machine().game()) {
+            self.saves
+                .restored(id, self.system.machine().nvram(), lineage);
         }
-        self.saves
-            .restored(NVRAM, self.system.machine().nvram(), lineage);
     }
 
     fn advance(&mut self) -> Result<(), StopReason> {
@@ -209,6 +230,10 @@ impl ArcadeSession {
     }
 }
 impl CoreSession for ArcadeSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }
@@ -219,15 +244,7 @@ impl CoreSession for ArcadeSession {
         AvInfo {
             width: self.video.width.into(),
             height: self.video.height.into(),
-            max_width: self
-                .system
-                .machine()
-                .game()
-                .driver
-                .screen
-                .visible
-                .width
-                .into(),
+            max_width: self.video.pitch() / 4,
             max_height: self.video.height.into(),
             aspect: self.video.aspect,
             fps: self.fps,
@@ -319,17 +336,24 @@ impl CoreSession for ArcadeSession {
         let result = self.advance();
         let pcm = &self.video.samples;
         if ctl.audio && !pcm.is_empty() {
+            let scaled = u128::from(cut.edge) * u128::from(RATE);
+            let clock = u128::from(self.clock.get());
+            // CPS-2 samples on edge zero. Count edges strictly before
+            // this cut, including the first one of a partial period.
+            let first = match self.system.machine().game().driver.board_id {
+                BoardId::Cps2 => scaled.div_ceil(clock),
+                _ => scaled / clock,
+            };
             out.audio.push(PcmBatch {
-                first: u64::try_from(
-                    u128::from(cut.edge) * u128::from(RATE) / u128::from(self.clock.get()),
-                )
-                .unwrap_or(u64::MAX),
+                first: u64::try_from(first).unwrap_or(u64::MAX),
                 rate: PCM_RATE,
                 frames: pcm,
             });
         }
-        if ctl.phase != ExecutionPhase::Speculative && !self.system.machine().nvram().is_empty() {
-            self.saves.confirm(NVRAM, self.system.machine().nvram());
+        if ctl.phase != ExecutionPhase::Speculative
+            && let Some(id) = cabinet_save(self.system.machine().game())
+        {
+            self.saves.confirm(id, self.system.machine().nvram());
         }
         if let Err(stop) = result {
             return RunOutcome::Stopped(stop);
@@ -401,6 +425,29 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 => dip_options(),
+        BoardId::Cps2 => Vec::new(),
+        BoardId::Frogger => frogger::DIPS
+            .switches
+            .iter()
+            .enumerate()
+            .map(|(bit, switch)| OptionDef {
+                key: format!("arcade_{}", switch.key),
+                label: format!("Frogger DIP {bit}"),
+                description: String::new(),
+                category: None,
+                values: switch
+                    .settings
+                    .iter()
+                    .map(|setting| OptionValue {
+                        key: setting.key.into(),
+                        label: setting.key.into(),
+                    })
+                    .collect(),
+                default: "0".into(),
+                takes_effect_on_load: true,
+                enhancement: Some(EnhancementClass::Configuration),
+            })
+            .collect(),
         BoardId::System32 => dip_options().into_iter().take(4).collect(),
     }
 }
@@ -488,11 +535,7 @@ impl OptionSet for ArcadeSession {
                 "off"
             });
         }
-        let switch_key = match key {
-            TEST_MODE => "test_mode",
-            COINAGE => "coinage",
-            _ => return None,
-        };
+        let switch_key = key.strip_prefix("arcade_")?;
         self.system
             .machine()
             .game()

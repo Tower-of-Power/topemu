@@ -68,6 +68,7 @@ impl CpsChangerSession {
                 width: 384,
                 height: 224,
                 aspect: ASPECT,
+                orientation: game.driver.screen.orientation,
                 pixels: vec![0; WIDTH * HEIGHT * 4].into(),
                 samples: Vec::new(),
             },
@@ -129,6 +130,10 @@ impl CpsChangerSession {
     }
 }
 impl CoreSession for CpsChangerSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

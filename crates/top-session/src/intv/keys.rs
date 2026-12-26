@@ -30,7 +30,9 @@ const fn key(code: Key, key: &'static str, label: &'static str, usage: [u16; 2])
         key,
         label,
         usage,
-        hint: Hint::None,
+        // Programs can ask for a keypad press or the disc. The disc stays
+        // on the two axes of HAND, separate from the keypad contacts.
+        hint: Hint::StartKey,
         quick: true,
         modifier: false,
     }

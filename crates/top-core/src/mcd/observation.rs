@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Mega CD observation namespace (ADR-0041 §2.7). The ordinary standalone
+//! trace uses local slots. Joint inspection reports combined master IDs.
+//! Session source IDs are translated separately at the debugger boundary.
+
+use top_bus::{Apply, Event, Observer, ProbeEvent, Reservation};
+use top_time::{DomainTimebase, Time, Timebase};
+
+use super::MegaCdUnit;
+use crate::run::ObservationBank;
+use crate::x32cd::ids;
+use crate::{AuditDeclaration, AuditError, Exec, Execution, MasterCounters, Resource, Storage};
+
+const _: () = assert!(ids::CD_SLOTS <= crate::run::MAX_SECOND_MASTERS);
+
+impl<S, Config> crate::md::Tower<S, MegaCdUnit, Config>
+where
+    crate::md::TowerOf<S, MegaCdUnit>: crate::Composition<Machine = Self>,
+{
+    pub(crate) fn with_cd_bank<X: Exec, T>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        reverse: bool,
+        run: impl FnOnce(&mut Self, &mut Execution<'_, X>) -> T,
+    ) -> T {
+        let table = ids::tables(exec.policy().table_kind()).1;
+        let sources = ids::cd_sources(reverse);
+        let bank = self
+            .expansion
+            .observations
+            .take()
+            .filter(|bank| {
+                core::ptr::eq(bank.table(), table) && core::ptr::eq(bank.sources(), sources)
+            })
+            .unwrap_or_else(|| ObservationBank::new(table, sources));
+        let (bank, result) = exec
+            .with_second_bank::<crate::md::TowerOf<S, MegaCdUnit>, _>(bank, |exec| run(self, exec));
+        self.expansion.observations = Some(bank);
+        result
+    }
+}
+
+impl<'a, X: Exec> Execution<'a, X> {
+    pub(super) const fn cd_events(&mut self) -> CdEvents<'_, 'a, X> {
+        CdEvents(self)
+    }
+
+    pub(super) fn cd_wants_pc_registers(&self, slot: u8, pc: u32) -> bool {
+        X::OBSERVED
+            && self
+                .second_bank()
+                .and_then(|bank| bank.source(slot))
+                .is_some_and(|source| self.policy().wants_pc_registers(source.master, pc))
+    }
+
+    pub(super) fn cd_boundary_horizon(&self, at: u64) -> u64 {
+        if X::STEPPED && self.second_bank().is_some() {
+            at
+        } else {
+            u64::MAX
+        }
+    }
+}
+
+/// The CD observation boundary. Requests and transactions stay in the MC
+/// namespace until an observer, counter bank or stop collector consumes them.
+pub(super) struct CdEvents<'b, 'a, X: Exec>(&'b mut Execution<'a, X>);
+
+impl<X: Exec> CdEvents<'_, '_, X> {
+    pub(super) fn observed(&self) -> bool {
+        X::OBSERVED
+            || (X::STEPPED
+                && self
+                    .0
+                    .second_bank()
+                    .is_some_and(|bank| bank.table().is_audit()))
+    }
+
+    pub(super) fn event(&mut self, slot: u8, event: &Event) {
+        let master = self
+            .0
+            .second_bank()
+            .and_then(|bank| bank.source(slot))
+            .map_or(slot, |source| source.master);
+        self.0.event(master, event);
+    }
+
+    pub(super) fn grant(&mut self, resource: Resource, grant: Reservation) {
+        // Standalone CD reports the grant in its existing Cycle event.
+        if X::OBSERVED
+            && let Some(source) = self
+                .0
+                .second_bank()
+                .and_then(|bank| bank.source(grant.master))
+        {
+            self.0.reserve(
+                resource as u16,
+                &Reservation {
+                    master: source.master,
+                    ..grant
+                },
+            );
+        }
+    }
+
+    pub(super) fn count(&mut self, slot: u8, update: impl FnOnce(&mut MasterCounters)) {
+        if X::COUNTED {
+            if let Some(index) = self.history_slot(slot) {
+                self.0.count_second(index, update);
+            } else {
+                self.0.count(|c| update(&mut c.masters[usize::from(slot)]));
+            }
+        }
+    }
+
+    pub(super) fn device_beat(&mut self, slot: u8) {
+        if X::COUNTED && self.0.second_bank().is_some() {
+            self.count(slot, |c| c.cycles += 1);
+        }
+    }
+
+    pub(super) fn combined(&self) -> bool {
+        self.0.second_bank().is_some()
+    }
+
+    /// Combined Word RAM changes are byte applications in physical RAM order.
+    /// The standalone stream retains the legacy bus address and transfer width.
+    pub(super) fn word_write(
+        &mut self,
+        effect: &Apply,
+        bytes: impl IntoIterator<Item = (usize, u8)>,
+    ) {
+        for (addr, value) in bytes {
+            self.apply(
+                Storage::CdWordRam,
+                &Apply {
+                    addr: u32::try_from(addr).unwrap(),
+                    written: u32::from(value),
+                    ..*effect
+                },
+            );
+        }
+    }
+
+    pub(super) fn apply(&mut self, storage: Storage, effect: &Apply) {
+        let mut effect = *effect;
+        if let Some(bank) = self.0.second_bank() {
+            let local = effect.source;
+            effect = ids::cd_application(effect, bank);
+            if X::STEPPED
+                && bank.table().is_audit()
+                && let (top_bus::SourceId::Master(slot), top_bus::SourceId::Master(master)) =
+                    (local, effect.source)
+                && bank.table().touchers(storage.resource()) & (1 << slot) == 0
+                && self.0.audit_error.is_none()
+            {
+                self.0.audit_error = Some(AuditError {
+                    at: effect.at,
+                    storage: storage.into(),
+                    master,
+                    missing: AuditDeclaration::Toucher,
+                });
+            }
+        }
+        self.0.apply(storage as u16, &effect);
+    }
+
+    pub(super) fn pc_registers(&mut self, registers: top_bus::observe::RegisterSample) {
+        if X::OBSERVED
+            && let Some(obs) = self.0.exec.observer()
+        {
+            obs.md_registers(Some(registers));
+        }
+    }
+
+    fn history_slot(&self, slot: u8) -> Option<u8> {
+        self.0.second_bank()?.source(slot)?.history
+    }
+
+    pub(super) fn committed(&mut self, slot: u8, edge: u64) {
+        if X::OBSERVED
+            && let Some(index) = self.history_slot(slot)
+        {
+            self.0.note_second_commit(index, edge);
+        }
+    }
+
+    pub(super) fn interrupt_at(&mut self, slot: u8, edge: Option<u64>) {
+        if (X::OBSERVED || X::STEPPED)
+            && let Some(index) = self.history_slot(slot)
+        {
+            let _ = self.0.set_second_interrupt_acceptance(index, edge);
+        }
+    }
+
+    pub(super) fn probe(&mut self, event: &ProbeEvent, commit: Option<u64>, time: &DomainTimebase) {
+        if !self.combined() {
+            self.0
+                .probe_with_rules(event, None, super::sub::SUB_PROBE_RULES);
+            return;
+        }
+        self.0.probe_second(*event, commit, |through| {
+            Time::md(time.align_after(&super::MD, through))
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcd::bram_tests::build;
+    use crate::md::MdPass;
+    use crate::run::Pass;
+    use crate::{Inspect, MdCd, ResourceTable, Rewind, RuleMatch, StopSite, TableKind};
+    use alloc::{vec, vec::Vec};
+    use top_bus::{Class, CycleReq, CycleStatus, Flow};
+    use top_time::DomainId;
+
+    #[derive(Default)]
+    struct CdTrace {
+        events: Vec<(u8, Event)>,
+        grants: Vec<Reservation>,
+        applications: Vec<(u16, Apply)>,
+    }
+
+    impl Observer for CdTrace {
+        type Reason = Vec<RuleMatch<ProbeEvent>>;
+        const ENABLED: bool = true;
+
+        fn event(&mut self, master: u8, event: &Event) {
+            self.events.push((master, *event));
+        }
+
+        fn apply(&mut self, storage: u16, effect: &Apply) {
+            self.applications.push((storage, *effect));
+        }
+
+        fn reserve(&mut self, _: u16, grant: &Reservation) {
+            self.grants.push(*grant);
+        }
+
+        fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+            master == 7 && pc == 0x100
+        }
+
+        fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+            Flow::Stop(vec![RuleMatch {
+                rule_id: 1,
+                reason: *event,
+            }])
+        }
+    }
+
+    impl Rewind for CdTrace {
+        type Mark = ();
+        fn mark(&mut self) {}
+        fn rewind(&mut self, (): &()) {}
+    }
+
+    fn cd(edge: u64) -> Time {
+        Time {
+            domain: DomainId::Cd,
+            edge,
+        }
+    }
+
+    #[test]
+    fn register_filter_uses_the_combined_master_before_session_translation() {
+        let kind = TableKind::Exact;
+        let mut inspect = Inspect::trace(CdTrace::default(), kind);
+        let mut exec = Execution::new(&mut inspect, 700, ids::tables(kind).0);
+        let bank = ObservationBank::new(ids::tables(kind).1, ids::cd_sources(false));
+        assert!(!exec.cd_wants_pc_registers(3, 0x100));
+        exec.with_second_bank::<MdCd, _>(bank, |exec| {
+            assert!(exec.cd_wants_pc_registers(3, 0x100));
+            assert!(!exec.cd_wants_pc_registers(4, 0x100));
+            assert_eq!(crate::S32xCd::debugger_source(7), Some(8));
+        });
+        assert!(!exec.cd_wants_pc_registers(3, 0x100));
+    }
+
+    #[test]
+    fn simultaneous_local_slot_three_uses_separate_history() {
+        let kind = TableKind::Exact;
+        let mut inspect = Inspect::trace(CdTrace::default(), kind);
+        let system = build(&[0x60, 0xfe], true, false, 1);
+        let mut receipts = system.joint_receipts();
+        let time = DomainTimebase::new(top_time::Epoch::NTSC_CD);
+        let mut exec = Execution::new(&mut inspect, 700, ids::tables(kind).0)
+            .with_joint_matches::<MdCd, _>(0, Pass::Scan, &receipts);
+        let bank = ObservationBank::new(ids::tables(kind).1, ids::cd_sources(true));
+        exec.with_second_bank::<MdCd, _>(bank, |exec| {
+            // These are the same instant even though the two edge numbers differ.
+            let sh = ProbeEvent::Insn {
+                master: 3,
+                at: 567,
+                pc: 0x200,
+            };
+            let sub = ProbeEvent::Insn {
+                master: 3,
+                at: 176,
+                pc: 0x100,
+            };
+            exec.last_commit[3] = 567;
+            exec.count(|c| c.masters[3].steps += 1);
+            exec.probe_with_rules(&sh, None, crate::x32::SH2_PROBE_RULES);
+            let mut events = exec.cd_events();
+            events.count(3, |c| c.steps += 2);
+            events.probe(&sub, None, &time);
+            events.probe(&sub, None, &time);
+
+            let hits = &exec.requests;
+            assert_eq!(hits.len(), 3);
+            assert_eq!(hits[0].cut, Time::md(567));
+            assert_eq!(hits[1].cut, cd(176));
+            assert_eq!(hits[2].cut, cd(176));
+            assert!(hits.iter().all(|hit| hit.pending));
+            assert_eq!(
+                (hits[0].source, hits[0].at, hits[0].occurrence),
+                (top_bus::SourceId::Master(3), Time::md(567), 0)
+            );
+            assert_eq!(
+                (hits[1].source, hits[1].at, hits[1].occurrence),
+                (top_bus::SourceId::Master(7), cd(176), 0)
+            );
+            assert_eq!(hits[2].occurrence, 1);
+            assert_eq!(exec.exec.counters.masters[3].steps, 1);
+            assert_eq!(exec.second_bank().unwrap().counters(0).unwrap().steps, 2);
+
+            let mut events = exec.cd_events();
+            events.probe(
+                &ProbeEvent::Accept {
+                    master: 3,
+                    at: 180,
+                    kind: top_bus::InputKind::Interrupt,
+                },
+                None,
+                &time,
+            );
+            events.probe(
+                &ProbeEvent::InsnEnd { master: 3, at: 184 },
+                Some(180),
+                &time,
+            );
+            events.probe(
+                &ProbeEvent::HandlerEntry {
+                    master: 3,
+                    at: 184,
+                    pc: 0x400,
+                },
+                Some(180),
+                &time,
+            );
+            assert_eq!(exec.irq_at[3], None);
+            assert!(exec.boundaries[6..8].iter().all(Option::is_none));
+        });
+        let report = exec.finish_joint::<MdCd>(system.machine());
+        assert!(receipts.accept::<MdCd>(
+            system.machine(),
+            &report.pass.receipts,
+            &report.second,
+            cd(181)
+        ));
+        let mut boundaries = receipts.announcements();
+        let end = boundaries.next().unwrap();
+        let handler = boundaries.next().unwrap();
+        assert_eq!(end.event(), ProbeEvent::InsnEnd { master: 7, at: 184 });
+        assert_eq!(end.at(), cd(184));
+        assert_eq!(
+            handler.event(),
+            ProbeEvent::HandlerEntry {
+                master: 7,
+                at: 184,
+                pc: 0x400
+            }
+        );
+        assert_eq!(
+            (handler.at(), handler.accepted_at()),
+            (cd(184), Some(cd(180)))
+        );
+        assert_eq!(report.second.interrupt_acceptance(0), None);
+    }
+
+    #[test]
+    fn cd_observer_translates_grants_effects_and_attempted_requests() {
+        const MISSING: ResourceTable = ResourceTable {
+            touchers: &[0; Resource::CdSubBus as usize + 1],
+            ..*ids::tables(TableKind::Audit).1
+        };
+        let kind = TableKind::Audit;
+        let mut inspect = Inspect::trace(CdTrace::default(), kind);
+        let mut exec = Execution::new(&mut inspect, 100, ids::tables(kind).0);
+        let time = DomainTimebase::new(top_time::Epoch::NTSC_CD);
+        let bank = ObservationBank::new(ids::tables(kind).1, ids::cd_sources(true));
+        let (bank, ()) = exec.with_second_bank::<MdCd, _>(bank, |exec| {
+            // Trace observers may return Stop for every probe. Only a
+            // collector with a filter should retain those requests.
+            exec.cd_events()
+                .probe(&ProbeEvent::InsnEnd { master: 3, at: 0 }, None, &time);
+            assert!(exec.requests.is_empty());
+        });
+        let system = build(&[0x60, 0xfe], true, false, 1);
+        let mut exec = exec.with_joint_matches::<MdCd, _>(0, Pass::Scan, &system.joint_receipts());
+        let attempted = CycleReq {
+            master: 3,
+            addr: 0x80001,
+            request: cd(4),
+            ..CycleReq::default()
+        };
+        let effect = Apply {
+            source: top_bus::SourceId::Master(3),
+            class: Class::Change,
+            at: cd(4),
+            order: 252,
+            addr: 0x80000,
+            written: 0xabcd,
+            sampled: 0,
+            status: CycleStatus::Ok,
+        };
+        let grant = Reservation {
+            master: 3,
+            seq: 10,
+            grant: cd(0),
+            end: Some(cd(4)),
+        };
+        let event = Event::Input {
+            kind: top_bus::InputKind::Wake,
+            at: 4,
+        };
+        exec.with_second_bank::<MdCd, _>(bank, |exec| {
+            let mut events = exec.cd_events();
+            events.event(3, &event);
+            events.grant(Resource::CdSubBus, grant);
+            events.apply(Storage::CdWordRam, &effect);
+            events.committed(3, 4);
+            events.probe(
+                &ProbeEvent::AddressError {
+                    attempted,
+                    clocks: 4,
+                },
+                None,
+                &time,
+            );
+
+            assert_eq!(exec.exec.obs.events, [(7, event)]);
+            assert_eq!(exec.exec.obs.grants, [Reservation { master: 7, ..grant }]);
+            assert_eq!(
+                exec.exec.obs.applications,
+                [(
+                    Storage::CdWordRam as u16,
+                    Apply {
+                        source: top_bus::SourceId::Master(7),
+                        order: 248,
+                        ..effect
+                    }
+                )]
+            );
+            assert_eq!(
+                exec.requests[0].site,
+                StopSite::Probe(ProbeEvent::AddressError {
+                    attempted: CycleReq {
+                        master: 7,
+                        ..attempted
+                    },
+                    clocks: 4,
+                })
+            );
+            assert_eq!(exec.requests[0].at, cd(4));
+            assert_eq!(exec.requests[0].cut, Time::md(13));
+            assert!(!exec.requests[0].pending); // The earlier application committed at this edge.
+            assert_eq!(exec.last_commit[3], u64::MAX);
+            assert_eq!(exec.audit_error, None);
+        });
+        // Removing the local bit reports an audit fault under the combined ID.
+        let bank = ObservationBank::new(&MISSING, ids::cd_sources(true));
+        exec.with_second_bank::<MdCd, _>(bank, |exec| {
+            exec.cd_events().apply(Storage::CdWordRam, &effect);
+            assert_eq!(
+                exec.audit_error,
+                Some(AuditError {
+                    at: cd(4),
+                    storage: Storage::CdWordRam.into(),
+                    master: 7,
+                    missing: AuditDeclaration::Toucher,
+                })
+            );
+        });
+    }
+}

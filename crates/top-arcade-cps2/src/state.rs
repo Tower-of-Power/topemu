@@ -74,6 +74,14 @@ pub struct Config {
     hashes: [u64; 5],
 }
 
+impl Config {
+    /// Stable execution profile and physical harness in launch identity.
+    #[must_use]
+    pub const fn wiring(self) -> [u8; 2] {
+        [self.profile as u8, self.panel as u8]
+    }
+}
+
 #[derive(Clone, Copy, Pod)]
 pub struct Registers {
     #[id(1)]
@@ -129,6 +137,61 @@ impl Scalars {
     pub const fn tick(&self) -> u64 {
         self.board.tick
     }
+
+    /// Visit the board and its devices in cabinet path order. Both CPUs
+    /// translate their continuations to stable addresses for files.
+    ///
+    /// # Errors
+    /// Propagates rejected layouts and invalid continuation addresses.
+    pub fn visit_file<V: top_state::file::Visitor>(
+        &mut self,
+        v: &mut V,
+    ) -> Result<(), top_state::file::Error> {
+        use top_state::file::Schema;
+        macro_rules! instance {
+            ($index:literal, $tag:expr, $version:expr, $field:ident) => {
+                v.instance(
+                    [$index, 0, 0, 0],
+                    &Schema {
+                        tag: $tag,
+                        version: $version,
+                        previous: None,
+                    },
+                    &mut self.$field,
+                )
+            };
+        }
+        instance!(1, Board::CHUNK, Board::VERSION, board)?;
+        instance!(2, *b"AC2V", 1, video)?;
+        self.main.visit_file([3, 0, 0, 0], v)?;
+        self.z80.visit_file([4, 0, 0, 0], v)?;
+        instance!(5, Dsp16::CHUNK, Dsp16::VERSION, dsp)?;
+        instance!(6, QSound::CHUNK, QSound::VERSION, qsound)?;
+        instance!(7, Eeprom93c46::CHUNK, Eeprom93c46::VERSION, eeprom)
+    }
+
+    pub fn hashes(&self, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
+        macro_rules! hash {
+            ($index:literal, $tag:expr, $field:ident) => {{
+                let path = [$index, 0, 0, 0];
+                f(path, $tag, top_state::scalar_hash(path, $tag, &self.$field));
+            }};
+        }
+        hash!(1, Board::CHUNK, board);
+        hash!(2, *b"AC2V", video);
+        hash!(3, M68000::CHUNK, main);
+        hash!(4, Z80::CHUNK, z80);
+        hash!(5, Dsp16::CHUNK, dsp);
+        hash!(6, QSound::CHUNK, qsound);
+        hash!(7, Eeprom93c46::CHUNK, eeprom);
+    }
+}
+
+#[test]
+fn cps2_arcade_layouts_are_locked() {
+    use top_state::file::{assert_locked_layout, layout};
+    assert_locked_layout(Board::CHUNK, Board::VERSION, layout::<Registers>());
+    assert_locked_layout(*b"AC2V", 1, layout::<Control>());
 }
 
 impl Board {

@@ -23,7 +23,7 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, JOYSTICK, NVRAM, WHEEL, board_options,
+        BANK_KEYS, JOYSTICK, WHEEL, board_options, cabinet_save,
         devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -35,16 +35,29 @@ mod mvs;
 
 pub static RUNTIME: &dyn FamilyRuntime = &Cabinets;
 struct Cabinets;
-const SAVES: &[SaveDecl] = &[SaveDecl {
-    key: "battery",
-    label: "Cabinet memory",
-    owner: SaveOwner::Content { role: "cartridge" },
-    size: SaveSize::ByContent { most: 256 },
-    form: SaveForm::Raw,
-    clock: ClockPart::None,
-    extension: "sav",
-    first: FirstImage::Generated,
-}];
+const SAVES: &[SaveDecl] = &[
+    SaveDecl {
+        key: "battery",
+        label: "Cabinet memory",
+        owner: SaveOwner::Content { role: "cartridge" },
+        size: SaveSize::Fixed(256),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "sav",
+        first: FirstImage::Fill(0),
+    },
+    SaveDecl {
+        key: "eeprom",
+        label: "Cabinet EEPROM",
+        owner: SaveOwner::Content { role: "cartridge" },
+        size: SaveSize::Fixed(128),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "eep",
+        // Rad Mobile supplies a factory image. Other cabinets start erased.
+        first: FirstImage::Generated,
+    },
+];
 const PORTS: &[PortDecl] = &[
     PortDecl {
         path: DevicePath::port(0),
@@ -255,6 +268,7 @@ impl FamilyRuntime for Cabinets {
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
         rows.extend(dip_options());
+        rows.extend(board_options(BoardId::Frogger));
         rows.extend(mvs_options());
         rows
     }
@@ -322,21 +336,27 @@ struct Start {
     digest: [u8; 32],
 }
 impl Start {
-    fn files(&self) -> io::Result<SaveFiles> {
-        save_files("arcade", SAVES, 0, Holder::Content(self.digest))
-            .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
+    fn files(&self, id: top_host_api::SaveId) -> io::Result<SaveFiles> {
+        save_files(
+            "arcade",
+            SAVES,
+            usize::from(id.decl),
+            Holder::Content(self.digest),
+        )
+        .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
     }
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
+        let save = cabinet_save(self.game);
         let mut files = saves
-            .filter(|_| !self.game.driver.nvram.is_empty())
+            .filter(|_| save.is_some())
             .map(SaveStore::open)
             .transpose()?;
-        let found = match &mut files {
-            Some(store) => {
-                let length = self.game.driver.nvram[0].length;
-                store.attach(NVRAM, &self.files()?, FileSize::Exactly(length as u64))?
+        let found = match (&mut files, save) {
+            (Some(store), Some(id)) => {
+                let len = self.game.driver.nvram[0].length;
+                store.attach(id, &self.files(id)?, FileSize::Exactly(len as u64))?
             }
-            None => Attached::default(),
+            _ => Attached::default(),
         };
         let mut session = ArcadeSession::boot(
             self.game,
@@ -346,8 +366,8 @@ impl Start {
             NonZeroU64::MIN,
         )
         .map_err(|e| io::Error::other(format!("Arcade boot: {e:?}")))?;
-        if let Some(why) = found.detached {
-            session.saves().detach(NVRAM, why);
+        if let (Some(why), Some(id)) = (found.detached, save) {
+            session.saves().detach(id, why);
         }
         Ok(Console { session, files })
     }
@@ -366,10 +386,13 @@ impl FamilyStart for Start {
         Runtime::spawn_with(clock, None, options, move |_| start.boot(saves))
     }
     fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
-        let Some(decl) = self.game.driver.nvram.first() else {
+        let Some(id) = cabinet_save(self.game) else {
             return Ok(None);
         };
-        Ok(self.files()?.memory.map(|name| (name, decl.length)))
+        Ok(self
+            .files(id)?
+            .memory
+            .map(|name| (name, self.game.driver.nvram[0].length)))
     }
     fn facts(&self) -> StartFacts {
         StartFacts {
@@ -495,22 +518,58 @@ mod tests {
                     .is_err()
             );
             let start = synthetic_system32(key);
+            let id = cabinet_save(start.game).unwrap();
             let (name, len) = start.expected_save().unwrap().unwrap();
             assert_eq!(len, 128);
+            assert!(name.ends_with("-eeprom.eep"));
             assert!(!names.contains(&name));
             names.push(name.clone());
             let mut first = start.boot(None).unwrap();
             check_ports(NATIVE_PORTS, &first.session).unwrap();
             let erased = if key == "radm" { 0x37 } else { 0xff };
-            assert_eq!(first.session.saves().image(NVRAM).unwrap(), &[erased; 128]);
+            assert_eq!(first.session.saves().image(id).unwrap(), &[erased; 128]);
             assert_eq!(
                 first.session.options().value("arcade_dip_a_sw2"),
                 Some("on")
             );
             std::fs::write(root.0.join(name), [0x6d; 128]).unwrap();
             let mut loaded = start.boot(Some(root.0.clone().into())).unwrap();
-            assert_eq!(loaded.session.saves().image(NVRAM).unwrap(), &[0x6d; 128]);
+            assert_eq!(loaded.session.saves().image(id).unwrap(), &[0x6d; 128]);
         }
+    }
+
+    #[test]
+    fn cps2_cabinet_attaches_only_a_128_byte_eeprom() {
+        let scratch = Scratch::new();
+        let game = REGISTRY.game("cps2_test").unwrap();
+        let start = Start {
+            game,
+            regions: Arc::new(
+                top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap(),
+            ),
+            dips: Vec::new(),
+            digest: image_medium("cartridge", descriptor(game)).digest,
+        };
+        let (name, len) = start.expected_save().unwrap().unwrap();
+        assert_eq!(len, 128);
+        assert!(name.ends_with("-eeprom.eep"));
+        let path = scratch.0.join(name);
+        let open = || start.boot(Some(scratch.0.clone().into()));
+        std::fs::write(&path, [0; 256]).unwrap();
+        assert!(open().is_err());
+        let retained = [0x53; 128];
+        std::fs::write(&path, retained).unwrap();
+        let mut console = open().unwrap();
+        let id = cabinet_save(game).unwrap();
+        assert_eq!(console.session.saves().image(id), Some(retained.as_slice()));
+        let mut bytes = [0; 128];
+        console
+            .session
+            .probe()
+            .unwrap()
+            .peek(AddressSpace(0), 0, &mut bytes)
+            .unwrap();
+        assert_eq!(bytes, retained);
     }
 
     #[test]
@@ -590,5 +649,49 @@ mod tests {
                 .check_medium("cartridge", &Medium::Bytes(b"invalid".as_slice().into()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn frogger_verified_folder_boots_without_a_battery() {
+        let scratch = Scratch::new();
+        let options = game_options(&crate::content_key::image(b"frogger"));
+        assert_eq!(options.len(), 8);
+        assert!(
+            options
+                .iter()
+                .all(|row| row.key.starts_with("arcade_frogger_dip_"))
+        );
+        let folder = scratch.0.join("frogger_diag");
+        std::fs::create_dir(&folder).unwrap();
+        let [main, sound] = top_core::arcade::frogger::diagnostic_programs();
+        std::fs::write(folder.join("renamed-a"), main).unwrap();
+        let sound_path = folder.join("renamed-b");
+        std::fs::write(&sound_path, &sound).unwrap();
+        let mut config = Config::default();
+        config
+            .options
+            .insert("arcade_frogger_dip_3".into(), "1".into());
+        let load = || {
+            RUNTIME
+                .whole_set(&folder, &scratch.0, &config, false)
+                .unwrap()
+        };
+        let content = load().unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content,
+                firmware: &scratch.0,
+                key: "game",
+            })
+            .unwrap();
+        assert!(start.expected_save().unwrap().is_none());
+        let mut session = start.session().unwrap();
+        assert_eq!(session.options().value("arcade_frogger_dip_3"), Some("1"));
+        let frame = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
+        assert_eq!((frame.width, frame.height), (224, 256));
+        assert!(frame.visible && frame.peak > 0);
+        std::fs::write(sound_path, vec![0; sound.len()]).unwrap();
+        assert!(load().is_err());
     }
 }

@@ -245,6 +245,49 @@ fn rsp_multiply_files_and_output_match_across_both_paths() {
     });
 }
 
+#[test]
+fn decoded_blocks_match_files_and_output_with_and_without_turns() {
+    let mut program = Program::default();
+    video(&mut program);
+    // An eight-word loop in cached RDRAM. Load-use and store interlocks,
+    // a multiply and a useful delay slot keep it out of the idle path.
+    let words = [
+        0x8c43_0000, // LW r3, 0(r2)
+        0x2463_0001, // ADDIU r3, r3, 1
+        0xac43_0000, // SW r3, 0(r2)
+        0x8c44_0000, // LW r4, 0(r2)
+        0x0064_0019, // MULTU r3, r4
+        0x0000_2812, // MFLO r5
+        0x1000_fff9, // BEQ r0, r0, to the load
+        0x24c6_0001, // ADDIU r6, r6, 1
+    ];
+    for (address, word) in (0x1000..).step_by(4).zip(words) {
+        program.store(address, word);
+    }
+    program.store(0x2000, 0);
+    program.raw(&[
+        0x4008_8000, // MFC0 t0, Config
+        0x3508_0003, // ORI t0, t0, 3
+        0x4088_8000, // MTC0 t0, Config
+        0x3c02_8000, // LUI r2, 0x8000
+        0x3449_1000, // ORI t1, r2, 0x1000
+        0x3442_2000, // ORI r2, r2, 0x2000
+        0x0120_0008, // JR t1
+        0x3406_0000, // ORI r6, r0, 0
+    ]);
+    for processor_turns in [false, true] {
+        let paths = FastPaths {
+            decoded_blocks: true,
+            processor_turns,
+            ..FastPaths::default()
+        };
+        compare_paths(&program, paths, |machine| {
+            assert!(machine.cpu.registers.get(6) > 100);
+            assert_eq!(machine.cpu.registers.pc & !31, 0xffff_ffff_8000_1000);
+        });
+    }
+}
+
 fn compare_paths(program: &Program, paths: FastPaths, check_cut: impl Fn(&Machine)) {
     let start = |paths| {
         let mut machine = program.machine();

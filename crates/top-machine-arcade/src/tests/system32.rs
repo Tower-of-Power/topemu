@@ -64,7 +64,7 @@ fn panel(machine: &ArcadeMachine) -> Panel {
 }
 
 #[test]
-fn holo_reflects_at_presentation_only_and_keeps_the_narrow_crop() {
+fn holo_machine_keeps_scan_order_and_the_full_pitch() {
     let game = REGISTRY.game("holo").unwrap();
     let regions = sockets(game);
     let mut system = Arcade::from_game(game, &regions, &[15], None, NonZeroU64::MIN).unwrap();
@@ -73,11 +73,11 @@ fn holo_reflects_at_presentation_only_and_keeps_the_narrow_crop() {
     let bottom = 223 * 416 * 3;
     assert_eq!(&rgb[..3], &[0; 3]);
     assert_eq!(&rgb[bottom..bottom + 3], &[0, 0, 248]);
-    let presented = &out.frames[0].1;
-    assert_eq!(presented[0], 0xff00_00f8);
-    assert_eq!(presented[319], 0xff00_00f8);
-    assert_eq!(presented[320], 0xff00_0000);
-    assert_eq!(presented[223 * 416], 0xff00_0000);
+    let raw = &out.frames[0].1;
+    assert_eq!(raw[0], 0xff00_0000);
+    assert_eq!(raw[223 * 416], 0xff00_00f8);
+    assert_eq!(raw[223 * 416 + 319], 0xff00_00f8);
+    assert_eq!(raw[223 * 416 + 320], 0xff00_0000);
 }
 
 #[test]

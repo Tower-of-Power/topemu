@@ -38,6 +38,7 @@
 
 use top_state::pod_struct;
 
+use crate::blocks::{Decoded, DecodedBlocks};
 use crate::bus::{Bus, Port};
 use crate::cache::{DataCache, InstructionCache, Place};
 use crate::cp0::{Register, status};
@@ -46,7 +47,7 @@ use crate::interlock::Interlock;
 use crate::segment::{Cache, Mode, Segment, segment};
 use crate::{
     Cp0, Delay, Exception, Op, Registers, Tlb, Vector, alu, branch, decode, fpu, memory, opcode,
-    rd, rt, word_clocks,
+    rd, rt,
 };
 
 /// Bits of `Context` that a fault writes: the page pair number, 22..4.
@@ -363,17 +364,28 @@ impl Cpu {
     /// Executes one instruction up to its next request on the bus. Makes at
     /// most one request.
     pub fn part(&mut self, bus: &mut impl Bus) -> Part {
+        self.part_with_blocks(bus, None)
+    }
+
+    /// One part as in [`Self::part`], optionally reusing the decode of an
+    /// instruction cache line. No block can extend a part or defer a check.
+    pub fn part_with_blocks(
+        &mut self,
+        bus: &mut impl Bus,
+        blocks: Option<&mut DecodedBlocks>,
+    ) -> Part {
         let mut port = Port::new(bus);
-        if self.pending.fetched {
+        let decoded = if self.pending.fetched {
             // A timer match during a fetch cannot preempt the instruction
             // that made it. Its CP0 access must nevertheless see that time.
             self.cp0.advance(self.pending.waited);
+            Decoded::new(self.pending.word)
         } else {
             if self.cp0.interrupt_pending() {
                 return Part::End(self.enter(Exception::Interrupt.into()));
             }
-            let word = match self.fetch(&mut port) {
-                Ok(word) => word,
+            let (word, place) = match self.fetch(&mut port) {
+                Ok(fetched) => fetched,
                 Err(fault) => return Part::End(self.enter(fault)),
             };
             self.pending = Pending {
@@ -382,11 +394,19 @@ impl Cpu {
                 waited: 0,
             };
             if port.used {
+                if place.cached
+                    && let Some(blocks) = blocks
+                {
+                    blocks.fill(&self.instructions, place);
+                }
                 return self.wait(port.clocks);
             }
-        }
-        let word = self.pending.word;
-        let op = decode(word);
+            match blocks {
+                Some(blocks) => blocks.at(&self.instructions, place, word),
+                None => Decoded::new(word),
+            }
+        };
+        let word = decoded.word;
         let next = if self.registers.delay == Delay::Taken {
             self.registers.branch_target
         } else {
@@ -394,7 +414,7 @@ impl Cpu {
         };
         let full = self.full();
         let mut own = u32::from(self.interlock.holds(word, full));
-        let flow = match self.execute(&mut port, op, word, next) {
+        let flow = match self.execute(&mut port, decoded, next) {
             Ok(flow) => flow,
             Err(Stop::More) => return self.wait(port.clocks),
             Err(Stop::Fault(fault)) => return Part::End(self.enter(fault)),
@@ -417,7 +437,8 @@ impl Cpu {
         };
         own += u32::from(self.interlock.stored && port.data_cache);
         self.interlock = Interlock::after(word, full, port.stored);
-        let clocks = word_clocks(op, word)
+        let clocks = decoded
+            .clocks
             .saturating_add(own)
             .saturating_add(port.clocks);
         self.cp0.step_random();
@@ -533,17 +554,18 @@ impl Cpu {
         }
     }
 
-    fn fetch(&mut self, port: &mut Port<'_, impl Bus>) -> Result<u32, Fault> {
+    fn fetch(&mut self, port: &mut Port<'_, impl Bus>) -> Result<(u32, Place), Fault> {
         let pc = self.registers.pc;
         if pc & 3 != 0 {
             return Err(self.address_error(pc, false));
         }
         let place = self.translate(pc, false)?;
-        Ok(if place.cached {
+        let word = if place.cached {
             self.instructions.fetch(port, place)
         } else {
             port.fetch(place.physical)
-        })
+        };
+        Ok((word, place))
     }
 
     fn read(
@@ -620,15 +642,15 @@ impl Cpu {
     fn execute(
         &mut self,
         port: &mut Port<'_, impl Bus>,
-        op: Op,
-        word: u32,
+        decoded: Decoded,
         next: u64,
     ) -> Result<Flow, Stop> {
+        let Decoded { word, op, unit, .. } = decoded;
         self.check_access(op, word)?;
         let full = self.full();
         // The branch module counts from the address before the delay slot.
         let origin = next.wrapping_sub(4);
-        let known = match Unit::of(op) {
+        let known = match unit {
             Unit::Branch => {
                 let Some(outcome) = branch::evaluate(&self.registers, op, word, origin) else {
                     return Err(Stop::Unsupported);

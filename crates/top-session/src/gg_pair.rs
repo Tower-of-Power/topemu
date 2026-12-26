@@ -250,6 +250,7 @@ impl GgPairSession {
                 .any(|seat| seat.enhanced_psg.is_some()),
         )?;
         self.gate.check_entry(self.cut().edge)?;
+        crate::execution::check_session(self, claim)?;
         self.gate.enter(claim);
         self.prediction = None;
         self.clear_rewind();
@@ -368,6 +369,10 @@ impl GgPairSession {
 }
 
 impl CoreSession for GgPairSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

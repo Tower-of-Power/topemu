@@ -467,6 +467,7 @@ impl PcfxSession {
             return Err(DebugError::IntegrityOption(reason));
         }
         self.gate.check_entry(self.cut().edge)?;
+        crate::execution::check_session(self, claim)?;
         self.disable_rewind();
         self.debug = None;
         self.gate.enter(claim);
@@ -685,6 +686,10 @@ pub fn pcfx_fxbmp_option() -> OptionDef {
 }
 
 impl CoreSession for PcfxSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

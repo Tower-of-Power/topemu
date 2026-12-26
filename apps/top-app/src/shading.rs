@@ -1256,9 +1256,11 @@ mod tests {
         let mut desktop = DesktopOptions::default();
         let test = crate::game_key(top_content::arcade::MARKER);
         let cps = crate::game_key(b"sf2ee");
+        let frogger = crate::game_key(b"froggers1");
         let mvs = format!("arcade-set-{}", "0".repeat(64));
         for (key, prefix, count) in [
             (&cps, "arcade_dip_", 24),
+            (&frogger, "arcade_frogger_dip_", 8),
             (&test, "arcade_", 2),
             (&mvs, "neogeo_dip_", 7),
         ] {
@@ -1275,6 +1277,7 @@ mod tests {
         }
         let global = desktop.resolve_game(System::Arcade, None).0;
         assert!(global.value("arcade_dip_c_sw8").is_some());
+        assert!(global.value("arcade_frogger_dip_7").is_some());
         assert!(global.value("arcade_coinage").is_some());
         assert!(global.value("neogeo_dip_freeze").is_some());
     }

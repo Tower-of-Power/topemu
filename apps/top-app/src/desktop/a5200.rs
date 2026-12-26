@@ -743,6 +743,8 @@ mod tests {
             KeypadKind::Atari5200,
             KeypadKind::Jaguar,
             KeypadKind::Declared(&top_session::odyssey2::KEYBOARD),
+            KeypadKind::Declared(&top_session::coleco::HAND_KEYS),
+            KeypadKind::Declared(&top_session::intv::KEYS),
         ] {
             for key in kind.keys().keys {
                 let bit = 1_u64 << key.code;

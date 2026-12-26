@@ -28,6 +28,8 @@ pub(super) struct Job {
     pub id: GameId,
     pub source: Source,
     pub family: Option<Family>,
+    // Both launch targets of a Neo Geo ZIP share this key and the cached hashes.
+    pub neogeo_key: Option<String>,
     pub disc: Option<DiscKind>,
     pub media: Media,
 }
@@ -131,13 +133,6 @@ thread_local! {
     pub(super) static PAYLOAD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The name a Neo Geo set keeps its settings under.
-fn neogeo_key(job: &Job) -> Option<String> {
-    (job.family == Some(Family::NeoGeo))
-        .then(|| crate::launch::neogeo_key(&job.source))
-        .flatten()
-}
-
 #[cfg(test)]
 fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
     lookup_with(job, prev, None)
@@ -160,7 +155,7 @@ fn lookup_with(
             && (!entry.normalize_md || entry.cartridge_layout.is_some())
             && entry.disc_kind() == job.disc
             // Older indexes keyed a Neo Geo set by its bytes.
-            && neogeo_key(job).is_none_or(|key| key == entry.save_key)
+            && job.neogeo_key.as_ref().is_none_or(|key| key == &entry.save_key)
             // CUE/ISO file stamps only cover the sheet file, not sibling binary tracks,
             // so `Media::Read` re-probes discs instead of reusing a single-file stamp.
             && (job.disc.is_none() || matches!(job.media, Media::Saved(_)))
@@ -185,7 +180,10 @@ fn lookup_with(
     };
     let payload = cartridge_payload(&bytes, &job.source, layout)?;
     let CartridgeHashes { crc32, md5, sha1 } = digests(&payload);
-    let save_key = neogeo_key(job).unwrap_or_else(|| crate::game_key(&bytes));
+    let save_key = job
+        .neogeo_key
+        .clone()
+        .unwrap_or_else(|| crate::game_key(&bytes));
     if Some(stamp) != Stamp::read(&job.source.path) {
         return Err(io::Error::other("Cartridge changed while hashing"));
     }
@@ -587,7 +585,8 @@ pub(super) fn run(
             break;
         };
         let key = source_key(&job.source);
-        if let Ok(result) = lookup_with(&job, previous.get(&key), Some((&disc, stop))) {
+        let cached = current.get(&key).or_else(|| previous.get(&key));
+        if let Ok(result) = lookup_with(&job, cached, Some((&disc, stop))) {
             let hashes = CartridgeHashes {
                 crc32: result.crc32,
                 md5: result.md5,
@@ -659,6 +658,7 @@ mod tests {
             id: GameId(1),
             source: Source::file(file),
             family: Some(Family::MegaDrive),
+            neogeo_key: None,
             disc: None,
             media: Media::Read,
         };
@@ -718,6 +718,7 @@ mod tests {
             id: GameId(1),
             source: Source::file(dir.path().join("disc.chd")),
             family: None,
+            neogeo_key: None,
             disc: Some(DiscKind::Tdo),
             media: Media::Read,
         };
@@ -726,6 +727,7 @@ mod tests {
             id: GameId(2),
             source: Source::file(dir.path().join("cart.md")),
             family: Some(Family::MegaDrive),
+            neogeo_key: None,
             disc: None,
             media: Media::Read,
         };
@@ -784,6 +786,7 @@ mod tests {
             id: GameId(1),
             source: Source::file(path),
             family: None,
+            neogeo_key: None,
             disc: None,
             media: Media::Read,
         };
@@ -805,6 +808,7 @@ mod tests {
             id: GameId(1),
             source: Source::file(&path),
             family: Some(Family::MegaDrive),
+            neogeo_key: None,
             disc: None,
             media: Media::Read,
         };
@@ -834,6 +838,7 @@ mod cancellation_tests {
                 .map(|id| Job {
                     id: GameId(id),
                     family: None,
+                    neogeo_key: None,
                     disc: None,
                     media: Media::Read,
                     source: Source::file(temp.path().join(format!("{id}.bin"))),
@@ -900,6 +905,7 @@ mod cancellation_tests {
             id: GameId(1),
             source,
             family: None,
+            neogeo_key: None,
             disc: None,
             media: Media::Read,
         };

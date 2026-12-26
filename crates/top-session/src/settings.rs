@@ -908,6 +908,22 @@ impl MdSettings {
         }
     }
 
+    pub(crate) fn from_x32cd(system: &System<top_core::S32xCd>) -> Self {
+        // The VDP mask omits cartridge settings such as HACK-0010. Rebuilding
+        // the options from it would report a change even on a stock board.
+        let mut settings = Self::new(system.x32cd_board(), system.md_options());
+        settings.add_x32cd_options();
+        let profile = match system.x32cd_profile() {
+            top_core::S32xCdProfile::Exact => "exact",
+            top_core::S32xCdProfile::Play => "play",
+        };
+        settings
+            .select(X32CD_PROFILE_KEY, profile)
+            .expect("the 32X CD schema includes the running profile");
+        settings.active.clone_from(&settings.selected);
+        settings
+    }
+
     /// Prepare a session from a resolved converter payload. The host chooses
     /// the PBC build explicitly and supplies its pad wiring.
     ///

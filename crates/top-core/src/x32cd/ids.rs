@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Local dependency masks and the observation namespace (32xcd-composition.md, D4).
-use top_bus::{Apply, CycleReq, ProbeEvent, Reservation, SourceId};
-use top_time::{DomainId, M68000_TICKS, SH2_TICKS, Z80_TICKS};
+use crate::run::{ObservationBank, ObservationSource};
+use top_bus::{Apply, SourceId};
+#[cfg(test)]
+use top_time::DomainId;
+use top_time::{M68000_TICKS, SH2_TICKS, Z80_TICKS};
 
 use crate::{
     MasterSlot, Resource, ResourceTable, TableKind,
@@ -49,10 +52,10 @@ impl LocalMaster {
     }
 
     /// The common MD slots stay in MX. Only CD-local initiators have CD history.
-    pub(crate) const fn cd_index(self) -> Option<usize> {
+    pub(crate) const fn cd_index(self) -> Option<u8> {
         match self {
             Self::Mc(slot) if slot >= MD_SLOTS && (slot as usize) < MC_IDS.len() => {
-                Some((slot - MD_SLOTS) as usize)
+                Some(slot - MD_SLOTS)
             }
             _ => None,
         }
@@ -67,6 +70,7 @@ impl CombinedMaster {
         self.0
     }
 
+    #[cfg(test)]
     pub(crate) const fn source(self) -> SourceId {
         SourceId::Master(self.0)
     }
@@ -79,6 +83,7 @@ impl CombinedMaster {
         SESSION_IDS[self.0 as usize]
     }
 
+    #[cfg(test)]
     pub(crate) const fn domain(self) -> DomainId {
         if (self.0 as usize) < MX_IDS.len() {
             DomainId::Md
@@ -125,77 +130,41 @@ pub(crate) const fn is_sh_dma(master: u8) -> bool {
         || master == LocalMaster::Mx(MasterSlot::SlaveDmac as u8).combined().id()
 }
 
-pub(crate) fn cd_reservation(mut grant: Reservation) -> Reservation {
-    grant.master = LocalMaster::Mc(grant.master).combined().id();
-    grant
+/// The local resource masks include the common slots. The second history
+/// starts at the Sub CPU. Neither number is a debugger session source.
+const fn mc_sources(reverse: bool) -> [ObservationSource; MC_IDS.len()] {
+    let mut sources = [ObservationSource {
+        master: 0,
+        rank: 0,
+        history: None,
+    }; MC_IDS.len()];
+    let mut slot = 0_u8;
+    while (slot as usize) < MC_IDS.len() {
+        let local = LocalMaster::Mc(slot);
+        let combined = local.combined();
+        sources[slot as usize] = ObservationSource {
+            master: combined.id(),
+            rank: combined.rank(reverse),
+            history: local.cd_index(),
+        };
+        slot += 1;
+    }
+    sources
 }
 
-pub(crate) fn cd_application(mut effect: Apply, reverse: bool) -> Apply {
+pub(crate) fn cd_sources(reverse: bool) -> &'static [ObservationSource] {
+    const NORMAL: &[ObservationSource] = &mc_sources(false);
+    const REVERSE: &[ObservationSource] = &mc_sources(true);
+    if reverse { REVERSE } else { NORMAL }
+}
+
+pub(crate) fn cd_application(mut effect: Apply, bank: &ObservationBank) -> Apply {
     if let SourceId::Master(slot) = effect.source {
-        let master = LocalMaster::Mc(slot).combined();
-        effect.source = master.source();
-        effect.order = master.rank(reverse);
+        let source = bank.source(slot).expect("MC bus slot");
+        effect.source = SourceId::Master(source.master);
+        effect.order = source.rank;
     }
     effect
-}
-
-pub(crate) fn cd_probe(event: ProbeEvent, master: CombinedMaster) -> ProbeEvent {
-    let master = master.id();
-    match event {
-        ProbeEvent::Insn { pc, at, .. } => ProbeEvent::Insn { master, pc, at },
-        ProbeEvent::HandlerEntry { pc, at, .. } => ProbeEvent::HandlerEntry { master, pc, at },
-        ProbeEvent::InsnEnd { at, .. } => ProbeEvent::InsnEnd { master, at },
-        ProbeEvent::Before { addr, kind, at, .. } => ProbeEvent::Before {
-            master,
-            addr,
-            kind,
-            at,
-        },
-        ProbeEvent::After {
-            addr,
-            data,
-            size,
-            pc,
-            kind,
-            at,
-            ..
-        } => ProbeEvent::After {
-            master,
-            size,
-            pc,
-            addr,
-            data,
-            kind,
-            at,
-        },
-        ProbeEvent::AfterWithStatus {
-            addr,
-            data,
-            status,
-            size,
-            pc,
-            kind,
-            at,
-            ..
-        } => ProbeEvent::AfterWithStatus {
-            master,
-            size,
-            pc,
-            addr,
-            data,
-            status,
-            kind,
-            at,
-        },
-        ProbeEvent::Accept { kind, at, .. } => ProbeEvent::Accept { master, kind, at },
-        ProbeEvent::AddressError { attempted, clocks } => ProbeEvent::AddressError {
-            attempted: CycleReq {
-                master,
-                ..attempted
-            },
-            clocks,
-        },
-    }
 }
 
 const fn mx_rows() -> [u8; ROWS] {
@@ -303,7 +272,7 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_bus::{Class, CycleKind, CycleStatus};
+    use top_bus::{Class, CycleKind, CycleReq, CycleStatus};
     use top_time::Time;
 
     // Route and device requirements are independent of the installed masks.
@@ -421,7 +390,7 @@ mod tests {
                 master.domain(),
                 if i < 7 { DomainId::Md } else { DomainId::Cd }
             );
-            assert_eq!(local.cd_index(), i.checked_sub(7));
+            assert_eq!(local.cd_index(), id.checked_sub(7));
         }
         for common in 0..3 {
             assert_eq!(
@@ -449,13 +418,14 @@ mod tests {
             status: CycleStatus::Ok,
         };
         for reverse in [false, true] {
+            let bank = ObservationBank::new(tables(TableKind::Exact).1, cd_sources(reverse));
             for (local, combined) in [(2, 2), (4, 8), (5, 9)] {
                 let effect = cd_application(
                     Apply {
                         source: SourceId::Master(local),
                         ..write
                     },
-                    reverse,
+                    &bank,
                 );
                 let rank = if reverse { 255 - combined } else { combined };
                 assert_eq!(
@@ -468,13 +438,14 @@ mod tests {
                 );
             }
         }
+        let bank = ObservationBank::new(tables(TableKind::Exact).1, cd_sources(true));
         for source in [SourceId::Device(3), SourceId::Stage(3), SourceId::Host] {
             let effect = Apply {
                 source,
                 at: Time::drive(4),
                 ..write
             };
-            assert_eq!(cd_application(effect, true), effect);
+            assert_eq!(cd_application(effect, &bank), effect);
         }
 
         for (chip, id) in [(0, 5), (1, 6)] {

@@ -5,6 +5,7 @@
 //! The high-water mark of the cursor is the exact file length.
 
 pub mod cps1;
+pub mod cps2;
 pub mod system32;
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
@@ -431,20 +432,24 @@ pub fn assemble_regions(
             }
         }
     }
+    Ok(LoadedRegions {
+        digest: region_digest(&regions, &layout.disks),
+        regions,
+    })
+}
+
+fn region_digest(regions: &BTreeMap<RegionId, Vec<u8>>, disks: &[&ChdEntry]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"Arcade regions v1");
     hash.update((regions.len() as u64).to_be_bytes());
-    for (id, bytes) in &regions {
+    for (id, bytes) in regions {
         hash.update(id.code().to_be_bytes());
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
     }
-    for disk in &layout.disks {
+    for disk in disks {
         hash.update(disk.region.code().to_be_bytes());
         hash.update(disk.sha1);
     }
-    Ok(LoadedRegions {
-        regions,
-        digest: hash.finalize().into(),
-    })
+    hash.finalize().into()
 }

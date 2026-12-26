@@ -261,6 +261,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let console_rows = self.console_rows();
         status_model.console_panel = !console_rows.is_empty();
         status_model.start_buttons = start_buttons.as_deref();
+        let start_keys = status
+            .as_ref()
+            .filter(|status| status_model.keypad && !status.played_after_start_key)
+            .and_then(|status| self.start_keys(&status.ports));
+        status_model.start_keys = start_keys.as_ref();
         status_model.stick_calibration =
             self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(

@@ -16,7 +16,7 @@ use super::{
     GbaLinkCheckpoint, GbaLinkMovieManifest, GbaLinkSession, GbaLinkSliceOutput,
 };
 
-pub const GBA_LINK_NETPLAY_VERSION: u8 = 1;
+pub const GBA_LINK_NETPLAY_VERSION: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GbaLinkNetplayMode {
@@ -26,6 +26,8 @@ pub enum GbaLinkNetplayMode {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GbaLinkPeerIdentity {
+    /// The link assembly runs the reference model on every seat.
+    pub execution: top_host_api::ExecutionIdentity,
     pub version: u8,
     pub mode: GbaLinkNetplayMode,
     pub manifest: GbaLinkMovieManifest,
@@ -125,6 +127,7 @@ impl GbaLinkSession {
     pub fn netplay_identity(&mut self) -> Result<GbaLinkPeerIdentity, Error> {
         self.check_movie_start().map_err(|_| Error::Refused)?;
         Ok(GbaLinkPeerIdentity {
+            execution: top_host_api::ExecutionIdentity::Exact,
             version: GBA_LINK_NETPLAY_VERSION,
             mode: GbaLinkNetplayMode::Replicated,
             manifest: self.movie_manifest(),

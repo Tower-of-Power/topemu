@@ -280,15 +280,10 @@ impl Cabinet {
         self.board.set_inputs(pins);
     }
 
-    /// Rebuild the cabinet view from the saved scanout, including reflection.
-    pub fn restore_picture(&self, sink: &mut impl Sink) {
-        let mut pixels = vec![0; WIDTH * HEIGHT];
-        present(
-            &self.board,
-            self.game.driver.screen.orientation,
-            &mut pixels,
-            sink,
-        );
+    /// Active columns within the saved, full-stride scanout.
+    #[must_use]
+    pub fn visible_width(&self) -> u16 {
+        self.board.visible_width()
     }
 
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
@@ -307,39 +302,17 @@ impl Cabinet {
                 }
             });
             if boundary == Some(stop) {
-                present(
-                    &self.board,
-                    self.game.driver.screen.orientation,
-                    &mut self.pixels,
-                    sink,
-                );
+                for (pixel, rgb) in self
+                    .pixels
+                    .iter_mut()
+                    .zip(self.board.frame_rgb().chunks_exact(3))
+                {
+                    *pixel = u32::from_be_bytes([255, rgb[0], rgb[1], rgb[2]]);
+                }
+                sink.frame_with_width(stop - 1, &self.pixels, self.visible_width());
             }
         }
         exec.note_commit(0, target - 1);
         exec.count(|c| c.masters[0].steps += target - before);
     }
-}
-
-fn present(
-    board: &Board,
-    orientation: ScreenOrientation,
-    pixels: &mut [u32],
-    sink: &mut impl Sink,
-) {
-    for (y, row) in board.frame_rgb().chunks_exact(WIDTH * 3).enumerate() {
-        let line = if orientation == ScreenOrientation::FlipY {
-            HEIGHT - 1 - y
-        } else {
-            y
-        };
-        let dest = &mut pixels[line * WIDTH..][..WIDTH];
-        for (pixel, rgb) in dest.iter_mut().zip(row.chunks_exact(3)) {
-            *pixel = u32::from_be_bytes([255, rgb[0], rgb[1], rgb[2]]);
-        }
-    }
-    sink.frame_with_width(
-        board.tick().saturating_sub(1),
-        pixels,
-        board.visible_width(),
-    );
 }
