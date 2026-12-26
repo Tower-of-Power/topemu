@@ -339,6 +339,7 @@ pub use debugger::{
 };
 pub use video::{BufferedView as S32xBufferedView, FillView as S32xFillView};
 pub(crate) mod cooperative;
+use cooperative::CartridgeSchedule;
 pub(crate) mod decode;
 mod devices;
 pub(crate) use top_x32::dreq;
@@ -1095,12 +1096,11 @@ fn valid_cart_hold(md: &MdScalars, pair: &pair::PairState, sound_cart_end: Optio
 }
 
 #[derive(Clone)]
-#[allow(clippy::struct_excessive_bools)] // Independent power-on choices.
 pub struct S32xConfig {
     file: alloc::sync::Arc<file::Configuration>,
     initial_raster: video::IrqRaster,
     initial_phase: video::RasterPhase,
-    cooperative: bool,
+    play_schedule: CartridgeSchedule,
     main_service: cooperative::MainService,
     fast_cartridge_rom: bool,
     corrected_wdt: bool,
@@ -1183,7 +1183,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
             return Err(StateError::InvalidScalar);
         }
         if direct
-            && (!config.cooperative
+            && (config.play_schedule != CartridgeSchedule::Cooperative
                 || !s.cooperative.valid(s.pair.edge(), config.main_service)
                 || s.comm_cycle != top_bus::Transaction::default()
                 || s.pair_comm_cycle != top_bus::Transaction::default()
@@ -1469,7 +1469,10 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         let start = self.cut().edge;
         self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
             m.slot.island.begin_capture(start);
-            if m.config.cooperative && !X::OBSERVED && !X::STEPPED {
+            if m.config.play_schedule == CartridgeSchedule::Cooperative
+                && !X::OBSERVED
+                && !X::STEPPED
+            {
                 m.md.begin_mux_output();
             } else {
                 m.md.begin_output(crate::MdOutput::default(), true);
@@ -2083,6 +2086,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         };
         let mut pair = pair::Sh2Pair::new(SCI_LINK, slot);
         pair.cooperative = PEER;
+        let play_schedule = CartridgeSchedule::for_play::<SCI_LINK, GRID, PEER>(&boot, strict);
         let (map, overlay, boot_profile) = match boot {
             SerialBoot::Diagnostic(fixture) => {
                 let map = map::Map::enabled(&fixture.overlay);
@@ -2107,9 +2111,9 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 (map, overlay as Box<[u8]>, 2)
             }
         };
-        let cooperative = GRID && !SCI_LINK && !PEER && boot_profile == 2 && !strict;
-        let fast_cartridge_rom =
-            cooperative && fast_cartridge_rom && slot != map::CartridgeSlot::Pro;
+        let fast_cartridge_rom = play_schedule == CartridgeSchedule::Cooperative
+            && fast_cartridge_rom
+            && slot != map::CartridgeSlot::Pro;
         pair.fast_cartridge_rom = fast_cartridge_rom;
         let file = file::Configuration::new::<SCI_LINK, GRID, PEER>(
             pair.boot_media(),
@@ -2123,7 +2127,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 file: alloc::sync::Arc::new(file),
                 initial_raster: video.irq_raster(),
                 initial_phase: video.raster_phase(),
-                cooperative,
+                play_schedule,
                 main_service: cooperative::MainService::CARTRIDGE,
                 fast_cartridge_rom,
                 corrected_wdt,
@@ -2148,7 +2152,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         let identity = machine.config.fingerprint();
         let behaviour_epoch = if machine.config.pro.is_some() {
             56
-        } else if machine.config.cooperative {
+        } else if machine.config.play_schedule == CartridgeSchedule::Cooperative {
             55
         } else if PEER {
             54

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Processor: saved continuation, the two machine calls, and the
-//! effective-address sequencer of C-3 and C-4.
+//! Processor, instruction dispatch and effective-address sequencer.
 //!
 //! The machine calls [`Cpu::run`] and [`Cpu::complete_waiting_transfer`].
 //! The open transfer lives in [`Cpu::bus`]. A cut saves [`Cpu`]; resume
@@ -46,6 +45,11 @@
 //!
 //! 1. A resolve step costs one clock more when it overlaps a transfer;
 //!    C-21 replaces these counts.
+//! 2. Dispatch covers bit, bit-field and decimal instructions. Other
+//!    families stay at the head of the pipe until their executors are
+//!    connected. See also the timing limits in `U-4908`.
+
+mod dispatch;
 
 use top_state::pod_struct;
 
@@ -62,7 +66,7 @@ pub const INTERNAL_STEP_CLOCKS: u8 = 1;
 const TAKEN_WORDS: usize = 5;
 
 /// Place of the sequencer.
-const PLACE_IDLE: u8 = 0;
+const PLACE_DISPATCH: u8 = 0;
 const PLACE_RESOLVE: u8 = 1;
 const PLACE_DONE: u8 = 2;
 const PLACE_UNSUPPORTED: u8 = 3;
@@ -70,22 +74,26 @@ const PLACE_UNSUPPORTED: u8 = 3;
 /// Saved sequencer state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sequencer {
-    /// Instruction words taken so far.
+    /// EA extension words during resolution. During dispatch the prefix
+    /// (operation word and any instruction extensions) comes first, then
+    /// any saved operand words.
     pub words: [u16; TAKEN_WORDS],
     /// Address of each taken word.
     pub word_addresses: [u32; TAKEN_WORDS],
     /// Number of taken words.
     pub word_count: u8,
-    /// [`PLACE_IDLE`], [`PLACE_RESOLVE`], [`PLACE_DONE`] or
+    /// [`PLACE_DISPATCH`], [`PLACE_RESOLVE`], [`PLACE_DONE`] or
     /// [`PLACE_UNSUPPORTED`].
     pub place: u8,
-    /// Mode being resolved, as the six-bit field.
+    /// Six-bit EA mode during resolution, or the execution step while
+    /// dispatching an instruction.
     pub mode_field: u8,
     /// Operand size: 1, 2 or 4.
     pub size: u8,
     /// Address computed so far.
     pub address: u32,
-    /// Operand or immediate computed so far.
+    /// Operand or immediate computed so far. During resolution this
+    /// holds the instruction prefix to resume, zero for a standalone EA.
     pub operand: u32,
     /// Clocks left in the current internal step.
     pub clocks_left: u8,
@@ -114,7 +122,7 @@ impl Sequencer {
             words: [0; TAKEN_WORDS],
             word_addresses: [0; TAKEN_WORDS],
             word_count: 0,
-            place: PLACE_IDLE,
+            place: PLACE_DISPATCH,
             mode_field: 0,
             size: 1,
             address: 0,
@@ -400,6 +408,13 @@ impl Cpu {
                 }
                 continue;
             }
+            if self.sequencer.place == PLACE_DISPATCH && self.dispatch() {
+                used += 1;
+                if self.bus.transfer.is_some() {
+                    break;
+                }
+                continue;
+            }
             if self.try_prefetch() {
                 if self.bus.transfer.is_some() {
                     return Run {
@@ -489,6 +504,8 @@ impl Cpu {
             && self.sequencer.place == PLACE_RESOLVE
         {
             self.finish_indirect(transfer.data);
+        } else if !transfer.write && self.in_instruction() {
+            self.sequencer.operand = transfer.data;
         }
     }
 
@@ -707,7 +724,11 @@ impl Cpu {
             self.sequencer.clocks_left = INTERNAL_STEP_CLOCKS;
             return true;
         }
+        let prefix = self.sequencer.operand;
         self.compute_effective();
+        if self.sequencer.place == PLACE_DONE {
+            self.resume_instruction(prefix);
+        }
         self.bus.transfer.is_none()
     }
 
@@ -894,6 +915,7 @@ impl Cpu {
         };
         self.sequencer.address = pointer.wrapping_add(index).wrapping_add(outer);
         self.sequencer.place = PLACE_DONE;
+        self.resume_instruction(self.sequencer.operand);
     }
 }
 

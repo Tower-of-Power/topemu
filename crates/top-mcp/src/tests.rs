@@ -789,6 +789,7 @@ struct CompareFake {
     pending_audio: Vec<crate::AudioChunk>,
     actions: Vec<String>,
     pad_history: Vec<u16>,
+    refuse_save: bool,
 }
 
 impl CompareFake {
@@ -818,6 +819,7 @@ impl CompareFake {
             pending_audio: Vec::new(),
             actions: Vec::new(),
             pad_history: Vec::new(),
+            refuse_save: false,
         }
     }
 }
@@ -933,6 +935,9 @@ impl Machine for CompareFake {
         })
     }
     fn save_state(&mut self) -> Result<Vec<u8>> {
+        if self.refuse_save {
+            return Err(ToolError::new("unavailable checkpoint"));
+        }
         Ok(self.fields.to_le_bytes().to_vec())
     }
     fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
@@ -947,6 +952,11 @@ struct CompareOpener;
 impl Opener for CompareOpener {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         match request.path.to_str() {
+            Some("no-state") => {
+                let mut fake = CompareFake::new("Fixture", 60, 1, 0, 0, 0, 440.0, false);
+                fake.refuse_save = true;
+                Ok(Box::new(fake))
+            }
             Some("ng") => Ok(Box::new(CompareFake::new(
                 "Neo Geo", 24_000_000, 405_504, 4, 0, 0, 440.0, false,
             ))),
@@ -1336,3 +1346,5 @@ fn audio_capture_ignores_non_finite_sample_rates() {
     assert_eq!(cap.len(), 16);
     assert_eq!(cap.native_rate_hz, Some(48_000.0));
 }
+
+pub(crate) mod native;

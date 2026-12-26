@@ -8,6 +8,8 @@ use crate::bus::{FC_SUPERVISOR_DATA, FC_SUPERVISOR_PROGRAM, TRANSFER_CLOCKS};
 use crate::cpu::Cpu;
 use crate::ea::{Mode, Size};
 
+mod dispatch;
+
 const MEM: usize = 1 << 14;
 
 struct Memory {
