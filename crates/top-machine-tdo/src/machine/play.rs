@@ -55,9 +55,9 @@ const ARM_CYCLE_TICKS: u64 = 3;
 /// One CEL pause in this many finds ARM60 off the bus (U-1023).
 const ARM_IDLE_SLOT: u32 = 5;
 /// Behaviour epoch of Play. Its reserved range starts at 1000.
-pub(crate) const BEHAVIOUR_EPOCH: u32 = 1001;
+pub(crate) const BEHAVIOUR_EPOCH: u32 = 1002;
 /// Names the epoch, the schedule version and [`TURN_TICKS`].
-pub(crate) const POLICY: &[u8] = b"tdo/play-1001/schedule-1/turn-64";
+pub(crate) const POLICY: &[u8] = b"tdo/play-1002/schedule-1/turn-64";
 
 /// Whether a CEL pause at `at` finds ARM60 off the bus. Scrambled, because the
 /// engine has a rhythm of a few ticks itself.
