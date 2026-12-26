@@ -108,6 +108,15 @@ impl Schedule {
                 field_ticks,
                 rows: compiled.rows,
             })
+        } else if song.target == System::A7800 {
+            let compiled = compiler::a7800::compile(song, subsong, options)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::A7800(Arc::new(compiled.events), profile.is_pal()),
+                field_ticks,
+                rows: compiled.rows,
+            })
         } else if song.target == System::Ngp {
             let compiled = compiler::ngp::compile(song, subsong, options)?;
             Ok(Self {

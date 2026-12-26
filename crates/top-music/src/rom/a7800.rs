@@ -40,7 +40,10 @@ use top_sound_rig::{
     pokey::{PokeyRegister, PokeyWrite},
 };
 
-use crate::compiler::tia::CompiledTia;
+use crate::{
+    RenderProfile, Song, System,
+    compiler::{self, tia::CompiledTia},
+};
 
 #[path = "a7800_replay.rs"]
 mod replay;
@@ -55,6 +58,63 @@ pub const REPLAY_INIT: usize = 0;
 pub const REPLAY_FRAME: usize = 0x1D;
 /// The routine's ca65 source, for a program that needs other settings.
 pub const REPLAY_SOURCE: &str = include_str!("../../../../firmware/a7800-sound/replay.s");
+
+/// Export a 7800 subsong or an existing 2600 TIA subsong as linkable ca65
+/// source. TIA-only packages leave the cartridge address space untouched.
+///
+/// # Errors
+/// Returns diagnostics for invalid songs, incompatible targets or oversized streams.
+pub fn export(
+    song: &Song,
+    subsong: usize,
+    region: Option<RenderProfile>,
+    options: compiler::Options,
+) -> Result<super::package::Files, super::Error> {
+    let pal = region.unwrap_or(song.render_profile).is_pal();
+    let profile = match (song.target, pal) {
+        (System::A7800, false) => RenderProfile::A7800Ntsc,
+        (System::A7800, true) => RenderProfile::A7800Pal,
+        (System::A2600, false) => RenderProfile::A2600Ntsc,
+        (System::A2600, true) => RenderProfile::A2600Pal,
+        _ => return Err(super::Error::Compile(compiler::Error::Target)),
+    };
+    let song = super::song_in_region(song, region.map(|_| profile));
+    let (fields, loop_field) = if song.target == System::A2600 {
+        let compiled =
+            compiler::tia::compile(&song, subsong, options).map_err(super::Error::Compile)?;
+        (tia_frames(&compiled), compiled.loop_field)
+    } else {
+        let compiled =
+            compiler::a7800::compile(&song, subsong, options).map_err(super::Error::Compile)?;
+        (compiled.fields, compiled.loop_field)
+    };
+    let stream = to_ca65(&fields, loop_field, "ts_song").map_err(super::Error::A7800Stream)?;
+    let uses_pokey = fields.iter().any(|field| !field.pokey.is_empty());
+    let driver = if uses_pokey {
+        REPLAY_SOURCE.as_bytes().into()
+    } else {
+        format!("TS_POKEY = 0\n{REPLAY_SOURCE}").into_bytes().into()
+    };
+    let region = if pal { "PAL" } else { "NTSC" };
+    let instructions = format!(
+        "Atari 7800 ({region})\n\n\
+         Assemble replay.s and song.s with ca65 and link both into your program.\n\
+         Load A with #<ts_song and X with #>ts_song, then JSR ts_init once.\n\
+         Call JSR ts_frame once per video frame. Reserve $E0 through $E4.\n\
+         The player uses A, X and Y. See replay.s for address settings and timing.\n"
+    );
+    Ok(vec![
+        ("replay.s", driver),
+        ("song.s", stream.into_bytes().into()),
+        ("README.md", instructions.into_bytes().into()),
+        (
+            "LICENSE",
+            include_bytes!("../../../../firmware/a7800-sound/LICENSE")
+                .as_slice()
+                .into(),
+        ),
+    ])
+}
 
 /// A jump record: `$FE`, target low and high.
 pub const JUMP: u8 = 0xFE;

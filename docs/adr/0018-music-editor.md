@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0018 — Music editor
 
-- Status: accepted in the reviewed M14 plan; clean-room note of 2026-12-24 under D9
+- Status: accepted in the reviewed M14 plan; clean-room note of 2026-12-24 under D9, tracker update of 2026-12-26 under D13
 - Date: 2026-12-13
 - Decider: orchestrator under the owner's delegation, after review
 - Inputs: [M14 epic](https://github.com/Tower-of-Power/topemu/issues/5), [approved M14 plan](https://plans.paulo.dev/p/m14-editor-de-musicas-do-topemu-8f660133), [ADR-0002](0002-timebase-and-scheduling.md)
@@ -210,6 +210,13 @@ program needs to play music and the part the editor will build on:
 Open: the tracker target and its schema, the 48 kHz preview, a run of the
 routine on the 7800 core, and the nominal pitch of the gated and polynomial
 POKEY distortions, which is not known here and is not guessed.
+
+**Update (2026-12-26).** Schema 10 adds an `a7800` tracker target with
+two TIA columns and four POKEY columns sharing one traversal and loop.
+The editor and renderer use the same nominal 48 kHz board projection.
+The package exporter accepts this target and existing TIA songs. A
+synthetic core test runs the default replay on SALLY. The nominal pitch
+of gated and polynomial distortions remains unknown.
 
 ## Rejected alternatives
 

@@ -89,8 +89,20 @@ pub(super) fn blank_for(
         }],
         ext: std::iter::empty().collect(),
     };
-    if target == System::A2600 {
+    if matches!(target, System::A2600 | System::A7800) {
         song.instruments = tia_starter_instruments();
+        if target == System::A7800 {
+            for (id, waveform) in [(3, 10), (4, 8)] {
+                song.instruments.insert(
+                    Id(id),
+                    Instrument::Pokey(top_music::PokeyInstrument {
+                        waveform,
+                        volume: 12,
+                        macros: BTreeMap::new(),
+                    }),
+                );
+            }
+        }
     } else if target == System::Lynx {
         song.instruments = lynx_starter_instruments();
     } else if target == System::Gb {

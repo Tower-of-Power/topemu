@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega Drive `TopSound` assets for a host cartridge.
+//! `TopSound` assets for a host cartridge.
 
 use std::borrow::Cow;
 
@@ -17,7 +17,7 @@ const README: &str = include_str!("../../../../firmware/md-sound/package/package
 /// A collection of files that can be assembled from the package directory.
 pub type Files = Vec<(&'static str, Cow<'static, [u8]>)>;
 
-/// Export a selected subsong and its 0BSD 68000 integration files.
+/// Export a selected subsong and its 0BSD integration files.
 ///
 /// # Errors
 /// Returns compiler diagnostics or a cartridge capacity error.
@@ -36,8 +36,8 @@ pub fn export(
     if song.target == System::NeoGeo {
         return super::neogeo::files(song, subsong, region, options);
     }
-    if song.target == System::A2600 {
-        return Err(Error::A2600Package);
+    if matches!(song.target, System::A2600 | System::A7800) {
+        return super::a7800::export(song, subsong, region, options);
     }
     if song.target == System::Ngp {
         return Err(Error::NgpPackage);

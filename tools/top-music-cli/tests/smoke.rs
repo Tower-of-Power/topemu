@@ -1370,3 +1370,41 @@ fn neo_geo_pocket_checks_renders_exports_image_and_refuses_vgm_and_stems() {
         .unwrap();
     assert!(!refused_stems.status.success());
 }
+
+#[test]
+fn atari_7800_exports_a_linkable_pokey_and_tia_package() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("a7800.topsong");
+    let output = scratch.0.join("package");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/a7800.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let export = || {
+        Command::new(cli)
+            .arg("export")
+            .arg(&input)
+            .arg("--package")
+            .arg(&output)
+            .args(["--region", "pal"])
+            .output()
+            .unwrap()
+    };
+    let result = export();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for (name, expected) in [
+        ("replay.s", ".export ts_init, ts_frame"),
+        ("song.s", ".export ts_song"),
+        ("README.md", "PAL"),
+    ] {
+        let text = fs::read_to_string(output.join(name)).unwrap();
+        assert!(text.contains(expected));
+    }
+    assert!(!export().status.success());
+}

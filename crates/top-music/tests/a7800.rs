@@ -370,3 +370,188 @@ fn replay_matches_source() {
     let built = std::fs::read(out.path().join("a7800-replay.bin")).unwrap();
     assert_eq!(a7800::REPLAY, &built[..]);
 }
+
+const SONG: &str = include_str!("fixtures/a7800.topsong");
+
+fn tracker() -> Song {
+    top_music::format::read_song(SONG).unwrap()
+}
+
+fn compile(song: &Song) -> compiler::a7800::Compiled {
+    compiler::a7800::compile(song, 0, compiler::Options::default()).unwrap()
+}
+
+#[test]
+fn pokey_and_tia_schema_and_channel_validation() {
+    use top_music::format;
+
+    let song = tracker();
+    let dir = scratch();
+    let path = dir.path().join("both.topsong");
+    format::save_song(&path, &song).unwrap();
+    assert_eq!(format::load_song(&path).unwrap(), song);
+    for (from, to) in [
+        ("version = 10", "version = 9"),
+        ("a7800-ntsc-v1", "a2600-ntsc-v1"),
+        ("A-4 01", "A-4 00"),
+        ("A-4 00", "A-4 01"),
+        ("waveform = 10", "waveform = 16"),
+        ("volume = 8", "volume = 16"),
+        ("[8, 6]", "[8, 16]"),
+        ("A-4 01 .. ...", "A-4 01 .. 2001"),
+    ] {
+        assert!(format::read_song(&SONG.replace(from, to)).is_err(), "{to}");
+    }
+    let low = format::read_song(&SONG.replace("... .. .. 2050", "A-4 01 .. 2050")).unwrap();
+    assert!(matches!(
+        compiler::a7800::compile(&low, 0, compiler::Options::default()),
+        Err(compiler::Error::Voice { channel: 2, .. })
+    ));
+    assert!(matches!(
+        compiler::a7800::compile(&tia_song(), 0, compiler::Options::default()),
+        Err(compiler::Error::Target)
+    ));
+}
+
+#[test]
+fn pokey_and_tia_compile_together_with_macros_holds_and_release() {
+    let song = tracker();
+    let compiled = compile(&song);
+    assert_eq!(compiled.fields.len(), 6);
+    assert_eq!(compiled.loop_field, None);
+    assert_eq!(compiled.rows[2].1, 4);
+    let first = &compiled.fields[0];
+    assert_eq!(
+        first.pokey,
+        [
+            pokey_write(PokeyRegister::Audctl, 0x50),
+            pokey_write(PokeyRegister::Audf1, 0xeb),
+            pokey_write(PokeyRegister::Audf2, 7),
+            pokey_write(PokeyRegister::Audc2, 0xa8),
+        ]
+    );
+    assert_eq!(
+        first.tia,
+        [
+            tia_write(TiaRegister::Audc0, 12),
+            tia_write(TiaRegister::Audf0, 11),
+            tia_write(TiaRegister::Audv0, 12),
+        ]
+    );
+    assert_eq!(
+        compiled.fields[1].pokey,
+        [pokey_write(PokeyRegister::Audc2, 0xa6)]
+    );
+    assert!(compiled.fields[2..4].iter().all(Frame::is_empty));
+    assert_eq!(
+        compiled.fields[4],
+        Frame {
+            pokey: vec![pokey_write(PokeyRegister::Audc2, 0xa0)],
+            tia: vec![tia_write(TiaRegister::Audv0, 0)],
+        }
+    );
+    let events = compiled.events.as_slice();
+    assert_eq!(events.len(), 10);
+    assert!(events.windows(2).all(|pair| pair[0].tick < pair[1].tick));
+    let bytes = a7800::pack(&compiled.fields, None, ORIGIN).unwrap();
+    assert_eq!(bytes[0], 0x34);
+    assert_eq!(*bytes.last().unwrap(), a7800::STOP);
+    assert_eq!(a7800::read_frames(&bytes, ORIGIN, 6), compiled.fields);
+}
+
+#[test]
+fn pokey_and_tia_driver_package_is_deterministic_relocatable_and_region_aware() {
+    use top_music::rom;
+
+    let mut song = tracker();
+    song.subsongs[0].patterns[5].get_mut(&Id(0)).unwrap()[0].effects[0] = Some(top_music::Effect {
+        command: 0xb,
+        value: 0,
+    });
+    let compiled = compile(&song);
+    let start = compiled.loop_field.unwrap();
+    let stream = a7800::pack(&compiled.fields, Some(start), ORIGIN).unwrap();
+    let length = compiled.fields.len();
+    let replayed = a7800::read_frames(&stream, ORIGIN, length * 2 - start);
+    assert_eq!(replayed[length..], compiled.fields[start..]);
+    let export =
+        |region| rom::package::export(&song, 0, region, compiler::Options::default()).unwrap();
+    let files = export(None);
+    assert_eq!(files, export(None));
+    let get = |name| files.iter().find(|file| file.0 == name).unwrap().1.as_ref();
+    assert_eq!(get("replay.s"), a7800::REPLAY_SOURCE.as_bytes());
+    let source = a7800::to_ca65(&compiled.fields, Some(start), "ts_song").unwrap();
+    assert!(source.contains(".word ts_song + "));
+    assert_eq!(get("song.s"), source.as_bytes());
+    let pal = export(Some(RenderProfile::Pal));
+    assert_ne!(
+        get("song.s"),
+        pal.iter()
+            .find(|file| file.0 == "song.s")
+            .unwrap()
+            .1
+            .as_ref()
+    );
+    assert!(matches!(
+        rom::export(&song, 0, None),
+        Err(rom::Error::A7800PackageRequired)
+    ));
+}
+
+#[test]
+fn tia_only_package_omits_pokey_initialization_and_matches_the_tracker() {
+    let song = tia_song();
+    let options = compiler::Options::default();
+    let files = top_music::rom::package::export(&song, 0, None, options).unwrap();
+    let compiled = tia::compile(&song, 0, options).unwrap();
+    let expected = a7800::to_ca65(&a7800::tia_frames(&compiled), None, "ts_song").unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|(name, data)| *name == "replay.s" && data.starts_with(b"TS_POKEY = 0\n"))
+    );
+    assert!(
+        files
+            .iter()
+            .any(|(name, data)| *name == "song.s" && data.as_ref() == expected.as_bytes())
+    );
+}
+
+#[test]
+fn pokey_and_tia_preview_has_distinct_stems_and_is_independent_of_cuts() {
+    use top_music::render::{Channel, Options, Renderer};
+    use top_sound_rig::a7800::A7800Rig;
+
+    for profile in [RenderProfile::A7800Ntsc, RenderProfile::A7800Pal] {
+        let mut song = tracker();
+        song.render_profile = profile;
+        let renderer = Renderer::new(&song, 0, Options::default()).unwrap();
+        let mix = renderer.render(None).unwrap();
+        assert_eq!(mix.len() as u64, renderer.frame_count());
+        assert_eq!(mix.last(), Some(&[0, 0]));
+        let stem = |index| renderer.render_source(Some(Channel::A7800(index))).unwrap();
+        let tia = stem(0);
+        let pokey = stem(3);
+        assert!(tia.iter().any(|frame| frame[0] != 0));
+        assert!(pokey.iter().any(|frame| frame[0] != 0));
+        assert_ne!(tia, pokey);
+        assert!(stem(2).iter().all(|frame| *frame == [0, 0]));
+        assert!(renderer.render_source(Some(Channel::A7800(6))).is_err());
+
+        let compiled = compile(&song);
+        let mut rig = A7800Rig::new(&compiled.events, profile.is_pal());
+        let mut split = Vec::new();
+        let mut start = 0;
+        for end in [
+            1,
+            55 * 88,
+            123_457,
+            profile.field_ticks(),
+            compiled.end_time(),
+        ] {
+            rig.replay_window(start..end, |_, frame| split.push(frame));
+            start = end;
+        }
+        assert_eq!(split, mix);
+    }
+}

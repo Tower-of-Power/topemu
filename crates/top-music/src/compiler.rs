@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Engine v1 row traversal, effects and scheduling.
+pub mod a7800;
 mod expansion;
 pub mod gb;
 pub mod lynx;

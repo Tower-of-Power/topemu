@@ -9,7 +9,7 @@
 ;
 ; Settings, defined before this file is assembled (the defaults are the
 ; Atari 7800 with a POKEY at $0450):
-;   TS_POKEY   address of the POKEY's AUDF1. $0450, $0440, $0800 or $4000 on
+;   TS_POKEY   0 for TIA-only streams, otherwise the POKEY's AUDF1. $0450, $0440, $0800 or $4000 on
 ;              7800 cartridges, $E800 on the 5200, $D200 on the XEGS.
 ;   TS_TIA     1 to keep the TIA section, 0 for a machine without a TIA.
 ;   TS_ZP      first of five zero-page bytes the routine owns.
@@ -73,11 +73,13 @@ ts_init:
     stx ts_ptr+1
     lda #0
     sta ts_run
+.if TS_POKEY
     ldx #AUDCTL
 @pokey:
     sta TS_POKEY,x      ; AUDF1 to AUDC4 and AUDCTL are zero
     dex
     bpl @pokey
+.endif
 .if TS_TIA
     ldx #5
 @tia:
@@ -85,8 +87,10 @@ ts_init:
     dex
     bpl @tia
 .endif
+.if TS_POKEY
     lda #3
     sta TS_POKEY+SKCTL  ; leave INIT: the prescalers and polynomials run
+.endif
     rts
 
 ts_frame:
@@ -125,6 +129,7 @@ ts_frame:
     iny
     and #$0F
     beq @tia_section
+.if TS_POKEY
     sta ts_n
 @pokey_write:
     lda (ts_ptr),y
@@ -135,6 +140,7 @@ ts_frame:
     sta TS_POKEY,x
     dec ts_n
     bne @pokey_write
+.endif
 @tia_section:
 .if TS_TIA
     lda ts_head

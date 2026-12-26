@@ -110,9 +110,9 @@ start of the first field, after the driver's two boot scanlines.
 ### Atari 7800: POKEY and TIA register stream
 
 A program for the Atari 7800 can play the POKEY of its cartridge and the
-console's TIA from one stream (issue #814). This is a chip-level target: the
-pitch model, the stream and the replay routine exist, and the tracker does
-not offer it as a song target yet.
+console's TIA from one stream (issue #814). The tracker traverses both
+chips together, including row commands and loop detection. One tick lasts
+one MARIA field. Effect `20xx` in POKEY1 writes the shared AUDCTL.
 
 A POKEY channel plays what AUDCTL allows
 ([`compiler::pokey`](../../../crates/top-music/src/compiler/pokey.rs)): the
@@ -134,10 +134,11 @@ idle frames, a jump for the loop and a stop. The 0BSD routine
 `firmware/a7800-sound/replay.s` plays it in 67 + 29p + 28t CPU cycles for p
 POKEY and t TIA writes, 496 for all fifteen registers.
 
-The rig is [`PokeyRig`](../../../crates/top-sound-rig/src/pokey.rs). A tick
-is one POKEY input clock, which is one CPU cycle on the Atari boards, and a
-write is dated at the clock boundary after its last cycle. The rig emits the
-chip's pin level per half clock and has no 48 kHz projection yet.
+The [7800 preview](../../../crates/top-sound-rig/src/a7800.rs) integrates
+the TIA mono level and inverted cartridge pin level on the 48 kHz board
+grid. It assumes the nominal fast CPU clock for POKEY, with the replay
+routine starting at the field boundary. Host bus traffic, loop jump and
+page-crossing delays and MARIA DMA can change the timing in a linked game.
 
 ### Neo Geo Pocket
 
