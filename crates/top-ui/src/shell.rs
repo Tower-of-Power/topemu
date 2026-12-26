@@ -1394,7 +1394,7 @@ impl Shell {
         model: ShellModel<'_>,
         workspace: Option<(&mut crate::debugger::Debugger, &dyn top_host_api::Probe)>,
     ) -> ShellOutput {
-        self.show_with_panels(ui, model, workspace, None, None)
+        self.show_with_panels(ui, model, workspace, None, None, None)
     }
 
     #[allow(clippy::too_many_lines)] // One pass lays out menus, status, panels and the game.
@@ -1405,6 +1405,7 @@ impl Shell {
         workspace: Option<(&mut crate::debugger::Debugger, &dyn top_host_api::Probe)>,
         performance: Option<&mut dyn FnMut(&mut Ui)>,
         cheats: Option<&mut dyn FnMut(&mut Ui)>,
+        settings: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> ShellOutput {
         self.library.begin_soundtrack_frame();
         self.library.audience = model.audience;
@@ -1449,7 +1450,8 @@ impl Shell {
         }
         // Keys go to a focused text field first, as the debugger's F5 and F10
         // do (Q58): typing in "Break at" must not control playback.
-        let shortcuts_available = !self.picker.is_open()
+        let shortcuts_available = settings.is_none()
+            && !self.picker.is_open()
             && !egui::Popup::is_any_open(ui.ctx())
             && !ui.ctx().text_edit_focused()
             && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
@@ -1486,6 +1488,9 @@ impl Shell {
             return output;
         }
         if fullscreen {
+            if let Some(draw) = settings {
+                draw(ui);
+            }
             self.fullscreen(ui, &model, workspace.is_some(), &mut output);
             self.show_quick_menu(ui, &model, &mut output);
             self.show_palette(ui, &model, palette_debugger, &mut output);
@@ -1567,6 +1572,12 @@ impl Shell {
             Self::tape_bar(ui, &model, &mut output.commands);
         }
 
+        // One right-hand dock while editing. Keep the saved view flags
+        // intact so closing Settings restores the player's workspace.
+        let editing = settings.is_some();
+        if let Some(draw) = settings {
+            draw(ui);
+        }
         let Some(game) = in_front else {
             if let Some(title) = model.background {
                 now_playing(ui, title, &mut output.commands);
@@ -1584,18 +1595,20 @@ impl Shell {
             return output;
         };
 
-        if self.library.view.performance
+        if !editing
+            && self.library.view.performance
             && model.audience.is_developer()
             && let Some(draw) = performance
         {
             performance::dock(ui, draw);
         }
-        if self.library.view.cheats
+        if !editing
+            && self.library.view.cheats
             && let Some(draw) = cheats
         {
             cheats::dock(ui, draw);
         }
-        if let Some((debugger, view)) = workspace {
+        if let Some((debugger, view)) = workspace.filter(|_| !editing) {
             // The workspace answers Continue and Step itself, by this table.
             debugger.keys = self.debugger_keys();
             Panel::right("debugger workspace")
@@ -1679,7 +1692,24 @@ impl Shell {
             return;
         };
         match action {
-            PaletteAction::Command(command) => output.commands.push(command),
+            PaletteAction::Command(command) => {
+                if matches!(
+                    command,
+                    ShellCommand::OpenSettings
+                        | ShellCommand::OpenGameSettings
+                        | ShellCommand::OpenLibraryGameSettings(_)
+                        | ShellCommand::OpenControls
+                        | ShellCommand::OpenBios
+                        | ShellCommand::OpenLibretroSettings
+                ) {
+                    output.settings_opener = Some(ui.interact(
+                        egui::Rect::NOTHING,
+                        egui::Id::unique("palette settings"),
+                        egui::Sense::hover(),
+                    ));
+                }
+                output.commands.push(command);
+            }
             PaletteAction::ToggleToolbar => {
                 self.set_toolbar_shown(model, !self.toolbar_shown(model));
             }
@@ -1884,9 +1914,13 @@ impl Shell {
                     ShellCommand::OpenConsolePanelForPad,
                 ]);
             }
-            // Settings open over the menu, which is there again after them.
-            QuickMenuItem::Controls => out.push(ShellCommand::OpenControls),
-            QuickMenuItem::Settings => out.push(ShellCommand::OpenSettings),
+            // Release only the menu's pause. A player pause survives.
+            QuickMenuItem::Controls => {
+                out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenControls])
+            }
+            QuickMenuItem::Settings => {
+                out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenSettings])
+            }
             QuickMenuItem::BackToLibrary => out.push(ShellCommand::BackToLibrary),
         }
         if matches!(

@@ -1214,12 +1214,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn game_system(&self, key: &str) -> Option<System> {
-        if self
-            .game
-            .as_ref()
-            .is_some_and(|game| game.key == key && game.hosted.is_some())
-        {
-            return None;
+        if let Some(game) = self.game.as_ref().filter(|game| game.key == key) {
+            return game
+                .hosted
+                .is_none()
+                .then(|| super::settings_ui::running_system(game));
         }
         if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);

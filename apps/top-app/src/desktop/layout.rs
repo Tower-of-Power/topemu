@@ -26,7 +26,7 @@ use crate::{
     presenter::{shell_audio, shell_status},
 };
 
-/// The pages of the settings window that take work to build. The rest of its
+/// The pages of the settings sidebar that take work to build. The rest of its
 /// model borrows the desktop's state.
 pub(super) struct SettingsPages {
     controls: ControlsPage,
@@ -63,8 +63,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         folders
     }
 
-    /// The settings window's pages, from the state as it is now. Nothing is
-    /// kept between passes, so an open window never shows an old row.
+    /// The settings sidebar's pages, from the state as it is now. Nothing is
+    /// kept between passes, so an open sidebar never shows an old row.
     pub(super) fn settings_pages(&self) -> SettingsPages {
         #[cfg(test)]
         self.settings_page_builds
@@ -121,6 +121,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.living_room_front(&events) {
             return self.layout_living_room(input, events);
         }
+        let living_game = self.living_room_game();
+        if !living_game {
+            self.settings_window
+                .follow_game(self.game.as_ref().map(|game| {
+                    (
+                        game.key.as_str(),
+                        (!game.no_disc).then_some(game.title.as_str()),
+                        game.hosted.is_none().then(|| running_system(game)),
+                    )
+                }));
+        }
         self.settings_window
             .set_preload_game_in_ram(self.config.settings.preload_game_in_ram);
         self.settings_window
@@ -133,10 +144,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.refresh_cartridge_page();
         let game_system = self
             .settings_window
-            .game()
+            .target()
             .and_then(|key| self.game_system(key));
-        let active_system = game_system
-            .or_else(|| self.settings_window.selected_system())
+        let active_system = self
+            .settings_window
+            .selected_system()
+            .or_else(|| self.settings_window.game().and(game_system))
             .unwrap_or(System::MegaDrive);
         let ngcd_universe_cdz_blank_card =
             if self.settings_window.is_open() && active_system == System::NeoGeoCd {
@@ -344,7 +357,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let host_overlay = self.host_overlay_open();
         // A game started in the living room plays full screen with the
         // living room's quick menu, in the Player view (UX-D3).
-        let living_game = self.living_room_game();
         status_model.can_link_handhelds = self.game.is_none() && !living_game;
         let living_players = if living_game {
             self.living_room_players()
@@ -474,7 +486,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
         let mut ra_reset_answer = None;
-        // Built only for a window that is open: a game paints without them.
+        // Built only for a sidebar that is open: a game paints without them.
         let settings_pages = self
             .settings_window
             .is_open()
@@ -493,17 +505,174 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let mut draw_cheats = |ui: &mut top_ui::Ui| {
                 cheat_actions = cheat_panel.show(ui);
             };
+            let mut draw_settings = |ui: &mut top_ui::Ui| {
+                let Some(pages) = &settings_pages else {
+                    return;
+                };
+                let hosted_per_game = self.settings_window.game().and_then(|key| {
+                    self.game
+                        .as_ref()
+                        .filter(|game| game.key == key)
+                        .and_then(|game| game.hosted.as_ref())
+                });
+                let empty_hosted_global = std::collections::BTreeMap::new();
+                if active_system == System::Arcade
+                    && let Some(key) = self.settings_window.game()
+                {
+                    self.options.set_cabinet(key);
+                }
+                let (native_options, active_meta) = self
+                    .options
+                    .resolve_game(active_system, self.settings_window.game());
+                let active_options: &dyn top_host_api::OptionSet = hosted_per_game
+                    .map_or(native_options, |hosted| {
+                        hosted as &dyn top_host_api::OptionSet
+                    });
+                let settings_game_system = if hosted_per_game.is_some() {
+                    None
+                } else {
+                    game_system
+                };
+                // The Shader row shows the page system's resolved global entry
+                // (#1223); the stored map is only copied when that entry
+                // differs from the legacy one.
+                let global = if let Some(hosted) = hosted_per_game {
+                    std::borrow::Cow::Borrowed(
+                        config
+                            .libretro
+                            .core_options
+                            .get(&hosted.core_id)
+                            .unwrap_or(&empty_hosted_global),
+                    )
+                } else {
+                    crate::shading::settings_global_view(&config.options, active_system)
+                };
+                // The High Score Cartridge's global choice has its own setting.
+                let mut global = global;
+                if !config.a7800_hsc.is_default() {
+                    global.to_mut().insert(
+                        top_runtime::launch::a7800::A7800_HSC_KEY.into(),
+                        config.a7800_hsc.key().into(),
+                    );
+                }
+                let running_options: Option<&dyn top_host_api::OptionSet> =
+                    self.game.as_ref().map(|game| {
+                        game.hosted.as_ref().map_or_else(
+                            || self.options.for_system(running_system(game)),
+                            |hosted| hosted as &dyn top_host_api::OptionSet,
+                        )
+                    });
+                let shown_bios = crate::bios::shown_page(
+                    &self.bios.page,
+                    self.settings_window.selected_system(),
+                    config,
+                );
+                let show_enhanced_psg = if self.settings_window.game().is_some() {
+                    self.cartridge_page
+                        .as_ref()
+                        .is_some_and(|(_, _, page, _)| page.supports_enhanced_psg)
+                } else {
+                    active_meta.supports_enhanced_psg
+                };
+                let per_game = super::settings_ui::per_game_options(
+                    &config.game_options,
+                    self.settings_window
+                        .game()
+                        .and_then(|key| self.consoles.get(key)),
+                );
+                let ra_settings = self
+                    .achievements
+                    .settings_page(&config.retroachievements, self.game.is_some());
+                let ngcd_card_prep = ngcd_universe_cdz_blank_card.then_some(NgcdCardPrepPage {
+                    busy: self.ngcd_card_prep.is_some(),
+                    blocked_by_running_game: self.game.as_ref().is_some_and(|game| game.ngcd),
+                });
+                let audio = screen_two.or(status).map(|status| status.audio);
+                let settings = SettingsModel {
+                    save_diagnostic_logs: Some(config.save_diagnostic_logs),
+                    enhanced_psg_running: self.game.as_ref().and_then(|game| game.enhanced_psg),
+                    ngcd_card_prep,
+                    solar_light: self
+                        .game
+                        .as_ref()
+                        .and_then(|game| game.gba_sensors)
+                        .filter(|host| host.sensors.solar)
+                        .map(|host| host.solar),
+                    master_volume: Some(top_ui::settings::MasterVolumePage {
+                        percent: config.master_volume.percent(),
+                        muted: config.master_volume.muted,
+                        readout: config.master_volume.readout(),
+                    }),
+                    audio_latency: Some(AudioLatencyPage {
+                        requested_ms: config.audio_buffer_target.ms(),
+                        effective_ms: audio.map(|audio| audio.effective_target_ms),
+                        fallback: audio.and_then(|audio| audio.fallback).map(
+                            |reason| match reason {
+                                AudioTargetFallback::DeviceBufferTooLarge => {
+                                    AudioBufferFallback::DeviceBufferTooLarge
+                                }
+                                AudioTargetFallback::RecurrentUnderruns => {
+                                    AudioBufferFallback::RecurrentUnderruns
+                                }
+                            },
+                        ),
+                    }),
+                    options: active_options,
+                    running_options,
+                    systems: System::CATALOG,
+                    game_system: settings_game_system,
+                    video: Some(&pages.video),
+                    audio_output: Some(&pages.audio_output),
+                    guest_diagnostics: Some(self.options.guest_diagnostics()),
+                    show_enhanced_psg,
+                    shared_console_note: active_meta.shared_console,
+                    shared_controls_note: active_meta.shared_controls,
+                    system_note: None,
+                    global: &global,
+                    per_game: &per_game,
+                    running_game: self.game.as_ref().map(|game| game.key.as_str()),
+                    integrity_mode: status.is_some_and(|status| status.integrity),
+                    library: Some(&pages.library),
+                    bios: Some(&shown_bios),
+                    folders: Some(&pages.locations),
+                    controls: Some(&pages.controls),
+                    hotkeys: Some(&pages.hotkeys),
+                    cartridge: self.cartridge_page.as_ref().map(|(_, _, page, _)| page),
+                    playback: Some(playback::page(
+                        playback::config(config),
+                        status.as_ref(),
+                        pages.rewind_controller.as_deref(),
+                    )),
+                    achievements: Some(&ra_settings),
+                    libretro: Some(&pages.libretro),
+                    audience: self.audience,
+                };
+                changes = if living_game {
+                    self.settings_window.show_living_room(ui, &settings)
+                } else {
+                    self.settings_window.show(ui, &settings)
+                };
+                crate::shading::scope_shader_changes(&mut changes, active_meta.shader_key);
+            };
             if living_game {
                 (output, living_output) =
                     self.shell.show_living_room_game(ui, model, &living_model);
+                draw_settings(ui);
             } else {
+                let performance = self.shell.library.view.performance;
                 output = self.shell.show_with_panels(
                     ui,
                     model,
                     workspace,
                     Some(&mut panel),
                     Some(&mut draw_cheats),
+                    settings_pages
+                        .as_ref()
+                        .map(|_| &mut draw_settings as &mut dyn FnMut(&mut top_ui::Ui)),
                 );
+                if self.shell.library.view.performance != performance || self.shell.game_only() {
+                    self.settings_window.close();
+                }
             }
             if output.game_only {
                 super::gun::tdo_pointer(
@@ -649,152 +818,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.game.as_ref(),
                 self.shell.library.view.system,
             );
-            if let Some(pages) = &settings_pages {
-                let hosted_per_game = self.settings_window.game().and_then(|key| {
-                    self.game
-                        .as_ref()
-                        .filter(|game| game.key == key)
-                        .and_then(|game| game.hosted.as_ref())
-                });
-                let empty_hosted_global = std::collections::BTreeMap::new();
-                if active_system == System::Arcade
-                    && let Some(key) = self.settings_window.game()
-                {
-                    self.options.set_cabinet(key);
-                }
-                let (native_options, active_meta) = self
-                    .options
-                    .resolve_game(active_system, self.settings_window.game());
-                let active_options: &dyn top_host_api::OptionSet = hosted_per_game
-                    .map_or(native_options, |hosted| {
-                        hosted as &dyn top_host_api::OptionSet
-                    });
-                let settings_game_system = if hosted_per_game.is_some() {
-                    None
-                } else {
-                    game_system
-                };
-                // The Shader row shows the page system's resolved global entry
-                // (#1223); the stored map is only copied when that entry
-                // differs from the legacy one.
-                let global = if let Some(hosted) = hosted_per_game {
-                    std::borrow::Cow::Borrowed(
-                        config
-                            .libretro
-                            .core_options
-                            .get(&hosted.core_id)
-                            .unwrap_or(&empty_hosted_global),
-                    )
-                } else {
-                    crate::shading::settings_global_view(&config.options, active_system)
-                };
-                // The High Score Cartridge's global choice has its own setting.
-                let mut global = global;
-                if !config.a7800_hsc.is_default() {
-                    global.to_mut().insert(
-                        top_runtime::launch::a7800::A7800_HSC_KEY.into(),
-                        config.a7800_hsc.key().into(),
-                    );
-                }
-                let running_options: Option<&dyn top_host_api::OptionSet> =
-                    self.game.as_ref().map(|game| {
-                        game.hosted.as_ref().map_or_else(
-                            || self.options.for_system(running_system(game)),
-                            |hosted| hosted as &dyn top_host_api::OptionSet,
-                        )
-                    });
-                let shown_bios = crate::bios::shown_page(
-                    &self.bios.page,
-                    self.settings_window.selected_system(),
-                    config,
-                );
-                let show_enhanced_psg = if self.settings_window.game().is_some() {
-                    self.cartridge_page
-                        .as_ref()
-                        .is_some_and(|(_, _, page, _)| page.supports_enhanced_psg)
-                } else {
-                    active_meta.supports_enhanced_psg
-                };
-                let per_game = super::settings_ui::per_game_options(
-                    &config.game_options,
-                    self.settings_window
-                        .game()
-                        .and_then(|key| self.consoles.get(key)),
-                );
-                let ra_settings = self
-                    .achievements
-                    .settings_page(&config.retroachievements, self.game.is_some());
-                let ngcd_card_prep = ngcd_universe_cdz_blank_card.then_some(NgcdCardPrepPage {
-                    busy: self.ngcd_card_prep.is_some(),
-                    blocked_by_running_game: self.game.as_ref().is_some_and(|game| game.ngcd),
-                });
-                let audio = screen_two.or(status).map(|status| status.audio);
-                changes = self.settings_window.show(
-                    ui,
-                    &SettingsModel {
-                        save_diagnostic_logs: Some(config.save_diagnostic_logs),
-                        enhanced_psg_running: self.game.as_ref().and_then(|game| game.enhanced_psg),
-                        ngcd_card_prep,
-                        solar_light: self
-                            .game
-                            .as_ref()
-                            .and_then(|game| game.gba_sensors)
-                            .filter(|host| host.sensors.solar)
-                            .map(|host| host.solar),
-                        master_volume: Some(top_ui::settings::MasterVolumePage {
-                            percent: config.master_volume.percent(),
-                            muted: config.master_volume.muted,
-                            readout: config.master_volume.readout(),
-                        }),
-                        audio_latency: Some(AudioLatencyPage {
-                            requested_ms: config.audio_buffer_target.ms(),
-                            effective_ms: audio.map(|audio| audio.effective_target_ms),
-                            fallback: audio.and_then(|audio| audio.fallback).map(|reason| {
-                                match reason {
-                                    AudioTargetFallback::DeviceBufferTooLarge => {
-                                        AudioBufferFallback::DeviceBufferTooLarge
-                                    }
-                                    AudioTargetFallback::RecurrentUnderruns => {
-                                        AudioBufferFallback::RecurrentUnderruns
-                                    }
-                                }
-                            }),
-                        }),
-                        options: active_options,
-                        running_options,
-                        systems: System::CATALOG,
-                        game_system: settings_game_system,
-                        video: Some(&pages.video),
-                        audio_output: Some(&pages.audio_output),
-                        guest_diagnostics: Some(self.options.guest_diagnostics()),
-                        show_enhanced_psg,
-                        shared_console_note: active_meta.shared_console,
-                        shared_controls_note: active_meta.shared_controls,
-                        system_note: None,
-                        global: &global,
-                        per_game: &per_game,
-                        running_game: self.game.as_ref().map(|game| game.key.as_str()),
-                        integrity_mode: status.is_some_and(|status| status.integrity),
-                        library: Some(&pages.library),
-                        bios: Some(&shown_bios),
-                        folders: Some(&pages.locations),
-                        controls: Some(&pages.controls),
-                        hotkeys: Some(&pages.hotkeys),
-                        cartridge: self.cartridge_page.as_ref().map(|(_, _, page, _)| page),
-                        playback: Some(playback::page(
-                            playback::config(config),
-                            status.as_ref(),
-                            pages.rewind_controller.as_deref(),
-                        )),
-                        achievements: Some(&ra_settings),
-                        libretro: Some(&pages.libretro),
-                        audience: self.audience,
-                    },
-                );
-                crate::shading::scope_shader_changes(&mut changes, active_meta.shader_key);
-            } else if self.settings_window.is_open() {
-                // Opened by this pass, after its pages could be built. The
-                // next pass has them.
+            if self.settings_window.is_open() && output.settings_opener.is_some() {
                 ui.ctx().request_repaint();
             } else {
                 self.settings_window.show_closed(ui);

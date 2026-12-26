@@ -5259,10 +5259,13 @@ fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
         script.press(model, Key::Escape).output.commands,
         [ShellCommand::CloseQuickMenu]
     );
-    // Settings open over the menu and return the keyboard to it.
+    // The desktop sidebar releases the menu pause.
     let shown = script.frame(model, []);
     let settings = script.frame(model, [click_role(&shown, Role::MenuItem, "Settings")]);
-    assert_eq!(settings.output.commands, [ShellCommand::OpenSettings]);
+    assert_eq!(
+        settings.output.commands,
+        [ShellCommand::CloseQuickMenu, ShellCommand::OpenSettings]
+    );
     assert!(settings.output.settings_opener.is_some());
     let shown = script.frame(model, []);
     assert_eq!(

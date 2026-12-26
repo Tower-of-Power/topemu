@@ -86,7 +86,7 @@ impl Harness {
             |ui| {
                 let mut draw = |ui: &mut egui::Ui| actions = panel.show(ui);
                 self.shell
-                    .show_with_panels(ui, running(&EMPTY), None, None, Some(&mut draw));
+                    .show_with_panels(ui, running(&EMPTY), None, None, Some(&mut draw), None);
             },
         );
         if self.tick == 1 {

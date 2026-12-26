@@ -1301,14 +1301,14 @@ fn settings_pages_and_system_tabs_are_translated_in_pseudo_locale() {
     let mut scene = SettingsScene::new(Opener::Global);
     scene.pass(&fixture, Vec::new());
     let mut frame = scene.settle(&fixture, Vec::new());
-    frame.node(Role::Dialog, &xa.t("settings-title"));
+    frame.node(Role::Pane, &xa.t("settings-title"));
     for id in GLOBAL_PAGES {
-        frame = scene.settle(&fixture, vec![frame.click(Role::Button, &xa.t(id))]);
+        frame = scene.settle(&fixture, vec![frame.click(Role::Tab, &xa.t(id))]);
         assert_translated(&format!("Settings {id}"), &frame.strings(), &data);
     }
     // The Mega Drive page and its tabs.
     let short = System::MegaDrive.info().short;
-    frame = scene.settle(&fixture, vec![frame.click(Role::Button, short)]);
+    frame = scene.settle(&fixture, vec![frame.click(Role::Tab, short)]);
     for tab in [SettingsTab::General, SettingsTab::Controls] {
         let label = xa.t(&format!("option-category-{}", tab.category()));
         frame = scene.settle(&fixture, vec![frame.click(Role::Tab, &label)]);
@@ -1365,8 +1365,8 @@ fn settings_controls_bios_guided_setup_and_conflict_are_translated_in_pseudo_loc
     assert_translated("Settings BIOS", &bios.strings(), &fixture.data());
 }
 
-/// German-length labels keep the footer and the page list inside the
-/// Settings window, clear of each other.
+/// The footer fits beside a game even with expanded translations. The
+/// tab strip scrolls from the first to the last label without clipping it.
 #[test]
 fn settings_footer_and_page_list_fit_in_pseudo_locale() {
     settings_footer_and_page_list_fit(&pseudo());
@@ -1377,31 +1377,8 @@ fn settings_footer_and_page_list_fit(xa: &LocaleSnapshot) {
     let mut scene = SettingsScene::in_locale(xa.clone(), Opener::Global);
     scene.pass(&fixture, Vec::new());
     let frame = scene.settle(&fixture, Vec::new());
-    let dialog = frame
-        .tree
-        .nodes
-        .iter()
-        .find_map(|(_, node)| {
-            (node.role() == Role::Dialog)
-                .then(|| node.bounds())
-                .flatten()
-        })
-        .map_or_else(
-            || {
-                // `egui::Modal` leaves `Role::Dialog` without bounds in 0.37;
-                // match `OpenSettings::draw`'s 960×680 body + 20 pt dialog margin.
-                egui::Rect::from_center_size(window([1280, 800]).center(), egui::vec2(960., 680.))
-                    .expand(20.)
-            },
-            |rect| {
-                #[allow(clippy::cast_possible_truncation)]
-                egui::Rect::from_min_max(
-                    egui::pos2(rect.x0 as f32, rect.y0 as f32),
-                    egui::pos2(rect.x1 as f32, rect.y1 as f32),
-                )
-            },
-        );
-
+    let mut dock = window([1280, 800]);
+    dock.min.x = dock.max.x - 420.;
     let mut footer = vec![
         (Role::Button, xa.t("settings-done")),
         (Role::ComboBox, xa.t("settings-language-label")),
@@ -1410,14 +1387,22 @@ fn settings_footer_and_page_list_fit(xa: &LocaleSnapshot) {
     if frame.find(Role::ComboBox, &view).is_some() {
         footer.push((Role::ComboBox, view));
     }
-    assert_laid_out("Settings footer", &laid_out(&frame, &footer), dialog);
-
-    let mut pages: Vec<_> = GLOBAL_PAGES
-        .iter()
-        .map(|id| (Role::Button, xa.t(id)))
-        .collect();
-    pages.push((Role::Button, System::MegaDrive.info().short.to_owned()));
-    assert_laid_out("Settings page list", &laid_out(&frame, &pages), dialog);
+    assert_laid_out("Settings footer", &laid_out(&frame, &footer), dock);
+    for (direction, label) in [
+        (Key::End, System::MegaDrive.info().short.to_owned()),
+        (Key::Home, xa.t(GLOBAL_PAGES[0])),
+    ] {
+        scene.pass(&fixture, key(direction));
+        // Let the scroll animation finish before measuring the selected tab.
+        for _ in 0..30 {
+            scene.pass(&fixture, Vec::new());
+        }
+        let frame = scene.pass(&fixture, Vec::new());
+        let (id, tab) = frame.node(Role::Tab, &label);
+        assert_eq!(frame.tree.focus, id);
+        assert_eq!(tab.is_selected(), Some(true));
+        assert_laid_out("Selected settings tab", &[(label, bounds(tab))], dock);
+    }
 }
 
 // ---------------------------------------------------------------------

@@ -467,7 +467,8 @@ fn side_panels_are_translated() {
             let mut cheat = |ui: &mut egui::Ui| {
                 let _ = panel.show(ui);
             };
-            let _ = shell.show_with_panels(ui, model, None, Some(&mut perf), Some(&mut cheat));
+            let _ =
+                shell.show_with_panels(ui, model, None, Some(&mut perf), Some(&mut cheat), None);
         })
     };
     pass(&mut script);

@@ -485,15 +485,15 @@ fn library_tab(app: &mut Desktop, pad: bool, backwards: bool) -> UiFrame {
 
 fn assert_library_settings_focus(frame: &UiFrame) {
     let tree = frame.accessibility.as_ref().unwrap();
-    let dialog = tree
+    let sidebar = tree
         .nodes
         .iter()
         .find(|(_, node)| {
-            node.role() == top_ui::accesskit::Role::Dialog && node.label() == Some("Settings")
+            node.role() == top_ui::accesskit::Role::Pane && node.label() == Some("Settings")
         })
-        .expect("settings dialog")
+        .expect("settings sidebar")
         .0;
-    let mut ids = vec![dialog];
+    let mut ids = vec![sidebar];
     let mut inside = false;
     while let Some(id) = ids.pop() {
         if id == tree.focus {

@@ -128,8 +128,18 @@ pub(super) fn draw_rows(
         // The slot's name by its stable key (UX-B3), else the row's English.
         let label = super::option_text::keyed("settings-bios-slot", row.key, row.label);
         ui.push_id(row.key, |ui| {
-            let choose = ui.horizontal_top(|ui| {
-                let text_width = (ui.available_width() - reserved).max(0.);
+            let stacked = ui.available_width() < reserved + 140.;
+            let layout = if stacked {
+                Layout::top_down(Align::Min)
+            } else {
+                Layout::left_to_right(Align::Min)
+            };
+            let choose = ui.with_layout(layout, |ui| {
+                let text_width = if stacked {
+                    ui.available_width()
+                } else {
+                    ui.available_width() - reserved
+                };
                 ui.allocate_ui_with_layout(
                     egui::vec2(text_width, 0.),
                     Layout::top_down(Align::Min),
@@ -185,7 +195,7 @@ fn file_buttons(
 ) -> egui::Response {
     let width = widths[0] + ui.spacing().item_spacing.x + widths[1];
     let mut area = ui.available_rect_before_wrap();
-    area.min.x = area.max.x - width;
+    area.min.x = (area.max.x - width).max(area.min.x);
     let place = egui::UiBuilder::new()
         .max_rect(area)
         .layout(Layout::left_to_right(Align::Min));
