@@ -4185,6 +4185,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "top-arcade",
+ "top-arcade-cps1",
  "top-core",
  "top-state",
  "top-time",
@@ -4258,6 +4259,18 @@ dependencies = [
  "top-time",
  "top-vdp",
  "top-z80",
+]
+
+[[package]]
+name = "top-machine-cps-changer"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-arcade",
+ "top-arcade-cps1",
+ "top-core",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -5334,6 +5347,7 @@ dependencies = [
  "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",
+ "top-machine-cps-changer",
  "top-machine-dc",
  "top-machine-gamecom",
  "top-machine-intv",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Closed board dispatch. Select the driver once per interval.
 
+pub mod cps1;
 pub mod test_board;
 
 use crate::Parameters;
@@ -12,7 +13,14 @@ use top_time::Time;
 pub const MACHINE_TAG: [u8; 4] = *b"ARCD";
 
 pub static REGISTRY: DriverRegistry = DriverRegistry {
-    games: &[test_board::GAME],
+    games: &[
+        test_board::GAME,
+        cps1::FFIGHT,
+        cps1::SF2,
+        cps1::SF2EE,
+        cps1::SF2UE,
+        cps1::SF2CE,
+    ],
     auxiliary: &[],
 };
 
@@ -27,8 +35,10 @@ impl Sink for () {
     fn audio(&mut self, _: u64, _: [i16; 2]) {}
 }
 
+#[allow(clippy::large_enum_variant)] // Keep the existing inline test board.
 pub enum ArcadeMachine {
     TestBoard(test_board::TestBoard),
+    Cps1(alloc::boxed::Box<cps1::Cabinet>),
 }
 
 impl ArcadeMachine {
@@ -36,29 +46,41 @@ impl ArcadeMachine {
     pub const fn game(&self) -> &'static GameDef {
         match self {
             Self::TestBoard(_) => &test_board::GAME,
+            Self::Cps1(c) => c.game,
         }
     }
     #[must_use]
     pub const fn now(&self) -> Time {
         match self {
             Self::TestBoard(board) => Time::arcade(board.now),
+            Self::Cps1(c) => Time::arcade(c.board.tick()),
+        }
+    }
+    #[must_use]
+    pub fn frame_rgb(&self) -> Option<&[u8]> {
+        match self {
+            Self::TestBoard(_) => None,
+            Self::Cps1(c) => Some(c.board.frame_rgb()),
         }
     }
     #[must_use]
     pub fn nvram(&self) -> &[u8] {
         match self {
             Self::TestBoard(board) => &board.state.nvram,
+            Self::Cps1(_) => &[],
         }
     }
     #[must_use]
-    pub const fn inputs(&self) -> CabinetInput {
+    pub fn inputs(&self) -> CabinetInput {
         match self {
             Self::TestBoard(board) => board.state.input,
+            Self::Cps1(c) => c.inputs(),
         }
     }
     pub(crate) const fn params(&self) -> &Parameters {
         match self {
             Self::TestBoard(board) => &board.params,
+            Self::Cps1(c) => &c.params,
         }
     }
     pub(crate) fn set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
@@ -67,17 +89,20 @@ impl ArcadeMachine {
         }
         match self {
             Self::TestBoard(board) => board.state.input = inputs,
+            Self::Cps1(c) => c.set_inputs(inputs),
         }
         Ok(())
     }
     pub(crate) fn reset(&mut self) {
         match self {
             Self::TestBoard(board) => board.reset(),
+            Self::Cps1(c) => c.board.reset(),
         }
     }
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
         match self {
             Self::TestBoard(board) => board.advance(exec, sink),
+            Self::Cps1(c) => c.advance(exec, sink),
         }
     }
 }

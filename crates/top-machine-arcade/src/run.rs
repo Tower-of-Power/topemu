@@ -51,7 +51,15 @@ impl Arcade {
             (BoardId::TestBoard, [bank]) => {
                 Self::power_on(BoardId::TestBoard, regions, *bank, kept, instance)
             }
-            (BoardId::TestBoard, _) => Err(StateError::InvalidScalar),
+            (BoardId::Cps1, [a, b, c]) if kept.is_none() => Self::start(
+                Machine::Cps1(crate::drivers::cps1::Cabinet::new(
+                    game,
+                    regions,
+                    [*a, *b, *c],
+                )?),
+                instance,
+            ),
+            _ => Err(StateError::InvalidScalar),
         }
     }
 
@@ -66,8 +74,9 @@ impl Arcade {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        let params = Parameters::new(board, dips, regions);
+        let params = Parameters::new(test_board::GAME.driver, &[dips], regions, None);
         let machine = match board {
+            BoardId::Cps1 => return Err(StateError::InvalidScalar),
             BoardId::TestBoard => {
                 if !test_board::DIPS.accepts(dips) {
                     return Err(StateError::InvalidScalar);
@@ -79,7 +88,11 @@ impl Arcade {
                 Machine::TestBoard(test_board::TestBoard::new(params, nvram))
             }
         };
-        let identity = machine.identity();
+        Self::start(machine, instance)
+    }
+    fn start(machine: Machine, instance: NonZeroU64) -> Result<System<Self>, StateError> {
+        let params = *machine.params();
+        let identity = params.identity();
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::arcade(0));
         Ok(System::from_synced(synced))

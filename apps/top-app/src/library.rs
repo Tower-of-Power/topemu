@@ -2716,6 +2716,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cps1_cabinet_and_changer_sets_have_separate_library_rows() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["ffight", "sfzch"] {
+            let folder = root.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("part.bin"), [0; 32]).unwrap();
+        }
+        let found = scan(&[root.path().to_owned()], &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.games.len(), 2);
+        for (name, family) in [("ffight", Family::Arcade), ("sfzch", Family::CpsChanger)] {
+            let path = root.path().join(name);
+            let row = found
+                .games
+                .iter()
+                .find(|row| row.family == Some(family))
+                .unwrap();
+            assert_eq!(row.source, Source::file(&path));
+            let config = top_runtime::config::Config::default();
+            // The folder is recognized, but neither path accepts a partial set.
+            assert!(crate::launch::stage(&config, root.path(), &path).is_err());
+            assert!(
+                crate::launch::family::headless_set(&config, &path)
+                    .unwrap()
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn arcade_set_directory_is_one_playable_library_row() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("test_board");

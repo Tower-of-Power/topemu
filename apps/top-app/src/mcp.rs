@@ -124,6 +124,7 @@ enum System {
     /// A saved cartridge choice, by its settings key.
     Cartridge(&'static str),
     Arcade,
+    CpsChanger,
     A8,
     /// These follow from the file, so the request is only checked.
     Mars,
@@ -142,6 +143,7 @@ fn system(name: &str) -> Result<Option<System>> {
     Ok(Some(match asked.as_str() {
         "auto" | "" => return Ok(None),
         "arcade" => System::Arcade,
+        "cpschanger" | "capcomcpschanger" => System::CpsChanger,
         "genesis" | "segagenesis" | "segamegadrive" => System::Cartridge("md"),
         "a8" | "xegs" | "atarixegs" => System::A8,
         "32x" | "mega32x" | "sega32x" => System::Mars,
@@ -154,7 +156,7 @@ fn system(name: &str) -> Result<Option<System>> {
             .ok_or_else(|| {
                 let known: Vec<_> = CARTRIDGE_SYSTEMS.iter().map(|(key, _)| *key).collect();
                 ToolError(format!(
-                    "Unknown system `{name}`. Use one of {}, 32x, mcd, 32xcd or a8.",
+                    "Unknown system `{name}`. Use one of {}, cps_changer, 32x, mcd, 32xcd or a8.",
                     known.join(", ")
                 ))
             })?,
@@ -165,6 +167,7 @@ fn check_system(asked: Option<System>, staged: &Staged) -> Result<()> {
     let found = match asked {
         None | Some(System::Cartridge(_)) => return Ok(()),
         Some(System::A8) => false,
+        Some(System::CpsChanger) => staged.family == Family::CpsChanger,
         Some(System::Arcade) => staged.family == Family::Arcade,
         Some(System::Mars) => staged.family == Family::S32x && !staged.is_x32cd(),
         Some(System::MegaCd) => staged.is_mega_cd(),
@@ -227,6 +230,7 @@ impl Host {
         )
         .map_err(failed)?;
         Ok(Box::new(Session {
+            changer: false,
             cabinet: 0,
             info: MachineInfo {
                 system: top_i18n::t!("a8-system-name"),
@@ -261,7 +265,9 @@ fn apply_launch_options(
     for (key, value) in &request.options {
         config.options.insert(key.clone(), value.clone());
     }
-    if asked == Some(System::Arcade) {
+    if matches!(asked, Some(System::Arcade | System::CpsChanger))
+        || top_runtime::family::scan_set(&request.path).is_some()
+    {
         return Ok(());
     }
     let game = launch::cartridge_key(source).map_err(|error| ToolError(error.to_string()))?;
@@ -306,7 +312,7 @@ impl Opener for Host {
         }
         if !request.path.is_file()
             && !(request.path.is_dir()
-                && (matches!(asked, Ok(Some(Some(System::Arcade))))
+                && (matches!(asked, Ok(Some(Some(System::Arcade | System::CpsChanger))))
                     || top_runtime::family::scan_set(&request.path).is_some()))
         {
             return Err(ToolError(format!(
@@ -334,9 +340,14 @@ impl Opener for Host {
         let source = Source::file(&request.path);
         apply_launch_options(&mut config, &source, request, asked)?;
         let folders = Folders::legacy(root);
-        let staged = if asked == Some(System::Arcade) {
-            launch::family::stage_set(&config, &folders, &source, Some(Family::Arcade), None)
-                .ok_or_else(|| ToolError::new("Unrecognized Arcade set."))?
+        let forced = match asked {
+            Some(System::Arcade) => Some(Family::Arcade),
+            Some(System::CpsChanger) => Some(Family::CpsChanger),
+            _ => None,
+        };
+        let staged = if let Some(family) = forced {
+            launch::family::stage_set(&config, &folders, &source, Some(family), None)
+                .ok_or_else(|| ToolError::new("Unrecognized ROM set."))?
         } else {
             launch::stage_game_traced(&config, &folders, &source, None, &Trace::default())
         }
@@ -357,6 +368,7 @@ impl Opener for Host {
             )
             .map_err(format_refusal)?;
         Ok(Box::new(Session {
+            changer: staged.family == Family::CpsChanger,
             cabinet: 0,
             info: MachineInfo {
                 system: staged.system_label(),
@@ -399,6 +411,7 @@ fn make_pcm_tap() -> (PcmQueue, top_runtime::PcmTap) {
 }
 
 struct Session {
+    changer: bool,
     cabinet: u32,
     info: MachineInfo,
     xegs_initial_fields: Option<u64>,
@@ -535,6 +548,9 @@ impl Machine for Session {
 
     fn console_action(&mut self, action: &str) -> Result<()> {
         let key = action.trim().to_ascii_lowercase();
+        if self.changer {
+            return Err(ToolError::new("CPS Changer uses pad controls only."));
+        }
         if self.cut().domain == DomainId::Arcade {
             let bit = match key.as_str() {
                 "coin" | "coin1" => 0,
@@ -685,6 +701,7 @@ mod tests {
     fn systems_are_named_by_key_label_or_common_name() {
         assert_eq!(system("auto").unwrap(), None);
         assert_eq!(system("Arcade").unwrap(), Some(System::Arcade));
+        assert_eq!(system("cps_changer").unwrap(), Some(System::CpsChanger));
         assert_eq!(system("md").unwrap(), Some(System::Cartridge("md")));
         assert_eq!(system("Mega Drive").unwrap(), Some(System::Cartridge("md")));
         assert_eq!(

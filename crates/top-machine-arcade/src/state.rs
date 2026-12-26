@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ADR-0075 §2. The header binds the board, DIP bank and tick. The driver
-//! owns the second chunk. The picture is regenerated in full on each frame.
+//! ADR-0075 §2. ARC0 retains its original bank and tick. The active
+//! driver owns its additional banks, state and chip continuations.
 
-use crate::{ArcadeMachine, BoardId, LoadedRegions, MACHINE_TAG, test_board};
+use crate::{ArcadeMachine, BoardId, DriverInfo, LoadedRegions, MACHINE_TAG, test_board};
 use sha2::{Digest, Sha256};
+use top_arcade_cps1::{Board, Config, Scalars as CpsState};
+use top_state::Get;
 use top_state::{
     MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
     file::{
@@ -16,6 +18,9 @@ use top_time::Time;
 pub struct Parameters {
     board: BoardId,
     pub(crate) dips: u8,
+    banks: [u8; 3],
+    cps: Option<(Config, u8)>,
+    continuations: [u64; 2],
     digest: [u8; 32],
     length: u64,
     epoch: u32,
@@ -23,10 +28,16 @@ pub struct Parameters {
 }
 
 impl Parameters {
-    pub(crate) fn new(board: BoardId, dips: u8, regions: &LoadedRegions) -> Self {
-        let driver = match board {
-            BoardId::TestBoard => test_board::GAME.driver,
-        };
+    pub(crate) fn new(
+        driver: &DriverInfo,
+        switches: &[u8],
+        regions: &LoadedRegions,
+        cps: Option<(Config, u8)>,
+    ) -> Self {
+        let board = driver.board_id;
+        let mut banks = [0; 3];
+        banks[..switches.len()].copy_from_slice(switches);
+        let dips = banks[0];
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update((board as u16).to_be_bytes());
@@ -34,13 +45,23 @@ impl Parameters {
         hash.update(driver.clock.numerator.get().to_be_bytes());
         hash.update(driver.clock.denominator.get().to_be_bytes());
         hash.update(ArcadeMachine::resource_table().fingerprint().to_be_bytes());
-        hash.update([dips]);
+        hash.update(switches);
+        if let Some((_, profile)) = cps {
+            hash.update([profile]);
+        }
         hash.update(regions.digest);
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             board,
             dips,
+            banks,
+            cps,
+            continuations: if cps.is_some() {
+                top_core::cpu_identity::continuation_identity()
+            } else {
+                [0; 2]
+            },
             digest: regions.digest,
             length: regions.byte_len(),
             epoch: driver.epoch,
@@ -67,7 +88,11 @@ impl Parameters {
                 },
                 IdentityField {
                     name: "dips",
-                    bytes: &[self.dips],
+                    bytes: if self.cps.is_some() {
+                        &self.banks
+                    } else {
+                        &self.banks[..1]
+                    },
                 },
             ],
             manifest: &[Medium {
@@ -88,43 +113,109 @@ struct Header {
     dips: u8,
 }
 
-#[derive(Clone, Copy, Pod)]
+#[derive(Clone, Copy)]
 pub struct Scalars {
-    #[id(1)]
     header: Header,
-    #[id(2)]
-    test: test_board::State,
+    driver: Driver,
 }
 
-macro_rules! instances {
-    ($visit:ident) => {
-        $visit!(header, Header, [0, 0, 0, 0], *b"ARC0", 1_u16);
-        $visit!(test, test_board::State, [1, 0, 0, 0], *b"ARCT", 1_u16);
-    };
+// Slot and scratch seeds always come from the mounted machine. Keep only the
+// active driver in the file, rewind image and hash tree.
+#[derive(Clone, Copy)]
+#[allow(clippy::large_enum_variant)] // Slot scalars must be Copy.
+enum Driver {
+    Test(test_board::State),
+    Cps1(CpsState),
 }
 
-impl ArcadeMachine {
-    #[must_use]
-    pub fn identity(&self) -> MachineIdentity<'static> {
+impl Scalars {
+    fn put_active<W: Put>(&self, w: &mut W) {
+        self.header.put(w);
+        match &self.driver {
+            Driver::Test(s) => s.put(w),
+            Driver::Cps1(s) => s.put(w),
+        }
+    }
+    fn get_active<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        self.header.get(r)?;
+        match &mut self.driver {
+            Driver::Test(s) => s.get(r),
+            Driver::Cps1(s) => s.get(r),
+        }
+    }
+    fn len(&self) -> usize {
+        Header::WIRE_LEN
+            + match self.driver {
+                Driver::Test(_) => test_board::State::WIRE_LEN,
+                Driver::Cps1(_) => CpsState::WIRE_LEN,
+            }
+    }
+}
+
+// Pod also requires a fixed-width form. Pad only this form, never the
+// configuration-specific positional codec or a stable file.
+impl Pod for Scalars {
+    const WIRE_LEN: usize = Header::WIRE_LEN + CpsState::WIRE_LEN;
+    fn put<W: Put>(&self, w: &mut W) {
+        self.put_active(w);
+        for _ in self.len()..Self::WIRE_LEN {
+            w.put(&[0]);
+        }
+    }
+    fn get<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        self.get_active(r)?;
+        for _ in self.len()..Self::WIRE_LEN {
+            if r.get()? != [0] {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        Ok(())
+    }
+    fn describe<W: Put>(w: &mut W) {
+        Header::describe(w);
+        test_board::State::describe(w);
+        CpsState::describe(w);
+    }
+}
+
+fn describe<T: Pod>(w: &mut impl Put, path: u8, tag: [u8; 4]) {
+    w.put(&[path, 0, 0, 0]);
+    w.put(&tag);
+    1_u16.put(w);
+    T::describe(w);
+}
+
+impl Parameters {
+    pub(crate) fn identity(&self) -> MachineIdentity<'_> {
+        let p = self;
         MachineIdentity {
-            fingerprint: self.params().fingerprint,
-            behaviour_epoch: self.params().epoch,
-            tables: Self::resource_table().fingerprint(),
-            continuations: &[],
+            fingerprint: p.fingerprint,
+            behaviour_epoch: p.epoch,
+            tables: ArcadeMachine::resource_table().fingerprint(),
+            continuations: if p.cps.is_some() {
+                &p.continuations
+            } else {
+                &[]
+            },
             host_event_capacity: 0,
         }
     }
-
-    pub(crate) const fn scalars(&self) -> Scalars {
-        let header = Header {
-            board: self.params().board as u16,
-            tick: self.now().edge,
-            dips: self.params().dips,
-        };
-        match self {
-            Self::TestBoard(b) => Scalars {
-                header,
-                test: b.state,
+}
+impl ArcadeMachine {
+    #[must_use]
+    pub fn identity(&self) -> MachineIdentity<'_> {
+        self.params().identity()
+    }
+    pub(crate) fn scalars(&self) -> Scalars {
+        Scalars {
+            header: Header {
+                board: self.params().board as u16,
+                tick: self.now().edge,
+                dips: self.params().dips,
+            },
+            driver: match self {
+                Self::TestBoard(b) => Driver::Test(b.state),
+                Self::Cps1(b) => Driver::Cps1(b.board.scalars()),
             },
         }
     }
@@ -142,79 +233,119 @@ impl Stateful for ArcadeMachine {
         *out = self.scalars();
     }
     fn load_scalars(&mut self, s: &Scalars) {
-        match self {
-            Self::TestBoard(b) => {
+        match (self, &s.driver) {
+            (Self::TestBoard(b), Driver::Test(state)) => {
                 b.now = s.header.tick;
-                b.state = s.test;
+                b.state = *state;
             }
+            (Self::Cps1(b), Driver::Cps1(state)) => b.board.load_scalars(state),
+            _ => unreachable!("validated board"),
         }
     }
-    fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
-        if s.header.board != params.board as u16 || s.header.dips != params.dips || !s.test.valid()
-        {
+    fn validate(s: &Scalars, p: &Parameters) -> Result<(), StateError> {
+        if s.header.board != p.board as u16 || s.header.dips != p.dips {
             return Err(StateError::InvalidScalar);
         }
-        Ok(())
+        match (&s.driver, &p.cps) {
+            (Driver::Test(t), None) if t.valid() => Ok(()),
+            (Driver::Cps1(c), Some((cfg, _))) => {
+                Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
+            }
+            _ => Err(StateError::InvalidScalar),
+        }
     }
-    fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, params)?;
+    fn validate_cut(s: &Scalars, p: &Parameters, cut: Time) -> Result<(), StateError> {
         if cut != Time::arcade(s.header.tick) {
             return Err(StateError::InvalidScalar);
         }
-        Ok(())
+        Self::validate(s, p)
     }
-    fn blocks<F: FnMut(&MemBlock)>(&self, _: F) {}
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
-    fn describe_instances<W: Put>(w: &mut W) {
-        macro_rules! describe {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                w.put(&$path);
-                w.put(&$tag);
-                $version.put(w);
-                <$ty>::describe(w);
-            };
+    fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
+        if let Self::Cps1(b) = self {
+            b.board.blocks(f);
         }
-        instances!(describe);
     }
-
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
+        if let Self::Cps1(b) = self {
+            b.board.blocks_mut(f);
+        }
+    }
+    fn describe_instances<W: Put>(w: &mut W) {
+        describe::<Header>(w, 0, Self::CHUNK);
+        describe::<test_board::State>(w, 1, *b"ARCT");
+    }
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(&MACHINE_TAG);
         1_u16.put(w);
-        Self::describe_instances(w);
-    }
-
-    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
-        macro_rules! hash {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
-            };
+        match self {
+            Self::TestBoard(_) => Self::describe_instances(w),
+            Self::Cps1(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                describe::<CpsState>(w, 1, Board::CHUNK);
+            }
         }
-        instances!(hash);
+    }
+    fn positional_scalar_len(&self) -> usize {
+        Header::WIRE_LEN
+            + match self {
+                Self::TestBoard(_) => test_board::State::WIRE_LEN,
+                Self::Cps1(_) => CpsState::WIRE_LEN,
+            }
+    }
+    fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
+        s.put_active(w);
+    }
+    fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        s.get_active(r)
+    }
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
+        f(
+            [0; 4],
+            Self::CHUNK,
+            top_state::scalar_hash([0; 4], Self::CHUNK, &s.header),
+        );
+        match &s.driver {
+            Driver::Test(t) => {
+                let path = [1, 0, 0, 0];
+                f(path, *b"ARCT", top_state::scalar_hash(path, *b"ARCT", t));
+            }
+            Driver::Cps1(c) => c.hashes(Board::CHUNK, f),
+        }
     }
 }
 
 impl FileMachine for ArcadeMachine {
-    fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
-        macro_rules! visit {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                visitor.instance(
-                    $path,
-                    &Schema::<$ty> {
-                        tag: $tag,
-                        version: $version,
-                        previous: None,
-                    },
-                    &mut s.$field,
-                )?;
-            };
+    fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), file::Error> {
+        v.instance(
+            [0; 4],
+            &Schema {
+                tag: Self::CHUNK,
+                version: Self::VERSION,
+                previous: None,
+            },
+            &mut s.header,
+        )?;
+        match &mut s.driver {
+            Driver::Test(t) => v.instance(
+                [1, 0, 0, 0],
+                &Schema {
+                    tag: *b"ARCT",
+                    version: 1,
+                    previous: None,
+                },
+                t,
+            ),
+            Driver::Cps1(c) => c.visit_file(Board::CHUNK, v),
         }
-        instances!(visit);
-        Ok(())
     }
 }
-
 #[test]
 fn arcade_layouts_are_locked() {
     file::assert_locked_layout(*b"ARC0", 1, file::layout::<Header>());
     file::assert_locked_layout(*b"ARCT", 1, file::layout::<test_board::State>());
+    file::assert_locked_layout(
+        Board::CHUNK,
+        1,
+        file::layout::<top_arcade_cps1::Registers>(),
+    );
 }

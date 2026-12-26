@@ -53,3 +53,87 @@ fn arcade_tables_identities_and_files() {
         )
     );
 }
+
+/// Populate the physical sockets with synthetic zeroes using the same
+/// region declarations as the actual set. No member hashes are bypassed
+/// in the production registry.
+pub(super) fn blank_regions(
+    set: &top_systems::arcade::RomSetDef,
+) -> top_systems::arcade::LoadedRegions {
+    use top_systems::arcade::RomSetDef;
+    let regions = set
+        .regions
+        .iter()
+        .copied()
+        .map(|mut r| {
+            r.erased = 0;
+            r
+        })
+        .collect::<Vec<_>>();
+    let blank = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(regions.into_boxed_slice()),
+        ..RomSetDef::empty("blank")
+    }));
+    assemble_regions(&REGISTRY.resolve(blank).unwrap(), &[][..]).unwrap()
+}
+
+#[test]
+fn cps1_arcade_identity_and_all_three_switch_banks() {
+    use top_systems::arcade::{CabinetInput, CabinetSwitches, PlayerInput};
+    let game = REGISTRY.game("ffight").unwrap();
+    assert_eq!(game.driver.board_id as u16, 2);
+    assert_eq!(game.driver.dips.len(), 3);
+    for bank in game.driver.dips {
+        assert_eq!(bank.pack(&[]), Some(255));
+        assert_eq!(bank.pack(&[("sw1", "on"), ("sw8", "on")]), Some(126));
+        assert!((0..=255).all(|n| bank.accepts(n)));
+    }
+    let regions = blank_regions(game.set);
+    let boot = |dips: &[u8]| Arcade::from_game(game, &regions, dips, None, INSTANCE);
+    assert!(boot(&[255; 2]).is_err());
+    let mut system = boot(&[255; 3]).unwrap();
+    assert_eq!(
+        u128::from_be_bytes(system.arcade_fingerprint()),
+        0xa1a3_b6f1_5c49_dab4_f9a6_ee32_f3cb_4eab
+    );
+    let mut input = CabinetInput::IDLE;
+    input.players[0].bits = PlayerInput::LEFT | PlayerInput::BUTTONS;
+    input.players[1].bits = PlayerInput::UP | PlayerInput::START;
+    input.switches.bits =
+        CabinetSwitches::COIN2 | CabinetSwitches::SERVICE1 | CabinetSwitches::TEST;
+    system.arcade_set_inputs(input).unwrap();
+    assert_eq!(system.machine().inputs(), input);
+    assert!(system.machine().nvram().is_empty());
+    let mut recovery = system.slot();
+    let at = Time::arcade(239 * 1024 + 313);
+    assert_eq!(
+        system.run_until(&mut Play, at, &mut recovery),
+        RunOutcome::Reached(at)
+    );
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    for dips in [[254, 255, 255], [255, 254, 255], [255, 255, 254]] {
+        let mut other = boot(&dips).unwrap();
+        assert!(
+            other
+                .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+                .is_err()
+        );
+        assert_eq!(other.cut(), Time::arcade(0));
+    }
+    let mut restored = boot(&[255; 3]).unwrap();
+    restored
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(restored.cut(), at);
+    assert_eq!(restored.machine().inputs(), input);
+    let mut second = vec![0; size];
+    let used = restored
+        .arcade_save_file(&mut second, &mut scratch, &[])
+        .unwrap();
+    assert_eq!(file[..len], second[..used]);
+}
