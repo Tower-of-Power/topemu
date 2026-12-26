@@ -345,7 +345,7 @@ fn inspect(
             Ok(Some(Classified::Game(game, automatic_companion))) => {
                 found.automatic_companion = automatic_companion;
                 if matches!(game.family, Some(Family::Arcade | Family::CpsChanger)) {
-                    list_sets(&mut found, *game);
+                    list_sets(&mut found, *game, top_runtime::family::arcade::merged_sets);
                 } else {
                     found.games.push(*game);
                     found.add_mvs_row();
@@ -622,9 +622,16 @@ fn set_size(path: &Path, nested: bool) -> io::Result<u64> {
     Ok(size)
 }
 
+type MergedSets = fn(&Path) -> io::Result<Vec<(Source, top_runtime::family::SetInfo)>>;
+
 // A loose child may duplicate a verified member of a merged parent. Only
 // suppress that revision when the parent actually supplies all its sockets.
-fn sibling_sets(game: &Listed, directory: bool, has_children: bool) -> io::Result<HashSet<String>> {
+fn sibling_sets(
+    game: &Listed,
+    directory: bool,
+    has_children: bool,
+    merged_sets: MergedSets,
+) -> io::Result<HashSet<String>> {
     let mut siblings = HashSet::new();
     let Some(parent) = game.source.path.parent() else {
         return Ok(siblings);
@@ -646,7 +653,7 @@ fn sibling_sets(game: &Listed, directory: bool, has_children: bool) -> io::Resul
         if directory
             && (game.details.parent_set.as_deref().is_some_and(matches)
                 || (has_children && game.details.code.as_deref().is_some_and(matches)))
-            && let Ok(merged) = top_runtime::family::arcade::merged_sets(&path)
+            && let Ok(merged) = merged_sets(&path)
         {
             siblings.extend(merged.into_iter().map(|(_, set)| set.set_name.to_owned()));
         }
@@ -654,11 +661,11 @@ fn sibling_sets(game: &Listed, directory: bool, has_children: bool) -> io::Resul
     Ok(siblings)
 }
 
-fn list_sets(found: &mut FileEntry, game: Listed) {
+fn list_sets(found: &mut FileEntry, game: Listed, merged_sets: MergedSets) {
     let path = &game.source.path;
     let directory = path.is_dir();
     let children = if game.family == Some(Family::Arcade) && game.size != 0 {
-        top_runtime::family::arcade::merged_sets(path).unwrap_or_else(|_| {
+        merged_sets(path).unwrap_or_else(|_| {
             found.stamp = None;
             Vec::new()
         })
@@ -672,7 +679,7 @@ fn list_sets(found: &mut FileEntry, game: Listed) {
         found
             .dependencies
             .push(cache::Dependency::new(parent.to_owned()));
-        match sibling_sets(&game, directory, !children.is_empty()) {
+        match sibling_sets(&game, directory, !children.is_empty(), merged_sets) {
             Ok(names) => siblings = names,
             Err(_) => found.stamp = None,
         }
@@ -3817,6 +3824,44 @@ mod metadata_tests {
         assert_eq!(row("sf2m7").details.parent_set.as_deref(), Some("sf2ce"));
         assert_eq!(row("sf2m7").size, 16384);
         assert!(row("sfzch").title().contains("Street Fighter Zero"));
+    }
+
+    #[test]
+    fn arcade_merged_parent_suppresses_only_its_verified_loose_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let archive = root.join("sf2ce.zip");
+        pack(&archive, &[("sf2m7/fixture", vec![1])]);
+        let loose = root.join("sf2m7");
+        let other = root.join("sf2m5");
+        for folder in [&loose, &other] {
+            fs::create_dir(folder).unwrap();
+            fs::write(folder.join("fixture"), [1]).unwrap();
+        }
+        // Supply the result of socket verification without retail media.
+        let merged: MergedSets = |path| {
+            if path.is_dir() {
+                return Ok(Vec::new());
+            }
+            let child = Source::merged_set(path, "sf2m7");
+            let (_, info) = top_runtime::family::source_set(&child).unwrap();
+            Ok(vec![(child, info)])
+        };
+        let mut found = FileEntry::default();
+        for path in [&archive, &loose, &other] {
+            let (family, info) = top_runtime::family::scan_set(path).unwrap();
+            let game = set_row(Source::file(path), 1, family, info);
+            list_sets(&mut found, game, merged);
+        }
+        let sources: Vec<_> = found.games.into_iter().map(|g| g.source).collect();
+        assert_eq!(
+            sources,
+            [
+                Source::file(&archive),
+                Source::merged_set(&archive, "sf2m7"),
+                Source::file(&other),
+            ]
+        );
     }
 
     #[test]

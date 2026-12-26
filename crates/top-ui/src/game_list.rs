@@ -1042,7 +1042,7 @@ impl GameList {
         if self.view.mode != mode {
             let leaving_control = ui.memory(|memory| {
                 self.empty_widget.is_some_and(|id| memory.has_focus(id))
-                    || match self.view.mode {
+                    || match self.table_view().mode {
                         ViewMode::Table => self.header_in(memory),
                         ViewMode::Grid | ViewMode::List => {
                             mode == ViewMode::Table

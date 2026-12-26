@@ -171,12 +171,19 @@ pub(super) fn disclosure(ui: &mut Ui, rect: Rect, id: Id, open: bool, name: &str
     response.clicked()
 }
 
-pub(super) fn board_row(ui: &mut Ui, id: Id, board: &str, count: usize, active: bool) -> bool {
+pub(super) fn board_row(
+    ui: &mut Ui,
+    id: Id,
+    board: &str,
+    count: usize,
+    active: bool,
+    tab: bool,
+) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
     let rect = rect.shrink2(vec2(design::space::SM, 0.));
     let name = t!(board);
     let label = t!("library-system-row", system = &name, count = count);
-    let response = super::systems::control(ui, rect, id, true, &label, Some(active));
+    let response = super::systems::control(ui, rect, id, tab, &label, Some(active));
     let painter = ui.painter();
     if active || response.hovered() {
         painter.rect_filled(
@@ -189,7 +196,11 @@ pub(super) fn board_row(ui: &mut Ui, id: Id, board: &str, count: usize, active: 
             },
         );
     }
-    let ink = if active { DARK.accent_text } else { DARK.text };
+    let ink = match (active, count) {
+        (_, 0) => DARK.muted,
+        (true, _) => DARK.accent_text,
+        (false, _) => DARK.text,
+    };
     let number = painter.text(
         rect.right_center() - vec2(design::space::LG, 0.),
         Align2::RIGHT_CENTER,
@@ -212,5 +223,5 @@ pub(super) fn board_row(ui: &mut Ui, id: Id, board: &str, count: usize, active: 
         response.scroll_to_me(None);
     }
     design::focus_ring(ui, &response);
-    response.clicked()
+    response.clicked() || (response.has_focus() && !active)
 }

@@ -997,7 +997,13 @@ fn visit_7z(
             check_cancelled(cancelled)?;
             let current = index;
             index += 1;
-            if candidates.binary_search(&(start + current)).is_ok() {
+            // The index was built before decoding. A preceding member may
+            // already have supplied this socket, even within a solid block.
+            if candidates.binary_search(&(start + current)).is_ok()
+                && visitor
+                    .set
+                    .is_none_or(|accept| set_candidate_7z(entry, accept))
+            {
                 let id = MemberId::new(start + current, entry.name());
                 done = visitor.inspect(id, entry.size(), reader);
             }
@@ -1015,6 +1021,15 @@ fn visit_7z(
     Ok(())
 }
 
+fn set_candidate_7z(entry: &sevenz_rust2::ArchiveEntry, accept: &Candidate<'_>) -> bool {
+    let crc = if entry.has_crc {
+        u32::try_from(entry.crc).ok()
+    } else {
+        None
+    };
+    accept(entry.name(), entry.size(), crc)
+}
+
 fn candidate_indices(
     archive: &sevenz_rust2::Archive,
     selected: Option<&MemberId>,
@@ -1029,7 +1044,7 @@ fn candidate_indices(
             (has_data(entry)
                 && set.map_or_else(
                     || rom_member(entry.name()),
-                    |accept| accept(entry.name(), entry.size(), None),
+                    |accept| set_candidate_7z(entry, accept),
                 )
                 && selected.is_none_or(|wanted| wanted.index == i))
             .then_some(i)

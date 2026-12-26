@@ -409,6 +409,14 @@ fn arcade_merged_seven_zip_discovers_and_loads_a_complete_child() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("parent.7z");
     let mut writer = ArchiveWriter::new(File::create(&path).unwrap()).unwrap();
+    writer.set_content_methods(vec![sevenz_rust2::EncoderMethod::COPY.into()]);
+    for index in 0..2 * MAX_ROM_CANDIDATES {
+        let name = format!("other{index}/socket");
+        let bytes = if index % 2 == 0 { b"junk" } else { b"both" };
+        writer
+            .push_archive_entry(ArchiveEntry::new_file(&name), Some(bytes.as_slice()))
+            .unwrap();
+    }
     for (name, data) in [
         ("program", b"main"),
         ("clone/program", b"copy"),

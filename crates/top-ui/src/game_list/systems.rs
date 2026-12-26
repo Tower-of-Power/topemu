@@ -201,14 +201,15 @@ impl Sidebar {
                 if boards {
                     body.min.x += 24.;
                 }
-                let active = row == selected && (!boards || self.board.is_none());
+                let active =
+                    row == selected && (!boards || !self.boards_open || self.board.is_none());
                 let count = counts.matching[row as usize];
                 let label = t!("library-system-row", system = row_name(row), count = count);
                 let response = control(
                     ui,
                     body,
                     Self::row_id(id, row),
-                    row == selected && !self.fold_focus,
+                    active && !self.fold_focus,
                     &label,
                     Some(active),
                 );
@@ -228,7 +229,15 @@ impl Sidebar {
                     if self.boards_open {
                         for (&board, &count) in &counts.boards {
                             let active = selected == row && self.board == Some(board);
-                            if super::arcade::board_row(ui, id.with(board), board, count, active) {
+                            if super::arcade::board_row(
+                                ui,
+                                id.with(board),
+                                board,
+                                count,
+                                active,
+                                active && !self.fold_focus,
+                            ) {
+                                self.fold_focus = false;
                                 action = Some(Action::Board(board));
                             }
                         }
@@ -282,15 +291,22 @@ impl Sidebar {
         let disclosure = id.with("boards");
         let focused = ui.memory(egui::Memory::focused)?;
         let current = counts.boards.keys().position(|key| id.with(key) == focused);
-        if focused != parent && focused != disclosure && current.is_none() {
-            return None;
-        }
         let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
         if focused == disclosure && take(Key::Enter) {
             self.boards_open = !self.boards_open;
             ui.ctx().request_repaint();
         }
-        let destination = if current.is_some() && take(Key::ArrowLeft) {
+        let destination = if focused != parent && focused != disclosure && current.is_none() {
+            let next = counts.step(System::Arcade, true);
+            if !self.boards_open
+                || counts.boards.is_empty()
+                || focused != Self::row_id(id, next)
+                || !take(Key::ArrowUp)
+            {
+                return None;
+            }
+            Some(counts.boards.len() - 1)
+        } else if current.is_some() && take(Key::ArrowLeft) {
             None
         } else if self.boards_open && current.is_some() && take(Key::ArrowUp) {
             current.and_then(|index| index.checked_sub(1))
