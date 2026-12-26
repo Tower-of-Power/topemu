@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0076 — Execution profiles and when to suggest a lighter one
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 - Deciders: the owner, with acceptance delegated to the architecture guardian
 - Inputs: [Vision](../VISION.md), [Fast paths](../process/FAST-PATHS.md),
@@ -17,7 +17,7 @@
 
 ## Context
 
-The desktop resolves the same choice twice. At `5d041a182`,
+The desktop resolves execution profiles separately for each family. At `5d041a182`,
 `apps/top-app/src/launch/jag.rs` defaults to Exact and
 `apps/top-app/src/launch/tdo.rs` to Play. Both consult game and global
 options and give Play separate slots. A player who starts a 32X cartridge
@@ -35,8 +35,10 @@ about the next event on the console.
 ### 1. Declare the choices in order
 
 Each family declares the supported profiles on its `SYSTEM` row in
-`crates/top-families/src/family/<slug>.rs`. Add a static slice to
-`SystemDecl` in `crates/top-families/src/lib.rs`. Its `BASE` supplies
+`crates/top-families/src/family/<slug>.rs`. Extend ADR-0064 §2.3 in
+`crates/top-families/src/lib.rs` with a local data enum
+`DeclaredProfile { Exact, Play, Fast }` and a field on `SystemDecl`,
+`pub execution_profiles: &'static [DeclaredProfile]`. Its `BASE` supplies
 `&[Exact]`. A further system in `listed/` declares its own slice by the
 same rule. This lets `sega.32x` and `sega.32xcd` qualify independently.
 Only these three lists are valid.
@@ -53,9 +55,9 @@ qualified prefix. For a family with several boards, the runtime can shorten
 that prefix for the selected hardware. Settings and suggestions read the
 same result. No second list of families in the desktop.
 
-`top-families` stays data-only with no workspace dependency. It declares
-the choices as data. `top-host-api` defines the session's execution profile
-and identity report. `top-runtime` maps the declaration to the API
+`top-families` stays data-only with no workspace dependency.
+`top-host-api` defines the session's `ExecutionProfile` and identity
+report. `top-runtime` maps the declaration to the API
 exhaustively and passes the resolved choice to the family's constructor.
 The session reports what actually runs. The kernel's `Play` and `Inspect`
 execution policies and its resource tables are separate from this choice.
@@ -136,13 +138,17 @@ movie viewing remains outside claims, with no anchor comparison. It
 confers no authority to load a foreign checkpoint.
 
 `top-session` enforces [ADR-0005 §10](0005-presentation-enhancement-integrity.md#10-integrity)
-at entry and dispatch. Check the running choice as well as the entries
-in `crates/top-host-api/src/entries.rs`. A shared tag permits reproduction
-under Exact, never a claim while running Play. Verify still requires an
-`exact` movie law and the sealed, untainted evidence checked by
-`crates/top-runtime/src/movie/verify.rs`. Softcore follows
-[ADR-0022](0022-retroachievements.md) on confirmed play. Never silently
-drop Hardcore to grant a switch.
+at entry and dispatch. Require the live session to report Exact for all
+three claims, in addition to checking `crates/top-host-api/src/entries.rs`.
+Refuse a missing report. In `crates/top-runtime/src/movie/verify.rs`
+check **both** the recorded law and each live seat before entering Verify.
+The law must match exactly as in ADR-0042 §2.4, with tag `exact` and
+sealed, untainted evidence. A recording made with Proved-only Play and
+that law can therefore be verified **running Exact**. The identical law
+on a live Play seat must fail. Verification attests to the replay.
+
+Softcore follows [ADR-0022](0022-retroachievements.md) on confirmed play.
+Never silently drop Hardcore to grant a switch.
 
 During a claim, user saves carry no authority, user loads and rewind are
 refused, and only the admitted driver can recover its own same-epoch slots.
@@ -166,13 +172,15 @@ serial requirements. The example makes no timing decision for 32X CD.
 ### 6. Start in Exact and offer one step
 
 **Exact is the default on every system.** This replaces “Play is the
-default” in Fast paths and the 3DO and N64 default rules. In
-`crates/top-runtime/src/config.rs`, resolve an explicit launch choice,
+default” in Fast paths, restores Exact on 3DO and removes the path to a
+Play default in ADR-0059 §9. Using `crates/top-runtime/src/config.rs`,
+resolve an explicit launch choice,
 then `Config.game_options`, then `Config.options` for the system, then
 Exact. Use the permanent system key for new options. Retain the existing
-`jag_execution_profile` and `tdo_execution` as legacy inputs only where the
-choice still means the same thing. Preserve unsupported stored values,
-warn and use Exact. Refuse an unsupported explicit launch request.
+`jag_execution_profile` and `tdo_execution` as legacy inputs. Until a
+family audit qualifies the same behaviour for Play, treat a legacy Play
+value as unsupported. Preserve unsupported stored values, warn and use
+Exact. Refuse an unsupported explicit launch request.
 
 Only the interactive desktop samples speed. Use the host clock, field
 cadence and audio underrun counter in `crates/top-runtime/src/driver.rs`
@@ -180,7 +188,7 @@ and focus, visibility and input mode from `apps/top-app`. No wall clock,
 counter, prompt or decision enters `top-core`, a state or the input log.
 
 1. Arm only at normal 1× play with a next choice and no mute. Exclude
-   warmup, pause, fast-forward, slow motion, stepping, rewind, an open
+   pause, fast-forward, slow motion, stepping, rewind, an open
    debugger, lost focus, a minimised window, headless or MCP control and
    every lock in §4. Discard partial samples on exclusion or a change of
    session, profile or cadence. Ignore the first five eligible seconds
@@ -205,7 +213,8 @@ The banner has three actions.
   under [ADR-0070](0070-save-media.md) and wait for success before cold
   boot. On flush failure stay in the current session and report the error.
   Never transfer a snapshot or rewind history. Remember the accepted
-  choice for this game. Deferral writes only that preference.
+  choice for this game. Deferral writes only that preference and silences
+  the offer for the session.
 - **Not now**. Silence suggestions for the rest of this session.
 - **Do not ask me again**. Persist the mute in `config.toml` by
   `SystemDecl::key`, across games. Settings can clear it independently
@@ -218,7 +227,8 @@ Land each step separately. This record changes no executable behaviour.
 1. **Declarations and identity.** Add the host API, declaration slices,
    runtime mapping and session gate. Reject empty, reordered, duplicate or
    gapped lists. Exercise every cell of §4, including a changed data digest
-   under an unchanged label, and prove refusal leaves the session untouched.
+   under an unchanged label and Verify on Exact and Play seats with the
+   same `exact` law. Prove refusal leaves the session untouched.
 2. **Config and Settings.** Test fresh and legacy files, game overrides,
    hidden single choices, separate 32X and 32X CD mutes, restart failure
    and next-launch selection. Audit old Play implementations before exposing
