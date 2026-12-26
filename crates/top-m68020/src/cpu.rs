@@ -25,16 +25,16 @@
 //! starts the reset exception: the registers take the reset values, then
 //! the two long words at addresses 0 and 4 become the interrupt stack
 //! pointer and the program counter. [`Cpu::take_exception`] stacks a
-//! format `$0` or `$2` frame and reads the vector through `VBR`.
-//! [`Cpu::begin_rte`] restores that frame. A rejected frame stays on
+//! format `$0`, `$2` or boundary address-error `$A` frame and reads
+//! the vector through `VBR`. [`Cpu::begin_rte`] restores formats `$0`
+//! and `$2`. A rejected frame stays on
 //! the stack, and the format-error or privilege frame stacks the
 //! address of `RTE`. Bus error is a separate machine call and belongs
 //! to C-17; this form has no such input.
 //!
 //! [`Cpu::pending`] holds the saved fields those later steps need. Each
 //! field names its step in [`crate::pending`]. `reset_step` and the
-//! exception frame fields are in use; interrupt, timing and `CAS2`
-//! fields wait for their steps.
+//! exception frame fields are in use, as are the `CAS2` operand latches.
 //!
 //! [`Cpu::rmw_locked`] is true while a read-modify-write sequence holds
 //! the bus, including the clocks between the read and the write when no
@@ -45,7 +45,8 @@
 //!
 //! 1. A resolve step costs one clock more when it overlaps a transfer;
 //!    C-21 replaces these counts.
-//! 2. Dispatch covers bit, bit-field and decimal instructions. Other
+//! 2. Dispatch covers bit, bit-field, decimal, program control, atomic
+//!    and bounds-check instructions. Other
 //!    families stay at the head of the pipe until their executors are
 //!    connected. See also the timing limits in `U-4908`.
 
@@ -234,8 +235,9 @@ impl Cpu {
     /// `saved_pc` is the program counter stacked in the frame.
     /// `instruction_address` is used only by format `$2`. The processor
     /// enters supervisor state, clears trace, stacks the frame, then
-    /// reads the vector from `VBR`. Formats other than `$0` and `$2`
-    /// are left for a later step. No data transfer may be open: a
+    /// reads the vector from `VBR`. In addition to formats `$0` and `$2`,
+    /// an odd target at a new instruction boundary uses format `$A`.
+    /// No data transfer may be open: a
     /// leftover prefetch is abandoned. (Official \[1] sections 6 and
     /// 6.4.)
     pub fn take_exception(
@@ -245,24 +247,19 @@ impl Cpu {
         saved_pc: u32,
         instruction_address: u32,
     ) {
-        if !matches!(
-            frame,
-            crate::exception::Frame::Short | crate::exception::Frame::InstructionAddress
-        ) {
-            return;
-        }
+        use crate::exception::{Frame, Vector};
+        let (code, words) = match frame {
+            Frame::Short => (0, 4),
+            Frame::InstructionAddress => (2, 6),
+            Frame::ShortBusFault if vector == Vector::ADDRESS_ERROR => (0xA, 16),
+            _ => return,
+        };
         self.pending.saved_sr = self.registers.sr;
         self.pending.saved_pc = saved_pc;
         self.pending.instruction_address = instruction_address;
         self.pending.vector = vector.0;
-        self.pending.frame = match frame {
-            crate::exception::Frame::InstructionAddress => 2,
-            _ => 0,
-        };
-        self.pending.frame_left = match frame {
-            crate::exception::Frame::InstructionAddress => 6,
-            _ => 4,
-        };
+        self.pending.frame = code;
+        self.pending.frame_left = words;
         self.pending.exception_step = crate::pending::EXCEPTION_STACK;
         let sr =
             (self.registers.sr | crate::state::SR_S) & !(crate::state::SR_T0 | crate::state::SR_T1);
@@ -504,7 +501,9 @@ impl Cpu {
             && self.sequencer.place == PLACE_RESOLVE
         {
             self.finish_indirect(transfer.data);
-        } else if !transfer.write && self.in_instruction() {
+        } else if transfer.write {
+            self.finish_instruction_write();
+        } else if self.in_instruction() {
             self.sequencer.operand = transfer.data;
         }
     }
@@ -552,6 +551,12 @@ impl Cpu {
             .unwrap_or(crate::exception::Frame::Short)
             .format_word(crate::exception::Vector(self.pending.vector));
         match (self.pending.frame, self.pending.frame_left) {
+            // Odd target, empty pipe. Both stages need a prefetch (RC,
+            // RB), neither had a bus error (FC, FB). No data fault.
+            // Unused buffers and opaque internal words are zero in this
+            // model. UM §6.2.1, fig. 6-8 and table 6-5, format $A.
+            (0xA, 6) => 0x3000,
+            (0xA, 5..=16) => 0,
             (2, 6) => low_word(instruction),
             (2, 5) => high_word(instruction),
             (_, 4) => format,
