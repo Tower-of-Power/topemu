@@ -904,6 +904,45 @@ board_case!(
 );
 
 #[test]
+fn mapper_148_conflict_samples_the_selected_bank_across_reset() {
+    let mut rom = Image {
+        mapper: 148,
+        submapper: 0,
+        prg_16k: 4,
+        chr_8k: 8,
+        prg_memory: 0,
+        chr_ram: 0,
+    }
+    .bytes();
+    // At the same CPU address, bank 0 lets D3 through and bank 1 pulls it low.
+    rom[16 + 0x7fff] = 0x0b;
+    rom[16 + 0xffff] = 0x06;
+    let mut sys = boot(&rom);
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        assert_eq!(&*cart.board_identity_bytes(), &[b'T', 148, 0, 0, 0, 1, 0]);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // The last address below the ROM window must leave both banks alone.
+        write(cart, 0x7fff, 0xff);
+        assert_eq!(cart.peek_cpu(0xffff, 0), CpuReadResult::Driven(0x0b));
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        write(cart, 0xffff, 0xff);
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0x1fff, &CIRAM), 31);
+    });
+    sys.nes_reset();
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        assert_prg(cart, 0x8001, 4);
+        assert_eq!(cart.peek_ppu(0x1fff, &CIRAM), 31);
+        write(cart, 0xffff, 0xfd);
+        assert_prg(cart, 0x8001, 0);
+        assert_eq!(cart.peek_ppu(0x1fff, &CIRAM), 39);
+    });
+}
+
+#[test]
 fn mapper_148_wraps_small_roms_and_keeps_the_mirroring_pads() {
     let mut rom = Image {
         mapper: 148,

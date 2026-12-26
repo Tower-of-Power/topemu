@@ -755,6 +755,14 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
         board(96, 0),
         "NES cartridge refused: Bandai Oeka Kids tablet board, mapper 96.0 is unsupported"
     );
+    for mapper in [90, 209, 211] {
+        assert!(board(mapper, 0).contains("J.Y. Company ASIC"));
+    }
+    assert!(board(515, 0).contains("Family Noraebang"));
+    assert!(variant(91, 1).contains("EJ-006-1"));
+    assert!(variant(163, 1).contains("NJ-YUYIN0106"));
+    assert!(variant(178, 1).contains("infrared"));
+    assert!(variant(178, 2).contains("LPC speech"));
     assert_eq!(
         board(1024, 0),
         "NES cartridge refused: mapper 1024.0 is unsupported"
@@ -766,6 +774,38 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
     assert_eq!(
         variant(4, 2),
         "NES cartridge refused: submapper 2 of mapper 4 is unsupported"
+    );
+}
+
+#[test]
+fn mapper_148_requires_rom_banks_and_submapper_zero() {
+    let mut image = ines(true);
+    image[6] = 0x40;
+    image[7] = 0x98;
+    image[11] = 0;
+    for (prg, chr, error) in [
+        (1, 1, GeometryError::PrgRom { bytes: 16 * KIB }),
+        (6, 1, GeometryError::PrgRom { bytes: 96 * KIB }),
+        (2, 0, GeometryError::ChrRom { bytes: 0 }),
+        (2, 9, GeometryError::ChrRom { bytes: 72 * KIB }),
+    ] {
+        image[4] = prg;
+        image[5] = chr;
+        image.resize(16 + (usize::from(prg) * 16 + usize::from(chr) * 8) * KIB, 0);
+        assert_eq!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::Geometry(error))
+        );
+    }
+    image[5] = 2;
+    image.resize(16 + 48 * KIB, 0);
+    image[8] = 0x10;
+    assert_eq!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 148,
+            submapper: 1
+        })
     );
 }
 
