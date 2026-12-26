@@ -1213,6 +1213,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             debugger::Command::Pause => Command::Pause,
             debugger::Command::Step(unit) => Command::Step(*unit),
             debugger::Command::SavePng { .. }
+            | debugger::Command::SaveJagFiles(_)
             | debugger::Command::SaveVgm { .. }
             | debugger::Command::SaveSnesAudio { .. } => return Ok(()),
         };

@@ -60,7 +60,7 @@ impl JagMovie {
     pub const fn end(&self) -> Time {
         self.end
     }
-    /// Encode the initial File checkpoint and timestamped port and tray events.
+    /// Encode the initial File checkpoint and timestamped inputs, including console lines.
     ///
     /// # Errors
     /// The checkpoint length exceeds the wire format.
@@ -86,7 +86,7 @@ pub(super) struct Playback {
 
 impl Playback {
     pub fn next(&self) -> Option<(Time, Input)> {
-        self.movie.events.get(self.cursor).copied()
+        self.movie.events.get(self.cursor).cloned()
     }
 }
 
@@ -145,7 +145,12 @@ impl JagSession {
             .ok_or(StateError::Incompatible)?;
         let ((start, end, len), bytes) = read_header(bytes)?;
         let (checkpoint, events) = bytes.split_at_checked(len).ok_or(StateError::Invalid)?;
-        let events = decode_events(events, self.system.jag_cd_tray().is_some(), self.disc_count)?;
+        let events = decode_events(
+            events,
+            self.system.jag_cd_tray().is_some(),
+            self.disc_count,
+            self.system.jag_skunkboard_input_space().is_some(),
+        )?;
         if events.front().is_some_and(|(at, _)| at.edge < start.edge)
             || events.back().is_some_and(|(at, _)| at.edge >= end.edge)
         {
