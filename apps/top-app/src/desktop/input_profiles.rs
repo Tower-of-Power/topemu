@@ -19,7 +19,7 @@ pub(super) fn migrate(config: &mut Config) {
         let control = key.control();
         config
             .options
-            .entry(Profile::ScKeyboard.option_key(0, u16::from(key.contact)))
+            .entry(format!("input.sc-keyboard.0.{}", key.contact))
             .or_insert_with(|| serde_json::to_string(&control).expect("serializable control"));
     }
 }
@@ -32,8 +32,7 @@ fn ports(profile: Profile) -> &'static [usize] {
         | Profile::XbandKeyboard
         | Profile::SnesMultitap
         | Profile::NesHori4p => &[1],
-        Profile::ScKeyboard
-        | Profile::NeoGeoMahjong
+        Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
         | Profile::NesFourScore
@@ -158,7 +157,7 @@ fn group(profile: Profile) -> &'static str {
         | Profile::MegaMouse
         | Profile::XbandKeyboard => "Mega Drive / 32X / Mega CD",
         Profile::GgPad => "Game Gear",
-        Profile::SgPad | Profile::ScKeyboard => "SG-1000 / SC-3000",
+        Profile::SgPad => "SG-1000 / SC-3000",
         Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
@@ -220,8 +219,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         _ => false,
                     },
                     System::GameGear => p == Profile::GgPad,
-                    System::Sg1000 => p == Profile::SgPad,
-                    System::Sc3000 => matches!(p, Profile::SgPad | Profile::ScKeyboard),
+                    System::Sg1000 | System::Sc3000 => p == Profile::SgPad,
                     System::NeoGeo => matches!(
                         p,
                         Profile::NeoGeoMahjong
@@ -513,19 +511,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.finish_controls_capture("Press a physical keyboard key.");
             return;
         }
-        if (profile.is_md_keyboard() || profile == Profile::ScKeyboard)
+        if profile.is_md_keyboard()
             && matches!(control, Control::Key(k) if top_runtime::input::is_system_key(k))
         {
             self.finish_controls_capture("This key is reserved by the host.");
             return;
         }
-        // Delete clears a row, except the one that Delete is the default of.
-        let clear = if (profile, action) == (Profile::ScKeyboard, 0x70) {
-            Control::Key(0x2a)
-        } else {
-            Control::Key(0x4c)
-        };
-        let control = (control != clear).then_some(control);
+        let control = (control != Control::Key(0x4c)).then_some(control);
         let options = if let Some(key) = self.settings_window.game() {
             self.config
                 .settings

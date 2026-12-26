@@ -651,7 +651,7 @@ mod desktop {
         bridge: &mut UiBridge,
     ) {
         use top_host_api::DevicePath;
-        use top_runtime::input::{ProfileBindings, TypingKeys, TypingTarget};
+        use top_runtime::input::{DeclaredBindings, TypingKeys, TypingTarget};
         use top_ui::shell::{TypingDevice, TypingState};
 
         let mut shell = top_ui::shell::Shell::default();
@@ -663,9 +663,20 @@ mod desktop {
             }],
             active: Some(DevicePath::CONSOLE),
         });
+        let sc_decl = top_runtime::family::DeviceDecl {
+            id: 0,
+            label: "SC-3000 keyboard",
+            controls: None,
+            keys: Some(&top_session::SC_KEYBOARD),
+        };
         platform.set_typing(Some(TypingTarget {
             path: DevicePath::CONSOLE,
-            keys: TypingKeys::for_sc_keyboard(&ProfileBindings::default()),
+            keys: TypingKeys::for_declared(
+                &[(DevicePath::CONSOLE, &sc_decl)],
+                DevicePath::CONSOLE,
+                &top_session::SC_KEYBOARD,
+                &DeclaredBindings::default(),
+            ),
             characters: &[],
         }));
         let provider = platform.input_provider();

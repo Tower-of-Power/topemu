@@ -78,7 +78,6 @@ profile sg-pad
 profile paddle
 profile sports-pad
 profile light-phaser
-profile sc-keyboard
 profile neogeo-mahjong
 profile neogeo-irrmaze
 profile neogeo-kizuna4p

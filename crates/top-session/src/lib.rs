@@ -304,7 +304,7 @@ pub mod save_set;
 mod sms;
 mod snes;
 mod state;
-pub use sms::{SmsSession, SmsStaging};
+pub use sms::{SC_KEYBOARD, SC_RESET, SmsSession, SmsStaging};
 pub use snes::{
     SNES_BOARD_KEY, SNES_DUAL_JUSTIFIER, SNES_IPL_KEY, SNES_JOYPAD, SNES_JUSTIFIER, SNES_MOUSE,
     SNES_MULTITAP, SNES_PORT_KEYS, SNES_PORT1_KEY, SNES_PORT2_KEY, SNES_REGION_KEY,

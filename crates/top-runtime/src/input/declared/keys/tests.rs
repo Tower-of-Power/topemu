@@ -1271,3 +1271,30 @@ fn legacy_odyssey2_bindings_read_and_yield_to_new_names() {
         Some(&[HostSource::Control(Control::Key(22))][..])
     );
 }
+
+#[test]
+fn legacy_sc_bindings_read_and_dual_usage_non_quick_keys_both_bind() {
+    use top_host_api::DevicePath;
+
+    let mut bindings = DeclaredBindings::default();
+    assert!(bindings.read("input.sc-keyboard.0.18", r#"{"Key":98}"#));
+    assert!(bindings.read("input.sc-keyboard.0.112", "null"));
+    assert!(!bindings.read("input.sc-keyboard.0.9", r#"{"Key":98}"#));
+    assert_eq!(
+        bindings.row(DevicePath::CONSOLE, "sc-keyboard", "s"),
+        Some(&[HostSource::Control(Control::Key(98))][..])
+    );
+    assert_eq!(
+        bindings.row(DevicePath::CONSOLE, "sc-keyboard", "reset"),
+        Some(&[][..])
+    );
+
+    // SC-3000 Shift declares [0xe1, 0xe5] (Left & Right Shift) as a non-quick key:
+    // both host keys bind by default in typing mode.
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &top_session::SC_KEYBOARD)]);
+    rig.desk.typing(Some(DevicePath::CONSOLE));
+    rig.type_key(0xe5, true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![0x6b])]);
+    rig.type_key(0xe5, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+}

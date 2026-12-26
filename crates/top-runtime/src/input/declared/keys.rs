@@ -379,7 +379,7 @@ impl Device {
                     let key_columns = if key.quick {
                         self.columns
                     } else {
-                        [true, false]
+                        [true, true]
                     };
                     default_controls(key, self.player, key_columns)
                 }
@@ -807,7 +807,7 @@ pub(super) fn defaults(seen: &[Declared], path: DevicePath) -> Vec<Vec<HostSourc
     keys.keys
         .iter()
         .map(|key| {
-            let key_columns = if key.quick { columns } else { [true, false] };
+            let key_columns = if key.quick { columns } else { [true, true] };
             default_controls(key, player, key_columns)
                 .into_iter()
                 .map(HostSource::Control)

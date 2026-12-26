@@ -9,10 +9,11 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, FrameOutputs, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionSet, PcmBatch,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
-    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DeviceKeys, DevicePath, EventError, FrameOutputs,
+    HostEvent, HostEventKind, IntegrityReport, KeySet, LayerTap, Level, MediaControl, MemoryMap,
+    OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+    SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time,
+    VideoOut, keys::admit_keys,
 };
 
 use crate::{
@@ -25,7 +26,9 @@ use crate::{
     video::stereo::EyeHistory,
 };
 
+mod keys;
 mod rewind;
+pub use keys::{SC_KEYBOARD, SC_RESET};
 pub(crate) use rewind::SmsHistory;
 
 /// Native Master System or Game Gear session.
@@ -541,6 +544,10 @@ impl CoreSession for SmsSession {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        // `Keys` runs its own `admit_keys` checks (ADR-0067 N2).
+        if let HostEventKind::Keys { path, down } = ev.kind {
+            return self.sc_keys_event(ev.at, path, down);
+        }
         let at = ev.at.unwrap_or_else(|| self.cut());
         if at.domain != self.cut().domain {
             return Err(EventError::Unsupported);
@@ -716,9 +723,60 @@ impl PortSet for SmsSession {
         self.record_port_change(port, device);
         Ok(())
     }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        (self.board().is_sc() && path == DevicePath::CONSOLE).then_some(&SC_KEYBOARD)
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        self.keys(path)?;
+        let (rows, reset) = self.system.sc_keyboard_state()?;
+        let mut set = KeySet::EMPTY;
+        for (row, wired) in ScContact::WIRED.into_iter().enumerate() {
+            let held = rows[row] & wired;
+            for bit in 0..12 {
+                if held & (1 << bit) != 0 {
+                    set = set.with(u8::try_from(row).expect("seven rows") * 16 + bit);
+                }
+            }
+        }
+        if reset {
+            set = set.with(SC_RESET);
+        }
+        Some(set)
+    }
 }
 
 impl SmsSession {
+    fn sc_keys_event(
+        &mut self,
+        at: Option<Time>,
+        path: DevicePath,
+        down: KeySet,
+    ) -> Result<(), EventError> {
+        admit_keys(&*self, self.cut(), at, path, &down)?;
+        if !self
+            .system
+            .predict_field()
+            .is_some_and(|(_, field)| field.complete)
+        {
+            return Err(EventError::Refused);
+        }
+        let mut rows = [0u16; 7];
+        for (row, wired) in ScContact::WIRED.into_iter().enumerate() {
+            for bit in 0..12 {
+                if wired & (1 << bit) != 0
+                    && down.contains(u8::try_from(row).expect("seven rows") * 16 + bit)
+                {
+                    rows[row] |= 1 << bit;
+                }
+            }
+        }
+        let reset = down.contains(SC_RESET);
+        self.system
+            .sample_sc_keyboard(rows, reset)
+            .map_err(event_error)
+    }
     fn pointer_sample(
         &mut self,
         port: u32,
@@ -2524,5 +2582,185 @@ mod enhanced_psg_tests {
         tainted.set_integrity_mode(true).unwrap();
         assert!(tainted.integrity_mode());
         assert_eq!(tainted.active_integrity_claim(), None);
+    }
+
+    fn boot_sc_probe() -> SmsSession {
+        let mut rom = vec![0; 0x100];
+        let init = [0x31, 0xff, 0xc7, 0x3e, 0x92, 0xd3, 0xdf];
+        rom[..init.len()].copy_from_slice(&init);
+        let mut pc = init.len();
+        for (row, pair) in [(0, 0), (1, 2), (6, 4), (7, 6)] {
+            let scan = [
+                0x3e,
+                row,
+                0xd3,
+                0xde,
+                0xdb,
+                0xdc,
+                0x32,
+                pair,
+                0xc0,
+                0xdb,
+                0xdd,
+                0x32,
+                pair + 1,
+                0xc0,
+            ];
+            rom[pc..pc + scan.len()].copy_from_slice(&scan);
+            pc += scan.len();
+        }
+        rom[pc..pc + 3].copy_from_slice(&[0xc3, 7, 0]);
+        rom[0x66..0x71]
+            .copy_from_slice(&[0xf5, 0x3a, 8, 0xc0, 0x3c, 0x32, 8, 0xc0, 0xf1, 0xed, 0x45]);
+        SmsSettings::new(crate::SmsBoard::Sc3000Ntsc)
+            .load(rom.into_boxed_slice(), None, None, NonZeroU64::MIN)
+            .unwrap()
+    }
+
+    #[test]
+    fn sc_declared_keys_match_legacy_sc_keyboard() {
+        let mut legacy = boot_sc_probe();
+        let mut declared = boot_sc_probe();
+        assert_eq!(declared.keys(DevicePath::CONSOLE), Some(&SC_KEYBOARD));
+        assert_eq!(declared.keys(DevicePath::port(0)), None);
+        assert_eq!(declared.key_state(DevicePath::CONSOLE), Some(KeySet::EMPTY));
+
+        let step_both = |legacy: &mut SmsSession, declared: &mut SmsSession, codes: &[u8]| {
+            let mut rows = [0u16; 7];
+            let mut reset = false;
+            let mut down = KeySet::EMPTY;
+            for &code in codes {
+                down = down.with(code);
+                if code == SC_RESET {
+                    reset = true;
+                } else {
+                    rows[usize::from(code >> 4)] |= 1 << (code & 15);
+                }
+            }
+            legacy
+                .push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::ScKeyboard { rows, reset },
+                })
+                .unwrap();
+            declared
+                .push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Keys {
+                        path: DevicePath::CONSOLE,
+                        down,
+                    },
+                })
+                .unwrap();
+            assert_eq!(declared.key_state(DevicePath::CONSOLE), Some(down));
+            assert_eq!(legacy.key_state(DevicePath::CONSOLE), Some(down));
+            capture(legacy, ExecutionPhase::Retained);
+            capture(declared, ExecutionPhase::Retained);
+            assert_eq!(declared.work_ram(), legacy.work_ram());
+            assert_eq!(
+                bytes(declared, StateContext::SameBinary),
+                bytes(legacy, StateContext::SameBinary)
+            );
+        };
+
+        for spec in SC_KEYBOARD.keys {
+            step_both(&mut legacy, &mut declared, &[spec.code]);
+        }
+        for pair in [[0x02, 0x6b], [0x12, SC_RESET], [0x00, 0x56], [0x6a, 0x68]] {
+            step_both(&mut legacy, &mut declared, &pair);
+        }
+        step_both(&mut legacy, &mut declared, &[]);
+    }
+
+    #[test]
+    fn sc_declared_keys_refuse_invalid_events_and_restore_on_load() {
+        // Non-SC boards report no declared keys and refuse Keys.
+        let mut sms = SmsSettings::new(crate::SmsBoard::Sms2ExportNtsc)
+            .load(vec![0; 0x8000].into(), None, None, NonZeroU64::MIN)
+            .unwrap();
+        assert_eq!(sms.keys(DevicePath::CONSOLE), None);
+        assert_eq!(sms.key_state(DevicePath::CONSOLE), None);
+        assert_eq!(
+            sms.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Keys {
+                    path: DevicePath::CONSOLE,
+                    down: KeySet::EMPTY.with(0x02),
+                },
+            }),
+            Err(EventError::Unsupported)
+        );
+
+        let mut declared = boot_sc_probe();
+        capture(&mut declared, ExecutionPhase::Retained);
+        let before = bytes(&mut declared, StateContext::SameBinary);
+        assert_eq!(
+            declared.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Keys {
+                    path: DevicePath::port(0),
+                    down: KeySet::EMPTY.with(0x02),
+                },
+            }),
+            Err(EventError::Unsupported)
+        );
+        for bad in [0x09, 0x44, 0x57, 0x71, 0x7f] {
+            assert_eq!(
+                declared.push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Keys {
+                        path: DevicePath::CONSOLE,
+                        down: KeySet::EMPTY.with(bad),
+                    },
+                }),
+                Err(EventError::Refused)
+            );
+        }
+        let cut = declared.cut();
+        for (edge, err) in [
+            (cut.edge - 1, EventError::Past),
+            (cut.edge + 1, EventError::Refused),
+        ] {
+            assert_eq!(
+                declared.push_event(HostEvent {
+                    at: Some(Time { edge, ..cut }),
+                    kind: HostEventKind::Keys {
+                        path: DevicePath::CONSOLE,
+                        down: KeySet::EMPTY.with(0x02),
+                    },
+                }),
+                Err(err)
+            );
+        }
+        assert_eq!(bytes(&mut declared, StateContext::SameBinary), before);
+
+        // Save with keys held, release, reload -> key_state restores them.
+        let held = KeySet::EMPTY.with(0x02).with(0x6b).with(SC_RESET);
+        declared
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Keys {
+                    path: DevicePath::CONSOLE,
+                    down: held,
+                },
+            })
+            .unwrap();
+        capture(&mut declared, ExecutionPhase::Retained);
+        let saved = bytes(&mut declared, StateContext::File);
+        declared
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Keys {
+                    path: DevicePath::CONSOLE,
+                    down: KeySet::EMPTY,
+                },
+            })
+            .unwrap();
+        capture(&mut declared, ExecutionPhase::Retained);
+        assert_eq!(declared.key_state(DevicePath::CONSOLE), Some(KeySet::EMPTY));
+        declared
+            .load_state(StateContext::File, StateSource::Bytes(&saved))
+            .unwrap();
+        assert_eq!(declared.key_state(DevicePath::CONSOLE), Some(held));
     }
 }

@@ -898,9 +898,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 staged.family,
                 top_content::Family::Sc3000 | top_content::Family::Sg1000
             ));
-            if staged.family == top_content::Family::Sc3000 {
-                input = input.with_sc_keyboard(Vec::new());
-            }
             if staged.is_linked() {
                 input = input.with_linked_game_gears();
             }

@@ -455,23 +455,15 @@ impl SmsExt for System<Sms> {
         })
     }
 
-    fn sample_sc_keyboard(&mut self, rows: [u16; 7], reset: bool) -> Result<(), SubmitError> {
+    fn sc_keyboard_state(&self) -> Option<([u16; 7], bool)> {
         let at = self.cut();
         let sys = self.machine();
-        let mut io = sys.sc.ok_or(SubmitError::Invalid)?;
-        if rows
-            .iter()
-            .zip(ScContact::WIRED)
-            .any(|(&held, wired)| held & !wired != 0)
-        {
-            return Err(SubmitError::Invalid);
-        }
-
+        let mut io = sys.sc?;
         // Include edges already queued at this cut, for instance during a
         // controller change or immediately after restoring a saved queue.
         // SC RESET drives the NMI input shared with the consoles' Pause
         // switch. The separate CPU reset latch belongs to SMS1.
-        let mut was_reset = sys.bus.io.pause.level != 0;
+        let mut reset = sys.bus.io.pause.level != 0;
         for change in sys
             .bus
             .host
@@ -481,15 +473,28 @@ impl SmsExt for System<Sms> {
         {
             match change.kind {
                 InputKind::ScContact => io.set_contact(change.value.to_le_bytes()[0]),
-                InputKind::Reset => was_reset = change.value != 0,
+                InputKind::Reset => reset = change.value != 0,
                 InputKind::WarmReset => {
                     io = ScIo::COLD;
-                    was_reset = false;
+                    reset = false;
                 }
                 _ => {}
             }
         }
-        let changed = core::array::from_fn::<_, 7, _>(|row| io.contacts[row] ^ rows[row]);
+        Some((io.contacts, reset))
+    }
+
+    fn sample_sc_keyboard(&mut self, rows: [u16; 7], reset: bool) -> Result<(), SubmitError> {
+        let at = self.cut();
+        let (contacts, was_reset) = self.sc_keyboard_state().ok_or(SubmitError::Invalid)?;
+        if rows
+            .iter()
+            .zip(ScContact::WIRED)
+            .any(|(&held, wired)| held & !wired != 0)
+        {
+            return Err(SubmitError::Invalid);
+        }
+        let changed = core::array::from_fn::<_, 7, _>(|row| contacts[row] ^ rows[row]);
         let count = changed
             .iter()
             .map(|mask| mask.count_ones() as usize)
