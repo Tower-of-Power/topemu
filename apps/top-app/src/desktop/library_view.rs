@@ -458,7 +458,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let missing = !self
                 .library
                 .saved_path_exists(&source.path)
-                .unwrap_or_else(|| source.path.is_file());
+                .unwrap_or_else(|| {
+                    source.path.is_file() || top_runtime::family::scan_set(&source.path).is_some()
+                });
             let title = source.title();
             games.push(Game {
                 id,

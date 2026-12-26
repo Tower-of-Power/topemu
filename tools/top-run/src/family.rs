@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Every declared family that starts through `top_runtime::family`.
 
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsString, path::PathBuf};
 
 use top_content::{FamilyChoice, Source};
 use top_runtime::tool::{self, Frame, short};
@@ -26,19 +23,23 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
         }
         firmware = args.next().ok_or(USAGE)?.into();
     }
-    let (image, _, _) = Source::file(&path)
-        .read_family(FamilyChoice::Explicit(family), None)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    run(family, &image, frames, &firmware)
-}
-
-fn run(
-    family: top_content::Family,
-    image: &[u8],
-    frames: u64,
-    firmware: &Path,
-) -> Result<(), String> {
-    let start = tool::prepare(family, image, firmware).map_err(|error| error.to_string())?;
+    let config = top_runtime::config::Config::default();
+    let runtime = top_runtime::family::starting(family).ok_or(USAGE)?;
+    let start = if let Some(result) = runtime.whole_set(&path, &firmware, &config, true) {
+        let content = result.map_err(|e| e.to_string())?;
+        runtime.prepare(&top_runtime::start::StartRequest {
+            config: &config,
+            key: "",
+            content: &content,
+            firmware: &firmware,
+        })
+    } else {
+        let (image, _, _) = Source::file(&path)
+            .read_family(FamilyChoice::Explicit(family), None)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        tool::prepare(family, &image, &firmware)
+    }
+    .map_err(|error| error.to_string())?;
     let mut session = start.session().map_err(|error| error.to_string())?;
     let mut last = Frame::default();
     for index in 0..frames {

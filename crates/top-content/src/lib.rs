@@ -4,6 +4,7 @@
 //! Disc import lives here. The core receives a finished [`ResidentDisc`]'s
 //! `CdToc` and never a path, a codec, or a filesystem object.
 
+pub mod arcade;
 mod archive;
 mod classify;
 mod content_id;

@@ -489,6 +489,10 @@ fn walk(directory: &Path, stop: &AtomicBool) -> Option<Walk> {
         if stop.load(Ordering::Relaxed) {
             return None;
         }
+        if top_runtime::family::scan_set(&dir).is_some() {
+            walk.paths.push(dir);
+            continue;
+        }
         let listing = match fs::read_dir(dir) {
             Ok(listing) => listing,
             Err(error) => {
@@ -609,6 +613,12 @@ fn classify(
         let mut game = listed(Source::file(path), size, None, None);
         game.disc = Some(ListedDisc::PcFx);
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
+    if let Some((family, info)) = top_runtime::family::scan_set(path) {
+        let size = fs::metadata(path)?.len();
+        let mut game = listed(Source::file(path), size, Some(family), None);
+        game.details.header_name = Some(info.title.into());
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
     if let Some(info) = crate::launch::neogeo::scan_file(path) {
@@ -2703,6 +2713,29 @@ pub(crate) mod tests {
                 Source::file(root.join("near.md"))
             ]
         );
+    }
+
+    #[test]
+    fn arcade_set_directory_is_one_playable_library_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("test_board");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("board.arc"), top_content::arcade::MARKER).unwrap();
+        let roots = [directory.path().to_owned()];
+        let found = scan(&roots, &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.games.len(), 1);
+        let row = &found.games[0];
+        assert_eq!(row.family, Some(Family::Arcade));
+        assert_eq!(row.source, Source::file(&folder));
+        let key = crate::launch::cartridge_key(&row.source).unwrap().unwrap();
+        let staged = crate::launch::stage(
+            &top_runtime::config::Config::default(),
+            directory.path(),
+            &folder,
+        )
+        .unwrap();
+        assert_eq!(staged.system_label(), "Arcade");
+        assert_eq!(staged.key, key);
     }
 
     #[test]

@@ -22,7 +22,7 @@
 //! 5. A family that answers [`FamilyRuntime::prepare`] has no launch code in a
 //!    host. The older ones here are still started by the desktop itself.
 
-use std::{collections::BTreeSet, io, ptr};
+use std::{collections::BTreeSet, io, path::Path, ptr};
 
 use top_content::Family;
 use top_host_api::{
@@ -40,7 +40,7 @@ use crate::{
     input::{Binding, Declares, HostSource},
     launch::{gb, gba},
     ngp_desktop, save_names, snes,
-    start::{FamilyStart, Medium, StartError, StartRequest},
+    start::{Content, FamilyStart, Medium, StartError, StartRequest},
 };
 
 include!(concat!(env!("OUT_DIR"), "/family.rs"));
@@ -60,7 +60,39 @@ pub fn starting(family: Family) -> Option<&'static dyn FamilyRuntime> {
     of(family).filter(|runtime| runtime.starts())
 }
 
+/// Stable primary medium for library identification, independent of packaging.
+pub struct SetInfo {
+    pub title: &'static str,
+    pub descriptor: &'static [u8],
+}
+
+/// Identify a set before enumerating individual files or archive members.
+#[must_use]
+pub fn scan_set(path: &Path) -> Option<(Family, SetInfo)> {
+    FAMILIES
+        .iter()
+        .find_map(|&(family, runtime)| runtime.scan_set(path).map(|name| (family, name)))
+}
+
 pub trait FamilyRuntime: Sync {
+    /// A named library entry spanning a whole container (ADR-0075).
+    fn scan_set(&self, _path: &Path) -> Option<SetInfo> {
+        None
+    }
+
+    /// Resolve whole-set media before choosing a single member. A decline
+    /// leaves ordinary cartridge detection intact. Once claimed, incomplete
+    /// sets report the family's own error.
+    fn whole_set(
+        &self,
+        _path: &Path,
+        _firmware: &Path,
+        _config: &Config,
+        _explicit: bool,
+    ) -> Option<Result<Content, StartError>> {
+        None
+    }
+
     /// The devices each port takes, the console's own controls included. An
     /// empty list is a family with a mapping page from before this trait.
     fn ports(&self) -> &'static [PortDecl];

@@ -987,11 +987,24 @@ pub(crate) fn stage_game_traced(
     if !paired && source.member.is_none() && disc_launch_path(source.game_path()) {
         return stage_disc(config, folders, source, trace, false);
     }
+    if !paired && let Some(result) = family::stage_set(config, folders, source, None, None) {
+        let mut staged = result?;
+        staged.trace = trace.clone();
+        return Ok(staged);
+    }
     if !paired
         && source.member.is_none()
         && let Some(scan) = neogeo::scan_file(&source.path)
     {
         let key = neogeo::settings_key(&scan);
+        if let Some(chosen) = system_choice(config, &key).and_then(Family::from_key)
+            && let Some(result) =
+                family::stage_set(config, folders, source, Some(chosen), Some(&key))
+        {
+            let mut staged = result?;
+            staged.trace = trace.clone();
+            return Ok(staged);
+        }
         let resolution = top_content::FamilyResolution {
             family: Family::NeoGeo,
             conflicting_hints: false,

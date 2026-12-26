@@ -670,7 +670,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "input.console",
-        "Trigger a cabinet or console switch action (e.g. Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, or console buttons like `select`/`reset`/`pause`).",
+        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, or console buttons like `select`/`reset`/`pause`).",
         &[
             Param::new(
                 "action",

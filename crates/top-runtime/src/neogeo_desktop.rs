@@ -206,5 +206,58 @@ fn now_seconds() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+/// MVS hard DIP byte, active low, shared by both cabinet entry points.
+#[must_use]
+pub fn dip_byte<'a>(
+    controller: crate::NeoGeoControllerKind,
+    option: impl Fn(&str) -> Option<&'a str>,
+) -> u8 {
+    use crate::{
+        NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
+        NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY,
+        NEOGEO_DIP_SETTING_KEY, NeoGeoControllerKind,
+    };
+    use top_session::{
+        NEOGEO_DIP_CABINET, NEOGEO_DIP_FREE_PLAY, NEOGEO_DIP_FREEZE, NEOGEO_DIP_LINK_ENABLE,
+        NEOGEO_DIP_LINK_ID, NEOGEO_DIP_MAHJONG, NEOGEO_DIP_SETTING_MODE,
+    };
+    let mut byte = 0xFFu8;
+    let on = |name| option(name) == Some("on");
+    if on(NEOGEO_DIP_SETTING_KEY) {
+        byte &= !NEOGEO_DIP_SETTING_MODE;
+    }
+    let chutes_on = match option(NEOGEO_DIP_CHUTES_KEY) {
+        Some(v) => v == "on",
+        None => controller == NeoGeoControllerKind::Kizuna4p,
+    };
+    if chutes_on {
+        byte &= !NEOGEO_DIP_CABINET;
+    }
+    let mahjong_on = match option(NEOGEO_DIP_CONTROLLER_KEY) {
+        Some(v) => v == "on",
+        None => controller == NeoGeoControllerKind::Mahjong,
+    };
+    if mahjong_on {
+        byte &= !NEOGEO_DIP_MAHJONG;
+    }
+    let comm_id = option(NEOGEO_DIP_COMM_ID_KEY)
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(0)
+        & 0x03;
+    // Active-low 2-bit ID in bits 3..=4.
+    let inv_id = (!comm_id & 0x03) << 3;
+    byte = (byte & !NEOGEO_DIP_LINK_ID) | inv_id;
+    if on(NEOGEO_DIP_LINK_KEY) {
+        byte &= !NEOGEO_DIP_LINK_ENABLE;
+    }
+    if on(NEOGEO_DIP_FREE_PLAY_KEY) {
+        byte &= !NEOGEO_DIP_FREE_PLAY;
+    }
+    if on(NEOGEO_DIP_FREEZE_KEY) {
+        byte &= !NEOGEO_DIP_FREEZE;
+    }
+    byte
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

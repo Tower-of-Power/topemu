@@ -32,7 +32,9 @@ pub(crate) struct Stamp {
 impl Stamp {
     pub(crate) fn read(path: &Path) -> Option<Self> {
         let metadata = fs::metadata(path).ok()?;
-        if !metadata.is_file() {
+        if !metadata.is_file()
+            && !(metadata.is_dir() && top_runtime::family::scan_set(path).is_some())
+        {
             return None;
         }
         Self::from_metadata(&metadata)

@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: MPL-2.0
+
+# Context: An Arcade ROM or disk is missing. $member is its filename. Room: a sentence.
+error-arcade-missing = Falta { $member } no conjunto de Arcade.
+# Context: An Arcade ROM or disk failed verification. $member is its filename. Room: a sentence.
+error-arcade-wrong = O tamanho ou a soma de verificação de { $member } não corresponde ao conjunto de Arcade.
+# Context: An unknown set was selected. $name is a file or set name. Room: a sentence.
+error-arcade-set = Arcade desconhecido: “{ $name }”.
+# Context: An invalid marker was opened. Room: a sentence.
+error-arcade-marker = Este arquivo não identifica a placa de teste de Arcade.
+# Context: Arcade DIP switch for the diagnostic display. Room: 28 characters.
+option-arcade-test-mode = Modo teste
+    .help = Exibe a grade de teste ao iniciar.
+# Context: Disabled test grid. Room: 20 characters.
+option-arcade-test-mode-off = Desativado
+# Context: Enabled test grid. Room: 20 characters.
+option-arcade-test-mode-on = Ativado
+# Context: Arcade DIP switch for pricing. Room: 28 characters.
+option-arcade-coinage = Créditos por moeda
+    .help = Créditos por moeda na próxima inicialização.
+# Context: Arcade credit setting. Room: 28 characters.
+option-arcade-coinage-one = 1 crédito por moeda
+# Context: Arcade credit setting. Room: 28 characters.
+option-arcade-coinage-two = 2 créditos por moeda
+# Context: Name of the battery-backed save on a cabinet. Room: 28 characters.
+console-memory-arcade-battery = Memória do gabinete
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-up = Cima
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-down = Baixo
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-left = Esquerda
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-right = Direita
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b1 = Botão 1
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b2 = Botão 2
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b3 = Botão 3
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b4 = Botão 4
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b5 = Botão 5
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b6 = Botão 6
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-up = Cima
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-down = Baixo
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-left = Esquerda
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-right = Direita
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b1 = Botão 1
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b2 = Botão 2
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b3 = Botão 3
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b4 = Botão 4
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b5 = Botão 5
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b6 = Botão 6
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-coin1 = Moeda 1
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-coin2 = Moeda 2
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-coin3 = Moeda 3
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-coin4 = Moeda 4
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-service = Serviço
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-service2 = Serviço 2
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-test = Teste
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-tilt = Inclinação
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-start1 = Iniciar 1
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-start2 = Iniciar 2
