@@ -17,8 +17,9 @@ use sdl3::{
 };
 use sdl3_sys::everything::{
     SDL_EVENT_RENDER_DEVICE_LOST, SDL_EVENT_RENDER_DEVICE_RESET, SDL_EVENT_RENDER_TARGETS_RESET,
-    SDL_Event, SDL_EventType, SDL_GetClipboardText, SDL_GetPrimarySelectionText, SDL_PollEvent,
-    SDL_SetClipboardText, SDL_WaitEventTimeout, SDL_free,
+    SDL_Event, SDL_EventType, SDL_GetClipboardText, SDL_GetKeyFromScancode,
+    SDL_GetPrimarySelectionText, SDL_Keymod, SDL_PollEvent, SDL_Scancode, SDL_SetClipboardText,
+    SDL_WaitEventTimeout, SDL_free, SDLK_EXTENDED_MASK, SDLK_SCANCODE_MASK,
 };
 use top_runtime::{
     Event as RuntimeEvent, MonotonicClock, Runtime, gba_sensors::HostMotion, input::Control,
@@ -777,7 +778,11 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         self.set_modifiers(modifiers(keymod), &mut batch.ui);
         let key = keycode.and_then(ui_key);
         match scancode.map_or(CaptureKey::Host, |scan| {
-            self.controls.capture_key(scan, keymod, pressed, repeat)
+            let ch = pressed
+                .then(|| key_character(scan, keycode, keymod))
+                .flatten();
+            self.controls
+                .capture_key_char(scan, keymod, pressed, repeat, ch)
         }) {
             CaptureKey::Exit => {
                 batch.typing_exited = true;
@@ -887,6 +892,42 @@ fn modifiers(keys: Mod) -> Modifiers {
 /// The soundtrack command of an OS media key. `sdl3` 0.23.0 names them
 /// `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaStop`,
 /// `MediaNextTrack` and `MediaPreviousTrack` (`SDLK_MEDIA_*`).
+fn sdl_keycode_char(raw: u32) -> Option<char> {
+    if raw == 0 || (raw & (SDLK_SCANCODE_MASK.0 | SDLK_EXTENDED_MASK.0)) != 0 {
+        return None;
+    }
+    char::from_u32(raw).filter(|ch| !ch.is_control())
+}
+
+/// Printable character the host layout produced on key-down (ADR-0067 §4.4,
+/// H13–H15). Control keys, dead keys (`SDLK_EXTENDED_MASK`), system chords, and
+/// Alt/Ctrl chords that do not produce a distinct layout character return
+/// `None` so they fall back to position.
+fn key_character(scan: Scancode, keycode: Option<Keycode>, keymod: Mod) -> Option<char> {
+    if keymod.intersects(Mod::LGUIMOD | Mod::RGUIMOD) {
+        return None;
+    }
+    let ctrl = keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+    let alt = keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
+    if ctrl && !alt {
+        return None;
+    }
+    let translate = |mods: Mod| {
+        // SAFETY: Called on the SDL event-pump thread; reads SDL's keyboard map.
+        let raw = unsafe {
+            SDL_GetKeyFromScancode(SDL_Scancode(scan as i32), SDL_Keymod(mods.bits()), false)
+        };
+        sdl_keycode_char(raw.0)
+    };
+    let translated =
+        translate(keymod).or_else(|| keycode.and_then(|key| sdl_keycode_char(key.to_ll().0)));
+    if alt {
+        let plain = keymod.difference(Mod::LALTMOD | Mod::RALTMOD | Mod::LCTRLMOD | Mod::RCTRLMOD);
+        return translated.filter(|&ch| translate(plain) != Some(ch));
+    }
+    translated
+}
+
 const fn media_key(key: Keycode) -> Option<MediaKey> {
     Some(match key {
         Keycode::MediaPlay => MediaKey::Play,
@@ -1167,5 +1208,19 @@ mod tests {
         assert_eq!(ui_key(Keycode::KpPlus), Some(Key::Plus));
         assert_eq!(ui_key(Keycode::KpMinus), Some(Key::Minus));
         assert_eq!(key_name("_"), Some(Key::Minus));
+    }
+
+    #[test]
+    fn sdl_keycode_char_accepts_printable_unicode_and_rejects_control_or_masked() {
+        assert_eq!(sdl_keycode_char(u32::from('a')), Some('a'));
+        assert_eq!(sdl_keycode_char(u32::from('"')), Some('"'));
+        assert_eq!(sdl_keycode_char(u32::from('é')), Some('é'));
+        assert_eq!(sdl_keycode_char(u32::from(' ')), Some(' '));
+        assert_eq!(sdl_keycode_char(0), None);
+        assert_eq!(sdl_keycode_char(u32::from('\r')), None);
+        assert_eq!(sdl_keycode_char(u32::from('\x1b')), None);
+        assert_eq!(sdl_keycode_char(u32::from('\x7f')), None);
+        assert_eq!(sdl_keycode_char(SDLK_SCANCODE_MASK.0 | 0x3a), None);
+        assert_eq!(sdl_keycode_char(SDLK_EXTENDED_MASK.0 | 1), None);
     }
 }

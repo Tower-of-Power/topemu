@@ -25,7 +25,8 @@ use top_runtime::{
     config::Config,
     family::{DeviceDecl, FamilyRuntime, PortDecl},
     input::{
-        Binding, Button, Control, DeclaredBindings, HostSource, InputProvider, TypingStart,
+        Binding, Button, Control, DeclaredBindings, HostSource, InputProvider, KeyLayout,
+        TypingStart,
         edit::{self, HostMove, MoveWatch, Way},
         has_light_probe, has_non_quick_keys, layout_key, option_key, picker_key, typing_key,
     },
@@ -34,8 +35,8 @@ use top_ui::{
     PadGlyphSet,
     game_list::System,
     settings::{
-        BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, KeySection,
-        PROFILE_BINDINGS, PeripheralChoice, PlayerCard, PortBindings,
+        BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, KeyLayoutChoice,
+        KeySection, PROFILE_BINDINGS, PeripheralChoice, PlayerCard, PortBindings,
         controls_model::{assign_slot, control_badge, player_title, swap_slots},
     },
 };
@@ -674,9 +675,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut all = self.rows_for_lines(scope, sections, section, raw_lines);
         let key_rows = all.split_off(control_count);
         let key_section = section.device().keys.map(|device| {
-            let typing_start = has_non_quick_keys(device).then(|| {
-                let rows = stored(&self.config.settings, scope.game.as_deref());
-                rows.typing_start(section.port.path, device.key) == TypingStart::Start
+            let rows = stored(&self.config.settings, scope.game.as_deref());
+            let typing_start = has_non_quick_keys(device)
+                .then(|| rows.typing_start(section.port.path, device.key) == TypingStart::Start);
+            let layout = (!device.characters.is_empty()).then(|| {
+                match rows.key_layout(section.port.path, device.key) {
+                    KeyLayout::Position => KeyLayoutChoice::Position,
+                    KeyLayout::Character => KeyLayoutChoice::Character,
+                }
             });
             KeySection {
                 port,
@@ -684,6 +690,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 rows: key_rows,
                 row_offset: control_count,
                 typing_start,
+                layout,
             }
         });
         (all, key_section)
@@ -1103,7 +1110,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if scope.mixed {
             let port = match *edit {
                 BindingEdit::Adjust(target) | BindingEdit::UseGlobal(target) => Some(target.port),
-                BindingEdit::Reset(port) | BindingEdit::SetTypingStart { port, .. } => Some(port),
+                BindingEdit::Reset(port)
+                | BindingEdit::SetTypingStart { port, .. }
+                | BindingEdit::SetKeyLayout { port, .. } => Some(port),
                 BindingEdit::Vibration(..) => None,
                 // The picker, the players and a conflict are of the page from
                 // before.
@@ -1139,9 +1148,59 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             BindingEdit::SetTypingStart { port, start } => {
                 self.set_declared_typing_start(&scope, port, start);
             }
+            BindingEdit::SetKeyLayout { port, layout } => {
+                self.set_declared_key_layout(&scope, port, layout);
+            }
             BindingEdit::ResetGame => return false,
         }
         true
+    }
+
+    /// Store **Keyboard layout** (`position` or `character`, ADR-0067 §4.4
+    /// H12–H16) and apply at once without restarting the game.
+    fn set_declared_key_layout(&mut self, scope: &Scope, port: usize, layout: KeyLayoutChoice) {
+        let Some(section) = self.declared_section(scope, port) else {
+            return;
+        };
+        let Some(device) = section.device().keys else {
+            return;
+        };
+        if device.characters.is_empty() {
+            return;
+        }
+        let key = layout_key(section.port.path, device.key);
+        let chosen = match layout {
+            KeyLayoutChoice::Position => KeyLayout::Position,
+            KeyLayoutChoice::Character => KeyLayout::Character,
+        };
+        let value = match chosen {
+            KeyLayout::Position => "position",
+            KeyLayout::Character => "character",
+        };
+        if let Some(game) = &scope.game {
+            let global_default =
+                stored(&self.config.settings, None).key_layout(section.port.path, device.key);
+            if chosen == global_default {
+                if let Some(options) = self.config.settings.game_options.get_mut(game) {
+                    options.remove(&key);
+                    if options.is_empty() {
+                        self.config.settings.game_options.remove(game);
+                    }
+                }
+            } else {
+                self.config
+                    .settings
+                    .game_options
+                    .entry(game.clone())
+                    .or_default()
+                    .insert(key, value.into());
+            }
+        } else if chosen == KeyLayout::Character {
+            self.config.settings.options.insert(key, value.into());
+        } else {
+            self.config.settings.options.remove(&key);
+        }
+        self.bindings_changed();
     }
 
     /// Store **Type when the game starts** (ADR-0067 §4.2 H11) and apply at

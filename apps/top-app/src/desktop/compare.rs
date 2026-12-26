@@ -219,10 +219,13 @@ impl<P: InputProvider> InputProvider for Gated<P> {
         self.inner.set_gba_sensors(sample);
     }
     fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+        self.keyboard_typed(capacity, &mut |edge| change(edge.edge()));
+    }
+    fn keyboard_typed(&mut self, capacity: usize, change: &mut dyn FnMut(input::TypedKey)) {
         if self.open() {
             let sent = &mut self.keys_sent;
-            self.inner.keyboard(capacity, &mut |key| {
-                Self::track(sent, key);
+            self.inner.keyboard_typed(capacity, &mut |key| {
+                Self::track(sent, key.edge());
                 change(key);
             });
             return;
@@ -232,9 +235,10 @@ impl<P: InputProvider> InputProvider for Gated<P> {
         let released: Vec<_> = self.keys_sent.iter().copied().take(capacity).collect();
         for control in released {
             self.keys_sent.remove(&control);
-            change(ControlChange {
+            change(input::TypedKey {
                 control,
                 pressed: false,
+                character: None,
             });
         }
     }

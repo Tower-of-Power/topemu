@@ -1194,7 +1194,11 @@ mod keys_only_double {
                 modifier: false,
             },
         ],
-        characters: &[],
+        characters: &[top_host_api::keys::Stroke {
+            character: 'a',
+            code: 1,
+            with: None,
+        }],
         serial: false,
         tap: 1,
     };
@@ -1254,11 +1258,44 @@ fn a_keys_only_console_device_gets_a_section_without_a_session() {
     let titles: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
     assert_eq!(titles, ["Port 1", "Console"]);
     assert!(page.ports[1].rows.is_empty());
-    // Console gets its own KeySection with both quick and non-quick default keys.
+    // Console gets its own KeySection with both quick and non-quick default keys,
+    // plus typing-start (H11) and keyboard-layout (H12–H13) controls.
     let console = page.keys.iter().find(|section| section.port == 1).unwrap();
     assert_eq!(console.rows.len(), 2);
     assert!(console.rows[0].keyboard.is_some());
     assert!(console.rows[1].keyboard.is_some());
+    assert_eq!(console.typing_start, Some(false));
+    assert_eq!(
+        console.layout,
+        Some(top_ui::settings::KeyLayoutChoice::Position)
+    );
+
+    // Switching keyboard layout persists `input.test-kbd.console.layout` and
+    // updates the page immediately (H16).
+    app.binding_edit(BindingEdit::SetKeyLayout {
+        port: 1,
+        layout: top_ui::settings::KeyLayoutChoice::Character,
+    });
+    assert_eq!(
+        app.config.settings.options["input.test-kbd.console.layout"],
+        "character"
+    );
+    let page = app.controls_page();
+    let console = page.keys.iter().find(|section| section.port == 1).unwrap();
+    assert_eq!(
+        console.layout,
+        Some(top_ui::settings::KeyLayoutChoice::Character)
+    );
+    app.binding_edit(BindingEdit::SetKeyLayout {
+        port: 1,
+        layout: top_ui::settings::KeyLayoutChoice::Position,
+    });
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.test-kbd.console.layout")
+    );
 
     // Capturing the non-quick key on Console stores `input.test-kbd.console.a`.
     app.capture(BindingTarget { port: 1, row: 1 }, Control::Key(0x05));

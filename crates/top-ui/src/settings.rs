@@ -21,8 +21,8 @@ pub use achievements::{
 pub use bios::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow};
 pub(crate) use controls::State as ControlsState;
 pub use controls::{
-    BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow, KeySection,
-    PROFILE_BINDINGS, PortBindings,
+    BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
+    KeyLayoutChoice, KeySection, PROFILE_BINDINGS, PortBindings,
 };
 pub use controls_model::{
     AssignedPad, Conflict, ConflictChoice, GuidedSetup, GuidedStep, HowToStep, HowToUse,

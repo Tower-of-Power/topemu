@@ -14,7 +14,7 @@
 //!   the desktop unless that modifier itself is bound to the device. Otherwise,
 //!   a key goes to the guest if and only if its usage is bound to the device.
 
-use top_host_api::{DeviceKeys, DevicePath};
+use top_host_api::{DeviceKeys, DevicePath, keys::Stroke};
 
 use super::{
     Control, DeclaredBindings, HostSource, Profile, ProfileBindings, SC_KEYS, SC_RESET, a8, atari,
@@ -232,11 +232,40 @@ impl TypingKeys {
 }
 
 /// Which device currently holds the host keyboard in typing mode, together
-/// with the bound host keys that go to it (ADR-0067 §4.2, H5–H8).
+/// with the bound host keys that go to it (ADR-0067 §4.2, H5–H8) and its
+/// active character strokes when layout by character is selected (§4.4, H13).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TypingTarget {
     pub path: DevicePath,
     pub keys: TypingKeys,
+    /// Character table when `KeyLayout::Character` is active; empty for
+    /// `KeyLayout::Position`.
+    pub characters: &'static [Stroke],
+}
+
+impl TypingTarget {
+    /// Whether this physical key press goes to the guest rather than staying
+    /// with the desktop (H6, H7, H13, H15).
+    #[must_use]
+    pub fn takes(
+        &self,
+        usage: u16,
+        ctrl: bool,
+        alt: bool,
+        gui: bool,
+        character: Option<char>,
+    ) -> bool {
+        if gui || is_system_key(usage) || (alt && usage == F4_USAGE) {
+            return false;
+        }
+        if !(ctrl && !alt && !self.keys.has_ctrl())
+            && let Some(ch) = character
+            && self.characters.iter().any(|stroke| stroke.character == ch)
+        {
+            return true;
+        }
+        self.keys.takes(usage, ctrl, alt, gui)
+    }
 }
 
 /// Whether a declared key table needs typing mode at all (H2, H4): true when
@@ -400,5 +429,30 @@ mod tests {
         assert!(sc.exits(0x29, true, true, false));
         assert!(!sc.contains(0xe3));
         assert!(!sc.takes(0xe3, false, false, false));
+    }
+
+    #[test]
+    fn typing_target_character_layout_admits_iso_chars_and_keeps_desktop_rules() {
+        const STROKES: &[Stroke] = &[Stroke {
+            character: '<',
+            code: 6,
+            with: Some(0),
+        }];
+        let mut keys = TypingKeys::EMPTY;
+        keys.insert(0x04); // A
+        let target = TypingTarget {
+            path: DevicePath::CONSOLE,
+            keys,
+            characters: STROKES,
+        };
+        // ISO key 0x64 is not in `keys`, but its character '<' is in `characters`.
+        assert!(target.takes(0x64, false, false, false, Some('<')));
+        // Unmapped character falls back to positional `keys.takes`.
+        assert!(target.takes(0x04, false, false, false, Some('é')));
+        assert!(!target.takes(0x64, false, false, false, Some('é')));
+        // Desktop rules (H6, H7) still win even with a matching character.
+        assert!(!target.takes(0x64, false, false, true, Some('<')));
+        assert!(!target.takes(0x3d, false, true, false, Some('<')));
+        assert!(!target.takes(0x64, true, false, false, Some('<')));
     }
 }
