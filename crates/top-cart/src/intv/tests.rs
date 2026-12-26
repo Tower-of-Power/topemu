@@ -299,13 +299,21 @@ fn jlp_vars_populate_board_config_and_reject_bad_values() {
         }
     );
 
-    // `jlp_flash` alone implies switchable-on JLP RAM and accelerators.
+    // `jlp_flash` and IntyBASIC's `jlpflash` both allocate flash and imply switchable-on JLP.
     let read = cfg::parse(b"[vars]\njlp_flash = 0x04\n").unwrap();
     assert_eq!(
         read.map.features.jlp,
         JlpConfig {
             mode: JlpMode::SwitchableOn,
             flash_sectors: 4,
+        }
+    );
+    let read = cfg::parse(b"[vars]\njlp = 3\njlpflash = 8\n").unwrap();
+    assert_eq!(
+        read.map.features.jlp,
+        JlpConfig {
+            mode: JlpMode::SwitchableOn,
+            flash_sectors: 8,
         }
     );
 

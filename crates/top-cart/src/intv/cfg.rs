@@ -122,7 +122,9 @@ pub fn parse(bytes: &[u8]) -> Result<Cfg, CfgError> {
                         .and_then(JlpMode::from_var)
                         .ok_or(CfgError::Malformed { line })?;
                     jlp_mode = Some(mode);
-                } else if name.eq_ignore_ascii_case("jlp_flash") {
+                } else if name.eq_ignore_ascii_case("jlp_flash")
+                    || name.eq_ignore_ascii_case("jlpflash")
+                {
                     let raw = var_u32(value).ok_or(CfgError::Malformed { line })?;
                     let sectors = u16::try_from(raw)
                         .ok()

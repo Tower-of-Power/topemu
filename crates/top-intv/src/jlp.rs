@@ -33,14 +33,14 @@
 //! active STIC write-alias offsets (`$00..=$21`, `$28..=$2C`, `$30..=$32`):
 //!
 //! ```text
-//! $8000       R   Flash status: bit 15 = 0 when ready ($0000), 1 while busy
-//! $8023       R   First valid flash row (0; 0 with $8024 = 0 when no flash)
+//! $8000       R   Ready status ($0000 when flash is allocated and idle)
+//! $8023       R   First valid flash row (0 for the dedicated save area; 0 with $8024 = 0 when no flash)
 //! $8024       R   Last valid flash row (sectors * 8 - 1, or 0 when no flash)
 //! $8025       W   Source/destination JLP RAM word address ($8040..=$9F20)
 //! $8026       W   Target flash row index (first_row..=last_row)
-//! $802D       W   Write $C0DE: copy 96 words from JLP RAM to flash row
-//! $802E       W   Write $DEC0: copy 96 words from flash row to JLP RAM
-//! $802F       W   Write $BEEF: erase 8-row (768-word) sector containing row
+//! $802D       R/W W $C0DE: copy 96 words from JLP RAM to flash row; R: $0000 when ready
+//! $802E       R/W W $DEC0: copy 96 words from flash row to JLP RAM; R: $0000 when ready
+//! $802F       R/W W $BEEF: erase 8-row (768-word) sector containing row; R: $0000 when ready
 //! $8033       W   Write $4A5A: enable JLP RAM and accelerators (if switchable)
 //! $8034       W   Write $6A7A: disable JLP RAM and accelerators (if switchable)
 //!
@@ -77,12 +77,18 @@
 //!    reads are side-effect-free.
 //! 4. **Flash row and sector geometry** (consensus \[1]\[2]\[3]). Flash holds
 //!    `flash_sectors` sectors of 8 rows × 96 words (`768` words / `1,536`
-//!    bytes, stored big-endian in persistent save media). Erased flash words
-//!    are `$FFFF`. `$802F` (`$BEEF`) erases the entire 8-row sector containing
-//!    `flash_row` (`flash_row & !7`). `$802D` (`$C0DE`) programs 96 words from
-//!    JLP RAM by bitwise-ANDing with flash (`flash &= ram`, matching NOR/PIC
-//!    flash physics; U-4315). Operations with out-of-range rows or RAM ranges
-//!    extending past `$9F7F` are ignored.
+//!    bytes, stored big-endian in persistent save media). Because save storage
+//!    is allocated as a dedicated region rather than sharing PIC24H program
+//!    flash, `$8023` reports `0` and `$8024` reports `sectors * 8 - 1`. Erased
+//!    flash words are `$FFFF`. `$802F` (`$BEEF`) erases the entire 8-row
+//!    sector containing `flash_row` (`flash_row & !7`). `$802D` (`$C0DE`)
+//!    programs 96 words from JLP RAM by bitwise-ANDing with flash
+//!    (`flash &= ram`, matching NOR/PIC flash physics; U-4315). While a flash
+//!    command runs on real hardware, polling `$802D`–`$802F` sees `$FFFF`
+//!    (floating bus, `-1` for IntyBASIC's `ADD@ R1, PC` wait loop) and reads
+//!    `$0000` once ready; here commands complete synchronously so `$802D`–`$802F`
+//!    and `$8000` read `$0000` immediately. Operations with out-of-range rows
+//!    or RAM ranges extending past `$9F7F` are ignored.
 //! 5. **Enable/disable window** (consensus \[1]\[2]). In switchable modes
 //!    (`SwitchableOff`, `SwitchableOn`), `$8033` (`$4A5A`) and `$8034`
 //!    (`$6A7A`) remain decoded even while JLP RAM and accelerators are
@@ -462,7 +468,9 @@ pub const fn crc16_step(accumulator: u16, data: u16) -> u16 {
 const fn flash_read(config: JlpConfig, address: u16) -> Option<u16> {
     let rows = config.flash_rows();
     match address {
-        REG_FLASH_STATUS if rows > 0 => Some(0),
+        REG_FLASH_STATUS | REG_FLASH_WRITE | REG_FLASH_READ | REG_FLASH_ERASE if rows > 0 => {
+            Some(0)
+        }
         REG_FLASH_FIRST_ROW if config.enabled() => Some(0),
         REG_FLASH_LAST_ROW if config.enabled() => Some(rows.saturating_sub(1)),
         _ => None,
@@ -702,8 +710,21 @@ mod tests {
     fn flash_commands_check_magic_bounds_and_sector_alignment() {
         let mut jlp = JlpScalars::cold(CFG_ON);
         assert_eq!(jlp.read(CFG_ON, REG_FLASH_STATUS), Some(0));
+        assert_eq!(jlp.read(CFG_ON, REG_FLASH_WRITE), Some(0));
+        assert_eq!(jlp.read(CFG_ON, REG_FLASH_READ), Some(0));
+        assert_eq!(jlp.read(CFG_ON, REG_FLASH_ERASE), Some(0));
         assert_eq!(jlp.read(CFG_ON, REG_FLASH_FIRST_ROW), Some(0));
         assert_eq!(jlp.read(CFG_ON, REG_FLASH_LAST_ROW), Some(31));
+
+        let no_flash = JlpConfig {
+            mode: JlpMode::Enabled,
+            flash_sectors: 0,
+        };
+        assert_eq!(jlp.read(no_flash, REG_FLASH_WRITE), None);
+        assert_eq!(jlp.read(no_flash, REG_FLASH_READ), None);
+        assert_eq!(jlp.read(no_flash, REG_FLASH_ERASE), None);
+        assert_eq!(jlp.read(no_flash, REG_FLASH_FIRST_ROW), Some(0));
+        assert_eq!(jlp.read(no_flash, REG_FLASH_LAST_ROW), Some(0));
 
         jlp.write(CFG_ON, REG_FLASH_RAM_ADDR, RAM_START + 10);
         jlp.write(CFG_ON, REG_FLASH_ROW, 13);

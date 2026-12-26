@@ -457,6 +457,11 @@ impl Cartridge {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn ram(&self) -> Option<&MemBlock> {
+        self.ram.as_ref()
+    }
+
     pub(crate) fn visit_blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         if let Some(block) = &self.ram {
             f(block);

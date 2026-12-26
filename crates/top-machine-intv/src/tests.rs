@@ -355,7 +355,7 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     program.push(mvi_at(1, 0));
     program.extend([0x0240, 0x0202]);
 
-    // Flash write row 0 from JLP RAM $8040.
+    // Flash write row 0 from JLP RAM $8040, followed by IntyBASIC's `ADD@ R1, PC` poll loop.
     sdbd_mvii(&mut program, 1, jlp::REG_FLASH_RAM_ADDR);
     sdbd_mvii(&mut program, 0, jlp::RAM_START);
     program.push(mvo_at(0, 1));
@@ -365,14 +365,16 @@ fn cp1610_exercises_jlp_ram_accelerators_crc_prng_flash_and_reset() {
     sdbd_mvii(&mut program, 1, jlp::REG_FLASH_WRITE);
     sdbd_mvii(&mut program, 0, jlp::MAGIC_FLASH_WRITE);
     program.push(mvo_at(0, 1));
+    program.push(0x02cf); // ADD@ R1, PC (polls $802D: 0 falls through, -1 loops)
 
-    // Clobber $8040 = 0x0000, read flash row 0 back into $8040, load $8040 -> R5.
+    // Clobber $8040 = 0x0000, read flash row 0 back into $8040 with `ADD@ R1, PC` poll, load -> R5.
     sdbd_mvii(&mut program, 1, jlp::RAM_START);
     sdbd_mvii(&mut program, 0, 0x0000);
     program.push(mvo_at(0, 1));
     sdbd_mvii(&mut program, 1, jlp::REG_FLASH_READ);
     sdbd_mvii(&mut program, 0, jlp::MAGIC_FLASH_READ);
     program.push(mvo_at(0, 1));
+    program.push(0x02cf); // ADD@ R1, PC (polls $802E)
     sdbd_mvii(&mut program, 1, jlp::RAM_START);
     program.push(mvi_at(1, 5));
     program.push(0x0000); // HLT
