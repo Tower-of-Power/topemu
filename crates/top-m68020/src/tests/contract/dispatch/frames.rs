@@ -297,8 +297,9 @@ fn odd_handler_targets_fault_once_then_halt_until_reset() {
     assert_eq!(cpu.registers.a[7], 0x7d8);
     assert_eq!(memory.read_long(0x7da), 0x1101);
     assert_eq!(memory.read_word(0x7de), 0xa00c);
-    cpu.run(16);
+    cpu.run_with_ipl(16, 7);
     assert!(cpu.bus.transfer.is_none());
+    assert!(cpu.registers.stopped);
     cpu.begin_reset();
     assert!(!cpu.registers.stopped);
     cpu.run(1);

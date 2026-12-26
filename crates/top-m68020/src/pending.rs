@@ -28,11 +28,11 @@ pub const EXCEPTION_RTE: u8 = 4;
 /// Continuation of reset, exceptions, interrupts, timing and `CAS2`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pending {
-    /// C-18: sampled interrupt level, 0 to 7. Zero means no request.
+    /// C-18: synchronized interrupt level, 0 to 7. Zero means no request.
     pub ipl: u8,
-    /// C-18: previous sampled level, for the level-7 transition.
+    /// C-18: raw level on the most recent falling clock edge.
     pub ipl_previous: u8,
-    /// C-18: an interrupt is pending until the acknowledge cycle ends.
+    /// C-18: an interrupt is pending until its acknowledge starts.
     pub interrupt_pending: bool,
     /// C-18: a trace exception is pending for the instruction boundary.
     pub trace_pending: bool,
@@ -52,7 +52,8 @@ pub struct Pending {
     pub saved_pc: u32,
     /// C-16: opcode PC, including formats `$2` and `$9`.
     pub instruction_address: u32,
-    /// C-16 and C-18: vector contents assembled so far.
+    /// C-18: highest pending interrupt level awaiting vector selection.
+    /// The bus unit holds the bytes of a split vector read separately.
     pub vector_data: u32,
     /// C-21: overlap clocks still owed after a write. A Chip RAM write
     /// can be denied for many colour clocks, so the count is 32 bits.

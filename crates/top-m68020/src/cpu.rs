@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Processor, instruction dispatch and effective-address sequencer.
 //!
-//! The machine calls [`Cpu::run`] and [`Cpu::complete_waiting_transfer`].
+//! The machine calls [`Cpu::run_with_ipl`] or [`Cpu::run`] and
+//! [`Cpu::complete_waiting_transfer`]. For interrupt acknowledge, AVEC
+//! and BERR use [`Cpu::autovector_interrupt`] and [`Cpu::reject_interrupt`].
 //! For a breakpoint acknowledge with no responder the board calls
 //! [`Cpu::reject_breakpoint`] in place of completing a read.
 //! The open transfer lives in [`Cpu::bus`]. A cut saves [`Cpu`]; resume
@@ -24,8 +26,8 @@
 //! not in the timing specification; C-21 will replace it. Transfer length
 //! is [`crate::bus::TRANSFER_CLOCKS`].
 //!
-//! Interrupt level and the acknowledge cycle are C-18. [`Cpu::begin_reset`]
-//! starts the reset exception: the registers take the reset values, then
+//! [`Cpu::begin_reset`] starts the reset exception. The registers take
+//! the reset values, then
 //! the two long words at addresses 0 and 4 become the interrupt stack
 //! pointer and the program counter. Reset fills all three pipe stages
 //! before executing the first opcode (official \[1] §6.1.1, pp. 6-4–6-5,
@@ -54,6 +56,7 @@
 
 mod dispatch;
 mod frames;
+mod interrupts;
 
 use top_state::pod_struct;
 
@@ -243,6 +246,10 @@ impl Cpu {
     /// access once, here. (ADR-0057 sections 5.2 and 5.3; official \[1]
     /// section 5.2.1.)
     pub fn complete_waiting_transfer(&mut self, read_data: u32, port: crate::bus::Port) {
+        if self.pending.exception_step == crate::pending::EXCEPTION_ACK {
+            self.vectored_interrupt(read_data, port);
+            return;
+        }
         let Some(transfer) = self.bus.transfer.as_mut() else {
             return;
         };
@@ -304,23 +311,27 @@ impl Cpu {
 
     /// Runs for at most `clocks` processor clocks. Returns early when a
     /// transfer opens or [`Self::reset_output`] changes.
-    /// A call made while a transfer already waits
-    /// spends clocks and overlaps internal work.
+    /// A call made while a transfer already waits spends clocks and
+    /// overlaps internal work. Hold IPL at the last sampled level.
     pub fn run(&mut self, clocks: u32) -> Run {
+        self.run_with_ipl(clocks, self.pending.ipl_previous)
+    }
+
+    /// As [`Self::run`], with IPL2..0 driven at the given level (0..=7)
+    /// for each clock consumed. Opening a request that costs zero clocks
+    /// does not advance the input synchronizer.
+    pub fn run_with_ipl(&mut self, clocks: u32, level: u8) -> Run {
+        let level = level & 7;
         let mut used = 0;
         while used < clocks {
             if let Some(transfer) = self.bus.transfer.as_mut() {
                 if !transfer.waiting && transfer.clocks_left > 0 {
                     transfer.clocks_left -= 1;
-                    used += 1;
                     if transfer.clocks_left == 0 {
                         transfer.waiting = true;
                     }
-                    self.overlap_internal();
-                    continue;
                 }
-            }
-            if self.bus.waiting().is_some() {
+                self.sample_ipl(level);
                 self.overlap_internal();
                 used += 1;
                 continue;
@@ -344,7 +355,7 @@ impl Cpu {
                 continue;
             }
             let reset = self.reset_output();
-            if self.sequencer.place == PLACE_DISPATCH && self.dispatch() {
+            if self.sequencer.place == PLACE_DISPATCH && self.dispatch(level) {
                 used += 1;
                 if self.bus.transfer.is_some() || reset != self.reset_output() {
                     break;
@@ -363,6 +374,7 @@ impl Cpu {
             if self.sequencer.place == PLACE_RESOLVE {
                 if self.sequencer.clocks_left > 0 {
                     self.sequencer.clocks_left -= 1;
+                    self.sample_ipl(level);
                     used += 1;
                     continue;
                 }
@@ -373,6 +385,10 @@ impl Cpu {
                     };
                 }
                 continue;
+            }
+            self.sample_ipl(level);
+            if self.registers.stopped && self.sequencer.place == PLACE_DISPATCH {
+                self.boundary();
             }
             used += 1;
         }
@@ -409,6 +425,7 @@ impl Cpu {
                 && !self.bus.pipe.has_room()
             {
                 self.sequencer = Sequencer::idle();
+                self.boundary();
             }
             return;
         }
