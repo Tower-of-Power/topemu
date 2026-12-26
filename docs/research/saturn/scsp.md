@@ -145,7 +145,7 @@ table 4.17. At 1,024 samples per cycle, π means 512 samples at MDL
 9, despite the adjacent prose naming Ah. Levels 0…4 give zero.
 Each higher level doubles the excursion from 32 at 5 to 32,768 at Fh.
 
-**Derivation** (M 1573–1613, Y `scsp.cpp:1204–1227,1242–1256,1279`).
+**Derivation** (M 1573–1613, Y `scsp.cpp:1204–1227,1240–1257,1279`).
 Write Sₓ for the full signed sum of the two 16-bit inputs and m for
 MDL ≥ 5. The average is Sₓ / 2 and full scale is 32,768. Applying the
 table's excursion of 2^m samples and retaining five fractional bits
@@ -161,8 +161,7 @@ offset before adding the carry. Two probes separate these operations.
 
 - X = 1, Y = 0, m = 15, zero fraction gives +1/2 sample in M and
   zero in Y. For a sum of −1 the predictions are −1/2 and −1.
-- X = 2047, Y = 0, m = 15 would also exercise odd rounding. To isolate
-  the carry instead, use X = 4094, Y = 0, m = 14 and fraction 32/64.
+- To isolate the carry, use X = 4094, Y = 0, m = 14 and fraction 32/64.
   The displacement is 1023.5. M wraps to −1024 and Y advances to
   +1024. Distinct guard samples on the two sides expose the difference.
 
@@ -198,8 +197,9 @@ Both models accept CPU accesses by index while processing, ignore
 writes to unused bits and return zeros there. Their bus handlers do not
 establish contention timing. M warns about continuous TEMP writes.
 EFREG at EC0h holds 16 output words. S p. 107 excludes CPU access to
-EXTS, though M allows reads at EE0h and EE2h (M 800–943, 1221,
-Y `scsp.hpp:438–464,600–642`). For MIXS, M runs the DSP before clearing
+EXTS at EE0h–EE3h. M allows reads only, while Y allows both reads
+and writes (M 800–943, 1221, Y `scsp.hpp:438–469,600–651`).
+For MIXS, M runs the DSP before clearing
 the sums and collecting new sends. Y alternates two banks and exposes
 the DSP read bank to CPU accesses (M 1452–1455, 1662–1663,
 Y `scsp_dsp.hpp:60–68,174–182`, `scsp.hpp:456–463,630–641`).
@@ -221,8 +221,8 @@ refer to the full 64-bit step. Grouping by bus word gives 15 + 15 +
 **Operands** (M 1257–1295, 1320–1336, Y `scsp_dsp.hpp:60–88,105–119`).
 TEMP offsets include the descending sample counter modulo 128. Input
 addresses 00h…1Fh select MEMS, 20h…2Fh select MIXS expanded by four
-low zeros and 30h…31h select EXTS expanded by eight. M retains the
-previous input for 32h…3Fh. X selects TEMP or input, signed 24-bit.
+low zeros and 30h…31h select EXTS expanded by eight. Both models retain
+the previous input for 32h…3Fh. X selects TEMP or input, signed 24-bit.
 Y codes 0…3 select the fraction latch, COEF, saved Y bits 23…11 or
 zero followed by saved Y bits 15…4. The Y latch takes the input for
 later steps. Interpret the multiplier's Y operand as signed 13-bit.
@@ -242,7 +242,8 @@ gives 7FFFFFh in mode 1 and 800000h in mode 2. TEMP receives all 24
 bits and EFREG the top 16 when enabled.
 
 Mode 3 latches the low 12 output bits as fraction and the high 12 as
-address when requested. Other modes take fraction bits 23…11 from
+address when requested. The multiplier zero-extends that fraction to
+13 bits, so FFFh means +4095. Other modes take fraction bits 23…11 from
 the output and sign-extend input bits 23…16 to a 12-bit address.
 The current multiply and memory address use the old latches.
 
