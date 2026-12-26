@@ -6,6 +6,11 @@
 //! $8000–BFFF. Self-test at $5000–57FF overrides RAM. CPU writes under
 //! selected ROM leave DRAM intact. See the address and PORTB tables in
 //! `top-machine-a8/src/lib.rs`.
+//!
+//! Proved read shortcut for `Mmu::decode` followed by `Mmu::peek`. Outside
+//! the self-test, cartridge and hardware windows only PORTB bit 0 can
+//! overlay RAM, and only in the two OS windows. A missing byte or any
+//! excluded address leaves the full strobe to the caller.
 
 extern crate alloc;
 
@@ -158,6 +163,18 @@ impl Mmu {
             0xc000..=0xcfff | 0xd800..=0xffff if os => Region::Os(address - 0xc000),
             0x5000..=0x57ff if self_test_selected => Region::SelfTest(address - 0x4000),
             _ => Region::Ram(usize::from(address)),
+        }
+    }
+
+    /// Return only bytes that drive all eight lines without device effects.
+    #[inline]
+    pub(crate) fn direct_read(&self, address: u16, portb: u8) -> Option<u8> {
+        match address {
+            0xc000..=0xcfff | 0xd800..=0xffff if portb & 1 != 0 => {
+                rom_byte(self.rom.os.as_deref(), address - 0xc000)
+            }
+            0x5000..=0x57ff | 0x8000..=0xbfff | 0xd000..=0xd7ff => None,
+            _ => self.ram.get(usize::from(address)),
         }
     }
 

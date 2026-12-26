@@ -743,6 +743,42 @@ fn a_state_continues_the_run_it_was_saved_in() {
     assert_eq!(session.state_hash().unwrap(), changed);
 }
 
+#[test]
+fn only_files_can_migrate_from_the_previous_timing_epoch() {
+    use top_state::{Scratch, Stateful, Synced};
+
+    let launch = || boot(Program(Vec::new()).cartridge());
+    let machine = Machine::new(launch().launch).unwrap();
+    let mut identity = machine.identity();
+    identity.behaviour_epoch = 1;
+    identity.fingerprint = machine.prior_file_fingerprint(1).unwrap();
+    let mut old = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+    old.set_cut(top_time::Time::n64(0));
+    let mut scratch = Scratch::new(old.sys.scalars());
+    let bytes = old.sys.config().with_file_identity(|id| {
+        let prior = file::Identity { release: 1, ..*id };
+        let (bound, _) = file::buffer_requirements(&old, &prior, &mut scratch).unwrap();
+        let mut bytes = MAGIC.to_vec();
+        bytes.resize(MAGIC.len() + bound, 0);
+        let len = file::encode(&old, &prior, &mut bytes[MAGIC.len()..], &mut scratch).unwrap();
+        bytes.truncate(MAGIC.len() + len);
+        bytes
+    });
+
+    let mut session = N64Session::boot(launch(), NonZeroU64::MIN, &Serial).unwrap();
+    let before = session.state_hash().unwrap();
+    for context in [StateContext::SameBinary, StateContext::SameInstance] {
+        assert_eq!(
+            session.load_bytes(context, &bytes),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.state_hash().unwrap(), before);
+    }
+    session.load_bytes(StateContext::File, &bytes).unwrap();
+    let current = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(file::image_epoch(&current[MAGIC.len()..]).unwrap(), 2);
+}
+
 /// The boot ROM is a program of our own.
 #[test]
 fn both_boot_paths_have_a_reset_button() {

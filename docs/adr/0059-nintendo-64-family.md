@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0059 — Nintendo 64 family
 
-- Status: Accepted
+- Status: Accepted, with a 2026-12-26 implementation note in §9.
   [ADR-0076](0076-execution-profiles-and-downgrade.md) amends §9 on classification, default and claims.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
@@ -423,6 +423,13 @@ nothing else touches them, on random programs. C has the same for blocks.
 Exact counts no clocks for main memory today
 ([U-5103](../unknowns/U-5103-n64-vr4300-bus-timing.md)). Check 3 is worth little
 before that is corrected, so the correction comes first.
+
+*Implementation note, 2026-12-26.* Exact epoch 2 charges for RDRAM cache
+fills and write-backs before the Play work begins. See
+[`top-n64` board rule 6](../../crates/top-n64/src/board.rs) for the
+reference costs and their limits. The hardware cost of uncached requests
+and contention remains **UNVERIFIED** (U-5103). Check 3 must use a fresh
+Exact run with these costs. No Play check has passed on this evidence alone.
 
 #### Becoming the default
 
