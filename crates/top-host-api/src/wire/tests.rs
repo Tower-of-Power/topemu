@@ -536,13 +536,19 @@ fn a_sonar_profile_holds_none_to_256_samples() {
 
 #[test]
 fn a_time_is_its_domain_tag_and_its_edge() {
-    let event = HostEvent {
-        at: Some(Time::a7800(0x0102_0304_0506_0708)),
-        kind: HostEventKind::DiscEjected(false),
-    };
-    let expected = bytes("01 0011 0102030405060708 001e 00");
-    assert_eq!(encode(&event), expected);
-    assert_eq!(decode_event(&mut &expected[..]), Ok(event));
+    let edge = 0x0102_0304_0506_0708;
+    for (at, hex) in [
+        (Time::a7800(edge), "01 0011 0102030405060708 001e 00"),
+        (Time::arcade(edge), "01 001c 0102030405060708 001e 00"),
+    ] {
+        let event = HostEvent {
+            at: Some(at),
+            kind: HostEventKind::DiscEjected(false),
+        };
+        let expected = bytes(hex);
+        assert_eq!(encode(&event), expected);
+        assert_eq!(decode_event(&mut &expected[..]), Ok(event));
+    }
 
     // The table repeats the enum's own wire tags.
     for tag in 0..=u16::MAX {
@@ -734,10 +740,10 @@ fn unknown_kinds_and_classes_are_refused() {
     );
 }
 
-/// ADR-0052 to ADR-0060: appending a domain moves no earlier tag.
+/// Appending a domain moves no earlier tag.
 #[test]
 fn domain_tags_are_the_enum_values() {
-    for tag in 0..=27u16 {
+    for tag in 0..=28u16 {
         let mut wire = Vec::new();
         tag.put(&mut wire);
         let domain = DomainId::get(&mut wire.as_slice()).unwrap();
@@ -746,7 +752,7 @@ fn domain_tags_are_the_enum_values() {
         domain.put(&mut again);
         assert_eq!(again, wire);
     }
-    for tag in [28u16, u16::MAX] {
+    for tag in [29u16, u16::MAX] {
         let mut wire = Vec::new();
         tag.put(&mut wire);
         let refused = DomainId::get(&mut wire.as_slice());
