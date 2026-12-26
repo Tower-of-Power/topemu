@@ -40,12 +40,12 @@ const RESET_CLOCKS: u32 = 512;
 pub(super) fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
     use Mnemonic::{
         AndiToCcr, AndiToSr, Bkpt, EoriToCcr, EoriToSr, Illegal, MoveFromCcr, MoveFromSr,
-        MoveToCcr, MoveToSr, MoveUsp, Movec, Moves, OriToCcr, OriToSr, Reset, Stop, Trap, Trapcc,
-        Trapv,
+        MoveToCcr, MoveToSr, MoveUsp, Movec, Moves, OriToCcr, OriToSr, Reset, Rte, Stop, Trap,
+        Trapcc, Trapv,
     };
     match mnemonic {
         MoveFromSr | MoveFromCcr | MoveToSr | MoveToCcr | MoveUsp | Reset | Trap | Trapv | Bkpt
-        | Illegal => Some(1),
+        | Illegal | Rte => Some(1),
         Movec | Moves | Stop | OriToCcr | OriToSr | AndiToCcr | AndiToSr | EoriToCcr | EoriToSr => {
             Some(2)
         }
@@ -70,6 +70,7 @@ pub(super) fn privileged(mnemonic: Mnemonic) -> bool {
             | Mnemonic::AndiToSr
             | Mnemonic::EoriToSr
             | Mnemonic::Stop
+            | Mnemonic::Rte
             | Mnemonic::Reset
     )
 }
@@ -101,6 +102,7 @@ impl Cpu {
     pub(super) fn system(&mut self, op: u16, mnemonic: Mnemonic) {
         let extension = self.sequencer.words[1];
         let outcome = match mnemonic {
+            Mnemonic::Rte => return self.begin_rte(self.pending.instruction_address),
             Mnemonic::Moves => return self.moves(op, extension),
             Mnemonic::Movec => {
                 exec_sys::execute_movec(op, extension, &mut self.registers, &mut self.cache)

@@ -12,6 +12,7 @@ use crate::tests::std::vec::Vec;
 mod atomic;
 mod control;
 mod coprocessor;
+mod frames;
 mod modules;
 mod system;
 

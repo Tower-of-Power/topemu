@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Saved state that later steps need and that a cut must keep.
 //!
-//! Each field names the step that uses it. Reset and the format `$0`
-//! and `$2` frames are in use. The others are saved now so C-16, C-18,
-//! C-21 and C-13 do not have to widen `Cpu` after the first identity
-//! row. Later steps may still add fields of their own. (ADR-0057
-//! section 5.)
+//! The sequencer holds the additional format `$9` words and the
+//! transition between master and interrupt frames. Those steps share
+//! no latches with an executing instruction (ADR-0057 section 5).
 
 use top_state::pod_struct;
 
@@ -46,13 +44,13 @@ pub struct Pending {
     pub vector: u8,
     /// C-16: format code of the frame in progress.
     pub frame: u8,
-    /// C-16: words of the frame still to write or to read.
+    /// C-16: words still to stack, or the next RTE read.
     pub frame_left: u8,
     /// C-16: status register stacked or unstacked by the frame.
     pub saved_sr: u16,
     /// C-16: program counter stacked or unstacked by the frame.
     pub saved_pc: u32,
-    /// C-16: instruction address of a format `$2` frame.
+    /// C-16: opcode PC, including formats `$2` and `$9`.
     pub instruction_address: u32,
     /// C-16 and C-18: vector contents assembled so far.
     pub vector_data: u32,

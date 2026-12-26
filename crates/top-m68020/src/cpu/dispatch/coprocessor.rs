@@ -27,7 +27,8 @@
 //!   M68020UM/AD Rev. 2.
 
 use super::{
-    BusUnit, CPU_READ_BERR, CPU_WRITE_BERR, Cpu, EXECUTE, Mode, PLACE_DISPATCH, READ_OPERAND, Size,
+    BusUnit, CPU_READ_BERR, CPU_WRITE_BERR, Cpu, EXECUTE, Mode, PLACE_DISPATCH, READ_OPERAND,
+    RESUME_RESPONSE, Size,
 };
 use crate::bus::{FC_CPU, Transfer};
 use crate::decode::Operand;
@@ -41,6 +42,10 @@ enum FirstAccess {
     Branch,
     Save,
     Restore(Mode),
+}
+
+fn register_base(op: u16) -> u32 {
+    0x2_0000 | (u32::from(op & 0x0e00) << 4)
 }
 
 fn first_access(op: u16) -> FirstAccess {
@@ -88,7 +93,7 @@ pub(super) fn restore_mode(op: u16) -> Option<Mode> {
 
 impl Cpu {
     pub(super) fn line_f(&mut self, op: u16) {
-        let base = 0x2_0000 | (u32::from(op & 0x0e00) << 4);
+        let base = register_base(op);
         let extension = u32::from(self.sequencer.words[1]);
         let write =
             |offset: u32, data| BusUnit::write_request(base + offset, Size::Word, FC_CPU, data);
@@ -122,9 +127,16 @@ impl Cpu {
     #[must_use]
     pub fn unanswered_cpu_cycle(&self) -> Option<Transfer> {
         let step = &self.sequencer;
-        if step.place != PLACE_DISPATCH
-            || !matches!(step.mode_field, CPU_READ_BERR | CPU_WRITE_BERR)
-        {
+        if step.place != PLACE_DISPATCH {
+            return None;
+        }
+        if step.mode_field == RESUME_RESPONSE {
+            let base = register_base(step.words[0]);
+            let mut read = BusUnit::read_request(base, Size::Word, FC_CPU);
+            read.clocks_left = step.clocks_left;
+            return Some(read);
+        }
+        if !matches!(step.mode_field, CPU_READ_BERR | CPU_WRITE_BERR) {
             return None;
         }
         Some(Transfer {
@@ -155,6 +167,10 @@ impl Cpu {
     pub(super) fn tick_unanswered_cycle(&mut self) {
         self.sequencer.clocks_left = self.sequencer.clocks_left.saturating_sub(1);
         if self.sequencer.clocks_left == 0 {
+            if self.sequencer.mode_field == RESUME_RESPONSE {
+                self.response_bus_error(register_base(self.sequencer.words[0]));
+                return;
+            }
             let pc = self.pending.instruction_address;
             let vector = if self.sequencer.address >> 16 == 1 {
                 Vector::FORMAT_ERROR
