@@ -191,6 +191,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_config();
         let locale = interface_locale(&self.config.settings.language);
         self.options.localize_tdo(&locale);
+        let () = top_i18n::with_locale(&locale, || self.bios.refresh_pcfx(&self.config.settings));
         self.bridge.set_locale(locale);
         self.refresh_font_fallbacks();
         // The rows of the build are named by catalogue messages.
@@ -312,7 +313,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::Folder(edit) => return self.folder_edit(edit, drawn),
             SettingsEdit::Bios(edit) => {
                 self.diagnostic(format_args!("BIOS preference changed"));
-                if let Err(error) = self.bios.edit(edit, &mut self.config) {
+                let result = top_i18n::with_locale(self.bridge.locale(), || {
+                    self.bios.edit(edit, &mut self.config)
+                });
+                if let Err(error) = result {
                     self.report(error);
                 }
             }

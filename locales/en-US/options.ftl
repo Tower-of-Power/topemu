@@ -1043,32 +1043,6 @@ option-a7800-artifact-normal = On
 # Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
 option-a7800-artifact-reversed = On, colors swapped
 
-## PC-FX settings and Controls tab.
-
-# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
-option-pcfx-fxbmp = FX-BMP memory card
-    .help = Fit the 128 KiB backup memory card.
-
-# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
-option-pcfx-port1 = Controller Port 1
-    .help = Choose what is plugged into this port.
-# Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-none = Disconnected
-# Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-pad = PC-FX pad
-# Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-mouse = PC-FX mouse
-
-# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
-option-pcfx-port2 = Controller Port 2
-    .help = Choose what is plugged into this port.
-# Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-none = Disconnected
-# Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-pad = PC-FX pad
-# Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-mouse = PC-FX mouse
-
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.

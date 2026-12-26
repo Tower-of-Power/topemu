@@ -903,6 +903,7 @@ impl Running {
 enum Pending {
     EnableIntegrity,
     ExportBram(PathBuf),
+    ExportPcfx(PathBuf, top_session::PcfxSaveStore),
     ExportTdoNvram(PathBuf),
     ExportPceSave(PathBuf),
     ImportPceSave,
@@ -1275,6 +1276,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .join(library_meta::FILE),
         );
         let locale = settings_ui::interface_locale(&config.settings.language);
+        let bios = top_i18n::with_locale(&locale, || {
+            crate::bios::Settings::new(&config.settings, folders.default_bios())
+        });
         let mut options = DesktopOptions::default();
         options.localize_tdo(&locale);
         let mut app = Self {
@@ -1363,7 +1367,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gl: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             builds: gl::Builds::default(),
-            bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
+            bios,
             tdo_nvram: tdo_nvram::Manager::default(),
             jag_saves: jag_saves::Manager::default(),
             ngcd_card_prep: None,
@@ -1665,7 +1669,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             changed = true;
         }
-        match self.bios.poll(&mut self.config) {
+        match self.bios.poll(&mut self.config, self.bridge.locale()) {
             Ok(updated) => changed |= updated,
             Err(error) => {
                 self.report(error);

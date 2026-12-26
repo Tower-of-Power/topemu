@@ -2670,7 +2670,7 @@ impl Shell {
                     if let Some(DiscKind::PcFx { fxbmp }) = model.status.cd.map(|disc| disc.kind) {
                         menu_item(
                             ui,
-                            &t!("shell-menu-export-backup-ram"),
+                            &t!("pcfx-export-internal"),
                             true,
                             ShellCommand::ExportCdBram,
                             out,

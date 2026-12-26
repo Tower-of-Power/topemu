@@ -578,8 +578,6 @@ console-memory-cancel = Cancel
 console-memory-done = The console's memory is as new
 # Context: Message: the memory of a console cannot be erased while a game runs on it. Room: a paragraph.
 console-memory-in-use = A running game uses this memory. Close the game, then try again.
-# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
-shell-menu-export-pcfx-card = Export FX-BMP card…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = Developer tools
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.

@@ -473,6 +473,26 @@ fn load(
     }))
 }
 
+/// A PC-FX playlist uses its boot disc, like the game's settings. An
+/// individual member still opens its own tracks. Never probe for a Mega Drive
+/// companion beside a PC-FXGA program.
+fn pcfx_album(
+    path: &Path,
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+) -> Result<Album, String> {
+    if crate::launch::pcfx::is_huexe(path) {
+        return Err(t!("pcfx-program-no-disc"));
+    }
+    let path = if crate::disc_target::is_playlist(path) {
+        let paths = top_content::read_disc_playlist(path).map_err(|error| error.to_string())?;
+        top_runtime::mdcd::disc_image_path(&paths[0]).map_err(|error| error.to_string())?
+    } else {
+        path.to_owned()
+    };
+    load(&Media::Disc(path), options, streaming)
+}
+
 fn track_metadata<'a>(
     library: &'a GameList,
     id: GameId,
@@ -1759,7 +1779,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .source_of(id)
             .ok_or_else(|| io::Error::other("Game unavailable."))?
             .clone();
-        let family = self.library.game_of(id).and_then(|game| game.family);
+        let row = self.library.game_of(id);
+        let family = row.and_then(|game| game.family);
+        let pcfx = row.is_some_and(|game| game.disc == Some(crate::library::ListedDisc::PcFx));
+        let locale = self.bridge.locale().clone();
         if family == Some(Family::NeoGeo) {
             return self.neogeo_soundtrack_load(id, source);
         }
@@ -1804,7 +1827,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 } else {
                     Vec::new()
                 };
-                let album = if !gsf_paths.is_empty() {
+                let album = if pcfx {
+                    top_i18n::with_locale(&locale, || {
+                        pcfx_album(
+                            &source.path,
+                            &ImportOptions::cancelling(&cancelled),
+                            &streaming,
+                        )
+                    })
+                } else if !gsf_paths.is_empty() {
                     build_gsf_album(gsf_paths, gsf_source.then_some(source.path.as_path()))
                         .map(Album::Gsf)
                 } else if gsf_source {
@@ -1988,14 +2019,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 let is_neogeo =
                     self.library.game_of(game).and_then(|g| g.family) == Some(Family::NeoGeo);
                 view.loading = true;
-                view.message = Some(
-                    if is_neogeo {
-                        "Probing sound commands…"
-                    } else {
-                        "Reading audio tracks…"
-                    }
-                    .into(),
-                );
+                view.message = Some(if is_neogeo {
+                    "Probing sound commands…".into()
+                } else {
+                    t!(self.bridge.locale() => "library-soundtrack-looking")
+                });
                 Some(worker)
             }
             Err(error) => {
@@ -2115,6 +2143,64 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 mod tests {
     use super::*;
     use std::{fs, time::Duration};
+
+    #[test]
+    fn pcfx_music_streams_only_audio_from_discs_and_the_first_playlist_member() {
+        use crate::desktop::tests::{desktop, write_disc_formats};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut blocks = [[0; 2048]; 4];
+        let marker = b"PC-FX:Hu_CD-ROM";
+        blocks[0][..marker.len()].copy_from_slice(marker);
+        let [cue, chd] = write_disc_formats(root, "Mixed", &[None, Some(&blocks), None]);
+        let [data, _] = write_disc_formats(root, "Data", &[Some(&blocks)]);
+        let playlist = root.join("Set.m3u");
+        fs::write(&playlist, "Mixed.cue\nData.cue\n").unwrap();
+        let program = root.join("Mixed.ex");
+        fs::write(&program, b"HuEXE001").unwrap();
+        let scan = crate::library::scan(&[root.to_owned()], &AtomicBool::new(false)).unwrap();
+        let mut app = desktop(&root.join("config"));
+        let mut album = |path: &Path| {
+            let row = scan
+                .games
+                .iter()
+                .find(|row| row.source.path == path)
+                .unwrap();
+            let id = app.library.insert(row.clone());
+            let loading = app.soundtrack_load(id).unwrap();
+            loading
+                .result
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap()
+        };
+        for path in [cue, chd, playlist] {
+            let Album::Disc(disc) = album(&path).unwrap() else {
+                panic!("expected a PC-FX disc album");
+            };
+            assert_eq!(
+                &*disc.tracks,
+                &[
+                    AudioTrack {
+                        number: 1,
+                        sectors: 4
+                    },
+                    AudioTrack {
+                        number: 3,
+                        sectors: 4
+                    }
+                ]
+            );
+            assert_eq!(disc.toc.sector(disc.starts[1]).unwrap()[0], 0);
+        }
+        let no_audio = album(&data).err().unwrap();
+        let no_disc = album(&program).err().unwrap();
+        assert_eq!(
+            no_audio,
+            app.bridge.locale().t("library-soundtrack-no-cd-audio")
+        );
+        assert_eq!(no_disc, app.bridge.locale().t("pcfx-program-no-disc"));
+    }
 
     fn tdo_cue(dir: &Path, with_audio: bool) -> (PathBuf, DiscIdentity) {
         use top_content::operafs::{

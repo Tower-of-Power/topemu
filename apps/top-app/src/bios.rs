@@ -595,7 +595,16 @@ impl Settings {
 
     pub(crate) fn refresh_tdo(&mut self, config: &Config) {
         let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
-        for row in tdo::bios_rows(config, directory) {
+        self.replace_rows(tdo::bios_rows(config, directory));
+    }
+
+    pub(crate) fn refresh_pcfx(&mut self, config: &Config) {
+        let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
+        self.replace_rows(pcfx::bios_rows(config, directory));
+    }
+
+    fn replace_rows(&mut self, rows: impl IntoIterator<Item = BiosRow>) {
+        for row in rows {
             if let Some(existing) = self
                 .page
                 .rows
@@ -716,12 +725,16 @@ impl Settings {
         Ok(())
     }
 
-    pub fn poll(&mut self, config: &mut ConfigFile) -> io::Result<bool> {
+    pub fn poll(
+        &mut self,
+        config: &mut ConfigFile,
+        locale: &top_i18n::LocaleSnapshot,
+    ) -> io::Result<bool> {
         let Ok((picker, choice)) = self.receive.try_recv() else {
             return Ok(false);
         };
         if let Some(path) = choice? {
-            self.choose(config, picker, &path)?;
+            top_i18n::with_locale(locale, || self.choose(config, picker, &path))?;
         }
         Ok(true)
     }
@@ -769,7 +782,15 @@ impl Settings {
         match value {
             Ok(value) => self.store(config, key, Some(value.into())),
             Err(error) => {
-                self.page.note = Some(format!("Could not use {}. {error}", path.display()));
+                self.page.note = Some(if matches!(picker, Picker::Pcfx(_)) {
+                    top_i18n::t!(
+                        "pcfx-bios-rejected",
+                        file = images::label(path),
+                        reason = error.to_string()
+                    )
+                } else {
+                    format!("Could not use {}. {error}", path.display())
+                });
                 Ok(())
             }
         }
@@ -1417,6 +1438,41 @@ pub(crate) fn diagnostic_open_tmss() -> crate::diagnostic_log::Firmware {
 mod tests {
     use super::*;
     use crate::{launch, load_error::tests::synthetic_cartridge};
+
+    #[test]
+    fn pcfx_picker_localizes_rejections_and_keeps_each_override() {
+        let scratch = launch::tests::Scratch::new("pcfx-picker");
+        let mut config = ConfigFile::open(scratch.0.join("config.toml")).unwrap();
+        let file = scratch.0.join("short.rom");
+        fs::write(&file, [0; 16]).unwrap();
+        let slots = [
+            (pcfx::BIOS, "console.rom", "pcfx-bios-size"),
+            (pcfx::FXGA_BIOS, "card.rom", "pcfx-fxga-size"),
+        ];
+        for (key, previous, _) in slots {
+            set_path(&mut config.settings, key, Some(previous));
+        }
+        let mut settings = Settings::new(&config.settings, scratch.0.join("BIOS"));
+        let locale = top_i18n::LocaleSnapshot::for_tag("ja");
+        for (key, previous, message) in slots {
+            assert!(bios_row_belongs_to(top_ui::game_list::System::Pcfx, key));
+            settings
+                .edit(BiosEdit::BrowseFile(key), &mut config)
+                .unwrap();
+            let picker = settings.pending.take().unwrap();
+            settings
+                .send
+                .send((picker, Ok(Some(file.clone()))))
+                .unwrap();
+            assert!(settings.poll(&mut config, &locale).unwrap());
+            let mut args = top_i18n::FluentArgs::new();
+            args.set("bytes", "16");
+            let reason = locale.format(message, Some(&args));
+            let note = settings.page.note.as_ref().unwrap();
+            assert!(note.contains("short.rom") && note.contains(&reason));
+            assert_eq!(path(&config.settings, key), Some(Path::new(previous)));
+        }
+    }
 
     #[test]
     fn sms_bios_lookup_prefers_the_explicit_file_and_names_it_on_failure() {

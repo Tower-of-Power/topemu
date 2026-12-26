@@ -574,8 +574,6 @@ console-memory-cancel = キャンセル
 console-memory-done = 本体のメモリーを初期化しました
 # Context: Message: the memory of a console cannot be erased while a game runs on it. Room: a paragraph.
 console-memory-in-use = 実行中のゲームがこのメモリーを使っています。ゲームを閉じてから、もう一度試してください。
-# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
-shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = 開発者ツール
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.

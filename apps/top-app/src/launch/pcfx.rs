@@ -12,9 +12,11 @@
 //! Internal backup memory and the FX-BMP card are shared by every game and
 //! saved apart. Symbol sidecars are read from beside the opened file.
 //!
-//! CD+G and Photo CD are not claimed. CUE import synthesises subchannel data
-//! and admits only Mode 1 and audio tracks, and CHD subchannel data is passed
-//! through without a confirmed layout (U-0571).
+//! The Music tab reads CD-DA tracks independently of the BIOS. CUE synthesises
+//! P/Q and has no R–W graphics. CHD can supply R–W, but the layouts remain
+//! unconfirmed (U-0571). Both importers accept raw Mode 2 sectors. Neither
+//! those sectors nor subcode admission establishes Photo CD or CD+G playback.
+//! See `top-content/src/disc/cue.rs:36` and `disc/chd.rs:51-53,1067-1087`.
 
 use std::{
     io::{self, Read as _},
@@ -55,6 +57,7 @@ use super::{
 use crate::{
     bios,
     folders::{Folders, GameFiles},
+    load_error::LaunchMessage,
     load_trace::Trace,
 };
 
@@ -199,64 +202,82 @@ enum BiosFault {
     Unknown,
     /// A console revision the core does not admit yet.
     Unqualified,
-    /// A catalogued PC-FX image for another purpose.
-    Role(PcfxFirmwareRole),
+    WrongBoard,
+    FxScsi,
     Unreadable(String),
 }
 
 impl BiosFault {
-    fn message(&self, board: PcfxBoard) -> String {
+    fn message(&self, board: PcfxBoard) -> LaunchMessage {
         let card = board == PcfxBoard::Fxga;
         match self {
-            Self::Missing if card => t!("pcfx-fxga-missing"),
-            Self::Missing => t!("pcfx-bios-missing"),
-            Self::Size(bytes) if card => t!("pcfx-fxga-size", bytes = bytes.to_string()),
-            Self::Size(bytes) => t!("pcfx-bios-size", bytes = bytes.to_string()),
-            Self::Role(PcfxFirmwareRole::FxScsi) if card => t!("pcfx-fxga-scsi"),
-            Self::Role(PcfxFirmwareRole::FxScsi) => t!("pcfx-bios-scsi"),
-            Self::Role(PcfxFirmwareRole::ConsoleV100 | PcfxFirmwareRole::ConsoleV101) if card => {
-                t!("pcfx-fxga-console")
+            Self::Missing if card => LaunchMessage::new("pcfx-fxga-missing"),
+            Self::Missing => LaunchMessage::new("pcfx-bios-missing"),
+            Self::Size(bytes) => {
+                let id = if card {
+                    "pcfx-fxga-size"
+                } else {
+                    "pcfx-bios-size"
+                };
+                LaunchMessage::new(id).with("bytes", bytes.to_string())
             }
-            Self::Role(PcfxFirmwareRole::FxgaCard) if !card => t!("pcfx-bios-fxga"),
-            Self::Unknown | Self::Role(_) if card => t!("pcfx-fxga-unknown"),
-            Self::Unknown | Self::Role(_) => t!("pcfx-bios-unknown"),
-            Self::Unreadable(error) => t!("pcfx-bios-unreadable", error = error.as_str()),
-            Self::Unqualified => t!("pcfx-bios-unqualified"),
+            Self::FxScsi if card => LaunchMessage::new("pcfx-fxga-scsi"),
+            Self::FxScsi => LaunchMessage::new("pcfx-bios-scsi"),
+            Self::WrongBoard if card => LaunchMessage::new("pcfx-fxga-console"),
+            Self::WrongBoard => LaunchMessage::new("pcfx-bios-fxga"),
+            Self::Unknown if card => LaunchMessage::new("pcfx-fxga-unknown"),
+            Self::Unknown => LaunchMessage::new("pcfx-bios-unknown"),
+            Self::Unreadable(error) => {
+                LaunchMessage::new("pcfx-bios-unreadable").with("error", error.clone())
+            }
+            Self::Unqualified => LaunchMessage::new("pcfx-bios-unqualified"),
+        }
+    }
+
+    fn problem(&self, board: PcfxBoard, location: &Path) -> Problem {
+        let detail = format!("{} · {}", bios_key(board), location.display());
+        Problem {
+            firmware: true,
+            firmware_system: Some(System::Pcfx),
+            ..self.message(board).problem(detail)
+        }
+    }
+
+    fn refused(error: PcfxBiosError) -> Self {
+        match error {
+            PcfxBiosError::Missing => Self::Missing,
+            PcfxBiosError::Size(bytes) => Self::Size(bytes),
+            PcfxBiosError::Unqualified(_) => Self::Unqualified,
+            PcfxBiosError::FxgaBoard | PcfxBiosError::ProfileMismatch => Self::WrongBoard,
+            _ => Self::Unknown,
         }
     }
 }
 
-/// The catalogue role of a file, when its length and SHA-1 name one.
-fn catalogued(path: &Path) -> Option<PcfxFirmwareRole> {
-    let size = images::size(path).ok()?;
-    if !firmware::CATALOG
-        .iter()
-        .any(|entry| entry.size as u64 == size)
-    {
-        return None;
-    }
-    let (bytes, _) = images::read(path, size).ok()?;
-    let sha1 = format!(
-        "{:x}",
-        sha1::digest::Output::<sha1::Sha1>::from(<sha1::Sha1 as sha1::Digest>::digest(&bytes))
-    );
-    firmware::identify(size, &sha1).map(|entry| entry.role)
+/// The adapter ROM has a different length. Only read a rejected file if
+/// that length can identify it more precisely.
+fn is_scsi(path: &Path, size: usize) -> bool {
+    firmware::CATALOG.iter().any(|entry| {
+        entry.role == PcfxFirmwareRole::FxScsi
+            && entry.size == size
+            && images::read(path, size as u64).is_ok_and(|(bytes, len)| {
+                len == size as u64 && format!("{:x}", sha1::Sha1::digest(bytes)) == entry.sha1
+            })
+    })
 }
 
-/// The bytes of a BIOS admitted for `board`.
+/// Keep exactly the bytes the core checked, even if the file changes between
+/// preparation and the first start.
 fn admit(path: &Path, board: PcfxBoard) -> Result<Arc<[u8]>, BiosFault> {
-    match firmware::load_for_board(board, Some(path)) {
-        Ok(_) => images::read(path, firmware::CATALOG[0].size as u64)
-            .map(|(bytes, _)| Arc::from(bytes))
-            .map_err(|error| BiosFault::Unreadable(error.to_string())),
-        Err(PcfxLoadError::Unreadable(error)) => Err(BiosFault::Unreadable(error)),
-        Err(PcfxLoadError::Refused(error)) => Err(match (catalogued(path), error) {
-            (_, PcfxBiosError::Unqualified(_)) => BiosFault::Unqualified,
-            (Some(role), _) => BiosFault::Role(role),
-            (None, PcfxBiosError::Size(bytes)) => BiosFault::Size(bytes),
-            (None, _) => BiosFault::Unknown,
-        }),
-    }
+    let bytes = firmware::read_bios(path).map_err(|error| match error {
+        PcfxLoadError::Unreadable(error) => BiosFault::Unreadable(error),
+        PcfxLoadError::Refused(PcfxBiosError::Size(size)) if is_scsi(path, size) => {
+            BiosFault::FxScsi
+        }
+        PcfxLoadError::Refused(error) => BiosFault::refused(error),
+    })?;
+    firmware::resolve_for_board(board, bytes.clone()).map_err(BiosFault::refused)?;
+    Ok(Arc::from(bytes))
 }
 
 /// A board's BIOS in the BIOS folder, found by content. Console version 1.00,
@@ -290,7 +311,7 @@ fn chosen(config: &Config, folder: &Path, board: PcfxBoard) -> Option<PathBuf> {
 pub(crate) fn inspect(path: &Path, board: PcfxBoard) -> io::Result<()> {
     admit(path, board)
         .map(|_| ())
-        .map_err(|fault| io::Error::other(fault.message(board)))
+        .map_err(|fault| io::Error::other(fault.message(board).text(&top_i18n::active())))
 }
 
 fn row(config: &Config, folder: &Path, board: PcfxBoard) -> BiosRow {
@@ -298,7 +319,7 @@ fn row(config: &Config, folder: &Path, board: PcfxBoard) -> BiosRow {
     let card = board == PcfxBoard::Fxga;
     let path = chosen(config, folder, board);
     let checked = path.as_deref().map(|path| admit(path, board));
-    let status = path.as_ref().map_or_else(
+    let mut status = path.as_ref().map_or_else(
         || {
             if card {
                 t!("pcfx-fxga-optional")
@@ -309,10 +330,15 @@ fn row(config: &Config, folder: &Path, board: PcfxBoard) -> BiosRow {
         |path| path.display().to_string(),
     );
     let detail = match &checked {
-        Some(Err(fault)) => fault.message(board),
+        Some(Err(fault)) => fault.message(board).text(&top_i18n::active()),
         _ if card => t!("pcfx-fxga-accepted"),
         _ => t!("pcfx-bios-accepted"),
     };
+    // The BIOS page reads the detail aloud but only draws the status.
+    if matches!(checked, Some(Err(_))) {
+        status.push('\n');
+        status.push_str(&detail);
+    }
     BiosRow {
         key,
         label: if card { FXGA_LABEL } else { BIOS_LABEL },
@@ -342,20 +368,11 @@ fn admitted(
 ) -> Result<Arc<[u8]>, Box<Problem>> {
     let default = folders.default_bios();
     let folder = bios::path(config, bios::FOLDER).unwrap_or(&default);
-    chosen(config, folder, board)
+    let path = chosen(config, folder, board);
+    path.as_deref()
         .ok_or(BiosFault::Missing)
-        .and_then(|path| admit(&path, board))
-        .map_err(|fault| {
-            let detail = folder.display().to_string();
-            Box::new(firmware_problem(fault.message(board), detail))
-        })
-}
-
-fn firmware_problem(summary: String, detail: String) -> Problem {
-    let mut problem = Problem::new(summary, detail);
-    problem.firmware = true;
-    problem.firmware_system = Some(System::Pcfx);
-    problem
+        .and_then(|path| admit(path, board))
+        .map_err(|fault| Box::new(fault.problem(board, path.as_deref().unwrap_or(folder))))
 }
 
 /// An admitted board and its discs or program, ready to boot any number of
@@ -385,10 +402,8 @@ impl Media {
         let bytes: Box<[u8]> = self.bios.to_vec().into_boxed_slice();
         if self.fixture {
             PcfxBios::synthetic(bytes)
-        } else if self.board == PcfxBoard::Fxga {
-            PcfxBios::resolve_fxga(Some(bytes))
         } else {
-            PcfxBios::resolve(Some(bytes))
+            firmware::resolve_for_board(self.board, bytes)
         }
         .map_err(|error| io::Error::other(error.to_string()))
     }
@@ -442,6 +457,10 @@ impl Media {
     pub(super) fn diagnostic_media(&self) -> crate::diagnostic_log::Media {
         crate::diagnostic_log::Media {
             system: NAME,
+            firmware: vec![crate::diagnostic_log::Firmware::sha256(
+                bios_key(self.board),
+                &Sha256::digest(&self.bios).into(),
+            )],
             discs: self
                 .discs
                 .iter()
@@ -467,7 +486,7 @@ impl DiscSet {
     pub(super) fn prepare(
         choice: ngcd::Choice,
         system: DiscFamily,
-        foreign: impl Fn() -> String,
+        foreign: &'static str,
     ) -> Result<Self, Box<Problem>> {
         let refuse = |summary: String| Box::new(Problem::new(summary, "Disc import"));
         let (paths, initial) = top_runtime::mdcd::disc_set_selection(&choice.path)
@@ -496,7 +515,7 @@ impl DiscSet {
                 | DiscIdentification::Unidentified => true,
             };
             if !fits {
-                return Err(refuse(foreign()));
+                return Err(Box::new(LaunchMessage::new(foreign).problem("Disc import")));
             }
             titles.push(path.file_stem().map_or_else(
                 || system.label().into(),
@@ -532,13 +551,10 @@ pub(crate) fn stage(
         PcfxSidecars::discover(&source.path)
     });
     let set = match mounted {
-        Some(choice) => {
-            let foreign = || t!("pcfx-disc-foreign");
-            Some(
-                DiscSet::prepare(choice, DiscFamily::PcFx, foreign)
-                    .map_err(|problem| refuse(*problem))?,
-            )
-        }
+        Some(choice) => Some(
+            DiscSet::prepare(choice, DiscFamily::PcFx, "pcfx-disc-foreign")
+                .map_err(|problem| refuse(*problem))?,
+        ),
         None => None,
     };
     let (discs, titles, initial) = set.map_or_else(
@@ -576,7 +592,11 @@ pub(crate) fn stage_huexe(
     trace: &Trace,
 ) -> Result<Staged, Refusal> {
     let refuse = |key: Option<String>, problem| Refusal::new(source, key, problem);
-    let invalid = |error: String| Problem::new(t!("pcfx-exe-invalid", error = error), "PC-FXGA");
+    let invalid = |error: String| {
+        LaunchMessage::new("pcfx-exe-invalid")
+            .with("error", error)
+            .problem("PC-FXGA")
+    };
     let image =
         std::fs::read(&source.path).map_err(|error| refuse(None, invalid(error.to_string())))?;
     let key = program_key(&image);
@@ -680,8 +700,33 @@ fn staged(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn synthetic(config: &Config, folders: &Folders, image: Vec<u8>) -> Staged {
+        let key = content_key::PCFX_EMPTY;
+        let mut media = fixture(ports(config, key), fxbmp(config, key));
+        media.bios = image.into();
+        staged(
+            config,
+            folders,
+            &Source::file(PLAYER),
+            key.into(),
+            media,
+            Vec::new(),
+            &Trace::default(),
+        )
+    }
+
+    /// Drive the same refusal as the retail digest table without a retail image.
+    pub(crate) fn refused_bios(board: PcfxBoard, error: PcfxBiosError) -> Refusal {
+        let problem = BiosFault::refused(error).problem(board, Path::new("selected.rom"));
+        Refusal::new(
+            &Source::file(PLAYER),
+            Some(content_key::PCFX_EMPTY.into()),
+            problem,
+        )
+    }
 
     fn fixture(ports: [u32; 2], fxbmp: bool) -> Media {
         Media {
@@ -766,7 +811,10 @@ mod tests {
         let rows = bios_rows(&config, dir.path());
         for (row, board) in rows.iter().zip([PcfxBoard::Console, PcfxBoard::Fxga]) {
             assert!(row.warning && row.overridden);
-            assert_eq!(row.detail, BiosFault::Unknown.message(board));
+            assert_eq!(
+                row.detail,
+                BiosFault::Unknown.message(board).text(&top_i18n::active())
+            );
         }
     }
 

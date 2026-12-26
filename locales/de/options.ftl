@@ -1003,32 +1003,6 @@ option-pce-avenue6-mode-six = 6 Tasten
 # Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
 option-pce-avenue6-mode-two = 2 Tasten
 
-## PC-FX settings and Controls tab.
-
-# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
-option-pcfx-fxbmp = FX-BMP-Speicherkarte
-    .help = Setze die Backup-Speicherkarte mit 128 KiB ein.
-
-# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
-option-pcfx-port1 = Controller-Port 1
-    .help = Wähle, was an diesem Anschluss steckt.
-# Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-none = Nicht verbunden
-# Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-pad = PC-FX-Pad
-# Context: PC-FX port 1 choice. Room: ~28 characters.
-option-pcfx-port1-mouse = PC-FX-Maus
-
-# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
-option-pcfx-port2 = Controller-Port 2
-    .help = Wähle, was an diesem Anschluss steckt.
-# Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-none = Nicht verbunden
-# Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-pad = PC-FX-Pad
-# Context: PC-FX port 2 choice. Room: ~28 characters.
-option-pcfx-port2-mouse = PC-FX-Maus
-
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.

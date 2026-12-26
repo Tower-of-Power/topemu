@@ -619,6 +619,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         "shell-notice-movie-refused",
                         reason = refusal.to_string()
                     )),
+                    (Some(Pending::ExportPcfx(path, store)), Ok(Reply::State(bytes))) => {
+                        let message = match store {
+                            top_session::PcfxSaveStore::Internal => "pcfx-exported-internal",
+                            top_session::PcfxSaveStore::FxBmp => "pcfx-exported-card",
+                        };
+                        match atomic_replace(&path, &bytes) {
+                            Ok(()) => self.notify(self.bridge.locale().t(message), 2.),
+                            Err(error) => self.report(error),
+                        }
+                    }
                     (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
                         match atomic_replace(&path, &bytes) {
                             Ok(()) => self.notify("Exported backup RAM".into(), 2.),
@@ -953,6 +963,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::StepInstruction => {
                 let default = match game.family {
                     top_content::Family::S32x => top_session::SH_MASTER,
+                    top_content::Family::Pcfx => top_session::PCFX_V810,
                     top_content::Family::MegaDrive | top_content::Family::Jaguar => M68K,
                     top_content::Family::PcEngine | top_content::Family::SuperGrafx => {
                         top_session::pce::PCE_CPU_SOURCE
