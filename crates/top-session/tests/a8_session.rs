@@ -2060,6 +2060,56 @@ fn guest_faults_count_each_strobe_without_changing_state_picture_or_sound() {
 }
 
 #[test]
+fn discarded_xegs_debugger_passes_do_not_publish_guest_faults() {
+    let guest = [
+        0xa9, 0x5a, // LDA #$5A.
+        0x8d, 0x00, 0xd5, // Write twice to the empty slot.
+        0x8d, 0x01, 0xd5, 0x02, // Then JAM at $0608.
+    ];
+    let mut straight = fault_fixture(&guest, false);
+    straight.a8_ext_mut().unwrap().set_a8_faults(true).unwrap();
+    let output = frame(&mut straight);
+    let expected = straight.a8_ext().unwrap().a8_faults_view().unwrap();
+    let [writes, jam] = expected.found.as_slice() else {
+        panic!("expected empty-slot writes and JAM");
+    };
+    assert_eq!(
+        (writes.kind, writes.count),
+        (A8FaultKind::EmptyCartridgeWrite, 2)
+    );
+    assert_eq!((jam.kind, jam.count), (A8FaultKind::Jam, 1));
+
+    let mut observed = fault_fixture(&guest, false);
+    observed.a8_ext_mut().unwrap().set_a8_faults(true).unwrap();
+    observed.inspect(Some(0x0608)).unwrap();
+    // At an exclusive cut the debugger probes the next tick to find tied
+    // stops. Its disposable pass sees the second write before we retain it.
+    let (result, _) = run(
+        &mut observed,
+        Some(writes.last.edge),
+        ExecutionPhase::Retained,
+    );
+    assert!(matches!(result, RunOutcome::Stopped(reason) if reason.cut == writes.last));
+    let prefix = observed.a8_ext().unwrap().a8_faults_view().unwrap();
+    assert_eq!(prefix.found.len(), 1);
+    assert_eq!(prefix.found[0].count, 1);
+    assert_eq!(prefix.found[0].last, writes.first);
+
+    stop_at_pc(&mut observed, 0x0608);
+    let stopped = observed.a8_ext().unwrap().a8_faults_view().unwrap();
+    assert_eq!(stopped.found, [*writes]);
+    assert_eq!(frame(&mut observed), output);
+    assert_eq!(
+        observed.a8_ext().unwrap().a8_faults_view().unwrap(),
+        expected
+    );
+    assert_eq!(
+        observed.save_bytes(FILE).unwrap(),
+        straight.save_bytes(FILE).unwrap()
+    );
+}
+
+#[test]
 fn guest_faults_allow_bank_selection_with_a_cartridge_fitted() {
     #[rustfmt::skip]
     let guest = [

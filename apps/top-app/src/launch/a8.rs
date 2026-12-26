@@ -248,6 +248,23 @@ struct Roms {
     game: Option<Rom>,
 }
 
+impl Roms {
+    fn missing_firmware(&self, start: Start) -> Option<Problem> {
+        if self.os.slot == Slot::A8XegsCombined {
+            return None;
+        }
+        match start {
+            Start::Basic if self.basic.is_none() => {
+                Some(Problem::a8_firmware_missing(Slot::A8Basic))
+            }
+            Start::BuiltInGame if self.game.is_none() => {
+                Some(Problem::a8_firmware_missing(Slot::A8XegsGame))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The images the start needs, and the others the console has on board when
 /// the player has them. The 32 KiB image holds all three.
 #[allow(clippy::result_large_err)] // Cold launch-error path.
@@ -268,13 +285,11 @@ fn roms(config: &Config, bios_dir: &Path, start: Start) -> Result<Roms, Problem>
             rom(config, &folder, &[Slot::A8XegsGame])?,
         )
     };
-    if !combined && start == Start::Basic && basic.is_none() {
-        return Err(Problem::a8_firmware_missing(Slot::A8Basic));
+    let images = Roms { os, basic, game };
+    if let Some(problem) = images.missing_firmware(start) {
+        return Err(problem);
     }
-    if !combined && start == Start::BuiltInGame && game.is_none() {
-        return Err(Problem::a8_firmware_missing(Slot::A8XegsGame));
-    }
-    Ok(Roms { os, basic, game })
+    Ok(images)
 }
 
 /// Everything a start needs beyond the file.
@@ -785,6 +800,39 @@ mod tests {
             assert_eq!(refusal.problem.firmware_system, Some(System::Atari8Bit));
             assert_eq!(*refusal.problem, expected);
         }
+    }
+
+    #[test]
+    fn xegs_console_starts_name_only_the_missing_firmware_socket() {
+        // After inventory verification the slot alone identifies a socket.
+        let image = |slot| Rom {
+            slot,
+            path: PathBuf::new(),
+            bytes: Vec::new(),
+        };
+        let mut images = Roms {
+            os: image(Slot::A8XegsOs),
+            basic: None,
+            game: Some(image(Slot::A8XegsGame)),
+        };
+        let cartridge = Start::Cartridge { chosen: None };
+        let basic = images.missing_firmware(Start::Basic).unwrap();
+        assert_eq!(basic, Problem::a8_firmware_missing(Slot::A8Basic));
+        assert!(images.missing_firmware(Start::BuiltInGame).is_none());
+        assert!(images.missing_firmware(cartridge).is_none());
+
+        images.basic = Some(image(Slot::A8Basic));
+        images.game = None;
+        let game = images.missing_firmware(Start::BuiltInGame).unwrap();
+        assert_eq!(game, Problem::a8_firmware_missing(Slot::A8XegsGame));
+        assert_ne!(game.summary, basic.summary);
+        assert!(images.missing_firmware(Start::Basic).is_none());
+        assert!(images.missing_firmware(cartridge).is_none());
+
+        images.os = image(Slot::A8XegsCombined);
+        images.basic = None;
+        assert!(images.missing_firmware(Start::Basic).is_none());
+        assert!(images.missing_firmware(Start::BuiltInGame).is_none());
     }
 
     #[test]

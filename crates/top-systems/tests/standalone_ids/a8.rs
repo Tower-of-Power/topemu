@@ -71,7 +71,7 @@ fn a8_xegs_resource_and_cold_identity() {
 
 #[test]
 fn a8_xegs_file_instances_are_registered() {
-    struct Witness(Vec<([u8; 4], [u8; 4])>);
+    struct Witness(Vec<([u8; 4], [u8; 4], u16)>);
 
     impl Visitor for Witness {
         fn instance<T: Pod>(
@@ -81,7 +81,7 @@ fn a8_xegs_file_instances_are_registered() {
             _: &mut T,
         ) -> Result<(), file::Error> {
             file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
-            self.0.push((path, schema.tag));
+            self.0.push((path, schema.tag, schema.version));
             Ok(())
         }
 
@@ -107,13 +107,20 @@ fn a8_xegs_file_instances_are_registered() {
 
     let mut layouts = Witness(Vec::new());
     Machine::visit(&mut machine.scalars(), &mut layouts).unwrap();
-    assert_eq!(layouts.0[0], ([0; 4], *b"A8BD"));
-    assert_eq!(layouts.0[5], ([5, 0, 0, 0], *b"PIA "));
-    assert_eq!(layouts.0[6], ([6, 0, 0, 0], *b"A8IO"));
-    assert_eq!(layouts.0[7], ([7, 0, 0, 0], *b"A8AV"));
-    assert_eq!(layouts.0[8], ([8, 0, 0, 0], *b"A8KB"));
-    assert_eq!(layouts.0[9], ([9, 0, 0, 0], *b"A8MP"));
-    assert_eq!(layouts.0[10], ([10, 0, 0, 0], *b"A8CT"));
-    assert_eq!(layouts.0.len(), 11);
-    assert!(layouts.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert_eq!(
+        layouts.0,
+        [
+            ([0; 4], *b"A8BD", 1),
+            ([1, 0, 0, 0], *b"6502", 1),
+            ([2, 0, 0, 0], *b"ANTC", 1),
+            ([3, 0, 0, 0], *b"POKY", 1),
+            ([4, 0, 0, 0], *b"GTIA", 1),
+            ([5, 0, 0, 0], *b"PIA ", 1),
+            ([6, 0, 0, 0], *b"A8IO", 2),
+            ([7, 0, 0, 0], *b"A8AV", 1),
+            ([8, 0, 0, 0], *b"A8KB", 1),
+            ([9, 0, 0, 0], *b"A8MP", 1),
+            ([10, 0, 0, 0], *b"A8CT", 2),
+        ]
+    );
 }
