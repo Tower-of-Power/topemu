@@ -44,7 +44,8 @@ triple the widths are **8 / 16 / 32 bits**. The tail is time still busy
 
 The rows describe charges even for ignored or prohibited operations. A ROM
 store changes no data. Sega requires word writes to VDP1 registers and
-cache-through access to SCU registers (S2 p. 4, items 3, 5–6). Fill totals
+cache-through access to SCU registers. It prohibits reads and writes to
+unused SCU addresses (S2 p. 4, items 3, 5–6). Fill totals
 for I/O illustrate the cost of the reads a miss would issue. They do not
 make speculative reads safe. See [the map](README.md#2-memory-map-sh-2-view-27-address-bits-big-endian)
 and T1 for decode. T1 treats the B-bus gap as an ordinary SCU gap
@@ -70,8 +71,9 @@ and honours any outstanding B-bus tail.
   and no further bus time for the three continuations. Other rows pay four
   long reads. T1 passes the beat number but charges all four independently,
   giving **28** for SDRAM. Four separate uncached reads also cost 28 before
-  contention. The SDRAM burst itself is documented, its seven-clock cost
-  is an estimate.
+  contention. Hitachi documents the SDRAM burst. Its seven-clock cost
+  is an estimate. On every target, keep the grant through the fourth
+  read even when each read incurs a separate charge (H2 p. 202).
 - **Turnaround.** The SH7604 can insert 0–2 idle clocks after reads on a
   change of chip select or a write, crediting any idle gap. An immediate
   read-to-write transition needs at least one. Arbitration already supplies
@@ -181,7 +183,7 @@ other channels, descriptor fetches and interrupt delivery.
 | B → high RAM | VDP1 memory 2, sound 26 | CPU bus contested |
 | A → high RAM | CS0/1 2N or 2B, CS2 16 | CPU bus contested |
 | A → B | Greater of the A read and B write above. CD to VDP1 costs 16, CD to sound 26. | Work RAM remains accessible |
-| CPU bus → A, B → A, VDP2 → high RAM, low RAM either way | Prohibited by S2 p. 4, items 1–4 | No supported duration |
+| CPU bus → A, B → A, VDP2 → high RAM, low RAM either way | Prohibited by S2 p. 4, items 1, 2 and 4 | No supported duration |
 
 - M3 charges **both** cartridge DMA halves at B when bursts are enabled,
   otherwise both at read N. T1 uses N then B for a burst. With zero waits
@@ -224,7 +226,7 @@ delay from a slower destination.
 Manuals use printed pages unless marked PDF.
 
 - H1–H3 — Hitachi, [SH7604 Hardware Manual, ADE-602-085C rev. 4](https://antime.kapsi.fi/sega/files/sh7604.pdf).
-  H1 pp. 161, 164, 222. H2 pp. 200–206. H3 pp. 142–143, 174–175.
+  H1 pp. 161, 164, 217–218 (fig. 8.4). H2 pp. 200–206. H3 pp. 142–143, 174–175.
 - S1 — Sega, [SCU User's Manual, ST-097-R5](https://antime.kapsi.fi/sega/files/ST-097-R5-072694.pdf), pp. 2, 4–6, 43–45, 62–72, 162.
 - S2 — Sega, [SCU Final Specifications: Precautions, ST-210](https://antime.kapsi.fi/sega/files/ST-210-110194.pdf), pp. 4–5, 9–10.
 - S3 — Sega, [Dual CPU User's Guide, ST-202-R1](https://antime.kapsi.fi/sega/files/ST-202-R1-120994.pdf), pp. 1, 5.
@@ -241,8 +243,8 @@ relative to `src/ss/`
 - M3 — `scu.inc:1010–1134,1148–1200`.
 - M4 — `scu.inc:818–1007,1206–1240`.
 - M5 — `scu.inc:1243–1275`.
-- M6 — `ss.cpp:723–748`, `sh7095.inc:2307–2373,3387–3403,3471–3496,3519–3525`, `sh7095s_rsu.inc:1–55`.
-- M7 — `scu.inc:599–618,1285–1317,1380–1421,1445–1547,1549–1747,2095–2098,2184–2188`, `sh7095.h:52–60`, `sh7095_ops.inc:2018–2027`.
+- M6 — `ss.cpp:723–748`, `sh7095.inc:2307–2373,3387–3403,3471–3496,3519–3525`, `sh7095s_rsu.inc:1–50`.
+- M7 — `scu.inc:598–618,1285–1317,1380–1421,1445–1547,1549–1747,2095–2098,2184–2188`, `sh7095.h:52–60`, `sh7095_ops.inc:2018–2027`.
 - M8 — `vdp2.cpp:234–290,757–772,862–875`, `scu.inc:915–947`.
 
 [Ymir e12c8689a1fb8d85d679315abc815a6add9fd310](https://github.com/StrikerX3/Ymir/tree/e12c8689a1fb8d85d679315abc815a6add9fd310/libs/ymir-core),
