@@ -372,7 +372,7 @@ pub enum Phase {
 pod_enum!(Phase: u8 { Mode = 0, Sync1 = 1, Sync2 = 2, Command = 3 });
 
 /// Transmitter state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Transmitter {
     buffer: u8,
     full: bool,
@@ -385,6 +385,17 @@ struct Transmitter {
     position: u32,
 }
 
+impl Transmitter {
+    const RESET: Self = Self {
+        buffer: 0,
+        full: false,
+        committed: false,
+        active: false,
+        frame: 0,
+        position: 0,
+    };
+}
+
 pod_struct!(Transmitter {
     1 => buffer: u8,
     2 => full: bool,
@@ -395,7 +406,7 @@ pod_struct!(Transmitter {
 });
 
 /// Receiver state.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent latches of the chip"
@@ -416,6 +427,21 @@ struct Receiver {
     /// Low samples since a falling edge, or 0.
     low_run: u32,
     broken: bool,
+}
+
+impl Receiver {
+    const RESET: Self = Self {
+        buffer: 0,
+        ready: false,
+        assembling: false,
+        index: 0,
+        shift: 0,
+        countdown: 0,
+        wanted: false,
+        was_high: false,
+        low_run: 0,
+        broken: false,
+    };
 }
 
 pod_struct!(Receiver {
@@ -478,8 +504,8 @@ impl I8251 {
             cts: false,
             dsr: false,
             rxd: true,
-            tx: Transmitter::default(),
-            rx: Receiver::default(),
+            tx: Transmitter::RESET,
+            rx: Receiver::RESET,
         }
     }
 
@@ -523,9 +549,9 @@ impl I8251 {
             buffer: self.tx.buffer,
             full: self.tx.full,
             committed: self.tx.committed,
-            ..Transmitter::default()
+            ..Transmitter::RESET
         };
-        self.tx == idle && self.rx == Receiver::default() && self.errors == 0
+        self.tx == idle && self.rx == Receiver::RESET && self.errors == 0
     }
 
     fn tx_valid(&self, format: Format) -> bool {

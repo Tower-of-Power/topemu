@@ -3415,6 +3415,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-model1"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-eeprom-93c46",
+ "top-i8251",
+ "top-m68000",
+ "top-mb86233",
+ "top-multipcm",
+ "top-opn2",
+ "top-state",
+ "top-time",
+ "top-v60",
+ "top-z80",
+]
+
+[[package]]
 name = "top-arm"
 version = "0.1.0"
 dependencies = [
