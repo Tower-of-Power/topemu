@@ -29,7 +29,7 @@ pub struct ProcessorTime {
 pod_struct!(ProcessorTime { 1 => edge: u64 });
 
 /// CPU and DMAC requests carry the same local stamp, including on retry.
-pub type ProcessorRequest = top_bus::CycleReq<ProcessorTime>;
+pub type ProcessorRequest = top_bus::StampedCycle<ProcessorTime>;
 
 #[derive(Clone, Copy, Debug)]
 #[allow(clippy::struct_excessive_bools)] // Independent hardware hypotheses.
@@ -3934,7 +3934,9 @@ impl Sh7604 {
     fn reset_edges(&mut self, inputs: &Inputs) {
         self.s.nmi_seen = inputs.nmi.edge_id;
         self.s.nmi_accepted = inputs.nmi.edge_id;
-        self.s.break_accepted = inputs.external_break.edge_id;
+        if self.config.external_break {
+            self.s.break_accepted = inputs.external_break.edge_id;
+        }
     }
 
     #[inline(never)]
@@ -4364,6 +4366,8 @@ impl Sh7604 {
                                 && self.config.external_vectors
                                 && s.peripherals.external_vectors();
                             let (v, priority) = if nmi { (11, 15) } else { (vector, level) };
+                            // NMI leaves a simultaneous pin break unaccepted.
+                            // Its edge is still pending at the next boundary.
                             if nmi {
                                 s.nmi_accepted = s.nmi_seen;
                             } else if pin_break {
@@ -4601,6 +4605,7 @@ impl Stateful for Sh7604 {
             || (s.class_id, s.class_rev, s.behaviour_rev) != s.continuation()
             || s.regs.sr & !0x3f3 != 0
             || s.nmi_accepted > s.nmi_seen
+            || !config.external_break && s.break_accepted != 0
             || s.operand > 2
             // An IRL code. It indexes `odd_vectors` at the next sample.
             || s.qualified > 15

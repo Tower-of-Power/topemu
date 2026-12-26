@@ -1689,6 +1689,46 @@ fn a_released_edge_survives_reload_and_the_next_edge_precedes_the_first_grant() 
 }
 
 #[test]
+fn nmi_leaves_a_simultaneous_pin_break_pending_across_reload() {
+    let mut ram = Ram::program(&[0x001b, 0x0009, 0xaffe, 0x0009], true);
+    for vector in [11, 12] {
+        ram.bytes[vector * 4..vector * 4 + 4].copy_from_slice(&132_u32.to_be_bytes());
+    }
+    let mut cpu = chip_with(
+        Config {
+            external_break: true,
+            ..CONFIG
+        },
+        false,
+    );
+    step(&mut cpu, &mut ram, 64);
+    let mut pins = INPUTS;
+    pins.nmi.edge_id = 1;
+    pins.nmi.since = cpu.now();
+    cpu.observe_pins_at(&pins, cpu.now());
+    // Break becomes pending exactly when the sleeping CPU can take NMI.
+    let due = cpu.now() + 14;
+    cpu.skip_to(due);
+    pins.external_break.edge_id = 1;
+    pins.external_break.since = due;
+    let limit = Limit {
+        until: u64::MAX,
+        steps: 1,
+    };
+    cpu.run(&mut ram, &pins, limit);
+    assert_eq!(cpu.last_interrupt(), Some(due));
+    cpu = copy_chip(&cpu);
+    let mut vectors = Vec::new();
+    for _ in 0..128 {
+        cpu.run(&mut ram, &pins, limit);
+        if let Some(req) = ram.pending.filter(|r| r.addr < 128) {
+            vectors.push(req.addr);
+        }
+    }
+    assert_eq!(vectors, [11 * 4, 12 * 4]);
+}
+
+#[test]
 fn reset_consumes_received_nmi_and_break_identities() {
     let mut bus = ProbedRam::new(Ram::program(&[0x001b], false), 0);
     let mut cpu = chip_with(

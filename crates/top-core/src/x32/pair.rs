@@ -1255,16 +1255,23 @@ impl Sh2Pair {
         let mut occupied = false;
         for (chip, cpu) in s.cpu.iter().enumerate() {
             Sh7604::validate(cpu, &config(chip))?;
+            let private_cut = peer.map_or(s.edge, |p| p.clocks[chip]);
             let nmi = s.lines[chip].nmi;
             if nmi.level > 1
+                || nmi.since % TICK != 0
+                || nmi.since > private_cut
                 || nmi.edge_id != cpu.nmi_seen()
                 || s.inputs[chip].is_some_and(|change| {
-                    change.lines.nmi.level > 1 || change.lines.nmi.edge_id < nmi.edge_id
+                    let next = change.lines.nmi;
+                    next.level > 1
+                        || next.since % TICK != 0
+                        || next.since < nmi.since
+                        || next.since > change.at
+                        || next.edge_id < nmi.edge_id
                 })
             {
                 return Err(StateError::InvalidScalar);
             }
-            let private_cut = peer.map_or(s.edge, |p| p.clocks[chip]);
             if let Some(turns) = peer {
                 if let Some(captured) = turns.fills[chip] {
                     let record = &s.records[chip];

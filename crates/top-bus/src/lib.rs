@@ -203,6 +203,9 @@ pub enum CycleStatus {
 
 pod_enum!(CycleStatus: u8 { Ok = 0, BusError = 1, OpenBus = 2 });
 
+/// A request on the board clock, as held by a [`Transaction`].
+pub type CycleReq = StampedCycle<Time>;
+
 /// One bus cycle as its master issues it (ADR-0002 §4.2). The record
 /// latches it at grant, and a reissue must be equal field for field.
 ///
@@ -210,10 +213,10 @@ pod_enum!(CycleStatus: u8 { Ok = 0, BusError = 1, OpenBus = 2 });
 /// They ride on the request so that a posted cycle keeps them, decode can
 /// read them, and an observer sees what the pins showed.
 ///
-/// The stamp defaults to board time. A master on an independent clock can
-/// use its own stamp until the board maps it with [`CycleReq::map_time`].
+/// A master on an independent clock uses its own stamp until the board
+/// converts the request to a [`CycleReq`] with [`Self::map_time`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CycleReq<T = Time> {
+pub struct StampedCycle<T> {
     pub master: MasterId,
     /// One per cycle: the retry token. Only equality matters.
     pub seq: u32,
@@ -237,18 +240,18 @@ pub struct CycleReq<T = Time> {
     pub extra_clocks: u16,
 }
 
-pod_struct!([T: top_state::Pod] CycleReq<T> {
+pod_struct!([T: top_state::Pod] StampedCycle<T> {
     1 => master: u8, 2 => seq: u32, 3 => kind: CycleKind, 4 => addr: u32,
     5 => size: Size, 6 => data: u32, 7 => request: T, 8 => fc: u8 => 0..8,
     9 => refresh: Option<u16>, 10 => extra_clocks: u16,
 });
 
-impl<T> CycleReq<T> {
+impl<T> StampedCycle<T> {
     /// Translate the issue edge at a clock boundary. All pins and the retry
     /// token stay as the master drove them.
     #[must_use]
-    pub fn map_time<U>(self, stamp: impl FnOnce(T) -> U) -> CycleReq<U> {
-        CycleReq {
+    pub fn map_time<U>(self, stamp: impl FnOnce(T) -> U) -> StampedCycle<U> {
+        StampedCycle {
             master: self.master,
             seq: self.seq,
             kind: self.kind,
@@ -466,9 +469,9 @@ pub trait Bus<T = Time> {
     /// again with the same `seq` never starts a second cycle. The result
     /// is inline if the grant and effect are legal at the call, even if
     /// occupancy continues beyond the bound.
-    fn cycle(&mut self, req: &CycleReq<T>) -> Access;
+    fn cycle(&mut self, req: &StampedCycle<T>) -> Access;
     /// SH cache-line reads can capture all four longs on the initial beat.
-    fn fill_cycle(&mut self, req: &CycleReq<T>, _beat: Option<u8>) -> Access {
+    fn fill_cycle(&mut self, req: &StampedCycle<T>, _beat: Option<u8>) -> Access {
         self.cycle(req)
     }
     /// Retires the record and returns the result as soon as the effect

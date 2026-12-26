@@ -60,9 +60,9 @@
 //!    at the clock of the transition. [`NmiLine`] saves the received count
 //!    and the chip saves the count it accepted. Delivery at the edge also
 //!    stops DMA at that clock. The line stays low for [`NMI_LOW_CLOCKS`].
-//!    A second edge before the first is
-//!    taken adds nothing: \[2] figure 5.10 shows one request, cleared after the
-//!    decoding stage of the instruction that the exception replaces.
+//!    A second edge before acceptance adds no further request. Figure 5.10
+//!    in \[2] shows one request, cleared after the decoding stage of the
+//!    instruction that the exception replaces.
 //!
 //! # References
 //!

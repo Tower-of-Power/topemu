@@ -2786,6 +2786,37 @@ fn external_input_frontier_includes_dormant_and_posted_slots() {
 }
 
 #[test]
+fn pair_image_checks_queued_and_received_nmi_times() {
+    let mut system = seed([sleep_program(), sleep_program()]);
+    let at = 1000 * TICK;
+    run_pair(&mut system, &mut Play, at);
+    let pair = &mut system.machine.sys.slot.island.pair;
+    let mut lines = pair.lines[1];
+    lines.nmi = Received {
+        level: 0,
+        since: at,
+        edge_id: 1,
+    };
+    pair.schedule_lines(1, at, lines);
+    let queued = pair.state();
+    assert_eq!(Sh2Pair::validate(&queued), Ok(()));
+    for since in [at - 1, at + TICK] {
+        let mut bad = queued;
+        bad.inputs[1].as_mut().unwrap().lines.nmi.since = since;
+        assert_eq!(Sh2Pair::validate(&bad), Err(StateError::InvalidScalar));
+    }
+
+    run_pair(&mut system, &mut Play, at + 1);
+    let delivered = system.machine.sys.slot.island.pair.state();
+    assert_eq!(Sh2Pair::validate(&delivered), Ok(()));
+    for since in [at - 1, at + TICK] {
+        let mut bad = delivered;
+        bad.lines[1].nmi.since = since;
+        assert_eq!(Sh2Pair::validate(&bad), Err(StateError::InvalidScalar));
+    }
+}
+
+#[test]
 fn external_input_frontier_times_a_sleeping_nmi_from_delivery() {
     let mut system = seed([sleep_program(), sleep_program()]);
     let at = 7000;

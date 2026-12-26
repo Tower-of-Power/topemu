@@ -228,6 +228,7 @@ impl Stateful for Board {
             || b.outputs & !0x33 != 0
             || b.inputs.switches & !0x53 != 0
             || b.inputs.players.iter().any(|bits| bits & !0x7ff != 0)
+            || s.cpu.nmi_seen() != 0
             || s.cpu.now % CLOCK != 0
             || s.cpu.now > b.tick + CLOCK * 1283
             || !b.valid_bus(&s.cpu, s.video.occupied(), config.timing)
