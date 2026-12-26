@@ -445,7 +445,7 @@ impl Controls {
             let mut feed = seat.feed.lock();
             feed.typing = host_typing
                 .filter(|_| receives)
-                .and_then(|requested| resolve_typing_target(seat, requested));
+                .map(|requested| resolve_typing_target(seat, requested));
             feed.sticks = Sticks::default();
             feed.triggers = Triggers::default();
             for (player, port, _) in self.router.sources(index) {
@@ -518,7 +518,7 @@ impl Controls {
                             character: None,
                         });
                     }
-                    seat.down = wanted.clone();
+                    seat.down.clone_from(wanted);
                 }
                 typing.push(seat);
             } else {
@@ -579,7 +579,7 @@ fn seat_has_keyboard(seat: &SeatInput) -> bool {
         || seat.input.as_ref().is_some_and(Input::reads_matrix)
 }
 
-fn resolve_typing_target(seat: &SeatInput, requested: DevicePath) -> Option<DevicePath> {
+fn resolve_typing_target(seat: &SeatInput, requested: DevicePath) -> DevicePath {
     if let Some(view) = &seat.view {
         let mut keyboards = view
             .declared
@@ -588,18 +588,18 @@ fn resolve_typing_target(seat: &SeatInput, requested: DevicePath) -> Option<Devi
             .map(|decl| decl.path);
         if let Some(first_path) = keyboards.next() {
             return if first_path == requested || keyboards.any(|path| path == requested) {
-                Some(requested)
+                requested
             } else {
-                Some(first_path)
+                first_path
             };
         }
     }
     if let Some(input) = &seat.input
         && let Some(path) = input.typing_path(requested)
     {
-        return Some(path);
+        return path;
     }
-    Some(requested)
+    requested
 }
 
 /// Compute §4.3 default host-key columns across the entire bench (ADR-0067 §8 B3).

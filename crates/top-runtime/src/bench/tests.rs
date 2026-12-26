@@ -1298,9 +1298,10 @@ mod keyed_bench_fixture {
     use std::collections::BTreeMap;
 
     use top_host_api::{
-        AudioSink, ControlError, CoreInfo, CoreSession, DeviceKeys, Effect, EffectSink,
-        FrameOutputs, KeySet, Level, MemoryMap, OptionSet, PcmBatch, PortDevice, PortSet, Ratio,
-        RunControl, RunOutcome, SessionCaps, StateContext, StateSink, StateSource, VideoOut,
+        AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DeviceKeys, Effect, EffectSink,
+        FrameOutputs, IntegrityReport, KeySet, LayerTap, Level, MediaControl, MemoryMap, OptionSet,
+        PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+        SessionCaps, StateContext, StateSink, StateSource, StateToken, VideoOut,
     };
     use top_workbench::{BenchHost, HostSample, SeatOutputs, SeatSink};
 
@@ -1382,11 +1383,17 @@ mod keyed_bench_fixture {
         fn caps(&self) -> &SessionCaps {
             self.fixture.caps()
         }
+        fn av_info(&self) -> AvInfo {
+            self.fixture.av_info()
+        }
         fn options(&mut self) -> &mut dyn OptionSet {
             self.fixture.options()
         }
         fn ports(&mut self) -> &mut dyn PortSet {
             self
+        }
+        fn media(&mut self) -> Option<&mut dyn MediaControl> {
+            self.fixture.media()
         }
         fn memory(&self) -> &dyn MemoryMap {
             self.fixture.memory()
@@ -1401,10 +1408,7 @@ mod keyed_bench_fixture {
                     self.seen.lock().unwrap().push((path, down));
                     Ok(())
                 }
-                HostEventKind::Reset(_) => {
-                    self.held.clear();
-                    Ok(())
-                }
+                HostEventKind::Reset(kind) => self.reset(kind),
                 _ => Err(EventError::Unsupported),
             }
         }
@@ -1419,8 +1423,11 @@ mod keyed_bench_fixture {
             &mut self,
             ctx: StateContext,
             dst: &mut dyn StateSink,
-        ) -> Result<(), StateError> {
+        ) -> Result<StateToken, StateError> {
             self.fixture.save_state(ctx, dst)
+        }
+        fn release_state(&mut self, token: StateToken) {
+            self.fixture.release_state(token);
         }
         fn load_state(
             &mut self,
@@ -1428,6 +1435,19 @@ mod keyed_bench_fixture {
             src: StateSource<'_>,
         ) -> Result<(), StateError> {
             self.fixture.load_state(ctx, src)
+        }
+        fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+            self.held.clear();
+            self.fixture.reset(kind)
+        }
+        fn integrity(&self) -> IntegrityReport {
+            self.fixture.integrity()
+        }
+        fn probe(&mut self) -> Option<&mut dyn Probe> {
+            self.fixture.probe()
+        }
+        fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+            self.fixture.layers()
         }
     }
 
