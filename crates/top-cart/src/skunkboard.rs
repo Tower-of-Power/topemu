@@ -515,6 +515,13 @@ impl Skunkboard {
         self.state.input_count = 0;
     }
 
+    /// Number of lines the host can still queue before the program reads one.
+    #[must_use]
+    pub fn input_space(&self) -> Option<usize> {
+        self.files.as_ref()?;
+        Some(MAX_INPUT_LINES - usize::from(self.state.input_count))
+    }
+
     /// Queue a typed input line for the next [`console::Block::ReadLine`].
     ///
     /// # Errors

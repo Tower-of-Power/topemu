@@ -49,7 +49,7 @@ fn session() -> IntvSession {
                 grom: vec![0; 2048].into(),
                 extension: None,
             },
-            cartridge: None,
+            units: Units::default(),
         },
         NonZeroU64::MIN,
     )
@@ -130,6 +130,102 @@ fn a_field_has_a_picture_and_its_sound() {
         session.system().intv_audio_position()
     );
     assert!(session.digests().is_some());
+}
+
+/// Command 0 runs the FIFO, command 1 runs the same phrase in the resident
+/// ROM. SP0256 op 7 repeats 15 times, A = $39 << 2, pitch = 4, then RTS.
+/// The CP1610 packs those 30 bits in three decles, the ROM in bytes.
+fn speech_session(voice: bool, command: u16) -> IntvSession {
+    let program = [
+        0x02b8, 0x017f, 0x0240, 0x0081, // MVII #$17F, R0 / MVO R0, $81
+        0x02b8, 0x004e, 0x0240, 0x0081, // MVII #$04E, R0 / MVO R0, $81
+        0x02b8, 0x0000, 0x0240, 0x0081, // MVII #0, R0 / MVO R0, $81
+        0x02b8, command, 0x0240, 0x0080, // load the phrase address
+        0x0281, 0x0080, // MVI $80, R1 just before the first sample
+        0x0282, 0x0080, // MVI $80, R2 after the sample
+        0x0283, 0x0081, // MVI $81, R3
+        0x02b8, 0x003f, 0x0240, 0x01f8, // hold the AY gates open
+        0x02b8, 0x000f, 0x0240, 0x01fb, // channel A at full level
+        0x0220, 0x0001, // B to itself
+    ];
+    let mut executive = vec![0; 4096];
+    executive[..program.len()].copy_from_slice(&program);
+    let mut speech = vec![0; 2048];
+    speech[..6].copy_from_slice(&[0xe1, 0, 0x7f, 0x39, 1, 0]);
+    IntvSession::boot(
+        IntvBoot {
+            profile: BoardProfile {
+                model: Model::Sears,
+                voice,
+                ..BoardProfile::default()
+            },
+            firmware: Firmware {
+                executive: executive.into(),
+                grom: vec![0; 2048].into(),
+                extension: None,
+            },
+            units: Units {
+                speech_rom: voice.then(|| speech.into_boxed_slice()),
+                cartridge: None,
+            },
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+#[test]
+fn cp1610_fifo_and_resident_phrases_mix_at_the_speech_crystal_edge() {
+    let mut fifo = speech_session(true, 0);
+    let mut resident = speech_session(true, 1);
+    let mut bare = speech_session(false, 0);
+    for session in [&mut fifo, &mut resident, &mut bare] {
+        run(session);
+    }
+    let ports = |session: &IntvSession| {
+        let r = session.system().machine().cpu().registers().r;
+        [r[1], r[2], r[3]]
+    };
+    assert_eq!(ports(&fifo), [0x8000, 0, 0]);
+    assert_eq!(ports(&bare), [0xffff; 3]);
+    assert_eq!(fifo.value(INTV_MODEL_KEY), Some("sears"));
+    assert_eq!(fifo.value(INTV_VOICE_KEY), Some("on"));
+    assert_eq!(bare.value(INTV_VOICE_KEY), Some("off"));
+    let pcm = &fifo.capture.pcm.frames;
+    assert_eq!(pcm, &resident.capture.pcm.frames);
+    // The first impulse drives (512 >> 4) * 64 from tick 16,108.
+    // PCM interval 5 covers [13,423, 16,779), so only 671 ticks contribute.
+    let sample =
+        |area: i64, ticks: i64| [i16::try_from(area * 32_767 / (ticks * 48_000)).unwrap(); 2];
+    assert_eq!(pcm[5], sample(2048 * 671, 3356));
+    assert_eq!(pcm[6], sample(2048, 1));
+    assert_eq!(bare.capture.pcm.frames[6], [0; 2]);
+    // The next impulse coincides with the steady output of channel A.
+    assert_eq!(bare.capture.pcm.frames[26], sample(32_767 / 3, 1));
+    assert_eq!(pcm[26], sample(32_767 / 3 + 2048, 1));
+}
+
+#[test]
+fn intellivoice_restores_a_sounding_phrase_and_survives_power_cycle() {
+    let mut fitted = speech_session(true, 0);
+    run(&mut fitted);
+    let first = fitted.capture.pcm.frames.clone();
+    let saved = fitted.save_bytes(StateContext::File).unwrap();
+    run(&mut fitted);
+    let rest = fitted.capture.pcm.frames.clone();
+    let end = fitted.state_hash().unwrap();
+    fitted.load_bytes(StateContext::File, &saved).unwrap();
+    run(&mut fitted);
+    assert_eq!(fitted.capture.pcm.frames, rest);
+    assert_eq!(fitted.state_hash().unwrap(), end);
+    fitted.reset(ResetKind::PowerOn).unwrap();
+    run(&mut fitted);
+    assert_eq!(fitted.capture.pcm.frames, first);
+
+    let mut bare = speech_session(false, 0);
+    let before = bare.state_hash().unwrap();
+    assert!(bare.load_bytes(StateContext::File, &saved).is_err());
+    assert_eq!(bare.state_hash().unwrap(), before);
 }
 
 #[test]

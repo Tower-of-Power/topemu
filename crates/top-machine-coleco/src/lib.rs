@@ -91,7 +91,7 @@
 //! 0. `docs/research/coleco/README.md` and `docs/research/coleco/plan.md`.
 //! 1. The headers of `top-coleco` and of the chip crates named above.
 //! 2. `crates/top-ay/src/chip.rs:9-24` (channel levels),
-//!    `crates/top-audio/src/psg.rs:17-106` (PCM integration).
+//!    `crates/top-audio/src/psg.rs:32-152` (board gain and PCM integration).
 
 #![no_std]
 #![forbid(unsafe_code)]

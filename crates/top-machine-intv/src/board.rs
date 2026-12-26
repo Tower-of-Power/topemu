@@ -572,18 +572,19 @@ impl Board {
         self.end_line(output);
         self.cycles = self.cycles.wrapping_add(1);
         let tick = self.cycles * NTSC_TICKS_PER_CYCLE;
-        // The chip's outputs change on multiples of eight of its clocks and
-        // on writes, so never inside a cycle.
-        self.mixer.hold_until(
-            tick,
-            self.sound.output().mix,
-            self.voice.as_ref().map_or(0, Voice::output_delta),
-            output,
-        );
+        // The AY holds throughout a cycle. The speech converter can change
+        // between its ends, so split the mix at that crystal's edge.
+        let mix = self.sound.output().mix;
+        let delta = if let Some(voice) = &mut self.voice {
+            if let Some((edge, previous)) = voice.advance_to(tick) {
+                self.mixer.hold_until(edge, mix, previous, output);
+            }
+            voice.output_delta()
+        } else {
+            0
+        };
+        self.mixer.hold_until(tick, mix, delta, output);
         self.sound.tick_clock(SOUND_CLOCKS);
-        if let Some(voice) = &mut self.voice {
-            voice.advance_to(tick);
-        }
         match self.frame.tick(&self.timing, &mut self.stic) {
             Tick::Idle | Tick::FrameStart { .. } => {}
             Tick::DrawRow { copy } => {

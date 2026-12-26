@@ -34,6 +34,9 @@
 //! 4. A system reset puts every chip back and leaves the memories, the
 //!    real-time clock and the time alone. Inferred from \[1], which says that
 //!    the reset covers the external devices.
+//! 5. Only the Maple port that owns the light-gun line can pulse Holly's
+//!    raster latch. The grant survives the end of the DMA table. See
+//!    `top_holly::spg`, quirk 9 (official \[1] §§5.1.1, 8.4.2, high confidence).
 //!
 //! References are those of the crate header.
 
@@ -191,6 +194,15 @@ impl Board {
     /// is busy and not active.
     pub fn raster(&mut self, clocks: u32) {
         self.with_irq(|board, irq| board.spg.advance(&board.core, irq, clocks));
+    }
+
+    /// Delivers a light sensor pulse on Maple port 0 to 3 (quirk 5).
+    /// Advance the raster to the pulse first. A button press alone sends
+    /// no pulse.
+    pub fn light_gun_pulse(&mut self, port: u8) {
+        if self.maple.light_gun() == Some(port) {
+            self.spg.latch_trigger(&mut self.core);
+        }
     }
 
     /// Runs the sound chip and its processor for one output sample. `disc` is

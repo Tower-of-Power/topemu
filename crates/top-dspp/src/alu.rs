@@ -62,7 +62,6 @@ impl Arithmetic {
     }
 
     pub(crate) fn requests(self, mask: u8) -> (u8, u8) {
-        // U-1053: assign bits 0 through 4 in operand-request order.
         let mut requested = 0;
         if self.uses_multiply() {
             requested |= MULT1;
@@ -79,7 +78,9 @@ impl Arithmetic {
         if self.bsel() == 8 {
             requested |= SHIFT;
         }
-        requested &= !mask;
+        // OP_MASK runs from bit 4 (MULT1) to bit 0 (shift). The loader
+        // consumes its requests low bit first, in operand array order.
+        requested &= !(mask.reverse_bits() >> 3);
         let count = match (self.0 >> 13) & 3 {
             0 if requested & (ALU1 | ALU2) != 0 => 4,
             count => count.to_le_bytes()[0],

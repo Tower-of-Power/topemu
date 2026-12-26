@@ -9,7 +9,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use core::num::NonZeroU32;
 
-use top_audio::PsgMixer;
+use top_audio::{PsgAyMix, PsgMixer};
 use top_ay::{AyChip, AyOutput, AySnapshot, AyVariant};
 use top_coleco::{
     cart::{Access, Cartridge, CartridgeError, Eeprom},
@@ -81,6 +81,18 @@ pub(crate) const SOUND_CONFIG: PsgConfig = PsgConfig {
 
 // Every AY edge is also a PSG input edge (ADR-0045 §2).
 const _: () = assert!(AY_TICKS == 2 * top_psg::MASTER_TICKS_PER_INPUT);
+
+// One full AY channel has the peak of one PSG channel (U-4002).
+pub(crate) const fn sound_mix(module: bool) -> PsgAyMix {
+    if module {
+        PsgAyMix {
+            psg: 1000,
+            ay: 1000,
+        }
+    } else {
+        PsgAyMix::PSG_ONLY
+    }
+}
 
 fn dots(output: &mut impl BoardSink) -> impl FnMut(ti::Event) {
     |ti::Event::Video(sample)| output.dot(sample)
@@ -208,7 +220,7 @@ impl Board {
     /// Level on the cartridge data wire after both drivers.
     #[must_use]
     pub(crate) fn eeprom_line(&self) -> bool {
-        self.eeprom.as_ref().is_none_or(|chip| chip.state.line())
+        self.eeprom.as_ref().is_none_or(|chip| chip.device.sda())
     }
 
     #[must_use]
@@ -505,24 +517,19 @@ impl Board {
         self.vdp.advance_through(tick, dots(output))
     }
 
-    fn mono_level(&self) -> i16 {
-        // One full AY channel has the peak of one PSG channel (U-4002).
-        let extra = self.ay.as_ref().map_or(0, |chip| {
-            i32::try_from(chip.output().mix * 1000 / 32_767).expect("three channels")
-        });
-        i16::try_from(self.psg.output_milli() + extra).expect("seven channels")
-    }
-
     /// Integrate both chips before advancing them at each input edge.
     /// A frame ending at the write tick contains the old level (note 9).
     pub fn advance_sound(&mut self, tick: u64, output: &mut impl BoardSink) {
         let hz = timing::TICKS_PER_SECOND;
+        let mix = sound_mix(self.ay.is_some());
         while self.mixer.at() < tick {
             let sample = self.mixer.next_tick(hz);
             let at = self.mixer.at();
             let elapsed = (sample.min(tick) - at).min(self.psg.ticks_until_input());
             let end = at + elapsed;
-            self.mixer.hold_until(end, [self.mono_level(); 2]);
+            let ay = self.ay.as_ref().map_or(0, |chip| chip.output().mix);
+            self.mixer
+                .hold_until(end, mix.levels(self.psg.output_milli(), ay));
             self.psg.advance_master_ticks(elapsed);
             if let Some(chip) = &mut self.ay
                 && end / AY_TICKS != at / AY_TICKS

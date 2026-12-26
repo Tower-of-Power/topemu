@@ -103,15 +103,15 @@
 //! 4. `AtariAge` forum, "Activision PCB bank switching and EEPROM" (topic
 //!    327053) and topic 276616 (four-page set, 24C08 on one title).
 //! 5. Microchip DS20006141A, DS20006051 and DS20001203, cited in
-//!    `crates/top-cart/src/eeprom.rs:120-137`.
+//!    `crates/top-cart/src/eeprom.rs:134-138`.
 
 extern crate alloc;
 
 use alloc::sync::Arc;
 use core::fmt;
 
-pub use top_cart::Serial as EepromState;
-use top_cart::{Part, SerialConfig};
+pub use top_cart::Eeprom24cState as EepromState;
+use top_cart::{Eeprom24c, Part};
 use top_state::{MemBlock, MemClass, MemId, pod_enum, pod_struct};
 
 /// First address of the cartridge window.
@@ -446,10 +446,15 @@ impl EepromPart {
         self.chip().capacity() as usize
     }
 
+    fn device(self) -> Eeprom24c {
+        let ticks = u32::try_from(PROGRAM_TICKS).expect("5 ms fits in a 32-bit tick count");
+        Eeprom24c::new(self.chip(), 0, ticks).expect("grounded address pins and nonzero duration")
+    }
+
     /// A saved transaction must agree with the board's output latches.
     #[must_use]
     pub fn valid(self, state: &EepromState, lines: EepromLines) -> bool {
-        state.valid(self.chip()) && state.pins() == (lines.scl, lines.sda)
+        state.pins() == (lines.scl, lines.sda) && self.device().restore(*state).is_ok()
     }
 }
 
@@ -458,8 +463,7 @@ pub const PROGRAM_TICKS: u64 = crate::timing::TICKS_PER_SECOND.div_ceil(200);
 
 /// The chip that the Activision board drives through its two latches.
 pub struct Eeprom {
-    config: SerialConfig,
-    pub state: EepromState,
+    pub device: Eeprom24c,
     pub memory: MemBlock,
 }
 
@@ -470,26 +474,20 @@ impl Eeprom {
         let filled = memory.fill(0, part.capacity(), 0xff);
         debug_assert!(filled);
         Self {
-            config: SerialConfig {
-                part: part.chip(),
-                straps: 0,
-                page_ticks: PROGRAM_TICKS,
-            },
-            state: EepromState::cold(),
+            device: part.device(),
             memory,
         }
     }
 
     /// A write to a latch, at the bus effect edge.
     pub fn drive(&mut self, at: u64, lines: EepromLines) {
-        self.advance(at);
-        self.state
-            .lines(self.config, lines.scl, lines.sda, at, &self.memory);
+        self.device
+            .drive(lines.scl, lines.sda, at, &mut self.memory);
     }
 
     /// Finish programming even when the processor no longer touches the bus.
     pub fn advance(&mut self, through: u64) {
-        self.state.advance(self.config, through, &mut self.memory);
+        self.device.advance(through, &mut self.memory);
     }
 }
 

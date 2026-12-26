@@ -131,6 +131,8 @@ pub mod vb;
 pub use vb::VbSession;
 mod history;
 mod hosted_rewind;
+#[cfg(feature = "rewind-bench")]
+pub use history::RewindSample;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
 pub mod tdo;
@@ -257,11 +259,11 @@ pub use ngcd::{
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{
-    MovieInput, NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_HLE_BIOS_KEY,
-    NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY,
-    NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie, NgpMovieEntry,
-    NgpReplayIdentity, NgpSession, ngp_achievement_guest, ngp_achievement_offset,
-    ngp_option_schema,
+    MovieInput, NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_AUDIO_FOCUS_KEY,
+    NGP_HLE_BIOS_KEY, NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_POWER_KEY,
+    NGP_RTC_KEY, NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie,
+    NgpMovieEntry, NgpPairSession, NgpReplayIdentity, NgpSeat, NgpSession, ngp_achievement_guest,
+    ngp_achievement_offset, ngp_option_schema,
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,

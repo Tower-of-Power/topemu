@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the Atari Jaguar and Jaguar CD.
 
+use alloc::{string::String, vec::Vec};
+
 use crate::{DebugError, JagDsaWord, JagHistory, JagSector, Probe};
 
 /// Debugger methods of the Atari Jaguar and Jaguar CD.
@@ -8,6 +10,24 @@ pub trait JagProbeExt: Probe {
     /// The retained CD BIOS calls, while
     /// [`JagDeviceCapture::CdBios`](crate::JagDeviceCapture::CdBios) is on.
     fn jag_cd_bios_view(&self) -> Option<JagCdBiosView>;
+
+    /// Copy the virtual files only when the player requests an export.
+    fn jag_host_view(&self, export: bool) -> Option<JagHostView>;
+
+    /// Submit one line at the next Jaguar input cut.
+    ///
+    /// # Errors
+    /// Refuses playback, a missing or full keyboard queue, or an invalid line.
+    fn jag_skunkboard_line(&mut self, line: &str) -> Result<(), DebugError>;
+}
+
+/// Development cartridge controls in the text console.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JagHostView {
+    /// Free input slots, absent on GameDrive and during movie playback.
+    pub input_space: Option<usize>,
+    /// A snapshot for explicit export. Paths are relative to the virtual card.
+    pub files: Option<Vec<(String, Vec<u8>)>>,
 }
 
 /// A CD BIOS call, in jump table order.
@@ -161,20 +181,26 @@ pub struct JagCdBiosView {
 
 /// Debugger commands of the Atari Jaguar and Jaguar CD.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum JagCommand {}
+pub enum JagCommand {
+    SkunkboardLine(String),
+}
 
 impl JagCommand {
     /// Whether the command is admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        match *self {}
+        match self {
+            Self::SkunkboardLine(_) => false,
+        }
     }
 
     /// Apply the command to a session that implements the extension.
     ///
     /// # Errors
     /// Forwards the session's debugger admission errors.
-    pub fn apply(self, _probe: &mut dyn JagProbeExt) -> Result<(), DebugError> {
-        match self {}
+    pub fn apply(self, probe: &mut dyn JagProbeExt) -> Result<(), DebugError> {
+        match self {
+            Self::SkunkboardLine(line) => probe.jag_skunkboard_line(&line),
+        }
     }
 }

@@ -406,6 +406,39 @@ fn the_console_knob_moves_the_wall() {
 }
 
 #[test]
+fn odyssey_reset_hands_ball_height_to_the_player_who_serves() {
+    // Card sheet E.3. Put the players out of the way and give their ENGLISH
+    // knobs different heights. The last server keeps control after release.
+    let mut session = locked(Card::Card1);
+    let one = DevicePath::port(0);
+    let two = DevicePath::port(1);
+    let high = [12_000, 65_535, 41_400];
+    let low = [53_000, 65_535, 25_180];
+    push(&mut session, one, 1, &high).unwrap();
+    push(&mut session, two, 0, &low).unwrap();
+    run(&mut session, 2 * SETTLED);
+    push(&mut session, one, 0, &high).unwrap();
+    run(&mut session, 1);
+    let before = signal_view(session.system().machine());
+    assert!(!before.latches.english_high);
+    let saved = session.save_bytes(StateContext::File).unwrap();
+
+    let serve = |session: &mut OdysseySession| {
+        push(session, two, 1, &low).unwrap();
+        run(session, 1);
+        push(session, two, 0, &low).unwrap();
+        run(session, SETTLED);
+        let after = signal_view(session.system().machine());
+        assert!(after.latches.english_high);
+        assert!(after.spots[2].down[0] > before.spots[2].down[0]);
+        (session.state_hash().unwrap(), session.digest(), after)
+    };
+    let result = serve(&mut session);
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(serve(&mut session), result);
+}
+
+#[test]
 fn the_reset_button_acts_while_it_is_held() {
     let mut session = locked(Card::Card4);
     let dark = |session: &mut OdysseySession, actions| {

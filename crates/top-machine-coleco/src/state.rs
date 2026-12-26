@@ -389,7 +389,7 @@ impl Machine {
                 .board
                 .eeprom
                 .as_ref()
-                .map_or_else(EepromState::cold, |chip| chip.state),
+                .map_or_else(EepromState::cold, |chip| chip.device.snapshot()),
         }
     }
 }
@@ -424,7 +424,7 @@ impl Stateful for Machine {
         });
         s.cartridge.restore(self.board.cartridge_mut());
         if let Some(chip) = &mut self.board.eeprom {
-            chip.state = s.eeprom;
+            chip.device.restore(s.eeprom).expect("validated EEPROM");
         }
         if let Some(latches) = s.module.latches {
             self.board.restore_module(latches, &s.module_sound);
@@ -471,7 +471,7 @@ impl Stateful for Machine {
             || (s.audio.index() == 0) != (at == 0)
             || !s.audio.valid_with_level_limit(
                 timing::TICKS_PER_SECOND,
-                if params.module() { 7000 } else { 4000 },
+                crate::board::sound_mix(params.module()).level_limit(),
             )
             || s.eeprom
                 .deadline()

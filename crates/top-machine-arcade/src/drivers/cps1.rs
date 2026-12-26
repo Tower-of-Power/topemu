@@ -33,7 +33,7 @@ use top_state::{StateError, Stateful};
 
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Cps1,
-    epoch: 1,
+    epoch: 2,
     clock: ClockRatio::new(MASTER_HZ as u64, 1),
     screen: ScreenSpec {
         width: 512,

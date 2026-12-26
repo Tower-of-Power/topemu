@@ -220,6 +220,63 @@ fn declared_row(app: &Desktop, port: usize, row: usize) -> top_ui::settings::Bin
 }
 
 #[test]
+fn odyssey_controls_show_two_players_and_a_localized_accessory_jack() {
+    use top_session::odyssey::{CONSOLE_CONTROLS, PLAYER_CONTROLS, RIFLE_CONTROLS};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("odyssey-port-labels");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::Odyssey);
+    for language in top_i18n::installed() {
+        let locale = top_i18n::LocaleSnapshot::for_tag(language.tag);
+        app.bridge.set_locale(locale.clone());
+        let page = app.controls_page();
+        let players: Vec<_> = page
+            .players
+            .iter()
+            .map(|card| (card.port, card.slot))
+            .collect();
+        assert_eq!(players, [(0, Some(0)), (1, Some(1))]);
+        assert_eq!(page.ports.len(), 4);
+        for number in [1_usize, 2] {
+            let title = top_i18n::t!(locale => "controls-player-title", number = number);
+            assert_eq!(page.ports[number - 1].title, title);
+        }
+        assert_eq!(page.ports[2].title, locale.t("settings-odyssey-accessory"));
+        assert_eq!(page.ports[3].title, locale.t("settings-console-heading"));
+        let devices = [
+            PLAYER_CONTROLS,
+            PLAYER_CONTROLS,
+            RIFLE_CONTROLS,
+            CONSOLE_CONTROLS,
+        ];
+        for (port, device) in page.ports.iter().zip(devices) {
+            for control in device.controls {
+                let id = format!("control-{}-{}", device.key, control.key);
+                assert!(locale.has_message(&id), "{id}");
+                let label = locale.t(&id);
+                assert!(port.rows.iter().any(|row| row.action.contains(&label)), "{id}");
+            }
+        }
+    }
+
+    // The rifle's pump has a pad binding of its own. It stays put even
+    // when the two players exchange their controllers.
+    let pump = declared_row(&app, 2, 1).controller;
+    assert!(pump.is_some());
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    let page = app.controls_page();
+    assert_eq!(page.players[0].slot, Some(1));
+    assert_eq!(page.players[1].slot, Some(0));
+    assert_eq!(page.ports[2].rows[1].controller, pump);
+    app.assign_pad(0, 0);
+    let page = app.controls_page();
+    assert_eq!(page.players[0].slot, Some(0));
+    assert_eq!(page.players[1].slot, Some(1));
+    assert_eq!(page.ports[2].rows[1].controller, pump);
+}
+
+#[test]
 fn a_declared_page_opens_without_a_game_and_other_pages_stay() {
     use top_ui::game_list::System;
     let scratch = Scratch::new("declared-page");

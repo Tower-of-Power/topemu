@@ -342,7 +342,11 @@
 //!    consumption order: **(1) `MULT1`**, **(2) `MULT2`**, **(3) `ALU1`**,
 //!    **(4) `ALU2`**, **(5) `BS`** (only if `BSEL = 1000`). Any request whose
 //!    corresponding bit in the 5-bit `OP_MASK` register is set is suppressed,
-//!    reusing the previous value in that double latch. The total operand count
+//!    reusing the previous value in that double latch. The first request
+//!    corresponds to bit 4 and the last to bit 0 (single-source Opera
+//!    \[5], U-1053). For example, mask 0x10 keeps the first multiplier
+//!    input, so the next operand supplies the second input and a following
+//!    destination is still a write. The total operand count
 //!    passed after the instruction word is determined by `NUM_OPS` (`bits
 //!    14:13`): `01 -> 1`, `10 -> 2`, `11 -> 3`; **`00` means `0`** if no
 //!    unmasked `ALU1`/`ALU2` operand is requested, or **`4`** if an unmasked
@@ -653,7 +657,8 @@
 //!    §4-5 FMV connector DMA-only audio (pp. 4-11–4-12), §5-1-7 audio check (p. 5-6).
 //! 5. Opera libretro contributors, [opera-libretro](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2)
 //!    at `ad9d717a44076282f059830ddf52f716bbd844d2`:
-//!    `libopera/opera_dsp.c:42-1520`, `libopera/opera_clio.c:663-752,1102-1280`,
+//!    `libopera/opera_dsp.c:42-1520` (operand mask at 161-168, 826-841 and
+//!    1091-1092), `libopera/opera_clio.c:663-752,1102-1280`,
 //!    `libopera/opera_cdrom.c:565,923-991`, `libopera/opera_3do.c:175-210`.
 //! 6. MAME contributors, [MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663)
 //!    at `043dda967f580d5d926124c2f866b9e5ce46f663`:

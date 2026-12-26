@@ -24,12 +24,12 @@ pub use top_core::{
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, Effect, EffectKind, EffectSink,
-    EnhancementClass, EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef,
-    GB_PRINTER_MAX_HEIGHT, GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind,
-    IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionDef,
-    OptionSet, OptionValue, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
-    RunOutcome, SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource,
-    StateToken, Time, VideoOut, clock::ClockReading, controls::admit_path, gb as payload,
+    EventError, ExecutionPhase, FieldInfo, FrameOutputs, FrameRef, GB_PRINTER_MAX_HEIGHT,
+    GB_PRINTER_WIDTH, GbPrintedPage, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionDef, OptionSet, PixelFormat, PortDevice,
+    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId, StateContext,
+    StateError, StateSink, StateSource, StateToken, Time, VideoOut, clock::ClockReading,
+    controls::admit_path, gb as payload,
 };
 use top_state::{HashCache, Scratch, StateHash};
 
@@ -223,21 +223,7 @@ impl GbPairSession {
                 label: "Game Boy controls".into(),
             }],
             focus: GbSeat::A,
-            schema: [OptionDef {
-                key: GB_AUDIO_FOCUS_KEY.into(),
-                label: "Audio focus".into(),
-                description: "Choose the seat heard through the stereo output.".into(),
-                category: None,
-                values: [("a", "Seat A"), ("b", "Seat B")]
-                    .map(|(key, label)| OptionValue {
-                        key: key.into(),
-                        label: label.into(),
-                    })
-                    .into(),
-                default: "a".into(),
-                takes_effect_on_load: false,
-                enhancement: Some(EnhancementClass::FinalPresentation),
-            }],
+            schema: [crate::settings::pair_audio_focus(GB_AUDIO_FOCUS_KEY)],
             levels: Vec::new(),
             digests: None,
             confirmed: BTreeSet::new(),
