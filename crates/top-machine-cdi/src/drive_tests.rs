@@ -610,21 +610,17 @@ fn a_read_goes_on_with_the_disc_that_is_put_in() {
 
 #[test]
 fn cdi_ready_data_typed_pause_is_unscrambled_only_for_data_commands() {
-    // The source supplies data frames up to INDEX 01, as a CHD with a
-    // stored Mode 2 pregap does. The TOC lists just the audio track.
-    let frame = PROGRAM + 16;
-    let source = changed(&disc(0x5a, 17, 1), |sector| {
-        if sector.raw.starts_with(&mode2::SYNC) {
-            mode2::scramble(&mut sector.raw);
-        }
-    });
+    // At the last frame before INDEX 01 the source reports data, as in
+    // a CHD with a stored Mode 2 pregap. The TOC lists only audio.
+    let frame = PROGRAM - 1;
+    let source = changed(&disc(0x5a, 1, 0), |sector| mode2::scramble(&mut sector.raw));
     let stored = source.sector(frame).unwrap().raw;
     let audio = CdTrack {
         start: 0,
-        index_one: frame + 1,
+        index_one: PROGRAM,
         data: false,
     };
-    let media = CdMedia::new([audio].into(), source.lead_out())
+    let media = CdMedia::try_new([audio].into(), source.lead_out())
         .unwrap()
         .with_frame_source(Arc::new(source))
         .unwrap();
