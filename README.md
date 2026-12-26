@@ -5,8 +5,12 @@
 TopEmu stands for Tower of Power Emulator, named after the “Tower of Power”
 nickname for a Mega Drive, Mega CD and 32X stacked together.
 
-TopEmu is a pre-release emulator focused on hardware accuracy. The library
-covers these systems:
+TopEmu is a pre-release emulator focused on hardware accuracy. Its rule is
+model first, fast second: speed comes from shortcuts derived from the exact
+model and checked against it, and a game never has to be named to run
+correctly. [Why TopEmu exists](docs/VISION.md) explains the reasons.
+
+The library covers these systems:
 
 | Maker | Systems |
 | --- | --- |
