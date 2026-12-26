@@ -112,3 +112,13 @@ commit recipes and expected hashes, never the generated files.
 The recorded MP3 expectations are Linux x86-64 scalar Symphonia 0.6.1 results.
 **ARM64 parity is unproven until a qualification run** using these same source
 hashes and byte/count expectations. Matching encoded files alone is insufficient.
+
+### RAR4 and RAR5
+
+`rar4.rar` and `rar5.rar` contain the two synthetic inputs from
+`cartridge(65536, mark)` in `archives.rs`. To regenerate them outside the
+workspace, enable only the `write` feature of `rars` 0.13.6 and use
+`Builder::new(version).compression_level(Some(3))` with `Rar40` and `Rar50`.
+Call `add_bytes` for `first.md` (mark 1) and `folder/second.md` (mark 2) in
+order, with no timestamp or mode, and save `to_bytes()`. Stored blocks and
+refusal cases are generated in memory by `rar.rs`.

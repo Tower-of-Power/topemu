@@ -230,7 +230,7 @@ pub fn choose_rom(
         window,
         &[sdl3::dialog::DialogFileFilter {
             name: "Games and disc playlists",
-            pattern: "bin;md;gen;smd;sms;gg;gb;gbc;cgb;sgb;gba;agb;lnx;lyx;o;sfc;smc;swc;fig;nes;unf;unif;fds;qd;cue;iso;chd;m3u;mmi;ex;huexe;zip;7z",
+            pattern: "bin;md;gen;smd;sms;gg;gb;gbc;cgb;sgb;gba;agb;lnx;lyx;o;sfc;smc;swc;fig;nes;unf;unif;fds;qd;cue;iso;chd;m3u;mmi;ex;huexe;zip;7z;rar",
         }],
         finished,
     )

@@ -40,10 +40,10 @@ fn member_limit(name: &str) -> u64 {
     }
 }
 
-/// The legacy ZIP decoders buffer their packed stream before reading a prefix.
-const MAX_LEGACY_PACKED: u64 = 2 * MAX_MEMBER;
-/// Bound 7z header decoding and the LZMA and `PPMd` dictionary/model sizes.
-const SEVEN_Z_MEMORY_KIB: usize = 128 * 1024;
+/// Bound packed RAR inputs and the legacy ZIP decoders that buffer their stream.
+const MAX_PACKED_MEMBER: u64 = 2 * MAX_MEMBER;
+/// Bound 7z header and dictionary decoding and the RAR decoder workspace.
+const DECODER_MEMORY_KIB: usize = 128 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScanMode {
@@ -56,6 +56,7 @@ enum ScanMode {
 pub enum ArchiveFormat {
     Zip,
     SevenZip,
+    Rar,
 }
 
 impl ArchiveFormat {
@@ -65,6 +66,8 @@ impl ArchiveFormat {
             Some(Self::Zip)
         } else if head.starts_with(b"7z\xbc\xaf\x27\x1c") {
             Some(Self::SevenZip)
+        } else if head.starts_with(b"Rar!\x1a\x07") {
+            Some(Self::Rar)
         } else {
             None
         }
@@ -77,6 +80,8 @@ impl ArchiveFormat {
             Some(Self::Zip)
         } else if extension.eq_ignore_ascii_case("7z") {
             Some(Self::SevenZip)
+        } else if extension.eq_ignore_ascii_case("rar") {
+            Some(Self::Rar)
         } else {
             None
         }
@@ -181,6 +186,7 @@ impl ArchiveFormat {
         match self {
             Self::Zip => visit_zip(file, selected, cancelled, &mut visitor)?,
             Self::SevenZip => visit_7z(file, selected, cancelled, &mut visitor)?,
+            Self::Rar => visit_rar(file, selected, cancelled, &mut visitor)?,
         }
         Ok(visitor.errors)
     }
@@ -743,7 +749,7 @@ fn visit_zip(
         } else if matches!(
             entry.compression(),
             CompressionMethod::Shrink | CompressionMethod::Reduce(_) | CompressionMethod::Implode
-        ) && entry.compressed_size() > MAX_LEGACY_PACKED
+        ) && entry.compressed_size() > MAX_PACKED_MEMBER
         {
             Err(archive_error(
                 "Packed size exceeds the 66 MiB legacy ZIP limit",
@@ -768,6 +774,96 @@ fn visit_zip(
 
 fn zip_open_error(error: &zip::result::ZipError) -> io::Error {
     archive_error(format!("The ZIP archive could not be opened: {error}."))
+}
+
+fn rar_open_error(error: &rars::Error) -> io::Error {
+    if matches!(
+        error.root_cause(),
+        rars::Error::NeedPassword
+            | rars::Error::FeatureDisabled {
+                feature: "encryption"
+            }
+            | rars::Error::UnsupportedEncryption { .. }
+    ) {
+        archive_error("Encrypted RAR archives are not supported.")
+    } else {
+        archive_error(format!("The RAR archive could not be opened: {error}."))
+    }
+}
+
+fn visit_rar(
+    file: File,
+    selected: Option<&MemberId>,
+    cancelled: &impl Fn() -> bool,
+    visitor: &mut Visitor<'_>,
+) -> io::Result<()> {
+    check_cancelled(cancelled)?;
+    // RAR counts the main and end headers too. Bound the total metadata
+    // before allocating names and extra records, independently of payloads.
+    let options = rars::ArchiveReadOptions::new()
+        .with_max_header_count(MAX_ARCHIVE_ENTRIES as u64 + 2)
+        .with_max_header_bytes(16 * 1024 * 1024)
+        .with_max_reader_workspace_bytes(DECODER_MEMORY_KIB as u64 * 1024)
+        .with_max_rar50_dictionary_bytes(DECODER_MEMORY_KIB as u64 * 1024)
+        .with_strict_member_sizes(true);
+    let archive = rars::ArchiveReader::read_reader_with_options(file, options)
+        .map_err(|error| rar_open_error(&error))?;
+    if archive.is_volume()
+        || archive
+            .member_refs()
+            .any(|entry| entry.is_split_before() || entry.is_split_after())
+    {
+        return Err(archive_error(
+            "Multi-volume RAR archives are not supported.",
+        ));
+    }
+    if archive.is_solid() {
+        return Err(archive_error("Solid RAR archives are not supported."));
+    }
+    if archive.has_encrypted_headers() {
+        return Err(archive_error("Encrypted RAR archives are not supported."));
+    }
+    for (index, entry) in archive.member_refs().take(MAX_ARCHIVE_ENTRIES).enumerate() {
+        check_cancelled(cancelled)?;
+        if selected.is_some_and(|wanted| wanted.index != index) {
+            continue;
+        }
+        // A lossy replacement could make a changed name match a saved ID.
+        let Ok(name) = std::str::from_utf8(entry.name_bytes()) else {
+            if selected.is_some() {
+                return Err(missing_member());
+            }
+            continue;
+        };
+        if selected.is_some_and(|wanted| wanted.name != name) {
+            return Err(missing_member());
+        }
+        if entry.is_directory() || entry.is_redirection() || !rom_member(name) {
+            continue;
+        }
+        let meta = entry.to_owned().meta;
+        let size = meta.unpacked_size;
+        let limit = member_limit(name);
+        let result = if meta.is_encrypted {
+            Err(archive_error("Encrypted RAR entries are not supported"))
+        } else if size > limit {
+            Err(oversized(name, size))
+        } else if meta.packed_size > MAX_PACKED_MEMBER {
+            Err(archive_error("Packed size exceeds the 66 MiB RAR limit"))
+        } else if size == 0 {
+            continue;
+        } else {
+            let id = MemberId::new(index, name);
+            archive
+                .open_member(index, options.with_max_member_output_bytes(limit))
+                .map_err(io::Error::other)
+                .and_then(|mut reader| (visitor.inspect)(id, size, &mut reader))
+        };
+        if visitor.record(name, result) || selected.is_some() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn visit_7z(
@@ -801,7 +897,7 @@ fn visit_7z(
         let start = archive.stream_map.block_first_file_index[block];
         let decoder = BlockDecoder::new_with_memory_limit(
             1,
-            SEVEN_Z_MEMORY_KIB,
+            DECODER_MEMORY_KIB,
             block,
             &archive,
             &password,
@@ -881,7 +977,7 @@ fn read_7z_header(
     file: &mut BufReader<File>,
     password: &Password,
 ) -> io::Result<sevenz_rust2::Archive> {
-    sevenz_rust2::Archive::read_with_memory_limit(file, password, SEVEN_Z_MEMORY_KIB).map_err(
+    sevenz_rust2::Archive::read_with_memory_limit(file, password, DECODER_MEMORY_KIB).map_err(
         |error| match &error {
             sevenz_rust2::Error::PasswordRequired => {
                 archive_error("Encrypted 7z archives are not supported.")
@@ -950,6 +1046,10 @@ fn rom_member(name: &str) -> bool {
     }
     has_rom_extension(Path::new(basename))
 }
+
+#[cfg(test)]
+#[path = "../tests/fixtures/rar.rs"]
+mod rar_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -1189,6 +1289,18 @@ mod tests {
     }
 
     #[test]
+    fn rar_bounds_headers_even_when_no_members_are_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("docs.rar");
+        let entries = vec![("readme.txt", b"".as_slice()); MAX_ARCHIVE_ENTRIES + 1];
+        fs::write(&path, rar_fixture::stored(&entries)).unwrap();
+        let error = ArchiveFormat::Rar
+            .scan_library(File::open(path).unwrap(), || false)
+            .unwrap_err();
+        assert!(error.to_string().contains("headers"), "{error}");
+    }
+
+    #[test]
     fn direct_selection_does_not_decode_a_corrupt_independent_sibling() {
         let dir = tempfile::tempdir().unwrap();
         let sibling = vec![0x55; 64 * 1024];
@@ -1197,8 +1309,13 @@ mod tests {
             ("sibling.md", sibling.as_slice()),
             ("wanted.md", wanted.as_slice()),
         ];
-        for format in [ArchiveFormat::Zip, ArchiveFormat::SevenZip] {
+        for format in [
+            ArchiveFormat::Zip,
+            ArchiveFormat::SevenZip,
+            ArchiveFormat::Rar,
+        ] {
             let mut bytes = match format {
+                ArchiveFormat::Rar => rar_fixture::stored(&members),
                 ArchiveFormat::Zip => {
                     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
                     for (name, data) in members {

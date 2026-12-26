@@ -3180,7 +3180,7 @@ mod tests {
 
     #[test]
     fn declared_claims_table_is_sound() {
-        let generic = ["bin", "rom", "img", "iso", "cue", "chd", "zip", "7z"];
+        let generic = ["bin", "rom", "img", "iso", "cue", "chd", "zip", "7z", "rar"];
         let mut unique = alloc::vec::Vec::<(&str, Family)>::new();
         let mut shared = alloc::vec::Vec::<(&str, Family)>::new();
         let mut marks = alloc::vec::Vec::<(Family, top_families::Mark)>::new();
