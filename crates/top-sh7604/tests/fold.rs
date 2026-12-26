@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-use top_bus::{
-    Access, AsyncIn, Bus, Cycle, CycleReq, CycleStatus, Finish, Limit, Master, SampleAt, Timing,
-};
+use top_bus::{Access, AsyncIn, Bus, Cycle, CycleStatus, Finish, Limit, Master, SampleAt, Timing};
 use top_sh7604::{
-    Config, Inputs, Sh7604,
+    Config, Inputs, ProcessorRequest, ProcessorTime, Sh7604,
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{Pod, Put, Stateful, scalar_hash};
-use top_time::{DomainId, Time};
 struct Bytes(Vec<u8>);
 impl Put for Bytes {
     fn put(&mut self, data: &[u8]) {
@@ -59,14 +56,14 @@ const REGS: Registers = Registers {
     macl: 0,
 };
 const INPUTS: Inputs = Inputs {
-    external_break: false,
+    external_break: Inputs::BREAK_LOW,
     reset: AsyncIn {
         level: 0,
         edge_id: 0,
         since: 0,
         released: None,
     },
-    nmi: true,
+    nmi: Inputs::NMI_HIGH,
     irl: top_bus::Received {
         level: 15,
         since: 0,
@@ -77,7 +74,7 @@ const INPUTS: Inputs = Inputs {
 struct Ram {
     bytes: [u8; 1024],
     defer: bool,
-    pending: Option<CycleReq>,
+    pending: Option<ProcessorRequest>,
     cycles: usize,
 }
 impl Ram {
@@ -95,7 +92,7 @@ impl Ram {
         }
         bus
     }
-    fn commit(&mut self, r: CycleReq) -> Cycle {
+    fn commit(&mut self, r: ProcessorRequest) -> Cycle {
         let mut data = 0;
         let val = r.data.to_be_bytes();
         let len = r.size as usize;
@@ -117,7 +114,7 @@ impl Ram {
         }
     }
 }
-impl Bus for Ram {
+impl Bus<ProcessorTime> for Ram {
     fn until(&self) -> u64 {
         u64::MAX
     }
@@ -132,7 +129,7 @@ impl Bus for Ram {
     fn granted(&self, _: u8, seq: u32) -> bool {
         self.pending.is_some_and(|r| r.seq == seq)
     }
-    fn cycle(&mut self, r: &CycleReq) -> Access {
+    fn cycle(&mut self, r: &ProcessorRequest) -> Access {
         if self.defer {
             assert!(self.pending.replace(*r).is_none());
             Access::Granted(Timing {
@@ -171,9 +168,9 @@ fn step(cpu: &mut Sh7604, bus: &mut Ram, steps: u32) {
         },
     );
 }
-// The copy keeps the source's hypotheses and request domain.
+// The copy keeps the source's hypotheses.
 fn copy_chip(cpu: &Sh7604) -> Sh7604 {
-    let mut copy = Sh7604::new_in_domain(*cpu.config(), [0; 4], REGS, cpu.domain());
+    let mut copy = Sh7604::new(*cpu.config(), [0; 4], REGS);
     let mut image = *cpu.state();
     cpu.save_scalars(&mut image);
     let mut wire = Bytes(Vec::new());
@@ -189,16 +186,16 @@ fn copy_chip(cpu: &Sh7604) -> Sh7604 {
 }
 
 #[test]
-fn arcade_reset_fill_and_timer_match_md_at_each_cut() {
+fn local_reset_fill_and_timer_match_after_each_restore() {
     for io_bus_wait in [false, true] {
         let config = Config {
             io_bus_wait,
             frt_access_clocks: [3, 5, 9, 12],
             ..CONFIG
         };
-        let mut md = Sh7604::new(config, [0; 4], REGS);
-        let mut arcade = Sh7604::new_in_domain(config, [0; 4], REGS, DomainId::Arcade);
-        for cpu in [&mut md, &mut arcade] {
+        let mut continuous = Sh7604::new(config, [0; 4], REGS);
+        let mut reloaded = Sh7604::new(config, [0; 4], REGS);
+        for cpu in [&mut continuous, &mut reloaded] {
             cpu.set_fast_paths(false);
             let mut s = *cpu.state();
             s.cache.configure(1);
@@ -217,35 +214,31 @@ fn arcade_reset_fill_and_timer_match_md_at_each_cut() {
             until: 1024,
         };
         for _ in 0..128 {
-            let stop = md.run(&mut original, &INPUTS, limit);
-            assert_eq!(arcade.run(&mut resumed, &INPUTS, limit), stop);
-            assert_eq!(md.now(), arcade.now());
+            let stop = continuous.run(&mut original, &INPUTS, limit);
+            assert_eq!(reloaded.run(&mut resumed, &INPUTS, limit), stop);
+            assert_eq!(continuous.now(), reloaded.now());
             assert_eq!(original.probes, resumed.probes);
-            assert_eq!(md.dormant_deadline(), arcade.dormant_deadline());
-            assert_eq!(md.cache_data(), arcade.cache_data());
-            let expected = original.ram.pending.map(|mut req| {
-                assert_eq!(req.request, Time::md(req.request.edge));
-                req.request = Time::arcade(req.request.edge);
-                req
-            });
+            assert_eq!(continuous.dormant_deadline(), reloaded.dormant_deadline());
+            assert_eq!(continuous.cache_data(), reloaded.cache_data());
+            let expected = original.ram.pending;
             assert_eq!(resumed.ram.pending, expected);
             if let Some(req) = expected {
-                if let Some(beat) = arcade.state().fill_beat() {
+                if let Some(beat) = reloaded.state().fill_beat() {
                     beats.push((req.addr, beat));
                 }
                 if req.addr == 0xffff_fe10 {
                     timer.push(req.kind);
                 }
-                assert!(md.validate_attachments(arcade.state()).is_err());
-                arcade = copy_chip(&arcade);
-                arcade.set_fast_paths(false);
+                assert_eq!(reloaded.state().pending_transfers()[0].unwrap().req, req);
+                reloaded = copy_chip(&reloaded);
+                reloaded.set_fast_paths(false);
             }
             if stop == top_bus::Stop::Dormant {
                 break;
             }
         }
-        assert_eq!(md.retired(), 3);
-        assert_eq!(arcade.state().regs.r[3], 9);
+        assert_eq!(continuous.retired(), 3);
+        assert_eq!(reloaded.state().regs.r[3], 9);
         assert_eq!(&beats[..4], &[(4, 0), (8, 1), (12, 2), (0, 3)]);
         assert_eq!(&beats[4..8], &[(132, 0), (136, 1), (140, 2), (128, 3)]);
         if io_bus_wait {
@@ -256,20 +249,20 @@ fn arcade_reset_fill_and_timer_match_md_at_each_cut() {
         } else {
             assert!(timer.is_empty());
         }
-        md.frt_capture(false, 1024);
-        arcade.frt_capture(false, 1024);
-        for cpu in [&md, &arcade] {
+        continuous.frt_capture(false, 1024);
+        reloaded.frt_capture(false, 1024);
+        for cpu in [&continuous, &reloaded] {
             assert_eq!(cpu.state().peripherals.frt_count_capture(), (18, 18));
         }
     }
 }
 
 #[test]
-fn arcade_dma_preserves_grants_and_tags_the_next_beat_after_restore() {
+fn dma_preserves_grants_and_local_time_of_the_next_beat_after_restore() {
     // Load SAR0, DAR0, TCR0, CHCR0 and DMAOR, then sleep until a pin edge.
     let mut bus = Ram::program(&[0x2122, 0x2342, 0x2562, 0x2782, 0x2962, 0x001b], false);
     bus.bytes[256..260].copy_from_slice(&0x1357_9bdf_u32.to_be_bytes());
-    let mut cpu = Sh7604::new_in_domain(CONFIG, [0; 4], REGS, DomainId::Arcade);
+    let mut cpu = Sh7604::new(CONFIG, [0; 4], REGS);
     cpu.set_fast_paths(false);
     let mut s = *cpu.state();
     s.regs.r[1..=9].copy_from_slice(&[
@@ -294,15 +287,13 @@ fn arcade_dma_preserves_grants_and_tags_the_next_beat_after_restore() {
     assert_eq!(cpu.next_dma_start(0), Some(2069));
     limit.steps = 1;
     limit.until = 2076;
-    let md = chip(false);
     for (addr, edge) in [(256, 2076), (512, 2090)] {
         cpu.run_dma_at(&mut bus, 2, limit, 2076);
         assert_eq!(bus.pending, None);
         limit.until = edge + 1;
         cpu.run_dma_at(&mut bus, 2, limit, 2076);
         let req = bus.pending.unwrap();
-        assert_eq!((req.addr, req.request), (addr, Time::arcade(edge)));
-        assert!(md.validate_attachments(cpu.state()).is_err());
+        assert_eq!((req.addr, req.request), (addr, ProcessorTime { edge }));
         cpu = copy_chip(&cpu);
         let pending = cpu.state().pending_transfers()[1].unwrap();
         assert!(pending.granted);
@@ -407,6 +398,7 @@ fn fast_paths_match_at_random_cuts() {
         let mut copy = copy_chip(&cpu);
         copy.set_fast_paths(false);
         let mut peer = bus.clone();
+        let mut nmi = INPUTS.nmi;
         for cut in 0..32 {
             if cut % 8 == 7 {
                 copy = copy_chip(&copy);
@@ -416,8 +408,14 @@ fn fast_paths_match_at_random_cuts() {
                 core.frt_capture(cut & 1 == 0, core.now());
                 core.serial_receive_bit(x.rotate_right(cut) & 1 != 0);
             }
+            let high = seed & 4 == 0 || cut % 9 != 0;
+            if nmi.level != u8::from(high) {
+                nmi.level = u8::from(high);
+                nmi.since = cpu.now();
+                nmi.edge_id += u64::from(high == cpu.nmi_rising());
+            }
             let inputs = Inputs {
-                nmi: seed & 4 == 0 || cut % 9 != 0,
+                nmi,
                 irl: top_bus::Received {
                     level: if seed & 8 == 0 {
                         15
@@ -728,6 +726,7 @@ fn fast_paths_match_on_legal_programs() {
         copy.set_fast_paths(false);
         let mut peer = bus.clone();
         let mut irl = INPUTS.irl;
+        let mut nmi = INPUTS.nmi;
         for cut in 0..32 {
             if cut % 8 == 7 {
                 copy = copy_chip(&copy);
@@ -758,11 +757,13 @@ fn fast_paths_match_on_legal_programs() {
                     edge_id: cut.into(),
                 };
             }
-            let inputs = Inputs {
-                nmi: seed & 4 == 0 || cut % 9 != 0,
-                irl,
-                ..INPUTS
-            };
+            let high = seed & 4 == 0 || cut % 9 != 0;
+            if nmi.level != u8::from(high) {
+                nmi.level = u8::from(high);
+                nmi.since = cpu.now();
+                nmi.edge_id += u64::from(high == cpu.nmi_rising());
+            }
+            let inputs = Inputs { nmi, irl, ..INPUTS };
             let limit = Limit {
                 until: u64::MAX,
                 steps: 1 + x.rotate_right(cut) % if long { 400 } else { 32 },
@@ -1147,7 +1148,11 @@ fn spec_derived_reset_revokes_grant_then_reads_manual_vector_pair() {
     step(&mut cpu, &mut bus, 1);
     assert!(bus.pending.is_some());
     let mut pins = INPUTS;
-    pins.nmi = false;
+    pins.nmi = top_bus::Received {
+        level: 0,
+        since: 0,
+        edge_id: 1,
+    };
     pins.reset = AsyncIn {
         edge_id: 1,
         level: 1,
@@ -1600,7 +1605,7 @@ impl ProbedRam {
         found
     }
 }
-impl Bus for ProbedRam {
+impl Bus<ProcessorTime> for ProbedRam {
     const OBSERVED: bool = true;
     fn until(&self) -> u64 {
         self.ram.until()
@@ -1617,7 +1622,7 @@ impl Bus for ProbedRam {
     fn granted(&self, master: u8, seq: u32) -> bool {
         self.ram.granted(master, seq)
     }
-    fn cycle(&mut self, r: &CycleReq) -> Access {
+    fn cycle(&mut self, r: &ProcessorRequest) -> Access {
         self.ram.cycle(r)
     }
     fn finish(&mut self, master: u8, seq: u32) -> Finish {
@@ -1626,6 +1631,133 @@ impl Bus for ProbedRam {
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
         self.probes.push(*event);
     }
+}
+
+#[test]
+fn a_released_edge_survives_reload_and_the_next_edge_precedes_the_first_grant() {
+    use top_bus::InputKind::Interrupt;
+    for (nmi, vector) in [(true, 11), (false, 12)] {
+        let mut ram = Ram::program(&[0x001b, 0x0009, 0xaffe, 0x0009], true);
+        ram.bytes[vector * 4..vector * 4 + 4].copy_from_slice(&132_u32.to_be_bytes());
+        let mut bus = ProbedRam::new(ram, 0);
+        let mut cpu = chip_with(
+            Config {
+                external_break: true,
+                ..CONFIG
+            },
+            false,
+        );
+        let limit = Limit {
+            until: u64::MAX,
+            steps: 1,
+        };
+        for _ in 0..64 {
+            cpu.run(&mut bus, &INPUTS, limit);
+        }
+        let mut pins = INPUTS;
+        // Both pulses have already returned to idle at the sample. Stop
+        // after each decision, before the first bus grant of its response.
+        for edge_id in 1..=2 {
+            let pin = if nmi {
+                &mut pins.nmi
+            } else {
+                &mut pins.external_break
+            };
+            pin.edge_id = edge_id;
+            pin.since = cpu.now();
+            for _ in 0..64 {
+                cpu.run(&mut bus, &pins, limit);
+                if cpu.last_interrupt().is_some() {
+                    break;
+                }
+            }
+            assert!(cpu.last_interrupt().is_some());
+            assert!(bus.ram.pending.is_none());
+            cpu = copy_chip(&cpu);
+        }
+        for _ in 0..128 {
+            cpu.run(&mut bus, &pins, limit);
+        }
+        let accepted = bus
+            .accepts()
+            .into_iter()
+            .filter(|a| a.0 == Interrupt)
+            .count();
+        assert_eq!(accepted, 2);
+        assert!((132..=138).contains(&cpu.state().regs.pc));
+    }
+}
+
+#[test]
+fn nmi_leaves_a_simultaneous_pin_break_pending_across_reload() {
+    let mut ram = Ram::program(&[0x001b, 0x0009, 0xaffe, 0x0009], true);
+    for vector in [11, 12] {
+        ram.bytes[vector * 4..vector * 4 + 4].copy_from_slice(&132_u32.to_be_bytes());
+    }
+    let mut cpu = chip_with(
+        Config {
+            external_break: true,
+            ..CONFIG
+        },
+        false,
+    );
+    step(&mut cpu, &mut ram, 64);
+    let mut pins = INPUTS;
+    pins.nmi.edge_id = 1;
+    pins.nmi.since = cpu.now();
+    cpu.observe_pins_at(&pins, cpu.now());
+    // Break becomes pending exactly when the sleeping CPU can take NMI.
+    let due = cpu.now() + 14;
+    cpu.skip_to(due);
+    pins.external_break.edge_id = 1;
+    pins.external_break.since = due;
+    let limit = Limit {
+        until: u64::MAX,
+        steps: 1,
+    };
+    cpu.run(&mut ram, &pins, limit);
+    assert_eq!(cpu.last_interrupt(), Some(due));
+    cpu = copy_chip(&cpu);
+    let mut vectors = Vec::new();
+    for _ in 0..128 {
+        cpu.run(&mut ram, &pins, limit);
+        if let Some(req) = ram.pending.filter(|r| r.addr < 128) {
+            vectors.push(req.addr);
+        }
+    }
+    assert_eq!(vectors, [11 * 4, 12 * 4]);
+}
+
+#[test]
+fn reset_consumes_received_nmi_and_break_identities() {
+    let mut bus = ProbedRam::new(Ram::program(&[0x001b], false), 0);
+    let mut cpu = chip_with(
+        Config {
+            external_break: true,
+            ..CONFIG
+        },
+        false,
+    );
+    let mut pins = INPUTS;
+    pins.reset = AsyncIn {
+        edge_id: 1,
+        level: 1,
+        since: 0,
+        released: None,
+    };
+    pins.nmi.edge_id = 1;
+    pins.external_break.edge_id = 2;
+    let limit = Limit {
+        until: u64::MAX,
+        steps: 64,
+    };
+    cpu.run(&mut bus, &pins, limit);
+    pins.reset.level = 0;
+    pins.reset.released = Some(140);
+    cpu = copy_chip(&cpu);
+    assert_eq!(cpu.run(&mut bus, &pins, limit), top_bus::Stop::Dormant);
+    assert_eq!(cpu.last_interrupt(), None);
+    assert_eq!(cpu.state().nmi_seen(), 1);
 }
 
 #[test]
@@ -1782,7 +1914,11 @@ fn a_standby_wake_is_probed_after_the_oscillator_settles() {
     cpu.run(&mut bus, &INPUTS, limit(64));
     assert_eq!(bus.accepts().len(), 1);
     let pins = Inputs {
-        nmi: false,
+        nmi: top_bus::Received {
+            level: 0,
+            since: cpu.now(),
+            edge_id: 1,
+        },
         ..INPUTS
     };
     for _ in 0..16 {
@@ -1829,7 +1965,7 @@ fn reset_takes_an_intervening_grant_before_abandoning() {
         posted: bool,
         abandoned: Option<u64>,
     }
-    impl Bus for PostedBus {
+    impl Bus<ProcessorTime> for PostedBus {
         fn until(&self) -> u64 {
             u64::MAX
         }
@@ -1840,7 +1976,7 @@ fn reset_takes_an_intervening_grant_before_abandoning() {
             assert!(self.posted, "grant query on the ordinary start path");
             true
         }
-        fn cycle(&mut self, _: &CycleReq) -> Access {
+        fn cycle(&mut self, _: &ProcessorRequest) -> Access {
             if std::mem::replace(&mut self.posted, true) {
                 Access::Granted(Timing {
                     grant: 7,
@@ -2015,9 +2151,9 @@ struct StoreBus {
     ram: Ram,
     delivery: StoreDelivery,
     bound: u64,
-    request: Option<CycleReq>,
+    request: Option<ProcessorRequest>,
     stall: bool,
-    completed: Vec<CycleReq>,
+    completed: Vec<ProcessorRequest>,
     // Return the complement of written data, which no other fixture does.
     defer_fetches: bool,
     scramble_writes: bool,
@@ -2037,7 +2173,7 @@ impl StoreBus {
         }
     }
 
-    fn complete(&mut self, r: CycleReq) -> Cycle {
+    fn complete(&mut self, r: ProcessorRequest) -> Cycle {
         self.completed.push(r);
         let mut cycle = self.ram.commit(r);
         // Model write waits that are longer than the ordinary test RAM.
@@ -2052,8 +2188,8 @@ impl StoreBus {
     }
 }
 
-impl Bus for StoreBus {
-    fn cycle(&mut self, r: &CycleReq) -> Access {
+impl Bus<ProcessorTime> for StoreBus {
+    fn cycle(&mut self, r: &ProcessorRequest) -> Access {
         if !(r.kind.is_write() || self.defer_fetches && r.kind == top_bus::CycleKind::Fetch) {
             return Access::Done(self.complete(*r));
         }
@@ -2220,6 +2356,68 @@ fn warmed_register_runs_match_at_entry_and_exit() {
 }
 
 #[test]
+fn warmed_runs_observe_each_interrupt_pin_like_the_phase_loop() {
+    let mut words = [0x7001; 32];
+    words[30] = 0xafe0;
+    words[31] = 0x7101;
+    for vector in [11, 12, 71] {
+        let mut bus = Ram::program(&words, false);
+        bus.bytes[vector * 4..vector * 4 + 4].copy_from_slice(&128_u32.to_be_bytes());
+        let mut cpu = chip_with(
+            Config {
+                external_break: true,
+                ..CONFIG
+            },
+            true,
+        );
+        step(&mut cpu, &mut bus, 128);
+        let mut state = *cpu.state();
+        state.regs.sr = 0;
+        cpu.load_scalars(&state);
+        let mut reference = copy_chip(&cpu);
+        reference.set_fast_paths(false);
+        let mut peer = bus.clone();
+        step(&mut cpu, &mut bus, 2048);
+        step(&mut reference, &mut peer, 2048);
+        assert_eq!(hash(&cpu), hash(&reference));
+        assert_eq!(cpu.last_interrupt(), None);
+
+        // NMI and break have returned to idle. IRL stays asserted long
+        // enough to propagate through all five comparator stages.
+        let mut pins = INPUTS;
+        let pin = match vector {
+            11 => &mut pins.nmi,
+            12 => &mut pins.external_break,
+            _ => {
+                pins.irl.level = 0;
+                &mut pins.irl
+            }
+        };
+        pin.edge_id = 1;
+        pin.since = cpu.now();
+        for steps in [0, 1, 2, 4, 8, 16, 64, 128] {
+            let limit = Limit {
+                until: u64::MAX,
+                steps,
+            };
+            assert_eq!(
+                cpu.run(&mut bus, &pins, limit),
+                reference.run(&mut peer, &pins, limit),
+                "{vector} {steps}"
+            );
+            assert_eq!(hash(&cpu), hash(&reference), "{vector} {steps}");
+            assert_eq!(cpu.last_interrupt(), reference.last_interrupt());
+            assert_eq!(cpu.cache_data(), reference.cache_data());
+            assert_eq!(bus.bytes, peer.bytes);
+            assert_eq!(bus.pending, peer.pending);
+            assert_eq!(bus.cycles, peer.cycles);
+        }
+        assert!(cpu.last_interrupt().is_some(), "{vector}");
+        assert!((128..=192).contains(&cpu.state().regs.pc));
+    }
+}
+
+#[test]
 fn warmed_run_captures_a_reset_that_was_past_the_previous_bound() {
     let words = [0x0009, 0x0009, 0xaffc, 0x0009];
     let mut bus = StoreBus::new(Ram::program(&words, false), StoreDelivery::Inline);
@@ -2345,11 +2543,13 @@ struct EntryBus<const OBSERVED: bool, const COUNT_STEPS: bool> {
     steps: u64,
 }
 
-impl<const OBSERVED: bool, const COUNT_STEPS: bool> Bus for EntryBus<OBSERVED, COUNT_STEPS> {
+impl<const OBSERVED: bool, const COUNT_STEPS: bool> Bus<ProcessorTime>
+    for EntryBus<OBSERVED, COUNT_STEPS>
+{
     const OBSERVED: bool = OBSERVED;
     const COUNT_STEPS: bool = COUNT_STEPS;
 
-    fn cycle(&mut self, r: &CycleReq) -> Access {
+    fn cycle(&mut self, r: &ProcessorRequest) -> Access {
         self.bus.cycle(r)
     }
 

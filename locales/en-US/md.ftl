@@ -83,3 +83,26 @@ md-find-disc-found = Mega CD disc found: { $files }
 md-disc-x32-detected = This disc looks for a 32X. From now on it starts on the 32X CD.
 # Context: Notice well into a game on the Mega CD. The quoted names are library-disc-system and library-disc-use-32x-cd. Room: two lines.
 md-disc-x32-late = This disc also looks for a 32X. To play it with one, choose “Use 32X CD” as its disc system in the game details.
+
+## Mega EverDrive PRO.
+
+# Context: Game settings, disc-first 32X CD. Label for a shared battery slot.
+md-pro-battery = Shared battery (16 MiB)
+# Context: Why the battery is shared and what write protection covers.
+md-pro-battery-help = Games using the same slot share saves. Write protection blocks changes by this game.
+# Context: Game settings, heading above the virtual card folder.
+md-pro-sd = Mega EverDrive PRO virtual SD card
+# Context: Button to open the system folder picker.
+md-pro-sd-choose = Choose folder…
+# Context: Button to remove this game’s override without deleting files.
+md-pro-sd-clear = Clear folder choice
+# Context: TOP_PRO_SD is the literal name of an environment variable.
+md-pro-sd-fallback = Without a game folder, TOP_PRO_SD supplies the card if set.
+# Context: Virtual card limits and saved state compatibility.
+md-pro-sd-help = Choose a folder with up to 64 files totaling 16 MiB or less. Saved states require the same file names and contents.
+# Context: Dialog title above the path and technical error.
+md-pro-sd-error = Could not set the virtual SD folder
+# Context: Saved state refused. $slot is the saved state slot number.
+md-pro-state-mismatch = Slot { $slot } needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents, check the folder in Game settings and restart the game.
+# Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
+md-pro-slot-invalid = Invalid battery slot. Choose a slot from 1 to 9.

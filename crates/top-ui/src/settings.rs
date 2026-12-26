@@ -246,6 +246,7 @@ pub struct CartridgePage {
     pub mdplus: Option<(String, String)>,
     pub pcb: Option<PcbPage>,
     pub x32cd_pro: Option<bool>,
+    pub pro: Option<ProPage>,
     pub sms_family: bool,
     /// An Atari 2600 cartridge: the choice is a bank-switching scheme.
     pub a2600_scheme: bool,
@@ -268,6 +269,30 @@ pub struct CartridgePage {
     pub in_use: String,
     /// `in_use` is a refusal, drawn in the warning colour.
     pub problem: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProPage {
+    /// Only a disc-first launch has a shared battery.
+    pub battery: Option<ProBatteryPage>,
+    pub folder: Option<String>,
+    pub inherited: bool,
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProBatteryPage {
+    /// An invalid saved slot needs an explicit replacement.
+    pub slot: Option<u8>,
+    pub protected: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProEdit {
+    Slot(u8),
+    Protect(bool),
+    Browse,
+    Clear,
 }
 
 #[derive(Clone, Debug)]
@@ -408,6 +433,10 @@ pub enum SettingsEdit {
     CartridgeBoard {
         game: String,
         choice: String,
+    },
+    Pro {
+        game: String,
+        edit: ProEdit,
     },
     PcbSelection {
         game: String,
@@ -1645,6 +1674,9 @@ impl OpenSettings {
             } else {
                 cartridge_page(ui, page, game, edits, changes);
             }
+            if let Some(pro) = &page.pro {
+                pro_section(ui, pro, game, edits);
+            }
         }
     }
 
@@ -2860,6 +2892,76 @@ fn disc_cartridge_section(
     if let Some(pcb) = &page.pcb {
         pcb_section(ui, pcb, game, edits);
     }
+}
+
+fn pro_section(ui: &mut Ui, pro: &ProPage, game: &str, edits: &mut Vec<SettingsEdit>) {
+    let mut send = |edit| {
+        edits.push(SettingsEdit::Pro {
+            game: game.to_owned(),
+            edit,
+        });
+    };
+    ui.separator();
+    if let Some(ProBatteryPage {
+        slot,
+        mut protected,
+    }) = pro.battery
+    {
+        let label = ui.label(RichText::new(t!("md-pro-battery")).strong());
+        let mut selected = slot;
+        let picker = egui::ComboBox::from_id_salt(("pro battery", game))
+            .selected_text(slot.map_or_else(
+                || t!("md-pro-slot-invalid"),
+                |number| t!("settings-pcb-battery", number = number),
+            ))
+            .show_ui(ui, |ui| {
+                for n in 1..=9 {
+                    ui.selectable_value(
+                        &mut selected,
+                        Some(n),
+                        t!("settings-pcb-battery", number = n),
+                    );
+                }
+            });
+        focus_ring(ui, &picker.response.labelled_by(label.id));
+        if selected != slot
+            && let Some(number) = selected
+        {
+            send(ProEdit::Slot(number));
+        }
+        let protect = ui.checkbox(&mut protected, t!("settings-pcb-write-protect"));
+        focus_ring(ui, &protect);
+        if protect.changed() {
+            send(ProEdit::Protect(protected));
+        }
+        ui.label(text::help(t!("md-pro-battery-help")));
+    }
+    ui.label(RichText::new(t!("md-pro-sd")).strong());
+    if let Some(folder) = &pro.folder {
+        ui.label(folder);
+    }
+    if pro.inherited {
+        ui.label(text::help(t!("md-pro-sd-fallback")));
+    }
+    ui.horizontal_wrapped(|ui| {
+        let choose = ui.button(t!("md-pro-sd-choose"));
+        focus_ring(ui, &choose);
+        if choose.clicked() {
+            send(ProEdit::Browse);
+        }
+        if !pro.inherited {
+            let clear = ui.button(t!("md-pro-sd-clear"));
+            focus_ring(ui, &clear);
+            if clear.clicked() {
+                send(ProEdit::Clear);
+            }
+        }
+    });
+    if let Some(problem) = &pro.problem {
+        ui.colored_label(ui.visuals().warn_fg_color, problem);
+    }
+    ui.label(text::help(t!("md-pro-sd-help")));
+    ui.label(RichText::new(ApplyTiming::NextStart.sentence()).weak());
 }
 
 fn pcb_section(ui: &mut Ui, pcb: &PcbPage, game: &str, edits: &mut Vec<SettingsEdit>) {

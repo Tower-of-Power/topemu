@@ -62,6 +62,7 @@
 //! * `crates/top-platform-sdl/src/events.rs` (`SdlPlatform::translate`).
 //! * `sdl3` 0.23.0 `gamepad::{Button, Axis, GamepadType}`.
 use sdl3::gamepad::{Axis, Button, GamepadType};
+use std::time::Duration;
 use top_ui::{PadAction, PadActionEvent, PadDeviceId, PadGlyphSet};
 
 /// The chord's second button must come within this of the first.
@@ -107,6 +108,7 @@ pub(crate) struct GuestButton {
     pub device: PadDeviceId,
     pub button: Button,
     pub pressed: bool,
+    pub dequeued: Option<Duration>,
 }
 
 /// What one router call produced, in order.
@@ -122,11 +124,13 @@ enum Chord {
     First {
         button: Button,
         at: u64,
+        dequeued: Option<Duration>,
     },
     Both {
         first: Button,
         second: Button,
         at: u64,
+        dequeued: [Option<Duration>; 2],
     },
 }
 
@@ -154,6 +158,9 @@ struct GuideHold {
 #[derive(Clone, Copy)]
 struct Ctx {
     now: u64,
+    /// Host clock of the original SDL transition, independent of the
+    /// router's millisecond deadlines.
+    dequeued: Option<Duration>,
     device: PadDeviceId,
     glyphs: PadGlyphSet,
     ui_active: bool,
@@ -400,6 +407,7 @@ impl Pad {
                     device: ctx.device,
                     button,
                     pressed,
+                    dequeued: ctx.dequeued,
                 });
             }
         } else if remove(&mut self.guest_held, &button) {
@@ -407,6 +415,7 @@ impl Pad {
                 device: ctx.device,
                 button,
                 pressed,
+                dequeued: ctx.dequeued,
             });
         }
     }
@@ -415,10 +424,18 @@ impl Pad {
     fn flush_chord(&mut self, ctx: Ctx, out: &mut RouterOutput) {
         match std::mem::replace(&mut self.pending, Chord::Idle) {
             Chord::Idle => {}
-            Chord::First { button, .. } => self.deliver(ctx, button, true, out),
-            Chord::Both { first, second, .. } => {
-                self.deliver(ctx, first, true, out);
-                self.deliver(ctx, second, true, out);
+            Chord::First {
+                button, dequeued, ..
+            } => self.deliver(Ctx { dequeued, ..ctx }, button, true, out),
+            Chord::Both {
+                first,
+                second,
+                dequeued,
+                ..
+            } => {
+                for (button, dequeued) in [first, second].into_iter().zip(dequeued) {
+                    self.deliver(Ctx { dequeued, ..ctx }, button, true, out);
+                }
             }
         }
     }
@@ -439,15 +456,22 @@ impl Pad {
                 self.pending = Chord::First {
                     button,
                     at: ctx.now,
+                    dequeued: ctx.dequeued,
                 };
             }
-            (Chord::First { button: first, at }, true)
-                if ctx.now.saturating_sub(at) <= CHORD_WINDOW_MS =>
-            {
+            (
+                Chord::First {
+                    button: first,
+                    at,
+                    dequeued,
+                },
+                true,
+            ) if ctx.now.saturating_sub(at) <= CHORD_WINDOW_MS => {
                 self.pending = Chord::Both {
                     first,
                     second: button,
                     at: ctx.now,
+                    dequeued: [dequeued, ctx.dequeued],
                 };
             }
             (Chord::First { .. }, true) => {
@@ -455,6 +479,7 @@ impl Pad {
                 self.pending = Chord::First {
                     button,
                     at: ctx.now,
+                    dequeued: ctx.dequeued,
                 };
             }
             (Chord::First { .. } | Chord::Both { .. }, false) => {
@@ -473,6 +498,7 @@ impl Pad {
                 device: ctx.device,
                 button,
                 pressed: false,
+                dequeued: None,
             });
         }
         let mut released: Vec<PadAction> = Vec::new();
@@ -587,6 +613,7 @@ impl PadRouter {
         let ui_active = self.ui_active;
         for (&device, pad) in &mut self.pads {
             let ctx = Ctx {
+                dequeued: None,
                 now: 0,
                 device,
                 glyphs: owner.unwrap_or(pad.glyphs),
@@ -598,6 +625,7 @@ impl PadRouter {
 
     fn ctx(&self, now: u64, device: PadDeviceId, fallback: PadGlyphSet) -> Ctx {
         Ctx {
+            dequeued: None,
             now,
             device,
             glyphs: self.owner_glyphs().unwrap_or(fallback),
@@ -612,6 +640,7 @@ impl PadRouter {
         device: PadDeviceId,
         button: Button,
         pressed: bool,
+        dequeued: Option<Duration>,
         out: &mut RouterOutput,
     ) {
         let Some(pad) = self.pads.get_mut(&device) else {
@@ -631,7 +660,10 @@ impl PadRouter {
                 self.opened_by = Some(device);
             }
         }
-        let ctx = self.ctx(now, device, fallback);
+        let ctx = Ctx {
+            dequeued,
+            ..self.ctx(now, device, fallback)
+        };
         let Some(pad) = self.pads.get_mut(&device) else {
             return;
         };
@@ -742,6 +774,7 @@ impl PadRouter {
         let mut opened = None;
         for (&device, pad) in &mut self.pads {
             let ctx = Ctx {
+                dequeued: None,
                 now,
                 device,
                 glyphs: owner.unwrap_or(pad.glyphs),
@@ -751,7 +784,9 @@ impl PadRouter {
                 Chord::First { at, .. } if now.saturating_sub(at) >= CHORD_WINDOW_MS => {
                     pad.flush_chord(ctx, out);
                 }
-                Chord::Both { first, second, at } if now.saturating_sub(at) >= CHORD_HOLD_MS => {
+                Chord::Both {
+                    first, second, at, ..
+                } if now.saturating_sub(at) >= CHORD_HOLD_MS => {
                     pad.pending = Chord::Idle;
                     pad.swallow.push(first);
                     pad.swallow.push(second);
@@ -783,6 +818,7 @@ impl PadRouter {
         let owner = self.owner_glyphs();
         for (&device, pad) in &mut self.pads {
             let ctx = Ctx {
+                dequeued: None,
                 now,
                 device,
                 glyphs: owner.unwrap_or(pad.glyphs),
@@ -865,13 +901,13 @@ mod tests {
 
     fn press(r: &mut PadRouter, now: u64, device: PadDeviceId, button: Button) -> RouterOutput {
         let mut out = RouterOutput::default();
-        r.button(now, device, button, true, &mut out);
+        r.button(now, device, button, true, None, &mut out);
         out
     }
 
     fn release(r: &mut PadRouter, now: u64, device: PadDeviceId, button: Button) -> RouterOutput {
         let mut out = RouterOutput::default();
-        r.button(now, device, button, false, &mut out);
+        r.button(now, device, button, false, None, &mut out);
         out
     }
 
@@ -898,6 +934,7 @@ mod tests {
             device,
             button,
             pressed,
+            dequeued: None,
         }
     }
 
@@ -950,6 +987,21 @@ mod tests {
         // The next Start is an ordinary one again.
         press(&mut r, 1000, P1, Button::Start);
         assert_eq!(tick(&mut r, 1150).guest, [guest(P1, Button::Start, true)]);
+    }
+
+    #[test]
+    fn latency_keeps_the_original_dequeue_through_chord_resolution() {
+        let mut r = router(false);
+        let mut out = RouterOutput::default();
+        let press = Some(Duration::from_millis(10));
+        let release = Some(Duration::from_millis(60));
+        r.button(0, P1, Button::Start, true, press, &mut out);
+        assert!(out.guest.is_empty());
+        r.button(50, P1, Button::Start, false, release, &mut out);
+        assert_eq!(out.guest[0].dequeued, press);
+        assert_eq!(out.guest[1].dequeued, release);
+        r.button(100, P1, Button::Back, true, release, &mut out);
+        assert_eq!(tick(&mut r, 250).guest[0].dequeued, release);
     }
 
     #[test]

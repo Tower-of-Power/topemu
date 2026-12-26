@@ -4,13 +4,12 @@
 #![allow(deprecated)] // Apple's desktop OpenGL API is deprecated as a whole.
 
 use libloading::Library;
-use objc2::{AnyThread, MainThreadMarker, rc::Retained};
+use objc2::{AnyThread, MainThreadMarker, Message, rc::Retained};
 use objc2_app_kit::{NSOpenGLContext, NSView, NSWindow};
 use objc2_open_gl::{
     CGLChoosePixelFormat, CGLContextObj, CGLContextParameter, CGLCreateContext, CGLError,
-    CGLFlushDrawable, CGLGetCurrentContext, CGLGetParameter, CGLOpenGLProfile,
-    CGLPixelFormatAttribute as Attr, CGLReleaseContext, CGLReleasePixelFormat,
-    CGLSetCurrentContext, CGLSetParameter,
+    CGLGetCurrentContext, CGLGetParameter, CGLOpenGLProfile, CGLPixelFormatAttribute as Attr,
+    CGLReleaseContext, CGLReleasePixelFormat, CGLSetCurrentContext, CGLSetParameter,
 };
 use sdl3::video::Window;
 use sdl3_sys::{
@@ -160,14 +159,12 @@ impl GlWindow {
             .map_or(ptr::null(), |entry| *entry)
     }
 
-    /// Show the back buffer. While a [`CocoaDrawable`] has the context on
-    /// a view, Cocoa owns the drawable and its wrapper flushes it; a bare
-    /// CGL flush is for a context nothing else owns (issue 234).
+    /// Show the back buffer through the Cocoa wrapper that owns the drawable.
+    /// Offscreen rendering has no window to flush.
     ///
     /// # Errors
-    /// The context is no longer current, or CGL could not show the back
-    /// buffer. Cocoa's flush reports nothing: [`CocoaDrawable::update`]
-    /// says beforehand whether there is a drawable to show it on.
+    /// The context is no longer current or an attached view is being
+    /// presented from outside the main thread.
     pub fn swap(&self) -> io::Result<()> {
         // SAFETY: CGL reads the calling thread's binding; self owns the
         // handle. The wrapper is alive while its pointer is here: its
@@ -179,11 +176,11 @@ impl GlWindow {
                     "the window's shader context is not current",
                 ));
             }
-            if let Some(cocoa) = self.cocoa.load(Ordering::Acquire).as_ref() {
-                cocoa.flushBuffer();
-                return Ok(());
+            if let Some(cocoa) = NonNull::new(self.cocoa.load(Ordering::Acquire)) {
+                main_thread()?;
+                cocoa.as_ref().flushBuffer();
             }
-            check(CGLFlushDrawable(self.context), "swapping the shader window")
+            Ok(())
         }
     }
 
@@ -269,6 +266,7 @@ impl GlWindow {
             .store(Retained::as_ptr(&cocoa).cast_mut(), Ordering::Release);
         Ok(CocoaDrawable {
             cocoa,
+            view: view.retain(),
             mtm,
             metal,
             flush: Arc::clone(&self.cocoa),
@@ -315,13 +313,16 @@ fn native_window(window: &Window) -> io::Result<&NSWindow> {
 /// worker's transferable CGL handle.
 pub struct CocoaDrawable {
     cocoa: Retained<NSOpenGLContext>,
+    /// Keep the attachment point even if AppKit clears the context's view.
+    view: Retained<NSView>,
     mtm: MainThreadMarker,
     metal: Option<Retained<NSView>>,
     /// Where the context's [`GlWindow`] finds `cocoa` to flush it.
     flush: Arc<AtomicPtr<NSOpenGLContext>>,
 }
 impl CocoaDrawable {
-    /// Apply changes in window size, screen or backing scale before the blit.
+    /// Apply changes in window size, screen or backing scale and return
+    /// the drawable's pixel dimensions for this frame's blit.
     /// A context that lost its drawable is given its view once more first:
     /// Cocoa can drop the drawable across a change of the window, and the
     /// view is still there (issue 234).
@@ -330,20 +331,26 @@ impl CocoaDrawable {
     /// Cocoa has no drawable for the view now. CGL can report a successful
     /// flush even when framebuffer zero is absent and nothing could be
     /// presented. The caller may ask again on a later pass.
-    pub fn update(&self) -> io::Result<()> {
+    pub fn update(&self) -> io::Result<[i32; 2]> {
         self.cocoa.update(self.mtm);
-        if self.has_drawable()? {
-            return Ok(());
-        }
-        if let Some(view) = self.cocoa.view(self.mtm) {
-            self.cocoa.setView(Some(&*view), self.mtm);
+        if !self.has_drawable()? {
+            self.cocoa.setView(Some(&self.view), self.mtm);
             self.cocoa.update(self.mtm);
+            if !self.has_drawable()? {
+                return Err(io::Error::other("the window has no OpenGL drawable"));
+            }
         }
-        if self.has_drawable()? {
-            Ok(())
+        // NSOpenGLView.h, NSOpenGLSurfaceResolution: a high-resolution
+        // surface uses the view's backing pixels. Otherwise it has one
+        // pixel per point. SDL's cached viewport can lag a Space change.
+        let bounds = self.view.bounds();
+        let size = if self.view.wantsBestResolutionOpenGLSurface() {
+            self.view.convertRectToBacking(bounds)
         } else {
-            Err(io::Error::other("the window has no OpenGL drawable"))
+            bounds
         }
+        .size;
+        Ok([size.width, size.height].map(|n| n.round() as i32))
     }
 
     fn has_drawable(&self) -> io::Result<bool> {

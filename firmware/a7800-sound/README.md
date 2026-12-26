@@ -18,17 +18,26 @@ change `replay.s`. The `replay_matches_source` test compares them when cc65
 is installed. The code has no `JMP` or `JSR`, so the bytes run at any
 address: `ts_init` is at offset 0 and `ts_frame` at offset `$1D`.
 
+## Editor export
+
+Run `top-music export song.topsong --package DIR` with an `a7800` project
+or a two-channel `a2600` song. Assemble the exported `replay.s` and
+`song.s` and link both with the host program. Pass the address of `ts_song`
+to `ts_init`. The linker resolves loop addresses. TIA-only packages set
+`TS_POKEY = 0` to skip cartridge writes. Use the exported labels for the
+entry points because offsets depend on the settings.
+
 ## Settings
 
 Define these before the file is assembled (`ca65 -D NAME=value`).
 
 | Symbol | Default | Meaning |
 |---|---|---|
-| `TS_POKEY` | `$0450` | address of the POKEY's AUDF1: `$0450`, `$0440`, `$0800` or `$4000` on 7800 cartridges, `$E800` on the 5200, `$D200` on the XEGS |
+| `TS_POKEY` | `$0450` | 0 for TIA alone, otherwise the address of POKEY AUDF1, `$0450`, `$0440`, `$0800` or `$4000` on 7800 cartridges, `$E800` on the 5200, `$D200` on the XEGS |
 | `TS_TIA` | 1 | 0 removes the TIA section, for a machine without a TIA |
 | `TS_ZP` | `$E0` | first of five zero-page bytes the routine owns |
 
-`ts_init` zeroes AUDF1 to AUDC4 and AUDCTL, zeroes the six TIA audio
+With default settings, `ts_init` zeroes AUDF1 to AUDC4 and AUDCTL, zeroes the six TIA audio
 registers and writes SKCTL = 3 so the POKEY leaves its initialization state.
 A program that uses the POKEY's keyboard, pot or serial functions must set
 SKCTL itself afterwards.

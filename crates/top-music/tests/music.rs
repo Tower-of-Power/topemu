@@ -61,7 +61,7 @@ fn replacing_a_song_preserves_permissions() {
 #[test]
 fn malformed_inputs_are_rejected() {
     for (from, to) in [
-        ("version = 1", "version = 10"),
+        ("version = 1", "version = 99"),
         ("version = 1", "version = 1\nextra = true"),
         ("engine = 1", "engine = 2"),
         ("target = \"md\"", "target = \"sms\""),

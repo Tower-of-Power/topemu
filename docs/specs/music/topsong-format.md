@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# Spec — .topsong and .topinst v9
+# Spec — .topsong and .topinst v10
 
 - Authority [ADR-0018 D6](../../adr/0018-music-editor.md#d6--three-versions)
 
@@ -9,10 +9,10 @@ Both formats use UTF-8 TOML. Four root keys are required.
 
 | Key | Value |
 |---|---|
-| `version` | Integer 9, the file schema |
+| `version` | Integer 10, the file schema |
 | `engine` | Integer 1, the playback semantics in [engine.md](engine.md) |
-| `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection, `"ngcd-v1"` for Neo Geo CD, `"neogeo-mvs-v1"` or `"neogeo-aes-v1"` for Neo Geo cartridge, `"a2600-ntsc-v1"` or `"a2600-pal-v1"` for the Atari 2600, `"ngp-v1"` for the Neo Geo Pocket, `"lynx1-v1"` / `"lynx2-v1"` for the Atari Lynx, or `"gb-dmg-v1"` / `"gb-cgb-v1"` for the Game Boy / Game Boy Color |
-| `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"`, `"sms-fm-rhythm"`, `"ngcd"`, `"neogeo"`, `"a2600"`, `"ngp"`, `"lynx"` or `"gb"` |
+| `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection, `"ngcd-v1"` for Neo Geo CD, `"neogeo-mvs-v1"` or `"neogeo-aes-v1"` for Neo Geo cartridge, `"a2600-ntsc-v1"` or `"a2600-pal-v1"` for the Atari 2600, `"a7800-ntsc-v1"` or `"a7800-pal-v1"` for the Atari 7800, `"ngp-v1"` for the Neo Geo Pocket, `"lynx1-v1"` / `"lynx2-v1"` for the Atari Lynx, or `"gb-dmg-v1"` / `"gb-cgb-v1"` for the Game Boy / Game Boy Color |
+| `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"`, `"sms-fm-rhythm"`, `"ngcd"`, `"neogeo"`, `"a2600"`, `"a7800"`, `"ngp"`, `"lynx"` or `"gb"` |
 
 The 8-bit profiles share the native board audio feed and 48 kHz grid. Use
 `sms-ntsc-v1` or `sms-pal-v1` with `sms`, `gg-ntsc-v1` with `gg`,
@@ -30,6 +30,15 @@ and the `tia` instrument kind: `waveform` is AUDC (0–15), `volume` is AUDV
 `pitch` and `noise` lanes. The `noise` lane replaces AUDC on each tick,
 with values 0–15. The compiler maps a note to the AUDF of the waveform,
 so the pitch depends on the profile clock.
+
+The Atari 7800 (`target = "a7800"`) has two `tia` columns and four
+`pokey` columns. Both kinds use the four-bit waveform, volume and macros
+above. On POKEY, waveform is the high nibble of AUDC (10 for a pure tone)
+and volume is the low nibble. Effect `20xx` in POKEY1 sets AUDCTL for the
+whole chip from the first tick of that row until the next change. The
+initial value is zero. Place joined notes on POKEY2 or POKEY4 and release
+the low channel before joining.
+
 The Neo Geo Pocket (`target = "ngp"`, `render_profile = "ngp-v1"`) models
 the stereo T6W28 PSG and the board's two 8-bit direct DACs on the
 12,288,000 Hz scheduler grid. It requires schema 6. Tone 1–3 and Noise use
@@ -84,6 +93,7 @@ Both arrays use the target's channel order.
 | SMS-FM rhythm | PSG1–3, Noise, FM1–FM6, Bass Drum, Snare, Tom, Cymbal, Hi-Hat |
 | Neo Geo CD | FM1–FM4, SSG1–SSG3, ADPCM-A1–ADPCM-A6 |
 | Atari 2600 | AUD0, AUD1 |
+| Atari 7800 | TIA0, TIA1, POKEY1, POKEY2, POKEY3, POKEY4 |
 | Neo Geo Pocket | Tone 1, Tone 2, Tone 3, Noise, DAC L, DAC R |
 | Atari Lynx | AUD0, AUD1, AUD2, AUD3 |
 | Game Boy | Pulse 1, Pulse 2, Wave, Noise |
@@ -221,7 +231,8 @@ Lynx target (`"lynx"`, `lynx1-v1` / `lynx2-v1`, `lynx` instrument kind); a
 `lynx` target under an older schema is rejected, and older projects migrate
 unchanged. Schema 9 adds the Game Boy target (`"gb"`, `gb-dmg-v1` /
 `gb-cgb-v1`, `gb` instrument kind); a `gb` target under an older schema is
-rejected, and older projects migrate unchanged. Newer schemas, engine
+rejected, and older projects migrate unchanged. Schema 10 adds `a7800`, its two
+profiles and `pokey`. Earlier schemas reject this target. Newer schemas, engine
 versions and unknown profiles are rejected.
 Saves use the current schema and keep the engine and profile unchanged.
 An engine upgrade is explicit.

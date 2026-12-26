@@ -312,17 +312,17 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xd54d_55ba_4d20_ced2,
-                0x89a2_ca1c_e6db_661e
+                0xb399_238b_10d3_9e1e
             ),
             (
                 0x59bd_f495_5a2e_436a,
                 0x783f_04b1_ee27_a7f0,
-                0xaca8_0e2f_f23e_69c0
+                0xf923_1387_ea22_406c
             ),
             (
                 0x205b_3351_ba5a_037b,
                 0xbf0c_a322_812b_9a42,
-                0xaca8_0e2f_f23e_69c0
+                0xf923_1387_ea22_406c
             ),
         ]
     );
@@ -521,12 +521,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=b4d382dffaee7147a9711c5bc5e29d3d trace=10fbc5c9c9b93da9 file=649db5dff9f735a2",
-            "mode1 Play identity=60bcbf5876a2227486e84376698a0e37 trace=unobserved file=1b4f2e837dc56604",
-            "disc Exact identity=ac2931b326a68bcc4d7c072030abb1c4 trace=37cac6b0aa9562b7 file=59b7f24f651ea85c",
-            "disc Play identity=276a94f21f5f6e3966de039ddd9c6958 trace=unobserved file=e5ca8614abe883ab",
-            "disc+pcb Exact identity=13e491e547389a98500e91b5928077df trace=37cac6b0aa9562b7 file=c422e337e72469e7",
-            "disc+pcb Play identity=211c1cdd0f15f83f3de46e9ad68eb48f trace=unobserved file=78f8059e9809890a",
+            "mode1 Exact identity=48b58d9c370f11c3842b6f519ed09365 trace=10fbc5c9c9b93da9 file=40523a3c086d345c",
+            "mode1 Play identity=57d4c72fc1e137ff7e012466877bddb6 trace=unobserved file=4b69db45dcf91f72",
+            "disc Exact identity=e9593027e54a35682880b30b3deff022 trace=37cac6b0aa9562b7 file=a6e7de956b1d442b",
+            "disc Play identity=9db5325e536d770dd00a472073e18505 trace=unobserved file=34f9058ae10267b6",
+            "disc+pcb Exact identity=5bd692774be9372f7015aa373416cfa3 trace=37cac6b0aa9562b7 file=37141240aed55a0d",
+            "disc+pcb Play identity=8a940e7af3eb8a90d0e551d4f56070a5 trace=unobserved file=6c4f9e692923766e",
         ],
     );
 }
@@ -650,9 +650,9 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             "IO   MDIO v3 0ee091a9c1746edd",
             "PSG  PSG  v2 65abc99ca622ca43",
             "VDP  VDP  v5 a8bba79859fda54a",
-            "XSH0 SH2  v7 1dc865632d15bd61",
-            "XSH1 SH2  v7 1dc865632d15bd61",
-            "XBUS XBUS v1 faa88e2b95463ef5",
+            "XSH0 SH2  v8 7a4724cc43d78a72",
+            "XSH1 SH2  v8 7a4724cc43d78a72",
+            "XBUS XBUS v2 4fdcb153f6f7243d",
             "X32  SERX v24 e97fc1db9c2259c4",
             "CSUB M68K v4 686ee6c06b079e5d",
             "MCD  MCD  v18 e636d7fac62ae76a",
@@ -1585,6 +1585,64 @@ fn nes_standalone_identity_and_file_round_trip() {
                 .nes_load_file(&bytes[..len], &mut other_tools)
                 .is_err()
         );
+        assert_eq!(other.cut(), Time::nes(0));
+    }
+}
+
+#[test]
+fn nes_mapper_148_standalone_identity_and_file_round_trip() {
+    use top_core::nes::{Nes, NesConfig, NesMemory, prelude::*};
+
+    // Legacy iNES, 32 KiB PRG and 16 KiB CHR with vertical mirroring.
+    let mut rom = vec![0; 16 + 0x8000 + 0x4000];
+    rom[..8].copy_from_slice(b"NES\x1a\x02\x02\x41\x90");
+    rom[16..24].copy_from_slice(&[
+        0xa9, 0x0f, // LDA #$0F
+        0x8d, 0x00, 0x90, // STA $9000
+        0x4c, 0x05, 0x80, // JMP $8005
+    ]);
+    rom[16 + 0x1000] = 0xff;
+    rom[16 + 0x7ffd] = 0x80;
+    rom[16 + 0x8000 + 0x2000] = 0x5a;
+    let boot = |image: &[u8]| {
+        System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), image, INSTANCE).unwrap()
+    };
+    let mut source = boot(&rom);
+    let identity = source.nes_state_identity();
+    assert_eq!(identity.1, 20);
+    assert_eq!(source.nes_debug_view().peek(NesMemory::PpuBus, 0), Some(0));
+    let cut = Time::nes(1234);
+    assert_eq!(
+        source.nes_run_until_video(&mut Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+    assert_eq!(
+        source.nes_debug_view().peek(NesMemory::PpuBus, 0),
+        Some(0x5a)
+    );
+    assert_eq!(source.nes_state_identity(), identity);
+
+    let mut tools = source.nes_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = source.nes_save_file(&mut bytes, &mut tools).unwrap();
+    bytes.truncate(len);
+    assert!(file_chunks(&bytes).contains(&(*b"NESC", 13, 0x5cd7_4390_2226_0545)));
+    let mut restored = boot(&rom);
+    restored.nes_load_file(&bytes, &mut tools).unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(
+        restored.nes_debug_view().peek(NesMemory::PpuBus, 0),
+        Some(0x5a)
+    );
+
+    // Same payload, different solder pads or mapper 79's low-address latch.
+    for (flags6, flags7) in [(0x40, 0x90), (0xf1, 0x40)] {
+        rom[6] = flags6;
+        rom[7] = flags7;
+        let mut other = boot(&rom);
+        assert_ne!(other.nes_state_identity().0, identity.0);
+        let mut other_tools = other.nes_file_tools().unwrap();
+        assert!(other.nes_load_file(&bytes, &mut other_tools).is_err());
         assert_eq!(other.cut(), Time::nes(0));
     }
 }

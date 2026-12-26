@@ -2,9 +2,9 @@
 //! Unobserved B/3 executor. Records remain the serial driver's pending actions.
 use super::{
     Access, Bus, Cycle, CycleReq, CycleStatus, Exec, Execution, Finish, Limit, Master, MemBlock,
-    NEVER, ProbeEvent, Receipt, RecordPhase, Retry, SLOTS, SampleAt, Sh2Pair, Stop, Storage,
-    Timing, Transaction, inline_sdram_offset, io, pair_timing, sdram_data, sdram_offset, storage,
-    target_timing,
+    NEVER, ProbeEvent, ProcessorRequest, ProcessorTime, Receipt, RecordPhase, Retry, SLOTS,
+    SampleAt, Sh2Pair, Stop, Storage, Timing, Transaction, board_request, inline_sdram_offset, io,
+    pair_timing, processor_request, sdram_data, sdram_offset, storage, target_timing,
 };
 use crate::x32::{S32xMachine, devices, input, map, pwm, video};
 
@@ -84,7 +84,7 @@ impl Targets<'_> {
                 false,
                 None,
             );
-            pair.cpu[slot].synchronize_external(&mut port, &req);
+            pair.cpu[slot].synchronize_external(&mut port, &processor_request(req));
             count(exec, "play.device.ready", 1);
         }
         for (hit, name) in [
@@ -217,9 +217,9 @@ impl<'a> PlayPort<'a> {
         }
     }
 }
-impl Bus for PlayPort<'_> {
+impl Bus<ProcessorTime> for PlayPort<'_> {
     const OBSERVED: bool = false;
-    fn cycle(&mut self, req: &CycleReq) -> Access {
+    fn cycle(&mut self, req: &ProcessorRequest) -> Access {
         if let Some(Receipt::Grant(key, timing)) = self.receipt
             && key == Retry::new(req, timing.grant)
         {
@@ -254,7 +254,7 @@ impl Bus for PlayPort<'_> {
             }
         }
         if self.records[slot].phase() == RecordPhase::Idle {
-            self.records[slot] = Transaction::posted(*req);
+            self.records[slot] = Transaction::posted(board_request(*req));
         }
         Access::Posted
     }
@@ -319,7 +319,7 @@ impl Sh2Pair {
             crate::profile::Hooks::scope(exec.exec.hooks(), crate::profile::Stage::XChip);
         let stop = self.cpu[chip].run(
             &mut port,
-            &self.lines[chip].inputs(),
+            &self.lines[chip],
             Limit {
                 until: bound,
                 steps: u32::MAX,
@@ -656,8 +656,7 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
         {
             Some("play.decline.abandoned")
         } else if (0..2).any(|i| {
-            self.slot.island.pair.cpu[i]
-                .external_reset_pending(&self.slot.island.pair.lines[i].inputs())
+            self.slot.island.pair.cpu[i].external_reset_pending(&self.slot.island.pair.lines[i])
         }) {
             Some("play.decline.reset")
         } else {
@@ -790,7 +789,7 @@ mod tests {
                 16,
             );
             let mut port = PlayPort::new(&mut records, &mut ram, bound, peer, 0, true, None);
-            let access = port.cycle(&req);
+            let access = port.cycle(&processor_request(req));
             assert_eq!(matches!(access, Access::Done(_)), direct);
             assert_eq!(port.direct, u64::from(direct));
             assert_eq!(port.records[0].phase() == RecordPhase::Posted, !direct);

@@ -516,7 +516,7 @@ impl History {
 use super::Desktop;
 use std::io;
 use top_runtime::{
-    Clock, Command,
+    Command,
     performance::recording::{Frame, Recorder, Row as RecordRow},
 };
 
@@ -701,11 +701,13 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         submitted_ns: Option<u64>,
         vblank_estimate_ns: Option<u64>,
     ) {
-        let returned = self.clock.now();
-        let latency = self
-            .presenter
-            .field_input
-            .take()
+        let input = self.presenter.field_input.take();
+        let Some((returned, game_frame)) = self.presenter.swap.take() else {
+            self.presenter.field_timing = None;
+            return;
+        };
+        let latency = input
+            .filter(|_| game_frame)
             .map(|input| input.latency(submitted_ns.map(Duration::from_nanos), returned));
         if let Some(latency) = &latency
             && let Some(game) = &mut self.game
@@ -714,7 +716,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         {
             log.detail(format_args!("{line}"));
         }
-        let field = self.presenter.field_timing.take();
+        let field = self.presenter.field_timing.take().filter(|_| game_frame);
         let timing = self.presenter.timing;
         if let Some(perf) = &mut self.performance {
             perf.presented(timing);
@@ -725,11 +727,11 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(game) = &self.game else {
             return;
         };
-        let now = std::time::Instant::now();
         let interval_ms = self
             .last_present
-            .replace(now)
-            .map(|prev| (now - prev).as_secs_f64() * 1000.);
+            .replace(returned)
+            .and_then(|prev| returned.checked_sub(prev))
+            .map(|interval| interval.as_secs_f64() * 1000.);
         let (fill, underruns) = game.core.runtime.audio_snapshot();
         let events = underruns.saturating_sub(self.recording_underruns);
         self.recording_underruns = underruns;

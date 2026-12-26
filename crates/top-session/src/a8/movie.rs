@@ -63,7 +63,7 @@ impl A8GuestEvent {
         }
         if matches!(
             event.kind,
-            HostEventKind::Device { .. } | HostEventKind::Gun { .. }
+            HostEventKind::Device { .. } | HostEventKind::Gun { .. } | HostEventKind::Keys { .. }
         ) && event.at != Some(Time::md(self.accepted.tick))
         {
             return Err(A8MovieError::Invalid);

@@ -55,7 +55,8 @@ pub enum Error {
     NeoGeoM1Capacity { required: usize, available: usize },
     Capacity { required: usize, available: usize },
     A2600Capacity { field: usize },
-    A2600Package,
+    A7800PackageRequired,
+    A7800Stream(a7800::Error),
     NgpRegion,
     NgpCapacity { bytes: usize },
     NgpPackage,
@@ -128,9 +129,10 @@ impl fmt::Display for Error {
                 out,
                 "field {field} exceeds the 32 KiB capacity of an Atari 2600 cartridge"
             ),
-            Self::A2600Package => out.write_str(
-                "Atari 2600 export is a standalone cartridge, so there is no separate package",
+            Self::A7800PackageRequired => out.write_str(
+                "Atari 7800 music links into a host program. Export with --package",
             ),
+            Self::A7800Stream(error) => error.fmt(out),
             Self::NgpRegion => out.write_str(
                 "Neo Geo Pocket has only the ngp-v1 profile; --region is unsupported",
             ),
@@ -190,6 +192,9 @@ pub fn export(
     }
     if song.target == crate::System::A2600 {
         return a2600::export(song, subsong, region);
+    }
+    if song.target == crate::System::A7800 {
+        return Err(Error::A7800PackageRequired);
     }
     if song.target == crate::System::Ngp {
         return ngp::export(song, subsong, region);

@@ -26,6 +26,8 @@ pub enum GuestInput {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GuestLevel {
     Console(ConsoleInput),
+    Key(crate::MatrixKey, bool),
+    Modifier(crate::KeyboardModifier, bool),
     Controller(ControllerInput),
 }
 
@@ -74,6 +76,9 @@ pub trait A8SessionExt {
 
     /// Whether the keyboard peripheral is attached.
     fn a8_keyboard_connected(&self) -> bool;
+
+    /// The matrix and KR2 switches physically held at this cut.
+    fn a8_keyboard_contacts(&self) -> (u64, u8);
 
     /// Start, Select and Option at the present cut.
     fn a8_console_contacts(&self) -> [ConsoleContact; 3];
@@ -168,6 +173,10 @@ impl A8SessionExt for System<A8> {
                             machine.publish_console();
                         }
                     }
+                    GuestLevel::Key(key, pressed) => machine.keyboard.set_key(key, pressed),
+                    GuestLevel::Modifier(modifier, pressed) => {
+                        machine.keyboard.set_modifier(modifier, pressed);
+                    }
                     GuestLevel::Controller(input) => controllers.apply(input),
                 }
             }
@@ -216,6 +225,10 @@ impl A8SessionExt for System<A8> {
 
     fn a8_keyboard_connected(&self) -> bool {
         self.machine().keyboard.connected()
+    }
+
+    fn a8_keyboard_contacts(&self) -> (u64, u8) {
+        self.machine().keyboard.contacts()
     }
 
     fn a8_console_contacts(&self) -> [ConsoleContact; 3] {

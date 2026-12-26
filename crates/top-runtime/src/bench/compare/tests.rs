@@ -96,6 +96,7 @@ fn rig(fps: u8) -> (LibretroBench, mpsc::Receiver<(u64, HostEvent)>) {
             samples: FIELD,
             fixture: TestPatternSession::new(),
             mark_audio: false,
+            pad_color: None,
             pad_events,
             clock: VirtualClock::default(),
             started: mpsc::channel().0,

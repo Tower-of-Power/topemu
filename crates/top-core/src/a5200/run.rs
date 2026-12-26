@@ -66,6 +66,7 @@ impl Composition for A5200 {
 
 impl Board for Machine {
     const COALESCE_DMA: bool = true;
+    const MEMORY_RUNS: bool = true;
     const COLOUR_TICKS: u64 = COLOUR_TICKS;
     const PCM_RATE: u32 = top_audio::a5200::RATE;
     const CPU_MASTER: u8 = SALLY;
@@ -202,6 +203,12 @@ impl Board for Machine {
 
     fn antic_select(&self, address: u16) -> Select {
         select_page(address)
+    }
+
+    #[inline]
+    fn memory_select(address: u16) -> Option<Select> {
+        let selected = select_page(address);
+        matches!(selected, Select::Dram | Select::Cart | Select::Bios).then_some(selected)
     }
 
     #[inline]
@@ -371,6 +378,11 @@ impl Board for Machine {
     fn capture_opening(&mut self, start: SlotStart, pm: Option<PmDelivery>) {
         self.probe.slot = Some(start);
         self.probe.pm = pm;
+    }
+
+    #[cfg(test)]
+    fn capture_memory_dma(&mut self) {
+        self.probe.memory_dma += 1;
     }
 
     #[cfg(test)]

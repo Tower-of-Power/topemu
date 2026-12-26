@@ -115,6 +115,8 @@ pub(crate) struct Presenter<B> {
     pub profiling: Option<Callbacks>,
     pub timing_enabled: bool,
     pub timing: top_gfx::PresentTiming,
+    /// Backend return time and whether this swap included the game picture.
+    pub swap: Option<(std::time::Duration, bool)>,
     pub field_timing: Option<top_runtime::performance::FieldTiming>,
     /// The input behind the picture about to be drawn for the first time.
     pub field_input: Option<top_runtime::performance::latency::FieldInput>,
@@ -177,6 +179,7 @@ impl<B: GfxBackend> Presenter<B> {
             profiling: None,
             timing_enabled: false,
             timing: top_gfx::PresentTiming::default(),
+            swap: None,
             field_timing: None,
             field_input: None,
             painter: Painter::default(),
@@ -220,9 +223,20 @@ impl<B: GfxBackend> Presenter<B> {
     }
 
     pub fn take(&mut self, frames: &mut FrameReceiver) -> (bool, Option<u64>) {
-        let packet = frames.take_for_present();
-        if packet.is_some() {
-            self.field_timing = frames.timing.take();
+        self.take_timed(frames, None)
+    }
+
+    pub fn take_timed(
+        &mut self,
+        frames: &mut FrameReceiver,
+        clock: Option<&dyn Clock>,
+    ) -> (bool, Option<u64>) {
+        let packet = frames.take_timed(clock);
+        if let Some((frame, _)) = &packet {
+            self.field_timing = frames
+                .timing
+                .take()
+                .filter(|_| matches!(frame, FramePacket::Software(_)));
             self.field_input = frames.input.take();
         }
         keep_packet(&mut self.picture, frames, packet)
@@ -457,7 +471,6 @@ impl<B: GfxBackend> Presenter<B> {
         game_frame: bool,
     ) -> Result<PresentFeedback, DrawError> {
         let end = self.timing_enabled.then(std::time::Instant::now);
-        let submitted_ns = clock.and_then(|clock| clock.now().as_nanos().try_into().ok());
         let _present = self.profiling.map(|h| {
             h.scope(if vsync == Vsync::On {
                 Stage::Idle
@@ -474,8 +487,10 @@ impl<B: GfxBackend> Presenter<B> {
             } else {
                 "loading_ui_present"
             });
+        let submitted_ns = clock.and_then(|clock| clock.now().as_nanos().try_into().ok());
         let presented = self.backend.end_frame(frame, PresentRequest { vsync });
-        let returned_ns = clock.and_then(|clock| u64::try_from(clock.now().as_nanos()).ok());
+        let returned = clock.map(Clock::now);
+        let returned_ns = returned.and_then(|at| u64::try_from(at.as_nanos()).ok());
         // A cadence is kept only across synchronized presentations that
         // came back, each with a time, a rate and a swap plan. Anything
         // else (the timer, a lost surface, a backend that cannot say, no
@@ -492,6 +507,7 @@ impl<B: GfxBackend> Presenter<B> {
             _ => self.refresh.reset(),
         }
         let mut feedback = presented.map_err(DrawError::Surface)?;
+        self.swap = returned.map(|at| (at, game_frame));
         if self.vblank_estimates {
             feedback.next_vblank_ns = self.vblank_estimate();
         }
@@ -1194,6 +1210,61 @@ mod native_capture_tests {
 #[cfg(test)]
 mod load_trace_tests {
     use super::*;
+    #[test]
+    fn latency_samples_the_swap_boundaries_and_marks_ui_only_redraws() {
+        use std::{cell::Cell, time::Duration};
+        struct Steps(Cell<u64>);
+        impl Clock for Steps {
+            fn now(&self) -> Duration {
+                let step = self.0.get() + 1;
+                self.0.set(step);
+                Duration::from_millis(step)
+            }
+            fn wait_until(&self, _: Duration) {
+                unreachable!()
+            }
+        }
+        let clock = Steps(Cell::new(0));
+        let mut presenter = Presenter::new(top_gfx::reference::Reference::default());
+        let mut bridge = top_ui::UiBridge::default();
+        let input = top_ui::UiInput {
+            size: [32, 32],
+            scale: 1.,
+            time: 0.,
+            focused: true,
+        };
+        let frame = FrameRef {
+            pixels: &[255; 16],
+            width: 2,
+            height: 2,
+            pitch: 8,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 1,
+                denominator: std::num::NonZeroU64::MIN,
+            },
+            field: None,
+        };
+        let rect = Some(Rect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+        });
+        for (index, source) in [Some(frame), None].into_iter().enumerate() {
+            let ui = bridge.run(input, [], |_| {});
+            let feedback = presenter
+                .draw([32, 32], rect, ui, Vsync::Off, Some(&clock), source)
+                .unwrap();
+            let start = 1 + 2 * u64::try_from(index).unwrap();
+            assert_eq!(feedback.submitted_ns, Some(start * 1_000_000));
+            assert_eq!(
+                presenter.swap.take(),
+                Some((Duration::from_millis(start + 1), source.is_some()))
+            );
+        }
+    }
+
     #[test]
     fn trace_finishes_only_after_a_game_frame_is_successfully_presented() {
         let trace = crate::load_trace::Trace::for_test();

@@ -434,6 +434,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 _ => {}
             },
+            SettingsEdit::Pro { game, edit } => self.edit_pro(game, edit),
             SettingsEdit::PcbSelection {
                 game,
                 slot,
@@ -717,6 +718,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 page.x32cd_pro = Some(pro);
                 if pro {
                     page.in_use = top_runtime::pro::LABEL.into();
+                    page.pro = Some(self.pro_page(&key));
                 } else {
                     page.pcb = Some(self.pcb_page(&path.path));
                 }
@@ -750,9 +752,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     if resolution.family == Family::MegaDrive && !launch.pbc {
                         page.mdplus = Some(mdplus_reading(mdplus, mdplus_firmware));
                     } else if resolution.family == Family::S32x
-                        && launch::pro_selected(config, &key)
+                        && (launch::pro_selected(config, &key)
+                            || launch::mode1::cartridge_model(config, &source, &key, &bytes)
+                                .is_ok_and(|model| model.is_some()))
                     {
                         page.mdplus = Some(mdplus_reading(mdplus, ""));
+                        page.pro = Some(self.pro_page(&key));
                     }
                     let pbc = launch.pbc.then(|| launch::PbcStart::new(config, &key));
                     if resolution.family != Family::MegaDrive || system.is_some() {

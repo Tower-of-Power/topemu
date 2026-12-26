@@ -268,7 +268,10 @@ impl Music {
                     0..=7,
                 );
             }
-            Instrument::Tia(tia) => tia_controls(ui, tia, &mut releases),
+            Instrument::Tia(tia) => atari_controls(ui, tia, &mut releases, "AUDV volume"),
+            Instrument::Pokey(patch) => {
+                atari_controls(ui, patch, &mut releases, "AUDC bits 3–0 volume");
+            }
             Instrument::Lynx(lynx) => lynx_controls(ui, lynx, &mut releases),
             Instrument::Gb(gb) => gb_controls(ui, gb, &mut releases),
             Instrument::Ym2413(patch) => opll_controls(ui, patch),
@@ -437,12 +440,17 @@ fn instrument_header(ui: &mut Ui, id: Id, key: &str, patch: &mut Instrument, edi
     });
 }
 
-fn tia_controls(ui: &mut Ui, tia: &mut top_music::TiaInstrument, releases: &mut Value) {
-    ui.horizontal(|ui| {
+fn atari_controls(
+    ui: &mut Ui,
+    tia: &mut top_music::TiaInstrument,
+    releases: &mut Value,
+    volume_label: &str,
+) {
+    ui.horizontal_wrapped(|ui| {
         ui.label("AUDC waveform");
-        number(ui, &mut tia.waveform, 0..=15, "TIA waveform");
-        ui.label("AUDV volume");
-        number(ui, &mut tia.volume, 0..=15, "TIA volume");
+        number(ui, &mut tia.waveform, 0..=15, "Atari waveform");
+        ui.label(volume_label);
+        number(ui, &mut tia.volume, 0..=15, "Atari volume");
     });
     lane(
         ui,

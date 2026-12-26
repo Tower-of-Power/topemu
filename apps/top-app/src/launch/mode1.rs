@@ -115,6 +115,15 @@ fn board_model(
     if let Tray::Edcd(_, model) = tray {
         return Ok(Some(*model));
     }
+    cartridge_model(config, source, key, bytes)
+}
+
+pub(crate) fn cartridge_model(
+    config: &Config,
+    source: &Source,
+    key: &str,
+    bytes: &[u8],
+) -> io::Result<Option<ProFpgaModel>> {
     if let Some(model) = edcd(config, source, key, bytes)? {
         return Ok(Some(model));
     }
@@ -465,7 +474,7 @@ pub(super) fn stage(
     media.cd = media.cd.with_imported_discs(discs, 0);
     if pro {
         let mut mount = super::prepare_pro(config, &cart_key, &source.path)
-            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+            .map_err(|error| refuse(super::pro::media_problem(&error, &source.path)))?;
         mount.fpga = model.unwrap_or_default();
         media = media.with_pro(mount, files.save.clone());
     }

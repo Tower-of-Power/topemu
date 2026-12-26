@@ -9,10 +9,10 @@ use top_core::a8::{
 };
 use top_host_api::{
     DeviceInput, DevicePath, EventError, HostEvent, HostEventKind, ResetKind, Time, a8,
-    controls::admit_device,
+    controls::admit_device, keys::admit_keys,
 };
 
-use super::{A8Operation, A8Refusal, A8Session, controls};
+use super::{A8Operation, A8Refusal, A8Session, controls, keys};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum A8EventError {
@@ -58,6 +58,9 @@ pub(super) fn check_shape(kind: &HostEventKind) -> Result<(), A8EventError> {
             Ok(())
         }
         HostEventKind::Device { path, .. } if path.is_valid() => Ok(()),
+        HostEventKind::Keys { path, down } if *path == top_host_api::DevicePath::CONSOLE => {
+            keys::KEYBOARD.check(down).map_err(A8EventError::Declared)
+        }
         HostEventKind::Gun {
             port: 0..=1,
             secondary: false,
@@ -158,7 +161,9 @@ impl A8Session {
             let at = *event.at.get_or_insert(cut);
             if !matches!(
                 event.kind,
-                HostEventKind::Device { .. } | HostEventKind::Gun { .. }
+                HostEventKind::Device { .. }
+                    | HostEventKind::Gun { .. }
+                    | HostEventKind::Keys { .. }
             ) && (at.domain != cut.domain || at.edge < cut.edge)
             {
                 return Err(A8EventError::Timestamp);
@@ -186,6 +191,7 @@ impl A8Session {
         } else {
             let mut inputs = Vec::with_capacity(events.len());
             let mut levels = Vec::new();
+            let mut held = None;
             for event in &events {
                 let at = event.at.unwrap_or(cut);
                 match event.kind {
@@ -195,6 +201,12 @@ impl A8Session {
                             .map_err(A8EventError::Declared)?;
                         controls::levels(declaration, path, input, &mut levels)
                             .map_err(A8EventError::Declared)?;
+                    }
+                    HostEventKind::Keys { path, down } => {
+                        admit_keys(self, cut, event.at, path, &down)
+                            .map_err(A8EventError::Declared)?;
+                        let before = held.replace(down).unwrap_or_else(|| keys::state(self));
+                        keys::levels(before, down, &mut levels);
                     }
                     HostEventKind::Gun {
                         port,
@@ -224,7 +236,7 @@ impl A8Session {
                     _ => return Err(A8EventError::Unsupported),
                 }
             }
-            if inputs.is_empty() && levels.is_empty() {
+            if inputs.is_empty() && levels.is_empty() && held.is_none() {
                 return Ok(());
             }
             self.system

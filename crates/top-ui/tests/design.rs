@@ -20,7 +20,6 @@ use top_host_api::{FrameRef, PixelFormat, Ratio, TapeKey};
 use top_session::MdSettings;
 use top_ui::{
     Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
-    a8_keyboard::{A8Keyboard, A8KeyboardModel},
     accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId, TreeUpdate},
     design::{self, Button, Chip, DARK, Toggle, Tone, ToolButton, space, text},
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
@@ -5947,6 +5946,7 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
         picture_problem: None,
         card_area: None,
         calibrate: true,
+        attached: None,
         typing: None,
     };
     let mut actions = Vec::new();
@@ -5996,6 +5996,7 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
         picture_problem: None,
         card_area: None,
         calibrate: true,
+        attached: None,
         typing: None,
     };
     let mut actions = Vec::new();
@@ -7189,6 +7190,7 @@ struct Panel {
     keypad: top_ui::keypad::Keypad,
     devices: [(top_host_api::DevicePath, &'static top_host_api::DeviceKeys); 1],
     actions: Vec<top_ui::keypad::KeypadAction>,
+    attached: Option<bool>,
 }
 
 impl Panel {
@@ -7204,6 +7206,7 @@ impl Panel {
             },
             keypad: top_ui::keypad::Keypad::default(),
             devices: [(top_host_api::DevicePath::port(0), keys)],
+            attached: None,
             actions: Vec::new(),
         };
         panel.keypad.open(takes_pad);
@@ -7217,6 +7220,7 @@ impl Panel {
             keypad,
             devices,
             actions,
+            attached,
         } = self;
         gallery.page(events, |ui| {
             actions.extend(keypad.show(
@@ -7229,6 +7233,7 @@ impl Panel {
                     picture_problem: None,
                     card_area: None,
                     calibrate: false,
+                    attached: *attached,
                     typing: None,
                 },
             ));
@@ -7397,6 +7402,7 @@ fn a_device_that_leaves_lets_its_keys_go() {
                 picture_problem: None,
                 card_area: None,
                 calibrate: false,
+                attached: None,
                 typing: None,
             },
         ));
@@ -7426,6 +7432,7 @@ fn the_window_offers_the_keys_of_the_chosen_device() {
         picture_problem: None,
         card_area: None,
         calibrate: false,
+        attached: None,
         typing: None,
     };
     let mut actions = Vec::new();
@@ -7497,6 +7504,7 @@ fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
                     picture_problem: problem,
                     card_area: None,
                     calibrate: false,
+                    attached: None,
                     typing: None,
                 },
             ));
@@ -7546,6 +7554,7 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
                     picture_problem: None,
                     card_area: area,
                     calibrate: false,
+                    attached: None,
                     typing: None,
                 },
             ));
@@ -7851,6 +7860,61 @@ fn jaguar_launch_refusals() {
 }
 
 #[test]
+fn xegs_controller_types_chords_until_a_pointer_takes_over_or_the_panel_closes() {
+    use top_ui::{PadAction, keypad::KeypadAction};
+
+    let keys = &top_session::a8::KEYBOARD;
+    let mut panel = Panel::new(keys, true, None);
+    panel.attached = Some(false);
+    panel.pass([pad_press(PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [KeypadAction::Attach]);
+    panel.attached = Some(true);
+    panel.pass([]);
+    let shown = panel.pass([]);
+    let buttons = caps_on_screen(&shown, keys);
+    assert_eq!(buttons.len(), caps(keys).count());
+    let space = buttons
+        .iter()
+        .find(|(name, _)| name == "Space")
+        .unwrap()
+        .1
+        .center();
+    assert!(panel.keypad.takes_pad());
+
+    // Down from Esc through Tab and Control to Shift. Latch both modifiers.
+    for action in [
+        PadAction::Down,
+        PadAction::Down,
+        PadAction::Confirm,
+        PadAction::Down,
+        PadAction::Confirm,
+        PadAction::Up,
+        PadAction::Right,
+    ] {
+        panel.pass([pad_press(action)]);
+    }
+    assert!(panel.taken().is_empty());
+    panel.pass([pad_press(PadAction::Confirm)]);
+    assert_eq!(panel.taken(), [keys_held(&[0x42, 0x40, 0x3f])]);
+    assert!(panel.keypad.is_open() && panel.keypad.takes_pad());
+    for _ in 0..5 {
+        panel.pass([]);
+    }
+    assert!(panel.taken().is_empty());
+    panel.pass([]);
+    panel.pass([]);
+    assert_eq!(panel.taken(), [keys_held(&[])]);
+    panel.pass([UiEvent::PointerMoved([space.x * SCALE, space.y * SCALE])]);
+    panel.pointer(space, true);
+    assert!(!panel.keypad.takes_pad());
+    assert_eq!(panel.taken(), [keys_held(&[0x21])]);
+    panel.pass([pad_press(PadAction::Back)]);
+    assert!(panel.keypad.is_open());
+    assert_eq!(panel.keypad.close(), Some(keys_held(&[])));
+    assert_eq!(panel.keypad.close(), None);
+}
+
+#[test]
 fn atari_xegs_console_bar_and_on_screen_keyboard() {
     let mut gallery = gallery();
     let board = BoardReading {
@@ -7866,15 +7930,25 @@ fn atari_xegs_console_bar_and_on_screen_keyboard() {
     state.node(Role::CheckBox, "Keyboard");
     state.dump("xegs-console-bar");
 
-    let mut keyboard = A8Keyboard::default();
+    let mut keyboard = top_ui::keypad::Keypad::default();
     keyboard.open(true);
     for (attached, scene) in [(true, "xegs-keyboard"), (false, "xegs-keyboard-unplugged")] {
-        let keys = A8KeyboardModel {
-            attached,
-            typing: false,
+        let model = top_ui::keypad::KeypadModel {
+            devices: &[(
+                top_host_api::DevicePath::CONSOLE,
+                &top_session::a8::KEYBOARD,
+            )],
+            labels: None,
+            key_names: &[],
+            picture: None,
+            picture_problem: None,
+            card_area: None,
+            calibrate: false,
+            attached: Some(attached),
+            typing: Some(false),
         };
         let mut draw = |ui: &mut egui::Ui| {
-            keyboard.show(ui.ctx(), keys);
+            keyboard.show(ui.ctx(), &model);
         };
         gallery.page([], &mut draw);
         let state = gallery.see().page([], &mut draw);
@@ -7918,6 +7992,7 @@ fn declared_card_names_appear_on_panel_and_borderless_key_picker_overlay() {
         picture_problem: None,
         card_area: None,
         calibrate: false,
+        attached: None,
         typing: None,
     };
     let mut draw = |ui: &mut egui::Ui| {

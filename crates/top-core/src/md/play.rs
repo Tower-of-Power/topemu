@@ -631,8 +631,8 @@ impl<E: Devices<N>, const N: usize> Responses for OracleResponses<'_, E, N> {
     fn route(&self, r: super::Route, q: &CycleReq) -> super::Route {
         self.0.route(r, q)
     }
-    fn linear_rom(&self, a: u32) -> Option<top_cart::LinearRom<'_>> {
-        self.0.linear_rom(a)
+    fn linear_rom(&self, route: super::Route) -> Option<top_cart::LinearRom<'_>> {
+        self.0.linear_rom(route)
     }
     fn inline_cart(&self, r: super::Route, q: &CycleReq) -> bool {
         self.0.inline_cart(r, q)
@@ -1311,8 +1311,8 @@ mod tests {
         fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
             Some(self.cart.as_ref()?.shared_rom())
         }
-        fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-            self.cart.as_ref()?.linear_rom(addr)
+        fn linear_rom(&self, route: super::super::Route) -> Option<top_cart::LinearRom<'_>> {
+            self.cart.as_ref()?.linear_rom(route.address)
         }
         fn local_decode(&self, _: bool) -> LocalDecode {
             LocalDecode {
