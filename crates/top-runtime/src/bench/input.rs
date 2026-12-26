@@ -1297,7 +1297,7 @@ mod tests {
                 path,
                 controls,
                 keys,
-                state: DeviceInput::default(),
+                state: controls.map(|_| DeviceInput::default()),
             }
         }
 

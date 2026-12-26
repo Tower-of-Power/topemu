@@ -1299,7 +1299,7 @@ mod keyed_bench_fixture {
 
     use top_host_api::{
         AudioSink, ControlError, CoreInfo, CoreSession, DeviceKeys, Effect, EffectSink,
-        FrameOutputs, KeySet, Level, MemoryMap, OptionSchema, PcmBatch, PortDevice, PortSet, Ratio,
+        FrameOutputs, KeySet, Level, MemoryMap, OptionSet, PcmBatch, PortDevice, PortSet, Ratio,
         RunControl, RunOutcome, SessionCaps, StateContext, StateSink, StateSource, VideoOut,
     };
     use top_workbench::{BenchHost, HostSample, SeatOutputs, SeatSink};
@@ -1382,7 +1382,7 @@ mod keyed_bench_fixture {
         fn caps(&self) -> &SessionCaps {
             self.fixture.caps()
         }
-        fn options(&mut self) -> &mut dyn OptionSchema {
+        fn options(&mut self) -> &mut dyn OptionSet {
             self.fixture.options()
         }
         fn ports(&mut self) -> &mut dyn PortSet {

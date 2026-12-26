@@ -481,10 +481,10 @@ impl DeclaredBindings {
 /// A device that declares controls, keys or both, at the cut of a field.
 #[derive(Clone, Debug)]
 pub(crate) struct Declared {
-    path: DevicePath,
-    controls: Option<&'static DeviceControls>,
-    keys: Option<&'static DeviceKeys>,
-    state: Option<DeviceInput>,
+    pub(crate) path: DevicePath,
+    pub(crate) controls: Option<&'static DeviceControls>,
+    pub(crate) keys: Option<&'static DeviceKeys>,
+    pub(crate) state: Option<DeviceInput>,
 }
 
 /// The declared devices of a session: the console first, then each port with
