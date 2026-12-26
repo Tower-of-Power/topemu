@@ -2940,7 +2940,7 @@ impl Driver<'_> {
             .io
             .input
             .as_ref()
-            .map(input::Input::key_pickers)
+            .map(crate::input::Input::key_pickers)
             .unwrap_or_default();
         let status = live_status(&mut *self.session, &self.status);
         *self
