@@ -456,14 +456,14 @@ impl JagMachine {
             let ready = || board.op.waits_for_bus() && self.bus.dma_result_ready(OP);
             let _objects = enter(hooks, Stage::JagObjects, ready);
             let was = board.op.sequence();
-            let stage = X::Obs::DRAW_LIST.then(|| board.op.engine.stage()).flatten();
-            board
-                .op
-                .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
+            let stage = board.op.finish_bus::<X::Obs, _>(
+                &mut self.bus,
+                &board.tom.raster,
+                &mut signals,
+                debug,
+            );
             let phrases = board.op.sequence().wrapping_sub(was);
-            if phrases != 0
-                && let Some(stage) = stage
-            {
+            if let Some(stage) = stage {
                 run.present(|obs| {
                     super::draw::latched(
                         obs,

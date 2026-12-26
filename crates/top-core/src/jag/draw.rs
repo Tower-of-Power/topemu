@@ -122,10 +122,8 @@ pub(super) fn latched(
     if stage == Stage::Attributes && engine.stage() == Some(Stage::Scale) {
         return;
     }
-    if !matches!(stage, Stage::Attributes | Stage::Scale) {
-        return;
-    }
-    if let Some(bitmap) = engine.bitmap()
+    if stage != Stage::Header
+        && let Some(bitmap) = engine.bitmap()
         && bitmap.depth <= 4
         && bitmap.width > 0
         && bitmap.step > 0

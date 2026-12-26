@@ -886,9 +886,12 @@ fn isolated_op_edges(sys: &mut System<Jag>, inline: bool, edges: core::ops::Rang
         }
         m.bus.effect(at, board, &mut run);
         board.op.engine.tick_pixels(&mut board.tom.raster, at);
-        board
-            .op
-            .finish_bus(&mut m.bus, &board.tom.raster, &mut signals, &mut ());
+        let _ = board.op.finish_bus::<crate::exec::Silent, _>(
+            &mut m.bus,
+            &board.tom.raster,
+            &mut signals,
+            &mut (),
+        );
         board.op.post(at, &mut m.bus);
         if let Some(owner) = m.bus.winner(at, false, [false; 2], board.op.held_rank()) {
             m.bus.grant(at, owner, board);
@@ -1042,6 +1045,38 @@ mod draw_list {
             let (scan, codes) = &exec.obs.scans[1];
             assert_eq!((scan.address, scan.line), (0xf0_0800, 1));
             assert_eq!(&codes[..4], &[0xf8, 0, 0, 0x3f]);
+        }
+    }
+
+    #[test]
+    fn malformed_active_header_invalidates_the_pass_in_both_schedules() {
+        for profile in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+            for (height, malformed) in [(0, false), (1, true)] {
+                let mut sys = scene(profile);
+                // This misaligned bitmap precedes an otherwise eligible sprite.
+                // A zero-height bitmap follows LINK without an alignment check.
+                let first = LIST - 8;
+                phrase(&mut sys, first, bitmap(DATA, LIST, 0, height));
+                sys.machine.sys.board.op.engine.write(
+                    0x20,
+                    u16::try_from(first).unwrap(),
+                    u16::MAX,
+                );
+                let mut exec = Tapped {
+                    obs: List::default(),
+                    hooks: (),
+                };
+                let edge = 256 * sys.jag_timebase().system_period().get();
+                let _ = capture(&mut sys, &mut exec, edge);
+                let records = &exec.obs.records;
+                assert!(records.iter().any(|r| matches!(r, DrawRecord::Bitmap(_))));
+                assert_eq!(
+                    records
+                        .iter()
+                        .any(|r| matches!(r, DrawRecord::Clear(clear) if clear.x == [0, 720])),
+                    malformed
+                );
+            }
         }
     }
 

@@ -67,7 +67,7 @@ impl ObjectProcessor {
                 debug_assert!(cost <= remaining);
                 remaining = remaining.saturating_sub(cost);
                 clocks += cost;
-                let stage = B::DRAW.then(|| self.stage()).flatten();
+                let stage = B::DRAW.then(|| self.draw_latch(data)).flatten();
                 let irq = self.complete(data, hc);
                 if let Some(stage) = stage {
                     bus.latched(self, raster, stage);

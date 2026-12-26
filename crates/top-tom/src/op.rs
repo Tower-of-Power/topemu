@@ -705,6 +705,24 @@ impl ObjectProcessor {
         }
     }
 
+    /// Select a draw-list notification before completing this phrase. A
+    /// malformed header needs a notification of its own because it never
+    /// reaches the attribute latch. Inactive bitmaps simply follow LINK.
+    #[must_use]
+    pub fn draw_latch(&self, phrase: u64) -> Option<Stage> {
+        match self.phase {
+            Phase::Attributes => Some(Stage::Attributes),
+            Phase::Scale => Some(Stage::Scale),
+            Phase::Header => {
+                let kind = (phrase & 7) as u8;
+                let invalid = kind > 4
+                    || (kind <= 1 && self.active_bitmap(phrase) && !self.aligned_bitmap(kind));
+                invalid.then_some(Stage::Header)
+            }
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn unsupported(&self) -> Option<Unsupported> {
         self.unsupported
@@ -912,14 +930,21 @@ impl ObjectProcessor {
         }
     }
 
+    fn active_bitmap(&self, phrase: u64) -> bool {
+        self.vc >= ((phrase >> 3) & 0x7ff) as u16 && phrase & HEIGHT_MASK != 0
+    }
+
+    fn aligned_bitmap(&self, kind: u8) -> bool {
+        self.cursor.trailing_zeros() >= 4 + u32::from(kind)
+    }
+
     fn decode(&mut self, phrase: u64, hc: u16) -> Option<Interrupt> {
-        let y = ((phrase >> 3) & 0x7ff) as u16;
         match (phrase & 7) as u8 {
             kind @ (0 | 1) => {
                 self.header = phrase;
-                if self.vc < y || phrase & HEIGHT_MASK == 0 {
+                if !self.active_bitmap(phrase) {
                     self.next(self.link(phrase));
-                } else if self.cursor.trailing_zeros() < 4 + u32::from(kind) {
+                } else if !self.aligned_bitmap(kind) {
                     self.skip(None);
                 } else {
                     self.phase = Phase::Attributes;
