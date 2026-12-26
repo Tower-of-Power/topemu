@@ -33,6 +33,7 @@
 
 mod atomic;
 mod control;
+mod system;
 
 use super::{
     BusUnit, Cpu, Effective, Mode, PLACE_DISPATCH, PLACE_UNSUPPORTED, Sequencer, Size, high_word,
@@ -55,6 +56,9 @@ const WRITE_FIFTH: u8 = 5;
 const RETIRE: u8 = 6;
 const JUMP_AFTER_PUSH: u8 = 7;
 const WRITE_SECOND: u8 = 8;
+const BREAKPOINT_ACK: u8 = 9;
+const DRIVE_RESET: u8 = 10;
+pub(super) const RESET_PREFETCH: u8 = 11;
 
 /// Number of words before the EA extensions. Leave an unimplemented
 /// instruction in the pipe, including its address.
@@ -75,13 +79,14 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
         Bftst | Bfextu | Bfchg | Bfexts | Bfclr | Bfffo | Bfset | Bfins | Pack | Unpk | Dbcc
         | Rtd | Link | Cas | Chk2Cmp2 => Some(2),
         Abcd | Sbcd | Nbcd | Jmp | Jsr | Rts | Rtr | Unlk | Scc | Chk | Tas => Some(1),
-        _ => None,
+        _ => system::prefix_words(op, mnemonic),
     }
 }
 
 impl Cpu {
     pub(super) fn in_instruction(&self) -> bool {
-        self.sequencer.place == PLACE_DISPATCH && self.sequencer.mode_field != FETCH
+        self.sequencer.place == PLACE_DISPATCH
+            && !matches!(self.sequencer.mode_field, FETCH | RESET_PREFETCH)
     }
 
     /// The final grant ends the indivisible sequence. A split write or
@@ -102,6 +107,26 @@ impl Cpu {
         let Some(count) = prefix_words(op, mnemonic) else {
             return false;
         };
+        if !self.registers.supervisor() && system::privileged(mnemonic) {
+            self.take_exception(
+                crate::exception::Vector::PRIVILEGE,
+                crate::exception::Frame::Short,
+                address,
+                address,
+            );
+            return true;
+        }
+        if mnemonic == Mnemonic::Bkpt {
+            // Until the board answers, leave the opcode in the pipe.
+            self.pending.instruction_address = address;
+            self.read_operand(
+                u32::from(op & 7) << 2,
+                Size::Word,
+                crate::bus::FC_CPU,
+                BREAKPOINT_ACK,
+            );
+            return true;
+        }
         if self.bus.pipe.filled < count {
             return false;
         }
@@ -119,6 +144,11 @@ impl Cpu {
                 Mnemonic::Cas => exec_atomic::cas_size(op),
                 Mnemonic::Chk2Cmp2 => Size::from_field(op >> 9),
                 Mnemonic::Chk => Some(exec_atomic::chk_size(op)),
+                Mnemonic::Moves => Size::from_field(op >> 6),
+                Mnemonic::MoveFromSr
+                | Mnemonic::MoveFromCcr
+                | Mnemonic::MoveToSr
+                | Mnemonic::MoveToCcr => Some(Size::Word),
                 Mnemonic::Jmp | Mnemonic::Jsr => Some(Size::Long),
                 _ => Some(Size::Byte),
             };
@@ -168,7 +198,23 @@ impl Cpu {
             return false;
         }
         match self.sequencer.mode_field {
-            FETCH => return !self.bus.rmw_lock && self.fetch_instruction(),
+            // After the reset vectors, the bus must supply three words
+            // even if the first opcode needs no extensions (UM fig. 6-1).
+            RESET_PREFETCH if self.bus.pipe.has_room() => return false,
+            FETCH | RESET_PREFETCH => {
+                self.sequencer.mode_field = FETCH;
+                return !self.bus.rmw_lock && self.fetch_instruction();
+            }
+            BREAKPOINT_ACK => {
+                self.bus.pipe.words[0] = low_word(self.sequencer.operand);
+                self.retire();
+            }
+            DRIVE_RESET => {
+                self.sequencer.operand = self.sequencer.operand.saturating_sub(1);
+                if self.sequencer.operand == 0 {
+                    self.retire();
+                }
+            }
             RETIRE => self.retire(),
             _ => {
                 let op = self.sequencer.words[0];
@@ -195,7 +241,20 @@ impl Cpu {
                     | Mnemonic::Bfins => self.bit_field(op, mnemonic),
                     Mnemonic::Cas | Mnemonic::Cas2 => self.compare_swap(op, mnemonic),
                     Mnemonic::Chk | Mnemonic::Chk2Cmp2 => self.check_bounds(op, mnemonic),
-                    _ => self.control(op, mnemonic),
+                    Mnemonic::Bra
+                    | Mnemonic::Bsr
+                    | Mnemonic::Bcc
+                    | Mnemonic::Dbcc
+                    | Mnemonic::Scc
+                    | Mnemonic::Jmp
+                    | Mnemonic::Jsr
+                    | Mnemonic::Rts
+                    | Mnemonic::Rtd
+                    | Mnemonic::Rtr
+                    | Mnemonic::Link
+                    | Mnemonic::LinkLong
+                    | Mnemonic::Unlk => self.control(op, mnemonic),
+                    _ => self.system(op, mnemonic),
                 }
             }
         }
