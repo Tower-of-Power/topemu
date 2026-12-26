@@ -105,7 +105,7 @@ mod testing;
 pub use debug::rcp_registers;
 pub use machine::{Boot, Launch, LaunchError, Machine, Stopped};
 pub use plugs::{CONNECTOR, Pak};
-pub use run::{HostError, N64, N64Ext};
+pub use run::{FastPaths, HostError, N64, N64Ext};
 pub use state::{OTHER_TRANSFER, Parameters, Scalars};
 pub use top_joybus::{
     CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, CartridgeSlot, Clock, Controller,
