@@ -17,7 +17,7 @@ fn running() -> Host<2> {
     host
 }
 
-fn submit(host: &mut Host<2>, words: &[u16]) {
+fn submit<const N: usize>(host: &mut Host<N>, words: &[u16]) {
     assert_eq!(host.read(0x56), Ok(0));
     host.write(0x88, 0).unwrap();
     for &word in words {
@@ -51,8 +51,13 @@ fn ready_and_acceptance_require_program_events() {
 
 #[test]
 fn only_data_writes_increment_and_invalid_access_does_not_alias() {
+    assert!(Host::<2>::after_load([0; 16], 0).is_none());
     assert!(Host::<2>::after_load([0; 16], 16).is_none());
     let mut host = running();
+    assert_eq!(host.read(0x8c), Err(HostError::UnsupportedAccess));
+    assert_eq!(host.write(0x8c, 1), Err(HostError::UnsupportedAccess));
+    assert_eq!(host.read(0x55), Err(HostError::UnsupportedAccess));
+    assert_eq!(host.write(0x55, 1), Err(HostError::UnsupportedAccess));
     host.write(0x88, 0).unwrap();
     host.write(0x8c, 0x1234).unwrap();
     host.write(0x8c, 0x5678).unwrap();
@@ -67,6 +72,49 @@ fn only_data_writes_increment_and_invalid_access_does_not_alias() {
     assert_eq!(host.read(0x8c), Err(HostError::UnsupportedAccess));
     host.write(0x88, 0).unwrap();
     assert_eq!(host.read(0x8c), Ok(0x1234));
+}
+
+#[test]
+fn standard_commands_follow_their_documented_service_paths() {
+    let mut host = running();
+    for (code, opcode) in [
+        (0x000a, Opcode::Scan),
+        (0x000b, Opcode::SingleStep),
+        (0x000c, Opcode::DisplayStill),
+        (0x000d, Opcode::Play),
+        (0x000e, Opcode::Pause),
+        (0x0103, Opcode::SetThreshold),
+        (0x0104, Opcode::SetInterruptMask),
+        (0x0105, Opcode::SetVideoFormat),
+        (0x0109, Opcode::SlowMotion),
+        (0x0111, Opcode::SetColorMode),
+        (0x030f, Opcode::SetBlank),
+        (0x0406, Opcode::SetWindow),
+        (0x0407, Opcode::SetBorder),
+        (0x0408, Opcode::NewPacket),
+    ] {
+        submit(&mut host, &[code]);
+        assert_eq!(host.accept(), Ok(Acceptance::Queued));
+        assert_eq!(host.dispatch(Service::Idle).unwrap().opcode, opcode);
+    }
+
+    let mut host = Host::<0>::after_load([0; 16], STATUS).unwrap();
+    host.program_ready();
+    for (code, opcode) in [
+        (0x8000, Opcode::Reset),
+        (0x8001, Opcode::InquireBufferFullness),
+        (0x8102, Opcode::FlushBitstream),
+        (0x8312, Opcode::AccessScr),
+    ] {
+        submit(&mut host, &[code]);
+        let Ok(Acceptance::Immediate(command)) = host.accept() else {
+            panic!("immediate command {code:#06x} needed queue space");
+        };
+        assert_eq!(command.opcode, opcode);
+    }
+    assert_eq!(host.dispatch(Service::Idle), None);
+    submit(&mut host, &[0x000d]);
+    assert_eq!(host.accept(), Err(HostError::QueueFull));
 }
 
 #[test]
@@ -115,6 +163,31 @@ fn failed_acceptance_keeps_the_request_live() {
     submit(&mut host, &[0xffff]);
     assert_eq!(host.accept(), Err(HostError::UnknownOpcode(0xffff)));
     assert_eq!(host.read(0x56), Ok(1));
+}
+
+#[test]
+fn status_can_be_acknowledged_without_releasing_a_pending_command() {
+    let mut host = Host::<2>::after_load([0; 16], STATUS).unwrap();
+    host.signal(1 << 10);
+    host.publish_interrupt();
+    assert!(!host.interrupt_asserted());
+    host.program_ready();
+    submit(&mut host, &[0x0103, 512]);
+    host.publish_interrupt();
+    assert!(host.interrupt_asserted());
+    for address in [0, 1] {
+        host.write(0x88, address).unwrap();
+        assert_eq!(host.write(0x8c, 0), Err(HostError::Busy));
+    }
+    host.write(0x88, STATUS).unwrap();
+    assert_eq!(host.read(0x8c), Ok(1 << 10));
+    host.write(0x8c, 0).unwrap();
+    host.write(0x90, 0x80).unwrap();
+    assert!(!host.interrupt_asserted());
+    assert_eq!(host.read(0x56), Ok(1));
+    assert_eq!(host.accept(), Ok(Acceptance::Queued));
+    let command = host.dispatch(Service::Idle).unwrap();
+    assert_eq!(&command.words[..2], &[0x0103, 512]);
 }
 
 #[test]
@@ -167,12 +240,14 @@ fn dram_backpressure_and_fifo_dma_are_independent() {
     assert_eq!(video.buffered(), 47_103);
     assert!(!fifo.dma_request(true));
     assert!(!fifo.push([3, 4]));
-    video.reset();
+    // Searching for the next start code consumes the padding.
+    assert_eq!(video.step(), Step::NeedInput);
     assert!(fifo.transfer(&mut video));
     assert_eq!(fifo.space(), 1);
     assert!(fifo.dma_request(true));
     assert!(!fifo.dma_request(false));
-    assert_eq!(video.push(&PADDING[..47_100]), 47_100);
+    let refill = CODED_CAPACITY - video.buffered() - 2;
+    assert_eq!(video.push(&PADDING[..refill]), refill);
     assert!(fifo.transfer(&mut video));
     assert_eq!(video.buffered(), CODED_CAPACITY);
     assert!(!fifo.transfer(&mut video));
@@ -265,5 +340,10 @@ fn only_late_b_pictures_are_skipped_and_the_window_is_inclusive() {
     assert_eq!(
         clock.decision(Some(3000), PictureKind::Intra),
         Decision::Repeat
+    );
+    let clock = ReferenceClock::from_count(3000);
+    assert_eq!(
+        clock.decision(Some(period - 1), PictureKind::Bidirectional),
+        Decision::Skip
     );
 }

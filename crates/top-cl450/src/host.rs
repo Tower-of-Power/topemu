@@ -114,11 +114,13 @@ pub struct Host<const N: usize> {
 
 impl<const N: usize> Host<N> {
     /// Start with the supplied host memory and the program's interrupt
-    /// status index. Returns `None` if that index is outside host memory.
+    /// status index. Returns `None` if that index is outside host memory
+    /// or aliases the opcode. The program layout must also keep the
+    /// status word separate from the arguments it uses (U-3748).
     #[must_use]
     pub fn after_load(memory: [u16; WORDS], status_word: u16) -> Option<Self> {
         let status = usize::from(status_word);
-        if status >= WORDS {
+        if status == 0 || status >= WORDS {
             return None;
         }
         Some(Self {
