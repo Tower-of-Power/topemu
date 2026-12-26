@@ -152,17 +152,22 @@ sample count with each distribution and prints dropped rows separately.
 | `latch_to_post_ms`, `post_to_take_ms`, `latch_to_submit_ms` | Intervals for the displayed field, using its own latch |
 
 For example, a change dequeued at 10 ms and first latched at 16 ms can
-survive an overwritten picture. If the displayed field latched a snapshot
-published at 30 ms at its 32 ms poll, submitted at 35 ms and returned at
-48 ms, the change took 6 ms to latch and 38 ms to return. The displayed
-field took 3 ms to submit and its snapshot was 18 ms old at return.
+survive an overwritten picture. Suppose the next field samples a 30 ms
+publication at 32 ms. Its present call starts at 35 ms and returns at 48 ms.
+The change took 6 ms to latch and 38 ms to return. The displayed field
+took 3 ms to submit and its snapshot was 18 ms old at return.
 
 Only game key and button transitions are numbered. Analog sticks, pointer
-events and captured typing are excluded. Start and Select retain their
-original dequeue times through chord detection. A short buffered tap can deliver
-its press and release on successive polls. A pause, load or other timeline
-jump discards old changes. The driver keeps the last 64 eligible polls. If
-that history is too short to count all misses, the count is unavailable.
+events, captured typing and keys directed to a separate tool window are
+excluded. Turning timing on or off discards in-flight timestamps. A tap
+across that boundary still reaches the game. If a partial cancellation
+leaves the newest change ambiguous, its timing is omitted.
+
+Start and Select retain their original dequeue times through chord detection.
+A short buffered tap can deliver its press and release on successive polls.
+A pause, load or other timeline jump discards old changes. The driver keeps
+the last 64 eligible polls. If that history is too short to count all
+misses, the count is unavailable.
 The CLI sums known counts across recorded changes and reports missing ones.
 
 SDL dequeue measures when the application read the event. Device latency,

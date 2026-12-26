@@ -232,8 +232,11 @@ impl<B: GfxBackend> Presenter<B> {
         clock: Option<&dyn Clock>,
     ) -> (bool, Option<u64>) {
         let packet = frames.take_timed(clock);
-        if packet.is_some() {
-            self.field_timing = frames.timing.take();
+        if let Some((frame, _)) = &packet {
+            self.field_timing = frames
+                .timing
+                .take()
+                .filter(|_| matches!(frame, FramePacket::Software(_)));
             self.field_input = frames.input.take();
         }
         keep_packet(&mut self.picture, frames, packet)

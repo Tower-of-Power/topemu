@@ -290,7 +290,7 @@ fn latency_cli_reconstructs_control_age_and_excludes_redraws() {
     let text = String::from_utf8(output.stdout).unwrap();
     for expected in [
         "Dropped rows: 3",
-        "Missed eligible latches: 2 across 1 changes",
+        "Missed eligible latches: 2 (n=1, 0 unavailable)",
         "Events pending during swap: unavailable",
         "2 pictures of a new field, 1 with a submit time",
         "publish_to_return_ms: p50=9.000 p95=20.000 p99=20.000 max=20.000 (n=2)",

@@ -734,10 +734,12 @@ fn latency_press_to_color_agrees_with_and_without_recording_in_both_pacing_modes
             assert_eq!(row.input_change, (field != 0).then_some(field));
             if field != 0 {
                 let read = duration(field - 1) + Duration::from_millis(1);
-                let ms = |time: Duration| Some(time.as_secs_f64() * 1000.);
-                assert_eq!(row.dequeue_to_latch_ms, ms(at - read));
-                assert_eq!(row.latch_to_submit_ms, ms(submitted - at));
-                assert_eq!(row.dequeue_to_return_ms, ms(returned - read));
+                let ms = |end: Duration, start| {
+                    Some(end.checked_sub(start).unwrap().as_secs_f64() * 1000.)
+                };
+                assert_eq!(row.dequeue_to_latch_ms, ms(at, read));
+                assert_eq!(row.latch_to_submit_ms, ms(submitted, at));
+                assert_eq!(row.dequeue_to_return_ms, ms(returned, read));
                 assert_eq!(row.missed_latches, Some(0));
             }
             if vsync {

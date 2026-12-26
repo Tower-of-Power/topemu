@@ -435,7 +435,7 @@ fn input_latency(frames: &[Frame], out: &mut impl Write) -> io::Result<()> {
     if known > 0 {
         writeln!(
             out,
-            "Missed eligible latches: {} across {known} changes ({} unavailable)",
+            "Missed eligible latches: {} (n={known}, {} unavailable)",
             counts.sum::<usize>(),
             changes.saturating_sub(known)
         )?;

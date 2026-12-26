@@ -716,7 +716,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         {
             log.detail(format_args!("{line}"));
         }
-        let field = self.presenter.field_timing.take();
+        let field = self.presenter.field_timing.take().filter(|_| game_frame);
         let timing = self.presenter.timing;
         if let Some(perf) = &mut self.performance {
             perf.presented(timing);

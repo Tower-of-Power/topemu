@@ -53,6 +53,12 @@ pub(crate) enum Picture {
     Native(Arc<SealedField>, u32),
 }
 
+struct HeldPicture {
+    picture: Picture,
+    timing: Option<crate::performance::FieldTiming>,
+    input: Option<FieldInput>,
+}
+
 struct Delivery {
     picture: Picture,
     /// The position of the picture in the order of posting.
@@ -207,7 +213,7 @@ pub(crate) struct FrameSender {
     /// The synchronized presents, which the driver counts.
     pub refresh: crate::RefreshActivity,
     /// The picture of a field that was made up, until a newer one is posted.
-    held: Option<(Picture, Option<FieldInput>)>,
+    held: Option<HeldPicture>,
     pub timing: Option<crate::performance::FieldTiming>,
     pub input: Option<FieldInput>,
     mailbox: Arc<Mailbox<Delivery>>,
@@ -306,16 +312,21 @@ impl FrameSender {
         {
             set_lines(frame, lines);
         }
-        if let Some((older, _)) = self.held.replace((packet, input)) {
-            self.reclaim(older);
+        if let Some(older) = self.held.replace(HeldPicture {
+            picture: packet,
+            timing: self.timing.take(),
+            input,
+        }) {
+            self.reclaim(older.picture);
         }
     }
 
     /// Show a picture that was held back when no newer one follows.
     pub(crate) fn show_held(&mut self, posted: Option<std::time::Duration>) {
-        if let Some((picture, input)) = self.held.take() {
-            self.input = input.map(|input| FieldInput { posted, ..input });
-            self.post(picture, None, None);
+        if let Some(held) = self.held.take() {
+            self.timing = held.timing;
+            self.input = held.input.map(|input| FieldInput { posted, ..input });
+            self.post(held.picture, None, None);
         }
     }
 
@@ -333,13 +344,14 @@ impl FrameSender {
         active_lines: Option<u32>,
         ticket: Option<u64>,
     ) {
-        if let Some((held, input)) = self.held.take() {
+        if let Some(held) = self.held.take() {
             if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
-                packet = held;
+                packet = held.picture;
+                self.timing = held.timing;
                 let posted = self.input.and_then(|field| field.posted);
-                self.input = input.map(|field| FieldInput { posted, ..field });
+                self.input = held.input.map(|field| FieldInput { posted, ..field });
             } else {
-                self.reclaim(held);
+                self.reclaim(held.picture);
             }
         }
         if let (Picture::Frame(FramePacket::Software(frame)), Some(lines)) =
@@ -571,6 +583,10 @@ mod tests {
             )
         };
         let held = video.copy(row(&[1; 16]));
+        video.timing = Some(crate::performance::FieldTiming {
+            emulation: ms(2),
+            idle: ms(1),
+        });
         video.hold(
             Picture::Frame(FramePacket::Software(held)),
             None,
@@ -590,6 +606,7 @@ mod tests {
         };
         assert_eq!(frame.as_frame().pixels, [1; 16]);
         let input = receiver.input.unwrap();
+        assert_eq!(receiver.timing.unwrap().emulation, ms(2));
         assert_eq!(input.publication, 1);
         assert_eq!(input.posted, Some(ms(4)));
         assert_eq!(input.taken, Some(ms(7)));

@@ -1134,6 +1134,42 @@ mod pad_tests {
     }
 
     #[test]
+    fn latency_drops_partial_cancellation_and_preserves_a_tap_across_a_toggle() {
+        let mut controls = Controls::default();
+        let clock = MonotonicClock::default();
+        controls.set_clock(Some(clock.clone()));
+        let mut input = controls.provider();
+        let button = Control::Gamepad(0, Button::Start);
+        for control in [button, Control::Key(0x51)] {
+            controls.begin_event();
+            controls.set(control, true);
+            controls.end_event();
+        }
+        controls.release_keys();
+        controls.publish();
+        let mut edges = Vec::new();
+        input.poll(0, &mut |edge| edges.push((edge.control, edge.pressed)));
+        assert_eq!(edges, [(button, true)]);
+        assert_eq!(input.stamp().unwrap().change, None);
+
+        let key = Control::Key(0x52);
+        for pressed in [true, false] {
+            controls.begin_event();
+            controls.set(key, pressed);
+            controls.end_event();
+        }
+        controls.set_clock(None);
+        controls.publish();
+        controls.set_clock(Some(clock));
+        controls.publish();
+        for field in 1..=2 {
+            input.poll(field, &mut |edge| edges.push((edge.control, edge.pressed)));
+            assert_eq!(input.stamp().unwrap().change, None);
+        }
+        assert_eq!(edges, [(button, true), (key, true), (key, false)]);
+    }
+
+    #[test]
     fn pending_pad_taps_are_canceled_by_ui_capture_and_pause() {
         let mut controls = Controls::default();
         let mut input = controls.provider();
