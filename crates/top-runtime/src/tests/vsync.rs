@@ -633,7 +633,7 @@ fn a_variable_length_session_stays_on_the_timer_when_the_window_never_qualifies(
     assert!((status.speed - expected).abs() < 0.000_001, "{status:?}");
 }
 
-/// A host with an idle controller whose publications are numbered by hand.
+/// A host alternating a press and a release on successive publications.
 #[derive(Clone, Default)]
 struct Stamped {
     published: Arc<Mutex<input::InputStamp>>,
@@ -644,6 +644,8 @@ impl Stamped {
     fn publish(&self, publication: u64, dequeued: Duration, published: Duration) {
         *self.published.lock().unwrap() = input::InputStamp {
             publication,
+            published: Some(published),
+            sampled: None,
             change: Some(input::InputChange {
                 sequence: publication,
                 dequeued,
@@ -654,12 +656,15 @@ impl Stamped {
 
     fn rig(&self, measured: bool) -> Rig {
         let input = input::Input::new(self.clone(), input::default_bindings());
-        let rig = Rig::with(
+        let rig = Rig::build(
             RuntimeOptions {
                 input: Some(input),
                 ..RuntimeOptions::default()
             },
             false,
+            60,
+            false,
+            Some([0; 4]),
         );
         if measured {
             // Not a diagnostic sink: a parked driver wakes for its health
@@ -675,8 +680,83 @@ impl input::InputProvider for Stamped {
     fn stamp(&self) -> Option<input::InputStamp> {
         self.sampled
     }
-    fn poll(&mut self, _: u64, _: &mut dyn FnMut(input::ControlChange)) {
-        self.sampled = Some(*self.published.lock().unwrap());
+    fn poll(&mut self, _: u64, change: &mut dyn FnMut(input::ControlChange)) {
+        let stamp = *self.published.lock().unwrap();
+        if self.sampled.unwrap_or_default().publication != stamp.publication {
+            change(input::ControlChange {
+                control: input::Control::Key(0x28),
+                pressed: stamp.publication % 2 == 1,
+            });
+        }
+        self.sampled = Some(stamp);
+    }
+}
+
+#[test]
+fn latency_press_to_color_agrees_with_and_without_recording_in_both_pacing_modes() {
+    fn run(vsync: bool, measured: bool) -> Vec<u64> {
+        let host = Stamped::default();
+        let mut rig = host.rig(measured);
+        if vsync {
+            rig.runtime.set_vsync(Some(ratio(60, 1))).unwrap();
+        }
+        rig.command(Command::Resume);
+        begin(&rig, 0);
+        let start = std::time::Instant::now();
+        for field in 0..=32 {
+            let at = duration(field);
+            let read = at + Duration::from_millis(1);
+            host.publish(field + 1, read, read + Duration::from_micros(500));
+            rig.script.send(EMULATE).unwrap();
+            if vsync {
+                barrier(&rig.runtime);
+            } else {
+                begin(&rig, field + 1);
+            }
+            let (FramePacket::Software(frame), ticket) =
+                rig.frames.take_timed(Some(&rig.clock)).unwrap()
+            else {
+                panic!("expected a new picture");
+            };
+            let level = if field % 2 == 1 { 255 } else { 0 };
+            assert_eq!(frame.as_frame().pixels, [level; 4]);
+            let input = rig.frames.input.unwrap();
+            assert_eq!(input.publication, field);
+            assert_eq!(input.latched, at);
+            assert_eq!(input.posted, measured.then_some(at + EMULATE));
+            let returned = duration(field + 1);
+            let submitted = if vsync {
+                at + EMULATE + COMPOSE
+            } else {
+                returned
+            };
+            let row = input.latency(Some(submitted), returned);
+            assert_eq!(row.input_change, (field != 0).then_some(field));
+            if field != 0 {
+                let read = duration(field - 1) + Duration::from_millis(1);
+                let ms = |time: Duration| Some(time.as_secs_f64() * 1000.);
+                assert_eq!(row.dequeue_to_latch_ms, ms(at - read));
+                assert_eq!(row.latch_to_submit_ms, ms(submitted - at));
+                assert_eq!(row.dequeue_to_return_ms, ms(returned - read));
+                assert_eq!(row.missed_latches, Some(0));
+            }
+            if vsync {
+                rig.clock.wait_until(returned);
+                rig.runtime
+                    .presented(ticket.unwrap(), PresentFeedback::default())
+                    .unwrap();
+                begin(&rig, field + 1);
+            }
+        }
+        eprintln!(
+            "33 synthetic fields, vsync={vsync}, recording={measured}, elapsed={:?}",
+            start.elapsed()
+        );
+        rig.digests.lock().unwrap().clone()
+    }
+
+    for vsync in [false, true] {
+        assert_eq!(run(vsync, false), run(vsync, true));
     }
 }
 

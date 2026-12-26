@@ -1084,6 +1084,10 @@ pub struct InputChange {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InputStamp {
     pub publication: u64,
+    /// When this publication became available, even on an idle pump.
+    pub published: Option<std::time::Duration>,
+    /// When the provider sampled that publication under its lock.
+    pub sampled: Option<std::time::Duration>,
     /// The newest change it holds, if any was ever published.
     pub change: Option<InputChange>,
 }
@@ -1197,6 +1201,7 @@ impl InputProvider for ScriptedInput {
 struct Host {
     provider: Box<dyn InputProvider>,
     changes: Vec<ControlChange>,
+    sampled: Option<InputStamp>,
     shared: Option<Shared>,
 }
 
@@ -1218,6 +1223,7 @@ impl Host {
         Self {
             provider: Box::new(provider),
             changes: Vec::new(),
+            sampled: None,
             shared: None,
         }
     }
@@ -1276,6 +1282,7 @@ impl Host {
             self.changes.push(next);
             change(next);
         });
+        self.sampled = self.provider.stamp();
     }
 }
 
@@ -1361,7 +1368,7 @@ impl Input {
 
     /// The publication behind the last latch.
     pub(crate) fn stamp(&self) -> Option<InputStamp> {
-        self.provider.stamp()
+        self.provider.sampled
     }
 
     #[must_use]
@@ -1562,6 +1569,7 @@ impl Input {
         devices: [Option<u32>; 2],
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
+        self.provider.sampled = None;
         if self.last_field == Some(field) {
             return Ok(());
         }

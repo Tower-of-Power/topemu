@@ -370,6 +370,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         match drawn {
             gl::Drawn::Shown { feedback, notice } => {
                 self.presenter.timing = screen.presenter.timing;
+                self.presenter.swap = screen.presenter.swap.take();
                 let estimate = screen.presenter.vblank_estimate();
                 if let Some(notice) = notice {
                     self.report(notice);

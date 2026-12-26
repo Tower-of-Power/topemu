@@ -17,7 +17,7 @@
 //! Only the newest change of a publication is followed. Sticks, pointer
 //! devices and captured keyboards are not numbered.
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use crate::input::InputStamp;
 
@@ -27,21 +27,24 @@ pub struct LatchedChange {
     pub sequence: u64,
     pub dequeued: Duration,
     pub published: Duration,
-    /// The start of the first field that latched it.
+    /// The first field poll that latched it.
     pub latched: Duration,
     /// The field before that one latched after the change was read and
     /// before it was published.
     pub missed_latch: bool,
+    /// Absent if the dequeue predates the bounded latch history.
+    pub missed_latches: Option<usize>,
 }
 
 /// The input behind one picture, on the runtime's host clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FieldInput {
     pub publication: u64,
+    pub published: Option<Duration>,
     /// When this picture's field latched its input.
     pub latched: Duration,
     pub posted: Option<Duration>,
-    /// When the shell took the picture; the shell fills it in.
+    /// When the shell took the picture from the mailbox.
     pub taken: Option<Duration>,
     pub change: Option<LatchedChange>,
 }
@@ -51,19 +54,23 @@ impl FieldInput {
     /// times.
     #[must_use]
     pub fn latency(&self, submitted: Option<Duration>, returned: Duration) -> Latency {
-        let since = |from: Duration, to: Duration| to.saturating_sub(from).as_secs_f64() * 1000.;
+        let ns = |time: Duration| u64::try_from(time.as_nanos()).ok();
         let change = self.change.as_ref();
         Latency {
             input_publication: Some(self.publication),
+            input_published_ns: self.published.and_then(ns),
+            field_latched_ns: ns(self.latched),
+            mailbox_posted_ns: self.posted.and_then(ns),
+            mailbox_taken_ns: self.taken.and_then(ns),
             input_change: change.map(|c| c.sequence),
-            dequeue_to_publish_ms: change.map(|c| since(c.dequeued, c.published)),
-            dequeue_to_latch_ms: change.map(|c| since(c.dequeued, c.latched)),
-            dequeue_to_return_ms: change.map(|c| since(c.dequeued, returned)),
+            change_dequeued_ns: change.and_then(|c| ns(c.dequeued)),
+            change_published_ns: change.and_then(|c| ns(c.published)),
+            change_latched_ns: change.and_then(|c| ns(c.latched)),
             missed_latch: change.map(|c| c.missed_latch),
-            latch_to_post_ms: self.posted.map(|at| since(self.latched, at)),
-            post_to_take_ms: self.posted.zip(self.taken).map(|(a, b)| since(a, b)),
-            latch_to_submit_ms: submitted.map(|at| since(self.latched, at)),
+            missed_latches: change.and_then(|c| c.missed_latches),
+            ..Latency::default()
         }
+        .intervals(submitted.and_then(ns), ns(returned))
     }
 }
 
@@ -74,6 +81,16 @@ impl FieldInput {
 pub struct Latency {
     pub input_publication: Option<u64>,
     pub input_change: Option<u64>,
+    pub input_published_ns: Option<u64>,
+    pub field_latched_ns: Option<u64>,
+    pub mailbox_posted_ns: Option<u64>,
+    pub mailbox_taken_ns: Option<u64>,
+    pub change_dequeued_ns: Option<u64>,
+    pub change_published_ns: Option<u64>,
+    pub change_latched_ns: Option<u64>,
+    /// Age of the controls sampled by this picture, including idle pumps.
+    pub publish_to_return_ms: Option<f64>,
+    pub missed_latches: Option<usize>,
     pub dequeue_to_publish_ms: Option<f64>,
     pub dequeue_to_latch_ms: Option<f64>,
     /// To the return of the present call, not to scanout.
@@ -84,12 +101,47 @@ pub struct Latency {
     pub latch_to_submit_ms: Option<f64>,
 }
 
+impl Latency {
+    /// Prefer the original clock readings. Interval-only v1 rows keep
+    /// their values. A backwards pair is unavailable, never a zero sample.
+    pub(super) fn intervals(mut self, submitted: Option<u64>, returned: Option<u64>) -> Self {
+        let elapsed = |from: Option<u64>, to: Option<u64>, legacy| {
+            let Some((from, to)) = from.zip(to) else {
+                return legacy;
+            };
+            to.checked_sub(from)
+                .map(|ns| Duration::from_nanos(ns).as_secs_f64() * 1000.)
+        };
+        let read = self.change_dequeued_ns;
+        self.dequeue_to_publish_ms =
+            elapsed(read, self.change_published_ns, self.dequeue_to_publish_ms);
+        self.dequeue_to_latch_ms = elapsed(read, self.change_latched_ns, self.dequeue_to_latch_ms);
+        self.dequeue_to_return_ms = elapsed(read, returned, self.dequeue_to_return_ms);
+        self.publish_to_return_ms =
+            elapsed(self.input_published_ns, returned, self.publish_to_return_ms);
+        self.latch_to_post_ms = elapsed(
+            self.field_latched_ns,
+            self.mailbox_posted_ns,
+            self.latch_to_post_ms,
+        );
+        self.post_to_take_ms = elapsed(
+            self.mailbox_posted_ns,
+            self.mailbox_taken_ns,
+            self.post_to_take_ms,
+        );
+        self.latch_to_submit_ms =
+            elapsed(self.field_latched_ns, submitted, self.latch_to_submit_ms);
+        self
+    }
+}
+
 /// The driver's side: which field latched a change first.
 #[derive(Default)]
 pub(crate) struct InputTrace {
     /// Changes read before this belong to a pause or an older timeline.
     since: Duration,
-    last_latch: Option<Duration>,
+    latches: VecDeque<Duration>,
+    evicted: Option<Duration>,
     change: Option<LatchedChange>,
 }
 
@@ -105,26 +157,47 @@ impl InputTrace {
 
     /// Record the latch of a field that started at `start`.
     pub(crate) fn latch(&mut self, start: Duration, stamp: InputStamp) -> FieldInput {
-        // The controls are sampled just after the start is read, so they can
-        // have been published in between.
-        let latched = stamp.change.map_or(start, |c| start.max(c.published));
+        // SDL reads the clock while holding the same lock as the controls.
+        // Older providers only give a lower bound at field start.
+        const HISTORY: usize = 64;
+        let latched = stamp
+            .sampled
+            .unwrap_or_else(|| stamp.change.map_or(start, |c| start.max(c.published)));
+        if stamp.change.is_none() {
+            self.change = None;
+        }
         if let Some(change) = stamp.change.filter(|change| {
             change.dequeued >= self.since
                 && self
                     .change
                     .is_none_or(|last| last.sequence != change.sequence)
         }) {
+            let missed = self
+                .latches
+                .iter()
+                .rev()
+                .take_while(|&&at| at >= change.dequeued)
+                .filter(|&&at| at < change.published)
+                .count();
             self.change = Some(LatchedChange {
                 sequence: change.sequence,
                 dequeued: change.dequeued,
                 published: change.published,
                 latched,
-                missed_latch: self.last_latch.is_some_and(|last| last >= change.dequeued),
+                missed_latch: missed != 0,
+                missed_latches: self
+                    .evicted
+                    .is_none_or(|at| at < change.dequeued)
+                    .then_some(missed),
             });
         }
-        self.last_latch = Some(latched);
+        if self.latches.len() == HISTORY {
+            self.evicted = self.latches.pop_front();
+        }
+        self.latches.push_back(latched);
         FieldInput {
             publication: stamp.publication,
+            published: stamp.published,
             latched,
             posted: None,
             taken: None,
@@ -166,6 +239,8 @@ mod tests {
     fn stamp(publication: u64, sequence: u64, dequeued: u64, published: u64) -> InputStamp {
         InputStamp {
             publication,
+            published: Some(ms(published)),
+            sampled: None,
             change: Some(InputChange {
                 sequence,
                 dequeued: ms(dequeued),
@@ -189,6 +264,15 @@ mod tests {
             Latency {
                 input_publication: Some(2),
                 input_change: Some(1),
+                input_published_ns: Some(12_000_000),
+                field_latched_ns: Some(16_000_000),
+                mailbox_posted_ns: Some(19_000_000),
+                mailbox_taken_ns: Some(20_000_000),
+                change_dequeued_ns: Some(10_000_000),
+                change_published_ns: Some(12_000_000),
+                change_latched_ns: Some(16_000_000),
+                publish_to_return_ms: Some(20.),
+                missed_latches: Some(0),
                 dequeue_to_publish_ms: Some(2.),
                 dequeue_to_latch_ms: Some(6.),
                 dequeue_to_return_ms: Some(22.),
@@ -232,6 +316,41 @@ mod tests {
         assert!(input.change.unwrap().missed_latch);
         let input = trace.latch(ms(48), stamp(3, 2, 33, 34));
         assert!(!input.change.unwrap().missed_latch);
+    }
+
+    #[test]
+    fn latency_counts_only_latches_between_dequeue_and_publication() {
+        let mut trace = InputTrace::default();
+        for at in [1, 16, 32, 48] {
+            trace.latch(ms(at), InputStamp::default());
+        }
+        let mut sample = stamp(9, 1, 12, 42);
+        sample.published = Some(ms(49));
+        sample.sampled = Some(ms(51));
+        let input = trace.latch(ms(50), sample);
+        let row = input.latency(Some(ms(52)), ms(60));
+        assert_eq!(row.missed_latches, Some(2));
+        assert_eq!(row.input_published_ns, Some(49_000_000));
+        assert_eq!(row.change_published_ns, Some(42_000_000));
+        assert_eq!(row.publish_to_return_ms, Some(11.));
+        assert_eq!(row.dequeue_to_latch_ms, Some(39.));
+        assert_eq!(row.latch_to_submit_ms, Some(1.));
+        assert_eq!(row.dequeue_to_return_ms, Some(48.));
+        assert_eq!(input.latency(Some(ms(49)), ms(60)).latch_to_submit_ms, None);
+    }
+
+    #[test]
+    fn latency_marks_a_truncated_latch_history_unavailable() {
+        let mut trace = InputTrace::default();
+        for at in 0..100 {
+            trace.latch(ms(at), InputStamp::default());
+        }
+        let input = trace.latch(ms(101), stamp(1, 1, 10, 100));
+        let row = input.latency(None, ms(102));
+        assert_eq!(row.missed_latch, Some(true));
+        assert_eq!(row.missed_latches, None);
+        assert_eq!(row.latch_to_submit_ms, None);
+        assert_eq!(row.post_to_take_ms, None);
     }
 
     #[test]

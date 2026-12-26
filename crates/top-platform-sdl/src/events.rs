@@ -323,7 +323,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
 
     /// Time control changes on the clock the runtime paces with, so that a
     /// recording can follow them to the screen.
-    pub fn set_clock(&mut self, clock: MonotonicClock) {
+    pub fn set_clock(&mut self, clock: Option<MonotonicClock>) {
         self.controls.set_clock(clock);
     }
 
@@ -399,6 +399,18 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 }
             } else {
                 let event = unsafe { Event::from_ll(raw) };
+                // Sample before routing, layout translation or UI work.
+                // SDL's own timestamps are on a different clock.
+                if matches!(
+                    event,
+                    Event::KeyDown { .. }
+                        | Event::KeyUp { .. }
+                        | Event::GamepadButtonDown { .. }
+                        | Event::GamepadButtonUp { .. }
+                        | Event::GamepadAxisMotion { .. }
+                ) {
+                    self.controls.begin_event();
+                }
                 if event.get_window_id().is_none_or(|id| id == window.id()) {
                     self.translate(event, window, ui_captures_keyboard, &mut batch);
                 } else if let Some(id) = event.get_window_id()
@@ -423,6 +435,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 {
                     platform.translate(event, w, true, &mut secondary);
                 }
+                self.controls.end_event();
             }
         }
         let now = self.pad_now();

@@ -232,3 +232,75 @@ fn input_latency_prints_its_sample_counts_and_percentiles() {
     assert!(text.contains("dequeue_to_return_ms: p50=18.000"), "{text}");
     assert!(!text.contains("input_change: p50"), "{text}");
 }
+
+#[test]
+fn latency_cli_reconstructs_control_age_and_excludes_redraws() {
+    use top_runtime::performance::latency::Latency;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.topperf.jsonl");
+    let mut data = Vec::new();
+    let mut write = |row| top_runtime::performance::recording::write_row(&mut data, &row).unwrap();
+    write(Row::Header {
+        version: 1,
+        metadata: serde_json::json!({}),
+    });
+    // The first field was overwritten. Only its change survives, and
+    // the picture that reached the swap sampled a later publication.
+    write(Row::Frame(Box::new(Frame {
+        host_ns: 80_000_000,
+        present_submitted_ns: Some(65_000_000),
+        latency: Latency {
+            input_publication: Some(8),
+            input_change: Some(2),
+            change_dequeued_ns: Some(10_000_000),
+            change_published_ns: Some(44_000_000),
+            change_latched_ns: Some(48_000_000),
+            input_published_ns: Some(60_000_000),
+            field_latched_ns: Some(62_000_000),
+            mailbox_posted_ns: Some(63_000_000),
+            mailbox_taken_ns: Some(64_000_000),
+            missed_latch: Some(true),
+            missed_latches: Some(2),
+            ..Latency::default()
+        },
+        ..Frame::default()
+    })));
+    write(Row::Frame(Box::new(Frame {
+        host_ns: 90_000_000,
+        present_submitted_ns: Some(85_000_000),
+        ..Frame::default()
+    })));
+    write(Row::Frame(Box::new(Frame {
+        host_ns: 100_000_000,
+        latency: Latency {
+            input_publication: Some(9),
+            input_published_ns: Some(91_000_000),
+            field_latched_ns: Some(92_000_000),
+            ..Latency::default()
+        },
+        ..Frame::default()
+    })));
+    write(Row::End { dropped_rows: 3 });
+    std::fs::write(&path, data).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_top-perf"))
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "Dropped rows: 3",
+        "Missed eligible latches: 2 across 1 changes",
+        "Events pending during swap: unavailable",
+        "2 pictures of a new field, 1 with a submit time",
+        "publish_to_return_ms: p50=9.000 p95=20.000 p99=20.000 max=20.000 (n=2)",
+        "dequeue_to_latch_ms: p50=38.000 p95=38.000 p99=38.000 max=38.000 (n=1)",
+        "latch_to_submit_ms: p50=3.000 p95=3.000 p99=3.000 max=3.000 (n=1)",
+        "dequeue_to_return_ms: p50=70.000 p95=70.000 p99=70.000 max=70.000 (n=1)",
+        "post_to_take_ms: p50=1.000",
+    ] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
+    assert!(!text.contains("_ns: p50"), "{text}");
+    assert!(!text.contains("input_publication: p50"), "{text}");
+}

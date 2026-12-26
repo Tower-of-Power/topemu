@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 use top_runtime::{
-    Clock as _, MonotonicClock,
+    Clock, MonotonicClock,
     gba_sensors::{GbaSensorSample, HostMotion},
     input::{
         Button, Control, ControlChange, DevicePath, InputChange, InputProvider, InputStamp, Sticks,
@@ -54,6 +54,9 @@ struct Levels {
     raw_triggers: Triggers,
     /// Numbers this publication, for latency measurement only.
     stamp: InputStamp,
+    clock: Option<MonotonicClock>,
+    /// A tap's press can survive its release until the next sample.
+    pending_press: Option<InputChange>,
 }
 
 impl Levels {
@@ -126,9 +129,22 @@ impl SdlInput {
                 .shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sampled = levels.clock.as_ref().map(Clock::now);
             let mut next = levels.held.clone();
             next.append(&mut levels.pad_presses);
-            self.sampled = Some(levels.stamp);
+            let mut stamp = InputStamp {
+                sampled,
+                ..levels.stamp
+            };
+            // A buffered tap exposes its press now and its release on the
+            // next poll. The timing follows the same two samples.
+            if let Some(press) = levels.pending_press.take()
+                && next != levels.held
+                && self.previous != next
+            {
+                stamp.change = Some(press);
+            }
+            self.sampled = sampled.map(|_| stamp);
             next
         };
         for (changes, pressed) in [
@@ -181,6 +197,8 @@ impl InputProvider for SdlInput {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         levels.suspended = suspended;
+        levels.pending_press = None;
+        levels.stamp.change = None;
         levels.keyboard.clear();
         levels.pad_presses.clear();
         if !suspended {
@@ -371,7 +389,9 @@ pub(crate) struct Controls {
     clock: Option<MonotonicClock>,
     /// The number of changes read so far, and when the newest one was.
     changes: u64,
+    dequeued: Option<Duration>,
     unpublished: Option<Duration>,
+    press: Option<(u64, Duration)>,
 }
 
 impl Controls {
@@ -387,15 +407,38 @@ impl Controls {
         }
     }
 
-    pub fn set_clock(&mut self, clock: MonotonicClock) {
-        self.clock = Some(clock);
+    pub fn set_clock(&mut self, clock: Option<MonotonicClock>) {
+        if self.clock.is_some() != clock.is_some() {
+            self.clock = clock;
+            self.unpublished = None;
+            self.press = None;
+            let mut levels = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            levels.clock.clone_from(&self.clock);
+            levels.stamp.change = None;
+            levels.stamp.published = None;
+            levels.pending_press = None;
+        }
     }
 
-    /// Number a button or key change of the game, as it is read.
-    fn changed(&mut self) {
-        if let Some(clock) = &self.clock {
+    /// The timestamp applies only to transitions routed from this SDL event.
+    pub fn begin_event(&mut self) {
+        self.dequeued = self.clock.as_ref().map(Clock::now);
+    }
+
+    pub const fn end_event(&mut self) {
+        self.dequeued = None;
+    }
+
+    fn changed(&mut self, pressed: bool) {
+        if let Some(dequeued) = self.dequeued {
             self.changes = self.changes.wrapping_add(1);
-            self.unpublished = Some(clock.now());
+            self.unpublished = Some(dequeued);
+            if pressed {
+                self.press = Some((self.changes, dequeued));
+            }
         }
     }
 
@@ -404,14 +447,6 @@ impl Controls {
             .shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        levels.stamp.publication = levels.stamp.publication.wrapping_add(1);
-        if let Some((clock, dequeued)) = self.clock.as_ref().zip(self.unpublished.take()) {
-            levels.stamp.change = Some(InputChange {
-                sequence: self.changes,
-                dequeued,
-                published: clock.now(),
-            });
-        }
         levels.held.clone_from(&self.held);
         (levels.sticks, levels.triggers) = if self.sticks_blocked {
             (Sticks::default(), Triggers::default())
@@ -429,6 +464,21 @@ impl Controls {
             self.pad_presses.clear();
         } else {
             levels.pad_presses.append(&mut self.pad_presses);
+        }
+        levels.stamp.publication = levels.stamp.publication.wrapping_add(1);
+        levels.stamp.published = self.clock.as_ref().map(Clock::now);
+        if let Some(published) = levels.stamp.published {
+            let change = |sequence, dequeued| InputChange {
+                sequence,
+                dequeued,
+                published,
+            };
+            if let Some(dequeued) = self.unpublished.take() {
+                levels.stamp.change = Some(change(self.changes, dequeued));
+            }
+            if let Some((sequence, dequeued)) = self.press.take() {
+                levels.pending_press = Some(change(sequence, dequeued));
+            }
         }
     }
 
@@ -543,21 +593,30 @@ impl Controls {
         if pressed {
             if self.held.insert(control) {
                 self.pad_presses.insert(control);
-                self.changed();
+                self.changed(pressed);
             }
         } else if self.held.remove(&control) {
-            self.changed();
+            self.changed(pressed);
         }
     }
 
     fn release_controls(&mut self, keep: impl Fn(&Control) -> bool) {
         self.held.retain(&keep);
         self.pad_presses.retain(&keep);
-        self.shared
+        let mut levels = self
+            .shared
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pad_presses
-            .retain(keep);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = levels.pad_presses.len();
+        levels.pad_presses.retain(keep);
+        if levels.pad_presses.len() != pending {
+            levels.pending_press = None;
+            levels.stamp.change = None;
+        }
+        if self.pad_presses.is_empty() {
+            self.press = None;
+            self.unpublished = None;
+        }
     }
 
     fn queue_key(&self, change: TypedKey) {
@@ -968,20 +1027,23 @@ mod pad_tests {
         assert_eq!(input.stamp(), None, "nothing polled yet");
         let key = Control::Key(0x51);
 
-        // Without a clock, publications are numbered and changes are not.
+        // The sequence advances without a clock, but no trace is emitted.
         controls.set(key, true);
         controls.publish();
         input.poll(0, &mut |_| {});
-        let stamp = input.stamp().unwrap();
-        assert_eq!((stamp.publication, stamp.change), (1, None));
+        assert_eq!(input.stamp(), None);
 
-        controls.set_clock(clock.clone());
+        controls.set_clock(Some(clock.clone()));
         let before = clock.now();
+        controls.begin_event();
         controls.set(key, false);
+        controls.end_event();
+        controls.begin_event();
         controls.set(Control::Key(0x52), true);
+        controls.end_event();
         controls.publish();
-        // Published, but the last poll sampled the one before.
-        assert_eq!(input.stamp().unwrap().publication, 1);
+        // Published, but not sampled yet.
+        assert_eq!(input.stamp(), None);
         input.poll(1, &mut |_| {});
         let stamp = input.stamp().unwrap();
         let change = stamp.change.unwrap();
@@ -996,6 +1058,64 @@ mod pad_tests {
         input.poll(2, &mut |_| {});
         let idle = input.stamp().unwrap();
         assert_eq!((idle.publication, idle.change), (3, Some(change)));
+    }
+
+    #[test]
+    fn latency_follows_a_buffered_press_then_release_without_retiming_either() {
+        let mut controls = Controls::default();
+        let clock = MonotonicClock::default();
+        controls.set_clock(Some(clock.clone()));
+        let mut input = controls.provider();
+        let button = Control::Gamepad(0, Button::Start);
+        let mut times = Vec::new();
+        for pressed in [true, false] {
+            controls.begin_event();
+            times.push(controls.dequeued.unwrap());
+            controls.set(button, pressed);
+            controls.end_event();
+            controls.publish();
+        }
+        controls.publish();
+        let mut edges = Vec::new();
+        for (field, dequeued) in (0..).zip(times) {
+            input.poll(field, &mut |edge| edges.push(edge.pressed));
+            let stamp = input.stamp().unwrap();
+            let change = stamp.change.unwrap();
+            assert_eq!(stamp.publication, 3);
+            assert_eq!(change.sequence, field + 1);
+            assert_eq!(change.dequeued, dequeued);
+            assert!(change.published <= stamp.published.unwrap());
+            assert!(stamp.published <= stamp.sampled);
+            assert!(stamp.sampled.unwrap() <= clock.now());
+        }
+        assert_eq!(edges, [true, false]);
+        controls.set_clock(None);
+        input.poll(2, &mut |_| panic!("no repeated tap"));
+        assert_eq!(input.stamp(), None);
+        controls.set_clock(Some(clock));
+        controls.publish();
+        input.poll(3, &mut |_| panic!("no repeated tap"));
+        assert_eq!(input.stamp().unwrap().change, None);
+    }
+
+    #[test]
+    fn latency_ignores_canceled_taps_and_synthetic_transitions() {
+        let mut controls = Controls::default();
+        controls.set_clock(Some(MonotonicClock::default()));
+        let mut input = controls.provider();
+        let key = Control::Key(0x51);
+        controls.begin_event();
+        controls.set(key, true);
+        controls.end_event();
+        controls.publish();
+        controls.set_ui_captures_keyboard(true);
+        controls.publish();
+        input.poll(0, &mut |_| panic!("captured tap"));
+        assert_eq!(input.stamp().unwrap().change, None);
+        controls.set(Control::Gamepad(0, Button::Start), true);
+        controls.publish();
+        input.poll(1, &mut |_| {});
+        assert_eq!(input.stamp().unwrap().change, None);
     }
 
     #[test]

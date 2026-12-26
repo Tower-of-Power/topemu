@@ -75,6 +75,7 @@ impl Player {
                 samples: FIELD,
                 fixture: TestPatternSession::new(),
                 mark_audio: false,
+                pad_color: None,
                 pad_events,
                 clock: fixture_clock,
                 started: mpsc::channel().0,
