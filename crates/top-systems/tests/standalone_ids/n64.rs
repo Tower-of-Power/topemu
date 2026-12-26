@@ -39,7 +39,7 @@ fn launch(standard: Standard) -> Launch {
 #[test]
 fn n64_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"N64C");
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"N6BD", 2));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"N6BD", 3));
     assert_eq!(BEHAVIOUR_EPOCH, 1);
     let ids = [Standard::Ntsc, Standard::Pal, Standard::Mpal].map(|standard| {
         let boot = || N64::power_on(launch(standard), INSTANCE).unwrap();

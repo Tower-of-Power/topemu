@@ -104,7 +104,7 @@ mod testing;
 pub use machine::{Boot, Launch, LaunchError, Machine, Stopped};
 pub use plugs::{CONNECTOR, Pak};
 pub use run::{HostError, N64, N64Ext};
-pub use state::{Parameters, Scalars};
+pub use state::{OTHER_TRANSFER, Parameters, Scalars};
 pub use top_joybus::{
     CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, CartridgeSlot, Clock, Controller,
     ControllerPak, MAX_CONTROLLER_PAK_BANKS, MAX_CONTROLLER_PAK_BYTES, POWER_OFF, POWER_ON,

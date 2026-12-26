@@ -5,7 +5,7 @@
 use top_host_api::{DeviceControls, DevicePath, SaveDecl};
 use top_session::n64::{
     CONSOLE, CONTROLLER, N64_CONTROLLER, N64_CONTROLLER_PAK, N64_NO_PAK, N64_NOTHING,
-    N64_RUMBLE_PAK, RUMBLE_PAK, SAVES,
+    N64_RUMBLE_PAK, N64_TRANSFER_PAK, RUMBLE_PAK, SAVES,
 };
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
@@ -54,6 +54,7 @@ const PAKS: &[DeviceDecl] = &[
     pak(N64_NO_PAK, "Nothing", None),
     pak(N64_CONTROLLER_PAK, "Controller Pak", None),
     pak(N64_RUMBLE_PAK, "Rumble Pak", Some(&RUMBLE_PAK)),
+    pak(N64_TRANSFER_PAK, "Transfer Pak", None),
 ];
 
 const fn connector(port: u32, label: &'static str) -> PortDecl {
