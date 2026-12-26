@@ -5,7 +5,8 @@
 //!
 //! The generator counts pixel clocks along a line and lines along a field,
 //! from the `SPG` registers of the CORE block. It raises the `VBlank`-in,
-//! `VBlank`-out and `HBlank` interrupts and supplies `SPG_STATUS`. (official
+//! `VBlank`-out and `HBlank` interrupts, supplies `SPG_STATUS` and captures
+//! the beam position in `SPG_TRIGGER_POS` on a light sensor pulse. (official
 //! \[1] §8.4.2, confidence high for the registers)
 //!
 //! [`Spg::advance`] moves the counters by a number of pixel clocks. The
@@ -58,7 +59,10 @@
 //!    capture, high confidence)
 //! 10. The vertical counter here is the line within the field, as in
 //!     `SPG_STATUS`. The two ten-bit fields carry no field flag. (inferred
-//!     from \[1] §8.4.2 and \[4], medium confidence, quirk 4)
+//!     from \[1] §8.4.2, medium confidence, quirk 4)
+//! 11. Each pulse delivered to the latch replaces the previous position.
+//!     Whether the hardware accepts multiple pulses during one grant is
+//!     unverified. (model choice, low confidence)
 //!
 //! ## Known unknowns
 //!
@@ -80,7 +84,7 @@
 //!    <https://mc.pp.se/dc/maplebus.html>, HTML lines 873–878.
 //! 4. Register and port specifications in this repository at
 //!    `bf6da4c0972b541a8ea79e29fad41396896ea74d`,
-//!    `crates/top-holly/src/core_regs.rs:32–36,604–614`,
+//!    `crates/top-holly/src/core_regs.rs:32–36,603–614`,
 //!    `crates/top-holly/src/maple.rs:52–61,309–313`.
 
 use top_state::Pod;

@@ -409,6 +409,21 @@ fn only_the_selected_maple_port_can_latch_the_beam() {
     rig.board.light_gun_pulse(2);
     assert_eq!(rig.get(POSITION), 0x0032_0140);
     assert_eq!(rig.raised(), (1 << normal::MAPLE_DMA_DONE, 0));
+
+    // Give the line to a different gun. The previous port no longer drives it.
+    rig.set(&[(MAIN, 0x8001_0200), (MAPLE + 0x18, 1)]);
+    assert_eq!(
+        call!(rig.maple_step()),
+        Some(Step::Line {
+            port: 1,
+            pattern: Pattern::LightGun,
+        })
+    );
+    rig.board.maple_done();
+    rig.board.light_gun_pulse(2);
+    assert_eq!(rig.get(POSITION), 0x0032_0140);
+    rig.board.light_gun_pulse(1);
+    assert_eq!(rig.get(POSITION), 0x0033_0141);
 }
 
 #[test]
