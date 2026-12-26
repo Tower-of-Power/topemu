@@ -805,8 +805,9 @@ impl SmsMachine {
         exec: &mut Execution<'_, X>,
         from: u64,
     ) -> Result<(), (Time, &'static str)> {
+        let dot_runs = !X::OBSERVED && exec.policy().table_kind() == TableKind::Fast;
         loop {
-            if !X::OBSERVED {
+            if dot_runs {
                 self.run_video(exec.target());
             }
             let next = self.next_deadline();
