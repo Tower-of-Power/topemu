@@ -61,9 +61,9 @@
 //!
 //! # References
 //!
-//! 1. NESdev, [iNES Mapper 157](https://www.nesdev.org/w/index.php?title=INES_Mapper_157&oldid=21310),
+//! 1. `NESdev`, [`iNES` Mapper 157](https://www.nesdev.org/w/index.php?title=INES_Mapper_157&oldid=21310),
 //!    Banks and Registers, including External EEPROM Clock.
-//! 2. NESdev, [iNES Mapper 016](https://www.nesdev.org/w/index.php?title=INES_Mapper_016&oldid=24671),
+//! 2. `NESdev`, [`iNES` Mapper 016](https://www.nesdev.org/w/index.php?title=INES_Mapper_016&oldid=24671),
 //!    LZ93D50 register descriptions.
 //! 3. Bandai family conventions, `crates/top-cart/src/nes/tier2.rs:263-374`,
 //!    Xicor serial protocol, `crates/top-cart/src/eeprom.rs:145-171,224-469`.

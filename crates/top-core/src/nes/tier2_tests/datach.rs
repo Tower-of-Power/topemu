@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single-source Datach wiring tests (NESdev mapper 157), including the
+//! Single-source Datach wiring tests (`NESdev` mapper 157), including the
 //! host conventions and power-on choices documented in U-3903.
 
 use alloc::{vec, vec::Vec};
