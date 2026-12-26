@@ -825,6 +825,21 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
         let route = self
             .extension
             .route(self.board.route_profile(req, false), req);
+        // A prefetch past the last backed word of a linear ROM needs the
+        // generic port's open-bus handling. With the Z80 parked there is
+        // no peer to arbitrate with. Avoid posting and re-entering the
+        // scheduler on every branch, but leave any unfinished beat to it.
+        if SLOT == 0
+            && !E::LIVE_CROSSINGS
+            && self.active & (1 << SOUND) == 0
+            && req.kind == top_bus::CycleKind::Fetch
+            && route.target == super::Target::Cartridge
+            && self.decode.route(req, self.board.internal_boot()) == Some(route)
+        {
+            let result = self.generic::<SLOT, _>(|port| port.request_cycle(req));
+            self.leave |= !matches!(result, Access::Done(_));
+            return Some(result);
+        }
         let peer_record = &self.board.state.transactions[SLOT ^ 1];
         let peer_local = peer_record.phase() == RecordPhase::Idle
             || self.facts.route(peer_record.req()).is_some();
@@ -2121,6 +2136,27 @@ mod tests {
             assert_eq!(island.sound.now(), exact.machine.sys.island.sound.now());
             assert_eq!(hash(&mut play), hash(&mut exact));
         }
+    }
+
+    #[test]
+    fn parked_z80_keeps_short_rom_prefetch_in_the_main_slice() {
+        let mut rom = support::header();
+        support::emit(&mut rom, &[0x60fe]); // BRA.S to the last word
+        let mut play = support::machine(Board::EARLY_NTSC, &rom, 1);
+        let mut exact = support::machine(Board::EARLY_NTSC, &rom, 2);
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        HITS.set([0; 7]);
+        let cut = Time::md(20000);
+        assert_eq!(
+            captured(&mut play, &mut Play, cut),
+            captured(&mut exact, &mut reference, cut)
+        );
+        assert_eq!(hash(&mut play), hash(&mut exact));
+        let hits = HITS.get();
+        assert!(
+            hits[2] > hits[0],
+            "expected multiple direct fetches per slice: {hits:?}"
+        );
     }
 
     #[test]
