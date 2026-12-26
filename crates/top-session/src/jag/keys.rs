@@ -44,7 +44,7 @@ pub const KEYPAD: DeviceKeys = DeviceKeys {
         },
         key(9, "star", "*", [0x2f, 0x55]),
         key(10, "digit-0", "0", [0x27, 0x62]),
-        key(11, "hash", "#", [0x30, 0x57]),
+        key(11, "hash", "#", [0x30, 0x58]),
     ],
     characters: &[],
     serial: false,

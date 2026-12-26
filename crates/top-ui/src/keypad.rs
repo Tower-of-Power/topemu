@@ -71,15 +71,15 @@ const PICTURE: egui::Vec2 = vec2(3. * PAD_KEY.x, 180.);
 
 /// One cap of a panel where the panel draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Place {
-    row: usize,
+pub(crate) struct Place {
+    pub(crate) row: usize,
     /// Counts the caps of the row, not its gaps.
-    column: usize,
-    mark: &'static str,
-    code: u8,
+    pub(crate) column: usize,
+    pub(crate) mark: &'static str,
+    pub(crate) code: u8,
     /// The left edge and the width, in quarters of a key.
-    left: u16,
-    width: u16,
+    pub(crate) left: u16,
+    pub(crate) width: u16,
 }
 
 impl Place {
@@ -90,7 +90,7 @@ impl Place {
 }
 
 /// Every cap of a panel, row by row.
-fn places(keys: &'static DeviceKeys) -> impl Iterator<Item = Place> {
+pub(crate) fn places(keys: &'static DeviceKeys) -> impl Iterator<Item = Place> {
     keys.rows.iter().enumerate().flat_map(|(row, caps)| {
         let (mut left, mut column) = (0, 0);
         caps.iter().filter_map(move |cap| {
@@ -114,7 +114,7 @@ fn places(keys: &'static DeviceKeys) -> impl Iterator<Item = Place> {
 }
 
 /// The width of the widest row, in quarters of a key.
-fn quarters(keys: &DeviceKeys) -> u16 {
+pub(crate) fn quarters(keys: &DeviceKeys) -> u16 {
     keys.rows
         .iter()
         .map(|caps| {
@@ -131,7 +131,7 @@ fn quarters(keys: &DeviceKeys) -> u16 {
 
 /// How wide so many quarters of a key are. A key of two widths also covers
 /// the gap between two normal keys.
-fn width(quarters: u16, key: f32) -> f32 {
+pub(crate) fn width(quarters: u16, key: f32) -> f32 {
     f32::from(quarters) / 4. * (key + GAP) - GAP
 }
 
@@ -141,7 +141,7 @@ fn spec(keys: &'static DeviceKeys, code: u8) -> Option<&'static KeySpec> {
 
 /// What a cap says: its translation, if it is the only cap of its key and has
 /// one, and otherwise its mark.
-fn legend(keys: &'static DeviceKeys, place: Place) -> String {
+pub(crate) fn legend(keys: &'static DeviceKeys, place: Place) -> String {
     let only = places(keys)
         .filter(|other| other.code == place.code)
         .count()
@@ -156,7 +156,7 @@ fn translated(id: &str) -> Option<String> {
     active().has_message(id).then(|| tr(id))
 }
 
-fn title(keys: &DeviceKeys) -> String {
+pub(crate) fn title(keys: &DeviceKeys) -> String {
     translated(&format!("{}-title", keys.key)).unwrap_or_else(|| match keys.size {
         KeySize::Pad => t!("keypad-title"),
         KeySize::Wide => t!("keyboard-title"),

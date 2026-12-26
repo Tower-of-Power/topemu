@@ -81,7 +81,9 @@ impl Device {
             .keys
             .iter()
             .map(|key| {
-                let stored = bindings.0.get(&row_key(self.path, self.keys.key, key.key));
+                let stored = bindings
+                    .rows
+                    .get(&row_key(self.path, self.keys.key, key.key));
                 let mut line: Vec<_> = if let Some(row) = stored {
                     row.iter()
                         .filter_map(|source| match source {
@@ -211,7 +213,8 @@ fn default_controls(key: &KeySpec, player: u8, columns: [bool; 2]) -> Vec<Contro
 }
 
 /// The default sources of the keys of the device at `path`, in declaration
-/// order.
+/// order. Non-quick keys keep their first host key so a keyboard's mapping page
+/// shows its default layout (ADR-0067 §7).
 pub(super) fn defaults(seen: &[Declared], path: DevicePath) -> Vec<Vec<HostSource>> {
     let keyed: Vec<_> = seen
         .iter()
@@ -229,9 +232,9 @@ pub(super) fn defaults(seen: &[Declared], path: DevicePath) -> Vec<Vec<HostSourc
     keys.keys
         .iter()
         .map(|key| {
-            default_controls(key, player, columns)
+            let key_columns = if key.quick { columns } else { [true, false] };
+            default_controls(key, player, key_columns)
                 .into_iter()
-                .filter(|control| key.quick || !control.is_key())
                 .map(HostSource::Control)
                 .collect()
         })

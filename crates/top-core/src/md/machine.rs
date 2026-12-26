@@ -805,8 +805,8 @@ impl MdScalars {
             if i == 0 {
                 crate::x32::map::md_crosses(enabled, req)
             } else {
-                // A video grant can outlive ADEN. The tag records its owner.
-                tagged && crate::x32::video::selects(address, false) && !req.kind.is_write()
+                // A non-68000 crossing can outlive ADEN. The tag records its owner.
+                tagged && crate::x32::md_non_main_read_port(address) && !req.kind.is_write()
             }
         })
     }
@@ -816,7 +816,7 @@ impl MdScalars {
             self.pending_float(i).is_some_and(|(req, address)| {
                 (i == 0 && crate::x32::map::md_crosses(enabled, req))
                     || (enabled
-                        && crate::x32::video::selects(address, false)
+                        && crate::x32::md_non_main_read_port(address)
                         && !req.kind.is_write())
             })
         })
@@ -844,9 +844,12 @@ impl MdScalars {
         let video = crate::x32::video::selects(address, false);
         if i != 0 {
             return pending.next().is_none()
-                && video
+                && crate::x32::md_non_main_read_port(address)
                 && external.phase() == top_bus::RecordPhase::Granted
-                && external.target() == crate::x32::video::storage(address, false).unwrap() as u16
+                && external.target()
+                    == crate::x32::video::storage(address, false)
+                        .unwrap_or(crate::Storage::X32AdapterControl)
+                        as u16
                 && local.req() == external.req()
                 && external.charged() == local.charged()
                 && external.timing() == local.timing();

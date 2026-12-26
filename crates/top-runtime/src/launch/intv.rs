@@ -219,7 +219,7 @@ pub(crate) mod tests {
         // `1` to `9`, `[`, `0` and `]`, and the same places of the numeric
         // keypad, in the order of the console's keys.
         let row = (0x1e..=0x26).chain([0x2f, 0x27, 0x30]);
-        let numeric = (0x59..=0x61).chain([0x63, 0x62, 0x58]);
+        let numeric = (0x59..=0x61).chain([0x55, 0x62, 0x58]);
         let columns = [row.collect::<Vec<u16>>(), numeric.collect()];
         for (port, column) in columns.iter().enumerate() {
             for (code, usage) in (0..).zip(column) {

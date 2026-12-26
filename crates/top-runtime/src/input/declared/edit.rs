@@ -459,7 +459,7 @@ pub fn reading(
         triggers,
         mouse: TrackballInput::default(),
         probe: Probe::default(),
-        calibrations: &bindings.1,
+        calibrations: &bindings.calibrations,
         controllers: Controllers::default(),
     };
     let mut furthest = 0.0_f64;

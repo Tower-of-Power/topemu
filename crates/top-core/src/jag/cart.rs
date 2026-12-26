@@ -22,9 +22,11 @@
 //! 16 MiB through its pages, beside an ordinary EEPROM (U-3777), and answers
 //! in GPIO2. It hands out TopEmu's own GDBIOS block.
 
+use alloc::{string::String, vec::Vec};
 use sha1::{Digest, Sha1};
 use top_cart::{
     gamedrive::{GameDrive, MEMORY_LEN, gdbios},
+    host_files::{HostFileError, HostFileImage, MAX_INPUT_LINES, normalize_input_line},
     microwire::{Continuation, Eeprom, Part, Timing},
     skunkboard::{FLASH_LEN, Skunkboard},
 };
@@ -47,9 +49,9 @@ pub(super) const EEPROM: MemId = MemId {
     key: 16,
 };
 pub(super) const SKUNKBOARD: ([u8; 4], [u8; 4]) = (*b"JSKB", [6, 1, 0, 0]);
-pub(super) const SKUNKBOARD_VERSION: u16 = 2;
+pub(super) const SKUNKBOARD_VERSION: u16 = 3;
 pub(super) const GAMEDRIVE: ([u8; 4], [u8; 4]) = (*b"JGDV", [6, 2, 0, 0]);
-pub(super) const GAMEDRIVE_VERSION: u16 = 1;
+pub(super) const GAMEDRIVE_VERSION: u16 = 2;
 /// Firmware and ASIC versions: the oldest firmware that programs accept.
 const GAMEDRIVE_VERSIONS: [u16; 2] = [0x0111, 0x0100];
 
@@ -107,6 +109,8 @@ pub struct Cartridge {
     profile: CartridgeProfile,
     board: CartridgeBoard,
     host: bool,
+    host_files: Option<HostFileImage>,
+    host_input: Vec<Vec<u8>>,
 }
 
 impl Cartridge {
@@ -131,6 +135,8 @@ impl Cartridge {
             },
             board: CartridgeBoard::Skunkboard,
             host: false,
+            host_files: None,
+            host_input: Vec::new(),
         })
     }
 
@@ -142,9 +148,66 @@ impl Cartridge {
         self
     }
 
+    /// Attach a deterministic virtual host file store to a Skunkboard or
+    /// GameDrive cartridge. On Skunkboard this also enables the host console.
+    /// Ordinary cartridges ignore it.
+    #[must_use]
+    pub fn with_host_files(mut self, files: HostFileImage) -> Self {
+        match self.board {
+            CartridgeBoard::Skunkboard => {
+                self.host = true;
+                self.host_files = Some(files);
+            }
+            CartridgeBoard::GameDrive => {
+                self.host_files = Some(files);
+            }
+            CartridgeBoard::Standard => {}
+        }
+        self
+    }
+
+    /// Preload Skunkboard typed-input lines for deterministic replay. Implies
+    /// an attached host console and virtual store on Skunkboard; other boards
+    /// ignore the lines after validation.
+    ///
+    /// # Errors
+    /// Rejects more than [`MAX_INPUT_LINES`] lines or lines containing NUL,
+    /// CR, LF, or exceeding the Skunkboard line limit.
+    pub fn with_host_input<S: AsRef<[u8]>>(mut self, lines: &[S]) -> Result<Self, HostFileError> {
+        if lines.len() > MAX_INPUT_LINES {
+            return Err(HostFileError::TooManyInputLines);
+        }
+        let mut normalized = Vec::with_capacity(lines.len());
+        for line in lines {
+            normalized
+                .push(normalize_input_line(line.as_ref()).ok_or(HostFileError::InvalidInputLine)?);
+        }
+        if self.board == CartridgeBoard::Skunkboard {
+            self.host = true;
+            if self.host_files.is_none() {
+                self.host_files = Some(HostFileImage::empty());
+            }
+            self.host_input = normalized;
+        }
+        Ok(self)
+    }
+
     #[must_use]
     pub const fn has_host_console(&self) -> bool {
         self.host
+    }
+
+    #[must_use]
+    pub const fn has_host_files(&self) -> bool {
+        self.host_files.is_some()
+    }
+
+    pub(super) fn host_files(&self) -> Option<&HostFileImage> {
+        self.host_files.as_ref()
+    }
+
+    pub(super) fn host_input(&self) -> &[Vec<u8>] {
+        &self.host_input
     }
 
     /// A GameDrive with this image loaded, without a memory card. A copier
@@ -165,6 +228,8 @@ impl Cartridge {
             profile: profile(sha1, MEMORY_LEN),
             board: CartridgeBoard::GameDrive,
             host: false,
+            host_files: None,
+            host_input: Vec::new(),
         })
     }
 
@@ -205,6 +270,8 @@ impl Cartridge {
             profile: profile(sha1, bytes.len()),
             board: CartridgeBoard::Standard,
             host: false,
+            host_files: None,
+            host_input: Vec::new(),
         })
     }
 
@@ -221,6 +288,8 @@ impl Cartridge {
             sha1,
             board: CartridgeBoard::Standard,
             host: false,
+            host_files: None,
+            host_input: Vec::new(),
         }
     }
 
@@ -258,6 +327,53 @@ impl System<Jag> {
             && matches!(machine.params.console, Console::SeriesK | Console::ModelM))
         .then_some("The Jaguar boot ROM may have rejected the cartridge startup block. A recognized ROM or J64 file can still fail the console's cartridge check.")
     }
+
+    /// Export a deterministically sorted snapshot of the development
+    /// cartridge's virtual host file store, if one is attached.
+    #[must_use]
+    pub fn jag_host_files(&self) -> Option<Vec<(String, Vec<u8>)>> {
+        let cart = &self.machine.sys.board.cart;
+        cart.skunkboard
+            .as_ref()
+            .and_then(Skunkboard::export_files)
+            .or_else(|| cart.gamedrive.as_ref().and_then(GameDrive::export_files))
+    }
+
+    /// Monotonic counter incremented on every guest mutation of the virtual
+    /// host file store, or `None` when no store is attached.
+    #[must_use]
+    pub fn jag_host_files_generation(&self) -> Option<u64> {
+        let cart = &self.machine.sys.board.cart;
+        cart.skunkboard
+            .as_ref()
+            .filter(|board| board.state().host_files_attached())
+            .map(|board| board.state().file_generation())
+            .or_else(|| {
+                cart.gamedrive
+                    .as_ref()
+                    .filter(|board| board.state().host_files_attached())
+                    .map(|board| board.state().file_generation())
+            })
+    }
+
+    /// Queue a typed input line for an attached Skunkboard host console.
+    ///
+    /// # Errors
+    /// Returns [`HostFileError::NotAttached`] when no Skunkboard with an
+    /// attached host store is present, or validates line bounds and capacity.
+    pub fn jag_skunkboard_queue_input(&mut self, line: &[u8]) -> Result<(), HostFileError> {
+        let Some(board) = self.machine.sys.board.cart.skunkboard.as_mut() else {
+            return Err(HostFileError::NotAttached);
+        };
+        board.queue_input_line(line)
+    }
+
+    /// Whether a development cartridge host console or virtual file store is
+    /// attached to this machine.
+    #[must_use]
+    pub const fn jag_uses_dev_host(&self) -> bool {
+        self.machine.sys.params.uses_dev_host()
+    }
 }
 
 pub(super) struct Cart {
@@ -289,19 +405,29 @@ impl Cart {
                 block(SKUNKBOARD.1, 16),
                 block(SKUNKBOARD.1, 17),
             )?;
-            if cart.host {
+            if let Some(files) = cart.host_files() {
+                board.attach_host_files(block(SKUNKBOARD.1, 18), files);
+                for line in cart.host_input() {
+                    let queued = board.queue_input_line(line);
+                    debug_assert!(queued.is_ok());
+                }
+            } else if cart.host {
                 board.attach_host();
             }
             Some(board)
         });
         let gamedrive = fitted(CartridgeBoard::GameDrive).and_then(|cart| {
-            GameDrive::new(
+            let mut board = GameDrive::new(
                 &cart.image.bytes,
                 &gdbios::block(),
                 GAMEDRIVE_VERSIONS,
                 grid.ticks_per_second(),
                 block(GAMEDRIVE.1, 16),
-            )
+            )?;
+            if let Some(files) = cart.host_files() {
+                board.attach_host_files(block(GAMEDRIVE.1, 17), files);
+            }
+            Some(board)
         });
         Self {
             cartridge,

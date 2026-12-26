@@ -229,10 +229,15 @@
 
 pub mod console;
 
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 
-use crate::host_text::HostText;
+use crate::{
+    host_files::{
+        DATA_LEN, HostFileError, HostFileImage, HostFiles, HostFilesState, MAX_INPUT_LINES,
+    },
+    host_text::HostText,
+};
 
 const BANK_LEN: usize = 0x40_0000;
 /// Both flash banks.
@@ -339,6 +344,24 @@ pub struct State {
     poll: Option<u64>,
     #[id(13)]
     session: console::Session,
+    /// Virtual host file store metadata (detached by default).
+    #[id(14)]
+    files: HostFilesState,
+    /// Open file slot (`0xff` when no file is open).
+    #[id(15)]
+    open_slot: u8,
+    /// Whether the open file is opened for writing.
+    #[id(16)]
+    open_write: bool,
+    /// Byte offset inside the open file.
+    #[id(17)]
+    open_pos: u32,
+    /// Next typed input line slot (`0..MAX_INPUT_LINES`).
+    #[id(18)]
+    input_head: u8,
+    /// Number of queued typed input lines (`0..=MAX_INPUT_LINES`).
+    #[id(19)]
+    input_count: u8,
 }
 
 impl Default for State {
@@ -363,12 +386,30 @@ impl State {
         generation: 0,
         poll: None,
         session: console::Session::Idle,
+        files: HostFilesState::DETACHED,
+        open_slot: console::NO_FILE,
+        open_write: false,
+        open_pos: 0,
+        input_head: 0,
+        input_count: 0,
     };
 
     /// Whether a host reads the program's console output.
     #[must_use]
     pub const fn host_attached(&self) -> bool {
         self.poll.is_some()
+    }
+
+    /// Whether a deterministic virtual host file store is attached.
+    #[must_use]
+    pub const fn host_files_attached(&self) -> bool {
+        self.files.attached
+    }
+
+    /// Monotonic counter incremented on every guest file mutation.
+    #[must_use]
+    pub const fn file_generation(&self) -> u64 {
+        self.files.generation
     }
 
     /// Whether a restored state can exist at `at` on a grid of `rate` ticks
@@ -397,8 +438,27 @@ impl State {
                 due.checked_sub(at)
                     .is_some_and(|left| left <= ticks(rate, console::POLL_MICROS))
             });
+        let files_ok = self.files.valid()
+            && usize::from(self.input_head) < MAX_INPUT_LINES
+            && usize::from(self.input_count) <= MAX_INPUT_LINES
+            && if self.files.attached {
+                self.poll.is_some()
+                    && if self.open_slot == console::NO_FILE {
+                        !self.open_write && self.open_pos == 0
+                    } else {
+                        self.open_slot < self.files.file_count
+                            && (self.open_pos as usize) <= DATA_LEN
+                    }
+            } else {
+                self.open_slot == console::NO_FILE
+                    && !self.open_write
+                    && self.open_pos == 0
+                    && self.input_head == 0
+                    && self.input_count == 0
+            };
         timed
             && polled
+            && files_ok
             && (self.data == 0 || self.phase == Phase::Programming)
             && self.hpi & 0x4001 == 0
             && (!self.reset || self.phase == Phase::Idle && !self.locked && !self.continuous)
@@ -417,6 +477,8 @@ pub struct Skunkboard {
     pub flash: MemBlock,
     /// Controller RAM, in console byte order.
     pub ram: MemBlock,
+    /// Optional deterministic virtual host file store and typed input queue.
+    pub files: Option<HostFiles>,
     /// Text for the host's user. No part of the saved state.
     text: HostText,
 }
@@ -434,8 +496,41 @@ impl Skunkboard {
             rate,
             flash: MemBlock::media_backed(flash, contents),
             ram: MemBlock::new(ram, MemClass::Volatile, RAM_LEN),
+            files: None,
             text: HostText::default(),
         })
+    }
+
+    /// Attach a deterministic virtual host file store and typed-input queue
+    /// (implies [`Self::attach_host`]).
+    pub fn attach_host_files(&mut self, id: MemId, initial: &HostFileImage) {
+        self.attach_host();
+        let (store, state) = HostFiles::new(id, initial);
+        self.files = Some(store);
+        self.state.files = state;
+        self.state.open_slot = console::NO_FILE;
+        self.state.open_write = false;
+        self.state.open_pos = 0;
+        self.state.input_head = 0;
+        self.state.input_count = 0;
+    }
+
+    /// Queue a typed input line for the next [`console::Block::ReadLine`].
+    ///
+    /// # Errors
+    /// Rejects lines with NUL/newlines, lines exceeding `MAX_LINE_LEN`, or
+    /// when no host store is attached or the queue is full.
+    pub fn queue_input_line(&mut self, line: &[u8]) -> Result<(), HostFileError> {
+        console::queue_input_line(self, line)
+    }
+
+    /// Export a deterministically sorted snapshot of all files in the virtual
+    /// host store, or `None` when no store is attached.
+    #[must_use]
+    pub fn export_files(&self) -> Option<Vec<(String, Vec<u8>)>> {
+        self.files
+            .as_ref()
+            .map(|store| store.export_files(&self.state.files))
     }
 
     #[must_use]
