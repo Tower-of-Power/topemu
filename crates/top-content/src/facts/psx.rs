@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Requirements of a single `PlayStation` pressing. These describe what to
-//! look for. The disc importer supplies actual subchannel data and the host
-//! constructs the ordered disc set and connects controllers.
+//! Requirements of a `PlayStation` data track. The importer hashes the raw
+//! program sectors of track 1 independently of subcode. The same row can
+//! therefore report missing subchannel data and still name the set and pad
+//! when a sidecar or the CHD supplies it. The full fingerprint continues to
+//! identify the mounted medium (ADR-0066).
 
 use serde::Deserialize;
 
 use super::{Catalogue, Fact, Rows};
-use crate::{ContentId, MediumScheme};
+use crate::{ContentId, MediumScheme, ResidentDisc};
 
 /// Controller required by this release.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -19,12 +21,14 @@ pub enum Pad {
 
 /// Catalogue membership, independent of the order the user mounts discs.
 /// The library number is one-based. A movie's `DiscIndex` is zero-based.
-#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct DiscMembership {
-    pub id: String,
-    pub number: u8,
-    pub count: u8,
+pub enum DiscMembership {
+    /// Explicitly clear any inherited membership.
+    #[serde(rename = "none")]
+    Standalone,
+    #[serde(untagged)]
+    Set { id: String, number: u8, count: u8 },
 }
 
 #[derive(Debug, Default, Deserialize, Eq, PartialEq)]
@@ -40,8 +44,8 @@ impl Fields {
         if self == &Self::default() {
             return Err("no disc facts");
         }
-        if let Some(set) = &self.disc_set
-            && (set.id.trim().is_empty() || set.number == 0 || set.number > set.count)
+        if let Some(DiscMembership::Set { id, number, count }) = &self.disc_set
+            && (id.trim().is_empty() || *number == 0 || number > count)
         {
             return Err("invalid disc set membership");
         }
@@ -50,7 +54,7 @@ impl Fields {
 }
 
 /// Requirements never manufacture a sidecar, reorder discs or attach a pad.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PsxFacts<'a> {
     pub subchannel: Option<Fact<'a, bool>>,
     pub disc_set: Option<Fact<'a, &'a DiscMembership>>,
@@ -58,26 +62,29 @@ pub struct PsxFacts<'a> {
 }
 
 impl Catalogue {
-    /// Resolve the disc at an ADR-0066 `DiscIndex`. Only discs count.
-    /// A different system, absent disc or wrong digest scheme has no match.
+    /// Resolve the imported disc at an ADR-0066 `DiscIndex`. Only discs
+    /// count. The full fingerprint checks the selected medium. A missing
+    /// raw track hash or a mismatch leaves all facts unknown.
     #[must_use]
-    pub fn psx(&self, content: &ContentId, index: usize) -> PsxFacts<'_> {
+    pub fn psx(&self, content: &ContentId, index: usize, disc: &ResidentDisc) -> PsxFacts<'_> {
         if content.profile.key() == "sony.psx"
-            && let Some(disc) = content.media.iter().filter(|m| m.role == "disc").nth(index)
-            && disc.scheme == MediumScheme::Fingerprint
+            && let Some(medium) = content.media.iter().filter(|m| m.role == "disc").nth(index)
+            && medium.scheme == MediumScheme::Fingerprint
+            && medium.digest == disc.fingerprint()
+            && let Some(hash) = disc.data_track_raw_sha1()
         {
-            return self.psx_by_fingerprint(&disc.digest);
+            return self.psx_by_sha1(&hash);
         }
         PsxFacts::default()
     }
 
-    /// Look up the canonical fingerprint of one imported disc, including
-    /// applied overlays. The playlist and firmware are never part of the key.
+    /// Look up [`ResidentDisc::data_track_raw_sha1`]. The 2,352 bytes per
+    /// sector include the entire Mode 2 payload and exclude the subchannel.
     #[must_use]
-    pub fn psx_by_fingerprint(&self, fingerprint: &[u8; 32]) -> PsxFacts<'_> {
+    pub fn psx_by_sha1(&self, hash: &[u8; 20]) -> PsxFacts<'_> {
         let rows = Rows {
-            user: self.user.psx.get(fingerprint),
-            reviewed: self.reviewed.psx.get(fingerprint),
+            user: self.user.psx.get(hash),
+            reviewed: self.reviewed.psx.get(hash),
         };
         PsxFacts {
             subchannel: rows.field(|f| f.subchannel, None),

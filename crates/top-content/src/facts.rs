@@ -72,7 +72,7 @@ pub struct Catalogue {
 #[derive(Debug, Default)]
 pub struct Table {
     n64: BTreeMap<[u8; 20], Row<n64::Fields>>,
-    psx: BTreeMap<[u8; 32], Row<psx::Fields>>,
+    psx: BTreeMap<[u8; 20], Row<psx::Fields>>,
 }
 
 #[derive(Deserialize)]
@@ -107,11 +107,13 @@ impl Table {
     /// duplicate hashes in a section and unknown fields or values.
     pub fn load(reader: impl Read) -> io::Result<Self> {
         const LIMIT: u64 = 4 * 1024 * 1024;
-        let mut text = String::new();
-        if reader.take(LIMIT + 1).read_to_string(&mut text)? as u64 > LIMIT {
+        let mut bytes = Vec::new();
+        reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
             return Err(invalid("content facts exceed 4 MiB"));
         }
-        let file: File = toml::from_str(&text).map_err(|error| invalid(error.to_string()))?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| invalid(error.to_string()))?;
+        let file: File = toml::from_str(text).map_err(|error| invalid(error.to_string()))?;
         if file.version != 1 {
             return Err(invalid("unsupported content facts version"));
         }
@@ -122,11 +124,11 @@ impl Table {
     }
 }
 
-fn index<T, const N: usize>(
+fn index<T>(
     section: &str,
     rows: Vec<Row<T>>,
     validate: fn(&T) -> Result<(), &'static str>,
-) -> io::Result<BTreeMap<[u8; N], Row<T>>> {
+) -> io::Result<BTreeMap<[u8; 20], Row<T>>> {
     let mut table = BTreeMap::new();
     for (i, row) in rows.into_iter().enumerate() {
         let error = |why: &str| invalid(format!("{section} row {}: {why}", i + 1));
@@ -134,10 +136,10 @@ fn index<T, const N: usize>(
             return Err(error("missing source"));
         }
         validate(&row.facts).map_err(error)?;
-        if row.hash.len() != 2 * N || !row.hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err(error("invalid hash"));
+        if row.hash.len() != 40 || !row.hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(error("expected a 40-digit SHA-1"));
         }
-        let mut hash = [0; N];
+        let mut hash = [0; 20];
         for (at, byte) in hash.iter_mut().enumerate() {
             *byte = u8::from_str_radix(&row.hash[2 * at..2 * at + 2], 16)
                 .map_err(|_| error("invalid hash"))?;

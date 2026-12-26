@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic media at the boundary between the table and a launch.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, fs, path::Path};
 
 use sha1::{Digest, Sha1};
 use top_content::facts::{
-    Accessory, Catalogue, Confidence, Expansion, Fact, N64Facts, N64Hardware, Origin, Pad,
-    PsxFacts, Table,
+    Accessory, Catalogue, Confidence, DiscMembership, Expansion, Fact, N64Facts, N64Hardware,
+    Origin, Pad, PsxFacts, Table,
 };
-use top_content::{ContentId, MediumId, MediumScheme, Profile, import_cooked_iso, n64};
+use top_content::{
+    ContentId, ImportOptions, MediumId, MediumScheme, Profile, ResidentDisc, StreamOptions,
+    import_cooked_iso, import_cue, n64, stream_disc,
+};
 use top_core::n64::{
     Boot, Cic, CivilTime, FlashModel, Launch, Machine, SaveKind, Standard, save_table,
 };
@@ -40,13 +43,21 @@ fn table(rows: &str) -> Table {
 #[test]
 fn malformed_rows_never_install_a_partial_table() {
     let hash = "ab".repeat(20);
-    let disc = "cd".repeat(32);
+    let disc = "cd".repeat(20);
     let valid = row("n64", &hash, "clock = false");
     for bad in [
         row("n64", &hash.to_uppercase(), "clock = true"),
-        row("n64", &disc, "save = 'none'"),
-        row("psx", &hash, "pad = 'analog'"),
-        row("psx", &"é".repeat(32), "pad = 'digital'"),
+        row("n64", &"ff".repeat(32), "save = 'none'"),
+        row("n64", &disc, ""),
+        row("odyssey2", &hash, "clock = false"),
+        row("psx", &"é".repeat(20), "pad = 'digital'"),
+        row("psx", &disc, "pad = 'analog'").repeat(2),
+        row(
+            "psx",
+            &disc,
+            "disc_set = { id = 'a', number = 1, count = 2, extra = 1 }",
+        ),
+        row("psx", &disc, "disc_set = 'unknown'"),
         row("psx", &disc, ""),
         row(
             "psx",
@@ -65,7 +76,7 @@ fn malformed_rows_never_install_a_partial_table() {
         ),
         row("psx", &disc, "subchannel = true, save = 'sram'"),
         row("psx", &disc, "pad = 'digital'").replace("fixture", "  "),
-        row("psx", &disc, "pad = 'digital'").replace("single-source", "guess"),
+        row("psx", &disc, "pad = 'digital'").replace("single-source", "unknown"),
         row("psx", &disc, "pad = 'digital'").replace("source =", "title ="),
         row("n64", &"ff".repeat(20), "save = 'unknown'"),
         row("n64", &"ff".repeat(20), "cic = 9999"),
@@ -75,7 +86,30 @@ fn malformed_rows_never_install_a_partial_table() {
         assert!(Table::load(file.as_bytes()).is_err(), "{bad}");
     }
     assert!(Table::load("version = 2".as_bytes()).is_err());
-    assert!(Table::load(std::io::repeat(b' ')).is_err());
+    let mut oversized = vec![b' '; 4 * 1024 * 1024];
+    oversized.extend_from_slice("é".as_bytes());
+    let error = Table::load(&oversized[..]).unwrap_err();
+    assert!(error.to_string().contains("4 MiB"));
+}
+
+#[test]
+fn identical_hashes_in_two_systems_have_independent_facts() {
+    let hash = "ab".repeat(20);
+    let cartridge = row("n64", &hash, "clock = true");
+    let disc = row("psx", &hash, "pad = 'dual-shock'");
+    for rows in [format!("{cartridge}{disc}"), format!("{disc}{cartridge}")] {
+        let catalogue = Catalogue {
+            reviewed: table(&rows),
+            user: Table::default(),
+        };
+        let digest = [0xab; 20];
+        let facts = catalogue.n64_by_sha1(&digest, None, None);
+        assert!(facts.clock.unwrap().value);
+        assert_eq!(
+            catalogue.psx_by_sha1(&digest).pad.unwrap().value,
+            Pad::DualShock
+        );
+    }
 }
 
 #[test]
@@ -184,7 +218,7 @@ fn the_fitted_hardware_alone_binds_states_and_movies() {
     assert_eq!(wiring.save, SaveKind::Flash(FlashModel::Mx29L1100));
     assert_eq!(
         wiring.movie_boot(),
-        ("n64.cartridge".into(), vec![5, 2, 1, 1, 0])
+        ("n64.hardware".into(), vec![5, 2, 1, 1, 0])
     );
     let state = identity(wiring, &image);
     let same = resolve(
@@ -205,48 +239,150 @@ fn the_fitted_hardware_alone_binds_states_and_movies() {
     }
 }
 
-#[test]
-fn the_disc_index_counts_only_discs_and_never_uses_the_set_hash() {
-    let fingerprint = import_cooked_iso(&[0; 2048]).unwrap().fingerprint();
-    let hash = hex(&fingerprint);
-    let published = row(
-        "psx",
-        &hash,
-        "subchannel = true, disc_set = { id = 'pair', number = 1, count = 2 }, pad = 'digital'",
-    );
-    let catalogue = Catalogue {
-        reviewed: table(&published),
-        user: table(&row("psx", &hash, "pad = 'analog'")),
-    };
+#[path = "../../../testroms/disc/chd_fixture.rs"]
+mod chd_fixture;
+
+fn program() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for frame in 0..8 {
+        let mut raw = [0; 2352];
+        raw[1..11].fill(0xff);
+        raw[12..16].copy_from_slice(&[0, 2, frame, 2]);
+        raw[16..24].copy_from_slice(&[1, 2, 8, 3, 1, 2, 8, 3]);
+        raw[24] = frame;
+        top_disc::mode2::seal_form1(&mut raw);
+        bytes.extend(raw);
+    }
+    bytes
+}
+
+fn cue(dir: &Path, name: &str) -> ResidentDisc {
+    let path = dir.join(name);
+    fs::write(
+        &path,
+        "FILE \"program.bin\" BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    import_cue(&path, &ImportOptions::new()).unwrap()
+}
+
+fn content_with(disc: &ResidentDisc) -> ContentId {
+    let fingerprint = disc.fingerprint();
     let medium = |role: &str, digest| MediumId {
         role: role.into(),
         scheme: MediumScheme::Fingerprint,
         digest,
-        size: 2048,
+        size: u64::from(disc.manifest().lead_out),
     };
-    let mut content = ContentId {
+    ContentId {
         profile: Profile::from_key("sony.psx").unwrap(),
         media: vec![
             medium("cartridge", fingerprint),
             medium("disc", [1; 32]),
             medium("disc", fingerprint),
         ],
+    }
+}
+
+#[test]
+fn subchannel_changes_the_mounted_identity_but_preserves_the_disc_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let raw = program();
+    fs::write(path.join("program.bin"), &raw).unwrap();
+    let bare = cue(path, "bare.cue");
+    fs::write(path.join("one.sbi"), b"SBI\0\x00\x02\x01\x02\x00\x00\x07").unwrap();
+    let sbi = cue(path, "one.cue");
+    fs::write(
+        path.join("two.lsd"),
+        [0, 2, 1, 0x41, 1, 1, 0, 0, 7, 0, 0, 2, 1, 0x80, 0x15],
+    )
+    .unwrap();
+    let lsd = cue(path, "two.cue");
+    let chd = path.join("three.chd");
+    let mut units = Vec::new();
+    for sector in raw.chunks_exact(2352) {
+        units.extend_from_slice(sector);
+        units.extend([1; 96]);
+    }
+    chd_fixture::synthetic_with_data(
+        &chd,
+        &[
+            "TRACK:1 TYPE:MODE2_RAW SUBTYPE:RW_RAW FRAMES:8 PREGAP:0 PGTYPE:MODE2_RAW PGSUB:NONE POSTGAP:0",
+        ],
+        &units,
+    );
+    let embedded = stream_disc(&chd, &ImportOptions::new(), &StreamOptions::default()).unwrap();
+
+    let hash = hex(&Sha1::digest(&raw));
+    let catalogue = Catalogue {
+        reviewed: table(&row(
+            "psx",
+            &hash,
+            "subchannel = true, disc_set = { id = 'pair', number = 1, count = 2 }, pad = 'analog'",
+        )),
+        user: Table::default(),
     };
+    for disc in [&bare, &sbi, &lsd, &embedded] {
+        let facts = catalogue.psx(&content_with(disc), 1, disc);
+        assert!(facts.subchannel.unwrap().value);
+        assert!(matches!(
+            facts.disc_set.unwrap().value,
+            DiscMembership::Set {
+                number: 1,
+                count: 2,
+                ..
+            }
+        ));
+        assert_eq!(facts.pad.unwrap().value, Pad::Analog);
+    }
+    for other in [&sbi, &lsd, &embedded] {
+        assert_ne!(other.fingerprint(), bare.fingerprint());
+        assert_eq!(
+            catalogue.psx(&content_with(&bare), 1, other),
+            PsxFacts::default()
+        );
+    }
+}
+
+#[test]
+fn the_disc_index_counts_only_matching_disc_media() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("program.bin"), program()).unwrap();
+    let disc = cue(dir.path(), "bare.cue");
+    let hash = hex(&disc.data_track_raw_sha1().unwrap());
+    let mut catalogue = Catalogue {
+        reviewed: table(&row(
+            "psx",
+            &hash,
+            "subchannel = true, disc_set = { id = 'pair', number = 1, count = 2 }, pad = 'digital'",
+        )),
+        user: table(&row("psx", &hash, "pad = 'analog', disc_set = 'none'")),
+    };
+    let mut content = content_with(&disc);
     let before = content.digest();
-    let facts = catalogue.psx(&content, 1);
+    let facts = catalogue.psx(&content, 1, &disc);
     assert!(facts.subchannel.unwrap().value);
-    assert_eq!(facts.disc_set.unwrap().value.number, 1);
+    assert_eq!(facts.disc_set.unwrap().value, &DiscMembership::Standalone);
+    assert_eq!(facts.pad.unwrap().value, Pad::Analog);
+    catalogue.user = Table::default();
+    let facts = catalogue.psx(&content, 1, &disc);
     assert!(matches!(
         facts.disc_set.unwrap().origin,
         Origin::Reviewed { .. }
     ));
-    assert_eq!(facts.pad.unwrap().value, Pad::Analog);
+    assert_eq!(facts.pad.unwrap().value, Pad::Digital);
     assert_eq!(content.digest(), before);
-    assert_eq!(catalogue.psx(&content, 0), PsxFacts::default());
-    assert_eq!(catalogue.psx(&content, 2), PsxFacts::default());
+    assert_eq!(catalogue.psx(&content, 0, &disc), PsxFacts::default());
+    assert_eq!(catalogue.psx(&content, 2, &disc), PsxFacts::default());
     content.media[2].scheme = MediumScheme::Sha256;
-    assert_eq!(catalogue.psx(&content, 1), PsxFacts::default());
+    assert_eq!(catalogue.psx(&content, 1, &disc), PsxFacts::default());
     content.media[2].scheme = MediumScheme::Fingerprint;
     content.profile = Profile::from_key("sega.mcd").unwrap();
-    assert_eq!(catalogue.psx(&content, 1), PsxFacts::default());
+    assert_eq!(catalogue.psx(&content, 1, &disc), PsxFacts::default());
+    let cooked = import_cooked_iso(&[0; 2048]).unwrap();
+    assert_eq!(
+        catalogue.psx(&content_with(&cooked), 1, &cooked),
+        PsxFacts::default()
+    );
 }

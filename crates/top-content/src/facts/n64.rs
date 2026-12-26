@@ -92,7 +92,7 @@ fn cic<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Cic>, D::Error> {
 }
 
 /// Per-field answers before applying the player's launch options.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct N64Facts<'a> {
     pub save: Option<Fact<'a, SaveKind>>,
     pub cic: Option<Fact<'a, Cic>>,
@@ -203,10 +203,10 @@ impl N64Hardware {
             SaveKind::Eeprom16k => (2, 0),
             SaveKind::Sram => (3, 0),
             SaveKind::SramBanked => (4, 0),
-            SaveKind::Flash(model) => (5, model as u8),
+            SaveKind::Flash(model) => (5, flash_tag(model)),
         };
         (
-            "n64.cartridge".into(),
+            "n64.hardware".into(),
             vec![
                 kind,
                 chip,
@@ -215,6 +215,19 @@ impl N64Hardware {
                 self.expansion_pak.into(),
             ],
         )
+    }
+}
+
+// Unlike the CIC, FlashModel has no explicit discriminants.
+fn flash_tag(model: FlashModel) -> u8 {
+    match model {
+        FlashModel::Mx29L0000 => 0,
+        FlashModel::Mx29L0001 => 1,
+        FlashModel::Mx29L1100 => 2,
+        FlashModel::Mx29L1101A => 3,
+        FlashModel::Mx29L1101B => 4,
+        FlashModel::Mx29L1101C => 5,
+        FlashModel::Mn63F8Mpn => 6,
     }
 }
 

@@ -3,10 +3,11 @@
 
 - Status: Proposed
 - Date: 2026-12-26
-- Decider: the architecture guardian under the owner's delegation
+- Deciders: the architecture guardian under the owner's delegation
 - Inputs: #3379, #3062, [ADR-0042](0042-movie-container.md) §2.4,
   [ADR-0066](0066-content-identity-and-media-list.md) §2.3, §2.6 and §2.14,
-  [ADR-0070](0070-save-media.md), Nintendo 64 plan D12 and G7, PlayStation
+  [ADR-0069](0069-session-clock.md), [ADR-0070](0070-save-media.md),
+  Nintendo 64 plan D12 and G7, PlayStation
   plan D10 and KG8, Odyssey² plan gap 3
 
 ## Context
@@ -44,7 +45,7 @@ families have their own resolvers, including the Atari 5200 in
    facts = { clock = true, expansion = "optional", accessories = ["rumble-pak"] }
 
    [[psx]]
-   hash = "2222222222222222222222222222222222222222222222222222222222222222"
+   hash = "2222222222222222222222222222222222222222"
    source = "Synthetic release notes, revision 2"
    confidence = "single-source"
    facts = { subchannel = true, disc_set = { id = "pair", number = 2, count = 2 }, pad = "analog" }
@@ -78,19 +79,32 @@ families have their own resolvers, including the Atari 5200 in
    | `save` | `none`, `eeprom-4k`, `eeprom-16k`, `sram`, `sram-banked`, `flash` (family default model), or a specific flash chip as below |
    | `cic` | Integer 6101, 6102, 7102, 6103, 6105 or 6106. The family also accepts 7101, 7103, 7105 and 7106 as equivalents of 6102, 6103, 6105 and 6106. |
    | `clock` | Boolean, presence of the cartridge clock. Its start time follows ADR-0069. |
-   | `expansion` | `required`, `optional`, `unused` or `incompatible`. Automatic selection keeps the host's expansion fitted unless incompatible. |
+   | `expansion` | `required`, `optional`, `unused` or `incompatible`. Automatic selection keeps the host default (expansion fitted) unless incompatible. |
    | `accessories` | A list without repeats drawn from `controller-pak`, `rumble-pak`, `transfer-pak`, `mouse` and `voice`. Support alone never attaches a device. |
 
-5. **PlayStation.** Use one imported disc's 32-byte canonical fingerprint
-   after overlays. Each distinct fingerprint needs its own row. In a
-   `sony.psx` content list count only the `disc` roles, starting at zero,
-   and require scheme 2 at that position. The catalogue can also be queried
-   directly with `ResidentDisc::fingerprint()`.
+   The existing `n64.expansion_pak` setting offers on and off. A host that
+   adds automatic selection passes no explicit value for that choice.
+
+5. **PlayStation.** Use `ResidentDisc::data_track_raw_sha1()`, the SHA-1
+   of the 2,352 main-channel bytes of each program sector of data track 1
+   from INDEX 01 in order (`crates/top-content/src/disc/stream.rs:163-192`).
+   This covers the full Mode 2 payload. A CUE/BIN with or without an SBI
+   or LSD sidecar and a CHD with the same track and embedded subcode
+   share one row. The importer already computes this hash. Where it has
+   no raw track hash, including a cooked image or a replaced data track,
+   return unknown. A fact specific to another track or to the subcode
+   cannot be asserted for releases sharing the same raw data track.
+
+   For a `sony.psx` content list count only the `disc` roles, starting at
+   zero. Require scheme 2 and the selected imported disc's full fingerprint
+   at that position before consulting its raw track hash. The full
+   fingerprint can change with subcode. Keep it in the content list.
+   The raw hash alone cannot identify the mounted medium for replay.
 
    | Field | Values |
    | --- | --- |
    | `subchannel` | Boolean, whether the title needs real subchannel data. The importer remains responsible for reading it. |
-   | `disc_set` | A non-blank `id`, a one-based `number` and a `count` with 1 ≤ number ≤ count ≤ 255. This describes the release. The mounted order always comes from the actual set. |
+   | `disc_set` | A non-blank `id`, a one-based `number` and a `count` with 1 ≤ number ≤ count ≤ 255. Use `"none"` for a standalone release. The mounted order always comes from the actual set. |
    | `pad` | `digital`, `analog` or `dual-shock`. The requirement neither supplies a device nor changes a controller setting. |
 
 6. **Bind what was fitted.** A fact that changes the machine must resolve
@@ -103,7 +117,7 @@ families have their own resolvers, including the Atari 5200 in
    The Nintendo 64 projection in `crates/top-content/src/facts/n64.rs`
    supplies the launch fields already bound by
    `crates/top-machine-n64/src/state.rs:89-117` and the ADR-0042 boot pair
-   `n64.cartridge`. Its five bytes are save kind, flash model, CIC, clock
+   `n64.hardware`. Its five bytes are save kind, flash model, CIC, clock
    fitted and expansion fitted. Booleans are 0 or 1. Tags start at zero
    in the order below and are append-only.
 
@@ -133,6 +147,8 @@ can make a previous state or recording incompatible, as a manual choice can.
 ## Alternatives considered
 
 - A whole-row override loses unrelated facts when the user corrects one.
+- A full disc fingerprint as a catalogue key loses the subchannel requirement
+  precisely when the supplied subcode differs from the catalogued copy.
 - A new inventory of every board duplicates the family's verified data.
 - Selecting hardware from the published names database would let a library
   refresh change a machine and its compatibility with saved states.
@@ -142,6 +158,8 @@ can make a previous state or recording incompatible, as a manual choice can.
 `crates/top-content/tests/facts.rs` checks invalid files, overrides,
 header and PCB precedence, cartridge byte order, actual machine identity,
 movie boot bytes and disc selection by profile, role, scheme and index.
+One synthetic Mode 2 program gives the same facts with bare CUE/BIN, SBI,
+LSD and embedded CHD subcode while retaining different media identities.
 The existing `the_name_shown_follows_the_regions_of_the_game` test in
 `crates/top-ui/src/game_list.rs` covers the regional names and search.
 
