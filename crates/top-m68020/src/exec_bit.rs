@@ -189,7 +189,7 @@ pub(crate) struct MemoryField {
 
 impl MemoryField {
     pub(crate) fn whole_bytes(self) -> bool {
-        self.start_bit == 0 && self.width & 7 == 0
+        self.start_bit == 0 && self.width.trailing_zeros() >= 3
     }
 
     pub(crate) fn new(base: u32, field: BitField, registers: &Registers) -> Self {
@@ -211,7 +211,7 @@ impl MemoryField {
     pub(crate) fn apply(
         self,
         mnemonic: Mnemonic,
-        bytes: &[u8; 5],
+        bytes: [u8; 5],
         registers: &mut Registers,
     ) -> Result<Option<[u8; 5]>, BitExecError> {
         let bytes = &bytes[..self.span];
@@ -329,7 +329,7 @@ where
                     *slot = access(window.address.wrapping_add(delta), None);
                 }
             }
-            if let Some(replaced) = window.apply(mnemonic, &bytes, registers)? {
+            if let Some(replaced) = window.apply(mnemonic, bytes, registers)? {
                 for (idx, &byte) in replaced.iter().take(window.span).enumerate() {
                     let delta = u32::try_from(idx).unwrap_or(0);
                     let _ = access(window.address.wrapping_add(delta), Some(byte));

@@ -280,7 +280,7 @@ impl Cpu {
                         u32::from(bcd::pack(low_word(value), adjustment)),
                     ),
                     Mnemonic::Unpk => {
-                        self.write_operand(address, size, u32::from(bcd::unpack(byte, adjustment)))
+                        self.write_operand(address, size, u32::from(bcd::unpack(byte, adjustment)));
                     }
                     _ => {
                         self.sequencer.words[2] = u16::from(byte);
@@ -359,7 +359,7 @@ impl Cpu {
                 return;
             }
         }
-        match window.apply(mnemonic, &bytes, &mut self.registers) {
+        match window.apply(mnemonic, bytes, &mut self.registers) {
             Ok(Some(replacement)) => {
                 self.sequencer.mode_field = if window.span == 5 {
                     self.sequencer.words[2] = u16::from(replacement[4]);
