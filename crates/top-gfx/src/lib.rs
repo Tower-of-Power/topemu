@@ -17,6 +17,7 @@
 pub mod deinterlace;
 pub mod dither;
 mod frame;
+pub mod hdr;
 mod light;
 pub mod reference;
 pub mod refresh;
