@@ -273,6 +273,44 @@ fn wswan_clock_keeps_its_phase_and_uses_only_the_resolved_time_away() {
 }
 
 #[test]
+fn wswan_clock_file_keeps_guest_registers_but_drops_a_partial_transfer() {
+    // Set 24-hour mode and wait for the byte to finish. Start an alarm
+    // write and halt before sending its second byte.
+    let mut code = vec![0xb0, 0x40, 0xe6, 0xcb, 0xb0, 0x12, 0xe6, 0xca];
+    code.extend_from_slice(&[0x90; 160]); // NOP
+    code.extend_from_slice(&[0xb0, 0x08, 0xe6, 0xcb, 0xb0, 0x18, 0xe6, 0xca]);
+    let board = || cart(0, true, &code);
+    let chip = |session: &WswanSession| session.system.machine().board.cartridge.rtc.clock.unwrap();
+    let mut session = boot(board(), Images::default(), host(UTC));
+    let before = file(&session);
+    run(&mut session, ExecutionPhase::Retained);
+    let partial = chip(&session);
+    assert_eq!(partial.status() & 0x40, 0x40);
+    let state = file(&session);
+    let mut restored = boot(board(), Images::default(), host(UTC));
+    restored.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(chip(&restored), partial);
+
+    // The pending write still belongs to the old timeline after a load.
+    session.load_bytes(StateContext::File, &before).unwrap();
+    assert_eq!(
+        session.saves.detached(CARTRIDGE),
+        Some(DetachReason::Loaded)
+    );
+    assert!(session.saves.offer(CARTRIDGE).unwrap().image.is_empty());
+    let saved = session.save_clock(UTC).unwrap();
+    let images = Images {
+        clock: Some(&saved),
+        ..Images::default()
+    };
+    let fresh = boot(board(), images, host(UTC));
+    assert_ne!(chip(&fresh), partial);
+    let mut idle = partial;
+    idle.set_pins(false, true, true);
+    assert_eq!(chip(&fresh), idle);
+}
+
+#[test]
 fn wswan_wrong_size_or_malformed_battery_is_refused() {
     let wrong = [0; 127];
     for images in [
