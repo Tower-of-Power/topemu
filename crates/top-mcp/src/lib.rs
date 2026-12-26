@@ -20,6 +20,7 @@ mod compare;
 mod coverage;
 mod inspect;
 mod io_tools;
+mod native;
 mod protocol;
 mod run;
 mod script;
