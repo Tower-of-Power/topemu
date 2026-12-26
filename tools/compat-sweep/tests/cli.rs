@@ -217,6 +217,9 @@ fn classifiers_and_resume() {
     assert!(first[1]["first_picture_field"].is_null());
     assert!(first[1].get("stuck_probe").is_none());
     for row in &first {
+        assert_eq!(row["scripted"], false);
+        assert_eq!(row["idle"]["class"], row["class"]);
+        assert_eq!(row["input_sensitive"], false);
         assert_eq!(row["normal"]["status"], "completed");
         assert_eq!(row["normal"]["fields"], 6);
         assert_eq!(row["black"], true);
@@ -839,4 +842,90 @@ fn s32x_requires_firmware_and_resumes_by_configuration() {
     assert_eq!(rows.len(), 2);
     assert_ne!(rows[0]["run_key"], rows[1]["run_key"]);
     assert!(cli(&["summary"], &[&output.join("results.jsonl")]).contains("32x unavailable_bios 2"));
+}
+
+// Display tile zero with one coloured row, then poll Start with TH low.
+// The idle branch has an unmasked CPU and never leaves the polling loop.
+fn md_menu() -> Vec<u8> {
+    let mut program = Vec::new();
+    for (word, port) in [
+        (0x8104_u16, 4),
+        (0x8230, 4),
+        (0x8407, 4), // Mode 5, planes at C000/E000
+        (0xc002, 4),
+        (0, 4),
+        (0x000e, 0), // CRAM colour 1
+        (0x4000, 4),
+        (0, 4),
+        (0x1111, 0), // first half of tile zero's first row
+        (0x8144, 4), // display on
+    ] {
+        program.extend([0x33, 0xfc]);
+        program.extend(word.to_be_bytes());
+        program.extend([0x00, 0xc0, 0x00, port]);
+    }
+    #[rustfmt::skip]
+    let poll = [
+        0x46, 0xfc, 0x20, 0x00,                         // move #$2000,sr
+        0x13, 0xfc, 0x00, 0x40, 0x00, 0xa1, 0x00, 0x09, // TH output
+        0x13, 0xfc, 0x00, 0x00, 0x00, 0xa1, 0x00, 0x03, // TH low
+        0x08, 0x39, 0x00, 0x05, 0x00, 0xa1, 0x00, 0x03, // poll Start
+        0x66, 0xf6,
+    ];
+    program.extend(poll);
+    program
+}
+
+fn md_transition(transition: &[u8], class: &str) -> Value {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("menu.md");
+    let mut program = md_menu();
+    program.extend_from_slice(transition);
+    fs::write(&path, cartridge(&program)).unwrap();
+    let script = scratch.0.join("start.json");
+    fs::write(&script, r#"[{"field":2,"port":0,"buttons":128}]"#).unwrap();
+    let output = scratch.0.join("sweep");
+    run(&output, &path, &["--script", script.to_str().unwrap()]);
+    let row = records(&output).remove(0);
+    assert_eq!(row["idle"]["class"], "ok", "{row}");
+    assert_eq!(row["idle"]["last_picture_field"], 6);
+    assert_eq!(row["normal"]["fields"], 6);
+    assert_eq!(row["class"], class, "{row}");
+    assert_eq!(row["input_sensitive"], true);
+    assert_eq!(row["recent_inputs"][0]["field"], 2);
+    let hash = row["sha1"].as_str().unwrap();
+    let summary = cli(&["summary", "--hashes"], &[&output.join("results.jsonl")]);
+    assert!(
+        summary.contains(&format!("md idle ok 1\n  {hash}\n")),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(&format!(
+            "md scripted {class} (cleared at idle) 1\n  {hash}\n"
+        )),
+        "{summary}"
+    );
+    row
+}
+
+#[test]
+fn md_black_tail_recovers_on_a_without_changing_the_measured_picture() {
+    #[rustfmt::skip]
+    let transition = [
+        0x33, 0xfc, 0x81, 0x04, 0x00, 0xc0, 0x00, 0x04, // display off
+        0x08, 0x39, 0x00, 0x04, 0x00, 0xa1, 0x00, 0x03, // poll A
+        0x66, 0xf6,
+        0x33, 0xfc, 0x81, 0x44, 0x00, 0xc0, 0x00, 0x04, // display on
+        0x60, 0xfe,
+    ];
+    let row = md_transition(&transition, "black");
+    assert_eq!(row["black_probe"], "picture");
+    assert!(matches!(row["last_picture_field"].as_u64(), Some(2 | 3)));
+}
+
+#[test]
+fn md_scripted_stuck_loop_keeps_idle_boot_coverage() {
+    let row = md_transition(&[0x46, 0xfc, 0x27, 0x00, 0x60, 0xfe], "stuck");
+    assert_eq!(row["stuck_probe"], "unresponsive");
+    assert_eq!(row["last_picture_field"], 6);
 }

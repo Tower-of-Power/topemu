@@ -21,13 +21,15 @@ use top_core::{
 use top_session::{MEASURED, Surface};
 
 pub mod declared;
+mod md;
 pub mod s32x;
 mod sms;
+pub use md::sweep;
 pub use sms::{SgHints, SmsProfile, sms_sweep};
 
 use crate::instructions::Instructions;
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub field: u64,
@@ -283,9 +285,11 @@ pub struct Report {
     pub class: &'static str,
     stuck: bool,
     black: bool,
-    /// Input probe of a stuck candidate: "responsive" or "unresponsive".
+    /// A stuck candidate may respond, time out or have an incomplete probe.
     #[serde(skip_serializing_if = "Option::is_none")]
     stuck_probe: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    black_probe: Option<&'static str>,
     /// One-based numbers of the first and last fields with a non-backdrop dot.
     first_picture_field: Option<u64>,
     last_picture_field: Option<u64>,
@@ -597,7 +601,7 @@ fn strict(image: &[u8], settings: &Settings, pass: &mut Pass) {
     }
 }
 
-fn normal(image: &[u8], settings: &Settings, output: &Path, sha1: &str, report: &mut Report) {
+fn normal(image: &[u8], settings: &Settings, capture: Option<(&Path, &str)>, report: &mut Report) {
     let mut md = match load(image, settings, MdOptions::default()) {
         Ok(md) => md,
         Err(error) => {
@@ -605,7 +609,11 @@ fn normal(image: &[u8], settings: &Settings, output: &Path, sha1: &str, report: 
             return;
         }
     };
-    let mut changes = settings.script.as_slice();
+    let mut changes = if capture.is_some() {
+        settings.script.as_slice()
+    } else {
+        &[]
+    };
     let mut recovery = md.slot();
     let mut lines = vec![SourceLine::default(); 520];
     let mut spans = vec![SourceSpan::default(); 220_000];
@@ -618,8 +626,8 @@ fn normal(image: &[u8], settings: &Settings, output: &Path, sha1: &str, report: 
         tail: std::collections::VecDeque::new(),
         ram: md.work_ram().to_vec(),
     };
-    let start = settings.wall_time.then(Instant::now);
-    let mut instructions = Instructions::start();
+    let start = (capture.is_some() && settings.wall_time).then(Instant::now);
+    let mut instructions = capture.map_or_else(Instructions::default, |_| Instructions::start());
     let mut ticks = 0;
     for index in 0..settings.fields {
         let Some(interval) = md
@@ -658,7 +666,9 @@ fn normal(image: &[u8], settings: &Settings, output: &Path, sha1: &str, report: 
         liveness.field(&md, staging.non_backdrop(), index + 1, settings, report);
 
         let number = index + 1;
-        if matches!(number, 600 | 1800 | 3600) {
+        if let Some((output, sha1)) = capture
+            && matches!(number, 600 | 1800 | 3600)
+        {
             instructions.pause();
             if thumbnail(
                 &output.join(format!("{sha1}-{number}.png")),
@@ -677,7 +687,7 @@ fn normal(image: &[u8], settings: &Settings, output: &Path, sha1: &str, report: 
     report.wall_seconds = start.map(|start| start.elapsed().as_secs_f64());
     if matches!(report.normal.status, Status::Completed) {
         report.silent = report.pcm_peak < settings.silent_below;
-        liveness.finish(&mut md, &mut recovery, settings, report);
+        liveness.finish(&mut md, &mut recovery, &mut staging, settings, report);
     }
 }
 
@@ -718,22 +728,69 @@ impl Liveness {
         &self,
         md: &mut System<Md>,
         recovery: &mut top_core::Slot<top_core::MdMachine>,
+        staging: &mut MdOutput,
         settings: &Settings,
         report: &mut Report,
     ) {
         report.black = self.black_fields >= settings.black_fields;
-        let window = self.tail.iter().min().zip(self.tail.iter().max());
-        if let Some((&low, &high)) = window.filter(|(low, high)| *high - *low < 16)
-            && self.tail.len() == settings.stuck_fields
-        {
-            // A paused game polls the pad in the same shape as a hang.
-            let responsive = responds(md, recovery, &self.ram, low..high + 16);
-            report.stuck_probe = Some(if responsive {
+        let black_tail = report.black && report.last_picture_field.is_some();
+        let window = self
+            .tail
+            .iter()
+            .min()
+            .zip(self.tail.iter().max())
+            .filter(|(low, high)| self.tail.len() == settings.stuck_fields && *high - *low < 16)
+            .map(|(&low, &high)| low..high + 16);
+        if window.is_none() && !black_tail {
+            return;
+        }
+        // An interrupted diagnostic cannot establish an unresponsive loop.
+        let mut progress = false;
+        let mut picture = false;
+        let probe = panic::catch_unwind(AssertUnwindSafe(|| {
+            for index in 0..PROBE_FIELDS {
+                let interval = md.predict_field()?;
+                if let Some(pad) = probe_pad(index) {
+                    md.submit_input(md.cut(), PortId::One, InputEvent::Pad(pad))
+                        .ok()?;
+                }
+                let target = Time::md(interval.end);
+                if md.run_with_output(&mut Play, target, recovery, staging, &mut (), &mut ())
+                    != RunOutcome::Reached(target)
+                {
+                    return None;
+                }
+                picture |= staging.non_backdrop();
+                progress |= md.work_ram() != self.ram.as_slice()
+                    || md.main_registers().sr & 0x0700 != 0x0700
+                    || window
+                        .as_ref()
+                        .is_some_and(|range| !range.contains(&md.main_debug_pc()));
+                if (window.is_none() || progress) && (!black_tail || picture) {
+                    break;
+                }
+            }
+            Some(())
+        }));
+        let complete = matches!(probe, Ok(Some(())));
+        if window.is_some() {
+            report.stuck = complete && !progress;
+            report.stuck_probe = Some(if progress {
                 "responsive"
-            } else {
+            } else if complete {
                 "unresponsive"
+            } else {
+                "incomplete"
             });
-            report.stuck = !responsive;
+        }
+        if black_tail {
+            report.black_probe = Some(if picture {
+                "picture"
+            } else if complete {
+                "no_picture"
+            } else {
+                "incomplete"
+            });
         }
     }
 }
@@ -749,72 +806,25 @@ fn observe_picture(trailing_black: &mut u64, visible: bool, number: u64, report:
     }
 }
 
-/// After the scripted fields, press Start on port one for six fields and run
-/// up to `PROBE_FIELDS`. Any work RAM change, unmasked sample, or sample
-/// outside the loop window counts as a response. Outside the measured pass.
+/// Release a held button first, then pulse each for six fields with a gap.
+/// The remaining fields allow a delayed response outside the measured pass.
 const PROBE_FIELDS: u64 = 120;
 
-fn responds(
-    md: &mut System<Md>,
-    recovery: &mut top_core::Slot<top_core::MdMachine>,
-    ram: &[u8],
-    window: core::ops::Range<u32>,
-) -> bool {
-    for index in 0..PROBE_FIELDS {
-        let pad = match index {
-            0 => Some(buttons::START),
-            6 => Some(0),
-            _ => None,
-        };
-        let Some(interval) = md.predict_field() else {
-            return false;
-        };
-        if let Some(pad) = pad
-            && md
-                .submit_input(md.cut(), PortId::One, InputEvent::Pad(pad))
-                .is_err()
-        {
-            return false;
-        }
-        let target = Time::md(interval.end);
-        if md.run_until(&mut Play, target, recovery) != RunOutcome::Reached(target) {
-            return false;
-        }
-        if md.work_ram() != ram
-            || md.main_registers().sr & 0x0700 != 0x0700
-            || !window.contains(&md.main_debug_pc())
-        {
-            return true;
-        }
+fn probe_pad(index: u64) -> Option<u16> {
+    match index {
+        0 | 7 | 14 | 21 | 28 => Some(0),
+        1 => Some(buttons::START),
+        8 => Some(buttons::A),
+        15 => Some(buttons::B),
+        22 => Some(buttons::C),
+        _ => None,
     }
-    false
 }
 
 fn run_pass(pass: &mut Pass, run: impl FnOnce(&mut Pass)) {
     if panic::catch_unwind(AssertUnwindSafe(|| run(pass))).is_err() {
         pass.status = Status::Panicked;
     }
-}
-
-pub fn sweep(image: &[u8], settings: &Settings, output: &Path, sha1: &str) -> Report {
-    let mut report = Report::default();
-    if panic::catch_unwind(AssertUnwindSafe(|| {
-        normal(image, settings, output, sha1, &mut report);
-    }))
-    .is_err()
-    {
-        report.normal.status = Status::Panicked;
-    }
-    if matches!(
-        report.normal.status,
-        Status::LoadError | Status::NeedsBoardProfile
-    ) {
-        report.strict.status = report.normal.status;
-    } else {
-        run_pass(&mut report.strict, |pass| strict(image, settings, pass));
-    }
-    report.class = report.classify();
-    report
 }
 
 #[cfg(test)]

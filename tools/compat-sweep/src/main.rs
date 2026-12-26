@@ -220,9 +220,20 @@ struct Identity {
     run_key: Option<String>,
     family: Option<String>,
     class: String,
+    idle: Option<IdleIdentity>,
+    #[serde(default)]
+    scripted: bool,
+    #[serde(default)]
+    input_sensitive: bool,
+    environment: Option<String>,
     user_instructions_per_emulated_second: Option<u64>,
     #[serde(default)]
     strict: StrictIdentity,
+}
+
+#[derive(Deserialize)]
+struct IdleIdentity {
+    class: String,
 }
 
 impl Identity {
@@ -896,7 +907,10 @@ fn sweep(
         Route::S32x => {
             return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run::s32x::sweep(&bytes, settings, output, hash))).unwrap_or_else(|_| Ok(serde_json::json!({"class":"panic","state":"nothing","normal":{"status":"panicked","fields":0},"strict":{"status":"not_applicable"}})));
         }
-        Route::Md => run::sweep(&bytes, settings, output, hash),
+        Route::Md => {
+            return serde_json::to_value(run::sweep(&bytes, settings, output, hash))
+                .map_err(|error| error.to_string());
+        }
         Route::LegacyLoadError => run::Report::with_status(run::Status::LoadError),
         Route::Ambiguous(_) | Route::AmbiguousAtari => {
             run::Report::with_status(run::Status::Ambiguous)
@@ -910,6 +924,20 @@ fn sweep(
         Route::Sms(profile) => return Ok(timed_sms(&bytes, profile, settings, timeout, hints)),
     };
     serde_json::to_value(report).map_err(|error| error.to_string())
+}
+
+fn print_result(hash: &str, class: &str, report: &serde_json::Value) {
+    if let Some(idle) = report["idle"]["class"].as_str() {
+        let mode = if report["scripted"] == true {
+            "scripted"
+        } else {
+            "normal"
+        };
+        let environment = report["environment"].as_str().unwrap_or("md");
+        println!("{hash} {environment} idle {idle} {mode} {class}");
+    } else {
+        println!("{hash} {class}");
+    }
 }
 
 fn execute(options: Options) -> Result<(), String> {
@@ -981,7 +1009,7 @@ fn execute(options: Options) -> Result<(), String> {
         let class = report["class"]
             .as_str()
             .ok_or("sweep report is missing its class")?;
-        println!("{hash} {class}");
+        print_result(hash, class, &report);
         if !matches!(class, "host_failure" | "host_timeout") {
             seen.insert(identity.key().to_owned());
         }
@@ -1022,7 +1050,28 @@ fn summary(path: &Path, hashes: bool) -> Result<(), String> {
             .or(record.sha256)
             .expect("validated result identity");
         let group = match record.family.as_deref() {
-            None | Some("md") => record.class,
+            None | Some("md") => {
+                if let Some(idle) = record.idle {
+                    let environment = record.environment.as_deref().unwrap_or("md");
+                    by_class
+                        .entry(format!("{environment} idle {}", idle.class))
+                        .or_default()
+                        .push(id.clone());
+                    let mode = if record.scripted {
+                        "scripted"
+                    } else {
+                        "normal"
+                    };
+                    let flag = if record.input_sensitive {
+                        " (cleared at idle)"
+                    } else {
+                        ""
+                    };
+                    format!("{environment} {mode} {}{flag}", record.class)
+                } else {
+                    record.class
+                }
+            }
             Some(family) => format!("{family} {}", record.class),
         };
         let unknowns: std::collections::BTreeSet<_> = record
