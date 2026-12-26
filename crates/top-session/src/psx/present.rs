@@ -15,8 +15,9 @@
 //! - It is shown 4:3 (`choice`: the edges of a real screen are hidden by a
 //!   different amount on each set).
 //!
-//! The picture has the dots of the narrowest dot in the window. Lines with
-//! wider dots repeat them. Interlaced fields are woven.
+//! One dot period gives the native width. Mixed periods share a grid down
+//! to two video clocks per cell (ADR-0063 §5). Finer grids are sampled at
+//! cell centres. Interlaced fields are woven.
 //!
 //! Nothing here is machine state.
 //!
@@ -32,12 +33,13 @@ use top_core::av::{
 use top_host_api::{FrameRef, PixelFormat, Ratio};
 
 use super::ratio;
+use crate::video::grid::CellGrid;
 
 /// Video clocks from the start of a line to the window, and its width.
 const LEFT: u64 = 0x260;
 const CLOCKS: u64 = 2_560;
-/// The most dots of the window: four clocks each.
-pub(super) const MAX_WIDTH: u32 = 640;
+/// Two clocks per cell fit both 10- and 8-clock dots exactly.
+pub(super) const MAX_WIDTH: u32 = 1_280;
 /// The most rows of the window: two PAL fields.
 pub(super) const MAX_HEIGHT: u32 = 576;
 pub(super) const ASPECT: Ratio = ratio(4, 3);
@@ -78,7 +80,7 @@ impl Picture {
 pub(super) struct Screen {
     width: u32,
     height: u32,
-    pixels: Vec<u8>,
+    pixels: Vec<[u8; 4]>,
     shown: bool,
 }
 
@@ -103,7 +105,7 @@ impl Screen {
 
     pub(super) fn frame(&self) -> Option<FrameRef<'_>> {
         self.shown.then(|| FrameRef {
-            pixels: &self.pixels,
+            pixels: self.pixels.as_flattened(),
             width: self.width,
             height: self.height,
             pitch: self.width * 4,
@@ -131,28 +133,27 @@ impl Screen {
                 .iter()
                 .filter(move |line| window.contains(&u32::from(line.raster)))
         };
-        // A picture without dots keeps the width of the one before it.
-        let narrowest = lines()
-            .filter_map(|line| Some(shown(field, line)?.period))
-            .min();
-        let width = narrowest.map_or(self.width, |period| {
-            u32::try_from((CLOCKS * clock).div_ceil(period))
-                .map_or(MAX_WIDTH, |width| width.min(MAX_WIDTH))
-        });
+        let window = LEFT * clock..(LEFT + CLOCKS) * clock;
+        let grid = CellGrid::new(
+            lines().flat_map(|line| shown(field, line)),
+            &window,
+            self.width,
+            MAX_WIDTH,
+        );
+        let width = grid.width();
         let size = (width, rows * step);
         if !self.shown || size != self.size() {
             (self.width, self.height) = size;
             self.pixels.clear();
-            self.pixels.resize(width as usize * size.1 as usize * 4, 0);
+            self.pixels.resize(width as usize * size.1 as usize, [0; 4]);
         }
         self.shown = true;
 
-        let pitch = width as usize * 4;
         // The rows this field draws. One without a line keeps
         // what it showed.
         let mut drawn = self
             .pixels
-            .chunks_exact_mut(pitch)
+            .chunks_exact_mut(width as usize)
             .skip(offset)
             .step_by(step as usize);
         let mut next = top;
@@ -161,40 +162,115 @@ impl Screen {
                 break;
             };
             next = line.raster + 1;
-            row.fill(0);
-            if let Some(span) = shown(field, line) {
-                draw(row, field, span, clock);
-            }
+            row.fill([0; 4]);
+            grid.paint(shown(field, line), field.codes, row, xrgb);
         }
     }
 }
 
-/// The dots of a line that the program shows. The other spans are borders.
-fn shown<'a>(field: &Field<'a>, line: &SourceLine) -> Option<&'a SourceSpan> {
+/// Each border is one blank code. If it lasts as long as a dot the writer
+/// coalesces it with the adjacent dots. Trim it before testing visibility.
+fn shown<'a>(field: &Field<'a>, line: &SourceLine) -> impl Iterator<Item = SourceSpan> + 'a {
     let first = line.first_span as usize;
+    let codes = field.codes;
     field.spans[first..first + line.span_count as usize]
         .iter()
-        .find(|span| {
-            // A border as wide as a dot is in the same span as the dots.
-            let codes = &field.codes[span.first as usize..];
-            let mut start = codes.iter().take(usize::from(span.count.min(2)));
-            start.any(|code| !code.is_blank(SourceId::PsxGpu))
+        .copied()
+        .filter_map(move |mut span| {
+            let first = span.first as usize;
+            let dots = &codes[first..first + usize::from(span.count)];
+            if dots.first()?.is_blank(SourceId::PsxGpu) {
+                span.start += span.period;
+                span.first += 1;
+                span.count -= 1;
+            }
+            if span.count > 0 && dots.last()?.is_blank(SourceId::PsxGpu) {
+                span.count -= 1;
+            }
+            (span.count > 0).then_some(span)
         })
 }
 
-/// Gives each pixel of a row the dot under its middle.
-fn draw(row: &mut [u8], field: &Field<'_>, span: &SourceSpan, clock: u64) {
-    let first = span.first as usize;
-    let codes = &field.codes[first..first + usize::from(span.count)];
-    let width = row.len() as u64 / 4;
-    for (pixel, x) in row.chunks_exact_mut(4).zip(0..) {
-        let middle = LEFT * clock + (2 * x + 1) * CLOCKS * clock / (2 * width);
-        let dot = middle
-            .checked_sub(span.start)
-            .and_then(|into| codes.get(usize::try_from(into / span.period).ok()?));
-        if let Some([red, green, blue]) = dot.and_then(|code| code.rgb_components(SourceId::PsxGpu))
-        {
-            pixel.copy_from_slice(&u32::from_be_bytes([0, red, green, blue]).to_ne_bytes());
+fn xrgb(code: PixelCode) -> [u8; 4] {
+    let [red, green, blue] = code.rgb_components(SourceId::PsxGpu).unwrap_or_default();
+    u32::from_be_bytes([0, red, green, blue]).to_ne_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_core::av::{Aperture, FieldInfo, FrameSink, Span};
+    use top_time::{PsxTimebase, PsxTimingProfile};
+
+    const RED: PixelCode = PixelCode::rgb888(SourceId::PsxGpu, Some([255, 0, 0]));
+    const BLUE: PixelCode = PixelCode::rgb888(SourceId::PsxGpu, Some([0, 0, 255]));
+    const BLANK: PixelCode = PixelCode::rgb888(SourceId::PsxGpu, None);
+
+    /// Raster, start clock, dot clocks and colours in a synthetic NTSC field.
+    fn show(screen: &mut Screen, spans: &[(u16, u64, u64, &[PixelCode])]) {
+        let time = PsxTimebase::new(PsxTimingProfile::Ntsc);
+        let clock = time.video_clock();
+        let mut picture = Picture::new();
+        let mut writer = picture.begin();
+        for &(raster, start, period, codes) in spans {
+            let origin = u64::from(raster) * time.line();
+            let span = Span {
+                raster,
+                start: origin + start * clock,
+                period: period * clock,
+            };
+            writer.raster_span(origin, span, codes);
         }
+        let info = FieldInfo {
+            index: 0,
+            aperture: Aperture::FullRaster,
+            start: 0,
+            end: 263 * time.line(),
+            standard: VideoStandard::Ntsc,
+            parity: Parity::Progressive,
+            aligned: true,
+            complete: true,
+            start_cut: None,
+        };
+        let mut field = writer.finish(info);
+        field.source = SourceId::PsxGpu;
+        assert!(field.info.complete);
+        screen.show(&field, clock);
+    }
+
+    #[test]
+    fn only_visible_dots_choose_the_width_and_blank_fields_keep_it() {
+        let mut screen = Screen::new();
+        show(
+            &mut screen,
+            &[
+                (15, LEFT, 4, &[RED]),
+                (16, 0, LEFT + 7, &[BLANK]),
+                (16, LEFT + 7, 7, &[RED, BLUE]),
+                (17, LEFT - 8, 8, &[RED, BLANK]),
+                (18, LEFT + CLOCKS, 5, &[BLUE]),
+                (256, LEFT, 10, &[RED]),
+            ],
+        );
+        assert_eq!(screen.size(), (366, 240));
+        assert_eq!(&screen.pixels[..3], &[[0; 4], xrgb(RED), xrgb(BLUE)]);
+        show(&mut screen, &[(16, 0, 3_413, &[BLANK])]);
+        assert_eq!(screen.size(), (366, 240));
+        assert!(screen.pixels.iter().all(|pixel| *pixel == [0; 4]));
+    }
+
+    #[test]
+    fn mixed_spans_on_one_line_sample_at_the_bound() {
+        let mut screen = Screen::new();
+        show(
+            &mut screen,
+            &[(16, LEFT, 7, &[RED, BLUE]), (16, LEFT + 14, 8, &[RED])],
+        );
+        assert_eq!(screen.size(), (1_280, 240));
+        // Cell centres at 1, 3, 5, 7, ... clocks. The one at 7 is blue.
+        let expected = [
+            RED, RED, RED, BLUE, BLUE, BLUE, BLUE, RED, RED, RED, RED, BLANK,
+        ];
+        assert_eq!(&screen.pixels[..12], &expected.map(xrgb));
     }
 }
