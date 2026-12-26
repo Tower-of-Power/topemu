@@ -30,10 +30,11 @@ use crate::{
     board::{PART, generation, identity, timebase},
     machine::Machine,
     output::Sound,
+    transfer::GpuTransfer,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PXBD";
-const BOARD_VERSION: u16 = 2;
+const BOARD_VERSION: u16 = 3;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"PlayStation; 2 MiB RAM, 1 KiB scratchpad, 1 MiB video RAM, 512 KiB sound RAM, 512 KiB firmware, CD drive, two memory card slots";
 /// Memory starts at zero.
@@ -213,6 +214,10 @@ struct BoardScalars {
     stopped: u32,
     #[id(12)]
     next_window: u32,
+    #[id(13)]
+    gpu_transfer: Option<GpuTransfer>,
+    #[id(14)]
+    gpu_store: Option<u32>,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -311,7 +316,7 @@ macro_rules! instances {
         $visit!(cpu, top_r3000::Snapshot, [1, 0, 0, 0], *b"PXCP", 1_u16);
         $visit!(geometry, top_gte::Snapshot, [1, 1, 0, 0], *b"PXGT", 1_u16);
         $visit!(mdec, top_mdec::Snapshot, [1, 2, 0, 0], *b"PXMD", 1_u16);
-        $visit!(gpu, top_psx_gpu::State, [2, 0, 0, 0], *b"PXGP", 1_u16);
+        $visit!(gpu, top_psx_gpu::State, [2, 0, 0, 0], *b"PXGP", 2_u16);
         $visit!(spu, top_psx_spu::State, [3, 0, 0, 0], *b"PXSP", 1_u16);
         $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 3_u16);
         $visit!(drive, DriveScalars, [4, 1, 0, 0], *b"PXDR", 2_u16);
@@ -365,11 +370,13 @@ impl Machine {
                 beam: board.beam,
                 stopped: board.stopped,
                 next_window: board.next_window,
+                gpu_transfer: board.gpu_transfer,
+                gpu_store: board.gpu_store,
             },
             cpu: *self.cpu.snapshot(),
             geometry: self.geometry.0.snapshot(),
             mdec: board.mdec.snapshot(),
-            gpu: board.gpu.state(),
+            gpu: *board.gpu.state(),
             spu: *board.spu.state(),
             disc: DiscScalars {
                 host: board.cdc.snapshot(),
@@ -419,7 +426,7 @@ impl Chips {
         chips.cpu.restore(&s.cpu)?;
         chips.geometry.restore(s.geometry)?;
         chips.mdec.restore(s.mdec)?;
-        chips.gpu.restore(s.gpu)?;
+        chips.gpu.restore(&s.gpu)?;
         chips.spu.restore(&s.spu)?;
         chips.cdc.restore(s.disc.host)?;
         chips.drive.restore(&s.disc.controller, &s.drive.drive)?;
@@ -470,6 +477,8 @@ impl Stateful for Machine {
         board.beam = s.board.beam;
         board.stopped = s.board.stopped;
         board.next_window = s.board.next_window;
+        board.gpu_transfer = s.board.gpu_transfer;
+        board.gpu_store = s.board.gpu_store;
         board.controller = s.front.port;
         board.front.set_lines(s.front.lines);
         board.reset_held = s.front.reset_held;
@@ -484,12 +493,28 @@ impl Stateful for Machine {
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
-        Chips::restore(s, &params.profile)?;
+        let chips = Chips::restore(s, &params.profile)?;
+        let pending = (1..=PART).contains(&s.board.stopped);
+        let gpu_valid = match (s.board.gpu_transfer, s.board.gpu_store) {
+            (None, None) => true,
+            (Some(transfer), None) => {
+                pending
+                    && s.board.next_window == 0
+                    && transfer.valid(s.board.dma.channel(top_psx::Device::Gpu))
+            }
+            (None, Some(_)) => {
+                pending
+                    && chips.gpu.wait().is_some_and(|wait| wait >= s.board.stopped)
+                    && usize::from(chips.gpu.queued()) == top_psx_gpu::QUEUE_WORDS
+                    && chips.gpu.generation() == top_psx_gpu::Generation::Later
+            }
+            (Some(_), Some(_)) => false,
+        };
         let time = params.time();
         let Some(now) = s.board.clock.checked_mul(time.system_clock()) else {
             return Err(StateError::InvalidScalar);
         };
-        if s.board.model == model(&params.profile)
+        if gpu_valid && s.board.model == model(&params.profile)
             && s.board.open >> dma::CHANNELS == 0
             && s.drive.disc.is_none_or(|disc| usize::from(disc) < params.discs())
             && s.board.window <= LONGEST_WINDOW

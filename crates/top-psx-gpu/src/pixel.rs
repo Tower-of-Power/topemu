@@ -2,8 +2,9 @@
 //! What happens to one pixel: texture, colour, dither, mixing and the write
 //! (crate header, notes 18 to 21).
 
+use crate::cache::Cache;
 use crate::gpu::{Environment, Generation};
-use crate::setup::{Blend, Depth, Paint, Texture};
+use crate::setup::{Blend, Paint};
 use crate::vram::{MASK, MaskRule, VideoMemory, index, write};
 use core::ops::Range;
 
@@ -24,17 +25,27 @@ pub(crate) struct Canvas<'a> {
     rule: MaskRule,
     first: (i32, i32),
     last: (i32, i32),
+    skip: Option<u32>,
+    cache: &'a mut Cache,
+    /// Half clocks for spans and memory reads, excluding setup.
+    pub(crate) work: u32,
 }
 
 impl<'a> Canvas<'a> {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         memory: &'a mut VideoMemory,
         environment: &'a Environment,
         generation: Generation,
         paint: Paint,
+        skip: Option<u32>,
+        cache: &'a mut Cache,
     ) -> Self {
         let (left, top) = environment.first_corner();
         let (right, bottom) = environment.last_corner();
+        let work = paint
+            .texture
+            .as_ref()
+            .map_or(0, |texture| cache.select(memory, texture));
         Self {
             memory,
             environment,
@@ -43,12 +54,43 @@ impl<'a> Canvas<'a> {
             rule: environment.mask_rule(),
             first: (left as i32, top as i32),
             last: (right as i32, bottom as i32),
+            skip,
+            cache,
+            work,
         }
     }
 
     /// Whether a line is inside the drawing area.
-    pub(crate) const fn has_line(&self, y: i32) -> bool {
-        self.first.1 <= y && y <= self.last.1
+    pub(crate) fn has_line(&self, y: i32) -> bool {
+        self.first.1 <= y && y <= self.last.1 && self.skip != Some(y as u32 & 1)
+    }
+
+    /// The edge walk starts at the leftmost vertex and runs outwards.
+    /// Count rows before entry into the vertical clip, never after exit.
+    pub(crate) fn clipped_row(&mut self, y: i32, upwards: bool) {
+        if (upwards && y > self.last.1) || (!upwards && y < self.first.1) {
+            self.work += 2;
+        }
+    }
+
+    /// Triangle spans pair from their first pixel. Rectangles read aligned
+    /// pairs, so a two-pixel rectangle starting at an odd x touches two.
+    pub(crate) fn span(&mut self, columns: &Range<i32>, rectangle: bool, shaded: bool) {
+        let width = columns.len() as u32;
+        if width == 0 {
+            return;
+        }
+        self.work += width;
+        if !rectangle && (shaded || self.paint.texture.is_some()) {
+            self.work += width;
+        } else if self.paint.blend.is_some() || self.rule.check {
+            let leading = if rectangle {
+                columns.start as u32 & 1
+            } else {
+                0
+            };
+            self.work += (width + leading).div_ceil(2);
+        }
     }
 
     /// The columns of a span that are inside the drawing area.
@@ -67,7 +109,9 @@ impl<'a> Canvas<'a> {
         let (mut value, mixes) = match &self.paint.texture {
             None => (pack(colour.map(|part| cut(i32::from(part) + dither))), true),
             Some(texture) => {
-                let texel = self.texel(texture, u, v);
+                let (u, v) = self.environment.window(u, v);
+                let (texel, cost) = self.cache.sample(self.memory, texture, u, v);
+                self.work += cost;
                 if texel == 0 {
                     return;
                 }
@@ -83,25 +127,6 @@ impl<'a> Canvas<'a> {
             value = (value & MASK) | mix(blend, self.memory.get(at), value);
         }
         write(self.memory, at, value, self.rule);
-    }
-
-    /// The stored pixel of a texture coordinate (note 18).
-    fn texel(&self, texture: &Texture, u: u8, v: u8) -> u16 {
-        let (u, v) = self.environment.window(u, v);
-        let u = u32::from(u);
-        let read = |column| {
-            let line = texture.page.1 + u32::from(v);
-            self.memory.get(index(texture.page.0 + column, line))
-        };
-        let entry = match texture.depth {
-            Depth::Four => read(u / 4) >> (u % 4 * 4) & 0xf,
-            Depth::Eight => read(u / 2) >> (u % 2 * 8) & 0xff,
-            Depth::Direct => return read(u),
-        };
-        self.memory.get(index(
-            texture.palette.0 + u32::from(entry),
-            texture.palette.1,
-        ))
     }
 
     /// Multiplies a texel by a colour (note 19).

@@ -216,6 +216,48 @@ fn a_restored_run_is_the_same_run() {
 }
 
 #[test]
+fn a_state_inside_a_fifo_wait_keeps_the_word_and_the_drawing_time() {
+    // A single node longer than the FIFO. The last dot cannot enter it
+    // until the background has finished.
+    let tail: Vec<_> = (0..9).flat_map(|x| [0x6800_ff00, x]).collect();
+    let program = crate::tests::screen_list(&tail, top_psx::dma::LIST_END);
+    let start = || {
+        Psx::power_on(
+            PROFILE,
+            program.clone().image(),
+            DiscSet::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut system = start();
+    let clock = system.machine().board().timebase().system_clock();
+    run_to(&mut system, 50_000 * clock);
+    let board = system.machine().board();
+    assert!(board.gpu_transfer.is_some());
+    assert_eq!(board.gpu.queued(), 16);
+    assert!(board.gpu.wait().unwrap() > 100_000);
+    assert_eq!(board.video_memory.get(0), 31);
+    let mut scratch = system.state_scratch();
+    let (bytes, entries) = system.psx_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = system.psx_save_file(&mut file, &mut scratch).unwrap();
+    let mut restored = start();
+    restored
+        .psx_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    assert_eq!(hash(&mut restored), hash(&mut system));
+    let end = 220_000 * clock;
+    assert_eq!(run_to(&mut restored, end), run_to(&mut system, end));
+    assert_eq!(hash(&mut restored), hash(&mut system));
+    let board = restored.machine().board();
+    assert!(board.gpu_transfer.is_none());
+    for x in 0..9 {
+        assert_eq!(board.video_memory.get(x), 0x03e0);
+    }
+}
+
+#[test]
 fn the_host_changes_the_machine_at_a_cut() {
     let mut system = power_on();
     run_to(&mut system, 1_000);

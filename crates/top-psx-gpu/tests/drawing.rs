@@ -6,7 +6,7 @@
     reason = "small coordinates and packed command words"
 )]
 
-use top_psx_gpu::{Generation, Gpu, HEIGHT, Step, VideoMemory, WIDTH};
+use top_psx_gpu::{Generation, Gpu, HEIGHT, VideoMemory, WIDTH};
 use top_state::MemId;
 
 /// Draw mode bits.
@@ -40,13 +40,7 @@ impl Screen {
     fn send(&mut self, words: &[u32]) {
         for &word in words {
             assert!(self.gpu.write_port0(word));
-            loop {
-                match self.gpu.step(&mut self.memory) {
-                    Step::Waiting => break,
-                    Step::Taken => {}
-                    Step::Draw(packet) => self.gpu.draw(&packet, &mut self.memory),
-                }
-            }
+            self.gpu.advance(u32::MAX, &mut self.memory);
         }
     }
 
@@ -340,7 +334,13 @@ fn mixing_rules() {
         for (texel, result) in [(new, new), (new | 0x8000, expected | 0x8000)] {
             screen.set(0, 0, old);
             screen.set(64, 0, texel);
-            screen.send(&[0xe100_0101 | mode << 5, 0x6f00_0000, at(0, 0), 0]);
+            screen.send(&[
+                0x0100_0000,
+                0xe100_0101 | mode << 5,
+                0x6f00_0000,
+                at(0, 0),
+                0,
+            ]);
             assert_eq!(screen.at(0, 0), result, "{mode} {texel:x}");
         }
     }

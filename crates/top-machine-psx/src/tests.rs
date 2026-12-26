@@ -295,7 +295,8 @@ fn a_command_list_fills_the_picture() {
     program.store(0x1f80_10f4, 0x0084_0000);
     program.store(0x1f80_10a0, 0x0000_2000);
     program.store(0x1f80_10a8, 0x0100_0401);
-    program.0.extend([0; 2]);
+    // Let the fill release the request for the final header.
+    program.0.extend([0; 36]);
     program.copy(0x1f80_1070, 0x8000_0100);
     let machine = program.run();
     let pixel = |x: usize, y: usize| machine.board().video_memory().get(y * 1024 + x);
@@ -304,6 +305,80 @@ fn a_command_list_fills_the_picture() {
     assert_eq!((pixel(32, 4), pixel(16, 6)), (0, 0));
     // The end of the list raised the DMA interrupt request.
     assert_eq!(ram_word(&machine, 0x100) & 8, 8);
+}
+
+/// First node draws a 640 by 480 quad and optionally more commands. The
+/// CPU can write the second node while the GPU is busy with the first.
+pub(crate) fn screen_list(tail: &[u32], link: u32) -> Program {
+    let mut program = Program::start();
+    let quad = [0x2800_00ff, 0, 640, 480 << 16, 480 << 16 | 640];
+    let words = u32::try_from(quad.len() + tail.len()).unwrap();
+    program.store(0x8000_2000, words << 24 | link);
+    for (address, word) in (0x8000_2004..)
+        .step_by(4)
+        .zip(quad.into_iter().chain(tail.iter().copied()))
+    {
+        program.store(address, word);
+    }
+    program.store(0x1f80_1810, 0xe400_0000 | 479 << 10 | 639);
+    program.store(0x1f80_1814, 0x0400_0002);
+    program.store(0x1f80_10f0, 0x0000_0800);
+    program.store(0x1f80_10a0, 0x0000_2000);
+    program.store(0x1f80_10a8, 0x0100_0401);
+    program
+}
+
+/// Single-source (Mednafen), GPU note 26. The timing starts on the last
+/// vertex word, after the list header and all five word transfers.
+const QUAD_CLOCKS: u32 = 65 + 640 * 480 / 2;
+
+#[test]
+fn a_list_waits_for_drawing_before_fetching_a_rewritten_link() {
+    const READY: u32 = 1 << 28 | 1 << 26 | 1 << 25;
+    let mut program = screen_list(&[], 0x3000);
+    // Initially this link reads zero. Reading that too early leads to an
+    // endless chain of empty nodes at address zero (issue #4301).
+    program.store(0x8000_3004, 0x6800_ff00);
+    program.store(0x8000_3008, 0);
+    program.store(0x8000_3000, 0x0200_0000 | LIST_END);
+    let mut machine = program.run();
+    let board = machine.board_mut();
+    let channel = top_psx::Device::Gpu;
+    assert!(board.dma.channel(channel).busy());
+    assert_eq!(board.dma.channel(channel).madr(), 0x3000);
+    let left = board.gpu.wait().unwrap();
+    assert!(left > QUAD_CLOCKS - 1000 && left < QUAD_CLOCKS);
+    board.run(left - 1);
+    board.serve_transfer();
+    assert_eq!(board.stopped, 0);
+    assert_eq!(board.gpu.read_status() & READY, 0);
+    assert_eq!(board.video_memory.get(0), 31);
+    board.run(1);
+    assert_eq!(board.gpu.read_status() & READY, READY);
+    board.serve_transfer();
+    while board.stopped > 0 {
+        board.pass_stop();
+    }
+    assert!(!board.dma.channel(channel).busy());
+    assert_eq!(board.dma.channel(channel).madr(), LIST_END);
+    assert_eq!(board.video_memory.get(0), 0x03e0);
+    // The last word has arrived but its dot still occupies the GPU.
+    assert_eq!(board.gpu.wait(), Some(10));
+}
+
+#[test]
+fn a_cpu_store_waits_for_space_behind_a_drawing_command() {
+    let mut program = screen_list(&[], LIST_END);
+    for x in 0..20 {
+        program.store(0x1f80_1810, 0x6800_ff00);
+        program.store(0x1f80_1810, x);
+    }
+    let mut machine = program.run();
+    machine.run(200).unwrap();
+    for x in 0..20 {
+        assert_eq!(machine.board().video_memory().get(x), 0x03e0);
+    }
+    assert_eq!(machine.board().gpu().wait(), None);
 }
 
 #[test]
