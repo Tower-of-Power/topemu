@@ -2071,6 +2071,13 @@ mod tests {
 
     #[test]
     fn lynx_link_hle_boot_runs_reports_enhancement_and_refuses_claims() {
+        use top_host_api::{Effect, EffectSink, ExecutionPhase};
+
+        struct DiscardEffects;
+        impl EffectSink for DiscardEffects {
+            fn stage(&mut self, _: Effect) {}
+        }
+
         let code = [0xa9u8, 0x42, 0x85, 0x80, 0x80, 0xfe];
         let mut header = [0u8; 64];
         header[0..4].copy_from_slice(b"LYNX");

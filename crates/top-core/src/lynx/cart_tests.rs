@@ -1069,7 +1069,7 @@ fn lynx_hle_boot_never_overrides_boot_rom_and_isolates_savestate_identity() {
     );
     assert!(matches!(
         stock_like.lynx_load_file(&buf[..len], &mut stock_tools),
-        Err(Error::Identity)
+        Err(Error::Identity(_))
     ));
 }
 
