@@ -31,7 +31,7 @@ use crate::{
     BenchEvent, BenchFile, BenchIdentity, BenchLog, CableError, ClockError, Fitting,
     IdentityMismatch, InputRouter, Instant, LAW_REVISION, PlacedSeat, PlayError, Record, Route,
     RouteError, Schedule, Seat, SeatClock, SeatFault, SeatImage, SeatIndex, SeatSink, SeatState,
-    TurnBound, TurnOutcome, router::pad,
+    TurnBound, TurnOutcome,
 };
 
 /// The controls of every host player at one bench instant.
@@ -595,21 +595,43 @@ impl<S: Seat> Bench<S> {
         let mut router = self.router.clone();
         router.set(player, route.clone());
         router.check(|_| true).map_err(BenchError::Route)?;
-        let before = mem::replace(&mut self.router, router).targets();
+        let before_router = mem::replace(&mut self.router, router);
+        let before = before_router.targets();
         let after = self.router.targets();
         let mut refused = Vec::new();
-        for (seat, port) in before {
+        for &(seat, port) in &before {
             if after.contains(&(seat, port)) {
                 continue;
             }
             let released = self
                 .seat_mut(seat)
-                .map_or(Ok(()), |machine| machine.admit(&[pad(port, 0)]));
+                .map_or(Ok(()), |machine| machine.release_port(port));
             if let Err(error) = released {
                 refused.push(Refusal {
                     seat,
                     reason: RefusalReason::Event(error),
                 });
+            }
+        }
+        // Console keys belong to host player 1 (ADR-0067 B1/B5), or to the
+        // seat's last remaining player. Release them even on a held seat.
+        let mut released_console = Vec::new();
+        for &(seat, _) in &before {
+            if released_console.contains(&seat) {
+                continue;
+            }
+            let had_first = before_router.sources(seat).any(|(p, ..)| p == 0);
+            let has_first = self.router.sources(seat).any(|(p, ..)| p == 0);
+            let has_any = self.router.sources(seat).next().is_some();
+            if (had_first && !has_first) || !has_any {
+                released_console.push(seat);
+                let released = self.seat_mut(seat).map_or(Ok(()), Seat::release_console);
+                if let Err(error) = released {
+                    refused.push(Refusal {
+                        seat,
+                        reason: RefusalReason::Event(error),
+                    });
+                }
             }
         }
         Ok(refused)

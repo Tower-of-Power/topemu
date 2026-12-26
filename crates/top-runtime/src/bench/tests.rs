@@ -1293,3 +1293,334 @@ fn a_mega_drive_hash_follows_the_state() {
     let mut other = crate::tests::native(Some(&save));
     assert_ne!(RuntimeSession::state_hash(&mut other), Ok(start));
 }
+
+mod keyed_bench_fixture {
+    use std::collections::BTreeMap;
+
+    use top_host_api::{
+        AudioSink, ControlError, CoreInfo, CoreSession, DeviceKeys, Effect, EffectSink,
+        FrameOutputs, KeySet, Level, MemoryMap, OptionSchema, PcmBatch, PortDevice, PortSet, Ratio,
+        RunControl, RunOutcome, SessionCaps, StateContext, StateSink, StateSource, VideoOut,
+    };
+    use top_workbench::{BenchHost, HostSample, SeatOutputs, SeatSink};
+
+    use super::*;
+
+    pub(super) struct KeyedSession {
+        fixture: TestPatternSession,
+        keys_decl: &'static DeviceKeys,
+        held: BTreeMap<DevicePath, KeySet>,
+        seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>,
+    }
+
+    impl KeyedSession {
+        pub(super) fn new(
+            keys_decl: &'static DeviceKeys,
+            seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>,
+        ) -> Self {
+            Self {
+                fixture: TestPatternSession::new(),
+                keys_decl,
+                held: BTreeMap::new(),
+                seen,
+            }
+        }
+
+        fn fields(&self) -> u64 {
+            u64::from_be_bytes(self.fixture.memory().view(0).unwrap().try_into().unwrap())
+        }
+    }
+
+    impl RuntimeSession for KeyedSession {
+        fn core(&mut self) -> &mut dyn CoreSession {
+            self
+        }
+
+        fn cut(&self) -> Time {
+            Time::md(self.fields() * FIELD)
+        }
+
+        fn ticks_per_second(&self) -> std::num::NonZeroU64 {
+            std::num::NonZeroU64::new(60 * FIELD).unwrap()
+        }
+
+        fn ticks_per_second_ratio(&self) -> Ratio {
+            Ratio {
+                numerator: 60 * FIELD,
+                denominator: std::num::NonZeroU64::MIN,
+            }
+        }
+    }
+
+    impl PortSet for KeyedSession {
+        fn devices(&self, _: u32) -> &[PortDevice] {
+            &[]
+        }
+
+        fn device(&self, port: u32) -> Option<u32> {
+            (port < 2).then_some(1)
+        }
+
+        fn set_device(&mut self, _: u32, _: u32) -> Result<(), ControlError> {
+            Err(ControlError::Unsupported)
+        }
+
+        fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+            (path == DevicePath::port(0) || path == DevicePath::port(1)).then_some(self.keys_decl)
+        }
+
+        fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+            self.keys(path)
+                .map(|_| self.held.get(&path).copied().unwrap_or(KeySet::EMPTY))
+        }
+    }
+
+    impl CoreSession for KeyedSession {
+        fn info(&self) -> &CoreInfo {
+            self.fixture.info()
+        }
+        fn caps(&self) -> &SessionCaps {
+            self.fixture.caps()
+        }
+        fn options(&mut self) -> &mut dyn OptionSchema {
+            self.fixture.options()
+        }
+        fn ports(&mut self) -> &mut dyn PortSet {
+            self
+        }
+        fn memory(&self) -> &dyn MemoryMap {
+            self.fixture.memory()
+        }
+        fn levels(&self) -> Option<&[Level]> {
+            None
+        }
+        fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+            match event.kind {
+                HostEventKind::Keys { path, down } if self.keys(path).is_some() => {
+                    self.held.insert(path, down);
+                    self.seen.lock().unwrap().push((path, down));
+                    Ok(())
+                }
+                HostEventKind::Reset(_) => {
+                    self.held.clear();
+                    Ok(())
+                }
+                _ => Err(EventError::Unsupported),
+            }
+        }
+        fn run_frame<'frame>(
+            &'frame mut self,
+            ctl: RunControl,
+            out: &mut FrameOutputs<'_, 'frame>,
+        ) -> RunOutcome {
+            self.fixture.run_frame(ctl, out)
+        }
+        fn save_state(
+            &mut self,
+            ctx: StateContext,
+            dst: &mut dyn StateSink,
+        ) -> Result<(), StateError> {
+            self.fixture.save_state(ctx, dst)
+        }
+        fn load_state(
+            &mut self,
+            ctx: StateContext,
+            src: StateSource<'_>,
+        ) -> Result<(), StateError> {
+            self.fixture.load_state(ctx, src)
+        }
+    }
+
+    #[derive(Default)]
+    struct Quiet;
+
+    impl AudioSink for Quiet {
+        fn push(&mut self, _: PcmBatch<'_>) {}
+    }
+
+    impl EffectSink for Quiet {
+        fn stage(&mut self, _: Effect) {}
+    }
+
+    #[derive(Default)]
+    struct NullSink {
+        audio: Quiet,
+        effects: Quiet,
+    }
+
+    impl SeatSink for NullSink {
+        fn outputs(&mut self) -> SeatOutputs<'_> {
+            SeatOutputs {
+                audio: &mut self.audio,
+                effects: &mut self.effects,
+            }
+        }
+        fn video(&mut self, _: VideoOut<'_>) {}
+        fn mark(&mut self) {}
+        fn take_back(&mut self) {}
+    }
+
+    #[derive(Default)]
+    pub(super) struct ReplayHost {
+        sinks: [NullSink; 2],
+    }
+
+    impl BenchHost for ReplayHost {
+        fn sample(&mut self, _: top_workbench::Instant, _: &[SeatIndex]) -> HostSample {
+            HostSample::default()
+        }
+        fn sink(&mut self, seat: SeatIndex) -> &mut dyn SeatSink {
+            &mut self.sinks[usize::from(seat.0)]
+        }
+    }
+}
+
+/// Full-bench proof for ADR-0067 step 9 (§8 B2, B3, B5 + acceptance test 9):
+/// two different keypad machines, two host players, one host keyboard; a route
+/// change releases keys on a held seat; `SetTypingSeat` is a host setting (not
+/// a bench event); and the recorded bench log replays without a keyboard.
+#[test]
+fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
+    use keyed_bench_fixture::{KeyedSession, ReplayHost};
+    use top_host_api::{DeviceKeys, KeySet};
+    use top_session::{coleco::HAND_KEYS, intv::KEYS as INTV_KEYS};
+    use top_workbench::{Bench, Replay};
+
+    let mut script = ScriptedInput::default();
+    script.push(
+        1,
+        ControlChange {
+            control: Control::Key(0x1e),
+            pressed: true,
+        },
+    );
+    script.push(
+        1,
+        ControlChange {
+            control: Control::Key(0x59),
+            pressed: true,
+        },
+    );
+
+    let clock = VirtualClock::default();
+    let bench = BenchRuntime::start(
+        clock.clone(),
+        BenchOptions {
+            input: Some(Box::new(script)),
+            record: true,
+            ..BenchOptions::default()
+        },
+    )
+    .unwrap();
+
+    let seen_left = Arc::new(Mutex::new(Vec::new()));
+    let seen_right = Arc::new(Mutex::new(Vec::new()));
+    let spawn_seat =
+        |name: &str, decl: &'static DeviceKeys, seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>| {
+            let input = Input::for_layout(
+                ScriptedInput::default(),
+                default_bindings(),
+                crate::input::Layout::Declared,
+            );
+            let options = RuntimeOptions {
+                input: Some(input),
+                bench: bench.place(name.into(), [1; 32], [2; 32]),
+                ..RuntimeOptions::default()
+            };
+            Runtime::spawn_with(clock.clone(), None, options, move |_| {
+                Ok(KeyedSession::new(decl, seen))
+            })
+            .unwrap()
+        };
+    let (left_rt, _left_frames) = spawn_seat("coleco", &HAND_KEYS, Arc::clone(&seen_left));
+    let (right_rt, _right_frames) = spawn_seat("intv", &INTV_KEYS, Arc::clone(&seen_right));
+
+    let router = InputRouter::new(vec![
+        Route::Seat {
+            seat: LEFT,
+            port: 0,
+        },
+        Route::Seat {
+            seat: RIGHT,
+            port: 0,
+        },
+    ]);
+    bench.power_on(Vec::new(), router.clone()).unwrap();
+    let rig = Rig {
+        players: Vec::new(),
+        bench,
+    };
+
+    // Host setting: not logged as a BenchEvent (B2).
+    rig.run(BenchCommand::SetTypingSeat(Some(LEFT)));
+    assert_eq!(rig.bench.state().typing_seat, Some(LEFT));
+    rig.run(BenchCommand::SetTypingSeat(None));
+    assert_eq!(rig.bench.state().typing_seat, None);
+
+    // Two turns: seat 0 then seat 1 at instant 0.
+    rig.run(BenchCommand::Step);
+    rig.run(BenchCommand::Step);
+    assert!(
+        seen_left
+            .lock()
+            .unwrap()
+            .contains(&(DevicePath::port(0), KeySet::EMPTY.with(1))),
+        "ColecoVision got digit-1 (code 1) from number row"
+    );
+    assert!(
+        seen_right
+            .lock()
+            .unwrap()
+            .contains(&(DevicePath::port(0), KeySet::EMPTY.with(0))),
+        "Intellivision got Key::One (code 0) from numeric keypad"
+    );
+
+    // B5: hold seat 0, then take player 0's route away — held seat 0 receives
+    // an empty key set immediately (ADR-0040 H3).
+    rig.run(BenchCommand::Hold(LEFT));
+    rig.run(BenchCommand::Route {
+        player: 0,
+        route: Route::DISCONNECTED,
+    });
+    assert_eq!(
+        seen_left.lock().unwrap().last().copied(),
+        Some((DevicePath::port(0), KeySet::EMPTY))
+    );
+
+    // Replay the recorded bench log with NO keyboard at all (acceptance test 9).
+    let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+        panic!("expected bench log")
+    };
+    let replay_left = Arc::new(Mutex::new(Vec::new()));
+    let replay_right = Arc::new(Mutex::new(Vec::new()));
+    let make_seat =
+        |name: &str, decl: &'static DeviceKeys, seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>| {
+            let opened = driver::Opened {
+                session: Box::new(KeyedSession::new(decl, seen)),
+                saves: Vec::new(),
+                pce_save_dir: None,
+                refused: Vec::new(),
+                content: Vec::new(),
+            };
+            FieldSeat::open(opened, name.into(), [1; 32], [2; 32])
+                .unwrap()
+                .0
+        };
+    let mut replay_bench = Bench::power_on(
+        vec![
+            (make_seat("coleco", &HAND_KEYS, Arc::clone(&replay_left)), 0),
+            (make_seat("intv", &INTV_KEYS, Arc::clone(&replay_right)), 0),
+        ],
+        router,
+    )
+    .unwrap();
+    let mut host = ReplayHost::default();
+    let mut replay = Replay::new(&log);
+    replay.step(&mut replay_bench, &mut host).unwrap();
+    replay.step(&mut replay_bench, &mut host).unwrap();
+    replay.finish(&mut replay_bench).unwrap();
+
+    assert_eq!(*replay_left.lock().unwrap(), *seen_left.lock().unwrap());
+    assert_eq!(*replay_right.lock().unwrap(), *seen_right.lock().unwrap());
+    drop((left_rt, right_rt));
+}

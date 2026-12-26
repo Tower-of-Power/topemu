@@ -163,6 +163,10 @@ pub enum BenchCommand {
     SetSameClock(Option<CivilTime>),
     /// See [`BenchOptions::early_starts`]. It counts from the next turn on.
     SetEarlyStarts(bool),
+    /// Choose which running seat driven by host player 1 receives typing mode,
+    /// or `None` for all of them (ADR-0067 §8 B2). Host setting of the session,
+    /// never a bench event.
+    SetTypingSeat(Option<SeatIndex>),
     SetAudioBufferTarget(AudioBufferTarget),
     /// Encode the whole bench. The reply is [`BenchReply::State`].
     Save,
@@ -270,6 +274,9 @@ pub struct BenchState {
     /// ([`BenchCommand::SetSameClock`]). `None` if fewer than two of them have
     /// a clock that keeps a date.
     pub same_clock: Option<bool>,
+    /// Seat chosen for typing mode, or `None` for every running seat driven by
+    /// host player 1 ([`BenchCommand::SetTypingSeat`], ADR-0067 §8 B2).
+    pub typing_seat: Option<SeatIndex>,
     pub audio: AudioStatus,
 }
 
@@ -292,6 +299,7 @@ impl Default for BenchState {
             slips: 0,
             balance: Balance::default(),
             same_clock: None,
+            typing_seat: None,
             audio: AudioStatus::default(),
         }
     }

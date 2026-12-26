@@ -4,8 +4,8 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use sha2::{Digest, Sha256};
 use top_host_api::{
-    EventError, FrameOutputs, HostEvent, Ratio, RunOutcome, StateError, StopReason, Time, VideoOut,
-    wire::Entry,
+    DevicePath, EventError, FrameOutputs, HostEvent, HostEventKind, KeySet, Ratio, RunOutcome,
+    StateError, StopReason, Time, VideoOut, wire::Entry,
 };
 use top_session::{EffectJournal, GuardError, SealedField};
 use top_workbench::{
@@ -267,6 +267,70 @@ impl Seat for FieldSeat {
     fn admit(&mut self, events: &[HostEvent]) -> Result<(), EventError> {
         for event in events {
             self.session.core().push_event(event.clone())?;
+        }
+        Ok(())
+    }
+
+    fn release_port(&mut self, port: u8) -> Result<(), EventError> {
+        let declared = declared_devices(self.session.core().ports());
+        let target = u32::from(port);
+        let mut has_declared_controls = false;
+        let mut key_paths = Vec::new();
+        for device in &declared {
+            if device.path.port == target && device.path.port != DevicePath::CONSOLE.port {
+                if device.controls.is_some() {
+                    has_declared_controls = true;
+                }
+                if device.keys.is_some() {
+                    key_paths.push(device.path);
+                }
+            }
+        }
+        for path in &key_paths {
+            self.session.core().push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Keys {
+                    path: *path,
+                    down: KeySet::EMPTY,
+                },
+            })?;
+        }
+        if !has_declared_controls && key_paths.is_empty() {
+            self.session.core().push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Pad {
+                    port: target,
+                    buttons: 0,
+                },
+            })?;
+        } else if !has_declared_controls {
+            // Mixed port: declared keys alongside a possible legacy pad.
+            match self.session.core().push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Pad {
+                    port: target,
+                    buttons: 0,
+                },
+            }) {
+                Ok(()) | Err(EventError::Unsupported) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn release_console(&mut self) -> Result<(), EventError> {
+        let declared = declared_devices(self.session.core().ports());
+        for device in declared {
+            if device.path.port == DevicePath::CONSOLE.port && device.keys.is_some() {
+                self.session.core().push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Keys {
+                        path: device.path,
+                        down: KeySet::EMPTY,
+                    },
+                })?;
+            }
         }
         Ok(())
     }

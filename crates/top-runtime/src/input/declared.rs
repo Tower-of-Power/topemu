@@ -1478,6 +1478,30 @@ impl State {
         !self.keys.is_empty()
     }
 
+    /// Whether any declared device has a non-quick key (a keyboard).
+    pub(super) fn has_keyboard(&self) -> bool {
+        self.keys.has_keyboard()
+    }
+
+    /// Resolve a host typing target to a declared keyboard path on this seat.
+    pub(super) fn typing_path(&self, requested: DevicePath) -> Option<DevicePath> {
+        self.keys.typing_path(requested)
+    }
+
+    /// Apply bench-wide §4.3 quick-key columns (ADR-0067 §8 B3).
+    pub(super) fn set_bench_key_columns(&mut self, overrides: BTreeMap<DevicePath, [bool; 2]>) {
+        self.keys.set_columns_override(overrides, &self.bindings);
+        self.refresh_pickers();
+    }
+
+    pub(super) fn route_released_port(&mut self, port: u8) {
+        self.keys.route_released_port(port);
+    }
+
+    pub(super) fn route_released_console(&mut self) {
+        self.keys.route_released_console();
+    }
+
     /// Host controller slots that currently hold a key-picker button open.
     pub(super) fn picking_controllers(
         &self,
@@ -1711,16 +1735,19 @@ impl Input {
         let probe = self.declared.probe.take();
         // While typing mode is active on any keyboard, pad bindings on the
         // host keyboard stay silent; controllers and mouse keep working (H5).
+        // On a bench seat driven only by host player 2 (`keyboard_quick_only`),
+        // host keyboard keys act only on quick keys and never on device
+        // controls (ADR-0067 §8 B3).
         // While a controller holds its key picker open, that controller's
         // controls, sticks and triggers stay neutral for the guest (§5.3).
-        let typing_active = self.provider.typing_target().is_some();
+        let suppress_keys = self.provider.typing_target().is_some() || self.keyboard_quick_only;
         let picking = self
             .declared
-            .picking_controllers(&self.pressed, typing_active);
+            .picking_controllers(&self.pressed, suppress_keys);
         let (filtered_pressed, filtered_edges);
-        let (pressed, edges) = if typing_active || !picking.is_empty() {
-            filtered_pressed = filter_host_controls(&self.pressed, typing_active, picking);
-            filtered_edges = filter_host_controls(edges, typing_active, picking);
+        let (pressed, edges) = if suppress_keys || !picking.is_empty() {
+            filtered_pressed = filter_host_controls(&self.pressed, suppress_keys, picking);
+            filtered_edges = filter_host_controls(edges, suppress_keys, picking);
             (&filtered_pressed, &filtered_edges)
         } else {
             (&self.pressed, edges)
