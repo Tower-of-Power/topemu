@@ -2,6 +2,8 @@
 //! Processor, instruction dispatch and effective-address sequencer.
 //!
 //! The machine calls [`Cpu::run`] and [`Cpu::complete_waiting_transfer`].
+//! For a breakpoint acknowledge with no responder the board calls
+//! [`Cpu::reject_breakpoint`] in place of completing a read.
 //! The open transfer lives in [`Cpu::bus`]. A cut saves [`Cpu`]; resume
 //! continues from those bytes and never restarts an instruction or a
 //! transfer. (ADR-0057 section 5.)
@@ -11,8 +13,9 @@
 //! sees the access. It closes the cycle and, if bytes remain, opens the
 //! next cycle of the same operand. (ADR-0057 sections 5.2 and 5.3.)
 //!
-//! [`Cpu::run`] returns early only when a transfer opens. A later call
-//! while that transfer still waits lets the clocks pass and does the
+//! [`Cpu::run`] returns early when a transfer opens or the external
+//! [`Cpu::reset_output`] changes. A later call while a transfer still
+//! waits lets the clocks pass and does the
 //! internal work that can overlap the wait; the bus stays blocked.
 //! `run` does not stop when the open transfer starts to wait, so the
 //! machine must bound `n` with the `clocks_left` of the opened transfer.
@@ -45,8 +48,8 @@
 //!
 //! 1. A resolve step costs one clock more when it overlaps a transfer;
 //!    C-21 replaces these counts.
-//! 2. Dispatch covers bit, bit-field, decimal, program control, atomic
-//!    and bounds-check instructions. Other
+//! 2. Dispatch covers bit, bit-field, decimal, program control, atomic,
+//!    bounds-check and system-control instructions. Other
 //!    families stay at the head of the pipe until their executors are
 //!    connected. See also the timing limits in `U-4908`.
 
@@ -365,8 +368,9 @@ impl Cpu {
         self.sequencer.place == PLACE_DONE
     }
 
-    /// Runs for at most `clocks` processor clocks. Returns early only
-    /// when a transfer opens. A call made while a transfer already waits
+    /// Runs for at most `clocks` processor clocks. Returns early when a
+    /// transfer opens or [`Self::reset_output`] changes.
+    /// A call made while a transfer already waits
     /// spends clocks and overlaps internal work.
     pub fn run(&mut self, clocks: u32) -> Run {
         let mut used = 0;
@@ -405,9 +409,10 @@ impl Cpu {
                 }
                 continue;
             }
+            let reset = self.reset_output();
             if self.sequencer.place == PLACE_DISPATCH && self.dispatch() {
                 used += 1;
-                if self.bus.transfer.is_some() {
+                if self.bus.transfer.is_some() || reset != self.reset_output() {
                     break;
                 }
                 continue;
@@ -678,7 +683,8 @@ impl Cpu {
 
     /// True when a prefetch made progress or opened a transfer.
     fn try_prefetch(&mut self) -> bool {
-        if self.pending.reset_step != crate::pending::RESET_IDLE
+        if self.registers.stopped
+            || self.pending.reset_step != crate::pending::RESET_IDLE
             || self.pending.exception_step != crate::pending::EXCEPTION_IDLE
             || self.bus.rmw_lock
             || self.bus.transfer.is_some()

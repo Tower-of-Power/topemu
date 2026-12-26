@@ -27,9 +27,10 @@
 //! [`exception`], address calculation in [`ea`], the bus unit in [`bus`],
 //! the saved continuation in [`cpu`] and the fields later steps save in
 //! [`pending`]. The machine calls
-//! [`cpu::Cpu::run`] and [`cpu::Cpu::complete_waiting_transfer`]; it
-//! never receives a read or write callback. Dispatch currently covers
-//! [`exec_bit`], [`exec_bcd`], [`exec_control`] and [`exec_atomic`].
+//! [`cpu::Cpu::run`] and completes a waiting cycle with
+//! [`cpu::Cpu::complete_waiting_transfer`] or [`cpu::Cpu::reject_breakpoint`].
+//! It never receives a read or write callback. Dispatch currently covers
+//! [`exec_bit`], [`exec_bcd`], [`exec_control`], [`exec_atomic`] and [`exec_sys`].
 //! The published timing tables are a
 //! later ticket. There is no shared bus
 //! trait (ADR-0057 section 5).

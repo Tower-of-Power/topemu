@@ -159,6 +159,16 @@ pod_struct!(Registers {
 });
 
 impl Registers {
+    /// Read the data or address register named by an extension word.
+    pub(crate) fn read_general(&self, reg: crate::second::GeneralRegister) -> u32 {
+        let idx = usize::from(reg.number & 7);
+        if reg.address {
+            self.a[idx]
+        } else {
+            self.d[idx]
+        }
+    }
+
     /// The state reset establishes before the two vector reads: trace
     /// off, supervisor, interrupt stack, mask 7, vector base zero, cache
     /// disabled. Data and address registers are not affected by reset;
