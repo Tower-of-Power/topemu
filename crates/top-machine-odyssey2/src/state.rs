@@ -20,9 +20,11 @@ use top_state::{
     },
 };
 use top_time::{Odyssey2Timebase, Time};
+use top_z80::{Z80, Z80State};
 
 use crate::{
     BEHAVIOUR_EPOCH, Cartridge, CartridgePort, CharacterRom, Firmware, Machine,
+    chess::{ChessBoardScalars, ChessScalars, chess_t_due, expected_chess_clock},
     machine::{timebase, video_model},
     output::{SOUND_REVISION, sound_valid, volume},
     run::valid_cut,
@@ -39,6 +41,9 @@ const AUDIO_PATH: [u8; 4] = [5, 0, 0, 0];
 const VOICE_PATH: [u8; 4] = [3, 1, 0, 0];
 const SPEECH_PATH: [u8; 4] = [3, 1, 1, 0];
 const VOICE_SLOT_PATH: [u8; 4] = [3, 1, 2, 0];
+/// The C7010 chess module board and its NSC800 processor.
+const CHESS_BOARD_PATH: [u8; 4] = [3, 2, 0, 0];
+const CHESS_CPU_PATH: [u8; 4] = [3, 2, 1, 0];
 
 const VOICE_SCHEMA: Schema<ModuleScalars> = Schema {
     tag: *b"O2VO",
@@ -48,6 +53,11 @@ const VOICE_SCHEMA: Schema<ModuleScalars> = Schema {
 const SPEECH_SCHEMA: Schema<Sp0256> = Schema {
     tag: Sp0256::CHUNK,
     version: Sp0256::VERSION,
+    previous: None,
+};
+const CHESS_SCHEMA: Schema<ChessBoardScalars> = Schema {
+    tag: *b"O2CH",
+    version: 1,
     previous: None,
 };
 
@@ -61,6 +71,10 @@ const VOICE_WIRING: &[u8] =
 /// Joins the identity only when the cartridge carries its own speech ROM,
 /// whose absence keeps older identities unchanged.
 const CARTRIDGE_SPEECH_WIRING: &[u8] = b"Cartridge serial speech ROM at $8000";
+/// Joins the identity only when the C7010 chess module is present, whose
+/// absence keeps older identities unchanged.
+const CHESS_WIRING: &[u8] =
+    b"C7010 chess module; NSC800 at 4.433619 MHz, 8 KiB ROM, 2 KiB RAM, two latches";
 
 /// Both RAMs start at zero (note 5), whatever the host's fill choice.
 const POWER: PowerOn = PowerOn {
@@ -75,13 +89,15 @@ pub struct Parameters {
     /// Board in the slot, if a cartridge is inserted.
     board: Option<Board>,
     /// Digest and length of the firmware, the character ROM and the
-    /// cartridge, then (when present) the two ROMs of The Voice, and (when
-    /// present) the cartridge's own speech ROM. Without a cartridge its
-    /// length is zero.
-    media: [([u8; 32], u64); 6],
+    /// cartridge, then (when present) the two ROMs of The Voice, (when
+    /// present) the cartridge's own speech ROM, and (when present) the
+    /// C7010 chess module's NSC800 ROM. Without a cartridge its length is
+    /// zero.
+    media: [([u8; 32], u64); 7],
     media_len: usize,
     voice: bool,
     cartridge_speech: bool,
+    chess: bool,
     geometry: [u8; 2],
     tables: u64,
     fingerprint: [u8; 16],
@@ -97,8 +113,9 @@ impl Parameters {
         let cartridge = port.cartridge.as_ref();
         let voice_module = port.voice.as_ref();
         let speech = cartridge.and_then(Cartridge::speech);
+        let chess_rom = cartridge.and_then(Cartridge::chess_rom);
         let medium = |bytes: &[u8]| (Sha256::digest(bytes).into(), bytes.len() as u64);
-        let mut media = [([0; 32], 0); 6];
+        let mut media = [([0; 32], 0); 7];
         media[0] = medium(firmware);
         media[1] = medium(&characters.0);
         media[2] = cartridge.map_or(([0; 32], 0), |cartridge| medium(cartridge.dump()));
@@ -110,6 +127,10 @@ impl Parameters {
         }
         if let Some(speech) = speech {
             media[media_len] = medium(speech);
+            media_len += 1;
+        }
+        if let Some(chess_rom) = chess_rom {
+            media[media_len] = medium(&chess_rom[..]);
             media_len += 1;
         }
         let board = cartridge.map(Cartridge::board);
@@ -143,6 +164,7 @@ impl Parameters {
         hash.update(SOUND_REVISION.to_be_bytes());
         let voice = voice_module.is_some();
         let cartridge_speech = speech.is_some();
+        let chess = chess_rom.is_some();
         for (digest, len) in &media[..media_len] {
             hash.update(digest);
             hash.update(len.to_be_bytes());
@@ -153,6 +175,9 @@ impl Parameters {
         if cartridge_speech {
             hash.update(CARTRIDGE_SPEECH_WIRING);
         }
+        if chess {
+            hash.update(CHESS_WIRING);
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
@@ -162,6 +187,7 @@ impl Parameters {
             media_len,
             voice,
             cartridge_speech,
+            chess,
             geometry,
             tables,
             fingerprint,
@@ -201,6 +227,10 @@ impl Parameters {
                 name: "",
                 bytes: &[],
             },
+            IdentityField {
+                name: "",
+                bytes: &[],
+            },
         ];
         let mut field_len = 4;
         if self.voice {
@@ -214,6 +244,13 @@ impl Parameters {
             fields[field_len] = IdentityField {
                 name: "cartridge speech",
                 bytes: CARTRIDGE_SPEECH_WIRING,
+            };
+            field_len += 1;
+        }
+        if self.chess {
+            fields[field_len] = IdentityField {
+                name: "chess module",
+                bytes: CHESS_WIRING,
             };
             field_len += 1;
         }
@@ -271,12 +308,16 @@ pub struct Scalars {
     /// Present exactly when the module is.
     #[id(7)]
     voice: Option<VoiceScalars>,
+    /// Present exactly when the C7010 chess module is plugged in.
+    #[id(8)]
+    chess: Option<ChessScalars>,
 }
 
 /// Visits every instance in path order. The slot has another path behind The
-/// Voice, whose own instances come right before it.
+/// Voice, whose own instances come right before it. The C7010 chess module's
+/// instances follow the slot.
 macro_rules! instances {
-    ($visit:ident, $slot:expr, $voice:block) => {
+    ($visit:ident, $slot:expr, $voice:block, $chess:block) => {
         $visit!(board, BoardScalars, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
         $visit!(
             cpu,
@@ -294,6 +335,7 @@ macro_rules! instances {
         );
         $voice
         $visit!(slot, SlotScalars, $slot, *b"O2SL", 1_u16);
+        $chess
         $visit!(controls, ControlScalars, CONTROLS_PATH, *b"O2CN", 1_u16);
         $visit!(audio, TiaMixer, AUDIO_PATH, *b"O2AU", 1_u16);
     };
@@ -333,7 +375,7 @@ impl Machine {
 
     /// Capture every scalar of the machine.
     #[must_use]
-    pub const fn scalars(&self) -> Scalars {
+    pub fn scalars(&self) -> Scalars {
         let console = &self.console;
         Scalars {
             board: BoardScalars {
@@ -350,16 +392,15 @@ impl Machine {
                 joysticks: console.joysticks,
             },
             audio: console.mixer,
-            voice: match &console.voice {
-                Some(voice) => Some(voice.scalars),
-                None => None,
-            },
+            voice: console.voice.as_ref().map(|voice| voice.scalars),
+            chess: console.chess.as_ref().map(crate::chess::Chess::scalars),
         }
     }
 }
 
-/// Describes every instance in path order, with or without The Voice.
-fn describe<W: Put>(w: &mut W, voice: bool) {
+/// Describes every instance in path order, with or without The Voice and the
+/// C7010 chess module.
+fn describe<W: Put>(w: &mut W, voice: bool, chess: bool) {
     fn instance<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
         w.put(&path);
         w.put(&tag);
@@ -372,14 +413,25 @@ fn describe<W: Put>(w: &mut W, voice: bool) {
         };
     }
     let slot = if voice { VOICE_SLOT_PATH } else { SLOT_PATH };
-    instances!(describe, slot, {
-        if voice {
-            let Schema { tag, version, .. } = VOICE_SCHEMA;
-            instance::<ModuleScalars, W>(w, VOICE_PATH, tag, version);
-            let Schema { tag, version, .. } = SPEECH_SCHEMA;
-            instance::<Sp0256, W>(w, SPEECH_PATH, tag, version);
+    instances!(
+        describe,
+        slot,
+        {
+            if voice {
+                let Schema { tag, version, .. } = VOICE_SCHEMA;
+                instance::<ModuleScalars, W>(w, VOICE_PATH, tag, version);
+                let Schema { tag, version, .. } = SPEECH_SCHEMA;
+                instance::<Sp0256, W>(w, SPEECH_PATH, tag, version);
+            }
+        },
+        {
+            if chess {
+                let Schema { tag, version, .. } = CHESS_SCHEMA;
+                instance::<ChessBoardScalars, W>(w, CHESS_BOARD_PATH, tag, version);
+                instance::<Z80State, W>(w, CHESS_CPU_PATH, Z80::CHUNK, Z80::VERSION);
+            }
         }
-    });
+    );
 }
 
 impl Stateful for Machine {
@@ -420,6 +472,10 @@ impl Stateful for Machine {
             voice.scalars = *scalars;
             console.next_sample = sample_due(timebase(self.params.model), s.board.cycle);
         }
+        if let (Some(chess), Some(scalars)) = (&mut console.chess, &s.chess) {
+            chess.load_scalars(scalars);
+            console.next_chess = chess_t_due(timebase(self.params.model), scalars.board.clock);
+        }
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
@@ -428,9 +484,13 @@ impl Stateful for Machine {
         if let Some(voice) = &s.voice {
             voice.validate()?;
         }
+        if let Some(chess) = &s.chess {
+            chess.validate(chess.board.clock)?;
+        }
         // The Voice does not pass the write to the latch on.
         let latched = matches!(params.board, Some(Board::Latched)) && !params.voice;
         if s.voice.is_some() != params.voice
+            || s.chess.is_some() != params.chess
             || (!latched && s.slot.bank_latch != 0)
             || !s.controls.keyboard.is_valid()
             || !s.controls.joysticks.is_valid()
@@ -456,36 +516,59 @@ impl Stateful for Machine {
         {
             return Err(StateError::InvalidScalar);
         }
+        if let Some(chess) = &s.chess {
+            if chess.board.clock != expected_chess_clock(grid, cut.edge) {
+                return Err(StateError::InvalidScalar);
+            }
+        }
         Ok(())
     }
 
-    fn blocks<F: FnMut(&MemBlock)>(&self, _: F) {}
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        if let Some(chess) = &self.console.chess {
+            f(&chess.ram);
+        }
+    }
 
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        if let Some(chess) = &mut self.console.chess {
+            f(&mut chess.ram);
+        }
+    }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe(w, false);
+        describe(w, false, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(&MACHINE_TAG);
         POSITIONAL_REVISION.put(w);
-        describe(w, self.params.voice);
+        describe(w, self.params.voice, self.params.chess);
     }
 
     fn positional_scalar_len(&self) -> usize {
-        let fitted = if self.params.voice {
+        let voice = if self.params.voice {
             VoiceScalars::WIRE_LEN
         } else {
             0
         };
-        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN + fitted
+        let chess = if self.params.chess {
+            ChessScalars::WIRE_LEN
+        } else {
+            0
+        };
+        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN - <Option<ChessScalars>>::WIRE_LEN
+            + voice
+            + chess
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
         always_present!(put, s, w);
         if let Some(voice) = &s.voice {
             voice.put(w);
+        }
+        if let Some(chess) = &s.chess {
+            chess.put(w);
         }
     }
 
@@ -494,6 +577,14 @@ impl Stateful for Machine {
         s.voice = self.console.voice.as_ref().map(|voice| voice.scalars);
         if let Some(voice) = &mut s.voice {
             voice.get(r)?;
+        }
+        s.chess = self
+            .console
+            .chess
+            .as_ref()
+            .map(crate::chess::Chess::scalars);
+        if let Some(chess) = &mut s.chess {
+            chess.get(r)?;
         }
         Ok(())
     }
@@ -504,14 +595,26 @@ impl Stateful for Machine {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash, s.slot_path(), {
-            if let Some(voice) = &s.voice {
-                let (path, tag) = (VOICE_PATH, VOICE_SCHEMA.tag);
-                f(path, tag, top_state::scalar_hash(path, tag, &voice.module));
-                let (path, tag) = (SPEECH_PATH, SPEECH_SCHEMA.tag);
-                f(path, tag, top_state::scalar_hash(path, tag, &voice.speech));
+        instances!(
+            hash,
+            s.slot_path(),
+            {
+                if let Some(voice) = &s.voice {
+                    let (path, tag) = (VOICE_PATH, VOICE_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, &voice.module));
+                    let (path, tag) = (SPEECH_PATH, SPEECH_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, &voice.speech));
+                }
+            },
+            {
+                if let Some(chess) = &s.chess {
+                    let (path, tag) = (CHESS_BOARD_PATH, CHESS_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, &chess.board));
+                    let (path, tag) = (CHESS_CPU_PATH, Z80::CHUNK);
+                    f(path, tag, top_state::scalar_hash(path, tag, &chess.cpu));
+                }
             }
-        });
+        );
     }
 }
 
@@ -530,12 +633,22 @@ impl FileMachine for Machine {
                 )?;
             };
         }
-        instances!(visit, s.slot_path(), {
-            if let Some(voice) = &mut s.voice {
-                visitor.instance(VOICE_PATH, &VOICE_SCHEMA, &mut voice.module)?;
-                visitor.instance(SPEECH_PATH, &SPEECH_SCHEMA, &mut voice.speech)?;
+        instances!(
+            visit,
+            s.slot_path(),
+            {
+                if let Some(voice) = &mut s.voice {
+                    visitor.instance(VOICE_PATH, &VOICE_SCHEMA, &mut voice.module)?;
+                    visitor.instance(SPEECH_PATH, &SPEECH_SCHEMA, &mut voice.speech)?;
+                }
+            },
+            {
+                if let Some(chess) = &mut s.chess {
+                    visitor.instance(CHESS_BOARD_PATH, &CHESS_SCHEMA, &mut chess.board)?;
+                    chess.cpu.visit_file(CHESS_CPU_PATH, visitor)?;
+                }
             }
-        });
+        );
         Ok(())
     }
 }

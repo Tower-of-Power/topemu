@@ -69,10 +69,23 @@
 //!    A cartridge's optional serial ROM is a separate medium in the launch
 //!    identity. Only the module can read it, on the speech bus at `$8000`.
 //!
+//! 10. **C7010 chess module.** [`Cartridge::chess`] attaches a 2 KiB console
+//!     ROM (`Board::Standard`) together with an 8 KiB ROM for the module's
+//!     NSC800 processor (`top-z80`, CMOS mode, 4.433619 MHz crystal) and
+//!     2 KiB of static RAM. T-state edge `n` occurs `n` crystal periods
+//!     after power-on on the next whole tick; its position follows from the
+//!     time grid. Port 1 b1 low holds the NSC800 in reset, and with port 1
+//!     b0 and b4 low the two 8-bit latches bridge console `MOVX` accesses
+//!     and NSC800 I/O ports (`top-odyssey2` note 12, U-4197). The module's
+//!     state, processor and 2 KiB RAM join a state file only when the
+//!     cartridge carries the module.
+//!
 //! ## Known unknowns
 //!
 //! - U-4191 — latency of a video register write.
 //! - U-4196 — crystal, ROM map and mix level of The Voice.
+//! - U-4197 — C7010 chess module: schematic confirmation of clock, map,
+//!   latches and handshake.
 //! - U-4203 — sample point of T1 and length of interrupt entry.
 //! - U-4204 — level and coupling of the sound output.
 //!
@@ -86,6 +99,7 @@
 
 extern crate alloc;
 
+mod chess;
 pub mod debug;
 mod machine;
 mod output;
@@ -93,6 +107,8 @@ mod run;
 mod state;
 mod voice;
 
+#[cfg(test)]
+mod chess_tests;
 #[cfg(test)]
 mod debug_tests;
 #[cfg(test)]
@@ -114,6 +130,10 @@ pub use top_mcs48 as cpu;
 pub use top_odyssey2::{
     FIRMWARE_LEN, MACHINE_TAG,
     cartridge::Board,
+    chess::{
+        CHESS_CONSOLE_ROM_LEN, CHESS_CONSOLE_ROM_SHA1, CHESS_CRYSTAL_HZ, CHESS_RAM_LEN,
+        CHESS_ROM_LEN, CHESS_ROM_SHA1, ChessBoard,
+    },
     controls::{Key, stick},
     profile::{CHARACTER_ROM_SHA1, Model, VideoStandard},
     voice::{
@@ -121,6 +141,7 @@ pub use top_odyssey2::{
         VOICE_ROM_LEN, VOICE_ROM_SHA1, VoiceBoard,
     },
 };
+pub use top_z80::Z80;
 pub use voice::{CartridgePort, VoiceModule};
 
 /// First behaviour profile of the board (ADR-0048 section 3).

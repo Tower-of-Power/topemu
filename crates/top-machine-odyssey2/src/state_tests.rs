@@ -9,8 +9,8 @@ use top_state::file::Directory;
 
 use super::*;
 use crate::{
-    CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, Key, Odyssey2, Odyssey2Ext, SpeechRomLength,
-    VoiceModule, stick,
+    CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, CHESS_CONSOLE_ROM_LEN, CHESS_ROM_LEN, Key,
+    Odyssey2, Odyssey2Ext, SpeechRomLength, VoiceModule, Z80, stick,
 };
 
 fn machine(model: Model, cartridge: Option<Cartridge>, fill: u8) -> Machine {
@@ -32,6 +32,14 @@ fn with_voice(cartridge: Option<Cartridge>, fill: u8) -> Machine {
         cartridge,
     };
     Machine::new(Model::Odyssey2, Box::new([0; 1024]), characters, port)
+}
+
+fn with_chess(fill: u8) -> Machine {
+    let cart = Cartridge::chess(
+        Box::new([0; CHESS_CONSOLE_ROM_LEN]),
+        Box::new([fill; CHESS_ROM_LEN]),
+    );
+    machine(Model::VideopacG7000, Some(cart), 0)
 }
 
 #[test]
@@ -89,6 +97,22 @@ fn every_instance_is_registered_in_path_order() {
     let mut hashed = Vec::new();
     Machine::scalar_instances(&scalars, |path, tag, _| hashed.push((path, tag)));
     assert_eq!(hashed, seen.0);
+    seen.0.clear();
+    let chess_scalars = with_chess(0).scalars();
+    Machine::visit(&mut { chess_scalars }, &mut seen).unwrap();
+    assert_eq!(
+        seen.0[3..],
+        [
+            ([3, 0, 0, 0], *b"O2SL"),
+            ([3, 2, 0, 0], *b"O2CH"),
+            ([3, 2, 1, 0], Z80::CHUNK),
+            ([4, 0, 0, 0], *b"O2CN"),
+            ([5, 0, 0, 0], *b"O2AU"),
+        ]
+    );
+    hashed.clear();
+    Machine::scalar_instances(&chess_scalars, |path, tag, _| hashed.push((path, tag)));
+    assert_eq!(hashed, seen.0);
 }
 
 #[test]
@@ -109,6 +133,9 @@ fn the_launch_is_part_of_the_identity() {
         fingerprint(with_voice(None, 0)),
         fingerprint(with_voice(None, 1)),
         fingerprint(with_voice(Some(latched()), 0)),
+        // The C7010 chess module, and with another NSC800 ROM.
+        fingerprint(with_chess(0)),
+        fingerprint(with_chess(1)),
     ];
     for (index, other) in others.iter().enumerate() {
         assert_ne!(*other, stock);
@@ -158,6 +185,16 @@ fn a_state_with_another_slot_module_is_refused() {
     refused(&bare, |s| s.voice = voice);
     let fitted = with_voice(Some(latched()), 0);
     refused(&fitted, |s| s.voice = None);
+    let chess = with_chess(0);
+    let chess_state = chess.scalars().chess;
+    refused(&bare, |s| s.chess = chess_state);
+    refused(&chess, |s| s.chess = None);
+    refused(&chess, |s| {
+        s.chess.as_mut().unwrap().board.clock = 1;
+    });
+    refused(&chess, |s| {
+        s.chess.as_mut().unwrap().board.board.write_p1(0);
+    });
     // The module's level is part of the held output, and the write to the
     // cartridge's latch does not get through.
     refused(&fitted, |s| s.voice.as_mut().unwrap().module.level = 1);

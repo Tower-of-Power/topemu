@@ -12,6 +12,7 @@ use top_mcs48::{
 use top_odyssey2::{
     CARTRIDGE_BASE, FIRMWARE_LEN,
     cartridge::Board,
+    chess::{CHESS_CONSOLE_ROM_LEN, CHESS_ROM_LEN, ChessBoard},
     controls::{ExternalRam, Joysticks, Key, Keyboard},
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
     profile::{Clock, Model, VideoStandard},
@@ -19,8 +20,10 @@ use top_odyssey2::{
 };
 use top_sp0256::Sp0256;
 use top_time::{Odyssey2Timebase, Odyssey2TimingProfile};
+use top_z80::Z80;
 
 use crate::{
+    chess::{Chess, NEVER as CHESS_NEVER, chess_t_due},
     debug::{Access, Space},
     output::{Sound, volume},
     state::Parameters,
@@ -48,6 +51,8 @@ pub struct Cartridge {
     /// Serial speech ROM carried by the cartridge for The Voice, mapped at
     /// `$8000` in the speech address space.
     speech: Option<Vec<u8>>,
+    /// NSC800 program ROM carried by the C7010 chess module.
+    chess: Option<Box<[u8; CHESS_ROM_LEN]>>,
 }
 
 impl Cartridge {
@@ -62,9 +67,26 @@ impl Cartridge {
                 dump,
                 unpatched: None,
                 speech: None,
+                chess: None,
             })
         } else {
             Err(LaunchError::CartridgeLength(dump.len()))
+        }
+    }
+
+    /// A C7010 chess module cartridge: a 2 KiB console ROM (`Board::Standard`)
+    /// paired with the module's 8 KiB NSC800 ROM (note 10).
+    #[must_use]
+    pub fn chess(
+        console_rom: Box<[u8; CHESS_CONSOLE_ROM_LEN]>,
+        module_rom: Box<[u8; CHESS_ROM_LEN]>,
+    ) -> Self {
+        Self {
+            board: Board::Standard,
+            dump: console_rom.to_vec(),
+            unpatched: None,
+            speech: None,
+            chess: Some(module_rom),
         }
     }
 
@@ -103,6 +125,12 @@ impl Cartridge {
     #[must_use]
     pub fn speech(&self) -> Option<&[u8]> {
         self.speech.as_deref()
+    }
+
+    /// The C7010 chess module's NSC800 ROM, if this cartridge is the module.
+    #[must_use]
+    pub fn chess_rom(&self) -> Option<&[u8; CHESS_ROM_LEN]> {
+        self.chess.as_deref()
     }
 
     /// The dump without patches, which is the identity of the cartridge.
@@ -176,6 +204,10 @@ pub(crate) struct Console {
     pub(crate) voice: Option<Voice>,
     /// Tick of the module's next sample.
     pub(crate) next_sample: u64,
+    /// The C7010 chess module, if plugged into the slot.
+    pub(crate) chess: Option<Chess>,
+    /// Tick of the chess processor's next T-state edge.
+    pub(crate) next_chess: u64,
     pub(crate) video: I8244,
     pub(crate) ram: ExternalRam,
     pub(crate) keyboard: Keyboard,
@@ -205,6 +237,7 @@ impl Console {
         while self.next_half_dot <= tick {
             let at = self.next_half_dot;
             self.run_voice(at, sink);
+            self.run_chess(at);
             self.next_half_dot += u64::from(self.clock.half_dot);
             let bright = if self.port1 & p1::LUMINANCE == 0 {
                 BRIGHT
@@ -225,6 +258,19 @@ impl Console {
             self.vblank = signals.vblank;
         }
         self.run_voice(tick, sink);
+        self.run_chess(tick);
+    }
+
+    /// Runs the C7010 chess module's NSC800 through every T-state edge up to
+    /// and including `tick`.
+    fn run_chess(&mut self, tick: u64) {
+        while self.next_chess <= tick {
+            let Some(chess) = &mut self.chess else {
+                return;
+            };
+            chess.step();
+            self.next_chess = chess_t_due(self.grid, chess.board.clock);
+        }
     }
 
     /// Runs The Voice through every sample up to and including `tick`.
@@ -330,11 +376,16 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         let mut data = 0xff;
         // The Voice does not pass data accesses on (note 9).
         let cartridge = console.cartridge.as_ref();
-        if let Some(cartridge) = cartridge.filter(|_| console.voice.is_none()) {
-            let offset = cartridge
-                .board
-                .data_offset(console.port1, console.port2, address);
-            data &= cartridge.byte(offset).unwrap_or(0xff);
+        if console.voice.is_none() {
+            if let Some(cartridge) = cartridge {
+                let offset = cartridge
+                    .board
+                    .data_offset(console.port1, console.port2, address);
+                data &= cartridge.byte(offset).unwrap_or(0xff);
+            }
+            if let Some(chess) = console.chess.as_ref() {
+                data &= chess.read(console.port1, address).unwrap_or(0xff);
+            }
         }
         let target = read_target(console.port1);
         let from_ram = matches!(target, ReadTarget::Ram | ReadTarget::Both);
@@ -366,9 +417,14 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         }
         if let Some(voice) = &mut console.voice {
             voice.write(console.port1, address, data);
-        } else if let Some(cartridge) = &console.cartridge {
-            if cartridge.board.loads_latch(console.port1, address) {
-                console.bank_latch = data;
+        } else {
+            if let Some(chess) = &mut console.chess {
+                chess.write(console.port1, address, data);
+            }
+            if let Some(cartridge) = &console.cartridge {
+                if cartridge.board.loads_latch(console.port1, address) {
+                    console.bank_latch = data;
+                }
             }
         }
         if to_ram {
@@ -402,6 +458,9 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         let address = match port {
             Port::P1 => {
                 self.console.port1 = latch;
+                if let Some(chess) = &mut self.console.chess {
+                    chess.write_p1(latch);
+                }
                 1
             }
             Port::P2 => {
@@ -457,6 +516,11 @@ impl Machine {
         let video = I8244::new(video_model(model), characters);
         let grid = timebase(model);
         let voice = port.voice.map(Voice::new);
+        let chess = port
+            .cartridge
+            .as_ref()
+            .and_then(|cartridge| cartridge.chess.clone())
+            .map(Chess::new);
         let mut mixer = TiaMixer::SILENT;
         mixer.set_level(volume(0, voice.as_ref().map(|voice| &voice.scalars)));
         Self {
@@ -468,6 +532,8 @@ impl Machine {
                 cartridge: port.cartridge,
                 next_sample: voice.as_ref().map_or(NEVER, |_| sample_due(grid, 0)),
                 voice,
+                next_chess: chess.as_ref().map_or(CHESS_NEVER, |_| chess_t_due(grid, 0)),
+                chess,
                 vblank: video.signals().vblank,
                 video,
                 ram: ExternalRam::new(),
@@ -581,6 +647,24 @@ impl Machine {
         Some(&voice.scalars.speech)
     }
 
+    /// The C7010 chess module's latches and reset line, if present.
+    #[must_use]
+    pub fn chess_board(&self) -> Option<&ChessBoard> {
+        Some(&self.console.chess.as_ref()?.board.board)
+    }
+
+    /// The C7010 chess module's NSC800 processor, if present.
+    #[must_use]
+    pub fn chess_cpu(&self) -> Option<&Z80> {
+        Some(&self.console.chess.as_ref()?.cpu)
+    }
+
+    /// The C7010 chess module's 2 KiB static RAM, if present.
+    #[must_use]
+    pub fn chess_ram(&self) -> Option<&[u8]> {
+        Some(self.console.chess.as_ref()?.ram.bytes())
+    }
+
     /// The external RAM.
     #[must_use]
     pub const fn external_ram(&self) -> &ExternalRam {
@@ -615,6 +699,9 @@ impl Machine {
         self.cpu.reset();
         self.console.port1 = 0xff;
         self.console.port2 = 0xff;
+        if let Some(chess) = &mut self.console.chess {
+            chess.write_p1(0xff);
+        }
     }
 
     /// Runs one machine cycle of the processor. The sound stays where it is

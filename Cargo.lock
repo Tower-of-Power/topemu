@@ -4471,6 +4471,7 @@ dependencies = [
  "top-sp0256",
  "top-state",
  "top-time",
+ "top-z80",
 ]
 
 [[package]]

@@ -21,6 +21,7 @@ top-odyssey2 = { path = "../top-odyssey2" }
 top-sp0256 = { path = "../top-sp0256" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-z80 = { path = "../top-z80" }
 
 [package.metadata.top-arch]
 layer = "machine"
@@ -31,4 +32,5 @@ deps = [
     "top-mcs48",
     "top-odyssey2",
     "top-sp0256",
+    "top-z80",
 ]

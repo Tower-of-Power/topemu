@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
     cartridge::Board,
+    chess::{
+        CHESS_CONSOLE_ROM_LEN, CHESS_CONSOLE_ROM_SHA1, CHESS_CRYSTAL_HZ, CHESS_RAM_LEN,
+        CHESS_ROM_LEN, CHESS_ROM_SHA1, ChessBoard,
+    },
     controls::{ExternalRam, Joysticks, Key, Keyboard, stick},
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
     profile::{CHARACTER_ROM_SHA1, Clock, Firmware, Model, VideoStandard},
@@ -399,4 +403,108 @@ fn a_cartridge_speech_rom_ends_at_its_length() {
     assert_eq!(roms.byte(0x7fff), 0);
     assert_eq!(roms.byte(0x8000), 5);
     assert_eq!(roms.byte(0xffff), 5);
+}
+
+#[test]
+fn chess_constants_and_digests_are_well_formed() {
+    assert_eq!(CHESS_CONSOLE_ROM_LEN, 0x800);
+    assert_eq!(CHESS_ROM_LEN, 0x2000);
+    assert_eq!(CHESS_RAM_LEN, 0x800);
+    assert_eq!(CHESS_CRYSTAL_HZ, 4_433_619);
+    let is_sha1 = |s: &str| {
+        s.len() == 40
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    assert!(is_sha1(CHESS_CONSOLE_ROM_SHA1));
+    assert!(is_sha1(CHESS_ROM_SHA1));
+    assert_ne!(CHESS_CONSOLE_ROM_SHA1, CHESS_ROM_SHA1);
+}
+
+#[test]
+fn chess_latches_gate_on_port1_and_address_bits() {
+    let open = RESET & !(p1::BANK0 | p1::RAM_N | p1::COPY);
+    let mut board = ChessBoard::POWER_ON;
+    assert_eq!(board.to_console(), 0);
+    assert_eq!(board.to_chess(), 0);
+    assert!(!board.reset_held());
+
+    // Console writes to the module require BANK0=0, RAM_N=0, COPY=0, and A7=1.
+    assert!(!board.console_write(open | p1::BANK0, 0x80, 0x11));
+    assert!(!board.console_write(open | p1::RAM_N, 0x80, 0x22));
+    assert!(!board.console_write(open | p1::COPY, 0x80, 0x33));
+    assert!(!board.console_write(open, 0x7f, 0x44));
+    assert_eq!(board.io_read(), 0);
+
+    assert!(board.console_write(open, 0x80, 0x5a));
+    assert_eq!(board.to_chess(), 0x5a);
+    assert_eq!(board.io_read(), 0x5a);
+    assert!(board.console_write(open, 0xff, 0xc3));
+    assert_eq!(board.io_read(), 0xc3);
+
+    // Module writes are read back on any console address with A7 and A5 set.
+    board.io_write(0x9e);
+    assert_eq!(board.to_console(), 0x9e);
+    assert_eq!(board.console_read(open | p1::BANK0, 0xa0), None);
+    assert_eq!(board.console_read(open | p1::RAM_N, 0xa0), None);
+    assert_eq!(board.console_read(open, 0x80), None);
+    assert_eq!(board.console_read(open, 0x20), None);
+    // Copy mode does not block console reads from the cartridge slot.
+    assert_eq!(board.console_read(open | p1::COPY, 0xa0), Some(0x9e));
+    assert_eq!(board.console_read(open, 0xff), Some(0x9e));
+    assert!(board.validate().is_ok());
+}
+
+#[test]
+fn chess_reset_line_tracks_port1_bit1_without_clearing_latches() {
+    let open = RESET & !(p1::BANK0 | p1::RAM_N | p1::COPY);
+    let mut board = ChessBoard::POWER_ON;
+    assert!(board.console_write(open, 0x80, 0x42));
+    board.io_write(0x84);
+
+    assert!(board.write_p1(open & !p1::BANK1));
+    assert!(board.reset_held());
+    assert_eq!(board.to_chess(), 0x42);
+    assert_eq!(board.to_console(), 0x84);
+
+    assert!(!board.write_p1(open | p1::BANK1));
+    assert!(!board.reset_held());
+    assert_eq!(board.to_chess(), 0x42);
+    assert_eq!(board.to_console(), 0x84);
+}
+
+#[test]
+fn chess_memory_map_decodes_rom_and_mirrored_ram() {
+    let mut rom = [0x11; CHESS_ROM_LEN];
+    rom[0] = 0x31;
+    rom[CHESS_ROM_LEN - 1] = 0x76;
+    let mut ram = [0; CHESS_RAM_LEN];
+
+    assert_eq!(ChessBoard::mem_read(&rom, &ram, 0x0000), 0x31);
+    assert_eq!(ChessBoard::mem_read(&rom, &ram, 0x1fff), 0x76);
+    assert_eq!(ChessBoard::mem_read(&rom, &ram, 0x2000), 0xff);
+    assert_eq!(ChessBoard::mem_read(&rom, &ram, 0xdfff), 0xff);
+
+    // Writes to ROM and unmapped regions are ignored.
+    assert!(!ChessBoard::mem_write(&mut ram, 0x0000, 0xaa));
+    assert!(!ChessBoard::mem_write(&mut ram, 0x2000, 0xaa));
+    assert!(!ChessBoard::mem_write(&mut ram, 0xdfff, 0xaa));
+
+    // RAM spans $E000-$E7FF and mirrors across $E800-$FFFF.
+    assert!(ChessBoard::mem_write(&mut ram, 0xe010, 0x42));
+    assert_eq!(ram[0x10], 0x42);
+    for mirror in [0xe010_u16, 0xe810, 0xf010, 0xf810] {
+        assert_eq!(ChessBoard::mem_read(&rom, &ram, mirror), 0x42);
+    }
+    assert!(ChessBoard::mem_write(&mut ram, 0xffff, 0x99));
+    assert_eq!(ram[0x7ff], 0x99);
+    assert_eq!(ChessBoard::mem_read(&rom, &ram, 0xe7ff), 0x99);
+}
+
+#[test]
+fn chess_console_rom_uses_standard_2k_mapping() {
+    for select in 0..4_u8 {
+        let port1 = 0xfc | select;
+        check(Board::Standard, CHESS_CONSOLE_ROM_LEN, port1, 0, [0, 1, 1]);
+    }
 }
