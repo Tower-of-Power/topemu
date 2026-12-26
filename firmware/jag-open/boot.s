@@ -15,6 +15,14 @@
     .equ G_FLAGS, 0xF02100
     .equ G_END,   0xF0210C
     .equ G_CTRL,  0xF02114
+    .equ A1_BASE, 0xF02200
+    .equ A1_FLAGS,0xF02204
+    .equ A1_PIXEL,0xF0220C
+    .equ A2_FLAGS,0xF02228
+    .equ B_CMD,   0xF02238
+    .equ B_COUNT, 0xF0223C
+    .equ B_PATD,  0xF02268
+    .equ B_STOP,  0xF02278
     .equ GPU_RAM, 0xF03000
     .equ JPIT1,   0xF10000
     .equ CLK2,    0xF10012
@@ -48,7 +56,7 @@
 image:
     .long STACK
     .long start
-    .ascii "TopEmu open boot ROM for Jaguar, version 2"
+    .ascii "TopEmu open boot ROM for Jaguar, version 3"
     .balign 4
 
 start:
@@ -70,14 +78,25 @@ start:
     move.l  %d0,JPIT1+4
 
     | Fixed contents for all memory, before the stack is used.
+    | Tom's blitter fills 2 MiB of DRAM in 32 phrase-mode strips of 64 KiB
+    | (16384 32-bit pixels = 8192 phrases per strip), then stays idle.
+    move.l  %d0,B_STOP
+    move.l  %d0,B_PATD
+    move.l  %d0,B_PATD+4
+    move.l  #0x00004828,A1_FLAGS  | PITCH1 | PIXEL32 | WID512 | XADDPHR
+    move.l  %d0,A2_FLAGS
     lea     0.w,%a0
-    move.l  #0x200000/16-1,%d1
-1:  move.l  %d0,(%a0)+
-    move.l  %d0,(%a0)+
-    move.l  %d0,(%a0)+
-    move.l  %d0,(%a0)+
-    subq.l  #1,%d1
-    bpl.s   1b
+    moveq   #31,%d1               | 32 x 64 KiB = 2 MiB
+1:  move.l  %a0,A1_BASE
+    move.l  %d0,A1_PIXEL
+    move.l  #0x00014000,B_COUNT   | 1 line x 16384 32-bit pixels (64 KiB)
+    move.l  #0x00010000,B_CMD     | PATDSEL
+15: move.l  B_CMD,%d2
+    btst    #0,%d2
+    beq.s   15b
+    add.l   #0x10000,%a0
+    dbra    %d1,1b
+    move.l  #0x00003E00,G_FLAGS   | clear any GPU blitter-done IRQ latch
     lea     GPU_RAM,%a0
     move.w  #0x1000/4-1,%d1
 2:  move.l  %d0,(%a0)+
@@ -164,6 +183,7 @@ leave:
     moveq   #0,%d0
 12: move.l  %d0,(%a1)+
     dbra    %d1,12b
+    move.w  #0x1F00,INT1          | clear pending VI latched during boot
     jmp     RESIDENT+launch-resident
 
 refuse:
@@ -392,7 +412,7 @@ raster:
 title:
     .asciz "TOPEMU"
     .asciz "OPEN BOOT ROM"
-    .asciz "VERSION 2"
+    .asciz "VERSION 3"
 nothing:
     .asciz "TOPEMU OPEN BOOT ROM"
     .asciz "NO CARTRIDGE FOUND"

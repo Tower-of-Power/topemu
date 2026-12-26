@@ -6,9 +6,11 @@ and this file is then removed.
 # Spec — jag/open-rom: the TopEmu open boot ROM, its test cartridges and its firmware class
 
 - System / chip: `jag` / console ROM and the host code that selects it
-- Status: J3 is implemented in [firmware/jag-open](../../../firmware/jag-open/README.md). J4 is implemented in
-  `crates/top-core/src/jag/firmware.rs` and `apps/top-app/src/launch/jag.rs`. J2 is complete in
-  [testroms/jag](../../../testroms/jag/README.md) with host tests in `crates/top-core/tests/jag_open_boot.rs`. J5 is open.
+- Status: J3 is implemented in [firmware/jag-open](../../../firmware/jag-open/README.md) (version 3). J4 is implemented in
+  `crates/top-core/src/jag/firmware.rs`, `crates/top-session/src/jag/options.rs` and `apps/top-app/src/launch/jag.rs`,
+  with media-free CI host/session tests in `crates/top-core/src/jag/open_boot/tests.rs` and
+  `crates/top-session/tests/jag_open_boot.rs`. J2 is complete in [testroms/jag](../../../testroms/jag/README.md) with
+  assembled-cartridge host tests in `crates/top-core/tests/jag_open_boot.rs`. J5 retail demo-cartridge hash checks stay open.
 - Provenance: written from [cartridge-handoff.md](cartridge-handoff.md), which lists its sources.
 
 ## Kinds of statement
