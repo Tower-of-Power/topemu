@@ -149,7 +149,7 @@ impl MldSession {
             ClaimError::InitialState
         } else {
             crate::execution::check_session(self, kind)
-                .map_err(|_| ClaimError::Unsupported(crate::execution::SETTINGS_REFUSED))?;
+                .map_err(|error| ClaimError::Unsupported(error.reason()))?;
             self.start_claim(kind);
             return Ok(());
         };

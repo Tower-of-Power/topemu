@@ -18,6 +18,29 @@ use top_host_api::{
 pub const EXACT_REQUIRED: &str = "This claim requires a live session running Exact.";
 pub const SETTINGS_REFUSED: &str = "An active setting is incompatible with this claim.";
 
+/// Keep the reason typed across driver and family error boundaries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaimRefusal {
+    ExactRequired,
+    Settings,
+}
+
+impl ClaimRefusal {
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::ExactRequired => EXACT_REQUIRED,
+            Self::Settings => SETTINGS_REFUSED,
+        }
+    }
+}
+
+impl From<ClaimRefusal> for DebugError {
+    fn from(refusal: ClaimRefusal) -> Self {
+        Self::IntegrityOption(refusal.reason())
+    }
+}
+
 /// Canonical schedule evidence. Absence preserves the existing Exact law.
 /// Length prefixes separate variable-sized parameters and table names.
 #[must_use]
@@ -71,12 +94,12 @@ pub fn admit_claim(
     report: Option<&ExecutionReport>,
     claim: IntegrityClaim,
     entries: &[Entry],
-) -> Result<(), DebugError> {
+) -> Result<(), ClaimRefusal> {
     if report != Some(&ExecutionReport::EXACT) {
-        return Err(DebugError::IntegrityOption(EXACT_REQUIRED));
+        return Err(ClaimRefusal::ExactRequired);
     }
     if refused_class(claim, entries).is_some() {
-        return Err(DebugError::IntegrityOption(SETTINGS_REFUSED));
+        return Err(ClaimRefusal::Settings);
     }
     Ok(())
 }
@@ -86,7 +109,7 @@ pub fn admit_claim(
 pub(crate) fn check_session(
     session: &mut dyn CoreSession,
     claim: IntegrityClaim,
-) -> Result<(), DebugError> {
+) -> Result<(), ClaimRefusal> {
     let report = session.execution();
     let mut integrity = session.integrity();
     let options = session.options();
@@ -229,9 +252,17 @@ mod tests {
                     admit_claim(Some(report), claim, &[]).is_ok(),
                     report == &exact
                 );
-                assert!(admit_claim(None, claim, &[]).is_err());
+                assert_eq!(
+                    admit_claim(None, claim, &[]),
+                    Err(ClaimRefusal::ExactRequired)
+                );
                 let cheat = top_host_api::cheat_entry(0, "test".into());
-                assert!(admit_claim(Some(report), claim, &[cheat]).is_err());
+                let expected = if report == &exact {
+                    ClaimRefusal::Settings
+                } else {
+                    ClaimRefusal::ExactRequired
+                };
+                assert_eq!(admit_claim(Some(report), claim, &[cheat]), Err(expected));
             }
             for &other in &reports {
                 let peer = opening(other.clone());

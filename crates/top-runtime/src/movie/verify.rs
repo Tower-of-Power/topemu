@@ -114,10 +114,10 @@ pub(crate) fn live_seat(
 ) -> Result<(), VerifyRefusal> {
     top_session::execution::admit_claim(execution, IntegrityClaim::Verify, entries).map_err(
         |error| match error {
-            DebugError::IntegrityOption(top_session::execution::SETTINGS_REFUSED) => {
-                VerifyRefusal::Altered
+            top_session::execution::ClaimRefusal::Settings => VerifyRefusal::Altered,
+            top_session::execution::ClaimRefusal::ExactRequired => {
+                VerifyRefusal::Session(error.into())
             }
-            _ => VerifyRefusal::Session(error),
         },
     )
 }

@@ -473,6 +473,7 @@ fn admit_hardcore(
         top_host_api::IntegrityClaim::Hardcore,
         &live.entries,
     )
+    .map_err(DebugError::from)
 }
 
 #[allow(clippy::too_many_lines)] // Session/save/audio/hook initialization sequence.

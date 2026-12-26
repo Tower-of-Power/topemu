@@ -164,7 +164,11 @@ impl GbaNetplay {
         let ranked = session.active_integrity_claim() == Some(IntegrityClaim::Ranked);
         opening
             .check(Some(peer), ranked)
-            .map_err(|_| GbaNetplayError::Incompatible)?;
+            .map_err(|error| match error {
+                StateError::Incompatible => GbaNetplayError::Incompatible,
+                StateError::Refused => GbaNetplayError::Refused,
+                other => GbaNetplayError::State(other),
+            })?;
         session.set_run_ahead(None);
         session.disable_rewind();
         session.saves_detached = true;

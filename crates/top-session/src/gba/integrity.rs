@@ -207,7 +207,7 @@ impl GbaSession {
             return Err(GbaClaimError::Evidence);
         }
         crate::execution::check_session(self, claim)
-            .map_err(|_| GbaClaimError::Refused(crate::execution::SETTINGS_REFUSED))?;
+            .map_err(|error| GbaClaimError::Refused(error.reason()))?;
         self.start_claim(claim);
         Ok(())
     }
@@ -232,7 +232,7 @@ impl GbaSession {
             return Err(GbaClaimError::Refused(MOVIE));
         }
         crate::execution::check_session(self, IntegrityClaim::Verify)
-            .map_err(|_| GbaClaimError::Refused(crate::execution::SETTINGS_REFUSED))?;
+            .map_err(|error| GbaClaimError::Refused(error.reason()))?;
         self.start_playback(movie).map_err(GbaClaimError::Movie)?;
         self.start_claim(IntegrityClaim::Verify);
         self.verification = Some(Verification { expected });
