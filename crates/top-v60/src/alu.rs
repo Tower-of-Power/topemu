@@ -17,10 +17,10 @@ fn sign(bytes: u8) -> u32 {
 
 impl State {
     pub(super) fn flags(&mut self, value: u32, bytes: u8, carry: bool, overflow: bool) {
-        let low = u32::from(value & mask(bytes) == 0) * Z
-            | u32::from(value & sign(bytes) != 0) * S
-            | u32::from(overflow) * OV
-            | u32::from(carry) * CY;
+        let low = u32::from(value & mask(bytes) == 0)
+            | (u32::from(value & sign(bytes) != 0) * S)
+            | (u32::from(overflow) * OV)
+            | (u32::from(carry) * CY);
         self.regs.psw = (self.regs.psw & !15) | low;
     }
 
@@ -78,7 +78,7 @@ impl State {
     }
 
     fn product_or_quotient(&mut self, group: u8, lhs: u32, rhs: u32, bytes: u8) -> u32 {
-        let unsigned = group & 0x10 != 0 && group >= 0x80 || group == 0x51;
+        let unsigned = matches!(group, 0x51 | 0x91 | 0xb1);
         let extend = |v| {
             if unsigned {
                 i64::from(v)

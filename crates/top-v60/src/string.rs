@@ -46,15 +46,13 @@ impl State {
                 self.width(),
                 u64::from(self.regs.r[26]),
             );
+        } else if sub < 8 {
+            self.compare_end(a.length, b.length, false);
+        } else if sub >= 24 {
+            self.regs.psw |= Z;
+            self.search_end();
         } else {
-            if sub < 8 {
-                self.compare_end(a.length, b.length, false);
-            } else if sub >= 24 {
-                self.regs.psw |= Z;
-                self.search_end();
-            } else {
-                self.move_end();
-            }
+            self.move_end();
         }
     }
 

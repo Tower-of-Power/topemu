@@ -406,12 +406,13 @@ impl State {
         let sub = f.format & 31;
         let unary_op = op & !1;
         let arg = f.args[usize::from(f.second)];
-        let valid_pair = f.args.iter().all(|a| a.register != Some(31));
-        if matches!(op, 0x3f | 0x86 | 0x96 | 0xa6 | 0xb6) && !valid_pair {
+        if (op == 0x3f && f.args[0].register == Some(31))
+            || (matches!(op, 0x3f | 0x86 | 0x96 | 0xa6 | 0xb6) && f.args[1].register == Some(31))
+        {
             return false;
         }
         let stack = bytes == 4 && t.address == self.regs.r[crate::SP];
-        let exception = matches!(f.vector, 2 | 21 | 24..=27 | 48..=63 | 64..=319);
+        let exception = matches!(f.vector, 2 | 21 | 24..=27 | 48..=319);
         let string =
             matches!(op, 0x58 | 0x5a) && bytes == self.width() && f.second && self.spec().is_some();
         let spec = self.spec();

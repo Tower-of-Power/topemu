@@ -22,10 +22,9 @@ pod_struct!(Registers {
 });
 
 /// The action to perform once every enabled lane has been accepted.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub(super) enum Phase {
-    #[default]
     Idle,
     Stopped,
     Opcode,
@@ -110,13 +109,23 @@ pod_enum!(Phase: u8 {
 });
 
 /// Keep both locations even after loading values, for exchange and RMW.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Operand {
     pub value: u64,
     pub address: u32,
     pub register: Option<u8>,
     pub length: u32,
     pub bit: u8,
+}
+
+impl Operand {
+    const EMPTY: Self = Self {
+        value: 0,
+        address: 0,
+        register: None,
+        length: 0,
+        bit: 0,
+    };
 }
 
 pod_struct!(Operand {
@@ -127,7 +136,7 @@ pod_struct!(Operand {
     5 => bit: u8 => 0..8,
 });
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Flight {
     pub phase: Phase,
     pub bus: Transfer,
@@ -140,6 +149,22 @@ pub(super) struct Flight {
     pub counter: u32,
     pub saved: u32,
     pub vector: u16,
+}
+
+impl Flight {
+    pub const IDLE: Self = Self {
+        phase: Phase::Idle,
+        bus: Transfer::IDLE,
+        next: 0,
+        op: 0,
+        format: 0,
+        args: [Operand::EMPTY; 2],
+        second: false,
+        offset: 0,
+        counter: 0,
+        saved: 0,
+        vector: 0,
+    };
 }
 
 pod_struct!(Flight {
@@ -157,13 +182,24 @@ pod_struct!(Flight {
 });
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Inputs {
+    pub int: bool,
+    pub nmi: bool,
+    pub edge: bool,
+}
+
+pod_struct!(Inputs {
+    1 => int: bool,
+    2 => nmi: bool,
+    3 => edge: bool,
+});
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct State {
     pub(super) variant: Variant,
     pub(super) regs: Registers,
     pub(super) flight: Flight,
-    pub(super) int: bool,
-    pub(super) nmi: bool,
-    pub(super) edge: bool,
+    pub(super) inputs: Inputs,
     pub(super) halted: bool,
 }
 
@@ -171,10 +207,8 @@ pod_struct!(State {
     1 => variant: Variant,
     2 => regs: Registers,
     3 => flight: Flight,
-    4 => int: bool,
-    5 => nmi: bool,
-    6 => edge: bool,
-    7 => halted: bool,
+    4 => inputs: Inputs,
+    5 => halted: bool,
 });
 
 impl State {
@@ -192,10 +226,12 @@ impl State {
                 psw: IS,
                 pr,
             },
-            flight: Flight::default(),
-            int: false,
-            nmi: false,
-            edge: false,
+            flight: Flight::IDLE,
+            inputs: Inputs {
+                int: false,
+                nmi: false,
+                edge: false,
+            },
             halted: false,
         }
     }
@@ -213,8 +249,8 @@ impl State {
         }
         let Some(kind) = f.phase.kind() else {
             return match f.phase {
-                Phase::Idle => *f == Flight::default(),
-                _ => !self.halted && t == Transfer::default(),
+                Phase::Idle => *f == Flight::IDLE,
+                _ => !self.halted && t == Transfer::IDLE,
             };
         };
         let (width, _) = self.pins(kind);

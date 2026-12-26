@@ -103,7 +103,7 @@
 //!
 //! # References
 //!
-//! 1. TopEmu at `5d041a182`, `docs/research/system32/README.md:42-76`
+//! 1. `TopEmu` at `5d041a182`, `docs/research/system32/README.md:42-76`
 //!    and `docs/research/system32/plan.md:72-83`.
 //! 2. Same revision, `docs/research/model1/README.md:78-122` and
 //!    `docs/research/model1/plan.md:60-68`.
@@ -231,12 +231,12 @@ impl V60 {
     }
 
     pub fn set_int(&mut self, level: bool) {
-        self.state.int = level;
+        self.state.inputs.int = level;
     }
 
     pub fn set_nmi(&mut self, level: bool) {
-        self.state.edge |= level && !self.state.nmi;
-        self.state.nmi = level;
+        self.state.inputs.edge |= level && !self.state.inputs.nmi;
+        self.state.inputs.nmi = level;
     }
 
     /// Passive view, including register updates during an open instruction.
@@ -276,7 +276,7 @@ impl V60 {
             state.advance(phase);
             if state.flight.phase == Phase::Idle {
                 let vector = state.flight.vector;
-                state.flight = Flight::default();
+                state.flight = Flight::IDLE;
                 return if phase == Phase::Vector {
                     Step::Exception { vector }
                 } else {
@@ -297,17 +297,16 @@ impl V60 {
 
 impl State {
     fn begin(&mut self) {
-        if self.flight.phase != Phase::Idle
-            || (self.halted && !self.edge && !(self.int && self.regs.psw & IE != 0))
-        {
+        let irq = self.inputs.int && self.regs.psw & IE != 0;
+        if self.flight.phase != Phase::Idle || (self.halted && !self.inputs.edge && !irq) {
             return;
         }
         self.flight.next = self.regs.pc;
-        if self.edge {
-            self.edge = false;
+        if self.inputs.edge {
+            self.inputs.edge = false;
             self.halted = false;
             self.enter(2, 0, 0);
-        } else if self.int && self.regs.psw & IE != 0 {
+        } else if irq {
             self.halted = false;
             self.request(Phase::Ack, 0, 1, 0);
         } else {
@@ -349,6 +348,6 @@ impl State {
 
     fn stop(&mut self) {
         self.flight.phase = Phase::Stopped;
-        self.flight.bus = bus::Transfer::default();
+        self.flight.bus = bus::Transfer::IDLE;
     }
 }

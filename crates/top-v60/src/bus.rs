@@ -37,12 +37,21 @@ pub trait Bus {
     fn cycle(&mut self, request: Cycle) -> Reply;
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Transfer {
     pub address: u32,
     pub data: u64,
     pub bytes: u8,
     pub done: u8,
+}
+
+impl Transfer {
+    pub const IDLE: Self = Self {
+        address: 0,
+        data: 0,
+        bytes: 0,
+        done: 0,
+    };
 }
 
 pod_struct!(Transfer {
