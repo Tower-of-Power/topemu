@@ -15,7 +15,7 @@ use top_time::Time;
 
 use crate::machine::{BootRomSize, ROOM};
 use crate::machine_tests::{START, rom, transfer_rom};
-use crate::{Launch, PowerOnError, Saturn, SaturnExt};
+use crate::{FirmwareError, FirmwareGroup, Launch, Model, PowerOnError, Saturn, SaturnExt};
 
 const fn launch(rom: &[u8]) -> Launch<'_> {
     const JAPAN: Profile = Profile { area: Area::Japan };
@@ -133,6 +133,25 @@ fn a_target_without_room_before_the_horizon_is_refused() {
     let outcome = system.run_until(&mut Play, Time::pippin(1), &mut recovery);
     assert_eq!(outcome, RunOutcome::InvalidTarget);
     assert_eq!(system.cut(), Time::saturn(0));
+}
+
+#[test]
+fn console_launch_checks_the_model_before_power_on() {
+    let start =
+        |model, image| Saturn::power_on_console(model, image, START, None, NonZeroU64::MIN).err();
+    assert_eq!(
+        start(Model::Victor, None),
+        Some(PowerOnError::Firmware(FirmwareError::Missing(
+            FirmwareGroup::VSaturn
+        )))
+    );
+    let rom = transfer_rom();
+    assert_eq!(
+        start(Model::Sega(Area::EuropePal), Some(&rom)),
+        Some(PowerOnError::Firmware(FirmwareError::Unknown(
+            FirmwareGroup::Overseas
+        )))
+    );
 }
 
 #[test]

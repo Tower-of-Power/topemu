@@ -8,8 +8,8 @@ use crate::controller::{
     ControlPad, MOUSE, PAD_3D, PORT_DIRECT, PORT_EMPTY, Pad3d, control_pad_report, mouse_button,
     mouse_report, switch,
 };
-use crate::map::{Bus, Region, decode};
-use crate::profile::{FirmwareGroup, Profile};
+use crate::map::{BOOT_ROM_BYTES, Bus, Region, decode};
+use crate::profile::{BOOT_ROMS, FirmwareError, FirmwareGroup, Model, Profile};
 use crate::system_area::{BYTES, HARDWARE_ID, SystemArea};
 use crate::timing::{ClockMode, SAMPLE_HZ, SCSP_HZ, Standard, SystemClock};
 
@@ -85,23 +85,113 @@ fn both_clocks_of_a_standard_give_the_same_line_rate() {
 /// Technical bulletin 11, area symbol list; SMPC manual, area codes.
 #[test]
 fn profiles_give_the_area_symbol_and_the_standard() {
+    use FirmwareGroup::{Japan, Overseas};
+    use Standard::{Ntsc, Pal};
+
     let table = [
-        (Area::Japan, b'J', Standard::Ntsc),
-        (Area::AsiaNtsc, b'T', Standard::Ntsc),
-        (Area::NorthAmerica, b'U', Standard::Ntsc),
-        (Area::CentralSouthAmericaNtsc, b'B', Standard::Ntsc),
-        (Area::Korea, b'K', Standard::Ntsc),
-        (Area::AsiaPal, b'A', Standard::Pal),
-        (Area::EuropePal, b'E', Standard::Pal),
-        (Area::CentralSouthAmericaPal, b'L', Standard::Pal),
+        (Area::Japan, 1, b'J', Ntsc, Japan),
+        (Area::AsiaNtsc, 2, b'T', Ntsc, Japan),
+        (Area::NorthAmerica, 4, b'U', Ntsc, Overseas),
+        (Area::CentralSouthAmericaNtsc, 5, b'B', Ntsc, Overseas),
+        (Area::Korea, 6, b'K', Ntsc, Overseas),
+        (Area::AsiaPal, 10, b'A', Pal, Overseas),
+        (Area::EuropePal, 12, b'E', Pal, Overseas),
+        (Area::CentralSouthAmericaPal, 13, b'L', Pal, Overseas),
     ];
-    for (area, symbol, standard) in table {
-        let profile = Profile { area };
+    for (area, code, symbol, standard, group) in table {
+        let model = Model::Sega(area);
+        let profile = model.profile();
+        assert_eq!(profile.area as u8, code);
         assert_eq!(profile.area_symbol(), symbol);
         assert_eq!(profile.standard(), standard);
+        assert_eq!(model.firmware(), group);
     }
-    let japan = Profile { area: Area::Japan };
-    assert_eq!(japan.firmware(), FirmwareGroup::Japan);
+}
+
+#[test]
+fn licensed_models_require_their_own_firmware() {
+    for (model, area, group) in [
+        (Model::Victor, Area::Japan, FirmwareGroup::VSaturn),
+        (Model::Hitachi, Area::Japan, FirmwareGroup::HiSaturn),
+        (Model::Samsung, Area::Korea, FirmwareGroup::Samsung),
+    ] {
+        assert_eq!(model.profile(), Profile { area });
+        assert_eq!(model.profile().standard(), Standard::Ntsc);
+        assert_eq!(model.firmware(), group);
+        assert_ne!(Model::Sega(area).firmware(), group);
+    }
+}
+
+#[test]
+fn every_boot_rom_matches_the_census_and_only_its_group() {
+    let census = include_str!("../../../docs/research/saturn/README.md");
+    let rows = census.lines().filter(|line| line.contains("| 524288 |"));
+    assert_eq!(rows.clone().count(), BOOT_ROMS.len());
+    for (index, rom) in BOOT_ROMS.iter().enumerate() {
+        let row = alloc::format!(
+            "| {} | {} | {BOOT_ROM_BYTES} | `{}` |",
+            rom.group,
+            rom.version,
+            rom.sha1
+        );
+        assert!(rows.clone().any(|line| line == row), "{row}");
+        assert_eq!(rom.sha1.len(), 40);
+        assert!(rom.sha1.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(
+            BOOT_ROMS[..index]
+                .iter()
+                .all(|other| other.sha1 != rom.sha1)
+        );
+        for group in [
+            FirmwareGroup::Japan,
+            FirmwareGroup::Overseas,
+            FirmwareGroup::VSaturn,
+            FirmwareGroup::HiSaturn,
+            FirmwareGroup::Samsung,
+        ] {
+            let expected = if group == rom.group {
+                Ok(rom)
+            } else {
+                Err(FirmwareError::WrongGroup {
+                    expected: group,
+                    found: rom.group,
+                })
+            };
+            assert_eq!(group.select(rom.sha1), expected);
+            assert_eq!(group.select(&rom.sha1.to_ascii_uppercase()), expected);
+        }
+    }
+}
+
+#[test]
+fn missing_wrong_size_and_unknown_boot_roms_are_distinct() {
+    use alloc::string::ToString;
+
+    let group = FirmwareGroup::Japan;
+    let len = BOOT_ROM_BYTES as usize;
+    let blank = alloc::vec![0; len + 1];
+    assert_eq!(group.verify(None), Err(FirmwareError::Missing(group)));
+    for size in [0, len - 1, len + 1] {
+        assert_eq!(
+            group.verify(Some(&blank[..size])),
+            Err(FirmwareError::Size(size))
+        );
+    }
+    assert_eq!(
+        group.verify(Some(&blank[..len])),
+        Err(FirmwareError::Unknown(group))
+    );
+    assert_eq!(
+        FirmwareError::Missing(FirmwareGroup::Samsung).to_string(),
+        "missing Saturn boot ROM for Samsung"
+    );
+    assert_eq!(
+        group
+            .select("faa8ea183a6d7bbe5d4e03bb1332519800d3fbc3")
+            .unwrap_err()
+            .to_string(),
+        "Saturn boot ROM is for Overseas, expected Japan"
+    );
 }
 
 /// Technical bulletin 11, figure 2, with invented field values.
