@@ -29,18 +29,18 @@ struct Event {
 /// a shorter trace could still satisfy the checks on its first events.
 const EVENT_LIMIT: usize = 2048;
 
-/// ares minus Tower for the interval from the Main command to the Sub accept,
-/// in the common integer unit of [`accept_delta`]. `None` has not been recorded yet and fails the test, which
-/// then prints every measured value. `control` runs the `same` disc.
-const ACCEPT_DELTAS: [(&str, Option<i128>); 8] = [
-    ("same", None),
-    ("blocked", None),
-    ("hold", None),
-    ("line", None),
-    ("early", None),
-    ("tie", None),
-    ("late", None),
-    ("control", None),
+// Recorded Play command-to-accept intervals in 1/176 MD ticks. The other
+// half of each signed expectation lives in the SHA-256-pinned ares trace.
+// The control uses the same disc and changes only the Main service cadence.
+const ACCEPT_INTERVALS: [(&str, i128); 8] = [
+    ("same", 40_068),
+    ("blocked", 40_068),
+    ("hold", 40_068),
+    ("line", 9_828),
+    ("early", 58_716),
+    ("tie", 56_532),
+    ("late", 54_180),
+    ("control", 40_068),
 ];
 
 #[derive(Default)]
@@ -107,6 +107,17 @@ pub(crate) fn record(who: &'static str, at: u64, address: u32, value: u32) {
     });
 }
 
+#[test]
+fn recorder_rejects_the_first_event_beyond_capacity() {
+    let _guard = TraceGuard::start();
+    record("main", 0, 0xa1_2010, 0x1234);
+    for _ in 1..EVENT_LIMIT {
+        record("offer", 1, 0, 0);
+    }
+    TRACE.with_borrow(|slot| assert_eq!(slot.as_ref().unwrap().events.len(), EVENT_LIMIT));
+    assert!(std::panic::catch_unwind(|| record("offer", 2, 0, 0)).is_err());
+}
+
 pub(crate) fn dma_hold(held: bool, at: u64) {
     TRACE.with_borrow_mut(|slot| {
         if let Some(trace) = slot {
@@ -160,6 +171,21 @@ impl Hooks for Work<'_> {
         let total = &self.0[stage as usize];
         total.set(total.get() + count);
     }
+}
+
+fn verify_work(case: &str, totals: &[Cell<u64>; Stage::ALL.len()], retirements: [u64; 2]) {
+    let counts = [
+        Stage::ShMaster,
+        Stage::ShSlave,
+        Stage::Sub68000,
+        Stage::CdDrive,
+        Stage::XDevices,
+    ]
+    .map(|s| totals[s as usize].get());
+    std::eprintln!("{case} work {counts:?}");
+    assert!(counts.iter().all(|n| *n > 0));
+    assert_eq!(counts[3..], [4096, 64]);
+    assert_eq!(counts[..2], retirements);
 }
 
 fn oracle(case: &str) -> std::string::String {
@@ -279,13 +305,50 @@ fn foreign(trace: &str, kind: &str) -> u64 {
         .unwrap()
 }
 
-/// Normalize to the command. Absolute cold-boot times already differ.
-/// Compare scaled integer times without rounding to the Main grid.
-fn accept_delta(trace: &str, command: u64, accept: u64) -> i128 {
-    let ares_accept = i128::from(foreign(trace, "accept")) * 737_869_762_948 + 6
-        - (i128::from(foreign(trace, "command")) * 1_202_454_357_251 + 7);
-    let tower_accept = i128::from(accept) * 567 - i128::from(command) * 176;
-    ares_accept * 21 * 176 - tower_accept * 1_202_454_357_251
+// Normalize cold boots to the command without rounding to the Main grid.
+const MAIN_SCALE: i128 = 1_202_454_357_251;
+
+fn reference_interval(trace: &str) -> i128 {
+    let accept = i128::from(foreign(trace, "accept")) * 737_869_762_948 + 6;
+    let command = i128::from(foreign(trace, "command")) * MAIN_SCALE + 7;
+    (accept - command) * 21 * 176
+}
+
+fn accept_delta(reference: i128, interval: i128) -> i128 {
+    reference - interval * MAIN_SCALE
+}
+
+#[test]
+fn accept_delta_allows_agreement_and_preserves_sign() {
+    // Synthetic local clocks exercise the conversion independently of the
+    // external trace files, including their different clock origins.
+    let reference = reference_interval("command 1\naccept 2\n");
+    assert_eq!(accept_delta(reference, 40_068), -47_169_879_203_024_844);
+    assert_eq!(accept_delta(MAIN_SCALE, 1), 0);
+    assert_eq!(accept_delta(MAIN_SCALE + 1, 1), 1);
+}
+
+fn edge(events: &[Event], who: &str, address: u32) -> u64 {
+    events
+        .iter()
+        .find(|e| e.who == who && e.address == address)
+        .unwrap()
+        .at
+}
+
+fn verify_accept(case: &str, events: &[Event], reference: Option<i128>) {
+    let command = i128::from(edge(events, "main", 0xa1_2010));
+    let accept = i128::from(edge(events, "sub", 0xff_8010));
+    let observed = accept * 567 - command * 176;
+    let &(_, recorded) = ACCEPT_INTERVALS.iter().find(|row| row.0 == case).unwrap();
+    if let Some(origin) = reference {
+        let expected = accept_delta(origin, recorded);
+        let delta = accept_delta(origin, observed);
+        std::eprintln!("{case} ares minus Play accept delta {delta}");
+        assert_eq!(delta, expected, "{case} accept delta");
+    } else {
+        assert_eq!(observed, recorded, "{case} Play accept interval");
+    }
 }
 
 fn compare_mailbox(case: &str, trace: &str, polls: &[&Event]) {
@@ -329,10 +392,8 @@ fn verify_hold(recorded: &Trace, command: u64, poll: u64) -> usize {
         .collect();
     let inside_hold = &recorded.held_offers;
     std::eprintln!(
-        "hold: DMA {dma_start}..{dma_end} (first poll at {poll}), {} offers inside hold ({:?} to {:?}) of {} before poll",
+        "hold: DMA {dma_start}..{dma_end}, {} of {} offers before poll {poll} held at {inside_hold:?}",
         inside_hold.len(),
-        inside_hold.first(),
-        inside_hold.last(),
         before_poll.len(),
     );
     assert!(!inside_hold.is_empty());
@@ -343,13 +404,7 @@ fn verify_hold(recorded: &Trace, command: u64, poll: u64) -> usize {
 
 fn compare(case: &str, recorded: &Trace, trace: &str, expected: [u64; 5]) {
     let events = &recorded.events;
-    let pick = |who, addr| {
-        events
-            .iter()
-            .find(|e| e.who == who && e.address == addr)
-            .unwrap()
-            .at
-    };
+    let pick = |who, addr| edge(events, who, addr);
     let command = pick("main", 0xa1_2010);
     let accept = pick("sub", 0xff_8010);
     let publish = pick("sub", 0xff_8020);
@@ -422,7 +477,7 @@ fn compare(case: &str, recorded: &Trace, trace: &str, expected: [u64; 5]) {
 fn same_line_differential() {
     // Command (MD), accept and publish (CD oscillator), first positive poll
     // and first DMA pop (MD). Diagnostic cadence stays local to this test.
-    let deltas = [
+    for (case, expected) in [
         (
             "same",
             [48_777_120, 15_140_764, 15_144_004, 48_788_040, 48_792_541],
@@ -455,9 +510,9 @@ fn same_line_differential() {
             "control",
             [48_777_120, 15_140_764, 15_144_004, 48_788_040, 48_792_709],
         ),
-    ]
-    .map(|(case, expected)| (case, Some(run_case(case, expected))));
-    assert_eq!(deltas, ACCEPT_DELTAS);
+    ] {
+        run_case(case, expected);
+    }
 }
 
 /// One Tower raster line in MD edges (`line` puts its command on a multiple).
@@ -468,15 +523,35 @@ const FIXED_SAVE: u64 = 4_678 * LINE;
 const FIXED_STEP: u64 = 25 * LINE;
 const FIXED_LIMIT: u64 = 56_000_000;
 
-// The attribution and hooks on/off checks of `run_case` on the `same` disc,
-// on fixed cuts. It needs the built fixtures and no interpreter capture.
-#[test]
-#[ignore = "build testroms/32xcd"]
-fn same_line_fixture_only() {
-    let mut power = fixture::disc_fixture(
-        "same/pure-disc.bin",
-        ["doubles/sh-master.bin", "doubles/sh-slave.bin"],
+// The normal nextest shards already have the pinned 32X SDK. Keep the
+// output private to this test and leave the process environment untouched.
+fn same_disc() -> super::Power<'static> {
+    use std::{env, path::PathBuf, process::Command};
+
+    let sh = ["doubles/sh-master.bin", "doubles/sh-slave.bin"];
+    let disc = "same/pure-disc.bin";
+    if env::var_os("TOP_32XCD_FIXTURE_DIR").is_some() {
+        return fixture::disc_fixture(disc, sh);
+    }
+    let out = tempfile::tempdir().unwrap();
+    let sdk = env::var_os("TOP_X32_SDK").map_or_else(
+        || PathBuf::from(env::var_os("HOME").unwrap()).join(".local/opt/top-x32-binutils-2.44"),
+        PathBuf::from,
     );
+    let status = Command::new("bash")
+        .arg("../../testroms/32xcd/build.sh")
+        .arg(out.path())
+        .env("CROSS", sdk.join("bin/m68k-elf-"))
+        .env("SH_CROSS", sdk.join("bin/sh-elf-"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "assemble the 32X CD fixtures");
+    fixture::disc_fixture_in(out.path(), disc, sh)
+}
+
+#[test]
+fn same_line_fixture_only() {
+    let mut power = same_disc();
     power.profile = Profile::Play;
     let mut system = build(power).unwrap();
     let mut recovery = system.slot();
@@ -490,6 +565,7 @@ fn same_line_fixture_only() {
     );
     assert_ne!(&system.machine.sys.md.work_ram()[..4], b"PASS");
     system.save(&mut before).unwrap();
+    let guard = TraceGuard::start();
     let mut cuts = Vec::new();
     let mut edge = FIXED_SAVE;
     while &system.machine.sys.md.work_ram()[..4] != b"PASS" {
@@ -503,18 +579,9 @@ fn same_line_fixture_only() {
         assert_ne!(&system.machine.sys.md.work_ram()[..4], b"FAIL");
         cuts.push(at);
     }
-    let counts = [
-        Stage::ShMaster,
-        Stage::ShSlave,
-        Stage::Sub68000,
-        Stage::CdDrive,
-        Stage::XDevices,
-    ]
-    .map(|s| totals[s as usize].get());
-    std::eprintln!("fixture-only work {counts:?} after {} cuts", cuts.len());
-    assert!(counts.iter().all(|n| *n > 0));
-    // Committed SH work matches the retirement counters when no cut rewinds.
-    assert_eq!(counts[..2], system.sh_retirements());
+    verify_accept("same", &guard.take().events, None);
+    fixture::verify_handoff(&system.machine.sys);
+    verify_work("fixture-only", &totals, system.sh_retirements());
 
     // The same cuts with the hooks off reach the same state.
     let expected_hash = system.state_hash(&mut hash.0, &mut hash.1).unwrap();
@@ -531,8 +598,7 @@ fn same_line_fixture_only() {
     );
 }
 
-/// Runs one case and returns its [`accept_delta`].
-fn run_case(case: &str, expected: [u64; 5]) -> i128 {
+fn run_case(case: &str, expected: [u64; 5]) {
     let disc = if case == "control" { "same" } else { case };
     let trace = oracle(disc);
     let mut power = fixture::disc_fixture(
@@ -569,6 +635,7 @@ fn run_case(case: &str, expected: [u64; 5]) -> i128 {
         assert_eq!(main == b"PASS", field >= 20, "{case} cut {field}");
         if field == 20 {
             let recorded = guard.take().unwrap().take();
+            verify_accept(case, &recorded.events, Some(reference_interval(&trace)));
             compare(case, &recorded, &trace, expected);
             verify_order(case, &recorded.events);
             fixture::verify_handoff(machine);
@@ -576,18 +643,7 @@ fn run_case(case: &str, expected: [u64; 5]) -> i128 {
                 &machine.slot.island.cd_comm()[12..14],
                 &0x8123_u16.to_be_bytes()
             );
-            let counts = [
-                Stage::ShMaster,
-                Stage::ShSlave,
-                Stage::Sub68000,
-                Stage::CdDrive,
-                Stage::XDevices,
-            ]
-            .map(|s| totals[s as usize].get());
-            std::eprintln!("{case} work {counts:?}");
-            assert!(counts.iter().all(|n| *n > 0));
-            assert_eq!(counts[..2], system.sh_retirements());
-            assert_eq!(counts[3..], [4096, 64]);
+            verify_work(case, &totals, system.sh_retirements());
             let expected_hash = system.state_hash(&mut hash.0, &mut hash.1).unwrap();
             system.load(&mut before).unwrap();
             assert_eq!(
@@ -601,8 +657,6 @@ fn run_case(case: &str, expected: [u64; 5]) -> i128 {
         }
     }
     assert_eq!(last_cut, 24);
-    let [command, accept, ..] = expected;
-    accept_delta(&trace, command, accept)
 }
 
 /// Run the cartridge qualification programs on the combined board with
@@ -668,18 +722,8 @@ fn hold_trace_separates_offers_inside_dma_hold() {
         RunOutcome::Reached(target)
     );
     let recorded = guard.take();
-    let command = recorded
-        .events
-        .iter()
-        .find(|e| e.who == "main" && e.address == 0xa1_2010)
-        .expect("Main command recorded")
-        .at;
-    let poll = recorded
-        .events
-        .iter()
-        .find(|e| e.who == "main" && e.address == 0xa1_2020)
-        .expect("Main poll recorded")
-        .at;
+    let command = edge(&recorded.events, "main", 0xa1_2010);
+    let poll = edge(&recorded.events, "main", 0xa1_2020);
     let before_poll = verify_hold(&recorded, command, poll);
     assert!(before_poll > 200);
 }
