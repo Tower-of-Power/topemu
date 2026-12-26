@@ -5,12 +5,15 @@ The chip module headers carry the detailed register rules.
 
 ## How to read this page
 
-**Official** means the cited manufacturer document states the fact.
-**Derived** marks arithmetic or an inference from those facts. **Model**
-identifies a choice in TopEmu or a reading of a reference implementation.
-**Community** identifies other published observations. A U-number tracks
-what still needs evidence. Page numbers are printed pages unless marked
-**PDF**. The Japanese SMPC manual uses named sections on a single HTML page.
+The [confidence levels](../../process/CLEAN-ROOM.md#confidence-levels)
+distinguish manufacturer statements (**official**), measurements on hardware
+(**hw-measured**), agreement between independent implementations
+(**consensus**), a single implementation or account (**single-source**)
+and unsettled behaviour (**unknown**, with a U-number). **Derived** marks
+calculations from cited values. **Model** identifies a TopEmu design choice.
+
+Pages use printed numbering unless marked **PDF**. The Japanese SMPC
+manual uses named sections on a single HTML page.
 
 ## Sources
 
@@ -64,15 +67,15 @@ positions have several service options.
 | IC10 | VDP1 / VDP1 S | 315-5689 / 315-5883 | 44, 72 |
 | IC14 | VDP2 / VDP2 S | 315-5690 or 315-5690-02 / 315-5890 | 48, 72 |
 | IC17 | Yamaha SCSP | 315-5687 | 52, 72 |
-| IC18 | Sound CPU | MC68EC000FN12 (315-0941) | 55 |
+| IC18 | Sound CPU | MC68EC000FN12 (315-0941) | 55, 72 |
 | IC20 | PLL | 315-5746 | 56, 72 |
-| IC101 | SH-1 / SH-1 A | 315-5785 / 315-5785A | 63, 76 |
+| IC101 | SH-1 / SH-1 A | HD6437097 on the schematic, 315-5785 / 315-5785A in the list | 26, 63, 76 |
 | IC103 | CD interface (OCU) | YGR019A (315-5873) | 66, 76 |
 
 The parts list does not establish HD64440 as a VDP1 alias, YMF292-F
-as an SCSP alias or the SMPC core type. The SH7034 mask-ROM identification is
-**community** evidence from \[SAT]. \[H1] pp. 5–7 distinguish the SH7034
-family's ROM options but cannot identify IC101 by Sega number.
+as an SCSP alias or the SMPC core type. The SH7034 mask-ROM identification
+is **single-source** (\[SAT]). \[H1] pp. 5–7 distinguish the SH7034 family's
+ROM options but do not list HD6437097.
 
 The C-bus carries 32 data bits to high work RAM and the SCU. The SCU's
 A- and B-bus interfaces each have 16 data lines (\[PAL] pp. 11–14, 38–40).
@@ -81,10 +84,11 @@ When both CPUs request external access one waits (\[DUAL] p. 1,
 
 The master uses **external vectors**. The SCU supplies vectors 40h–4Dh
 and 50h–5Fh (\[SCU] p. 27, \[LIB] p. 1). The SH7604 reads the vector on
-D7–D0 during acknowledge. Its automatic mode would instead give decimal
-`64 + floor(level / 2)` (\[H] pp. 83, 96, \[PAL] p. 40). The slave uses
-levels 6 and 2 (\[LIB] p. 1). Their mapping to vertical and horizontal
-blanking follows the [timing model](timing.md#blanking-and-interrupts).
+D7–D0 during acknowledge (\[H] pp. 83, 96, \[PAL] p. 40, pin 194).
+In automatic mode the vector is decimal `64 + floor(level / 2)` (\[H] p. 83).
+The slave receives H-blank-in at level 2 (41h) and V-blank-in at level 6
+(43h) according to \[LIB] p. 1. See the [timing model](timing.md#blanking-and-interrupts)
+for when the levels change.
 
 ## 2. Memory map (SH-2 view, 27 address bits, big-endian)
 
@@ -98,7 +102,7 @@ include assumed mirrors. U-4801 covers those aliases and undriven reads.
 |---|---|---|
 | 0000_0000–0007_FFFF | Boot ROM | 512 KiB, \[OV] p. 6 |
 | 0010_0000–0010_007F | SMPC | Odd bytes, \[SMPC] pp. 5–7 |
-| 0018_0000–0018_FFFF | Internal backup RAM | 64 KiB address range, 32 KiB chip (\[PAL] p. 11). The model uses odd bytes. |
+| 0018_0000–0018_FFFF | Internal backup RAM | 64 KiB address range, 32 KiB chip. IC8 uses ECD0–7, the odd byte lane (\[PAL] pp. 11, 20). |
 | 0020_0000–002F_FFFF | Work RAM low | 1 MiB |
 | 0100_0000–0100_0003 | MINIT | Write 16 bits at 2100_0000h to signal the slave, \[DUAL] pp. 1, 4 |
 | 0180_0000–0180_0003 | SINIT | Write 16 bits at 2180_0000h to signal the master, \[DUAL] pp. 1, 5 |
@@ -245,9 +249,10 @@ status changes remain U-4802.
 - **DMA.** Three levels (2 highest, \[SCU] pp. 41, 47–48). Direct and
   indirect (table) modes support address increments. Start factors are
   V-blank-in, V-blank-out, H-blank-in, timer 0, timer 1, sound request,
-  sprite draw end or software start (\[SCU] pp. 43–46). All require enable. Priority is guaranteed
-  for at most two concurrent channels including DSP DMA (\[FIX] p. 7,
-  items 20–21). Direct counts reach 1 MiB at level 0 and 4 KiB at
+  sprite draw end or software start (\[SCU] pp. 43–46). All require enable.
+  Priority is guaranteed for at most two concurrent channels including
+  DSP DMA (\[FIX] p. 7, items 20–21). Direct counts reach 1 MiB at
+  level 0 and 4 KiB at
   levels 1 and 2 (\[SCU] p. 42). See the
   [legality and indirect transfer tables](scu.md#dma-legality) for U-4830
   and [duration and bus ownership](scu.md#duration-and-bus-ownership)
@@ -271,7 +276,7 @@ status changes remain U-4802.
 - Each of 32 slots can play 8- or 16-bit PCM or serve as an FM operator.
   Loop modes are forward, reverse and alternating. Each slot has an
   envelope, LFO and total level. Earlier slot outputs feed modulation
-  through the sound stack (\[SCSP] pp. 11, 41–46, 56–59, 66, 72, 77–80).
+  through the sound stack (\[SCSP] pp. 11, 37–46, 56–59, 66, 72, 77–80).
 - The mixer controls direct level and pan and sends slot data to the DSP.
   Each sample allows 128 steps. The DSP has 64 coefficients, 32 memory
   addresses, 128 temporaries, 32 memory inputs, 16 mix inputs, 16 effect
@@ -307,11 +312,14 @@ RESENAB 19h and RESDISA 1Ah.
   50–53, 58–62). Page 36 gives a 320 ms maximum for INTBACK. Exact
   command durations remain U-4850.
 - Software calls the boot ROM clock routine. Afterwards the slave is off,
-  VDP1, VDP2, SCU and SCSP have power-on settings, work RAM and the CD
-  block retain state, and VRAM is lost (\[SMPC] pp. 30–31). The routine
-  takes about 110 ms, including reset, and the master enters standby
-  (\[LIB] p. 3). The command's 100 ms plus an unspecified delay and the
-  routine duration do not locate the NMI edge (\[SMPC] p. 12, U-4851).
+  VDP1, VDP2, SCU and SCSP have power-on settings, the CD block retains
+  state and VRAM is lost (\[SMPC] pp. 30–31). Those pages say work RAM
+  survives. \[LIB] p. 3 lists SDRAM as unaffected but warns of lost DRAM
+  contents. Retention of low work RAM therefore needs verification
+  across a clock change (U-4851). The routine takes about 110 ms including
+  reset, and the master enters standby (\[LIB] p. 3). The command takes
+  100 ms plus an unspecified delay (\[SMPC] p. 12). Neither duration
+  locates the NMI edge (U-4851).
   The SH7604 requires a pulse of at least three clocks (\[H] p. 402, U-4852).
 - OREG9 reports 1h Japan, 2h Asia NTSC, 4h North America, 5h Central and
   South America NTSC, 6h Korea, Ah Asia PAL, Ch Europe PAL and Dh Central
@@ -333,7 +341,7 @@ RESENAB 19h and RESDISA 1Ah.
   (\[CD] pp. 31, 59–60).
 - The base `0589_0000h`, four 16-bit command/response registers CR1–CR4
   and the final CR4 write that submits a command come from the
-  [host interface model](../../../crates/top-cdblock/src/lib.rs#L22-L59).
+  [host interface model](../../../crates/top-cdblock/src/lib.rs#L22-L60).
   Sega's register list on \[CD] p. 27 omits their addresses and names.
 - \[TB] #8, PDF pp. 11–13 corrects \[CD] p. 31. Periodic responses normally
   update every 13.3 ms at single speed, 6.7 ms at double speed and within
@@ -348,7 +356,7 @@ RESENAB 19h and RESDISA 1Ah.
   2048, 2336, 2340 or 2352 bytes, retrieve or delete sectors, change
   directory, inspect file information and read files (\[CD] pp. 51–52,
   95–100). U-4862 covers buffer timing.
-- The physical disc check and SH-1 firmware extraction are **community**
+- The physical disc check and SH-1 firmware extraction are **single-source**
   evidence (\[SAT]). The authentication commands and their results are
   outside the function list in \[CD] pp. 74–75 (U-4863). Separately, the
   boot ROM checks the boot code (\[BOOT] pp. 6–7). The system area holds
@@ -372,8 +380,10 @@ The plan defers MPEG support. U-4870 covers backup cartridge writes.
 
 An INTBACK **port status** byte gives the multitap ID in the high nibble
 and connector count in the low nibble. F0h means empty and F1h means a
-directly connected, recognised device. The Saturn six-player tap returns
-16h and the Sega Tap returns 04h (\[SMPC] pp. 61–62, 67–68, 82, 85).
+directly connected, recognised device. For an unrecognised device connected
+directly, the high nibble is its Mega Drive ID and the connector count is
+zero. The Saturn six-player tap returns 16h and the Sega Tap returns 04h
+(\[SMPC] pp. 61–62, 67–68, 82, 85).
 
 Each device then has a **peripheral ID**. Its high nibble is the type and
 the low nibble gives the number of following data bytes for lengths 1–15.
@@ -404,9 +414,9 @@ The floppy drive, printer, link cable and modem keyboard are out of scope.
 The boot ROM is required by plan D11. It provides startup, disc checks,
 memory management, the CD player, system services and the backup library
 (\[BOOT] pp. 6–8). After boot the master and slave interrupt vector tables
-start at the base of work RAM and 400h bytes above it respectively
-(\[LIB] p. 1). The SH-1 firmware is separate. Only the optional low-level
-CD block in plan D7 needs it.
+start in high work RAM at 0600_0000h and 0600_0400h respectively
+(\[LIB] p. 1, \[TB] #28, PDF p. 91). The SH-1 firmware is separate.
+Only the optional low-level CD block in plan D7 needs it.
 
 ### Boot ROM manifest (R-02)
 
@@ -428,17 +438,19 @@ boot ROM size. Each SHA-1 covers the entire image in file order.
 
 Version labels and manufacturers agree with the digest records in
 [MAME, sat_console.cpp:988–1045](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/sega/sat_console.cpp#L988-L1045)
-(community). For Victor, the image identified there has version 1.01 at
+(single-source, MAME). For Victor, the image identified there has version 1.01 at
 offset `0x804`. The two overseas revisions share the same short version at
 that offset, so a version string alone cannot identify an image.
 
-For Sega boards the firmware selection rule follows Mednafen 1.32.1,
-`src/ss/ss.cpp:1431–1461,1476–1479` (single source, plan D1). Japan and
-Asia NTSC use Japan. All other jumper settings, including Korea, use
+For Sega boards the firmware selection rule follows
+[Mednafen 1.32.1, ss.cpp:1431–1461, 1476–1479](https://github.com/libretro-mirrors/mednafen-git/blob/f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc/src/ss/ss.cpp#L1431-L1479)
+(single-source, plan D1). Japan and Asia NTSC use Japan.
+All other jumper settings, including Korea, use
 Overseas. The five Sega images also match its SHA-256 records.
 [Ymir, ipl_db.cpp:9–18](https://github.com/StrikerX3/Ymir/blob/e12c8689a1fb8d85d679315abc815a6add9fd310/libs/ymir-core/src/ymir/db/ipl_db.cpp#L9-L18)
-classifies 1.003 as a development revision. We keep it in the Japanese group
-as Mednafen does. Ymir lists a distinct Korean 1.02a. Selecting a Samsung
+classifies 1.003 as a development revision (single-source). We keep it
+in the Japanese group as Mednafen does. Ymir lists a distinct Korean
+1.02a. Selecting a Samsung
 console requires that separate group, for which the owner has supplied no
 image. Changing the area jumpers of a Sega board to Korea is a separate choice.
 Victor and Hitachi use Japan's area and timing with their own firmware.
@@ -460,12 +472,21 @@ Victor and Hitachi use Japan's area and timing with their own firmware.
 |---|---|---|
 | `top-sh7604` | Both main processors, unchanged instruction core, cache, DMAC, FRT, WDT, DIVU, SCI, UBC, standby | See the list below |
 | `top-sh2-reference`, `top-sh2-lockstep` | The stage-level reference and the lockstep harness stay the proof for the fold | None |
-| `top-m68000` | MC68000 instruction compatibility (\[MC] programmer's reference p. 1-1, user's manual p. 1-3) | The selectable width is the data bus. Sega omits the MC6800 interface (\[SCSP] p. 11). |
+| `top-m68000` | MC68000 instruction compatibility (\[MC] programmer's reference p. 1-1, user's manual p. 1-3) | Verify SCSP bus waits and interrupt acknowledge timing (U-4844). |
 | `top-disc` | Disc images, sector and subcode access | Needs the 2x drive timing and the selector on top (new, in `top-saturn`) |
 | `top-cart` | The pluggable cartridge model (ADR-0041 pattern) | A Saturn A-bus part family is new |
 | `top-mpeg1` | Later, the Video CD card | Out of scope at first |
 | `top-bus`, `top-time`, `top-state`, `top-state-derive`, `top-audio` | Bus cycles, time domains, savestates, audio output | Kernel gaps in the plan |
 | `top-cheats`, `top-achievements`, `top-host-api`, `top-probe` | Cheats, achievements, debugger | Family debugger extension is new |
+
+**Sound CPU bus.** Motorola's MC68EC000 omits the MC6800 interface
+(E, /VPA, /VMA). On the Saturn, MODE is high for a 16-bit data bus and
+the SCSP drives /AVEC for automatic vectors (\[SCSP] p. 11, \[PAL] p. 17,
+\[MC] user's manual pp. 3-2, 5-1, 5-10, 10-26). This asynchronous input
+does not require the [Mega Drive's E-clock wait](../../../crates/top-m68000/src/lib.rs#L24-L26).
+The [Saturn sound bus](../../../crates/top-machine-saturn/src/sound.rs#L285-L294)
+handles interrupt acknowledge separately. Its [fixed ten clocks](../../../crates/top-machine-saturn/src/sound.rs#L52)
+are a model choice (U-4844).
 
 What the Saturn needs from `top-sh7604` that the 32X did not exercise:
 
@@ -503,22 +524,22 @@ The SH-4 vectors filtered to the SH-2 subset in `top-sh7604` and the
 68000 vectors in `top-m68000` check instructions separately. The plan
 calls for our own SCU DSP and SCSP DSP vectors from the manuals (D18).
 
-## 15. Reference emulator candidates
+## 15. Reference emulators
 
-Named from their documentation only.
+[Plan D1](plan.md#decisions) sets the reference roles. The cartridge
+census (§9) and firmware manifest (§11) cite readings of Mednafen, Ymir
+and MAME. The [timing study](timing.md#sources) also compares the MiSTer
+core. The [knowledge policy](../../process/CLEAN-ROOM.md) permits reading
+implementations for evidence and prohibits copying or transliterating code.
 
 | Emulator | Licence | Trusted for |
 |---|---|---|
-| Mednafen (Saturn module) | GPL-2.0-or-later | The accuracy baseline of the last decade: software-exact VDP1 / VDP2, SCSP, CD block command model with timing; proposed **contract reference** |
-| Ymir | GPL-3.0 | Recent, accuracy-first, optional SH-2 cache emulation, low-level CD block option; proposed **second reference** and divergence arbiter |
-| Saturn FPGA core (MiSTer) | GPL-3.0 | Cycle-level chip behaviour measured against consoles; timing evidence |
+| Mednafen (Saturn module) | GPL-2.0-or-later | Contract reference for the model when manuals leave gaps |
+| Ymir | GPL-3.0 | Second reference for investigating disagreements |
+| Saturn FPGA core (MiSTer) | GPL-3.0 | Timing comparisons |
 | Kronos / Yabause family | GPL-2.0-or-later | Wide compatibility notes, the unit test suite |
 | MAME | BSD-3-Clause / GPL-2.0-or-later | Component drivers, the arcade sibling, low-level CD block work |
 | SSF, Nova | closed | Compatibility lists only |
-
-This run only names them. Any of them may be read later to learn how the
-hardware behaves, by the same person who implements it; code is never copied
-([knowledge policy](../../process/CLEAN-ROOM.md)).
 
 ## 16. SH-2 and video synchronisation: what is documented
 
