@@ -38,7 +38,7 @@ use std::{
     time::Duration,
 };
 
-use top_host_api::ResetKind;
+use top_host_api::{EventError, ResetKind, clock::CivilTime};
 pub use top_workbench::{
     BenchError, BenchFile, BenchLog, BenchMovie, BenchStatus, InputRouter, LoadError, PadMap,
     Route, RouteError, SaveError, SeatFault, SeatIndex,
@@ -81,6 +81,8 @@ pub struct BenchOptions {
     pub record: bool,
     /// How far back the whole bench can be rewound. Zero turns it off.
     pub rewind_seconds: u32,
+    /// The most memory of the history, shared equally by the seats.
+    pub rewind_bytes: usize,
     /// Let machines that stand at the same instant begin their turns together
     /// (ADR-0040 §2.12.1). Off takes one turn at a time. No state, log or
     /// picture depends on it. It is not used while the bench is paused or a
@@ -97,6 +99,7 @@ impl Default for BenchOptions {
             balance: Balance::default(),
             record: false,
             rewind_seconds: PlaybackConfig::default().rewind_seconds,
+            rewind_bytes: PlaybackConfig::REWIND_BYTES,
             early_starts: false,
         }
     }
@@ -140,9 +143,24 @@ pub enum BenchCommand {
     RewindHold(bool),
     /// Undo one turn while paused.
     StepBack,
-    /// Start the history over with this length. Zero turns it off.
-    SetRewindSeconds(u32),
+    /// Start the history over with this length, zero turns it off, and with
+    /// this much memory.
+    SetRewind {
+        seconds: u32,
+        bytes: usize,
+    },
     SetBalance(Balance),
+    /// "Same clock" (ADR-0069 B2). With a date, set every clock on the bench
+    /// that can show one to it, and from then on hand each change of a clock to
+    /// the clocks of all machines. `None` ends that and changes no clock.
+    ///
+    /// Refused while a machine is held. A clock that only counts takes no date,
+    /// but the later changes. If one machine refuses a change that another has
+    /// made, the clocks are no longer the same, so this ends.
+    ///
+    /// Loading and rewinding bring back what the clocks showed, whatever this
+    /// says.
+    SetSameClock(Option<CivilTime>),
     /// See [`BenchOptions::early_starts`]. It counts from the next turn on.
     SetEarlyStarts(bool),
     SetAudioBufferTarget(AudioBufferTarget),
@@ -173,6 +191,11 @@ pub enum BenchCommandError {
     NoHistory,
     /// The last turn of this seat failed.
     Faulted(SeatIndex),
+    /// Fewer than two machines have a clock that keeps a date.
+    NoClocks,
+    /// The clock of this seat refused the date, and the machines do not share
+    /// their changes. Those before it have the date.
+    Clock(SeatIndex, EventError),
     Bench(BenchError),
     Save(SaveError),
     /// The bytes are no bench file.
@@ -194,6 +217,9 @@ pub enum BenchNotice {
     Stopped(SeatIndex),
     /// Something that had to wait for the end of a turn was refused then.
     Refused(BenchError),
+    /// The clock of this seat refused a change that another one has made, so
+    /// [`BenchCommand::SetSameClock`] has ended.
+    ClocksApart(SeatIndex),
     /// The bench was rewound behind this many records of the log that
     /// [`BenchCommand::TakeLog`] had already handed over. Drop them from the
     /// end of the recording.
@@ -229,6 +255,9 @@ pub struct BenchState {
     /// How many turns can be undone. `None` if rewind is off or a machine on
     /// the bench has none.
     pub rewind: Option<usize>,
+    /// The bench time those turns cover. Only published: it is in no bench
+    /// file, state or movie.
+    pub rewind_span: Option<Duration>,
     pub rewinding: bool,
     /// Bench seconds per host second, over the trailing host second.
     pub speed: f64,
@@ -237,6 +266,10 @@ pub struct BenchState {
     /// Times the bench fell so far behind that the timer started over.
     pub slips: u64,
     pub balance: Balance,
+    /// Whether the machines share changes of their clocks
+    /// ([`BenchCommand::SetSameClock`]). `None` if fewer than two of them have
+    /// a clock that keeps a date.
+    pub same_clock: Option<bool>,
     pub audio: AudioStatus,
 }
 
@@ -252,11 +285,13 @@ impl Default for BenchState {
             fast_forward: None,
             identity: None,
             rewind: None,
+            rewind_span: None,
             rewinding: false,
             speed: 0.0,
             deadline: None,
             slips: 0,
             balance: Balance::default(),
+            same_clock: None,
             audio: AudioStatus::default(),
         }
     }

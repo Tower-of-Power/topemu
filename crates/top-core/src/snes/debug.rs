@@ -822,8 +822,16 @@ pub trait SnesDebugExt: Sized {
     fn snes_sgb_import_durable(
         &mut self,
         data: &[u8],
-        host_epoch: Option<u64>,
     ) -> Result<crate::gb::DurableImport, crate::gb::CartError>;
+
+    /// Set the clock of the embedded Game Boy cartridge to a date at the initial cut, if it has dates.
+    ///
+    /// # Errors
+    /// Rejects missing SGB hardware and non-initial or provisional cuts.
+    fn snes_sgb_set_rtc_date(
+        &mut self,
+        date: top_time::civil::CivilTime,
+    ) -> Result<(), crate::gb::CartError>;
 
     /// Advance the embedded Game Boy cartridge RTC by a normalized offline delta at the initial cut.
     ///
@@ -1869,7 +1877,6 @@ impl SnesDebugExt for System<Snes> {
     fn snes_sgb_import_durable(
         &mut self,
         data: &[u8],
-        host_epoch: Option<u64>,
     ) -> Result<crate::gb::DurableImport, crate::gb::CartError> {
         if self.cut() != Time::snes_master(0) || self.state().canonical().is_err() {
             return Err(crate::gb::CartError::InvalidImportCut);
@@ -1881,11 +1888,29 @@ impl SnesDebugExt for System<Snes> {
                 .sgb
                 .as_mut()
                 .ok_or(crate::gb::CartError::InvalidImportCut)?;
-            let report = sgb.device.import_durable(data, host_epoch)?;
+            let report = sgb.device.import_durable(data)?;
             if let Some(scalars) = &mut m.state.sgb {
                 scalars.device = sgb.device.scalars();
             }
             Ok(report)
+        })
+    }
+
+    fn snes_sgb_set_rtc_date(
+        &mut self,
+        date: top_time::civil::CivilTime,
+    ) -> Result<(), crate::gb::CartError> {
+        if self.cut() != Time::snes_master(0) || self.state().canonical().is_err() {
+            return Err(crate::gb::CartError::InvalidRtcCut);
+        }
+        // Not an input level: the date of the start. `drive` keeps the debugger history.
+        self.access(&KEY).drive(|m| {
+            let sgb = m.sgb.as_mut().ok_or(crate::gb::CartError::InvalidRtcCut)?;
+            sgb.device.set_rtc_date(date)?;
+            if let Some(scalars) = &mut m.state.sgb {
+                scalars.device = sgb.device.scalars();
+            }
+            Ok(())
         })
     }
 

@@ -5,20 +5,19 @@
 //! hold them, and nothing here picks one.
 use std::collections::{BTreeMap, BTreeSet};
 
-mod a5200;
+pub(crate) mod a5200;
 mod a7800;
 pub mod a8;
 mod atari;
 mod calibration;
 mod declared;
 mod jaguar;
+mod mixed;
 mod odyssey2;
 mod profiles;
+mod rumble;
 pub use a8::{
     A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, Observed as A8Observed,
-};
-pub use a5200::{
-    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, Sticks, Triggers, a5200_stick_source,
 };
 pub use a7800::{
     A7800_AMIGA_MOUSE, A7800_ATARIVOX, A7800_DRIVING, A7800_JOYSTICK, A7800_KEYPAD,
@@ -26,15 +25,16 @@ pub use a7800::{
     A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
-pub use calibration::StickCalibration;
+pub use calibration::{STICK_DEAD_ZONE, StickCalibration, Sticks, Triggers};
 pub use declared::{
-    AxisBinding, AxisSource, DeclaredBindings, HostSource, SECOND_PAD_KEYS, calibration_key, edit,
-    has_light_probe, option_key, stays,
+    AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, SECOND_PAD_KEYS,
+    calibration_key, edit, has_light_probe, option_key, stays, vibration_key,
 };
-pub(crate) use declared::{Declared, declared_devices};
+pub(crate) use declared::{Declared, declared_devices, older_controls, older_pairs, sees_picture};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
+pub use rumble::{HostRumble, scaled as scaled_rumble};
 
 use serde::{Deserialize, Serialize};
 use top_host_api::{EventError, HostEvent, HostEventKind, Time};
@@ -178,8 +178,6 @@ pub enum Layout {
     /// PC-FX pad: D-pad, I-VI, Select, Run and the two MODE switches; or the
     /// PC-FX mouse.
     PcFx,
-    /// Atari 5200: stick directions, two fire buttons, Start and Pause.
-    Atari5200,
     /// Atari Jaguar pad: D-pad, C, B, A, Option and Pause. The keypad is a
     /// device profile.
     Jaguar,
@@ -188,6 +186,9 @@ pub enum Layout {
     /// Odyssey² and Videopac: two joysticks with one button. The keyboard is a
     /// device profile.
     Odyssey2,
+    /// A family that declares its ports and controls (ADR-0065). It has no
+    /// binding table and no defaults of its own.
+    Declared,
 }
 
 impl Layout {
@@ -208,7 +209,6 @@ impl Layout {
         Self::PcEngine,
         Self::Atari7800,
         Self::PcFx,
-        Self::Atari5200,
         Self::Jaguar,
         Self::Gamecom,
         Self::Odyssey2,
@@ -217,6 +217,7 @@ impl Layout {
     #[must_use]
     pub const fn ports(self) -> usize {
         match self {
+            Self::Declared => 0,
             // The `TurboTap`'s other players come from its device profile.
             Self::GameGear
             | Self::NeoGeoPocket
@@ -229,8 +230,14 @@ impl Layout {
         }
     }
 
-    pub(crate) const fn config_keys(self) -> (&'static str, &'static str) {
-        match self {
+    /// Whether the mouse drives this device. A layout answers for its devices
+    /// once a family uses it beside declared ones ([`mixed`]).
+    const fn takes_mouse(self, device: u32) -> bool {
+        matches!(self, Self::Atari2600) && atari::takes_mouse(device)
+    }
+
+    pub(crate) const fn config_keys(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
             Self::MegaDrive => ("bindings", "game_bindings"),
             Self::MasterSystem => ("sms_bindings", "game_sms_bindings"),
             Self::GameGear => ("gg_bindings", "game_gg_bindings"),
@@ -247,15 +254,18 @@ impl Layout {
             Self::Nes => ("nes_bindings", "game_nes_bindings"),
             Self::PcEngine => ("pce_bindings", "game_pce_bindings"),
             Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
-            Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
             Self::Jaguar => ("jag_bindings", "game_jag_bindings"),
             Self::Gamecom => ("gamecom_bindings", "game_gamecom_bindings"),
             Self::Odyssey2 => ("odyssey2_bindings", "game_odyssey2_bindings"),
-        }
+            Self::Declared => return None,
+        })
     }
 
     #[must_use]
     pub fn defaults(self) -> Vec<Binding> {
+        if self == Self::Declared {
+            return Vec::new();
+        }
         if self == Self::MegaDrive {
             return default_bindings();
         }
@@ -281,9 +291,6 @@ impl Layout {
         }
         if self == Self::Atari7800 {
             return default_a78_bindings();
-        }
-        if self == Self::Atari5200 {
-            return default_a52_bindings();
         }
         if self == Self::Jaguar {
             return default_jag_bindings();
@@ -713,35 +720,6 @@ pub(crate) fn default_a26_bindings() -> Vec<Binding> {
     }
     bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
     bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
-    bindings
-}
-
-/// Atari 5200 rows: the stick directions, the lower fire button on `B`, the
-/// upper one on `A`, and the keypad's Start and Pause on `Start` and `Select`.
-pub(crate) fn default_a52_bindings() -> Vec<Binding> {
-    let buttons = [
-        Button::Up,
-        Button::Down,
-        Button::Left,
-        Button::Right,
-        Button::B,
-        Button::A,
-    ];
-    let mut bindings = Vec::new();
-    for (slot, port, keys) in [
-        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
-        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
-    ] {
-        for (button, key) in buttons.into_iter().zip(keys) {
-            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
-            bindings.push(Binding::new(Control::Key(key), port, button));
-        }
-        for button in [Button::Start, Button::Select] {
-            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
-        }
-    }
-    bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
-    bindings.push(Binding::new(Control::Key(0x13), Port::One, Button::Select));
     bindings
 }
 
@@ -1239,6 +1217,20 @@ impl InputProvider for ScriptedInput {
 struct Host {
     provider: Box<dyn InputProvider>,
     changes: Vec<ControlChange>,
+    shared: Option<Shared>,
+}
+
+/// The pointers of one field that two latches read ([`mixed`]). A provider
+/// gives each sample once.
+#[derive(Default)]
+struct Shared {
+    gun: Option<GunInput>,
+    /// The provider gave its gun, which may be none.
+    aimed: bool,
+    mouse: Option<TrackballInput>,
+    trackball: Option<TrackballInput>,
+    /// The other latch has the mouse.
+    hidden: bool,
 }
 
 impl Host {
@@ -1246,6 +1238,56 @@ impl Host {
         Self {
             provider: Box::new(provider),
             changes: Vec::new(),
+            shared: None,
+        }
+    }
+
+    /// Keep the pointers of this field. `aim` is a sample already taken.
+    fn share(&mut self, aim: Option<GunInput>) {
+        self.shared = Some(Shared {
+            gun: aim,
+            aimed: aim.is_some(),
+            ..Shared::default()
+        });
+    }
+
+    fn unshare(&mut self) {
+        self.shared = None;
+    }
+
+    fn hide_mouse(&mut self, hidden: bool) {
+        if let Some(shared) = &mut self.shared {
+            shared.hidden = hidden;
+        }
+    }
+
+    fn gun(&mut self) -> Option<GunInput> {
+        match &mut self.shared {
+            Some(shared) => {
+                if !std::mem::replace(&mut shared.aimed, true) {
+                    shared.gun = self.provider.gun();
+                }
+                shared.gun
+            }
+            None => self.provider.gun(),
+        }
+    }
+
+    fn mouse(&mut self) -> TrackballInput {
+        match &mut self.shared {
+            Some(shared) if shared.hidden => TrackballInput::default(),
+            Some(shared) => *shared.mouse.get_or_insert_with(|| self.provider.mouse()),
+            None => self.provider.mouse(),
+        }
+    }
+
+    fn trackball(&mut self) -> TrackballInput {
+        match &mut self.shared {
+            Some(shared) if shared.hidden => TrackballInput::default(),
+            Some(shared) => *shared
+                .trackball
+                .get_or_insert_with(|| self.provider.trackball()),
+            None => self.provider.trackball(),
         }
     }
 
@@ -1295,11 +1337,24 @@ pub struct Input {
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
     a7800: a7800::State,
-    a5200: a5200::State,
     jaguar: jaguar::State,
     a8: a8::State,
     odyssey2: odyssey2::State,
     declared: declared::State,
+    declares: Declares,
+}
+
+/// Which devices of a game's family have declared controls
+/// ([`crate::family::FAMILIES`]).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Declares {
+    /// The family has only its older layout.
+    #[default]
+    Nothing,
+    /// All of them: while every port is empty, nothing is sent.
+    Everything,
+    /// Some: a port with one of the others keeps the older layout ([`mixed`]).
+    Mixed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1310,6 +1365,12 @@ enum InputBoard {
 }
 
 impl Input {
+    #[must_use]
+    pub const fn declares(mut self, declares: Declares) -> Self {
+        self.declares = declares;
+        self
+    }
+
     /// The publication behind the last latch.
     pub(crate) fn stamp(&self) -> Option<InputStamp> {
         self.provider.stamp()
@@ -1326,6 +1387,8 @@ impl Input {
         bindings: Vec<Binding>,
         layout: Layout,
     ) -> Self {
+        let mut declared = declared::State::default();
+        declared.follow(&bindings);
         Self {
             provider: Host::new(provider),
             bindings,
@@ -1343,11 +1406,11 @@ impl Input {
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
             a7800: a7800::State::default(),
-            a5200: a5200::State::default(),
             jaguar: jaguar::State::default(),
             a8: a8::State::default(),
             odyssey2: odyssey2::State::default(),
-            declared: declared::State::default(),
+            declared,
+            declares: Declares::Nothing,
         }
     }
 
@@ -1362,7 +1425,7 @@ impl Input {
     }
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
-        self.bindings = bindings;
+        self.set_bindings(bindings);
         self.declared.bind(&profiles.declared);
         self.profiles = profiles;
         self.active_pads = None;
@@ -1426,6 +1489,7 @@ impl Input {
 
     /// Takes effect at the next field's sample. Held controls stay held.
     pub(crate) fn set_bindings(&mut self, bindings: Vec<Binding>) {
+        self.declared.follow(&bindings);
         self.bindings = bindings;
         self.active_pads = None;
     }
@@ -1445,14 +1509,18 @@ impl Input {
     pub(crate) fn loaded(&mut self) {
         self.clear_gun_pulses();
         self.adapter_keys.clear();
-        self.atari.loaded();
-        self.a7800.loaded();
-        self.a5200.loaded();
-        self.jaguar.release();
+        self.forget_older();
         self.a8.loaded();
-        self.odyssey2.release();
         self.declared.loaded();
         self.last_field = None;
+    }
+
+    /// Forget what the older layouts last sent, so that they send it again.
+    fn forget_older(&mut self) {
+        self.atari.loaded();
+        self.a7800.loaded();
+        self.jaguar.release();
+        self.odyssey2.release();
     }
 
     pub(crate) fn observe_devices(&mut self, devices: [Option<u32>; 2]) {
@@ -1482,7 +1550,6 @@ impl Input {
         result.and(self.latch_keys(held, &changes, cut, push))
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
     fn latch_layout(
         &mut self,
         field: u64,
@@ -1491,6 +1558,9 @@ impl Input {
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
         self.observe_devices(devices);
+        if self.declares == Declares::Mixed && !self.declared.is_empty() {
+            return self.latch_mixed(field, cut, devices, push);
+        }
         if !self.declared.is_empty() {
             let console = self.sample_a8_keyboard(cut, &mut push)?;
             return self.latch_declared(field, cut, push, |path, sample, changed| {
@@ -1499,6 +1569,24 @@ impl Input {
                     .map_or(changed, |console| console.sample(sample))
             });
         }
+        if self.declares == Declares::Everything || self.layout == Layout::Declared {
+            self.provider.poll(field, &mut |change| {
+                apply_change(&mut self.pressed, change);
+            });
+            return Ok(());
+        }
+        self.latch_older(field, cut, devices, push)
+    }
+
+    /// The sample of a layout from before the declared controls.
+    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
+    fn latch_older(
+        &mut self,
+        field: u64,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
         if let Some((seats, seat_bindings)) = &self.seat_bindings {
             let count = usize::from(*seats).min(8);
             let seat_masks = |pressed: &BTreeSet<Control>| {
@@ -1549,9 +1637,6 @@ impl Input {
         }
         if self.layout == Layout::Atari7800 {
             return self.latch_a7800(field, cut, devices, push);
-        }
-        if self.layout == Layout::Atari5200 {
-            return self.latch_a5200(field, cut, push);
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);
@@ -2385,7 +2470,7 @@ mod tests {
         assert_eq!(layout.ports(), 2);
         assert_eq!(
             layout.config_keys(),
-            ("libretro_bindings", "game_libretro_bindings")
+            Some(("libretro_bindings", "game_libretro_bindings"))
         );
         let bindings = layout.defaults();
         assert_eq!(
@@ -2787,7 +2872,41 @@ mod host_button_tests {
                 pad_masks(&bindings, &all, false),
                 "{layout:?}"
             );
+            // Nor do they see the latch for ports with declared devices, while
+            // no device declares anything.
+            let [alone, beside] =
+                [Declares::Nothing, Declares::Mixed].map(|declares| latched(*layout, declares));
+            assert!(!alone.is_empty(), "{layout:?}");
+            assert_eq!(alone, beside, "{layout:?}");
         }
+    }
+
+    /// The events of a layout for a set of devices, while the player presses
+    /// one button after the other.
+    fn latched(layout: Layout, declares: Declares) -> Vec<HostEvent> {
+        let mut events = Vec::new();
+        for device in (0..16).map(Some).chain([None]) {
+            let mut script = ScriptedInput::default();
+            for (field, control) in (0..).zip(
+                [0, 1]
+                    .into_iter()
+                    .flat_map(|slot| BUTTONS.map(|button| Control::Gamepad(slot, button))),
+            ) {
+                for (field, pressed) in [(field, true), (field + 2, false)] {
+                    script.push(field, ControlChange { control, pressed });
+                }
+            }
+            let mut input = Input::for_layout(script, layout.defaults(), layout).declares(declares);
+            for field in 0..30 {
+                input
+                    .latch(field, Time::md(field), [device; 2], |event| {
+                        events.push(event);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+        events
     }
 }
 

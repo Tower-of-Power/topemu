@@ -310,17 +310,17 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xd54d_55ba_4d20_ced2,
-                0x16a7_3e64_ece9_4e49
+                0x0502_16a0_ea66_566f
             ),
             (
                 0x59bd_f495_5a2e_436a,
                 0x783f_04b1_ee27_a7f0,
-                0x2cee_1c80_132e_7156
+                0xba21_dc0b_a6c7_e486
             ),
             (
                 0x205b_3351_ba5a_037b,
                 0xbf0c_a322_812b_9a42,
-                0x2cee_1c80_132e_7156
+                0xba21_dc0b_a6c7_e486
             ),
         ]
     );
@@ -519,12 +519,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=38c1fbb92fdcb5de63c2333f4d7400a4 trace=10fbc5c9c9b93da9 file=98361fd41eaf1f02",
-            "mode1 Play identity=fe8f89fb8dc6ea2c5bdd0f4058b3e88a trace=unobserved file=28c065827f56bc48",
-            "disc Exact identity=3577b90069061a6c5f0cab5984f10264 trace=37cac6b0aa9562b7 file=c34d94ef079eaf6a",
-            "disc Play identity=ab8f4c952af4a0af0759e09f1845bd2b trace=unobserved file=2ba61cce2e2ec521",
-            "disc+pcb Exact identity=c28e0b54e85a08f8f9f43759aea78aee trace=37cac6b0aa9562b7 file=feb842720e634192",
-            "disc+pcb Play identity=f4612fdc16b6499c7cea82255736975a trace=unobserved file=2479f4c7490b577b",
+            "mode1 Exact identity=d3d53e5a3f887e226a927bb99dd64e43 trace=10fbc5c9c9b93da9 file=bf1b7c25bf41501b",
+            "mode1 Play identity=ea969c525f8624ffb75e3adb6d0d1fe0 trace=unobserved file=eefe0f6667fac84c",
+            "disc Exact identity=dbd00d4703a148a3e14f46f2494cd2b6 trace=37cac6b0aa9562b7 file=47137b7127201f50",
+            "disc Play identity=32dd0849a35a63fbb21799480c28f1ee trace=unobserved file=15ea914c639f0c0f",
+            "disc+pcb Exact identity=e62476faeda3908e9d67e3bac8ff8375 trace=37cac6b0aa9562b7 file=5b6fdea653c06114",
+            "disc+pcb Play identity=0ff1fad3fd4831cbc0253d5c3616300f trace=unobserved file=e5ffd7699e364355",
         ],
     );
 }
@@ -627,7 +627,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
     let files = [S32xCdProfile::Exact, S32xCdProfile::Play]
         .map(|profile| x32cd_file(&x32cd_fixture(true, profile, false)));
     for file in &files {
-        assert_eq!(image_epoch(file).unwrap(), 0x3243_440a);
+        assert_eq!(image_epoch(file).unwrap(), 0x3243_440b);
     }
     let rows = chunk_rows(&files[0]);
     assert_eq!(
@@ -648,10 +648,10 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             "IO   MDIO v3 0ee091a9c1746edd",
             "PSG  PSG  v2 65abc99ca622ca43",
             "VDP  VDP  v5 a8bba79859fda54a",
-            "XSH0 SH2  v6 24014dd882b00593",
-            "XSH1 SH2  v6 24014dd882b00593",
+            "XSH0 SH2  v7 1dc865632d15bd61",
+            "XSH1 SH2  v7 1dc865632d15bd61",
             "XBUS XBUS v1 faa88e2b95463ef5",
-            "X32  SERX v20 8408ccc90c75d6a9",
+            "X32  SERX v24 e97fc1db9c2259c4",
             "CSUB M68K v4 686ee6c06b079e5d",
             "MCD  MCD  v18 e636d7fac62ae76a",
             "XCDL XCDL v3 3454a3a1452993c7",
@@ -936,23 +936,23 @@ fn ngcd_state_identity_per_profile() {
         [
             (
                 0x7d7c_a9b4_c366_a797_de72_4555_9b84_9cd8,
-                12,
-                0xda91_7104_c40f_ff86
+                13,
+                0xa254_f3a5_02ef_e3ce
             ),
             (
                 0x7a00_9fa5_86bc_e9df_ce22_972f_d060_4c42,
-                12,
-                0xda91_7104_c40f_ff86
+                13,
+                0xa254_f3a5_02ef_e3ce
             ),
             (
                 0x6ffd_7d2f_8daa_70d6_6ccd_9528_1d08_8f9a,
-                12,
-                0xda91_7104_c40f_ff86
+                13,
+                0xa254_f3a5_02ef_e3ce
             ),
             (
                 0xbb19_9fd6_bfa7_5e4a_3389_b86b_6417_4551,
-                12,
-                0xda91_7104_c40f_ff86
+                13,
+                0xa254_f3a5_02ef_e3ce
             ),
         ]
     );
@@ -1073,7 +1073,7 @@ fn neogeo_chunk_layouts() {
     assert_eq!(layout::<top_core::neogeo::Cabinet>(), 0x548b_3425_30f5_37e0);
     assert_eq!(
         layout::<top_core::neogeo::Upd4990a>(),
-        0xf185_1834_50f8_b4fd
+        0x9450_f7d9_f67c_fd97
     );
     neogeo_cart_device_chunk_layouts();
     // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
@@ -1148,7 +1148,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 9);
+            assert_eq!(system.behaviour_epoch(), 10);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),
@@ -1183,7 +1183,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (9, 9));
+    assert_eq!((mvs.1, aes.1), (10, 10));
     let boot_files = [Board::Mvs, Board::Aes].map(neogeo_boot_file);
     let runs: Vec<_> = run_identity
         .iter()
@@ -1192,12 +1192,12 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     assert_eq!(
         (runs[0], runs[1], mvs.2, aes.2, boot_files[0], boot_files[1]),
         (
-            (0xea83_4658_d3a9_00e7, 0x792a_28fe_213a_90b1),
-            (0xb640_0895_e01f_735d, 0xa585_301c_9e12_df14),
-            0xbf0c_2322_6f22_d948,
-            0x5be5_1d3a_3296_98d1,
-            0xf5b7_ee54_2e4b_7fb4,
-            0x7038_0e5e_42fc_1093
+            (0xea83_4658_d3a9_00e7, 0x6358_ba48_8a71_577a),
+            (0xb640_0895_e01f_735d, 0x259c_0fee_906e_04dd),
+            0x2974_32aa_9d4e_6074,
+            0x5291_3010_9576_0e1f,
+            0xd824_4885_f24e_61cb,
+            0x81d7_40dc_a282_bb3e
         ),
         "GATE #1161 Neo Geo identity"
     );
@@ -1209,7 +1209,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
 /// same run is equal across Fast, Exact and Audit.
 #[test]
 fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
-    use top_core::neogeo::{Board, Cabinet, CabinetBoot, Calendar, Fit, RtcPolicy, Upd4990a};
+    use top_core::neogeo::{Board, Cabinet, CabinetBoot, Calendar, Fit, Upd4990a};
 
     let seed = Upd4990a::start(
         Calendar {
@@ -1226,7 +1226,6 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
     let boot = || CabinetBoot {
         fit: Fit::JAMMA,
         dips: 0xbf,
-        rtc_policy: RtcPolicy::Virgin,
         rtc: seed,
         backup: Some(vec![0x5a; 0x1_0000].into_boxed_slice()),
     };
@@ -1235,9 +1234,11 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
         System::neogeo_boot_cabinet(Board::Mvs, firmware, Some(cartridge), boot, INSTANCE).unwrap()
     };
     let board = Board::Mvs;
+    // Ten fields still cross the ~8-field watchdog period with margin on both
+    // sides while keeping the unoptimized CI run well under two minutes.
     let end = Time {
         domain: board.domain(),
-        edge: 40 * 1_536_000_000 / 10,
+        edge: 10 * board.grid().field(),
     };
     let runs = KINDS.map(|kind| {
         let mut system = build(&boot());
@@ -1937,11 +1938,22 @@ fn gba_multiboot_identity() {
 }
 
 #[test]
+fn gba_rtc_identity() {
+    use top_core::gba::gba_rtc_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_rtc_layout();
+    assert_eq!((tag, version), (*b"GBAK", 1));
+    assert_eq!(layout, 0x3239_3e07_05a6_4400);
+    file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 6));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 8));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1955,9 +1967,9 @@ fn gba_standalone_board_identity() {
             (*b"GBAV", 2),
             (*b"GBAS", 1),
             (*b"AGBP", 1),
-            (*b"GBAC", 1),
+            (*b"GBAC", 2),
             (*b"GBAF", 1),
-            (*b"GBAI", 1),
+            (*b"GBAI", 2),
             (*b"GBAR", 2)
         ]
     );
@@ -2257,13 +2269,13 @@ fn pce_arcade_identity() {
 
 #[test]
 fn pcfx_cd_target_chunk_identity() {
-    use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
+    use top_core::pcfx::{CD_BUFFER_ID as BUFFER_ID, CD_SCHEMA as SCHEMA, PcfxDriveState};
     use top_state::file;
 
-    let digest = file::layout::<DriveState>();
+    let digest = file::layout::<PcfxDriveState>();
     assert_eq!(
         (SCHEMA.tag, SCHEMA.version, digest),
-        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe)
+        (*b"CD00", 2, 0x6c78_334a_1866_d9a4)
     );
     assert_eq!((BUFFER_ID.path, BUFFER_ID.key), (SCHEMA.tag, 1));
     file::assert_locked_layout(SCHEMA.tag, SCHEMA.version, digest);
@@ -2299,7 +2311,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     for expected in [
         (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
         (*b"KING", 2, 0x6539_f832_bd5b_8a43),
-        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"CD00", 2, 0x6c78_334a_1866_d9a4),
         (*b"6261", 1, 0x6407_72e5_3ffe_bb57),
         (*b"FXVC", 1, 0x42dc_7fb4_2604_75db),
         (*b"RBOW", 1, 0x729d_200d_5427_cb48),

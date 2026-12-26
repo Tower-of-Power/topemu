@@ -128,6 +128,7 @@
 
 extern crate alloc;
 
+mod batch;
 mod blend;
 pub mod capture;
 mod combine;
@@ -148,6 +149,7 @@ mod raster;
 mod state;
 mod texel;
 
+pub use batch::{BandMemory, BatchQueue};
 pub use command::Opcode;
 pub use dp::Dp;
 pub use edge::{Line, Walker};
@@ -156,5 +158,5 @@ pub use load::TextureSource;
 pub use noise::Noise;
 pub use pipeline::{PIPELINE_CHUNK, PIPELINE_VERSION, Pipeline};
 pub use primitive::Primitive;
-pub use raster::Rasterizer;
+pub use raster::{Prepared, Rasterizer};
 pub use state::{Attributes, TILES, TMEM_BYTES, Tile, Tmem};

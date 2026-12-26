@@ -9,7 +9,7 @@ use top_core::{
     CdMedia, CdSector, CdTrack,
     tdo::{PREGAP_FRAMES, ROM_LEN, TdoController, TdoProfile},
 };
-use top_host_api::{AudioSink, Effect, EffectSink, PcmBatch};
+use top_host_api::{AudioSink, Effect, EffectSink, Parity, PcmBatch};
 
 use super::*;
 use crate::WriteAck;
@@ -206,6 +206,50 @@ fn ram_cheat_installation_validates_the_set_and_taints_the_cold_cut() {
         session.gate.check_entry(session.cut().edge),
         Err(DebugError::IntegrityRequiresColdBoot),
     );
+}
+
+#[test]
+fn claims_refuse_active_cheats_on_entry_and_while_held() {
+    let byte = Patch::RamByte {
+        address: 0x10,
+        value: 0x5a,
+    };
+    let claims = [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ];
+    for claim in claims {
+        // Active cheat refuses entry with the named IntegrityOption.
+        let mut cheated = boot(0, None, None, 1);
+        assert!(cheated.set_cheats(Patches::from_patches([byte])).ram);
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(CLAIM_CHEATS))
+        );
+        assert_eq!(cheated.gate.active_claim(), None);
+
+        // Clearing the cheat leaves the timeline tainted and no longer hits CLAIM_CHEATS.
+        assert!(cheated.set_cheats(Patches::new()).ram);
+        assert_eq!(
+            cheated.gate.check_entry(cheated.cut().edge),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        assert_eq!(
+            cheated.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL))
+        );
+
+        // Enabling a cheat while the claim is held is refused without dropping the claim.
+        let mut held = boot(0, None, None, 1);
+        held.gate.enter(claim);
+        assert_eq!(
+            held.set_cheats(Patches::from_patches([byte])),
+            Support::NONE
+        );
+        assert!(held.cheats().is_empty());
+        assert_eq!(held.gate.active_claim(), Some(claim));
+    }
 }
 
 #[test]
@@ -575,7 +619,7 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
         TDO_OPEN_FIRMWARE_CLAIM_REFUSAL
     );
 
-    // Each machine-altering option (Fast CD, ARM overclock, Fast CEL) carries its own
+    // Each machine-altering option (Fast CD, ARM overclock, Fast CEL, Play) carries its own
     // distinct refusal reason on live sessions across Hardcore/Ranked/Verify — including
     // Fast CEL at tick 0 with zero CEL draws.
     let cases = [
@@ -599,6 +643,12 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
             TDO_FAST_CEL_CLAIM_REFUSAL,
             TDO_CEL_SPEED_KEY,
             "fast",
+        ),
+        (
+            stock_cfg.with_execution(TdoExecutionProfile::Play),
+            TDO_PLAY_PROFILE_CLAIM_REFUSAL,
+            TDO_EXECUTION_KEY,
+            "play",
         ),
     ];
 
@@ -631,7 +681,7 @@ fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
         }
     }
 
-    // Turning all three options off yields no MachineAltering enhancement class.
+    // Turning all four options off yields no MachineAltering enhancement class.
     let plain = boot(0, None, None, 20);
     let plain_report = plain.integrity();
     assert!(
@@ -992,6 +1042,21 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
 }
 
 /// `HDELAY` 0 starts the picture at dot 120, left of the window.
+/// `F0` starts at 0 and changes with each field, so it is 1 in the fields with
+/// an odd index. The field with `F0` = 1
+/// holds the upper row of each pair (module header of `presentation.rs`).
+#[test]
+fn the_field_that_clio_counts_as_odd_is_the_upper_one() {
+    let mut session = boot(0, None, None, 1);
+    for index in 0..4 {
+        let _ = run(&mut session, ExecutionPhase::Retained);
+        let field = *session.retained_picture().unwrap().field.unwrap();
+        let upper = index % 2 == 1;
+        let expected = if upper { Parity::Even } else { Parity::Odd };
+        assert_eq!((field.index, field.parity), (index, expected));
+    }
+}
+
 #[test]
 fn a_picture_that_starts_early_loses_only_the_dots_left_of_the_window() {
     let mut session = TdoSession::boot(

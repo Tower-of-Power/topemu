@@ -81,6 +81,12 @@ const RIGHT_BLANK: u32 = 7;
 /// step is less than four pixels, and at most 1008 dots are not blank.
 const COLUMNS: usize = 4096;
 
+/// Pixels in a [`Plane`]: the columns of a line that shows at most one pixel
+/// for each dot, and [`MARGIN`] more on each side.
+const WIDE: usize = 1024;
+/// How far to the side the filters look.
+const MARGIN: usize = 2;
+
 /// Full coverage.
 const FULL: u8 = 7;
 
@@ -115,6 +121,29 @@ impl Scan {
             position: 0,
             repeats: 0,
             noise: 0,
+        }
+    }
+}
+
+/// A piece of a row of the frame buffer, channel by channel. The filters read
+/// up to ten pixels for each one that they make, so a line decodes its rows
+/// once and then works on these.
+#[derive(Clone, Copy)]
+struct Plane {
+    colour: [[u8; WIDE]; 3],
+    coverage: [u8; WIDE],
+}
+
+impl Plane {
+    const BLANK: Self = Self {
+        colour: [[0; WIDE]; 3],
+        coverage: [0; WIDE],
+    };
+
+    fn pixel(&self, at: usize) -> Pixel {
+        Pixel {
+            colour: [self.colour[0][at], self.colour[1][at], self.colour[2][at]],
+            coverage: self.coverage[at],
         }
     }
 }
@@ -188,21 +217,7 @@ impl<M: Dram> Source<'_, M> {
             under.wrapping_add(side),
         ]
         .map(|at| self.pixel(at));
-        for (channel, value) in pixel.colour.iter_mut().enumerate() {
-            let own = *value;
-            let (mut lowest, mut low) = (own, own);
-            let (mut highest, mut high) = (own, own);
-            for other in neighbours.iter().filter(|other| other.coverage == FULL) {
-                let other = other.colour[channel];
-                low = low.min(other.max(lowest));
-                lowest = lowest.min(other);
-                high = high.max(other.min(highest));
-                highest = highest.max(other);
-            }
-            let above = i32::from(low) + i32::from(high) - 2 * i32::from(own);
-            let missing = i32::from(FULL - pixel.coverage);
-            *value = (i32::from(own) + ((above * missing + 4) >> 3)) as u8;
-        }
+        smooth(pixel, &neighbours);
     }
 
     /// Rule 5.
@@ -229,6 +244,116 @@ impl<M: Dram> Source<'_, M> {
         }
     }
 
+    /// Decodes pixels in a row from an index on. Returns whether the memory has a fast way for all of it.
+    fn decode(&mut self, start: u32, length: usize, plane: &mut Plane) -> bool {
+        let mut halves = [(0, 0); 2 * WIDE];
+        let [red, green, blue] = &mut plane.colour;
+        let colours = red.iter_mut().zip(green).zip(blue).zip(&mut plane.coverage);
+        if self.deep() {
+            let address = self.origin.wrapping_add(start << 2) & 0x00ff_fffc;
+            let halves = &mut halves[..2 * length];
+            if !self.memory.read_halves(address, halves) {
+                return false;
+            }
+            for ((((red, green), blue), coverage), pair) in colours.zip(halves.chunks_exact(2)) {
+                [*red, *green] = pair[0].0.to_be_bytes();
+                let last;
+                [*blue, last] = pair[1].0.to_be_bytes();
+                *coverage = last >> 5;
+            }
+        } else {
+            let address = self.origin.wrapping_add(start << 1) & 0x00ff_fffe;
+            let halves = &mut halves[..length];
+            if !self.memory.read_halves(address, halves) {
+                return false;
+            }
+            for ((((red, green), blue), coverage), &mut (value, ninth)) in colours.zip(halves) {
+                *red = (value >> 8 & 0xf8) as u8;
+                *green = (value >> 3 & 0xf8) as u8;
+                *blue = (value << 2 & 0xf8) as u8;
+                *coverage = (value << 2 & 4) as u8 | ninth & 3;
+            }
+        }
+        true
+    }
+
+    /// Does what two calls of [`Source::row`] do, for `row` and the one below
+    /// it, on decoded rows. `lower` is empty if nobody needs it, and `below`
+    /// is for that row. Returns whether it could.
+    fn rows(
+        &mut self,
+        row: u32,
+        below: u32,
+        first: u32,
+        upper: &mut [Pixel],
+        lower: &mut [Pixel],
+    ) -> bool {
+        let length = upper.len() + 2 * MARGIN;
+        if length > WIDE {
+            return false;
+        }
+        let mut planes = [Plane::BLANK; 4];
+        let count = if lower.is_empty() || below == 0 { 3 } else { 4 };
+        let corner = self
+            .width
+            .wrapping_mul(row.wrapping_sub(1))
+            .wrapping_add(first)
+            .wrapping_sub(1 + MARGIN as u32);
+        for (number, plane) in (0..).zip(&mut planes[..count]) {
+            let start = corner.wrapping_add(self.width.wrapping_mul(number));
+            if !self.decode(start, length, plane) {
+                return false;
+            }
+        }
+        let [a, b, c, d] = &planes;
+        self.filter([a, b, c], false, upper);
+        if !lower.is_empty() {
+            self.filter([b, c, if below == 0 { c } else { d }], below == 0, lower);
+        }
+        true
+    }
+
+    /// Filters a decoded row between its neighbours. `last` is rule 8.
+    fn filter(&self, [above, own, under]: [&Plane; 3], last: bool, pixels: &mut [Pixel]) {
+        let length = pixels.len();
+        let mut colour = [[0; WIDE]; 3];
+        let covered = self.control & ctrl::AA_MODE > 1 << ctrl::AA_MODE_SHIFT;
+        for (channel, colour) in colour.iter_mut().enumerate() {
+            let colour = &mut colour[..length];
+            colour.copy_from_slice(&own.colour[channel][MARGIN..][..length]);
+            if self.has(ctrl::DEDITHER) {
+                let rows = [above, own, under].map(|plane| &plane.colour[channel][..]);
+                restore(rows, colour);
+            }
+        }
+        // Under rule 8 the two pixels below are the two at the sides again.
+        let side = if last { 2 } else { 1 };
+        for (column, pixel) in pixels.iter_mut().enumerate() {
+            let at = column + MARGIN;
+            let coverage = own.coverage[at];
+            if covered || coverage == FULL {
+                *pixel = Pixel {
+                    colour: [colour[0][column], colour[1][column], colour[2][column]],
+                    coverage: FULL,
+                };
+            } else {
+                *pixel = own.pixel(at);
+                let neighbours = [
+                    above.pixel(at - 1),
+                    above.pixel(at + 1),
+                    own.pixel(at - 2),
+                    own.pixel(at + 2),
+                    under.pixel(at - side),
+                    under.pixel(at + side),
+                ];
+                smooth(pixel, &neighbours);
+            }
+        }
+        if self.has(ctrl::DIVOT) {
+            divot(pixels);
+        }
+    }
+
     /// Filters the columns `first..first + pixels.len()` of a row, where
     /// column 0 is the pixel before the row.
     fn row(&mut self, row: u32, below: u32, first: u32, pixels: &mut [Pixel]) {
@@ -239,6 +364,53 @@ impl<M: Dram> Source<'_, M> {
         if self.has(ctrl::DIVOT) {
             divot(pixels);
         }
+    }
+}
+
+/// The sum of rule 4.
+fn smooth(pixel: &mut Pixel, neighbours: &[Pixel; 6]) {
+    for (channel, value) in pixel.colour.iter_mut().enumerate() {
+        let own = *value;
+        let (mut lowest, mut low) = (own, own);
+        let (mut highest, mut high) = (own, own);
+        for other in neighbours.iter().filter(|other| other.coverage == FULL) {
+            let other = other.colour[channel];
+            low = low.min(other.max(lowest));
+            lowest = lowest.min(other);
+            high = high.max(other.min(highest));
+            highest = highest.max(other);
+        }
+        let above = i32::from(low) + i32::from(high) - 2 * i32::from(own);
+        let missing = i32::from(FULL - pixel.coverage);
+        *value = (i32::from(own) + ((above * missing + 4) >> 3)) as u8;
+    }
+}
+
+/// Rule 5 for one channel of all pixels of a row. The rows have [`MARGIN`]
+/// more pixels on each side than `own`.
+fn restore(rows: [&[u8]; 3], own: &mut [u8]) {
+    let length = own.len();
+    let mut steps = [0_i8; WIDE];
+    let steps = &mut steps[..length];
+    let [above, row, under] = rows;
+    for (row, shift) in [
+        (above, 1),
+        (above, 2),
+        (above, 3),
+        (row, 1),
+        (row, 3),
+        (under, 1),
+        (under, 2),
+        (under, 3),
+    ] {
+        let others = &row[shift..][..length];
+        for ((step, own), other) in steps.iter_mut().zip(&*own).zip(others) {
+            let (own, other) = (own >> 3, other >> 3);
+            *step += i8::from(other > own) - i8::from(other < own);
+        }
+    }
+    for (own, step) in own.iter_mut().zip(steps) {
+        *own = own.wrapping_add_signed(*step);
     }
 }
 
@@ -275,6 +447,45 @@ fn mix(first: [u8; 3], second: [u8; 3], weight: u32) -> [u8; 3] {
 }
 
 impl Scan {
+    /// Conservative main-memory byte range `(start, length)` that [`Scan::line`]
+    /// will read on the current line, or `Some((0, 0))` when the line is blank.
+    /// Returns `None` if the range wraps or overflows (Q3.4, Q5).
+    #[must_use]
+    pub fn line_range(&self, vi: &Vi) -> Option<(u32, u32)> {
+        let line = vi.get(Register::VCurrent) >> 1;
+        let first = vi.active_lines >> 17 & 0x1ff;
+        let end = vi.active_lines >> 1 & 0x1ff;
+        if line < first || line >= end {
+            return Some((0, 0));
+        }
+        let control = vi.get(Register::Ctrl);
+        if control & ctrl::TYPE_16 == 0 {
+            return Some((0, 0));
+        }
+        let scale = vi.get(Register::YScale);
+        let position = if line <= first {
+            scale >> 16 & 0x3ff
+        } else {
+            self.position
+        };
+        let row = position >> 10;
+        let origin = vi.get(Register::Origin);
+        let width = vi.get(Register::Width);
+        let bpp = if control & ctrl::TYPE_32 == ctrl::TYPE_32 {
+            4u32
+        } else {
+            2
+        };
+        let row_bytes = width.checked_mul(bpp)?;
+        // Filters look one row above `upper` and one row below `lower`, plus a
+        // small horizontal margin.
+        let start = origin
+            .checked_add(row.saturating_sub(1).checked_mul(row_bytes)?)?
+            .saturating_sub(4 * bpp);
+        let span = row_bytes.checked_mul(4)?.checked_add(16 * bpp)?;
+        start.checked_add(span).map(|_| (start, span))
+    }
+
     /// Writes the colours of the line that starts now, red in bits 23..16 and
     /// blue in bits 7..0. Dots outside the active area are black.
     ///
@@ -347,12 +558,14 @@ impl Scan {
         let columns = (last - first + 1) as usize;
         let mut upper = [Pixel::default(); COLUMNS];
         let upper = &mut upper[..columns];
-        source.row(row, source.width, first, upper);
         let mut lower = [Pixel::default(); COLUMNS];
-        let lower = &mut lower[..columns];
-        if !replicate {
-            let below = if self.repeats == 1 { 0 } else { source.width };
-            source.row(row + 1, below, first, lower);
+        let lower = &mut lower[..if replicate { 0 } else { columns }];
+        let below = if self.repeats == 1 { 0 } else { source.width };
+        if !source.rows(row, below, first, upper, lower) {
+            source.row(row, source.width, first, upper);
+            if !replicate {
+                source.row(row + 1, below, first, lower);
+            }
         }
 
         for dot in shown {

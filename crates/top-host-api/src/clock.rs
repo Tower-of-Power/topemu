@@ -13,6 +13,8 @@
 //!    bench) does not call [`resolve`]. It uses the [`ClockStart`] it was given.
 //! 4. A unit that comes in while the machine runs calls [`resolve`] with its
 //!    own row and takes the seconds from the answer.
+//!    A movie carries it in the boot record of its console, as
+//!    [`ClockStart::to_boot`] writes it (ADR-0069 M1).
 //! 5. A session that started with [`ClockSource::Fixed`] saves nothing of its
 //!    clocks, so it needs no stamp.
 
@@ -20,7 +22,7 @@ use alloc::{string::String, vec::Vec};
 use core::num::NonZeroU64;
 
 use crate::{DevicePath, Time};
-pub use top_time::civil::{Civil, CivilTime};
+pub use top_time::civil::{Civil, CivilTime, ClockAct};
 
 /// One reading of the host, taken by the frontend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +83,93 @@ impl ClockStart {
             .binary_search_by(|(name, _)| name.as_str().cmp(role));
         row.ok().map(|row| self.away[row].1)
     }
+
+    /// The pairs of the boot record of a movie: [`BOOT_START`], then one
+    /// [`BOOT_AWAY`] for each row of `away`, in its order, which
+    /// [`Self::from_boot`] checks. A family adds them to its own.
+    ///
+    /// | Key | Value, big-endian |
+    /// | --- | --- |
+    /// | `clock.start` | source: `u8`, civil seconds: `u64` |
+    /// | `clock.away.<role>` | seconds: `u64` |
+    #[must_use]
+    pub fn to_boot(&self) -> Vec<(String, Vec<u8>)> {
+        let mut start = Vec::from([self.source as u8]);
+        start.extend(self.now.seconds().to_be_bytes());
+        let mut boot = Vec::from([(BOOT_START.into(), start)]);
+        boot.extend(self.away.iter().map(|(role, seconds)| {
+            let key = [BOOT_AWAY, role].concat();
+            (key, seconds.to_be_bytes().into())
+        }));
+        boot
+    }
+
+    /// Reads the pairs of [`Self::to_boot`] out of a boot record and passes
+    /// over the family's own. `None` if the console has no clock.
+    ///
+    /// # Errors
+    /// Returns the first key that this record cannot hold there: an unknown or
+    /// repeated one, one out of order, or one with a malformed value.
+    pub fn from_boot(boot: &[(String, Vec<u8>)]) -> Result<Option<Self>, BadClockKey> {
+        let mut start: Option<Self> = None;
+        for (key, value) in boot.iter().filter(|(key, _)| key.starts_with(BOOT_CLOCK)) {
+            let bad = || BadClockKey(key.clone());
+            match &mut start {
+                None if key == BOOT_START => {
+                    let (source, now) = value.split_first().ok_or_else(bad)?;
+                    let source = match source {
+                        1 => ClockSource::Host,
+                        2 => ClockSource::Fixed,
+                        3 => ClockSource::Entered,
+                        _ => return Err(bad()),
+                    };
+                    let now = <[u8; 8]>::try_from(now).ok().map(u64::from_be_bytes);
+                    start = Some(Self {
+                        source,
+                        now: now.and_then(CivilTime::new).ok_or_else(bad)?,
+                        away: Vec::new(),
+                    });
+                }
+                Some(start) => {
+                    let role = key.strip_prefix(BOOT_AWAY).ok_or_else(bad)?;
+                    let seconds = <[u8; 8]>::try_from(value.as_slice()).map_err(|_| bad())?;
+                    let sorted = start.away.last().is_none_or(|(last, _)| **last < *role);
+                    if role.is_empty() || !sorted {
+                        return Err(bad());
+                    }
+                    start.away.push((role.into(), u64::from_be_bytes(seconds)));
+                }
+                None => return Err(bad()),
+            }
+        }
+        Ok(start)
+    }
+}
+
+/// Every key of a boot record that belongs to the clock starts with this.
+const BOOT_CLOCK: &str = "clock.";
+/// The key of the source and the date of the start.
+pub const BOOT_START: &str = "clock.start";
+/// The key of the seconds that one clock was away, before its role.
+pub const BOOT_AWAY: &str = "clock.away.";
+
+/// The clock part of a boot record cannot hold this key where it stands.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BadClockKey(pub String);
+
+/// Whether a boot key or an option says how a clock starts: `clock.*`, the
+/// option row `<slug>.rtc`, its parts `<slug>.rtc_*` and the older
+/// `neogeo_rtc`.
+///
+/// The digests of a seat leave these out (ADR-0069 M2). A state holds the
+/// running clock, so it loads whatever the date of the start was. A movie still
+/// compares them one by one.
+#[must_use]
+pub fn is_start_key(key: &str) -> bool {
+    let option = key.rsplit_once('.').map(|(_, name)| name);
+    key.starts_with(BOOT_CLOCK)
+        || option.is_some_and(|name| name == "rtc" || name.starts_with("rtc_"))
+        || key == "neogeo_rtc"
 }
 
 /// One clock of a system, as its runtime family file declares it. The desktop
@@ -111,6 +200,78 @@ pub enum ClockNotice {
     HostWentBack,
     /// The save does not say when it was written. The clock keeps its value.
     NoStamp,
+}
+
+/// How one clock started. A session keeps it to tell the player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClockOrigin {
+    pub source: ClockSource,
+    /// The seconds the clock was away. `None` if no save had it.
+    pub away: Option<u64>,
+    pub notice: Option<ClockNotice>,
+}
+
+impl ClockOrigin {
+    /// The part of an answer of [`resolve`] for the clock of `role`.
+    #[must_use]
+    pub fn of(start: &ClockStart, notices: &[(String, ClockNotice)], role: &str) -> Self {
+        Self {
+            source: start.source,
+            away: start.away(role),
+            notice: notices
+                .iter()
+                .find(|(of, _)| of == role)
+                .map(|(_, notice)| *notice),
+        }
+    }
+}
+
+/// One clock of a running machine, for the player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClockReading {
+    /// The path that a [`HostEventKind::Clock`](crate::HostEventKind::Clock)
+    /// for this clock names.
+    pub path: DevicePath,
+    /// `None` if the start of the session named no clock.
+    pub origin: Option<ClockOrigin>,
+    pub value: ClockValue,
+}
+
+/// What a running clock shows. It also says what the player can do: only a
+/// [`Self::Date`] can be set to one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockValue {
+    /// `None` if the registers hold no possible date, as in a clock that no
+    /// game has set.
+    Date(Option<CivilTime>),
+    /// Seconds without a date.
+    Counter(u64),
+}
+
+impl ClockValue {
+    /// The date in the registers of a clock. `time` is the hour, the minute and
+    /// the second.
+    #[must_use]
+    pub fn date(year: u16, month: u8, day: u8, time: [u8; 3]) -> Self {
+        let [hour, minute, second] = time;
+        Self::Date(CivilTime::from_civil(&Civil {
+            year,
+            month,
+            day,
+            weekday: 0,
+            hour,
+            minute,
+            second,
+        }))
+    }
+}
+
+/// The year to show for a chip that keeps two digits and was sold before 2000:
+/// 1990 to 2089. The chip itself knows no century.
+#[must_use]
+pub const fn full_year(two_digits: u8) -> u16 {
+    let century = if two_digits < 90 { 2000 } else { 1900 };
+    century + two_digits as u16
 }
 
 /// Two saved clocks have this role.
@@ -211,7 +372,7 @@ impl ClockBase {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
+    use alloc::{borrow::ToOwned, vec};
 
     const NOW: u64 = 1_709_296_496;
     const HOST: ClockChoice = ClockChoice::Host(HostInstant {
@@ -239,6 +400,94 @@ mod tests {
             assert_eq!(start.now.civil().hour, hour);
             assert_eq!(start.away, []);
             assert_eq!(notices, []);
+        }
+    }
+
+    #[test]
+    fn a_boot_record_gives_back_the_start() {
+        let mut start = ClockStart {
+            source: ClockSource::Host,
+            now: CivilTime::new(0x0102_0304).unwrap(),
+            away: vec![
+                ("cartridge".into(), 90),
+                ("memory-unit@0.1".into(), u64::MAX),
+            ],
+        };
+        let clock = start.to_boot();
+        assert_eq!(
+            clock,
+            [
+                ("clock.start".into(), vec![1, 0, 0, 0, 0, 1, 2, 3, 4]),
+                ("clock.away.cartridge".into(), vec![0, 0, 0, 0, 0, 0, 0, 90]),
+                ("clock.away.memory-unit@0.1".into(), vec![0xff; 8]),
+            ]
+        );
+        let mut boot = vec![("seed".into(), vec![7])];
+        assert_eq!(ClockStart::from_boot(&boot), Ok(None));
+        boot.extend(clock);
+        boot.push(("straps".into(), vec![]));
+        assert_eq!(ClockStart::from_boot(&boot), Ok(Some(start.clone())));
+        for (source, number) in [(ClockSource::Fixed, 2), (ClockSource::Entered, 3)] {
+            for now in [CivilTime::MIN, CivilTime::Y2000, CivilTime::MAX] {
+                (start.source, start.now) = (source, now);
+                let boot = start.to_boot();
+                let bytes = [&[number][..], &now.seconds().to_be_bytes()].concat();
+                assert_eq!(boot[0].1, bytes);
+                assert_eq!(ClockStart::from_boot(&boot), Ok(Some(start.clone())));
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_boot_record_names_its_key() {
+        let start = |bytes: &[u8]| ("clock.start".to_owned(), bytes.to_vec());
+        let away = |role: &str, length| ([BOOT_AWAY, role].concat(), vec![0; length]);
+        let good = [1, 0, 0, 0, 0, 0, 0, 0, 0];
+        for boot in [
+            vec![start(&[])],
+            vec![start(&good[..8])],
+            vec![start(&[0; 9])],
+            vec![start(&[4, 0, 0, 0, 0, 0, 0, 0, 0])],
+            vec![start(&[0xff; 9])],
+            vec![start(&[1, 0xff, 0, 0, 0, 0, 0, 0, 0])],
+            vec![start(&[&good[..], &[0]].concat())],
+            vec![away("cartridge", 8)],
+            vec![("clock.other".into(), vec![])],
+            vec![start(&good), ("clock.".into(), vec![])],
+            vec![start(&good), away("cartridge", 9)],
+            vec![start(&good), start(&good)],
+            vec![start(&good), away("cartridge", 7)],
+            vec![start(&good), away("", 8)],
+            vec![start(&good), away("a", 8), away("a", 8)],
+            vec![start(&good), away("b", 8), away("a", 8)],
+            vec![start(&good), ("clock.other".into(), vec![])],
+        ] {
+            let last = boot.last().unwrap().0.clone();
+            assert_eq!(ClockStart::from_boot(&boot), Err(BadClockKey(last)));
+        }
+    }
+
+    #[test]
+    fn only_the_rows_of_a_start_are_start_keys() {
+        for key in [
+            "clock.start",
+            "clock.away.console",
+            "gba.rtc",
+            "ngp.rtc",
+            "ngp.rtc_seed",
+            "neogeo_rtc",
+        ] {
+            assert!(is_start_key(key), "{key}");
+        }
+        // Whether a cartridge has a clock, and rates, make another machine.
+        for key in [
+            "gba.clock",
+            "jag_clock_scale",
+            "tdo_arm_clock",
+            "seed",
+            "rtc",
+        ] {
+            assert!(!is_start_key(key), "{key}");
         }
     }
 
@@ -396,5 +645,35 @@ mod tests {
             ..at(20)
         };
         assert!(base.follow(NOW + 30, other, 8));
+    }
+
+    #[test]
+    fn an_origin_is_the_answer_for_one_role() {
+        let kept = [("a", Some(NOW - 5)), ("b", Some(NOW + 5)), ("c", None)];
+        let (start, notices) = resolve(HOST, &kept).unwrap();
+        let of = |role| {
+            let origin = ClockOrigin::of(&start, &notices, role);
+            assert_eq!(origin.source, ClockSource::Host);
+            (origin.away, origin.notice)
+        };
+        assert_eq!(of("a"), (Some(5), None));
+        assert_eq!(of("b"), (Some(0), Some(ClockNotice::HostWentBack)));
+        assert_eq!(of("c"), (Some(0), Some(ClockNotice::NoStamp)));
+        assert_eq!(of("d"), (None, None));
+    }
+
+    #[test]
+    fn registers_without_a_possible_date_show_none() {
+        assert_eq!(
+            ClockValue::date(2000, 1, 1, [0; 3]),
+            ClockValue::Date(Some(CivilTime::Y2000))
+        );
+        for (month, day, time) in [(0, 0, [0; 3]), (2, 30, [0; 3]), (1, 1, [24, 0, 0])] {
+            assert_eq!(
+                ClockValue::date(2000, month, day, time),
+                ClockValue::Date(None)
+            );
+        }
+        assert_eq!([0, 89, 90, 99].map(full_year), [2000, 2089, 1990, 1999]);
     }
 }

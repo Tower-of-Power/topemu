@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! What a declared family tells the desktop without a session (ADR-0064 §2.5).
+//! What a declared family tells a host, and how it starts (ADR-0064 §2.5).
+//!
+//! One file for each family holds its answers, its start, and what the core
+//! thread needs from its session. `crate::start` has the types of a start.
 //!
 //! The mapping page for all games reads [`FamilyRuntime::ports`], because no
 //! session is open there to ask (ADR-0065 §11, ADR-0067 K9). The page of saves
@@ -11,59 +14,75 @@
 //!    repeats a control or a key.
 //! 2. A family's tests plug in each device and call [`check_ports`], so that
 //!    the list and the session cannot drift apart.
-//! 3. A family adds its row to [`FAMILIES`] together with its file. The mapping
-//!    page then shows its declared controls.
+//! 3. A family is a file of `src/family/` with the name of its declaration in
+//!    `top-families`, and a `pub static RUNTIME: &dyn FamilyRuntime`. The build
+//!    script collects it. The mapping page then shows its declared controls.
 //! 4. A family with save media calls [`check_saves`] on its list in a test, and
 //!    [`check_unit_slots`] if units go in and out.
+//! 5. A family that answers [`FamilyRuntime::prepare`] has no launch code in a
+//!    host. The older ones here are still started by the desktop itself.
 
-use std::{collections::BTreeSet, ptr};
+use std::{collections::BTreeSet, io, ptr};
 
 use top_content::Family;
 use top_host_api::{
-    DeviceControls, DeviceKeys, DevicePath, PortSet, SaveDecl, SaveId,
+    DeviceControls, DeviceKeys, DevicePath, EnhancementClass, OptionDef, OptionValue, PortSet,
+    SaveDecl, SaveId,
+    clock::{CivilTime, ClockChoice, ClockDecl, ClockKind},
     controls::ControlSpec,
     saves::{SaveForm, SaveOwner},
 };
 
-use crate::{input::HostSource, save_names};
+use top_session::NEOGEO_FIXED_CLOCK;
 
-mod a8;
-mod channelf;
-mod coleco;
-mod gamecom;
-mod intv;
-mod n64;
-mod odyssey;
-mod psx;
-mod vb;
+use crate::{
+    config::Config,
+    input::{Binding, Declares, HostSource},
+    launch::{gb, gba},
+    ngp_desktop, save_names, snes,
+    start::{FamilyStart, Medium, StartError, StartRequest},
+};
 
-pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES};
-pub(crate) use vb::SAVES as VB_SAVES;
+include!(concat!(env!("OUT_DIR"), "/family.rs"));
 
-/// The families that answer here. The others keep the mapping page they have.
-pub static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[
-    (Family::Atari8Bit, &a8::Atari8Bit),
-    (Family::Channelf, &channelf::Channelf),
-    (Family::Coleco, &coleco::ColecoVision),
-    (Family::Gamecom, &gamecom::Gamecom),
-    (Family::Intellivision, &intv::Intellivision),
-    (Family::N64, &n64::N64),
-    (Family::Odyssey, &odyssey::Odyssey),
-    (Family::Psx, &psx::PlayStation),
-    (Family::VirtualBoy, &vb::VirtualBoy),
-];
+pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES, SLOTS as PSX_SLOTS};
+pub(crate) use virtual_boy::SAVES as VB_SAVES;
+/// The answers of a family, if it has any.
+#[must_use]
+pub fn of(family: Family) -> Option<&'static dyn FamilyRuntime> {
+    let row = FAMILIES.iter().find(|(row, _)| *row == family);
+    row.map(|(_, runtime)| *runtime)
+}
+
+/// The family's answers when it starts through [`FamilyRuntime::prepare`].
+#[must_use]
+pub fn starting(family: Family) -> Option<&'static dyn FamilyRuntime> {
+    of(family).filter(|runtime| runtime.starts())
+}
 
 pub trait FamilyRuntime: Sync {
-    /// The devices each port takes, the console's own controls included.
+    /// The devices each port takes, the console's own controls included. An
+    /// empty list is a family with a mapping page from before this trait.
     fn ports(&self) -> &'static [PortDecl];
 
+    /// Every clock that its machines can have (ADR-0069 §8). A clock that some
+    /// cartridges have as a counter and others with a date is one row with a
+    /// date. [`ClockReading`](top_host_api::clock::ClockReading) says what the
+    /// running machine has.
+    fn clocks(&self) -> &'static [ClockDecl] {
+        &[]
+    }
+
     /// Defaults that a family preserves from its earlier desktop controls.
+    /// `older` is the player's table of those controls. A device can follow its
+    /// rows until the player sets one of its own (ADR-0065 §5).
     fn control_defaults(
         &self,
         _path: DevicePath,
         _device: &DeviceControls,
         _control: &ControlSpec,
         _first_of_kind: bool,
+        _older: &[Binding],
     ) -> Option<Vec<HostSource>> {
         None
     }
@@ -73,6 +92,12 @@ pub trait FamilyRuntime: Sync {
     /// of one role has a file name of its own form, so a new row goes behind.
     fn saves(&self) -> &'static [SaveDecl] {
         &[]
+    }
+
+    /// Which physical console these settings describe, for the files of the media
+    /// that belong to the console: "swan", "eu-pal". `key` names the game.
+    fn console(&self, _config: &Config, _key: &str) -> &'static str {
+        ""
     }
 
     /// Every place that takes a unit of [`Self::saves`], such as the slot for a
@@ -85,6 +110,181 @@ pub trait FamilyRuntime: Sync {
     /// kind that has no list of files, and for contents of a wrong length.
     fn unit_files(&self, _decl: u8, _image: &[u8]) -> Option<UnitFiles> {
         None
+    }
+
+    /// Deletes a file of [`Self::unit_files`] in the image of a unit.
+    ///
+    /// # Errors
+    /// The image does not change after one.
+    fn remove_unit_file(
+        &self,
+        _decl: u8,
+        _image: &mut [u8],
+        _file: &UnitFileId,
+    ) -> Result<(), UnitFileError> {
+        Err(UnitFileError::Unsupported)
+    }
+
+    /// Copies a file into the image of another unit of the same row.
+    ///
+    /// # Errors
+    /// The image does not change after one.
+    fn copy_unit_file(
+        &self,
+        _decl: u8,
+        _from: &[u8],
+        _file: &UnitFileId,
+        _to: &mut [u8],
+    ) -> Result<(), UnitFileError> {
+        Err(UnitFileError::Unsupported)
+    }
+
+    /// Settings of the family, in English and without a page.
+    fn options(&self) -> Vec<OptionDef> {
+        Vec::new()
+    }
+
+    /// Whether the family answers [`Self::prepare`]. The rest of the list is
+    /// here for its ports, and the desktop starts it with code of its own.
+    fn starts(&self) -> bool {
+        false
+    }
+
+    /// Whether a medium can go in the place `role` of some model. It reads the
+    /// medium alone, so a host can ask before it starts anything.
+    ///
+    /// # Errors
+    /// Says what is wrong with the medium.
+    fn check_medium(&self, _role: &str, _medium: &Medium) -> Result<(), StartError> {
+        Ok(())
+    }
+
+    /// Read the settings, the firmware and the content, and check them. Starts
+    /// nothing.
+    ///
+    /// # Errors
+    /// Says what keeps the content from starting.
+    fn prepare(&self, _start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
+        Err(StartError::Start(io::ErrorKind::Unsupported.into()))
+    }
+
+    /// Some of its devices have no declaration yet, and their ports keep the
+    /// controls from before (ADR-0065 §5).
+    fn keeps_older_controls(&self) -> bool {
+        false
+    }
+}
+
+impl dyn FamilyRuntime {
+    /// How the input of its games is read.
+    #[must_use]
+    pub fn declares(&self) -> Declares {
+        if self.ports().is_empty() {
+            Declares::Nothing
+        } else if self.keeps_older_controls() {
+            Declares::Mixed
+        } else {
+            Declares::Everything
+        }
+    }
+}
+
+/// The entry of a family in [`FAMILIES`].
+#[must_use]
+pub fn runtime(family: Family) -> Option<&'static dyn FamilyRuntime> {
+    of(family)
+}
+
+/// The clocks of a family. Every caller comes through here, whether the family
+/// has its row in [`FAMILIES`] or not.
+#[must_use]
+pub fn clocks(family: Family) -> &'static [ClockDecl] {
+    if let Some(runtime) = runtime(family) {
+        return runtime.clocks();
+    }
+    CLOCKS_WITHOUT_A_ROW
+        .iter()
+        .find(|(listed, _)| *listed == family)
+        .map_or(&[], |(_, clocks)| clocks)
+}
+
+/// The date where the option "fixed" starts the clock of a family.
+#[must_use]
+pub fn fixed_clock(family: Family) -> Option<CivilTime> {
+    clocks(family).iter().find_map(|clock| match clock.kind {
+        ClockKind::Date { fixed } => Some(fixed),
+        ClockKind::Counter => None,
+    })
+}
+
+/// The option under `key` that says how the clock of a family starts, for its
+/// list of options. It acts at the next start (ADR-0069 §8).
+///
+/// # Panics
+/// Panics for a family whose clock has no date to start from.
+#[must_use]
+pub fn clock_start_option(key: &str, family: Family) -> OptionDef {
+    let fixed = fixed_clock(family).expect("a clock with a date").civil();
+    let value = |key: &str, label: String| OptionValue {
+        key: key.into(),
+        label,
+    };
+    OptionDef {
+        key: key.into(),
+        label: "Clock start time".into(),
+        description: "Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.".into(),
+        category: Some("general".into()),
+        values: vec![
+            value("host", "Host time".into()),
+            value(
+                "fixed",
+                format!("Fixed ({:04}-{:02}-{:02})", fixed.year, fixed.month, fixed.day),
+            ),
+        ],
+        default: "host".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}
+
+/// The clocks of the families that have no row in [`FAMILIES`] yet. A family
+/// leaves this table when it gets its row, and then its file answers
+/// [`FamilyRuntime::clocks`]. Nothing but clocks may be added here.
+static CLOCKS_WITHOUT_A_ROW: &[(Family, &[ClockDecl])] = &[
+    (Family::GameBoy, &[cartridge_clock(gb::FIXED_CLOCK)]),
+    (Family::GameBoyColor, &[cartridge_clock(gb::FIXED_CLOCK)]),
+    (
+        Family::GameBoyAdvance,
+        &[cartridge_clock(gba::GBA_FIXED_CLOCK)],
+    ),
+    (Family::NeoGeo, &[console_clock(NEOGEO_FIXED_CLOCK)]),
+    (
+        Family::NeoGeoPocket,
+        &[console_clock(ngp_desktop::FIXED_CLOCK)],
+    ),
+    (
+        Family::NeoGeoPocketColor,
+        &[console_clock(ngp_desktop::FIXED_CLOCK)],
+    ),
+    (Family::Snes, &[cartridge_clock(snes::FIXED_CLOCK)]),
+];
+
+const fn cartridge_clock(fixed: ClockChoice) -> ClockDecl {
+    clock("cartridge", fixed)
+}
+
+const fn console_clock(fixed: ClockChoice) -> ClockDecl {
+    clock("console", fixed)
+}
+
+const fn clock(role: &'static str, fixed: ClockChoice) -> ClockDecl {
+    let ClockChoice::Fixed(fixed) = fixed else {
+        panic!("the start of a fixed clock");
+    };
+    ClockDecl {
+        path: DevicePath::CONSOLE,
+        role,
+        kind: ClockKind::Date { fixed },
     }
 }
 
@@ -111,8 +311,30 @@ pub struct UnitFiles {
     pub free: u32,
 }
 
+/// Which file of a unit is meant. Only its family reads it. A change of the unit
+/// can make it name no file, but never another one.
+pub type UnitFileId = [u8; 32];
+
+/// Why a file of a unit is not deleted or copied. The units are as before.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnitFileError {
+    /// The kind of unit has no list of files.
+    Unsupported,
+    /// The unit does not have the file.
+    Missing,
+    /// The file or the unit is damaged.
+    Damaged,
+    /// The target has a file of this name.
+    Exists,
+    /// The target is new.
+    Unformatted,
+    /// The target does not have the room, in blocks.
+    Full { needed: u32, free: u32 },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnitFile {
+    pub id: UnitFileId,
     pub title: String,
     pub blocks: u32,
 }
@@ -129,8 +351,9 @@ pub struct PortDecl {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceDecl {
-    /// The id that [`PortSet::set_device`] takes. It is 0 on the console and
-    /// in a socket, where nothing is chosen by id.
+    /// The id that [`PortSet::set_device`] takes, or the one that
+    /// [`PortSet::socket_device`] answers for a unit in a socket. It is 0 on
+    /// the console and in a socket that answers none.
     pub id: u32,
     /// English name.
     pub label: &'static str,
@@ -306,6 +529,10 @@ fn same<T: PartialEq>(one: Option<&T>, other: Option<&T>) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "family_clock_tests.rs"]
+pub(crate) mod clock_tests;
 
 #[cfg(test)]
 mod tests {

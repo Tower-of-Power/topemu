@@ -16,6 +16,7 @@ use std::{
 use sha1::{Digest, Sha1};
 use top_cheats::gba::Program;
 use top_content::{
+    Family,
     firmware::{Folder, Slot, gba::BIOS_LEN, images},
     gba::{BoardProfile, FlashId, Overrides, SaveHardware, SaveSource, SaveStatus, catalog_record},
 };
@@ -24,13 +25,15 @@ use top_core::gba::{
     cart::RtcSeed, resolve_gba_firmware,
 };
 pub use top_core::gba::{GbaBoot, GbaEntry, GbaFirmwareSource};
-use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, resolve};
+use top_host_api::clock::{
+    CivilTime, ClockAct, ClockBase, ClockChoice, ClockOrigin, ClockReading, ClockSource, resolve,
+};
 use top_host_api::{
-    AchievementMemory, AvInfo, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError,
-    FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PortSet, Probe, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, Time,
+    AchievementMemory, AvInfo, CoreInfo, CoreSession, DebugError, DevicePath, EnhancementClass,
+    EventError, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PortSet, Probe,
+    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, Time,
 };
 pub use top_session::gba::{GbaPresentation, GbaScreen};
 use top_session::{
@@ -43,7 +46,10 @@ use top_session::{
 };
 
 use super::gb::now_unix_seconds;
-use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
+use crate::{
+    family::clock_start_option,
+    session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession},
+};
 
 mod link;
 
@@ -150,12 +156,7 @@ pub fn gba_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             "Turn on for a game with a real-time clock that Auto does not recognise.",
             &[("auto", "Auto"), ("on", "Present"), ("off", "Absent")],
         ),
-        row(
-            GBA_RTC_KEY,
-            "Clock start time",
-            "Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.",
-            &[("host", "Host time"), ("fixed", "Fixed (2000-01-01)")],
-        ),
+        clock_start_option(GBA_RTC_KEY, Family::GameBoyAdvance),
         OptionDef {
             enhancement: Some(EnhancementClass::MachineAltering),
             ..row(
@@ -436,20 +437,39 @@ fn resolve_pak(rom: Box<[u8]>, overrides: Overrides) -> io::Result<GbaGamePak> {
     })
 }
 
-/// The cold clock of one board, and the host time of the start if the session
-/// is to store a record: a board without a clock and a fixed clock keep nothing.
+/// How the clock of one board starts.
+#[derive(Clone, Copy, Default)]
+struct StartedClock {
+    cold: RtcSeed,
+    /// The host's time if the session is to store a record. A board without a
+    /// clock and a fixed clock keep nothing.
+    keep: Option<u64>,
+    /// `None` without a clock.
+    origin: Option<ClockOrigin>,
+}
+
 fn seed_clock(
     choice: ClockChoice,
     has_clock: bool,
     key: &GbaSaveKey,
     record: Option<&[u8]>,
-) -> io::Result<(RtcSeed, Option<u64>)> {
+) -> io::Result<StartedClock> {
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
     if !has_clock {
-        return Ok((RtcSeed::default(), None));
+        return Ok(StartedClock::default());
     }
     let utc = match choice {
-        ClockChoice::Fixed(date) => return Ok((RtcSeed::from_civil(date), None)),
+        ClockChoice::Fixed(date) => {
+            return Ok(StartedClock {
+                cold: RtcSeed::from_civil(date),
+                keep: None,
+                origin: Some(ClockOrigin {
+                    source: ClockSource::Fixed,
+                    away: None,
+                    notice: None,
+                }),
+            });
+        }
         ClockChoice::Host(host) => host.utc,
         ClockChoice::Entered(_) => {
             now_unix_seconds().ok_or_else(|| invalid("The host clock is before 1970.".into()))?
@@ -474,10 +494,13 @@ fn seed_clock(
         .iter()
         .map(|&(_, stamp)| (CLOCK_ROLE, Some(stamp)))
         .collect();
-    // The player is told of a notice with step 10 of ADR-0069.
-    let (start, _) =
+    let (start, notices) =
         resolve(choice, &rows).map_err(|twice| invalid(format!("Two clocks: {}.", twice.0)))?;
-    Ok((cold_clock(&start, kept.map(|(clock, _)| clock)), Some(utc)))
+    Ok(StartedClock {
+        cold: cold_clock(&start, kept.map(|(clock, _)| clock)),
+        keep: Some(utc),
+        origin: Some(ClockOrigin::of(&start, &notices, CLOCK_ROLE)),
+    })
 }
 
 /// Identify the board of an effective (patched) image.
@@ -552,9 +575,9 @@ pub struct GbaLaunchParams {
 struct ClockRecord {
     /// Counts the writes.
     id: u64,
-    /// It stays at the start: the chip takes no date from the guest, and a
-    /// session that loaded a state or rewound writes no record any more
-    /// ([`GbaSession::confirmed_save`]).
+    /// Only the player moves it, with a date: the chip takes none from the
+    /// guest, and a session that loaded a state or rewound writes no record any
+    /// more ([`GbaSession::confirmed_save`]).
     base: ClockBase,
 }
 
@@ -563,6 +586,13 @@ impl ClockRecord {
         Self {
             id: 0,
             base: ClockBase::new(utc, cut.into(), 0),
+        }
+    }
+
+    /// The player set the date at `cut` (ADR-0069 K3).
+    fn set(&mut self, cut: GbaCut) {
+        if let Some(utc) = now_unix_seconds() {
+            self.base = ClockBase::new(utc, cut.into(), 0);
         }
     }
 
@@ -577,6 +607,16 @@ impl ClockRecord {
     }
 }
 
+const fn is_clock_set(kind: &HostEventKind) -> bool {
+    matches!(
+        kind,
+        HostEventKind::Clock {
+            act: ClockAct::Set(_),
+            ..
+        }
+    )
+}
+
 /// The runtime session: the machine, its battery and its clock record.
 pub struct GbaDesktop {
     /// On the heap: a launch passes the desktop up by value through several
@@ -589,6 +629,7 @@ pub struct GbaDesktop {
     cheats: Program,
     /// `None` when nothing is stored.
     clock_record: Option<ClockRecord>,
+    clock_origin: Option<ClockOrigin>,
 }
 
 impl GbaDesktop {
@@ -617,7 +658,7 @@ impl GbaDesktop {
                     .map_err(|error| invalid(format!("Cannot use the save file {name}: {error:?}")))
             })
             .transpose()?;
-        let (clock, clock_utc) = seed_clock(params.clock, has_clock, &key, rtc)?;
+        let clock = seed_clock(params.clock, has_clock, &key, rtc)?;
         let launch = if params.log_ports {
             GbaSession::launch_with_log_ports
         } else {
@@ -633,18 +674,19 @@ impl GbaDesktop {
             Some(pak),
             GbaCartInputs {
                 save: saves.as_ref().map(|saves| saves.image().into()),
-                rtc: clock,
+                rtc: clock.cold,
             },
         )
         .map(Box::new)
         .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
-        let clock_record = clock_utc.map(|utc| ClockRecord::new(utc, session.cut()));
+        let clock_record = clock.keep.map(|utc| ClockRecord::new(utc, session.cut()));
         let mut desktop = Self {
             session,
             saves,
             queued_cheats: None,
             cheats: Program::default(),
             clock_record,
+            clock_origin: clock.origin,
         };
         desktop.session.set_presentation(params.presentation);
         desktop.session.set_guest_diagnostics(true);
@@ -678,6 +720,7 @@ impl GbaDesktop {
             queued_cheats: None,
             cheats: Program::default(),
             clock_record: None,
+            clock_origin: None,
         })
     }
 
@@ -745,7 +788,12 @@ impl CoreSession for GbaDesktop {
         if let HostEventKind::Option { key, value } = &event.kind {
             return self.apply_live_option(key, value);
         }
-        self.session.push_event(event)
+        let set = is_clock_set(&event.kind);
+        self.session.push_event(event)?;
+        if let Some(record) = self.clock_record.as_mut().filter(|_| set) {
+            record.set(self.session.cut());
+        }
+        Ok(())
     }
 
     fn run_frame<'frame>(
@@ -833,6 +881,16 @@ impl RuntimeRewind for GbaDesktop {
 }
 
 impl RuntimeSession for GbaDesktop {
+    fn clock_readings(&self) -> Vec<ClockReading> {
+        let value = self.session.clock_value();
+        let reading = value.map(|value| ClockReading {
+            path: DevicePath::CONSOLE,
+            origin: self.clock_origin,
+            value,
+        });
+        reading.into_iter().collect()
+    }
+
     fn achievement_memory(&self) -> Option<&dyn AchievementMemory> {
         Some(self.session())
     }
@@ -1293,17 +1351,19 @@ mod tests {
             .unwrap()
             .save_key();
         let start = |utc, record: Option<&[u8]>| seed_clock(host_at(utc), true, &key, record);
-        let (clock, utc) = start(START, None).unwrap();
-        let record = ClockRecord::new(utc.unwrap(), at(0));
+        let first = start(START, None).unwrap();
+        let clock = first.cold;
+        let record = ClockRecord::new(first.keep.unwrap(), at(0));
         // Ten minutes of play and two hours of pause.
         let closed = START + 600 + 7200;
         let bytes = record.encode_at(clock.advanced_by(600), at(600), closed);
-        let (next, _) = start(closed + 50, Some(&bytes)).unwrap();
-        assert_eq!(next, clock.advanced_by(600 + 7200 + 50));
+        let next = start(closed + 50, Some(&bytes)).unwrap();
+        assert_eq!(next.origin.unwrap().away, Some(7200 + 50));
+        assert_eq!(next.cold, clock.advanced_by(600 + 7200 + 50));
         // Fast-forward: the clock is ahead, and it does not go back.
         let bytes = record.encode_at(clock.advanced_by(600), at(600), START + 60);
-        let (next, _) = start(START + 60, Some(&bytes)).unwrap();
-        assert_eq!(next, clock.advanced_by(600));
+        let next = start(START + 60, Some(&bytes)).unwrap();
+        assert_eq!(next.cold, clock.advanced_by(600));
     }
 
     #[test]

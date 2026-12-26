@@ -971,7 +971,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Tdo => tdo::Slot::from_key(key).is_some(),
-        System::PcFx => pcfx_board(key).is_some(),
+        System::Pcfx => pcfx_board(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Atari7800 => [Slot::A7800NtscBios, Slot::A7800PalBios, Slot::A7800HscRom]
             .into_iter()
@@ -1020,14 +1020,10 @@ pub(crate) fn shown_page(
     system: Option<top_ui::game_list::System>,
     config: &Config,
 ) -> BiosPage {
-    let voice = crate::launch::odyssey2::voice_in_use(config);
-    let voice_slot = |key: &str| {
-        top_content::firmware::odyssey2::VOICE_SLOTS
-            .iter()
-            .any(|slot| slot.key() == key)
-    };
+    let unused = crate::family::unused_firmware(config);
     filtered(full, |key| {
-        system.is_none_or(|system| bios_row_belongs_to(system, key)) && (voice || !voice_slot(key))
+        system.is_none_or(|system| bios_row_belongs_to(system, key))
+            && !unused.iter().any(|slot| slot.key() == key)
     })
 }
 
@@ -1166,6 +1162,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::N64PifMpal => (
             "Nintendo 64 boot ROM, PAL-M",
             "Optional for most games of Brazil. Some start only with it.",
+        ),
+        Slot::DcBoot => (
+            "Dreamcast boot ROM",
+            "Needed to run Sega Dreamcast discs (2 MiB, revision 1.01d).",
         ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",

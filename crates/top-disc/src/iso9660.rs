@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Primary volume, root-file discovery and the directory tree of an ISO 9660
 //! data track (ECMA-119).
+//!
+//! The volume can be larger than its track. A `PlayStation` disc with audio
+//! tracks may declare a volume that ends at the lead-out (measured on one
+//! retail pressing: 292,635 blocks, of which 268,934 are the data track). A
+//! declared size is therefore no evidence against a volume. What counts is
+//! that each block that is read lies in the track.
 
 use alloc::{collections::BTreeSet, vec, vec::Vec};
 use core::ops::Range;
@@ -118,6 +124,7 @@ pub fn basename(name: &[u8]) -> &[u8] {
 /// Primary volume descriptor and the checked extent of its root directory.
 pub struct Volume {
     pub descriptor: Block,
+    /// Declared size. It may be larger than the track.
     blocks: u32,
     root: Extent,
 }
@@ -161,10 +168,10 @@ pub fn primary_volume<E>(track: &mut DataTrack<'_, E>) -> Result<Option<Volume>,
     }
     let (descriptor, descriptor_end) = descriptor_set(track, first)?;
     let blocks = both_u32(&descriptor[80..88])?;
-    if blocks > track.blocks || blocks <= descriptor_end || descriptor[128..132] != [0, 8, 8, 0] {
+    if blocks <= descriptor_end || descriptor[128..132] != [0, 8, 8, 0] {
         return Err(Error::Malformed);
     }
-    let root = entry(&descriptor[156..190], blocks)?;
+    let root = entry(&descriptor[156..190], blocks.min(track.blocks))?;
     if root.name != [0] || root.flags & 2 == 0 || root.extent.bytes == 0 {
         return Err(Error::Malformed);
     }

@@ -725,6 +725,48 @@ entry is open at that time.
 | **7. Code** | The two directories of §2.5; `Launch::Family`; sessions are built in `top-runtime` from ADR-0066's content; Game.com and Odyssey² move. `top-run` and the sweep run every declared family. The test-family and merge checks of §10. Needs step 1 of ADR-0066 | `launch.rs`, `headless.rs`, `shading.rs`, `load_error.rs`, `settings_ui.rs`, `library_details.rs`, `session.rs`, `game_switch.rs`, both tools | Dispatch rows, the settings-page fields, the tests of a game's key by its prefix | The launch tests of both families move unedited; both tools give the same results for the older families | Moves two files |
 | **9. Discs** | `FamilyDecl::disc`; `Own(Family)` in `DiscFamily`, `ListedDisc`, `DiscKind` and `ConsoleBoot`; probes collected from `disc/family/`. No older disc system moves (§6.3) | `disc/family.rs`, `library.rs`, `launch.rs`, `settings_key.rs`, `layout.rs`, `loading.rs`, `library_view.rs`, `game_switch.rs`, `game_list.rs`, `shell.rs`, `status.rs` | Nothing of the older systems. A declared family writes 42 places less | §6.3 | A disc family: 42 places become one field and, if it needs one, a probe |
 
+Note of 2026-12-24 on the order: step 7 goes ahead of steps 4 and 5. Until those
+are done, firmware stays on the rows of `Slot`, and `Launch::Family` keeps the
+borrowed layout.
+
+Note of 2026-12-24 on step 7: it is two pull requests. The first has the common
+start with Game.com alone: `crates/top-runtime/src/start.rs`, `family.rs` in
+both crates, and `Launch::Family`. The second moves Odyssey² and Intellivision,
+and has the tools, the build script that collects the files, and the checks 2 and
+3 of §10. Until it is on main, a family adds its row by hand, and a new entry of
+the desktop may have a `Launch` variant of its own. The code differs from §2.5 in
+these points:
+
+- `StartError::Firmware` holds every missing image at once, as Game.com lists
+  them today, and `StartError::NoSlot` is the refusal of ADR-0066 §3.3.
+- `FamilyRuntime::check_medium` looks at one medium alone, because the player
+  attaches a cartridge before anything starts.
+- `FamilyDesktop::slots` has the places of ADR-0066 §2.8. Their names are messages
+  of the catalogue, so they are in `top-app`.
+- `Medium` has `Bytes` alone, and `built_in`, `canonical` and `medium_line` are
+  left out, until a family needs them.
+
+Note of 2026-12-25 on the second pull request of step 7. The Odyssey² moved, and
+two build scripts collect `top-runtime/src/family/` and `top-app/src/family/`.
+The code differs from §2.5, and from the note above, in these points:
+
+- A family file exports a reference, `pub static RUNTIME: &dyn FamilyRuntime`, so
+  that its type stays private. `DESKTOP` is the same.
+- `FamilyDesktop::medium_line` is there now. `unused_firmware` and `achievements`
+  joined it: the BIOS page leaves out the ROMs of The Voice until a game has it,
+  and the family has achievement sets.
+- `StartFacts` has the model, the modules and the firmware in use. An image that
+  was taken by its content has no file there, and a log gives its digest.
+- `FamilyRuntime::starts` tells a family with a start here from one that only
+  lists its ports.
+- `top_runtime::tool` is what the three tools share: the family by its key, the
+  start of a cartridge with the default settings, and a frame with the digests of
+  its picture and its sound. `top-run` and `top-bench` have `--family` for it. The
+  sweep recognises the family of a file by itself.
+- The Intellivision waits for step 8 of ADR-0066, because its board can be in a
+  `.cfg` file beside the image. ColecoVision, Channel F and Virtual Boy follow in
+  pull requests of their own.
+
 Note of 2026-12-24 on step 5: its `ports` part comes with step 4a of ADR-0065.
 That is the trait `FamilyRuntime` with its first method, in
 `crates/top-runtime/src/family.rs`, and `PortDecl`: a path, a label and its
@@ -785,12 +827,16 @@ every family with a runtime file, through `FamilyStart::session()`:
 - `Composition::device_can_stop` becomes a required method, without a default
   body, so that a machine that never answered the question does not compile
   (#4072, second half). The first half is on main (#4115, 737e134c5: an
-  undeclared device stop ends the run with
-  `StateError::IncompatibleOption(UNDECLARED_FAULT)`). At 0dfe5b02b there were
-  43 implementations, 34 in library code, 24 of which gain an explicit
-  `false`; count again when the step starts. It is one pull request that
-  changes every implementation, and it runs when few branches that add a
-  composition are open.
+  undeclared `RunFault` from `run_interval` ends the run with
+  `StateError::IncompatibleOption(UNDECLARED_FAULT)`; `Execution::stop_device`
+  without a recovery mark keeps the stop at its own cut and returns
+  `RunOutcome::DeviceStopped` so machines that cannot save recovery in `Play`,
+  such as a 32X with a Pro cartridge accelerator, continue to stop cleanly). At
+  0dfe5b02b there were 43 implementations, 34 in library code, 24 of which gain
+  an explicit `false`; count again when the step starts (53 implementations, 35
+  without `device_can_stop`, at 8f726a33b). It is one pull request that changes
+  every implementation, and it runs when few branches that add a composition are
+  open.
 
 **Turns.** Steps 1 to 7 and 9 all edit files that the desktop entry of a family
 edits. Each asks the architecture guardian for the turn before its last rebase,

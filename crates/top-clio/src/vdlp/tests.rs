@@ -675,9 +675,11 @@ fn dot_runs_match_single_dots_for_every_display_control() {
 
         let mut left = geometry.dots();
         while left != 0 {
-            let count = (1 + u16::try_from(next() % 90).unwrap()).min(left);
+            // Short runs split columns and blocks, long ones span whole blocks.
+            let longest = if next() & 1 == 0 { 90 } else { 640 };
+            let count = (1 + u16::try_from(next() % longest).unwrap()).min(left);
             left -= count;
-            let mut output = [PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None); 90];
+            let mut output = [PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None); 640];
             let output = &mut output[..usize::from(count)];
             run.render_dots(output, row_pixels, |x, previous| {
                 rows[usize::from(previous)][usize::from(x)]
@@ -712,5 +714,12 @@ fn packed_thirds_match_per_channel_division() {
             let want = third(near, far) << 16 | third(near_g, far_g) << 8 | third(far, near);
             assert_eq!(got, want);
         }
+    }
+}
+
+#[test]
+fn block_thirds_are_exact_for_every_sum() {
+    for sum in 0..=3 * 255 {
+        assert_eq!(super::block::third(sum), sum / 3);
     }
 }

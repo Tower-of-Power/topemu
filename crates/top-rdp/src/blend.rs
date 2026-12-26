@@ -70,6 +70,28 @@ pub(crate) const fn divide(numerator: i32, denominator: i32) -> i32 {
     quotient
 }
 
+/// Largest numerator, and one more.
+const NUMERATORS: usize = 0x800;
+
+/// Results of [`divide`], by the denominator and then the numerator.
+#[allow(
+    long_running_const_eval,
+    reason = "it runs once, 2^15 divisions of eight steps"
+)]
+static QUOTIENTS: [[u8; NUMERATORS]; 16] = {
+    let mut table = [[0; NUMERATORS]; 16];
+    let mut denominator = 0;
+    while denominator < 16 {
+        let mut numerator = 0;
+        while numerator < NUMERATORS {
+            table[denominator][numerator] = divide(numerator as i32, denominator as i32) as u8;
+            numerator += 1;
+        }
+        denominator += 1;
+    }
+    table
+};
+
 /// One selector of the mode word.
 const fn field(modes: u64, shift: u32) -> u8 {
     (modes >> shift & 3) as u8
@@ -86,6 +108,16 @@ impl Selectors {
             m: field(modes, mode::BLEND_M2A_0_SHIFT - below),
             b: field(modes, mode::BLEND_M2B_0_SHIFT - below),
         }
+    }
+
+    /// Whether P or M reads the frame buffer colour.
+    pub(crate) const fn uses_memory_color(self) -> bool {
+        self.p == 1 || self.m == 1
+    }
+
+    /// Whether B reads the stored coverage (and the depth delta shifts).
+    pub(crate) const fn uses_memory_alpha(self) -> bool {
+        self.b == 1
     }
 
     fn color(selector: u8, inputs: &Inputs) -> [i32; 3] {
@@ -118,14 +150,16 @@ impl Selectors {
             second = second >> shifts[1] | 3;
         }
         let (p, m) = (Self::color(self.p, inputs), Self::color(self.m, inputs));
-        core::array::from_fn(|channel| {
-            let sum = p[channel] * first + m[channel] * (second + 1);
-            if divided {
-                divide(sum >> 2 & 0x7ff, (first >> 2) + (second >> 2) + 1)
-            } else {
-                sum >> 5 & 0xff
-            }
-        })
+        let sum = |channel: usize| p[channel] * first + m[channel] * (second + 1);
+        if divided {
+            // Both are below 32, so the denominator has four bits.
+            let quotients = &QUOTIENTS[(((first >> 2) + (second >> 2) + 1) & 15) as usize];
+            core::array::from_fn(|channel| {
+                i32::from(quotients[(sum(channel) >> 2) as usize % NUMERATORS])
+            })
+        } else {
+            core::array::from_fn(|channel| sum(channel) >> 5 & 0xff)
+        }
     }
 
     /// The last cycle, with rules 5 and 6.

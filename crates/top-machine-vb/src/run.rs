@@ -64,6 +64,10 @@ impl Machine {
         exec: &mut Execution<'_, X>,
         output: &mut impl Output,
     ) {
+        if !X::OBSERVED && !X::COUNTED {
+            self.advance_fast(exec.target() / CLOCK, output);
+            return;
+        }
         while self.clock() * CLOCK < exec.target() {
             let event = self.probed_step(exec, output);
             exec.count(|counters| {

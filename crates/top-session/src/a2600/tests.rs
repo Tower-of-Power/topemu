@@ -454,8 +454,8 @@ fn rewind_replays_the_same_fields_across_a_long_frame_and_a_vsync_cut() {
             pad(&mut session, at, 1 << 5).unwrap();
         }
         let f = run(&mut session);
-        history.push((f.hash, f.digests, f.cut));
-        // The field has captured itself; the worker gets those bytes.
+        history.push((f.hash, f.digests, f.cut, f.picture, f.size, f.info));
+        // The host keeps the field, and the worker gets those bytes.
         if let Ok(Some(capture)) = session.capture_rewind() {
             offered += 1;
             if let Some(result) = capture.compress() {
@@ -469,16 +469,73 @@ fn rewind_replays_the_same_fields_across_a_long_frame_and_a_vsync_cut() {
     session.rewind(4).unwrap();
     assert_eq!(session.cut(), history[4].2);
     assert_eq!(session.state_hash().unwrap(), history[4].0);
-    assert!(session.retained_picture().is_none());
+    let back = session.retained_picture().expect("picture after rewind");
+    let expected = history[4].3.as_deref().expect("field 4 picture");
+    assert!(expected.iter().any(|&b| b != 0));
+    assert_eq!(back.pixels, expected);
+    assert_eq!(Some((back.width, back.height)), history[4].4);
+    assert_eq!(back.field.copied(), history[4].5);
+    // Changing a live option while paused must not repaint from the stale grid.
+    option(&mut session, A2600_PALETTE_KEY, "pal").unwrap();
+    assert_eq!(
+        session.retained_picture().expect("still shown").pixels,
+        expected
+    );
+    option(&mut session, A2600_PALETTE_KEY, "auto").unwrap();
     for (field, want) in history.iter().enumerate().skip(5) {
         let f = run(&mut session);
-        assert_eq!((f.hash, f.digests, f.cut), *want, "field {field}");
+        assert_eq!(
+            (f.hash, f.digests, f.cut),
+            (want.0, want.1, want.2),
+            "field {field}"
+        );
     }
     // A rewind reaches a cut the ring no longer holds: refused, unchanged.
     let hash = session.state_hash().unwrap();
     assert_eq!(session.rewind(0), Err(StateError::Invalid));
     assert_eq!(session.rewind(1000), Err(StateError::Invalid));
     assert_eq!(session.state_hash().unwrap(), hash);
+}
+
+#[test]
+fn rewind_keeps_the_packed_picture_and_has_none_at_power_on() {
+    let mut session = boot(kernel(true));
+    assert!(session.enable_rewind(64 << 20));
+    run(&mut session);
+    let shown = run(&mut session);
+    let before_pixels = shown.picture.expect("field 1 picture");
+    assert!(before_pixels.iter().any(|&b| b != 0));
+    let before_slot =
+        crate::wrap_slot(0, [0; 32], "before", session.retained_picture(), &[]).unwrap();
+    let capture = session.capture_rewind().unwrap().unwrap();
+    let raw = session.rewind_storage().1;
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    let packed = session.rewind_storage().1;
+    assert!(packed < raw, "{packed} of {raw}");
+
+    run(&mut session);
+    session.rewind(1).unwrap();
+    assert_eq!(session.cut(), shown.cut);
+    let back = session.retained_picture().expect("picture after rewind");
+    assert_eq!(back.pixels, before_pixels.as_slice());
+    assert_eq!(Some((back.width, back.height)), shown.size);
+    assert_eq!(back.field.copied(), shown.info);
+    let saved_slot = crate::wrap_slot(0, [0; 32], "rewound", Some(back), &[]).unwrap();
+    let mut dir_a = top_state::file::Directory::new(128);
+    let mut dir_b = top_state::file::Directory::new(128);
+    assert_eq!(
+        crate::inspect_slot(&saved_slot, &mut dir_a)
+            .unwrap()
+            .thumbnail_rgb,
+        crate::inspect_slot(&before_slot, &mut dir_b)
+            .unwrap()
+            .thumbnail_rgb
+    );
+
+    // Power-on cut had no picture yet.
+    session.rewind(session.rewind_available()).unwrap();
+    assert_eq!(session.cut(), Time::md(0));
+    assert!(session.retained_picture().is_none());
 }
 
 #[test]
@@ -526,72 +583,9 @@ fn run_ahead_predicts_without_changing_the_timeline() {
 }
 
 #[test]
-fn a_movie_replays_deterministically() {
-    let mut recorder = boot(kernel(true));
-    run(&mut recorder);
-    recorder.begin_movie().unwrap();
-    let mut expected = Vec::new();
-    for field in 0..7 {
-        let base = recorder.cut().edge;
-        match field {
-            1 => pad(&mut recorder, base + 30_000, 1 << 4).unwrap(),
-            3 => {
-                // An event without a tick is stamped at the cut.
-                recorder
-                    .push_event(HostEvent {
-                        at: None,
-                        kind: HostEventKind::Pad {
-                            port: 0,
-                            buttons: 1 << 7,
-                        },
-                    })
-                    .unwrap();
-            }
-            4 => recorder
-                .set_device(0, u32::from(Controller::Paddles.code()))
-                .unwrap(),
-            _ => {}
-        }
-        let f = run(&mut recorder);
-        expected.push((f.hash, f.digests, f.cut));
-    }
-    let movie = recorder.finish_movie().unwrap();
-    assert_eq!(movie.frame_cut, A2600_FRAME_CUT);
-    assert_eq!(movie.events.len(), 3);
-    for lead in [None, NonZeroU8::new(2)] {
-        let mut player = boot(kernel(true));
-        player.set_run_ahead(lead);
-        movie.restore_start(&mut player).unwrap();
-        let mut cursor = 0;
-        for (field, want) in expected.iter().enumerate() {
-            movie.replay_due(&mut player, &mut cursor).unwrap();
-            let f = run(&mut player);
-            assert_eq!((f.hash, f.digests, f.cut), *want, "field {field}");
-        }
-        assert_eq!(cursor, 3);
-    }
-    // A different seed or cut convention is not this recording.
-    let other = A2600Session::new(
-        A2600Settings::new(Config {
-            seed: 1,
-            ..Config::default()
-        }),
-        kernel(true),
-        None,
-        INSTANCE,
-    );
-    let mut other = other.unwrap();
-    assert_eq!(
-        movie.restore_start(&mut other),
-        Err(StateError::Incompatible)
-    );
-}
-
-#[test]
-fn controllers_swap_live_and_record_in_the_port_movie() {
+fn controllers_swap_live_and_refuse_invalid_ports() {
     let mut session = boot(kernel(false));
     run(&mut session);
-    session.begin_port_movie().unwrap();
     let before = session.state_hash().unwrap();
     let cut = session.cut();
     assert_eq!(
@@ -625,20 +619,6 @@ fn controllers_swap_live_and_record_in_the_port_movie() {
         session.set_device(1, u32::from(Controller::SaveKey.code())),
         Err(top_host_api::ControlError::Unsupported),
         "no EEPROM slot configured"
-    );
-    let movie = session.finish_port_movie().unwrap();
-    assert_eq!(movie.events.len(), 1);
-    let mut replay = boot(kernel(false));
-    movie.restore_start(&mut replay).unwrap();
-    assert_eq!(
-        replay.replay_port_change(movie.events[0]),
-        Ok(()),
-        "the recorded cut is the restored cut"
-    );
-    run(&mut replay);
-    assert_eq!(
-        replay.device(0),
-        Some(u32::from(Controller::Paddles.code()))
     );
 }
 
@@ -1071,20 +1051,6 @@ fn a_speculative_field_keeps_the_eeprom_unconfirmed_for_the_session() {
     assert_eq!(session.confirmed_eeprom().unwrap()[0x22], 0xff);
 }
 
-#[test]
-fn a_load_ends_a_recording() {
-    let mut session = boot(kernel(false));
-    run(&mut session);
-    session.begin_movie().unwrap();
-    session.begin_port_movie().unwrap();
-    let state = bytes(&mut session, StateContext::SameInstance);
-    session
-        .load_state(StateContext::SameInstance, StateSource::Bytes(&state))
-        .unwrap();
-    assert!(session.finish_movie().is_none());
-    assert!(session.finish_port_movie().is_none());
-}
-
 fn option(session: &mut A2600Session, key: &str, value: &str) -> Result<(), EventError> {
     session.push_event(HostEvent {
         at: None,
@@ -1273,6 +1239,62 @@ fn a_sample_for_the_new_device_is_accepted_before_the_attach_has_run() {
     assert_eq!(session.device(0), Some(paddles));
 }
 
+/// The paddles of a jack take a declared sample and the older event. The
+/// session names their place at the cut, also after a state and a swap.
+#[test]
+fn the_paddles_of_a_jack_take_a_declared_sample() {
+    use top_host_api::{DeviceInput, DevicePath};
+    let path = DevicePath::port(1);
+    let send = |session: &mut A2600Session, kind| session.push_event(HostEvent { at: None, kind });
+    let sample = |axes: [i32; 2], actions| {
+        let mut input = DeviceInput {
+            actions,
+            ..DeviceInput::default()
+        };
+        input.axes[..2].copy_from_slice(&axes);
+        input
+    };
+    let device = |input| HostEventKind::Device { path, input };
+    let mut session = boot(kernel(false));
+    assert!(session.ports().controls(path).is_none());
+    assert!(send(&mut session, device(sample([1, 2], 0))).is_err());
+    let paddles = u32::from(Controller::Paddles.code());
+    session.set_device(1, paddles).unwrap();
+    assert_eq!(
+        session.ports().controls(path),
+        Some(&crate::A2600_PADDLE_PAIR)
+    );
+    let middle = sample([32_768; 2], 0);
+    assert_eq!(session.ports().device_state(path), Some(middle));
+
+    let first = sample([100, 65_535], 1 << 8);
+    send(&mut session, device(first)).unwrap();
+    assert!(send(&mut session, device(sample([-1, 0], 0))).is_err());
+    assert!(send(&mut session, device(sample([0, 65_536], 0))).is_err());
+    run(&mut session);
+    assert_eq!(session.ports().device_state(path), Some(first));
+    let ctx = StateContext::SameInstance;
+    let saved = bytes(&mut session, ctx);
+    let older = HostEventKind::AtariPaddles {
+        port: 1,
+        resistance: [7, 8],
+        fire: [true, false],
+    };
+    send(&mut session, older).unwrap();
+    run(&mut session);
+    let second = sample([7, 8], 1);
+    assert_eq!(session.ports().device_state(path), Some(second));
+    session.load_state(ctx, StateSource::Bytes(&saved)).unwrap();
+    assert_eq!(session.ports().device_state(path), Some(first));
+
+    let joystick = u32::from(Controller::Joystick.code());
+    session.set_device(1, joystick).unwrap();
+    assert!(session.ports().controls(path).is_none());
+    run(&mut session);
+    session.set_device(1, paddles).unwrap();
+    assert_eq!(session.ports().device_state(path), Some(middle));
+}
+
 fn ram_cheat(address: u32, value: u8) -> top_cheats::Patches {
     top_cheats::Patches::from_patches([top_cheats::Patch::RamByte { address, value }])
 }
@@ -1298,18 +1320,6 @@ fn ram_cheats_write_riot_ram_at_every_field_start() {
     session.set_cheats(rom);
     assert!(session.cheats().is_empty());
     assert!(session.integrity().enhancements.is_empty());
-}
-
-#[test]
-fn a_changed_cheat_set_ends_the_recordings() {
-    let mut session = boot(kernel(false));
-    session.begin_movie().unwrap();
-    session.begin_port_movie().unwrap();
-    session.set_cheats(top_cheats::Patches::new());
-    assert!(session.movie.is_some() && session.port_movie.is_some());
-    session.set_cheats(ram_cheat(0x80, 1));
-    assert!(session.finish_movie().is_none());
-    assert!(session.finish_port_movie().is_none());
 }
 
 #[test]
@@ -1518,6 +1528,22 @@ fn the_run_ahead_setter_and_the_live_option_agree_under_a_claim() {
 }
 
 #[test]
+fn verify_takes_its_input_from_the_movie_only() {
+    let mut session = boot(kernel(false));
+    let hold = session.enter_verify().unwrap();
+    assert_eq!(
+        option(&mut session, A2600_PORT_KEYS[1], "none"),
+        Err(EventError::Refused)
+    );
+    assert_eq!(option(&mut session, A2600_PALETTE_KEY, "pal"), Ok(()));
+    let input = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    crate::verify::proof::only_the_movie_reaches(&mut session, hold, &input, true);
+}
+
+#[test]
 fn gate_p_conformance_a2600() {
     for claim in [
         IntegrityClaim::Hardcore,
@@ -1613,6 +1639,7 @@ fn rewind_replays_the_same_fields_with_the_cheats_on() {
     let history: Vec<_> = (0..9)
         .map(|_| {
             let f = run(&mut session);
+            session.capture_rewind().unwrap();
             (f.hash, f.digests, f.cut)
         })
         .collect();
@@ -2254,68 +2281,20 @@ fn the_fast_load_is_machine_altering_and_a_claim_refuses_it() {
 }
 
 #[test]
-fn a_fast_load_session_replays_and_rewinds_to_the_same_hashes() {
-    let mut recorder = fast_supercharger(true);
-    recorder.begin_movie().unwrap();
-    let mut expected = Vec::new();
-    for _ in 0..4 {
-        let field = run(&mut recorder);
-        expected.push((field.hash, field.cut));
-    }
-    // The load ran: the guest marked RIOT RAM $81 after the loader cleared it.
-    assert_eq!(recorder.system.a2600_peek(0x81), 0xa5);
-    let movie = recorder.finish_movie().unwrap();
-    let mut player = fast_supercharger(true);
-    movie.restore_start(&mut player).unwrap();
-    let mut cursor = 0;
-    for (field, want) in expected.iter().enumerate() {
-        movie.replay_due(&mut player, &mut cursor).unwrap();
-        let got = run(&mut player);
-        assert_eq!((got.hash, got.cut), *want, "field {field}");
-    }
-    // A session without the option is a different machine: it never takes the
-    // recording, and it runs the real loader, which spins in the BIOS.
-    let mut stock = fast_supercharger(false);
-    assert!(movie.restore_start(&mut stock).is_err());
-    run(&mut stock);
-    assert!((0xfdc1..=0xfdc3).contains(&stock.system.a2600_registers().pc));
-}
-
-#[test]
-fn a_supercharger_session_offers_the_deck_and_records_its_keys() {
+fn a_supercharger_session_offers_the_deck() {
     assert!(boot(jam()).media().is_none());
     let mut session = supercharger();
-    {
-        let deck = session.media().unwrap();
-        assert_eq!(
-            (deck.ejected(), deck.image_count(), deck.image_index()),
-            (false, 1, 0)
-        );
-        assert_eq!(deck.set_ejected(true), Err(ControlError::Unsupported));
-        // There is no second load to cue to.
-        assert_eq!(deck.set_image_index(1), Err(ControlError::Refused));
-        let status = deck.tape().unwrap();
-        assert_eq!((status.loads, status.length, status.rate), (1, 8, 8_000));
-        assert!(!status.playing);
-    }
-    run(&mut session);
-    session.begin_movie().unwrap();
-    session.media().unwrap().tape_key(TapeKey::Play).unwrap();
-    let recorded = run(&mut session);
-    assert!(session.media().unwrap().tape().unwrap().playing);
-    let movie = session.finish_movie().unwrap();
-    assert_eq!(movie.events.len(), 1);
+    let deck = session.media().unwrap();
     assert_eq!(
-        movie.events[0].event.kind,
-        HostEventKind::AtariTape(TapeKey::Play)
+        (deck.ejected(), deck.image_count(), deck.image_index()),
+        (false, 1, 0)
     );
-    // A replay presses the key at the same tick and ends in the same state.
-    let mut player = supercharger();
-    movie.restore_start(&mut player).unwrap();
-    let mut cursor = 0;
-    movie.replay_due(&mut player, &mut cursor).unwrap();
-    let replayed = run(&mut player);
-    assert_eq!((replayed.hash, replayed.cut), (recorded.hash, recorded.cut));
+    assert_eq!(deck.set_ejected(true), Err(ControlError::Unsupported));
+    // There is no second load to cue to.
+    assert_eq!(deck.set_image_index(1), Err(ControlError::Refused));
+    let status = deck.tape().unwrap();
+    assert_eq!((status.loads, status.length, status.rate), (1, 8, 8_000));
+    assert!(!status.playing);
 }
 
 /// `testroms/a2600/beam.s` assembled with ca65, without the fill and the vectors.
@@ -2871,13 +2850,10 @@ mod edits {
     }
 
     #[test]
-    fn an_edit_ends_a_recording_and_the_cold_boot_timeline() {
+    fn an_edit_ends_the_cold_boot_timeline() {
         let mut session = boot(caller());
-        session.begin_movie().unwrap();
-        assert!(session.movie.is_some());
         run(&mut session);
         session.edit_memory(RAM, 0, &[9]).unwrap();
-        assert!(session.movie.is_none());
         assert_eq!(
             session.enter_integrity_claim(IntegrityClaim::Hardcore),
             Err(DebugError::IntegrityRequiresColdBoot)

@@ -24,7 +24,7 @@ use super::controls_model::{
     Conflict, ConflictChoice, GuidedSetup, GuidedStep, HowToUse, PeripheralChoice, PlayerCard,
     glyph_family, player_title,
 };
-use super::{SettingsEdit, focus_ring, keep_in_view};
+use super::{SettingsEdit, Vibration, VibrationEdit, focus_ring, keep_in_view, vibration::Held};
 use crate::design::{self, Tone, text};
 
 /// One port's rows, as the shell names them.
@@ -79,6 +79,8 @@ pub struct ControlsPage {
     pub players: Vec<PlayerCard>,
     /// The last capture moved a control away from another row.
     pub conflict: Option<Conflict>,
+    /// The strength of the motors, for the sections that have some.
+    pub vibration: Vec<Vibration>,
 }
 
 /// The peripherals a player card can configure besides its port's own
@@ -121,6 +123,8 @@ pub enum BindingEdit {
     SwapPlayers(usize, usize),
     /// Settle [`ControlsPage::conflict`].
     ResolveConflict(ConflictChoice),
+    /// An edit of the row at this index of [`ControlsPage::vibration`].
+    Vibration(usize, VibrationEdit),
 }
 
 /// The note while a row waits for its key or controller button.
@@ -167,6 +171,7 @@ pub(crate) struct State {
     /// Test mode: every press lights the rows it presses and none moves
     /// the focus. The shell ends it on Escape.
     testing: bool,
+    pub(super) vibration: Held,
 }
 
 impl State {

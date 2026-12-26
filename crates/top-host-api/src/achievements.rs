@@ -33,6 +33,8 @@ pub enum AchievementConsole {
     Odyssey2 = 23,
     /// Atari 2600 (`RC_CONSOLE_ATARI_2600`).
     Atari2600 = 25,
+    /// Nintendo Virtual Boy (`RC_CONSOLE_VIRTUAL_BOY`).
+    VirtualBoy = 28,
     /// Sega SG-1000 / SC-3000 (`RC_CONSOLE_SG1000`).
     Sg1000 = 33,
     /// Neo Geo CD / CDZ (`RC_CONSOLE_NEO_GEO_CD`).
@@ -92,6 +94,7 @@ mod tests {
         assert_eq!(AchievementConsole::GameGear.console_id(), 15);
         assert_eq!(AchievementConsole::Odyssey2.console_id(), 23);
         assert_eq!(AchievementConsole::Atari2600.console_id(), 25);
+        assert_eq!(AchievementConsole::VirtualBoy.console_id(), 28);
         assert_eq!(AchievementConsole::Sg1000.console_id(), 33);
         assert_eq!(AchievementConsole::NeoGeoCd.console_id(), 56);
     }

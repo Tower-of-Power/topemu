@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MPL-2.0
+### Text specific to the Sega Dreamcast.
+
+# Context: BIOS page and launch-failure text: name of the Sega Dreamcast 2 MiB boot ROM. Room: ~40 characters.
+settings-bios-slot-dc-boot = Dreamcast boot ROM
+# Context: Launch-failure reason: the Sega Dreamcast boot ROM was not found; $slot is its name, $size is a plain number and $sha1 lists the SHA-1 digests of all accepted versions, 40 characters each. Room: a paragraph.
+error-dc-firmware-missing = This disc needs the console's own boot ROM, which was not found: { $slot }, { $size } bytes, with one of these SHA-1 digests: { $sha1 }. Add it in Settings → BIOS.
+# Context: Launch-failure reason: the file chosen for the Dreamcast boot ROM cannot be used; $slot, $size and $sha1 as in error-dc-firmware-missing, $detail is a technical sentence. Room: a paragraph.
+error-dc-firmware-unusable = The file chosen for { $slot } cannot be used. It must have { $size } bytes and one of these SHA-1 digests: { $sha1 }. Choose the right one in Settings → BIOS. { $detail }
+# Context: Launch-failure reason: the console was asked to start without a disc. Room: a paragraph.
+error-dc-no-disc = The Dreamcast starts with a disc. Open a disc image.
+# Context: Launch-failure reason: a numbered set or a playlist of Dreamcast discs has a disc of another console. Room: a paragraph.
+error-dc-disc-foreign = A disc in this set belongs to another system.
+# Context: Dreamcast setting: the sales region stored in the console's flash memory. Room: ~28 characters.
+option-dc-region = Console region
+    .help = The region stored in the console's flash memory. It changes the next time the game starts.
+# Context: Dreamcast console region choice: follows the disc's IP.BIN area symbols. Room: ~28 characters.
+option-dc-region-auto = Automatic
+# Context: Dreamcast console region choice. Room: ~28 characters.
+option-dc-region-japan = Japan
+# Context: Dreamcast console region choice: the United States and Canada. Room: ~28 characters.
+option-dc-region-usa = North America
+# Context: Dreamcast console region choice: Europe, with a 50 Hz picture. Room: ~28 characters.
+option-dc-region-europe = Europe
+# Context: Dreamcast setting: the video cable wired to the console. Room: ~28 characters.
+option-dc-cable = Video cable
+    .help = The video cable wired to the console. VGA selects 480p progressive scan; some titles require composite or RGB. It changes the next time the game starts.
+# Context: Dreamcast video cable choice: standard composite video. Room: ~28 characters.
+option-dc-cable-composite = Composite
+# Context: Dreamcast video cable choice: RGB SCART video. Room: ~28 characters.
+option-dc-cable-rgb = RGB
+# Context: Dreamcast video cable choice: VGA 480p video. Room: ~28 characters.
+option-dc-cable-vga = VGA

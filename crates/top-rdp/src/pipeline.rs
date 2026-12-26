@@ -8,11 +8,13 @@
 //! The noise source moves on by the clocks that each of these returns. A
 //! machine adds the clocks between commands with [`crate::Noise::pass`].
 
+use crate::batch::{BandMemory, BatchQueue};
 use crate::command::Opcode;
 use crate::cost;
 use crate::framebuffer::Dram;
-use crate::raster::Rasterizer;
+use crate::raster::{Prepared, Rasterizer};
 use crate::state::{Attributes, Tmem};
+use top_bus::work::Workers;
 use top_state::pod_struct;
 
 /// Chunk name of [`Pipeline`] in a saved state, registered in
@@ -93,10 +95,75 @@ impl Pipeline {
         clocks + rows
     }
 
+    /// Runs one command while respecting a queued render batch: settles before
+    /// a texture load that reads queued pixels, before `SyncFull`, or when a
+    /// load stops the chip, and marks TMEM or a new primitive on `batch`.
+    pub fn begin_queued(
+        &mut self,
+        words: &[u64],
+        memory: &mut impl BandMemory,
+        batch: &mut BatchQueue,
+        workers: &dyn Workers,
+    ) -> u32 {
+        let Some(&word) = words.first() else {
+            return 0;
+        };
+        if self.rasterizer.hung {
+            return 0;
+        }
+        let opcode = Opcode::decode(word);
+        if opcode == Opcode::SyncFull
+            || self.attributes.load_stops(opcode, word)
+            || (!batch.is_empty() && self.attributes.color_image().size == 1)
+        {
+            batch.flush(&mut self.rasterizer, memory, workers);
+        } else if matches!(
+            opcode,
+            Opcode::LoadTlut | Opcode::LoadBlock | Opcode::LoadTile
+        ) {
+            if !batch.is_empty() {
+                let overlaps = self
+                    .attributes
+                    .load_range(opcode, word)
+                    .is_none_or(|(start, len)| batch.touches(start, len));
+                if overlaps {
+                    batch.flush(&mut self.rasterizer, memory, workers);
+                }
+            }
+            batch.mark_tmem_changed();
+        }
+        let clocks = self.begin(words, memory);
+        if self.rasterizer.is_active() {
+            batch.mark_new_primitive();
+        }
+        clocks
+    }
+
+    /// Draws the next line of the primitive in work, queuing it in `batch` when
+    /// eligible. Callers with a single worker slot can call [`Self::line`]
+    /// directly after flushing `batch`.
+    pub fn line_queued(
+        &mut self,
+        memory: &mut impl BandMemory,
+        prepared: &mut Prepared,
+        batch: &mut BatchQueue,
+        workers: &dyn Workers,
+    ) -> Option<u32> {
+        self.rasterizer.step_queued(
+            &self.attributes,
+            &self.tmem,
+            memory,
+            prepared,
+            batch,
+            workers,
+        )
+    }
+
     /// Draws the next line of the primitive in work and returns its cost, or
     /// `None` when there is none.
-    pub fn line(&mut self, memory: &mut impl Dram) -> Option<u32> {
-        self.rasterizer.step(&self.attributes, &self.tmem, memory)
+    pub fn line(&mut self, memory: &mut impl Dram, prepared: &mut Prepared) -> Option<u32> {
+        self.rasterizer
+            .step(&self.attributes, &self.tmem, memory, prepared)
     }
 
     /// Runs a command list. An incomplete last command is ignored.

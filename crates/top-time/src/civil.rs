@@ -29,6 +29,18 @@ pub struct Civil {
     pub second: u8,
 }
 
+/// A change of a clock while the machine runs, as the player asked for it
+/// (ADR-0069 A5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockAct {
+    /// Set the date, at the beginning of its second. The other registers stay.
+    /// A counter without a date refuses it.
+    Set(CivilTime),
+    /// Go on as if this many seconds had passed with the power off. A stopped
+    /// clock stands.
+    Advance(u64),
+}
+
 impl CivilTime {
     /// 1970-01-01 00:00:00.
     pub const MIN: Self = Self(0);

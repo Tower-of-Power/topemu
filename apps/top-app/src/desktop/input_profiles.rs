@@ -241,7 +241,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::SuperGrafx => {
                         matches!(p, Profile::PcePad | Profile::PceMultitap)
                     }
-                    System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
+                    System::Pcfx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::Jaguar | System::JaguarCd => p == Profile::JagKeypad,
                     System::Odyssey2 => p == Profile::Odyssey2Keyboard,
                     _ => false,
@@ -554,20 +554,16 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     .any(|(i, a)| row.is_none_or(|r| i == r) && a.0 == button as u16)
             };
             if let Some(game) = game {
-                let games = self.config.settings.game_bindings_mut(layout);
-                if let Some(rows) = games.get_mut(&game) {
+                if let Some(games) = self.config.settings.game_bindings_mut(layout)
+                    && let Some(rows) = games.get_mut(&game)
+                {
                     rows.retain(|r| r.port != port_id || !affected(r.button));
                     if rows.is_empty() {
                         games.remove(&game);
                     }
                 }
-            } else {
-                input::reset_layout_rows(
-                    self.config.settings.bindings_mut(layout),
-                    layout,
-                    port_id,
-                    affected,
-                );
+            } else if let Some(table) = self.config.settings.bindings_mut(layout) {
+                input::reset_layout_rows(table, layout, port_id, affected);
             }
         }
         // Actions without a shared pad row, such as the PC-FX MODE switches,

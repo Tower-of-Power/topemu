@@ -14,6 +14,7 @@ workspace = true
 top-host-api = { path = "../../crates/top-host-api" }
 top-cart = { path = "../../crates/top-cart", features = ["identify"] }
 top-core = { package = "top-systems", path = "../../crates/top-systems" }
+top-runtime = { path = "../../crates/top-runtime", default-features = false }
 top-session = { path = "../../crates/top-session" }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }

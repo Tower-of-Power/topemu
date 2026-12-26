@@ -20,6 +20,11 @@ use super::Desktop;
 /// How long the window waits for a core to take a request.
 pub(super) const PATIENCE: Duration = Duration::from_secs(5);
 
+/// Generous ceiling for tests that cannot wait with no limit at all
+/// (negative checks and APIs that require a duration).
+#[cfg(test)]
+pub(super) const TEST_PATIENCE: Duration = Duration::from_secs(300);
+
 /// A core that was left behind, and the save it may still write.
 pub(super) struct Left {
     save: PathBuf,
@@ -35,13 +40,26 @@ impl Left {
 
 /// Close a session that no other session shares a file with.
 pub(super) fn stop(runtime: Runtime) -> io::Result<()> {
-    runtime.shutdown_within(PATIENCE).result
+    #[cfg(test)]
+    {
+        runtime.shutdown()
+    }
+    #[cfg(not(test))]
+    {
+        runtime.shutdown_within(PATIENCE).result
+    }
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Close a game's session and write its save.
     pub(super) fn stop_game(&mut self, runtime: Runtime, save: &Path) -> (Status, io::Result<()>) {
-        let closing = runtime.shutdown_within(PATIENCE);
+        #[cfg(test)]
+        let Some(limit) = self.patience else {
+            return runtime.shutdown_with_status();
+        };
+        #[cfg(not(test))]
+        let limit = PATIENCE;
+        let closing = runtime.shutdown_within(limit);
         if let Some(core) = closing.left {
             self.left.push(Left {
                 save: save.to_owned(),

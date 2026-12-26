@@ -43,6 +43,13 @@ const RGBA: u8 = 0;
 pub trait Dram: TextureSource {
     /// The halfword at an even address and its two hidden bits.
     fn read_half(&mut self, address: u32) -> (u16, u8);
+    /// Reads halfwords in a row from an even address on, as so many
+    /// [`Dram::read_half`] do, if all of them are there and none of these
+    /// reads would change a state. Otherwise returns false, and what is in
+    /// `halves` has no meaning. A memory without a fast way never does it.
+    fn read_halves(&mut self, _address: u32, _halves: &mut [(u16, u8)]) -> bool {
+        false
+    }
     /// Writes a halfword at an even address with its two hidden bits.
     fn write_half(&mut self, address: u32, value: u16, hidden: u8);
     /// Writes a byte and its hidden bit.
@@ -82,6 +89,16 @@ const fn repeated(bit: u32) -> u8 {
 }
 
 impl WriteBuffer {
+    /// Clears a pending even-byte write from before a non-8-bit batch.
+    pub(crate) const fn clear_waiting(&mut self) {
+        self.waiting = 0;
+    }
+
+    /// Updates one slot of the hidden-bit history when merging bands.
+    pub(crate) const fn set_hidden(&mut self, slot: usize, hidden: u8) {
+        self.hidden[slot] = hidden;
+    }
+
     /// Starts a primitive on an 8-bit image.
     pub(crate) fn start(&mut self, image: Image) {
         self.waiting = 0;

@@ -599,7 +599,7 @@ impl Input<'_> {
             }
             Mnemonic::Cas => {
                 let swap = CompareAndSwap::from_word(self.checked_word(0xfe38)?);
-                let size = cas_size(op);
+                let size = crate::exec_atomic::cas_size(op).ok_or(DecodeError::Reserved)?;
                 sized(
                     "cas",
                     size,
@@ -620,7 +620,7 @@ impl Input<'_> {
                 let base2 = Register::from(GeneralRegister::from_word(second));
                 sized(
                     "cas2",
-                    cas_size(op),
+                    crate::exec_atomic::cas_size(op).ok_or(DecodeError::Reserved)?,
                     format_args!(
                         "d{}:d{},d{}:d{},({base1}):({base2})",
                         left.compare, right.compare, left.update, right.update
@@ -724,14 +724,6 @@ fn field_text(value: FieldValue) -> String {
 fn displacement_text(value: i32, size: Displacement) -> String {
     let suffix = if size == Displacement::Long { 'l' } else { 'w' };
     format!("{value}.{suffix}")
-}
-
-fn cas_size(op: u16) -> Size {
-    match (op >> 9) & 3 {
-        1 => Size::Byte,
-        2 => Size::Word,
-        _ => Size::Long,
-    }
 }
 
 fn quick(field: u16) -> u16 {

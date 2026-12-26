@@ -37,7 +37,7 @@ use std::{
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_rom};
 use top_runtime::{
-    Command, CommandError, Event, Reply, atomic_replace,
+    Command, CommandError, Event, Reply,
     input::{self, Control, ControlChange, InputProvider, TrackballInput},
 };
 use top_ui::shell::{
@@ -367,6 +367,7 @@ fn system_name(running: &Running) -> &'static str {
             top_ui::shell::DiscKind::Tdo => "3DO",
             top_ui::shell::DiscKind::PcFx { .. } => crate::launch::pcfx::NAME,
             top_ui::shell::DiscKind::Psx => Family::Psx.label(),
+            top_ui::shell::DiscKind::Dc => Family::Dc.label(),
             top_ui::shell::DiscKind::NeoGeoCd => "Neo Geo CD",
             top_ui::shell::DiscKind::MegaLd => "Mega LD",
             top_ui::shell::DiscKind::MegaCd => "Mega CD",
@@ -402,7 +403,8 @@ fn shared_store(running: &Running) -> Option<&'static str> {
             // The cards of a PlayStation are read at the start and not written.
             top_ui::shell::DiscKind::Tdo
             | top_ui::shell::DiscKind::Fds
-            | top_ui::shell::DiscKind::Psx => return None,
+            | top_ui::shell::DiscKind::Psx
+            | top_ui::shell::DiscKind::Dc => return None,
             top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => MEGA_CD_BRAM,
             top_ui::shell::DiscKind::NeoGeoCd => NGCD_CARD,
             top_ui::shell::DiscKind::MegaLd => MLD_BRAM,
@@ -775,7 +777,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 (Some(Pending::Save(slot)), Ok(Reply::State(bytes))) => {
                     let path = running.slot_path(slot);
                     match fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-                        .and_then(|()| atomic_replace(&path, &bytes))
+                        .and_then(|()| top_runtime::slot::write(&path, &bytes))
                         .and_then(|()| slots::Slot::read(&path))
                     {
                         Ok(image) => {
@@ -784,6 +786,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         }
                         Err(error) => Err(format!("Screen 2: {error}")),
                     }
+                }
+                (Some(Pending::KeepSave(id)), result) => {
+                    self.saves_kept(Screen::Two, id, result.is_ok());
+                    return;
                 }
                 (Some(Pending::Load(slot)), Ok(_)) => {
                     Ok(format!("Screen 2: loaded slot {}", slot.get()))
@@ -808,7 +814,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             },
             Event::SaveFailed(error) => Err(format!("Screen 2: {error}")),
             Event::SaveDetached(notice) => {
-                self.save_detached(Screen::Two, notice.detached);
+                self.save_detached(Screen::Two, notice);
                 return;
             }
             _ => return,
@@ -936,6 +942,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             | CompareCommand::RewindBoth
             | CompareCommand::LoadBoth
             | CompareCommand::SaveBoth
+            | CompareCommand::SameClock(_)
             | CompareCommand::Balance(_) => self.bench_command(command, slot)?,
             command => self.compare_screen_two(command, slot)?,
         }

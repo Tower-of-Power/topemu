@@ -467,3 +467,143 @@ fn the_living_room_changes_the_shader_and_lists_players_live() {
     );
     app.close().unwrap();
 }
+
+/// One fullscreen UI pass at an explicit clock reading.
+fn fullscreen_pass(
+    app: &mut Desktop,
+    time: f64,
+    events: Vec<top_ui::UiEvent>,
+) -> (UiFrame, top_ui::shell::ShellOutput) {
+    let input = top_ui::UiInput {
+        size: [1152, 720],
+        scale: 1.,
+        time,
+        focused: true,
+    };
+    let (mut frame, output, _) = app.layout(input, true, events);
+    frame.textures.clear();
+    (frame, output)
+}
+
+/// A pad button translated through `pad_navigation` (East becomes Escape).
+fn flow_pad_key(key: top_ui::Key) -> Vec<top_ui::UiEvent> {
+    [true, false]
+        .map(|pressed| top_ui::UiEvent::PadKey {
+            key,
+            pressed,
+            modifiers: top_ui::Modifiers::NONE,
+        })
+        .into()
+}
+
+/// Issue 235: in fullscreen the pointer hides after 2 s idle, stays visible
+/// while a menu or host dialog is open, and Escape closes a menu or stays
+/// in fullscreen over a host dialog before leaving fullscreen when clear.
+#[test]
+fn fullscreen_cursor_and_escape_respect_open_menus_and_host_dialogs() {
+    use top_ui::accesskit::Role;
+    let scratch = Scratch::new("flow-fullscreen-cursor");
+    let mut app = desktop(&scratch.0.join("config"));
+
+    let (frame, _) = fullscreen_pass(&mut app, 0.0, Vec::new());
+    assert_ne!(frame.cursor_icon, top_ui::CursorIcon::None);
+    let (idle, _) = fullscreen_pass(&mut app, 3.0, Vec::new());
+    assert_eq!(idle.cursor_icon, top_ui::CursorIcon::None);
+
+    // Open the Game menu: the pointer stays visible past 2 s, and Escape
+    // closes the menu without leaving fullscreen.
+    fullscreen_pass(&mut app, 3.1, vec![flow_click(&idle, Role::Button, "Game")]);
+    let (open, _) = fullscreen_pass(&mut app, 3.2, Vec::new());
+    assert!(flow_node(&open, Role::MenuItem, "Open game…").is_some());
+    let (still_open, _) = fullscreen_pass(&mut app, 6.0, Vec::new());
+    assert_ne!(still_open.cursor_icon, top_ui::CursorIcon::None);
+
+    let (_, output) = fullscreen_pass(&mut app, 6.1, flow_key(top_ui::Key::Escape));
+    assert!(output.commands.is_empty(), "{:?}", output.commands);
+    let (closed, _) = fullscreen_pass(&mut app, 6.2, Vec::new());
+    assert!(flow_node(&closed, Role::MenuItem, "Open game…").is_none());
+    assert_ne!(closed.cursor_icon, top_ui::CursorIcon::None);
+    let (hidden, _) = fullscreen_pass(&mut app, 9.0, Vec::new());
+    assert_eq!(hidden.cursor_icon, top_ui::CursorIcon::None);
+
+    // Host dialogs keep the pointer visible past 2 s and hold Escape.
+    app.open_jag_saves();
+    assert!(app.host_overlay_open() && app.ui_owns_input());
+    fullscreen_pass(&mut app, 9.1, Vec::new());
+    let (frame, _) = fullscreen_pass(&mut app, 12.0, Vec::new());
+    assert_ne!(frame.cursor_icon, top_ui::CursorIcon::None);
+    let (_, output) = fullscreen_pass(&mut app, 12.1, flow_key(top_ui::Key::Escape));
+    assert!(output.commands.is_empty(), "{:?}", output.commands);
+    app.jag_saves = jag_saves::Manager::default();
+
+    app.memory_cards.window.set_open(true);
+    assert!(app.host_overlay_open());
+    fullscreen_pass(&mut app, 12.2, Vec::new());
+    let (frame, _) = fullscreen_pass(&mut app, 15.0, Vec::new());
+    assert_ne!(frame.cursor_icon, top_ui::CursorIcon::None);
+    let (_, output) = fullscreen_pass(&mut app, 15.1, flow_key(top_ui::Key::Escape));
+    assert!(output.commands.is_empty(), "{:?}", output.commands);
+    app.memory_cards.window.set_open(false);
+
+    app.dialog = Some(Dialog::plain("Note", vec!["Detail.".into()]));
+    assert!(app.host_overlay_open() && app.ui_owns_input());
+    fullscreen_pass(&mut app, 15.2, Vec::new());
+    let (frame, _) = fullscreen_pass(&mut app, 18.0, Vec::new());
+    assert_ne!(frame.cursor_icon, top_ui::CursorIcon::None);
+    app.dialog = None;
+
+    // With nothing open, Escape leaves fullscreen.
+    assert!(!app.host_overlay_open());
+    fullscreen_pass(&mut app, 18.1, Vec::new());
+    let (_, output) = fullscreen_pass(&mut app, 18.2, flow_key(top_ui::Key::Escape));
+    assert_eq!(output.commands, [ShellCommand::ToggleFullscreen]);
+}
+
+/// Issue 235: without the interface already owning input, a pad reaches the
+/// fullscreen overlay with no game (and East acts as Escape) and opens the
+/// quick menu with Guide over a running game (where East resumes).
+#[test]
+fn fullscreen_pad_reaches_overlay_and_east_acts_as_escape_without_ui_owning_input() {
+    use top_ui::accesskit::Role;
+    let scratch_idle = Scratch::new("flow-fullscreen-pad-idle");
+    let mut app = desktop(&scratch_idle.0.join("config"));
+    assert!(!app.ui_owns_input());
+    assert!(app.pad_drives_ui());
+    fullscreen_pass(&mut app, 0.0, Vec::new());
+    let (frame, _) = fullscreen_pass(&mut app, 0.1, Vec::new());
+    assert!(flow_node(&frame, Role::Button, "Game").is_some());
+
+    fullscreen_pass(
+        &mut app,
+        0.2,
+        vec![flow_click(&frame, Role::Button, "Game")],
+    );
+    let (open, _) = fullscreen_pass(&mut app, 0.3, Vec::new());
+    assert!(flow_node(&open, Role::MenuItem, "Open game…").is_some());
+    let (_, output) = fullscreen_pass(&mut app, 0.4, flow_pad_key(top_ui::Key::Escape));
+    assert!(output.commands.is_empty(), "{:?}", output.commands);
+    let (closed, _) = fullscreen_pass(&mut app, 0.5, Vec::new());
+    assert!(flow_node(&closed, Role::MenuItem, "Open game…").is_none());
+    let (_, output) = fullscreen_pass(&mut app, 0.6, flow_pad_key(top_ui::Key::Escape));
+    assert_eq!(output.commands, [ShellCommand::ToggleFullscreen]);
+    drop(app);
+
+    let scratch_game = Scratch::new("flow-fullscreen-pad-game");
+    let mut app = flow_running(&scratch_game, b'F');
+    fullscreen_pass(&mut app, 1.0, Vec::new());
+    let (frame, _) = fullscreen_pass(&mut app, 1.1, Vec::new());
+    assert!(!app.ui_owns_input());
+    assert!(!app.pad_drives_ui());
+    assert!(flow_node(&frame, Role::Button, "Game").is_none());
+
+    let (_, output) = fullscreen_pass(&mut app, 1.2, flow_guide());
+    assert_eq!(output.commands, [ShellCommand::OpenQuickMenu]);
+    app.session_command(ShellCommand::OpenQuickMenu).unwrap();
+    pump(&mut app);
+    assert!(app.ui_owns_input());
+    assert!(app.pad_drives_ui());
+    fullscreen_pass(&mut app, 1.3, Vec::new());
+    let (_, output) = fullscreen_pass(&mut app, 1.4, flow_pad(top_ui::PadAction::Back));
+    assert_eq!(output.commands, [ShellCommand::CloseQuickMenu]);
+    app.close().unwrap();
+}

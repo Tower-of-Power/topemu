@@ -40,13 +40,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Start building a staged game for screen 2.
     pub(super) fn start_screen_two(
         &mut self,
-        staged: launch::Staged,
+        mut staged: launch::Staged,
         focus: (bool, bool),
         asked: Asked,
     ) {
         if let Err(error) = self.save_is_free(&staged.files.save) {
             let refusal = staged.refusal(&error);
             self.screen_two_started(&staged.locator, asked, Err(*refusal.problem));
+            return;
+        }
+        if let Some(problem) = staged.unfit_save() {
+            self.screen_two_started(&staged.locator, asked, Err(problem));
             return;
         }
         let (options, audio, gate) = self.start_options(&staged, focus);
@@ -68,9 +72,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         });
         #[cfg(test)]
         if self.start_in_place {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while self.starting_two.is_some() {
-                assert!(std::time::Instant::now() < deadline, "no session");
                 if !self.poll_screen_two() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }

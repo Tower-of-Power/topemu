@@ -639,6 +639,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-cart",
  "top-host-api",
+ "top-runtime",
  "top-session",
  "top-systems",
 ]
@@ -3242,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "top-app"
-version = "0.0.42-dev"
+version = "0.0.53-dev"
 dependencies = [
  "crc32fast",
  "embed-resource",
@@ -3538,7 +3539,9 @@ dependencies = [
  "top-ppu",
  "top-psg",
  "top-riot",
+ "top-s3511a",
  "top-scsi",
+ "top-scsi-cdrom",
  "top-sdsp",
  "top-sh7604",
  "top-sm83",
@@ -3896,6 +3899,7 @@ version = "0.1.0"
 dependencies = [
  "top-cart",
  "top-cp1610",
+ "top-sp0256",
  "top-state",
 ]
 
@@ -3920,6 +3924,7 @@ name = "top-joybus"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3948,7 +3953,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.42-dev"
+version = "0.0.53-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
@@ -4163,6 +4168,7 @@ dependencies = [
  "top-core",
  "top-cp1610",
  "top-intv",
+ "top-sp0256",
  "top-state",
  "top-stic",
  "top-time",
@@ -4547,6 +4553,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "top-gb-apu",
  "top-ngp",
+ "top-opnb",
  "top-sound-rig",
 ]
 
@@ -4562,6 +4569,7 @@ dependencies = [
 name = "top-n64"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-joybus",
  "top-rdp",
  "top-rsp",
@@ -4818,6 +4826,7 @@ dependencies = [
 name = "top-rdp"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-state",
 ]
 
@@ -4901,6 +4910,7 @@ name = "top-s3511a"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -5291,6 +5301,7 @@ dependencies = [
 name = "top-v810"
 version = "0.1.0"
 dependencies = [
+ "top-softfloat",
  "top-state",
 ]
 
@@ -5398,6 +5409,7 @@ dependencies = [
 name = "top-wswan"
 version = "0.1.0"
 dependencies = [
+ "top-s3511a",
  "top-state",
 ]
 

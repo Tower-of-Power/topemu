@@ -331,11 +331,15 @@ impl SnesSession {
             .map_or((0, 0, false), History::usage)
     }
 
-    pub(super) fn checkpoint_rewind(&mut self) {
-        let _ = self.capture_rewind();
+    /// Keep the cut at which a run starts, if no cut is kept yet.
+    pub(super) fn open_rewind(&mut self) {
+        if self.states.rewind.as_ref().is_some_and(History::is_empty) {
+            let _ = self.capture_rewind();
+        }
     }
 
-    /// Capture the current boundary cut into the rewind history.
+    /// Capture the current boundary cut into the rewind history. The host calls
+    /// this after each field that it wants there.
     ///
     /// # Errors
     /// Refuses provisional or invalid checkpoints.
@@ -348,7 +352,7 @@ impl SnesSession {
             return Ok(None);
         };
         if history.ends_at(cut) {
-            // The field captured itself. The worker still wants its bytes.
+            // The worker still wants its bytes.
             return Ok(history.latest_capture());
         }
         let picture = self.picture.store(cut).map(Arc::new);

@@ -1874,6 +1874,8 @@ fn fifo_control_diff(
 }
 
 fn emit_dma_hold<H: Hooks>(hooks: H, held: bool, at: u64) {
+    #[cfg(test)]
+    crate::x32cd::differential::dma_hold(held, at);
     if H::VDP_DMA_FIFO && hooks.wants_vdp_fifo() {
         hooks.vdp_fifo(VdpFifoEvent::BusHold {
             held,

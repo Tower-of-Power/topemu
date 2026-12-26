@@ -26,7 +26,7 @@ use top_ui::{
     shell::{
         Audience, AudioBand, AudioState, BoardReading, BoardSource, CompareModel, CompareSide,
         GameVideo, GuestCard, Notice, QuickMenuModel, RunningGame, SLOT_COUNT, SavedSlot, Shell,
-        ShellModel, ShellStatus, SpeedBand, SpeedReading, cheats, performance,
+        ShellModel, ShellStatus, SideStatus, SpeedBand, SpeedReading, cheats, performance,
     },
 };
 
@@ -510,6 +510,7 @@ fn compare_view_is_translated() {
         sides: [side("Port A"), waiting],
         locked: Some(top_ui::shell::LockedTime {
             balance: 40,
+            same_clock: Some(false),
             ..top_ui::shell::LockedTime::default()
         }),
         ..CompareModel::default()
@@ -517,6 +518,25 @@ fn compare_view_is_translated() {
     let frame = script.settled(&running(&EMPTY));
     frame.assert_shows("shell-compare-waiting");
     frame.assert_shows("shell-compare-balance-split");
+
+    // A status bar each. The second machine waits and is not heard.
+    let mut model = running(&EMPTY);
+    let quiet = SideStatus {
+        status: ShellStatus {
+            waiting: true,
+            audio: Some(AudioState {
+                band: AudioBand::OtherScreen,
+                muted: true,
+            }),
+            ..ShellStatus::default()
+        },
+        ..SideStatus::default()
+    };
+    let sides = [SideStatus::default(), quiet];
+    model.sides = Some(&sides);
+    let frame = script.settled(&model);
+    frame.assert_shows("shell-chip-audio-muted");
+    frame.assert_translated("status bars of two machines", &library);
     frame.assert_translated("compare view with locked time", &library);
 }
 

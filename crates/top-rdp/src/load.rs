@@ -169,6 +169,53 @@ fn run(
 /// The three loads return their cost in RCP clocks without that of the
 /// command word.
 impl Attributes {
+    /// Conservative main-memory byte range `(start, length)` read by a texture
+    /// load command, or `None` if it wraps or cannot be bounded simply (Q3, Q5).
+    #[must_use]
+    pub fn load_range(&self, opcode: Opcode, word: u64) -> Option<(u32, u32)> {
+        let image = self.texture_image();
+        match opcode {
+            Opcode::LoadTile => {
+                let area = crate::command::scissor(word);
+                let [s, t, last_s, last_t] =
+                    [area.xh, area.yh, area.xl, area.yl].map(|value| u32::from(value >> 2));
+                if last_s < s || last_t < t {
+                    return Some((0, 0));
+                }
+                let row_bytes = ((last_s - s + 1) << image.size).div_ceil(2);
+                let row_words = row_bytes.div_ceil(8);
+                let from = texel_address(image, s, t);
+                let last_from = texel_address(image, s, last_t);
+                let end = last_from.checked_add(row_words.checked_mul(8)?)?;
+                (end >= from).then_some((from, end - from))
+            }
+            Opcode::LoadBlock => {
+                let block = block_load(word);
+                let (s, last) = (u32::from(block.s), u32::from(block.last_s));
+                if last < s || last - s >= BLOCK_TEXELS {
+                    return Some((0, 0));
+                }
+                let bytes = ((last - s + 1) << image.size).div_ceil(2);
+                let words = bytes.div_ceil(8);
+                let from = texel_address(image, s, u32::from(block.t));
+                let len = words.checked_mul(8)?;
+                from.checked_add(len).map(|_| (from, len))
+            }
+            Opcode::LoadTlut => {
+                let area = crate::command::scissor(word);
+                let (s, last) = (u32::from(area.xh >> 2), u32::from(area.xl >> 2));
+                let entries = (last + 1).saturating_sub(s);
+                if entries == 0 {
+                    return Some((0, 0));
+                }
+                let from = texel_address(image, s, u32::from(area.yh >> 2));
+                let len = entries.checked_mul(2)?.checked_add(8)?;
+                from.checked_add(len).map(|_| (from, len))
+            }
+            _ => Some((0, 0)),
+        }
+    }
+
     /// Whether a load command stops the chip instead of loading. This is what
     /// the reference renderer does (`reference`), not a console result: see
     /// U-5143.

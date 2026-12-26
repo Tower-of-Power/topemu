@@ -382,6 +382,31 @@ impl<H: Host, P: Hooks> Board<'_, H, P> {
 }
 impl XIsland {
     #[inline]
+    pub(crate) fn sh_work_before<H: Hooks>(&self, _hooks: H) -> [u64; 2] {
+        if H::SPLIT_SH {
+            self.retirements()
+        } else {
+            [0; 2]
+        }
+    }
+
+    #[inline]
+    pub(crate) fn report_sh_work<H: Hooks>(&self, hooks: H, before: [u64; 2]) {
+        if H::SPLIT_SH {
+            let after = self.retirements();
+            for (stage, (after, before)) in [Stage::ShMaster, Stage::ShSlave]
+                .into_iter()
+                .zip(after.into_iter().zip(before))
+            {
+                let count = after.wrapping_sub(before);
+                if count != 0 {
+                    hooks.work(stage, count);
+                }
+            }
+        }
+    }
+
+    #[inline]
     pub(crate) fn offer(
         &mut self,
         map: &mut Map,
@@ -647,6 +672,7 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
         mut from: u64,
     ) {
         let hooks = exec.exec.hooks();
+        let sh_before = self.slot.island.sh_work_before(hooks);
         let _driver = hooks.scope(Stage::XDriver);
         while from < exec.target {
             let target = exec.target;
@@ -667,6 +693,13 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
             if exec.device_stop.is_some() {
                 break;
             }
+        }
+        let will_rewind = exec.device_stop.is_some()
+            && <super::S32xProfile<SCI, GRID, PEER> as crate::exec::Composition>::device_can_stop(
+                self,
+            );
+        if !will_rewind && exec.audit_error.is_none() {
+            self.slot.island.report_sh_work(hooks, sh_before);
         }
     }
 }
@@ -817,6 +850,131 @@ mod tests {
             assert_eq!(
                 system.machine.sys.slot.island.cooperative.next_md,
                 wait + period
+            );
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct SplitWork<'a>(&'a [core::cell::Cell<u64>; Stage::ALL.len()]);
+    impl Hooks for SplitWork<'_> {
+        type Guard = ();
+        const SPLIT_SH: bool = true;
+        fn scope(self, _: Stage) {}
+        fn work(self, stage: Stage, count: u64) {
+            let total = &self.0[stage as usize];
+            total.set(total.get() + count);
+        }
+    }
+
+    fn sh_loop_rom<const N: usize>() -> Box<[u8; N]> {
+        let mut rom = Box::new([0_u8; N]);
+        for (i, word) in [0x10_u32, 0x0603_f000, 0x40, 0x0603_f000]
+            .iter()
+            .enumerate()
+        {
+            rom[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        rom[0x10..0x14].copy_from_slice(&[0xaf, 0xfe, 0x00, 0x09]);
+        rom[0x40..0x44].copy_from_slice(&[0xaf, 0xfe, 0x00, 0x09]);
+        rom
+    }
+
+    fn push_write_word(program: &mut alloc::vec::Vec<u8>, addr: u32, data: u16) {
+        program.extend([0x33, 0xfc]);
+        program.extend(data.to_be_bytes());
+        program.extend(addr.to_be_bytes());
+    }
+
+    #[test]
+    fn profiled_sh_work_excludes_turns_rolled_back_by_recovery_rewind() {
+        use crate::{Play, ProfiledPlay, RunOutcome, Time};
+        use core::cell::Cell;
+
+        let mut system = System::<S32x>::load_cartridge(
+            MdBoard::EARLY_NTSC,
+            Image::from_raw(vec![0; 0x200].into()),
+            Box::default(),
+            MdOptions::default(),
+            S32xFirmware {
+                overlay: Box::new([0; 256]),
+                master: sh_loop_rom::<2048>(),
+                slave: sh_loop_rom::<1024>(),
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut main = alloc::vec::Vec::new();
+        // Release both SH-2s (ADEN=1, RES=1), delay across several lines, then
+        // trigger a VDP debug-register device stop that forces a recovery rewind.
+        push_write_word(&mut main, 0xa1_5100, 3);
+        main.extend([0x30, 0x3c, 0x01, 0x2c]); // MOVE.W #300,D0
+        main.extend([0x4e, 0x71, 0x51, 0xc8, 0xff, 0xfc]); // NOP; DBRA D0,-4
+        push_write_word(&mut main, 0xc0_0018, 0x0100);
+        push_write_word(&mut main, 0xc0_001c, 0x0001);
+        main.extend([0x60, 0xfe, 0x4e, 0x71]); // BRA .; NOP
+        system
+            .machine
+            .sys
+            .md
+            .seed_writer(&[0, 0xff, 0xff, 0xfc, 0, 0xff, 0x10, 0], &main);
+
+        let mut recovery = system.slot();
+        let mut before = system.slot();
+        let start = Time::md(10_260);
+        assert_eq!(
+            system.run_until(&mut Play, start, &mut recovery),
+            RunOutcome::Reached(start)
+        );
+        system.save(&mut before).unwrap();
+
+        let target = Time::md(20 * 10_260);
+        let sh_before = system.machine.sys.slot.island.retirements();
+        let rewound_totals = core::array::from_fn(|_| Cell::new(0));
+        let cut = match system.run_until(
+            &mut ProfiledPlay(SplitWork(&rewound_totals)),
+            target,
+            &mut recovery,
+        ) {
+            RunOutcome::DeviceStopped { cut, .. } => cut,
+            other => panic!("expected VDP device stop, got {other:?}"),
+        };
+        assert!(cut.edge > start.edge && cut.edge < target.edge);
+        let sh_after_rewind = system.machine.sys.slot.island.retirements();
+        let rewound_sh =
+            [Stage::ShMaster, Stage::ShSlave].map(|s| rewound_totals[s as usize].get());
+
+        system.load(&mut before).unwrap();
+        let clean_before = system.machine.sys.slot.island.retirements();
+        let clean_totals = core::array::from_fn(|_| Cell::new(0));
+        assert_eq!(
+            system.run_until(
+                &mut ProfiledPlay(SplitWork(&clean_totals)),
+                cut,
+                &mut recovery,
+            ),
+            RunOutcome::Reached(cut)
+        );
+        let clean_after = system.machine.sys.slot.island.retirements();
+        let clean_sh = [Stage::ShMaster, Stage::ShSlave].map(|s| clean_totals[s as usize].get());
+
+        assert!(clean_sh[0] > 0 && clean_sh[1] > 0);
+        assert_eq!(
+            clean_sh,
+            [
+                clean_after[0].wrapping_sub(clean_before[0]),
+                clean_after[1].wrapping_sub(clean_before[1]),
+            ]
+        );
+        assert_eq!(rewound_sh, clean_sh);
+        for (i, ((after, before), reported)) in sh_after_rewind
+            .into_iter()
+            .zip(sh_before)
+            .zip(rewound_sh)
+            .enumerate()
+        {
+            assert!(
+                after.wrapping_sub(before) > reported,
+                "chip {i} should have rolled back and replayed turns"
             );
         }
     }

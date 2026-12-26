@@ -33,11 +33,12 @@
 //! The PIF can stop the processor too, see [`crate::pif::Failure`]. The rest of
 //! the console goes on as with rule 4.
 
+use top_bus::work::{Serial, Workers};
 use top_joybus::{Answer, Reply, Request as JoybusRequest};
 use top_rdp::command::MAX_WORDS;
 use top_rdp::dp::{CommandBuffer, CommandSource};
-use top_rdp::{Dp, Opcode, Pipeline};
-use top_rsp::{Core, Interface, Memory, Sp, Step, Timing};
+use top_rdp::{BatchQueue, Dp, Opcode, Pipeline, Prepared};
+use top_rsp::{Core, Interface, Memory, Program, Sp, Step, Timing};
 use top_state::pod_struct;
 use top_vr4300::{Access, Bus};
 
@@ -103,6 +104,8 @@ fn write_display(display: &mut Dp, time: Time, index: u32, value: u32) {
 pub struct SignalProcessor {
     pub core: Core,
     pub timing: Timing,
+    /// Not state, see [`Program`].
+    pub program: Program,
     pub interface: Sp,
     pub data: Memory,
     pub instructions: Memory,
@@ -113,6 +116,7 @@ impl Default for SignalProcessor {
         Self {
             core: Core::default(),
             timing: Timing::default(),
+            program: Program::default(),
             interface: Sp::default(),
             data: [0; top_rsp::MEMORY_BYTES],
             instructions: [0; top_rsp::MEMORY_BYTES],
@@ -126,6 +130,10 @@ pub struct DisplayProcessor {
     pub interface: Dp,
     pub commands: CommandBuffer,
     pub pipeline: Pipeline,
+    /// Not state.
+    pub prepared: Prepared,
+    /// Not state: horizontal-band render queue, always empty at a cut (Q4).
+    pub batch: BatchQueue,
 }
 
 /// The request that stopped the processor.
@@ -195,7 +203,6 @@ pub struct Board {
 }
 
 /// What the machine plugs into the board for a run of the processor.
-#[derive(Debug)]
 pub struct ProcessorBus<'a, C> {
     pub board: &'a mut Board,
     pub cartridge: &'a mut C,
@@ -212,8 +219,24 @@ pub struct ProcessorBus<'a, C> {
     /// A request went to something other than main memory. The machine takes
     /// it: a unit may have work now.
     pub reached_device: bool,
+    /// Executor used if a processor access settles a queued display batch.
+    pub workers: &'a dyn Workers,
     /// Processor clocks of the last request.
     clocks: u32,
+}
+
+impl<C: core::fmt::Debug> core::fmt::Debug for ProcessorBus<'_, C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ProcessorBus")
+            .field("board", &self.board)
+            .field("cartridge", &self.cartridge)
+            .field("boot_rom", &self.boot_rom)
+            .field("cartridge_write", &self.cartridge_write)
+            .field("program_counter", &self.program_counter)
+            .field("reached_device", &self.reached_device)
+            .field("clocks", &self.clocks)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Registers that the signal processor core sees.
@@ -222,6 +245,8 @@ struct CoreRegisters<'a> {
     display: &'a mut Dp,
     mi: &'a mut Mi,
     time: Time,
+    /// The core wrote a register.
+    written: bool,
 }
 
 impl Interface for CoreRegisters<'_> {
@@ -234,6 +259,7 @@ impl Interface for CoreRegisters<'_> {
     }
 
     fn write(&mut self, index: u32, value: u32) {
+        self.written = true;
         if index < 8 {
             let request = self.signal.write(index, value);
             self.mi.signal(Source::Sp, request.into());
@@ -306,26 +332,65 @@ impl Board {
         self.signal.interface.status & top_rsp::sp::status::HALT == 0
     }
 
-    /// Runs one instruction of the signal processor and returns its RCP
-    /// clocks, 0 for the second one of a pair.
-    pub fn step_signal(&mut self) -> u32 {
+    /// Runs one instruction of the signal processor. Returns its RCP clocks, 0
+    /// for the second one of a pair, and whether it wrote a register or
+    /// stopped: only then can another unit have new work.
+    pub fn step_signal(&mut self) -> (u32, bool) {
         let signal = &mut self.signal;
         let mut registers = CoreRegisters {
             signal: &mut signal.interface,
             display: &mut self.display.interface,
             mi: &mut self.mi,
             time: self.time,
+            written: false,
         };
         let (step, clocks) = signal.core.step_timed(
             &mut signal.timing,
+            &mut signal.program,
             &signal.instructions,
             &mut signal.data,
             &mut registers,
         );
+        let written = registers.written;
         if step == Step::Break && signal.interface.on_break() {
             self.mi.raise(Source::Sp);
         }
-        clocks
+        (clocks, written || step == Step::Break)
+    }
+
+    /// Flushes any queued display-processor lines across `workers` (Q3).
+    pub fn settle_display(&mut self, workers: &dyn Workers) {
+        if !self.display.batch.is_empty() {
+            let display = &mut self.display;
+            display
+                .batch
+                .flush(&mut display.pipeline.rasterizer, &mut self.ram, workers);
+        }
+    }
+
+    /// Flushes the queued display batch if `[address, address + len)` overlaps
+    /// any queued colour or depth rows (Q3.1, Q3.2, Q3.4).
+    pub fn settle_display_if(&mut self, address: u32, len: u32, workers: &dyn Workers) {
+        if self.display.batch.touches(address, len) {
+            self.settle_display(workers);
+        }
+    }
+
+    /// Moves the active transfer of the signal processor, settling any
+    /// overlapping queued display lines first.
+    pub fn transfer_signal_queued(&mut self, workers: &dyn Workers) -> bool {
+        if !self.display.batch.is_empty() {
+            let transfer = self.signal.interface.active;
+            let row = transfer.row_bytes();
+            let stride = row.saturating_add(transfer.skip());
+            let span = transfer
+                .rows()
+                .saturating_sub(1)
+                .saturating_mul(stride)
+                .saturating_add(row);
+            self.settle_display_if(transfer.ram, span, workers);
+        }
+        self.transfer_signal()
     }
 
     /// Moves the active transfer of the signal processor. Returns whether
@@ -335,6 +400,53 @@ impl Board {
         signal
             .interface
             .transfer(&mut signal.data, &mut signal.instructions, &mut self.ram)
+    }
+
+    /// Fetches and begins one command of the display processor while keeping
+    /// any queued render batch consistent with command reads and texture loads.
+    pub fn step_display_queued(&mut self, workers: &dyn Workers) -> Option<(Opcode, u32)> {
+        if !self.display.batch.is_empty()
+            && self.display.interface.status & top_rdp::dp::status::XBUS == 0
+        {
+            let current = self.display.interface.current;
+            let limit = self.display.interface.limit;
+            let max_bytes = u32::try_from(MAX_WORDS * 8).unwrap_or(u32::MAX);
+            let words_left = if limit >= current {
+                (limit - current).min(max_bytes)
+            } else {
+                max_bytes
+            };
+            self.settle_display_if(current, words_left.max(8), workers);
+        }
+        let display = &mut self.display;
+        let mut source = Commands {
+            ram: &mut self.ram,
+            data: &self.signal.data,
+        };
+        let (opcode, words) = display.commands.next(&mut display.interface, &mut source)?;
+        let mut command = [0; MAX_WORDS];
+        let command = &mut command[..words.len()];
+        command.copy_from_slice(words);
+        let clocks =
+            display
+                .pipeline
+                .begin_queued(command, &mut self.ram, &mut display.batch, workers);
+        Some((opcode, clocks))
+    }
+
+    /// Draws or queues one line of the primitive in work and returns its cost
+    /// in RCP clocks, or `None` when it is finished or there is none.
+    pub fn line_display_queued(&mut self, workers: &dyn Workers) -> Option<u32> {
+        let display = &mut self.display;
+        if workers.width() <= 1 && display.batch.is_empty() {
+            return display.pipeline.line(&mut self.ram, &mut display.prepared);
+        }
+        display.pipeline.line_queued(
+            &mut self.ram,
+            &mut display.prepared,
+            &mut display.batch,
+            workers,
+        )
     }
 
     /// Fetches and begins one command of the display processor. Returns it
@@ -357,7 +469,8 @@ impl Board {
     /// Draws one line of the primitive in work and returns its cost in RCP
     /// clocks, or `None` when it is finished or there is none.
     pub fn line_display(&mut self) -> Option<u32> {
-        self.display.pipeline.line(&mut self.ram)
+        let display = &mut self.display;
+        display.pipeline.line(&mut self.ram, &mut display.prepared)
     }
 
     /// Ends the work of the serial interface, with the part that the PIF does
@@ -453,8 +566,16 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
             cartridge_write: None,
             program_counter: 0,
             reached_device: false,
+            workers: &Serial,
             clocks: 0,
         }
+    }
+
+    /// Uses `workers` if a processor access must settle queued display lines.
+    #[must_use]
+    pub const fn with_workers(mut self, workers: &'a dyn Workers) -> Self {
+        self.workers = workers;
+        self
     }
 
     /// The device of a request, or `None` when the processor stops there.
@@ -518,6 +639,8 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
     /// A read of the PIF waits until a processor write there is over.
     fn wait_for_serial(&mut self) {
         if self.board.si.activity() == Activity::Write {
+            self.board
+                .settle_display_if(self.board.si.dram_address, 64, self.workers);
             // A write asks nothing of the devices.
             self.board.finish_serial(|_, _, _| Answer::NoDevice);
         }
@@ -526,6 +649,7 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
     fn write_word(&mut self, region: Region, address: u32, word: u32) {
         match region {
             Region::RdramRegisters => {
+                self.board.settle_display(self.workers);
                 let repeated = self.board.mi.take_repeat(address).unwrap_or(0);
                 self.board.ram.write_register(address, word, repeated);
             }
@@ -543,7 +667,12 @@ impl<'a, C: CartridgeBus> ProcessorBus<'a, C> {
                 let cycles = self.board.pi.write_bus(self.cartridge, address, word);
                 self.cartridge_write = cycles.or(self.cartridge_write);
             }
-            _ => self.board.write_register(region, address, word),
+            _ => {
+                if region == Region::Ri {
+                    self.board.settle_display(self.workers);
+                }
+                self.board.write_register(region, address, word);
+            }
         }
     }
 }
@@ -559,6 +688,7 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
             return 0;
         };
         if region == Region::Rdram {
+            self.board.settle_display_if(physical, bytes, self.workers);
             let board = &mut *self.board;
             return board.ram.processor_read(&board.mi, physical, bytes);
         }
@@ -576,6 +706,14 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
             return;
         };
         if region == Region::Rdram {
+            if !self.board.display.batch.is_empty() {
+                if self.board.mi.mode & crate::mi::state::REPEAT != 0 {
+                    self.board
+                        .settle_display_if(physical & !0x7ff, 0x800, self.workers);
+                } else {
+                    self.board.settle_display_if(physical, bytes, self.workers);
+                }
+            }
             let board = &mut *self.board;
             return board
                 .ram
@@ -595,6 +733,11 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
             line.fill(0);
             return;
         }
+        self.board.settle_display_if(
+            physical,
+            u32::try_from(line.len().saturating_mul(8)).unwrap_or(u32::MAX),
+            self.workers,
+        );
         let board = &mut *self.board;
         for (address, value) in (physical..).step_by(8).zip(line) {
             *value = board.ram.processor_read(&board.mi, address, 8);
@@ -604,6 +747,18 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
     fn write_line(&mut self, physical: u32, line: &[u64]) {
         if self.select(physical, Request::LineWrite).is_none() {
             return;
+        }
+        if !self.board.display.batch.is_empty() {
+            if self.board.mi.mode & crate::mi::state::REPEAT != 0 {
+                self.board
+                    .settle_display_if(physical & !0x7ff, 0x800, self.workers);
+            } else {
+                self.board.settle_display_if(
+                    physical,
+                    u32::try_from(line.len().saturating_mul(8)).unwrap_or(u32::MAX),
+                    self.workers,
+                );
+            }
         }
         let board = &mut *self.board;
         if board.mi.mode & crate::mi::state::REPEAT != 0 {

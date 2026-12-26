@@ -43,7 +43,8 @@ pub(crate) mod a8;
 pub(crate) mod channelf;
 pub(crate) mod clock;
 pub(crate) mod coleco;
-pub(crate) mod gamecom;
+pub(crate) mod dc;
+pub(crate) mod family;
 pub(crate) mod gb;
 pub(crate) mod gba;
 pub(crate) mod intv;
@@ -59,7 +60,6 @@ pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod odyssey;
-pub(crate) mod odyssey2;
 pub(crate) mod overlay;
 pub(crate) mod pce;
 pub(crate) mod pcecd;
@@ -71,6 +71,7 @@ mod settings_key;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
+mod unfit_save;
 pub(crate) mod vb;
 pub(crate) mod xband;
 
@@ -428,6 +429,7 @@ enum Launch {
     Tdo(Box<tdo::Media>),
     Pcfx(Box<pcfx::Media>),
     Psx(Box<psx::Media>),
+    Dc(Box<dc::Media>),
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
@@ -439,9 +441,7 @@ enum Launch {
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
-    Gamecom(Box<gamecom::GamecomStart>),
     Odyssey(Box<odyssey::OdysseyStart>),
-    Odyssey2(Box<odyssey2::Odyssey2Start>),
     Intv(Box<intv::IntvStart>),
     Vb(vb::VbStart),
     Channelf(Box<channelf::ChannelfStart>),
@@ -455,6 +455,13 @@ enum Launch {
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
     Libretro(Box<libretro::LibretroLaunch>),
+    /// A family that `top_runtime::family` starts.
+    Family(Box<FamilyLaunch>),
+}
+
+struct FamilyLaunch {
+    start: Box<dyn top_runtime::start::FamilyStart>,
+    unfit: Option<unfit_save::UnfitSave>,
 }
 
 struct X32CdLaunch {
@@ -691,6 +698,7 @@ pub(crate) fn resolve(
         bytes,
         bytes.len() as u64,
         system_choice(config, key),
+        top_content::intv::declared(source, bytes.len() as u64),
     )
 }
 
@@ -776,12 +784,20 @@ pub(crate) fn own_save_files(
     family: Family,
     game: &str,
 ) -> crate::folders::GameFiles {
-    let family = family.key();
+    state_files(folders, config, &format!("{}-{game}", family.key()))
+}
+
+/// The save file and the state slots under a stem.
+fn state_files(
+    folders: &crate::folders::Folders,
+    config: &Config,
+    stem: &str,
+) -> crate::folders::GameFiles {
     let saves = folders.path(top_ui::settings::DataFolder::Saves, config);
     let states = folders.path(top_ui::settings::DataFolder::States, config);
     crate::folders::GameFiles {
-        save: saves.join(format!("{family}-{game}.sav")),
-        slots: std::array::from_fn(|i| states.join(format!("{family}-{game}.slot{}.state", i + 1))),
+        save: saves.join(format!("{stem}.sav")),
+        slots: std::array::from_fn(|i| states.join(format!("{stem}.slot{}.state", i + 1))),
         notice: None,
     }
 }
@@ -1105,7 +1121,7 @@ pub(crate) fn stage_disc(
             })
             .and_then(|probe| match probe.evidence.identification {
                 DiscIdentification::Identified(
-                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation),
+                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation | DiscFamily::Dreamcast),
                 ) => Some((probe, family)),
                 _ => None,
             });
@@ -1143,33 +1159,20 @@ pub(crate) fn stage_disc(
         &ngcd::stream_options(folders, config),
     )
     .map_err(|error| refuse(error.to_string()))?;
+    // An explicit Mega CD for a disc of another system (ADR-0064 §6.3, rule 5).
     if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+        && let DiscIdentification::Identified(
+            family @ (DiscFamily::NeoGeoCd
+            | DiscFamily::Tdo
+            | DiscFamily::PcFx
+            | DiscFamily::PlayStation
+            | DiscFamily::Dreamcast),
+        ) = probe.evidence.identification
     {
-        return Err(refuse(
-            "This disc identifies as Neo Geo CD. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::Tdo)
-    {
-        return Err(refuse(
-            "This disc identifies as 3DO. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
-    {
-        return Err(refuse(
-            "This disc identifies as PC-FX. Open it again to choose its system.".into(),
-        ));
-    }
-    if retry_mega_cd
-        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PlayStation)
-    {
-        return Err(refuse(
-            "This disc identifies as PlayStation. Open it again to choose its system.".into(),
-        ));
+        let name = family.label();
+        return Err(refuse(format!(
+            "This is a {name} disc, not a Mega CD disc. Open it again to start it as {name}."
+        )));
     }
     let explicit_sega = retry_mega_cd
         && match probe.evidence.identification {
@@ -1177,7 +1180,8 @@ pub(crate) fn stage_disc(
                 DiscFamily::PceCd
                 | DiscFamily::JaguarCd
                 | DiscFamily::PcFx
-                | DiscFamily::PlayStation,
+                | DiscFamily::PlayStation
+                | DiscFamily::Dreamcast,
             ) => false,
             DiscIdentification::Identified(family) if family.is_import_only() => false,
             DiscIdentification::Ambiguous { candidates }
@@ -1185,6 +1189,7 @@ pub(crate) fn stage_disc(
                     || candidates.contains(DiscFamily::JaguarCd)
                     || candidates.contains(DiscFamily::PcFx)
                     || candidates.contains(DiscFamily::PlayStation)
+                    || candidates.contains(DiscFamily::Dreamcast)
                     || candidates.iter().any(DiscFamily::is_import_only) =>
             {
                 candidates.contains(DiscFamily::Sega)
@@ -1318,9 +1323,10 @@ pub(crate) fn stage_selected_disc(
         top_content::DiscFamily::PlayStation => {
             psx::stage(config, folders, source, imported, trace)
         }
-        top_content::DiscFamily::Cdi
-        | top_content::DiscFamily::Saturn
-        | top_content::DiscFamily::Dreamcast => unreachable!("import-only family refused above"),
+        top_content::DiscFamily::Dreamcast => dc::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::Cdi | top_content::DiscFamily::Saturn => {
+            unreachable!("import-only family refused above")
+        }
     }
 }
 
@@ -1565,6 +1571,11 @@ fn stage_sega_disc_set(
         stage_disc_boot(config, folders, source, imported, initial, region, trace)
             .map_err(refuse)?
     };
+    staged.board.source = if crate::disc_target::is_chosen(&targets, config) {
+        BoardSource::Explicit
+    } else {
+        BoardSource::Detected
+    };
     staged.disc_targets = targets;
     Ok(staged)
 }
@@ -1734,6 +1745,7 @@ pub(crate) fn stage_pce_patched(
         &bytes,
         bytes.len() as u64,
         Some(family.key()),
+        None,
     )
     .map_err(|error| {
         Refusal::new(
@@ -1931,9 +1943,6 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Jaguar {
         return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
-    if resolution.family == Family::Gamecom {
-        return gamecom::stage(config, folders, source, key, bytes, resolution);
-    }
     if resolution.family == Family::Intellivision {
         return intv::stage(config, folders, source, key, bytes, resolution);
     }
@@ -1949,8 +1958,8 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
-    if resolution.family == Family::Odyssey2 {
-        return odyssey2::stage(config, folders, source, key, bytes, resolution);
+    if let Some(runtime) = top_runtime::family::starting(resolution.family) {
+        return family::stage(config, folders, source, key, bytes, resolution, runtime);
     }
     if resolution.family.is_pc_engine() {
         return pce::stage(config, folders, source, key, bytes, resolution, None);
@@ -2580,6 +2589,7 @@ impl Staged {
             Launch::Tdo(media) => return media.diagnostic_media(),
             Launch::Pcfx(media) => return media.diagnostic_media(),
             Launch::Psx(media) => return media.diagnostic_media(),
+            Launch::Dc(media) => return media.diagnostic_media(),
             Launch::Jag(jaguar) => {
                 use top_runtime::launch::jag::ExecutionProfile;
 
@@ -2588,6 +2598,7 @@ impl Staged {
                     ExecutionProfile::Exact => "Exact",
                     ExecutionProfile::Play => "Play",
                 });
+                info.firmware.extend(jaguar.diagnostic_firmware());
             }
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
@@ -2612,9 +2623,17 @@ impl Staged {
                 info.firmware.extend(gb.diagnostic_firmwares());
             }
             Launch::Gba(gba) => info.firmware.push(gba.diagnostic_firmware()),
-            Launch::Gamecom(start) => {
-                info.region = Some(start.model_label().into());
-                info.firmware.extend(start.diagnostic_firmware());
+            Launch::Family(launch) => {
+                let facts = launch.start.facts();
+                info.region = facts.model.map(str::to_owned);
+                let files = facts.firmware.into_iter();
+                info.firmware.extend(files.map(|(image, path)| {
+                    let name = crate::bios::slot_label(image.slot).0;
+                    match path {
+                        Some(path) => Firmware::File(name, path),
+                        None => Firmware::Known(name.into(), format!("SHA-1 {}", image.sha1)),
+                    }
+                }));
             }
             Launch::Intv(start) => {
                 info.region = Some(start.model_label().into());
@@ -2630,10 +2649,6 @@ impl Staged {
                 info.firmware.push(lynx.diagnostic_firmware());
             }
             Launch::Odyssey(start) => info.region = Some(start.board_label().into()),
-            Launch::Odyssey2(start) => {
-                info.region = Some(start.model_name().into());
-                info.firmware.extend(start.diagnostic_firmware());
-            }
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
             // One model for every country, and no firmware.
             Launch::Vb(_) => {}
@@ -2700,6 +2715,13 @@ impl Staged {
     pub(crate) fn psx_titles(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::Psx(media) => Some(&media.titles),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn dc_titles(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::Dc(media) => Some(&media.titles),
             _ => None,
         }
     }
@@ -2960,6 +2982,11 @@ impl Staged {
         }
     }
 
+    /// The TopEmu boot ROM starts a Jaguar image that no ROM at hand can.
+    pub(crate) fn jag_boot_fallback(&self) -> bool {
+        matches!(&self.launch, Launch::Jag(start) if start.boot_fallback())
+    }
+
     pub(crate) fn a5200_bios_fallback(&self) -> bool {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
     }
@@ -2971,14 +2998,8 @@ impl Staged {
         }
     }
 
-    /// The Atari 5200 jacks and how the host drives them, for the input
-    /// sampler of this start.
-    pub(crate) fn a5200_jacks(
-        &self,
-    ) -> Option<(
-        [top_host_api::a5200::Profile; top_runtime::input::A5200_JACKS],
-        [top_runtime::input::A5200Stick; top_runtime::input::A5200_JACKS],
-    )> {
+    /// The controllers in the Atari 5200 jacks of this start.
+    pub(crate) fn a5200_jacks(&self) -> Option<[top_host_api::a5200::Profile; a5200::JACKS]> {
         match &self.launch {
             Launch::A5200(start) => Some(start.jacks()),
             _ => None,
@@ -3068,12 +3089,15 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
-            Launch::Odyssey2(_) => Some(AchievementMedia::Cartridge {
-                console: AchievementConsole::Odyssey2,
-                bytes: &self.bytes,
-                path_hint,
-                is_patched,
-            }),
+            Launch::Family(_) => {
+                let console = crate::family::of(self.family).achievements()?;
+                Some(AchievementMedia::Cartridge {
+                    console,
+                    bytes: &self.bytes,
+                    path_hint,
+                    is_patched,
+                })
+            }
             Launch::A2600(_) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::Atari2600,
                 bytes: &self.bytes,
@@ -3089,6 +3113,12 @@ impl Staged {
             Launch::Snes(snes) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::Snes,
                 bytes: snes.canonical_rom_bytes(),
+                path_hint,
+                is_patched,
+            }),
+            Launch::Vb(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::VirtualBoy,
+                bytes: &self.bytes,
                 path_hint,
                 is_patched,
             }),
@@ -3176,6 +3206,7 @@ impl Staged {
                 cartridge: &bytes,
                 tmss: &tmss,
                 svp: &svp,
+                ..top_runtime::launch::md::MdMedia::default()
             };
             let mut session = top_runtime::launch::md::from_movie(&movie, media, &settings)
                 .map_err(|error| io::Error::other(error.to_string()))?;
@@ -3232,6 +3263,14 @@ impl Staged {
     pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
         match &self.launch {
             Launch::Ngp(start) => Some((start.symbols(), start.symbol_diagnostics())),
+            _ => None,
+        }
+    }
+
+    /// Why a colour pack for a Virtual Boy game was left out.
+    pub(crate) fn vb_pack_notice(&self) -> Option<String> {
+        match &self.launch {
+            Launch::Vb(start) => start.pack_notice(),
             _ => None,
         }
     }
@@ -3350,6 +3389,11 @@ impl Staged {
                 .spawn(clock, &self.files.save, options)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::Dc(media) = &self.launch {
+            return media
+                .spawn(clock, options)
+                .map_err(|error| self.refusal(&error));
+        }
         if let Launch::Linked(linked) = &self.launch {
             fs::create_dir_all(&linked.saves).map_err(|error| self.refusal(&error))?;
             let owned = linked.as_ref().clone();
@@ -3443,14 +3487,24 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
-        if let Launch::Gamecom(start) = &self.launch {
+        if let Launch::Family(launch) = &self.launch {
             if media.is_some() {
-                return Err(self.refusal(&io::Error::other(
-                    "A Game.com cartridge cannot start with a companion disc.",
-                )));
+                let family = self.family.label();
+                let article = if family.starts_with(['A', 'E', 'I', 'O', 'U']) {
+                    "An"
+                } else {
+                    "A"
+                };
+                return Err(self.refusal(&io::Error::other(format!(
+                    "{article} {family} cartridge cannot start with a companion disc."
+                ))));
             }
-            return start
-                .spawn(clock, options, bytes)
+            let saves = save_path
+                .and_then(|file| Some(file.parent()?.to_owned()))
+                .map(|path| unfit_save::folder(path, launch.unfit.as_ref()));
+            return launch
+                .start
+                .spawn(Box::new(clock), saves, options)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
@@ -3510,7 +3564,7 @@ impl Staged {
                 .map(GameRuntime::new)
                 .map_err(|error| {
                     let file = self.locator.file().map_or(Path::new(""), |file| &file.path);
-                    let problem = vb::refused(&error, &self.files.save, file);
+                    let problem = vb::refused(&error, file);
                     Refusal::of(self.locator.clone(), Some(self.key.clone()), problem)
                 });
         }
@@ -3521,17 +3575,6 @@ impl Staged {
                 )));
             }
             return lynx
-                .spawn(clock, options, bytes)
-                .map(GameRuntime::new)
-                .map_err(|error| self.refusal(&error));
-        }
-        if let Launch::Odyssey2(start) = &self.launch {
-            if media.is_some() {
-                return Err(self.refusal(&io::Error::other(
-                    "An Odyssey² cartridge cannot start with a companion disc.",
-                )));
-            }
-            return start
                 .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
@@ -4028,19 +4071,17 @@ pub(crate) mod tests {
 
     pub(crate) fn command(game: &mut GameRuntime, command: Command) -> Reply {
         let tag = game.send(command).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut events = Vec::new();
         loop {
-            game.drain(&mut events);
-            for event in events.drain(..) {
-                if let top_runtime::Event::Command { tag: t, result } = event
-                    && t == tag
-                {
-                    return result.unwrap();
-                }
+            let event = game
+                .runtime
+                .events()
+                .recv()
+                .expect("core thread closed before replying");
+            if let top_runtime::Event::Command { tag: t, result } = event
+                && t == tag
+            {
+                return result.unwrap();
             }
-            assert!(std::time::Instant::now() < deadline, "no reply");
-            std::thread::yield_now();
         }
     }
 

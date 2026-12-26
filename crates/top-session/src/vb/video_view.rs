@@ -7,9 +7,12 @@ use top_core::vb::debug::vip::{
     FRAME_BUFFER_BYTES, LEFT_FRAME_BUFFER, OBJECTS, REGISTERS, RIGHT_FRAME_BUFFER, Vip, WORLDS,
     World, WorldMode,
 };
-use top_host_api::{DebugError, VbObjectView, VbProbeExt, VbVideoView, VbWorldMode, VbWorldView};
+use top_host_api::{
+    DebugError, VbHardwareView, VbObjectView, VbProbeExt, VbSoundView, VbVideoView, VbWorldMode,
+    VbWorldView,
+};
 
-use super::VbSession;
+use super::{VbSession, hardware_view};
 
 /// The registers a read gives a value for, as offsets from the first one.
 const READABLE: [(&str, u32); 24] = [
@@ -135,6 +138,18 @@ fn view(chip: &Vip) -> VbVideoView {
 impl VbProbeExt for VbSession {
     fn vb_video(&self) -> Result<VbVideoView, DebugError> {
         Ok(view(&self.machine().parts().vip))
+    }
+
+    fn vb_sound(&self) -> Result<VbSoundView, DebugError> {
+        Ok(hardware_view::sound(&self.machine().parts().vsu))
+    }
+
+    fn vb_hardware(&self) -> Result<VbHardwareView, DebugError> {
+        Ok(hardware_view::hardware(self.machine()))
+    }
+
+    fn set_vb_low_battery(&mut self, low: bool) -> Result<(), DebugError> {
+        hardware_view::set_low_battery(self, low)
     }
 }
 

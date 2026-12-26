@@ -17,7 +17,11 @@ use top_ui::{
     shell::{Hotkey, KeyboardShortcut},
 };
 
-use super::{Desktop, input_profiles_pads as pads};
+use super::{
+    Desktop,
+    declared_controls::{Scope, replace_card},
+    input_profiles_pads as pads,
+};
 use crate::library;
 
 /// A capture moved a control away from other rows (UX-A10). The page
@@ -290,8 +294,8 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
-        top_content::Family::Coleco => crate::launch::coleco::stand_in_layout(),
         top_content::Family::Lynx => Layout::Lynx,
+        top_content::Family::Gamecom => Layout::Gamecom,
         top_content::Family::Odyssey2 => Layout::Odyssey2,
         top_content::Family::Jaguar => Layout::Jaguar,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
@@ -301,24 +305,24 @@ const fn input_layout(family: top_content::Family) -> Layout {
         | top_content::Family::Sc3000 => Layout::MasterSystem,
         top_content::Family::GameGear => Layout::GameGear,
         top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
+        top_content::Family::Pcfx => Layout::PcFx,
         top_content::Family::NeoGeo => Layout::NeoGeo,
         top_content::Family::Atari2600 => Layout::Atari2600,
         top_content::Family::Atari7800 => Layout::Atari7800,
-        top_content::Family::Atari5200 => Layout::Atari5200,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
-        top_content::Family::Snes => Layout::Snes,
+        top_content::Family::Snes | top_content::Family::Tdo => Layout::Snes,
         top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
-        // Borrowed. A family without a layout here declares its ports, so its
-        // pages and bindings do not come from one.
-        _ => Layout::Gamecom,
+        // A family without an older layout declares its ports and controls
+        // (ADR-0064 step 5, ADR-0065).
+        _ => Layout::Declared,
     }
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
-    /// Logical host gamepad slot currently bound to player 1 (used for rumble).
+    /// Logical host gamepad slot currently bound to player 1 (used for motion).
     pub(super) fn port_zero_pad_slot(&self) -> u8 {
         port_slots(&self.live_bindings())[0].unwrap_or(0)
     }
@@ -439,11 +443,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Some(top_session::pce::PCE_MOUSE | top_session::pce::PCE_MULTITAP_MOUSE)
                 );
             }
-            if let Some(running) = &game.a5200 {
-                return crate::launch::a5200::uses_mouse(
-                    running.profiles,
-                    &crate::launch::a5200::sticks(&self.config.settings, &game.key),
-                );
+            if game.a5200.is_some() {
+                return self.declared_mouse();
             }
             if game.family == top_content::Family::NeoGeo {
                 return [status.port_one_device, status.port_two_device]
@@ -506,6 +507,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
             || self.settings_window.is_open()
             || self.tdo_nvram.is_open()
+            || self.jag_saves.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.disc_search.is_some()
@@ -531,6 +533,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn host_overlay_open(&self) -> bool {
         self.settings_window.is_open()
             || self.tdo_nvram.is_open()
+            || self.jag_saves.is_open()
+            || self.memory_cards.window.is_open()
+            || self.hack_browser.is_some()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.disc_search.is_some()
@@ -643,7 +648,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // Only the rows of declared controls take the triggers and the stick
         // buttons.
         let basic: Vec<Control>;
-        let pressed = if pressed.is_empty() || self.declared_scope().is_some() {
+        let pressed = if pressed.is_empty() || self.declared_press() {
             pressed
         } else {
             basic = pressed
@@ -759,7 +764,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let layout = self.selected_layout();
         let game = self.controls_game().map(str::to_owned);
-        self.assign_pad_in(layout, game.as_deref(), port, slot)
+        let scope = self.declared_scope();
+        self.assign_pad_in(layout, game.as_deref(), scope.as_ref(), port, slot)
     }
 
     /// [`assign_pad`](Self::assign_pad) in `layout`'s bindings for `game`
@@ -768,15 +774,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         layout: Layout,
         game: Option<&str>,
+        declared: Option<&Scope>,
         port: usize,
         slot: u8,
     ) -> String {
         let player = player_title(port);
-        let before = port_slots(&self.binding_layer(layout, game));
+        let before = self.seat_slots(layout, game, declared);
         if before.get(port).copied().flatten().is_none() {
             return t!("controls-assign-no-rows", player = player);
         }
-        self.reassign_pads(layout, game, |slots| assign_slot(slots, port, slot));
+        self.reassign_pads(
+            layout,
+            game,
+            declared,
+            &before,
+            &assign_slot(&before, port, slot),
+        );
         t!(
             "controls-assign-done",
             controller = self.pad_title(slot),
@@ -788,7 +801,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn swap_players(&mut self, a: usize, b: usize) {
         let layout = self.selected_layout();
         let game = self.controls_game().map(str::to_owned);
-        let note = self.swap_players_in(layout, game.as_deref(), a, b);
+        let scope = self.declared_scope();
+        let note = self.swap_players_in(layout, game.as_deref(), scope.as_ref(), a, b);
         self.say_controls_note(note);
     }
 
@@ -798,15 +812,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         layout: Layout,
         game: Option<&str>,
+        declared: Option<&Scope>,
         a: usize,
         b: usize,
     ) -> String {
-        let before = port_slots(&self.binding_layer(layout, game));
+        let before = self.seat_slots(layout, game, declared);
         let both = [a, b]
             .iter()
             .all(|&port| before.get(port).copied().flatten().is_some());
         if both {
-            self.reassign_pads(layout, game, |slots| swap_slots(slots, a, b));
+            self.reassign_pads(layout, game, declared, &before, &swap_slots(&before, a, b));
             t!(
                 "controls-swap-done",
                 first = player_title(a),
@@ -845,13 +860,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// (UX-D3): each of the first two ports with pad or key rows, and the
     /// controller its pad rows name.
     pub(super) fn living_room_players(&self) -> Vec<PlayerCard> {
-        if let Some(scope) = self.declared_running() {
-            return self.declared_players(&scope);
+        let declared = self.declared_running();
+        if let Some(scope) = declared.as_ref().filter(|scope| !scope.mixed) {
+            return self.declared_players(scope);
         }
         let Some((layout, game)) = self.running_bindings() else {
             return Vec::new();
         };
-        (0..2)
+        let mut players: Vec<_> = (0..2)
             .filter_map(|port| {
                 let bindings = self.port_rows(layout, game.as_deref(), port);
                 if !bindings.iter().any(|binding| binding.port as usize == port) {
@@ -865,7 +881,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     active: false,
                 })
             })
-            .collect()
+            .collect();
+        for card in declared.map_or_else(Vec::new, |scope| self.declared_players(&scope)) {
+            replace_card(&mut players, card);
+        }
+        players
     }
 
     /// The living room's "Use this controller": the connected controller
@@ -879,10 +899,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         else {
             return;
         };
-        let note = if let Some(scope) = self.declared_running() {
-            self.assign_declared_in(&scope, port, slot)
+        let declared = self.declared_running();
+        let note = if let Some(scope) = declared.as_ref().filter(|scope| !scope.mixed) {
+            self.assign_declared_in(scope, port, slot)
         } else if let Some((layout, game)) = self.running_bindings() {
-            self.assign_pad_in(layout, game.as_deref(), port, slot)
+            self.assign_pad_in(layout, game.as_deref(), declared.as_ref(), port, slot)
         } else {
             return;
         };
@@ -891,29 +912,42 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// The living room's "Swap with …" for the running game.
     pub(super) fn living_room_swap(&mut self, a: usize, b: usize) {
-        let note = if let Some(scope) = self.declared_running() {
-            self.swap_declared(&scope, a, b)
+        let declared = self.declared_running();
+        let note = if let Some(scope) = declared.as_ref().filter(|scope| !scope.mixed) {
+            self.swap_declared(scope, a, b)
         } else if let Some((layout, game)) = self.running_bindings() {
-            self.swap_players_in(layout, game.as_deref(), a, b)
+            self.swap_players_in(layout, game.as_deref(), declared.as_ref(), a, b)
         } else {
             return;
         };
         self.diagnostic(format_args!("Living room: {note}"));
     }
 
-    /// Move the players' pad rows to the controllers `plan` gives them, in
-    /// the layout's bindings and in its 6-button and discrete-board maps,
-    /// which keep rows of their own.
+    /// The controller of each player: of the declared rows, on a port that
+    /// has them.
+    fn seat_slots(
+        &self,
+        layout: Layout,
+        game: Option<&str>,
+        declared: Option<&Scope>,
+    ) -> Vec<Option<u8>> {
+        let slots = port_slots(&self.binding_layer(layout, game));
+        declared.map_or_else(|| slots.to_vec(), |scope| self.mixed_slots(scope, &slots))
+    }
+
+    /// Move the players' pad rows from the controllers in `before` to those in
+    /// `after`: in the layout's bindings, in its 6-button and discrete-board
+    /// maps, which keep rows of their own, and in the declared rows.
     fn reassign_pads(
         &mut self,
         layout: Layout,
         game: Option<&str>,
-        plan: impl Fn(&[Option<u8>]) -> Vec<Option<u8>>,
+        declared: Option<&Scope>,
+        before: &[Option<u8>],
+        after: &[Option<u8>],
     ) {
         let mut bindings = self.binding_layer(layout, game);
-        let before = port_slots(&bindings);
-        let after = plan(before.as_slice());
-        reslot(&mut bindings, &before, &after);
+        reslot(&mut bindings, before, after);
         let mut pads_changed = false;
         for (profile, pad_layout) in pads::LAYOUTS {
             if pad_layout != layout {
@@ -921,7 +955,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             let rows = pads::rows(&self.config.settings, profile, layout, game);
             let mut moved = rows.clone();
-            reslot(&mut moved, &before, &after);
+            reslot(&mut moved, before, after);
             if moved != rows {
                 pads::store(&mut self.config.settings, profile, game, &rows, &moved);
                 pads_changed = true;
@@ -930,6 +964,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.store_layout_bindings(layout, game, bindings);
         if pads_changed {
             self.bindings_changed();
+        }
+        if let Some(scope) = declared {
+            let scope = self.follow_older(scope, game);
+            self.move_declared(&scope, before, after);
         }
     }
 
@@ -1036,10 +1074,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Some(System::JaguarCd);
         }
         if crate::launch::pcfx::game_key(key) {
-            return Some(System::PcFx);
+            return Some(System::Pcfx);
         }
         if crate::launch::psx::game_key(key) {
             return Some(System::Psx);
+        }
+        if crate::launch::dc::game_key(key) {
+            return Some(System::Dc);
         }
         if top_runtime::content_key::is_a8_console(key) {
             return Some(System::Atari8Bit);
@@ -1173,11 +1214,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             })
     }
 
-    #[allow(clippy::too_many_lines)] // Builds player cards, bindings, and peripheral picks.
     pub(super) fn controls_page(&self) -> ControlsPage {
-        if let Some(page) = self.declared_page() {
-            return page;
-        }
+        self.declared_page().unwrap_or_else(|| {
+            let mut page = self.older_page();
+            self.add_declared(&mut page);
+            page
+        })
+    }
+
+    /// The page of a layout from before the declared controls.
+    #[allow(clippy::too_many_lines)] // Builds player cards, bindings, and peripheral picks.
+    fn older_page(&self) -> ControlsPage {
         let game = self.controls_game();
         let selected_system = self.selected_settings_system();
         let layout = self.selected_layout();
@@ -1201,6 +1248,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut page = ControlsPage {
             catalog: self.device_catalog(),
             players: Vec::new(),
+            vibration: Vec::new(),
             conflict: self
                 .controls_conflict
                 .as_ref()
@@ -1469,7 +1517,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             row.inactive = !active;
         }
         let note = match device {
-            A26Device::Paddles => " · mouse turns paddle 1, buttons fire",
             A26Device::Driving => " · mouse turns the wheel",
             A26Device::Keypad => " · fixed keys: 1–9, 0, [ for *, ] for #",
             A26Device::Nothing => " · nothing to press here",
@@ -1752,7 +1799,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let config = &mut self.config.settings;
         match game {
             None if config.bindings(layout) == bindings => return,
-            None => *config.bindings_mut(layout) = bindings,
+            None => {
+                let Some(table) = config.bindings_mut(layout) else {
+                    return;
+                };
+                *table = bindings;
+            }
             Some(game) => {
                 let previous = config
                     .game_bindings(layout)
@@ -1762,12 +1814,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if rows == previous {
                     return;
                 }
+                let Some(table) = config.game_bindings_mut(layout) else {
+                    return;
+                };
                 if rows.is_empty() {
-                    config.game_bindings_mut(layout).remove(game);
+                    table.remove(game);
                 } else {
-                    config
-                        .game_bindings_mut(layout)
-                        .insert(game.to_owned(), rows);
+                    table.insert(game.to_owned(), rows);
                 }
             }
         }
@@ -1819,13 +1872,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.reset_device(profile, index, None);
                     return;
                 }
-                if let Some((port, _, rows)) = library::binding_section(layout, index) {
-                    input::reset_layout_rows(
-                        self.config.settings.bindings_mut(layout),
-                        layout,
-                        port,
-                        |button| rows.iter().any(|&(candidate, _)| candidate == button),
-                    );
+                if let Some((port, _, rows)) = library::binding_section(layout, index)
+                    && let Some(table) = self.config.settings.bindings_mut(layout)
+                {
+                    input::reset_layout_rows(table, layout, port, |button| {
+                        rows.iter().any(|&(candidate, _)| candidate == button)
+                    });
                     self.bindings_changed();
                 }
             }
@@ -1838,10 +1890,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     return;
                 }
                 let binding = target_binding(layout, target, self.pbc_md_pad(Some(&game)));
-                let games = self.config.settings.game_bindings_mut(layout);
-                if let (Some((port, button)), Some(rows)) = (binding, games.get_mut(&game)) {
+                if let (Some((port, button)), Some(rows)) = (
+                    binding,
+                    self.config
+                        .settings
+                        .game_bindings_mut(layout)
+                        .and_then(|games| games.get_mut(&game)),
+                ) {
                     rows.retain(|row| (row.port, row.button) != (port, button));
-                    if rows.is_empty() {
+                    if rows.is_empty()
+                        && let Some(games) = self.config.settings.game_bindings_mut(layout)
+                    {
                         games.remove(&game);
                     }
                     self.bindings_changed();
@@ -1952,7 +2011,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             library::reset_game_controls(&mut self.config.settings, game) || removed_sms
         } else {
             let config = &mut self.config.settings;
-            let mut changed = config.game_bindings_mut(layout).remove(game).is_some();
+            let mut changed = config
+                .game_bindings_mut(layout)
+                .is_some_and(|games| games.remove(game).is_some());
             if matches!(
                 layout,
                 Layout::MasterSystem

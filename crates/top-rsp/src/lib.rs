@@ -111,6 +111,8 @@
     reason = "register and instruction arithmetic uses explicit fixed-width bit patterns"
 )]
 
+extern crate alloc;
+
 mod compare;
 mod compute;
 mod decode;
@@ -133,7 +135,7 @@ pub use execute::execute_vector;
 pub use reciprocal::{Function, divide};
 pub use scalar::{Core, Interface, Step};
 pub use sp::{Interrupt, Ram, Sp, Transfer};
-pub use timing::Timing;
+pub use timing::{Program, Timing};
 pub use transfer::Memory;
 pub use vector::{Accumulator, ELEMENTS, Registers, Vector, VectorUnit, select};
 

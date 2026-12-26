@@ -119,7 +119,7 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
         .map_err(|err| format!("Neo Geo boot failed: {err:?}"))?;
 
     if let Some(path) = &opts.state_in {
-        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let bytes = super::state_file(path)?;
         session
             .load_state(StateContext::File, StateSource::Bytes(&bytes))
             .map_err(|err| format!("load state failed: {err:?}"))?;

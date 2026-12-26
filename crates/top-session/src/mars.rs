@@ -197,6 +197,48 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             .map(|info| self.staging.picture.frame(info))
     }
 
+    /// Last completed picture in the active presentation view, or `None` when
+    /// a non-composite view was selected after a field that skipped layer
+    /// capture.
+    #[must_use]
+    pub fn video_view_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        let info = self.field_info.as_ref()?;
+        if self.staging.view != S32xView::Composite
+            && layers_for_field(self.staging.layers.as_ref(), info).is_none()
+        {
+            return None;
+        }
+        Some(self.staging.picture.frame(info))
+    }
+
+    pub(crate) fn render_s32x_view(&mut self) {
+        let Some(field) = self.capture.field() else {
+            return;
+        };
+        let layers = if self.staging.view == S32xView::Composite {
+            None
+        } else {
+            let Some(layer) = layers_for_field(self.staging.layers.as_ref(), &field.info) else {
+                return;
+            };
+            Some(layer)
+        };
+        let (last, first) = self.system.video_field_rows(field.info.parity);
+        self.surface.set_md_raster_order(last, first);
+        self.surface
+            .show_area(self.system.video_active_area(), self.crop_active);
+        let info = self.field_info.insert(field.info);
+        self.staging.picture.render(
+            &mut self.surface,
+            self.profile,
+            &field,
+            layers.as_ref(),
+            self.staging.view,
+            info,
+            false,
+        );
+    }
+
     #[must_use]
     pub fn reported_adapter_hacks(&self) -> u32 {
         self.system.reported_adapter_hacks()
@@ -312,9 +354,11 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         if self.integrity_gate.forced && view != S32xView::Composite {
             return;
         }
-        self.staging.view = view;
-        if view == S32xView::Composite {
-            self.staging.layers = None;
+        if self.staging.view != view {
+            self.staging.view = view;
+            if self.field_info.is_some() {
+                self.render_s32x_view();
+            }
         }
     }
 
@@ -465,7 +509,9 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
                     .map_err(event_error)
             }
             HostEventKind::Reset(ResetKind::Soft) => {
-                self.system.submit_soft_reset(at).map_err(event_error)
+                self.system.submit_soft_reset(at).map_err(event_error)?;
+                self.staging.debugger.clear_search();
+                Ok(())
             }
             HostEventKind::Option { key, value }
                 if at == cut && crate::settings::PAD_KEYS.contains(&key.as_str()) =>
@@ -531,11 +577,12 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             prefix.map(|(_, prefix, _)| prefix),
             None,
         );
-        if !ctl.video {
+        let layers = if ctl.video && self.staging.view != S32xView::Composite {
+            Some(self.staging.layers.get_or_insert_with(Default::default))
+        } else {
             self.staging.layers = None;
-        }
-        let layers = (ctl.video && self.staging.view != S32xView::Composite)
-            .then(|| self.staging.layers.get_or_insert_with(Default::default));
+            None
+        };
         let complete = if self.integrity_gate.check().is_ok() && self.staging.debugger.active() {
             let (outcome, complete) = crate::x32_video::debug_field(
                 &mut self.system,
@@ -737,6 +784,15 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             .as_mut()
             .map(|tap| tap as &mut dyn LayerTap)
     }
+}
+
+fn layers_for_field<'a>(
+    tap: Option<&'a crate::S32xLayers>,
+    info: &top_host_api::FieldInfo,
+) -> Option<Field<'a>> {
+    tap.and_then(LayerTap::field).filter(|layer| {
+        (layer.info.index, layer.info.start, layer.info.end) == (info.index, info.start, info.end)
+    })
 }
 
 fn live_m92_stop(cut: Time, target: Time, field: u64, error: &str) -> RunOutcome {

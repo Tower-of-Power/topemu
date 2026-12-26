@@ -7,11 +7,13 @@ use top_host_api::{
     ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
     MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue,
     PortDevice, PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken,
+    StateError, StateSink, StateSource, StateToken, clock::ClockSource,
 };
 
+use crate::verify::check_live_event;
+
 use super::{
-    GbLcdCorrection, GbMovieEntry, GbPalette, GbSession,
+    GbLcdCorrection, GbPalette, GbSession,
     video::{HEIGHT, PCM_RATE, WIDTH, ratio},
 };
 
@@ -72,29 +74,8 @@ impl CoreSession for GbSession {
     }
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
-        let accepted_at = self.cut();
-        let at = event.at.unwrap_or(accepted_at);
-        if let HostEventKind::Option { key, value } = &event.kind {
-            if at != accepted_at {
-                return Err(EventError::Unsupported);
-            }
-            return self.set_option(key, value);
-        }
-        if matches!(event.kind, HostEventKind::GbCameraFrame { .. })
-            && self.movie.is_none()
-            && self.system.gb_cart().config().mapper != top_core::gb::MapperKind::Camera
-        {
-            return Err(EventError::Unsupported);
-        }
-        self.dispatch(at, &event.kind)?;
-        if let Some(movie) = &mut self.movie {
-            movie.entries.push(GbMovieEntry {
-                accepted_at,
-                at,
-                kind: event.kind,
-            });
-        }
-        Ok(())
+        check_live_event(self.active_integrity_claim(), &event.kind, &[])?;
+        self.accept_event(&event, false)
     }
 
     fn run_frame<'frame>(
@@ -142,8 +123,15 @@ impl CoreSession for GbSession {
             ("gb.firmware_role".into(), role.id().into()),
             ("gb.firmware_class".into(), format!("{firmware:?}")),
             ("gb.firmware_sha1".into(), sha1),
-            ("gb.rtc_epoch".into(), format!("{}", self.rtc.anchor())),
         ];
+        if let Some(start) = self.clock_start() {
+            let source = match start.source {
+                ClockSource::Host => "host",
+                ClockSource::Fixed => "fixed",
+                ClockSource::Entered => "entered",
+            };
+            options.push(("clock.start".into(), source.into()));
+        }
         options.extend(
             [PALETTE, CORRECTION, BLEND, RUN_AHEAD]
                 .into_iter()
@@ -175,7 +163,7 @@ impl CoreSession for GbSession {
 }
 
 impl GbSession {
-    fn set_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
+    pub(super) fn set_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
         let mut settings = self.presentation;
         match (key, value) {
             (PALETTE, "green") => settings.palette = GbPalette::Green,

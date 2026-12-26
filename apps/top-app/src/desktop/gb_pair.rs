@@ -4,17 +4,23 @@ use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-use top_host_api::{EffectKind, GbPrintedPage, HostEvent, HostEventKind, ResetKind};
+use top_content::Family;
+use top_host_api::{
+    EffectKind, GbPrintedPage, HostEvent, HostEventKind, ResetKind,
+    clock::{ClockChoice, HostInstant},
+};
 use top_i18n::t;
 use top_platform_sdl::{SdlAudio, Window};
 use top_runtime::{
     Command, Event, FrameReceiver, MonotonicClock, Runtime, RuntimeOptions,
+    config::Config,
     gb_quad::seed_battery,
     input::{Binding, Button, Control, Input, InputProvider, Port},
+    launch::gb::GB_RTC_KEY,
 };
+use top_session::gb::CartClock;
 use top_session::gb_pair::{
     Adapter, GB_AUDIO_FOCUS_KEY, Gb, GbConfig, GbExt, GbPair, GbPairExt, GbPairOptions,
     GbPairSession, GbProfile, GbSeat, IrRoute, Phone, SerialTopology, System,
@@ -26,6 +32,7 @@ use top_session::gb_quad::{
 use top_ui::{ColorImage, Ui, game_list::ImageVariant, settings::DataFolder};
 
 use super::{Desktop, FileChoice};
+use crate::launch::clock;
 
 #[derive(Default)]
 pub(super) struct LinkDesk {
@@ -635,10 +642,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     fn start_gb_pair(&mut self) -> io::Result<()> {
         let folder = self.folders.path(DataFolder::Saves, &self.config.settings);
-        let epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        // One reading for the clocks of all seats.
+        let clock = SeatClock {
+            config: &self.config.settings,
+            now: clock::host_now()?,
+        };
         self.soundtrack.yield_audio();
         let mut options = RuntimeOptions {
             audio: self.audio_config,
@@ -665,10 +673,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 let [Some(a), Some(b)] = self.gb_pair.seats.each_ref() else {
                     return Ok(());
                 };
-                let seats = [
-                    boot_seat(a, GbSeat::A, &folder, epoch)?,
-                    boot_seat(b, GbSeat::B, &folder, epoch)?,
-                ];
+                let (first, first_clock) = boot_seat(a, GbSeat::A, &folder, clock)?;
+                let (second, second_clock) = boot_seat(b, GbSeat::B, &folder, clock)?;
+                let seats = [first, second];
                 let mut system = System::<GbPair>::gb_pair_from_seats(
                     seats,
                     self.gb_pair.options,
@@ -679,7 +686,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 })?;
                 load_mobile_memory(&mut system, &folder)?;
                 let mut pair = GbPairSession::from_gb_pair_system(system);
-                pair.set_save_epoch(epoch);
+                pair.set_clock(GbSeat::A, first_clock);
+                pair.set_clock(GbSeat::B, second_clock);
                 pair.set_audio_focus(self.gb_pair.focus);
                 options.input = Some(Input::new(
                     self.input.clone(),
@@ -690,7 +698,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 (runtime, frames, Some(notices))
             }
             LinkTopology::Quad => {
-                let quad = boot_quad(&self.gb_pair.quad, &folder, epoch)?;
+                let quad = boot_quad(&self.gb_pair.quad, &folder, clock)?;
                 let (runtime, frames, notices) = Runtime::spawn_gb_quad(
                     MonotonicClock::default(),
                     quad,
@@ -740,11 +748,33 @@ const fn ir_label(mode: IrRoute) -> &'static str {
     }
 }
 
-fn boot_seat(path: &Path, seat: GbSeat, folder: &Path, epoch: u64) -> io::Result<System<Gb>> {
+/// What the clocks of the linked consoles start from.
+#[derive(Clone, Copy)]
+struct SeatClock<'a> {
+    config: &'a Config,
+    now: HostInstant,
+}
+
+impl SeatClock<'_> {
+    /// For this cartridge, with its own setting.
+    fn choice(self, image: &[u8]) -> ClockChoice {
+        let key = crate::game_key(image);
+        let fixed = clock::fixed(self.config, &key, GB_RTC_KEY, Family::GameBoy);
+        clock::start_at(fixed, self.now)
+    }
+}
+
+fn boot_seat(
+    path: &Path,
+    seat: GbSeat,
+    folder: &Path,
+    clock: SeatClock<'_>,
+) -> io::Result<(System<Gb>, CartClock)> {
     let label = seat_label(seat);
     let bytes = fs::read(path).map_err(|error| {
         io::Error::other(format!("{label} could not open the cartridge. {error}"))
     })?;
+    let clock = clock.choice(&bytes);
     let config = match bytes.get(0x143) {
         Some(0x80 | 0xc0) => GbConfig::cgb_handover(),
         _ => GbConfig::dmg_handover(),
@@ -752,28 +782,20 @@ fn boot_seat(path: &Path, seat: GbSeat, folder: &Path, epoch: u64) -> io::Result
     let instance = NonZeroU64::new(u64::from(seat as u8) + 2).unwrap_or(NonZeroU64::MIN);
     let mut system = System::gb_power_on(config, bytes.into_boxed_slice(), None, instance)
         .map_err(|error| io::Error::other(format!("{label} could not start. {error}")))?;
-    if let Some(slot) = gb_seat_save_filename(&system, seat) {
-        let mut image = read_save(&folder.join(slot))?;
-        let mut fallback = false;
-        if image.is_none()
-            && seat == GbSeat::B
-            && let Some(standalone) = gb_seat_save_filename(&system, GbSeat::A)
-        {
-            image = read_save(&folder.join(standalone))?;
-            fallback = image.is_some();
-        }
-        if let Some(image) = image {
-            system
-                .gb_import_durable(&image, Some(epoch))
-                .map_err(|error| {
-                    io::Error::other(format!("{label} has an unreadable battery save. {error:?}"))
-                })?;
-            if fallback && let Some(generation) = system.gb_cart().dirty_generation() {
-                let _ = system.gb_confirm_saved(generation);
-            }
-        }
+    let Some(slot) = gb_seat_save_filename(&system, seat) else {
+        return Ok((system, CartClock::default()));
+    };
+    let mut image = read_save(&folder.join(slot))?;
+    if image.is_none()
+        && seat == GbSeat::B
+        && let Some(standalone) = gb_seat_save_filename(&system, GbSeat::A)
+    {
+        image = read_save(&folder.join(standalone))?;
     }
-    Ok(system)
+    let (_, clock) = CartClock::open(&mut system, image.as_deref(), clock).map_err(|error| {
+        io::Error::other(format!("{label} has an unreadable battery save. {error:?}"))
+    })?;
+    Ok((system, clock))
 }
 
 /// Give an attached Mobile Adapter GB the memory that its save file holds.
@@ -796,8 +818,9 @@ fn load_mobile_memory(system: &mut System<GbPair>, folder: &Path) -> io::Result<
     clippy::large_stack_arrays,
     reason = "The quad constructor takes the four seats by value."
 )]
-fn boot_quad(setup: &QuadSetup, folder: &Path, epoch: u64) -> io::Result<GbQuadSession> {
+fn boot_quad(setup: &QuadSetup, folder: &Path, clock: SeatClock<'_>) -> io::Result<GbQuadSession> {
     let mut seats = [None, None, None, None];
+    let mut clocks = <[CartClock; 4]>::default();
     for seat in GbQuadSeat::ALL {
         let i = seat as usize;
         let Some(path) = &setup.roms[i] else { continue };
@@ -807,6 +830,7 @@ fn boot_quad(setup: &QuadSetup, folder: &Path, epoch: u64) -> io::Result<GbQuadS
                 seat.label()
             ))
         })?;
+        let clock = clock.choice(&bytes);
         let config = GbConfig {
             profile: setup.profiles[i],
             ..GbConfig::dmg_handover()
@@ -816,14 +840,16 @@ fn boot_quad(setup: &QuadSetup, folder: &Path, epoch: u64) -> io::Result<GbQuadS
             System::gb_power_on(config, bytes.into_boxed_slice(), None, id).map_err(|error| {
                 io::Error::other(format!("{} could not start. {error}", seat.label()))
             })?;
-        seed_battery(&mut board, seat, folder, epoch)?;
+        clocks[i] = seed_battery(&mut board, seat, folder, clock)?;
         seats[i] = Some(board);
     }
     let system =
         System::<GbQuad>::gb_quad_from_seats(seats, Dmg07Options::default(), NonZeroU64::MIN)
             .map_err(|error| io::Error::other(format!("Could not start the DMG-07. {error:?}")))?;
     let mut session = GbQuadSession::from_gb_quad_system(system);
-    session.set_save_epoch(epoch);
+    for (seat, clock) in GbQuadSeat::ALL.into_iter().zip(clocks) {
+        session.set_clock(seat, clock);
+    }
     session.set_audio_focus(setup.audio);
     Ok(session)
 }

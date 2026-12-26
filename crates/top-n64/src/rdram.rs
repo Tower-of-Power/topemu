@@ -44,7 +44,7 @@
     reason = "sizes and offsets are below 8 MiB, and fields are fixed-width bit patterns"
 )]
 
-use top_rdp::{Dram, TextureSource};
+use top_rdp::{BandMemory, Dram, TextureSource};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 use crate::map::{RDRAM_BYTES, RDRAM_EXPANDED_BYTES};
@@ -384,6 +384,17 @@ impl Rdram {
 
     /// Finds an address and reports the errors of rule 7.
     fn request(&mut self, address: u32) -> Option<(usize, bool)> {
+        // No error can come from an address inside the fitted modules.
+        const { assert!(RDRAM_EXPANDED_BYTES <= ri::OVER_RANGE as usize) };
+        if self.direct && (address as usize) < self.bytes.len() {
+            return Some((address as usize, true));
+        }
+        self.request_mapped(address)
+    }
+
+    /// The same with the places of the modules and the errors.
+    #[cold]
+    fn request_mapped(&mut self, address: u32) -> Option<(usize, bool)> {
         let found = self.find(address);
         if address >= ri::OVER_RANGE {
             self.channel.ri.report(ri::error::OVER_RANGE);
@@ -408,9 +419,29 @@ impl Rdram {
         debug_assert!(written, "a found address is inside the store");
     }
 
+    /// Sets the ninth bits of a halfword, bit 1 for its first byte.
+    fn set_ninths(&mut self, index: usize, bits: u8) {
+        let shift = 6 - ((index % 8) & 6);
+        let byte = self.ninth.bytes()[index / 8];
+        let value = byte & !(3 << shift) | (bits & 3) << shift;
+        let written = value == byte || self.ninth.set(index / 8, value);
+        debug_assert!(written, "a found address is inside the store");
+    }
+
     /// Stores bytes with the ninth bits of rule 8.
     fn store(&mut self, start: usize, bytes: &[u8]) {
         self.put(start, bytes);
+        if start % 8 == 0 && bytes.len() % 8 == 0 {
+            // Whole halfwords: both bits are the lowest bit of the second byte.
+            for (index, bytes) in (start / 8..).zip(bytes.chunks_exact(8)) {
+                let value = [1, 3, 5, 7]
+                    .into_iter()
+                    .fold(0, |value, at| (value << 2) | (3 * (bytes[at] & 1)));
+                let written = value == self.ninth.bytes()[index] || self.ninth.set(index, value);
+                debug_assert!(written, "a found address is inside the store");
+            }
+            return;
+        }
         for (index, value) in (start..).zip(bytes) {
             let bit = value & 1 != 0;
             if index % 2 == 0 {
@@ -519,6 +550,12 @@ impl Ram for Rdram {
 
 impl TextureSource for Rdram {
     fn read(&mut self, address: u32) -> [u8; 8] {
+        if self.direct {
+            let from = self.bytes.bytes().get(address as usize..);
+            if let Some(bytes) = from.and_then(|bytes| bytes.first_chunk()) {
+                return *bytes;
+            }
+        }
         let mut bytes = [0; 8];
         Ram::read(self, address, &mut bytes);
         bytes
@@ -544,11 +581,33 @@ impl Dram for Rdram {
         (value, (self.ninth_from(index) >> 6) as u8)
     }
 
+    fn read_halves(&mut self, address: u32, halves: &mut [(u16, u8)]) -> bool {
+        let address = address & !1;
+        let length = 2 * halves.len();
+        // The addresses of one module follow each other in the store, and so
+        // do all that are below its end while the channel is direct.
+        let there = address < ri::OVER_RANGE && (self.direct || length <= Self::left(address));
+        let Some((index, true)) = self.find(address).filter(|_| there) else {
+            return false;
+        };
+        let Some(bytes) = self.bytes.bytes().get(index..index + length) else {
+            return false;
+        };
+        for ((half, bytes), at) in halves
+            .iter_mut()
+            .zip(bytes.chunks_exact(2))
+            .zip((index..).step_by(2))
+        {
+            let value = u16::from_be_bytes([bytes[0], bytes[1]]);
+            *half = (value, (self.ninth_from(at) >> 6) as u8);
+        }
+        true
+    }
+
     fn write_half(&mut self, address: u32, value: u16, hidden: u8) {
         if let Some((index, _)) = self.request(address & !1) {
             self.put(index, &value.to_be_bytes());
-            self.set_ninth(index, hidden & 2 != 0);
-            self.set_ninth(index + 1, hidden & 1 != 0);
+            self.set_ninths(index, hidden);
         }
     }
 
@@ -556,6 +615,53 @@ impl Dram for Rdram {
         if let Some((index, _)) = self.request(address) {
             self.put(index, &[value]);
             self.set_ninth(index, hidden);
+        }
+    }
+}
+
+impl BandMemory for Rdram {
+    fn can_slice(&self, start: u32, end: u32) -> bool {
+        self.direct
+            && start <= end
+            && (end as usize) <= self.bytes.len()
+            && start & 1 == 0
+            && end & 1 == 0
+    }
+
+    fn read_band(&self, start: u32, bytes: &mut [u8], ninth: &mut [u8]) {
+        let start = start as usize;
+        bytes.copy_from_slice(&self.bytes.bytes()[start..start + bytes.len()]);
+        let raw = self.ninth.bytes();
+        for (offset, dst) in ninth.iter_mut().enumerate() {
+            let byte_idx = start + 2 * offset;
+            let shift = 6 - ((byte_idx & 7) & 6);
+            *dst = (raw[byte_idx >> 3] >> shift) & 3;
+        }
+    }
+
+    fn write_band(&mut self, start: u32, bytes: &[u8], ninth: &[u8]) {
+        let start = start as usize;
+        self.put(start, bytes);
+        let mut i = 0;
+        while i < ninth.len() && (start + 2 * i) % 8 != 0 {
+            self.set_ninths(start + 2 * i, ninth[i]);
+            i += 1;
+        }
+        while i + 4 <= ninth.len() {
+            let packed = ((ninth[i] & 3) << 6)
+                | ((ninth[i + 1] & 3) << 4)
+                | ((ninth[i + 2] & 3) << 2)
+                | (ninth[i + 3] & 3);
+            let idx = (start + 2 * i) >> 3;
+            if packed != self.ninth.bytes()[idx] {
+                let written = self.ninth.set(idx, packed);
+                debug_assert!(written, "a sliced address is inside the store");
+            }
+            i += 4;
+        }
+        while i < ninth.len() {
+            self.set_ninths(start + 2 * i, ninth[i]);
+            i += 1;
         }
     }
 }

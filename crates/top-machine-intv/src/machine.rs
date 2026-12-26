@@ -5,7 +5,9 @@ use top_cp1610::{Cpu, Event, Snapshot};
 use top_intv::profile::{BoardProfile, LaunchError};
 use top_state::StateError;
 
-use crate::{Board, Cartridge, Firmware, board::Wired, output::BoardSink, state::Parameters};
+use crate::{
+    Board, Cartridge, Firmware, Units, board::Wired, output::BoardSink, state::Parameters,
+};
 
 /// An Intellivision at the start of a machine cycle.
 pub struct Machine {
@@ -24,10 +26,34 @@ impl Machine {
         firmware: Firmware,
         cartridge: Option<Cartridge>,
     ) -> Result<Self, LaunchError> {
-        let board = Board::new(profile, firmware, cartridge)?;
+        Self::power_on_with_units(
+            profile,
+            firmware,
+            Units {
+                cartridge,
+                speech_rom: None,
+            },
+        )
+    }
+
+    /// Powers the machine on with optional pass-through peripherals.
+    ///
+    /// # Errors
+    /// Refuses a profile that cannot run yet and firmware of the wrong size.
+    pub fn power_on_with_units(
+        profile: BoardProfile,
+        firmware: Firmware,
+        units: Units,
+    ) -> Result<Self, LaunchError> {
+        let board = Board::new_with_units(profile, firmware, units)?;
         let mut machine = Self {
             cpu: Cpu::cold(),
-            params: Parameters::new(board.profile(), board.firmware(), board.cartridge()),
+            params: Parameters::new(
+                board.profile(),
+                board.firmware(),
+                board.cartridge(),
+                board.voice(),
+            ),
             board,
         };
         machine.reset();

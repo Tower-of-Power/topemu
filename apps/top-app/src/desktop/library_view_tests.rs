@@ -322,7 +322,10 @@ fn enter_after_a_rescan_starts_the_focused_file() {
     let (frame, commands) = pass(&mut app, enter.into());
     row(&frame, "Alpha");
     row(&frame, "Charlie");
-    assert_eq!(frame.accessibility.as_ref().unwrap().focus, row(&frame, "Beta"));
+    assert_eq!(
+        frame.accessibility.as_ref().unwrap().focus,
+        row(&frame, "Beta")
+    );
     let [ShellCommand::Launch(id)] = commands[..] else {
         panic!("Enter launches one row: {commands:?}");
     };
@@ -367,7 +370,10 @@ fn the_library_launches_the_selected_archive_member() {
     second[0x150] = b'B';
     for (name, bytes) in [("First.md", &first), ("sub/Second.bin", &second)] {
         archive
-            .start_file(name, SimpleFileOptions::default().compression_method(CompressionMethod::Deflated))
+            .start_file(
+                name,
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
             .unwrap();
         archive.write_all(bytes).unwrap();
     }
@@ -380,10 +386,18 @@ fn the_library_launches_the_selected_archive_member() {
     let selected = row(&frame, "Collection — Second");
     let tree = frame.accessibility.as_ref().unwrap();
     let (_, node) = tree.nodes.iter().find(|(id, _)| *id == selected).unwrap();
-    assert!(node.description().unwrap().contains("Collection.zip / sub/Second.bin"));
-    let id = app.library.listed().into_iter()
+    assert!(
+        node.description()
+            .unwrap()
+            .contains("Collection.zip / sub/Second.bin")
+    );
+    let id = app
+        .library
+        .listed()
+        .into_iter()
         .find(|(_, game)| game.source.game_path() == Path::new("Second.bin"))
-        .unwrap().0;
+        .unwrap()
+        .0;
     app.launch(id);
     wait_for("cartridge load", || {
         app.poll_choices();
@@ -407,7 +421,9 @@ fn a_single_rom_archive_uses_its_filename_in_the_library_and_during_play() {
     let path = roms.join("My Game.zip");
     let mut archive = ZipWriter::new(fs::File::create(path).unwrap());
     let rom = synthetic_cartridge();
-    archive.start_file("rom.bin", SimpleFileOptions::default()).unwrap();
+    archive
+        .start_file("rom.bin", SimpleFileOptions::default())
+        .unwrap();
     archive.write_all(&rom).unwrap();
     archive.finish().unwrap();
     app.config.settings.add_content_path(roms);
@@ -473,8 +489,7 @@ fn assert_library_settings_focus(frame: &UiFrame) {
         .nodes
         .iter()
         .find(|(_, node)| {
-            node.role() == top_ui::accesskit::Role::Dialog
-                && node.label() == Some("Settings")
+            node.role() == top_ui::accesskit::Role::Dialog && node.label() == Some("Settings")
         })
         .expect("settings dialog")
         .0;
@@ -519,9 +534,7 @@ fn library_focus_target(frame: &UiFrame, name: &str) -> top_ui::accesskit::NodeI
         })
         // The menu bar also has a System button. The table header is below it.
         .max_by(|(_, a), (_, b)| {
-            let top = |node: &top_ui::accesskit::Node| {
-                node.bounds().map_or(0., |bounds| bounds.y0)
-            };
+            let top = |node: &top_ui::accesskit::Node| node.bounds().map_or(0., |bounds| bounds.y0);
             top(a).total_cmp(&top(b))
         })
         .unwrap_or_else(|| panic!("no {name}"))
@@ -586,10 +599,7 @@ fn library_shoulders_follow_physical_tab_through_the_shell() {
     ];
     for pad in [false, true] {
         let frame = pass(&mut app, Vec::new()).0;
-        pass(
-            &mut app,
-            vec![focus_event(&frame, stops[0], Action::Focus)],
-        );
+        pass(&mut app, vec![focus_event(&frame, stops[0], Action::Focus)]);
         let frame = pass(&mut app, Vec::new()).0;
         focus_is(&frame, stops[0]);
         for &name in &stops[1..] {
@@ -655,7 +665,16 @@ fn library_game_sidebar_pad_x_folds_and_width_round_trips() {
     let (key, modifiers) = top_platform_sdl::pad_navigation(PadButton::North).unwrap();
     assert_eq!(key, Key::I);
     assert!(modifiers.command && !modifiers.shift);
-    pass(&mut app, [true, false].map(|pressed| UiEvent::PadKey { key, pressed, modifiers }).into());
+    pass(
+        &mut app,
+        [true, false]
+            .map(|pressed| UiEvent::PadKey {
+                key,
+                pressed,
+                modifiers,
+            })
+            .into(),
+    );
     assert!(!app.shell.library.view.details_open);
 
     app.shell.library.view.details_width = 408;
@@ -665,9 +684,18 @@ fn library_game_sidebar_pad_x_folds_and_width_round_trips() {
     assert_eq!(app.shell.library.view.details_width, 408);
     assert!(!app.shell.library.view.details_open);
     rescan(&mut app);
-    pass(&mut app, [true, false].map(|pressed| UiEvent::Key {
-        key: Key::I, physical_key: Some(Key::I), pressed, repeat: false, modifiers: Modifiers::COMMAND,
-    }).into());
+    pass(
+        &mut app,
+        [true, false]
+            .map(|pressed| UiEvent::Key {
+                key: Key::I,
+                physical_key: Some(Key::I),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            })
+            .into(),
+    );
     assert!(desktop(&root).shell.library.view.details_open);
 }
 
@@ -675,8 +703,8 @@ fn library_game_sidebar_pad_x_folds_and_width_round_trips() {
 fn library_game_sidebar_reads_existing_save_ram_and_slots() {
     use top_ui::{
         UiEvent,
-        game_list::SidebarData,
         accesskit::{Action, ActionRequest, Role, TreeId},
+        game_list::SidebarData,
     };
 
     let scratch = Scratch::new("library-details-saves");
@@ -697,29 +725,55 @@ fn library_game_sidebar_reads_existing_save_ram_and_slots() {
     rescan(&mut app);
     let frame = pass(&mut app, Vec::new()).0;
     let id = app.library.listed()[0].0;
-    assert_eq!(app.shell.library.details_request(), Some((id, SidebarData::Board)));
-    let saves = frame.accessibility.unwrap().nodes.into_iter()
+    assert_eq!(
+        app.shell.library.details_request(),
+        Some((id, SidebarData::Board))
+    );
+    let saves = frame
+        .accessibility
+        .unwrap()
+        .nodes
+        .into_iter()
         .find(|(_, node)| node.role() == Role::Tab && node.label() == Some("Saves"))
-        .unwrap().0;
-    pass(&mut app, vec![UiEvent::Accessibility(ActionRequest {
-        action: Action::Click,
-        target_node: saves,
-        target_tree: TreeId::ROOT,
-        data: None,
-    })]);
-    assert_eq!(app.shell.library.details_request(), Some((id, SidebarData::Saves)));
+        .unwrap()
+        .0;
+    pass(
+        &mut app,
+        vec![UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: saves,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+    );
+    assert_eq!(
+        app.shell.library.details_request(),
+        Some((id, SidebarData::Saves))
+    );
     wait_for("the sidebar's saved files", || {
         app.poll_choices();
         let frame = pass(&mut app, Vec::new()).0;
         let tree = frame.accessibility.unwrap();
         tree.nodes.iter().any(|(_, node)| {
-            node.value().or_else(|| node.label()).is_some_and(|text| text.starts_with("Save RAM") && text.contains("bytes"))
-        }) && tree.nodes.iter().any(|(_, node)| node.value().or_else(|| node.label()) == Some("Slot 10"))
+            node.value()
+                .or_else(|| node.label())
+                .is_some_and(|text| text.starts_with("Save RAM") && text.contains("bytes"))
+        }) && tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.value().or_else(|| node.label()) == Some("Slot 10"))
     });
     let modified = fs::metadata(&slot_path).unwrap().modified().unwrap();
     let timestamp = super::slots::timestamp(modified);
-    assert!(pass(&mut app, Vec::new()).0.accessibility.unwrap().nodes.iter()
-        .any(|(_, node)| node.value().or_else(|| node.label()) == Some(timestamp.as_str())));
+    assert!(
+        pass(&mut app, Vec::new())
+            .0
+            .accessibility
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.value().or_else(|| node.label()) == Some(timestamp.as_str()))
+    );
     assert_eq!(fs::read(slot_path).unwrap(), snapshot);
 }
 
@@ -730,15 +784,26 @@ fn library_picture_settings_persist_independently_of_the_database() {
     let scratch = Scratch::new("library-picture-settings");
     let mut app = desktop(&scratch.0);
     assert!(super::library_media::download_enabled(&app.config.settings));
-    assert_eq!(super::library_media::budget(&app.config.settings), PictureCacheLimit::MiB512);
+    assert_eq!(
+        super::library_media::budget(&app.config.settings),
+        PictureCacheLimit::MiB512
+    );
     app.folder_edit(FolderEdit::OnlineDatabase(false), &[]);
     app.folder_edit(FolderEdit::DownloadPictures(false), &[]);
     app.folder_edit(FolderEdit::PictureCacheLimit(PictureCacheLimit::GiB2), &[]);
     drop(app);
     let app = desktop(&scratch.0);
-    assert!(!app.database_online.load(std::sync::atomic::Ordering::Acquire));
-    assert!(!super::library_media::download_enabled(&app.config.settings));
-    assert_eq!(super::library_media::budget(&app.config.settings), PictureCacheLimit::GiB2);
+    assert!(
+        !app.database_online
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert!(!super::library_media::download_enabled(
+        &app.config.settings
+    ));
+    assert_eq!(
+        super::library_media::budget(&app.config.settings),
+        PictureCacheLimit::GiB2
+    );
 }
 
 #[test]
@@ -833,7 +898,10 @@ fn audience_is_stored_with_the_presentation_preferences() {
     let scratch = Scratch::new("desktop-audience");
     let mut app = desktop(&scratch.0.join("config"));
     assert_eq!(app.audience, Audience::Player);
-    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
+    assert_eq!(
+        library_view::audience(&app.config.settings),
+        Audience::Player
+    );
 
     app.set_audience(Audience::Developer);
     assert_eq!(app.audience, Audience::Developer);
@@ -855,14 +923,20 @@ fn audience_is_stored_with_the_presentation_preferences() {
     app.set_audience(Audience::Player);
     assert!(!app.show_debugger);
     assert!(!app.events.open);
-    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
+    assert_eq!(
+        library_view::audience(&app.config.settings),
+        Audience::Player
+    );
 
     // A value this build does not know reads as Player.
     app.config
         .settings
         .library_view
         .insert("audience".into(), "tester".into());
-    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
+    assert_eq!(
+        library_view::audience(&app.config.settings),
+        Audience::Player
+    );
 }
 
 /// UX-A5: a library file that went missing is a typed problem: the dialog
@@ -919,8 +993,9 @@ fn listed_row(system: top_ui::game_list::System) -> Option<crate::library::Liste
         System::Tdo => (None, Some(Disc::Tdo)),
         System::PcEngineCd => (None, Some(Disc::PceCd)),
         System::PcEngineLd => (None, Some(Disc::PceLd)),
-        System::PcFx => (None, Some(Disc::PcFx)),
+        System::Pcfx => (None, Some(Disc::PcFx)),
         System::Psx => (None, Some(Disc::Psx)),
+        System::Dc => (None, Some(Disc::Dc)),
         System::JaguarCd => (None, Some(Disc::JaguarCd)),
         _ => (Some(system.family().expect("a family")), None),
     };
@@ -1118,6 +1193,7 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
     let entry = Entry {
         id,
         name: "library-first-run-heading",
+        names: &[],
         box_contents: None,
         content: ContentId {
             profile: Profile::from_key("atari.2600").unwrap(),
@@ -1142,7 +1218,8 @@ fn a_title_of_the_build_is_a_row_that_a_rescan_keeps() {
     assert!(app.library.source_of(row).is_none());
 
     app.toggle_favourite(row);
-    app.library_meta.played(&Locator::BuiltIn(id), 1_734_567_890);
+    app.library_meta
+        .played(&Locator::BuiltIn(id), 1_734_567_890);
     app.config.settings.add_content_path(roms);
     rescan(&mut app);
     app.publish_library();
@@ -1565,6 +1642,67 @@ fn the_channel_f_starts_from_the_library_with_an_empty_slot() {
     app.close().unwrap();
 }
 
+/// The Channel F waits for a button of its case. The window presses them, and
+/// the status bar names them until the player has started a game.
+#[test]
+fn the_channel_f_names_and_presses_the_buttons_of_its_case() {
+    use crate::launch::channelf;
+    use top_host_api::DevicePath;
+    use top_runtime::input::Button;
+    use top_ui::console_panel::{ConsoleAction, ConsoleLevel};
+
+    let scratch = Scratch::new("console-buttons-channelf");
+    let mut app = desktop(&scratch.0.join("config"));
+    let mut entries = channelf::entries();
+    entries[0].start = channelf::tests::start_authored;
+    app.library.add_built_in(entries);
+    app.publish_library();
+    let (row, _) = app.library.built_in()[0].clone();
+    app.launch(row);
+    wait_for("the Channel F", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    command(&mut game(&mut app).core, Command::Pause);
+    let step = |app: &mut Desktop| {
+        command(&mut game(app).core, Command::RunField);
+    };
+    step(&mut app);
+
+    let rows = app.console_rows();
+    let controls: Vec<_> = rows.iter().map(|row| row.control).collect();
+    assert_eq!(controls, ["time", "mode", "hold", "start", "reset"]);
+    assert!(rows.iter().all(|row| {
+        row.level == ConsoleLevel::Button && row.path == DevicePath::CONSOLE && row.value == 0
+    }));
+    let pad = crate::library::pad_label(0, Button::Start);
+    assert!(rows[3].sources.contains(&pad), "{}", rows[3].sources);
+    assert_eq!(rows[4].sources, "", "reset has no default");
+
+    // The controls on the case, each with its key.
+    let named = app.start_buttons().unwrap();
+    let key = top_platform_sdl::key_label(0x1a);
+    assert!(named.starts_with("Time (1): "), "{named}");
+    assert!(named.contains(&format!("Mode (2): {key}")), "{named}");
+    assert!(!named.contains("Reset"), "{named}");
+
+    // A click is down for a few fields and comes back by itself.
+    app.handle_console_panel(vec![ConsoleAction::Set {
+        path: DevicePath::CONSOLE,
+        control: "time",
+        value: 1,
+    }]);
+    let mut down = 0;
+    for _ in 0..8 {
+        step(&mut app);
+        down += app.console_rows()[0].value;
+        assert!(app.start_buttons().is_some(), "it asks for several buttons");
+    }
+    assert_eq!(down, 4);
+
+    app.close().unwrap();
+}
+
 /// A card has no file to read, so its settings open before it ever ran.
 #[test]
 fn the_settings_of_a_card_open_from_the_library() {
@@ -1598,4 +1736,80 @@ fn the_settings_of_a_card_open_from_the_library() {
     let (frame, _) = pass(&mut app, Vec::new());
     let title = app.bridge.locale().t(card.name);
     assert!(shows(&frame, &format!("{title} · Odyssey")));
+}
+
+/// ADR-0066 step 11: one dump with three names shows the one of the console it
+/// is set to, and its key stays.
+#[test]
+fn a_dump_shows_the_name_of_the_region_of_its_console() {
+    use top_runtime::family::odyssey2::ODYSSEY2_MODEL_KEY;
+    use top_ui::{
+        game_list::{DatabaseGame, NameRegion, RegionName},
+        settings::{ApplySetting, FolderEdit, SettingsChange},
+    };
+
+    let scratch = Scratch::new("library-names-by-region");
+    let root = scratch.0.join("config");
+    let roms = scratch.0.join("cartridges");
+    fs::create_dir(&roms).unwrap();
+    let dump = vec![0; 2048];
+    write(&roms, "my-file.o2", &dump);
+    let mut app = desktop(&root);
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    let id = app.library.listed()[0].0;
+    wait_for("the hash", || {
+        app.poll_library_data();
+        app.library_data.local(id).is_some()
+    });
+    let local = app.library_data.local(id).unwrap();
+    assert_eq!(*local.save_key, *crate::game_key(&dump));
+    let name = |region, name: &str| RegionName {
+        region,
+        name: name.into(),
+    };
+    let record = DatabaseGame {
+        names: vec![
+            name(NameRegion::Usa, "Name One"),
+            name(NameRegion::Europe, "Name Two"),
+            name(NameRegion::Brazil, "Nome Três"),
+        ],
+        ..DatabaseGame::default()
+    };
+    let records = [(local.hashes.sha1, record)].into();
+    app.shell.library.set_database_system("odyssey2", records);
+
+    let title = |app: &mut Desktop| {
+        drop(pass(app, Vec::new()));
+        app.shell.library.tv_game(id).unwrap().title.clone()
+    };
+    assert_eq!(title(&mut app), "Name One");
+    let set = |app: &mut Desktop, game: Option<&str>, value: &str| {
+        app.apply(SettingsChange {
+            game: game.map(str::to_owned),
+            key: ODYSSEY2_MODEL_KEY.into(),
+            value: Some(value.into()),
+            apply: ApplySetting::Stored,
+        })
+        .unwrap();
+    };
+    // France has no name here, so the next region of the C52 gives it.
+    for (model, shown) in [
+        ("g7000", "Name Two"),
+        ("brazil", "Nome Três"),
+        ("c52", "Name Two"),
+    ] {
+        set(&mut app, None, model);
+        assert_eq!(title(&mut app), shown, "{model}");
+    }
+    // The console of the game itself comes before the one for every game.
+    set(&mut app, Some(&local.save_key), "brazil");
+    assert_eq!(title(&mut app), "Nome Três");
+
+    app.folder_edit(FolderEdit::DatabaseNames(false), &[]);
+    assert_eq!(title(&mut app), "my-file");
+    assert!(app.library_folders_page().own_titles);
+    drop(app);
+    let app = desktop(&root);
+    assert!(app.library_folders_page().own_titles);
 }

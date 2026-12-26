@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Nintendo 64 Reality Display Processor (command decoder and state) for TopEmu"
 
 [dependencies]
+top-bus = { path = "../top-bus" }
 top-state = { path = "../top-state" }
 
 [lints]

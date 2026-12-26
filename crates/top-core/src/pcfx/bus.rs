@@ -297,11 +297,11 @@ impl BoardBus {
 
     /// For how many clocks from `at` KING and the drive only count.
     pub fn king_quiet_clocks(&mut self, at: u64) -> u32 {
-        let drive = self.drive.chip.quiet_clocks();
+        let drive = self.drive.quiet_clocks();
         if drive == 0 {
             return 0;
         }
-        let target = top_scsi::bus::ScsiBus::target(&self.drive.bus());
+        let target = top_scsi::bus::ScsiBus::target(self.drive.bus());
         let clock = (at - self.video.reset) / PcfxTimebase::CLOCK;
         let [phase, ..] = (clock % u64::from(SCSI_PUMP_CLOCKS)).to_le_bytes();
         let pump = (SCSI_PUMP_CLOCKS - u16::from(phase)) % SCSI_PUMP_CLOCKS;
@@ -385,7 +385,7 @@ impl BoardBus {
         self.rainbow.reset();
         self.sound.reset(at / PcfxTimebase::CLOCK);
         self.psg.reset();
-        self.drive.chip.reset();
+        self.drive.reset();
         if let Some(fxga) = &mut self.fxga {
             fxga.reset();
             Fxga::king_mode(&mut self.king);
@@ -584,7 +584,11 @@ impl BoardBus {
     }
 
     pub fn settle_scsi(&mut self) {
-        self.king.settle_scsi(&mut self.drive.bus());
+        let was_active = self.drive.audio_active();
+        let was_sector = self.drive.audio_sector();
+        self.king.settle_scsi(self.drive.bus());
+        self.drive.settle_command(was_active, was_sector);
+        self.king.settle_scsi(self.drive.bus());
     }
 
     pub fn access(&mut self, beat: Beat, at: u64) -> Option<(BusResult, bool)> {

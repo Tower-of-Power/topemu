@@ -1,18 +1,45 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{string::String, vec::Vec};
-use top_core::{S32xCd, S32xCdProfile, Time};
+use alloc::{borrow::Cow, string::String, vec::Vec};
+use top_core::{S32xCd, S32xCdProfile, System, Time};
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, MdProbeExt, Probe,
-    Register, Rule, RuleId, SourceId, StepUnit, TraceConfig, TraceCpuMask, TraceLogView,
+    AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, MdProbeExt,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, Probe, Register, Rule, RuleId, SourceId, StepUnit, TraceConfig,
+    TraceCpuMask, TraceLogView,
 };
 use top_probe::listing::{self, Cpu};
 
 use crate::{
     NativeSession, SH_MASTER, SH_SLAVE, SUB_68K, WORD_RAM_SPACE,
-    debug::{M68K, M68K_SPACE, Z80, Z80_SPACE, decode_location, m68k_registers, z80_registers},
+    debug::{
+        M68K, M68K_SPACE, Z80, Z80_SPACE, decode_location, m68k_registers, memory_search::Search,
+        z80_registers,
+    },
     mars_debug::{self, MarsDebugger, sh_listing, sh_registers},
     mdcd::SUB_CPU,
 };
+
+pub(super) const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
+pub(super) const Z80_RAM_SPACE: AddressSpace = AddressSpace(8);
+pub(super) const SDRAM_SPACE: AddressSpace = AddressSpace(9);
+pub(super) const PRG_RAM_SPACE: AddressSpace = AddressSpace(10);
+pub(super) const CD_BRAM_SPACE: AddressSpace = AddressSpace(11);
+pub(super) const SRAM_SPACE: AddressSpace = AddressSpace(12);
+
+const WORD_RAM_LEN: usize = 0x4_0000;
+const Z80_RAM_LEN: u32 = 0x2000;
+const SDRAM_LEN: u32 = 0x4_0000;
+const SH_UNCACHED_SDRAM: u32 = 0x2600_0000;
+
+const SPACES: [(AddressSpace, &str); 7] = [
+    (WORD_RAM_SPACE, "Word RAM (physical)"),
+    (WORK_RAM_SPACE, "68000 work RAM"),
+    (Z80_RAM_SPACE, "Z80 RAM"),
+    (SDRAM_SPACE, "SH-2 SDRAM"),
+    (PRG_RAM_SPACE, "Sub 68000 PRG RAM"),
+    (CD_BRAM_SPACE, "Backup RAM"),
+    (SRAM_SPACE, "SRAM"),
+];
 
 const CPUS: [DebugCpu; 5] = [
     DebugCpu {
@@ -45,6 +72,58 @@ fn master(source: SourceId) -> Result<u8, DebugError> {
         SH_MASTER | SH_SLAVE => mars_debug::chip(source),
         SUB_68K => Ok(7),
         _ => Err(DebugError::Unsupported),
+    }
+}
+
+fn storage(system: &System<S32xCd>, space: AddressSpace) -> Result<Cow<'_, [u8]>, DebugError> {
+    match space {
+        WORD_RAM_SPACE => (0..WORD_RAM_LEN)
+            .map(|offset| system.debug_word_byte(offset))
+            .collect::<Option<Vec<_>>>()
+            .map(Cow::Owned)
+            .ok_or(DebugError::Unavailable),
+        WORK_RAM_SPACE => Ok(Cow::Borrowed(system.work_ram())),
+        Z80_RAM_SPACE => (0..Z80_RAM_LEN)
+            .map(|offset| system.debug_cpu_byte(1, offset))
+            .collect::<Option<Vec<_>>>()
+            .map(Cow::Owned)
+            .ok_or(DebugError::Unavailable),
+        SDRAM_SPACE => (0..SDRAM_LEN)
+            .map(|offset| system.debug_cpu_byte(3, SH_UNCACHED_SDRAM + offset))
+            .collect::<Option<Vec<_>>>()
+            .map(Cow::Owned)
+            .ok_or(DebugError::Unavailable),
+        PRG_RAM_SPACE => Ok(Cow::Borrowed(system.cd_prg_ram())),
+        CD_BRAM_SPACE => Ok(Cow::Borrowed(system.export_cd_bram())),
+        SRAM_SPACE => {
+            let bytes = system.export_save();
+            if bytes.is_empty() {
+                Err(DebugError::Unavailable)
+            } else {
+                Ok(Cow::Borrowed(bytes))
+            }
+        }
+        _ => Err(DebugError::InvalidTarget),
+    }
+}
+
+fn slice_storage(
+    system: &System<S32xCd>,
+    space: AddressSpace,
+) -> Result<Option<&[u8]>, DebugError> {
+    match space {
+        WORK_RAM_SPACE => Ok(Some(system.work_ram())),
+        PRG_RAM_SPACE => Ok(Some(system.cd_prg_ram())),
+        CD_BRAM_SPACE => Ok(Some(system.export_cd_bram())),
+        SRAM_SPACE => {
+            let bytes = system.export_save();
+            if bytes.is_empty() {
+                Err(DebugError::Unavailable)
+            } else {
+                Ok(Some(bytes))
+            }
+        }
+        _ => Ok(None),
     }
 }
 
@@ -177,11 +256,100 @@ impl Probe for NativeSession<S32xCd> {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(WORD_RAM_SPACE, "Word RAM (physical)")]
+        if self.system.export_save().is_empty() {
+            &SPACES[..SPACES.len() - 1]
+        } else {
+            &SPACES
+        }
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        (space == WORD_RAM_SPACE).then_some(0x40000)
+        match space {
+            WORD_RAM_SPACE => Some(WORD_RAM_LEN as u64),
+            WORK_RAM_SPACE => Some(self.system.work_ram().len() as u64),
+            Z80_RAM_SPACE => Some(u64::from(Z80_RAM_LEN)),
+            SDRAM_SPACE => Some(u64::from(SDRAM_LEN)),
+            PRG_RAM_SPACE => Some(self.system.cd_prg_ram().len() as u64),
+            CD_BRAM_SPACE => Some(self.system.export_cd_bram().len() as u64),
+            SRAM_SPACE => {
+                let len = self.system.export_save().len();
+                (len != 0).then_some(len as u64)
+            }
+            _ => None,
+        }
+    }
+
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        Vec::new()
+    }
+
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        self.address_spaces()
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|&id| self.memory_len(id).is_some_and(|len| len != 0))
+            .collect()
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_x32cd_debugger()?;
+        let bytes = storage(&self.system, request.space)?;
+        let search = Search::start(request, self.cut(), &bytes)?;
+        let summary = search.summary();
+        self.staging.debugger.as_mut().unwrap().search = Some(search);
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_x32cd_debugger()?;
+        let cut = self.cut();
+        let search = self
+            .staging
+            .debugger
+            .as_mut()
+            .unwrap()
+            .search
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?;
+        let bytes = storage(&self.system, search.space())?;
+        search.refine(refinement, cut, &bytes)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_x32cd_debugger()?;
+        self.staging
+            .debugger
+            .as_ref()
+            .unwrap()
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_x32cd_debugger()?;
+        self.staging.debugger.as_mut().unwrap().clear_search();
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        _: &MemorySearchRevision,
+        _: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_x32cd_debugger()?;
+        Err(DebugError::Unsupported)
     }
 
     fn armed(&self) -> bool {
@@ -257,6 +425,33 @@ impl Probe for NativeSession<S32xCd> {
 
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.admit_x32cd_debugger()?;
+        if let Some(bytes) = slice_storage(&self.system, space)? {
+            let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+            let end = start
+                .checked_add(out.len())
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes.get(start..end).ok_or(DebugError::InvalidTarget)?);
+            return Ok(());
+        }
+        if matches!(space, Z80_RAM_SPACE | SDRAM_SPACE) {
+            let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+            let (master, base, limit) = if space == Z80_RAM_SPACE {
+                (1, 0, Z80_RAM_LEN)
+            } else {
+                (3, SH_UNCACHED_SDRAM, SDRAM_LEN)
+            };
+            let end = u32::try_from(out.len())
+                .ok()
+                .and_then(|len| address.checked_add(len))
+                .filter(|&end| end <= limit)
+                .ok_or(DebugError::InvalidTarget)?;
+            let bytes = (address..end)
+                .map(|offset| self.system.debug_cpu_byte(master, base + offset))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(DebugError::Unavailable)?;
+            out.copy_from_slice(&bytes);
+            return Ok(());
+        }
         let source = if space == WORD_RAM_SPACE {
             None
         } else {

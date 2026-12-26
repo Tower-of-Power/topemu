@@ -643,9 +643,6 @@ impl<B: GfxBackend> Runner<'_, B> {
             let config = config.unwrap_or(&defaults);
             return self.open_lynx(config, &key, &rom);
         }
-        if resolution.payload.family == top_content::Family::Odyssey2 {
-            return self.open_odyssey2(config.unwrap_or(&defaults), &key, &rom);
-        }
         if resolution.payload.family == top_content::Family::GameBoyAdvance {
             let config = config.unwrap_or(&defaults);
             self.game = Some(GameRuntime::new(crate::launch::gba::headless(
@@ -657,9 +654,6 @@ impl<B: GfxBackend> Runner<'_, B> {
             )?));
             self.field_step_only = true;
             return Ok(());
-        }
-        if resolution.payload.family == top_content::Family::Gamecom {
-            return self.open_gamecom(config.unwrap_or(&defaults), &key, &rom);
         }
         if resolution.payload.family == top_content::Family::Intellivision {
             return self.open_intv(config.unwrap_or(&defaults), &key, &rom, &source);
@@ -679,6 +673,12 @@ impl<B: GfxBackend> Runner<'_, B> {
         if resolution.payload.family == top_content::Family::Coleco {
             let config = config.unwrap_or(&defaults);
             return self.open_session(crate::launch::coleco::headless(config, &rom)?);
+        }
+        let family = resolution.payload.family;
+        if let Some(runtime) = top_runtime::family::starting(family) {
+            let config = config.unwrap_or(&defaults);
+            let start = crate::launch::family::headless(config, &key, family, runtime, &rom)?;
+            return self.open_family(start.as_ref());
         }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
@@ -853,9 +853,10 @@ impl<B: GfxBackend> Runner<'_, B> {
             &crate::load_trace::Trace::default(),
         )
         .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-        if staged.pcfx().is_none() && staged.psx_titles().is_none() {
+        if staged.pcfx().is_none() && staged.psx_titles().is_none() && staged.dc_titles().is_none()
+        {
             return Err(io::Error::other(
-                "open takes a cartridge, a PC-FX or PlayStation disc or a HuEXE program.",
+                "open takes a cartridge, a PC-FX, PlayStation or Dreamcast disc or a HuEXE program.",
             ));
         }
         if let Some(symbols) = symbols {
@@ -1078,41 +1079,14 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
-    fn open_gamecom(
-        &mut self,
-        config: &top_runtime::config::Config,
-        key: &str,
-        rom: &[u8],
-    ) -> io::Result<()> {
-        let session = crate::launch::gamecom::headless(config, key, rom)?;
-        self.game = Some(GameRuntime::new(Runtime::spawn_with(
-            MonotonicClock::default(),
+    fn open_family(&mut self, start: &dyn top_runtime::start::FamilyStart) -> io::Result<()> {
+        self.game = Some(GameRuntime::new(start.spawn(
+            Box::new(MonotonicClock::default()),
             None,
             RuntimeOptions {
                 audio_device: Box::new(NullAudioDevice::default()),
                 ..RuntimeOptions::default()
             },
-            move |_| Ok(session),
-        )?));
-        self.field_step_only = true;
-        Ok(())
-    }
-
-    fn open_odyssey2(
-        &mut self,
-        config: &top_runtime::config::Config,
-        key: &str,
-        rom: &[u8],
-    ) -> io::Result<()> {
-        let session = crate::launch::odyssey2::headless(config, key, rom)?;
-        self.game = Some(GameRuntime::new(Runtime::spawn_with(
-            MonotonicClock::default(),
-            None,
-            RuntimeOptions {
-                audio_device: Box::new(NullAudioDevice::default()),
-                ..RuntimeOptions::default()
-            },
-            move |_| Ok(session),
         )?));
         self.field_step_only = true;
         Ok(())
@@ -1967,6 +1941,7 @@ impl<B: GfxBackend> Runner<'_, B> {
     }
 
     fn screenshot(&mut self, path: &Path) -> io::Result<()> {
+        const MAX_UI_PASSES: usize = 3;
         let game = self
             .game
             .as_ref()
@@ -2001,18 +1976,51 @@ impl<B: GfxBackend> Runner<'_, B> {
             },
             ..ShellModel::default()
         };
-        let mut rect = None;
-        let mut paint = |ui: &mut _| rect = self.shell.show(ui, model).video_rect;
-        let ui = self.bridge.run(
-            UiInput {
-                size,
-                scale: 1.,
-                time: 0.,
-                focused: true,
-            },
-            [],
-            &mut paint,
-        );
+        // Settle the interface layout on the same machine frame before
+        // drawing: on the first pass, `Panel::top` clips to its default
+        // height until egui persists the measured bar heights. Repeat
+        // interface passes only (never stepping the machine, reading new
+        // input, or advancing time) until the layout stops changing and no
+        // immediate repaint is requested, up to three passes.
+        let mut textures = top_ui::TexturesDelta::default();
+        let mut previous = None;
+        let mut pass = 0;
+        let (rect, mut ui) = loop {
+            pass += 1;
+            let mut rect = None;
+            let mut game_rect = None;
+            let mut paint = |ui: &mut _| {
+                let output = self.shell.show(ui, model);
+                rect = output.video_rect;
+                game_rect = output.game_rect;
+            };
+            let mut ui = self.bridge.run(
+                UiInput {
+                    size,
+                    scale: 1.,
+                    time: 0.,
+                    focused: true,
+                },
+                [],
+                &mut paint,
+            );
+            textures.append(std::mem::take(&mut ui.textures));
+            let layout = (
+                rect,
+                game_rect,
+                ui.meshes
+                    .iter()
+                    .map(|primitive| primitive.clip_rect)
+                    .collect::<Vec<_>>(),
+            );
+            if pass >= MAX_UI_PASSES
+                || (ui.repaint_after > Duration::ZERO && previous.as_ref() == Some(&layout))
+            {
+                break (rect, ui);
+            }
+            previous = Some(layout);
+        };
+        ui.textures = textures;
         self.presenter
             .draw(size, rect, ui, top_gfx::Vsync::Off, None, None)?;
         let ppm = self.presenter.screenshot()?;

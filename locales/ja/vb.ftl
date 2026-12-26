@@ -40,13 +40,41 @@ option-vb-3d-anaglyph-green-magenta = 緑/マゼンタメガネ
 # Context: Virtual Boy setting, on or off: exchange the pictures of the two eyes. Room: ~28 characters.
 option-vb-swap-eyes = 左右の目を入れ替える
     .help = 左目用の映像を右目に、右目用の映像を左目に表示します。
-# Context: Virtual Boy setting: the color the single-color picture is shown in. Room: ~28 characters.
+# Context: Virtual Boy setting: the colors the picture is shown in. Room: ~28 characters.
 option-vb-tint = 映像の色
-    .help = 映像の色です。色付きメガネ用の映像では使われません。
+    .help = 映像の色です。色付きメガネ用の映像では赤と白は使われません。
 # Context: Virtual Boy picture color: red, as on the console. Room: ~28 characters.
 option-vb-tint-red = 赤
 # Context: Virtual Boy picture color: white and grays. Room: ~28 characters.
 option-vb-tint-white = 白
+# Context: Virtual Boy picture color: three colors on dark blue, one for each brightness level. Room: ~28 characters.
+option-vb-tint-blue-pink-yellow = 青・ピンク・黄
+# Context: Virtual Boy picture color: three colors on dark green, one for each brightness level. Room: ~28 characters.
+option-vb-tint-green-orange-cream = 緑・オレンジ・クリーム
+# Context: Virtual Boy picture color: three colors on dark purple, one for each brightness level. Room: ~28 characters.
+option-vb-tint-purple-teal-gold = 紫・青緑・金
+# Context: Virtual Boy picture color: from dark to light blue, by brightness. Room: ~28 characters.
+option-vb-tint-shades-blue = 青の濃淡
+# Context: Virtual Boy picture color: from dark to light green, by brightness. Room: ~28 characters.
+option-vb-tint-shades-green = 緑の濃淡
+# Context: Virtual Boy picture color: from dark to light amber, by brightness. Room: ~28 characters.
+option-vb-tint-shades-amber = 琥珀色の濃淡
+# Context: Virtual Boy setting, on or off: the emulator colors the parts of the picture; the console itself shows one color. Room: ~28 characters.
+option-vb-auto-colour = 自動カラー
+    .help = 映像を部分ごとに色付けします。背景は距離、キャラクターはゲームが指定するパレットで色が決まります。本体が表示するのは1色だけです。
+# Context: Virtual Boy setting, on or off: use the player's color pack file, made for the VBoyColor project, for the running game. Room: ~28 characters.
+option-vb-packs = カラーパック
+    .help = お手持ちのVBoyColorパック（.vbcp）でゲームに色を付けます。ファイルはパックフォルダーに入れるか、ゲームと同じ名前で同じ場所に置いてください。パックに色がない部分は、選んだ配色のまま、または自動カラーになります。
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is not a pack of a known version; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unknown = カラーパック { $file } は使用しません：このバージョンでは読み込めないファイルです。
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is too large; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-too-large = カラーパック { $file } は使用しません：ファイルが大きすぎます。
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file is damaged; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-damaged = カラーパック { $file } は使用しません：ファイルが壊れています。
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because it was made for another game; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-other-game = カラーパック { $file } は使用しません：別のゲーム用です。
+# Context: Notice when a Virtual Boy game starts: its color pack is not used because the file cannot be read, and $reason says why; $file is the file name. The game runs without it. Room: a line.
+notice-vb-pack-unreadable = カラーパック { $file } は使用しません：{ $reason }
 
 ## The debugger.
 
@@ -82,3 +110,33 @@ debug-vb-mode-h-bias = 行シフト
 debug-vb-mode-affine = アフィン
 # Context: Virtual Boy debugger, video chip page, kind of a layer: group $number of the objects, 0 to 3. Room: ~16 characters.
 debug-vb-mode-group = オブジェクト { $number }
+# Context: Virtual Boy debugger, tab for the sound chip (VSU). Room: ~16 characters.
+debug-vb-sound = サウンドチップ
+# Context: Virtual Boy debugger, sound chip page, shown when there is no data yet. Room: a line.
+debug-vb-sound-none = この時点ではサウンドチップを表示できません。
+# Context: Virtual Boy debugger, sound chip page, heading over the six channels table. Room: ~24 characters.
+debug-vb-sound-channels = チャンネル
+# Context: Virtual Boy debugger, sound chip page, heading over channel 5 sweep and modulation. Room: ~28 characters.
+debug-vb-sound-sweep = スイープと変調 (S5)
+# Context: Virtual Boy debugger, sound chip page, heading over channel 6 noise generator. Room: ~24 characters.
+debug-vb-sound-noise = ノイズ (S6)
+# Context: Virtual Boy debugger, sound chip page, heading over the five wave tables. Room: ~24 characters.
+debug-vb-sound-waves = 波形テーブル
+# Context: Virtual Boy debugger, sound chip page, heading over the modulation table. Room: ~24 characters.
+debug-vb-sound-modulation = 変調テーブル
+# Context: Virtual Boy debugger, tab for the board hardware (timer, controller port, link port). Room: ~16 characters.
+debug-vb-hardware = ハードウェア
+# Context: Virtual Boy debugger, hardware page, shown when there is no data yet. Room: a line.
+debug-vb-hardware-none = この時点では基板ハードウェアを表示できません。
+# Context: Virtual Boy debugger, hardware page, heading over interrupt request lines. Room: ~24 characters.
+debug-vb-hw-interrupts = 割り込み
+# Context: Virtual Boy debugger, hardware page, heading over the hardware timer. Room: ~24 characters.
+debug-vb-hw-timer = タイマー
+# Context: Virtual Boy debugger, hardware page, heading over the game pad port. Room: ~24 characters.
+debug-vb-hw-pad = コントローラー
+# Context: Virtual Boy debugger, hardware page, checkbox toggling the controller low-battery flag. Room: ~32 characters.
+debug-vb-low-battery = バッテリー残量低下フラグ
+# Context: Virtual Boy debugger, hardware page, heading over the link port. Room: ~24 characters.
+debug-vb-hw-link = 通信ポート
+# Context: Virtual Boy debugger, hardware page, heading over cartridge wait control. Room: ~24 characters.
+debug-vb-hw-wait = ウェイト制御

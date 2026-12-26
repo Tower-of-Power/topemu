@@ -3,6 +3,7 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod a8;
+mod family;
 mod gb;
 mod gdb;
 mod jag;
@@ -129,6 +130,13 @@ impl top_host_api::AudioSink for Audio {
 
 fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// The state in a file: a slot of the desktop in any of its forms, or the plain
+/// image of the session.
+fn state_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    top_runtime::slot::session_file(&read(path)?)
+        .map_err(|error| format!("{}: {error:?}", path.display()))
 }
 
 fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>> {
@@ -546,6 +554,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--32xcd").is_some() {
         return x32cd::dispatch(args).map_err(|error| error.to_string());
     }
+    if args.next_if(|arg| arg == "--family").is_some() {
+        return family::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--gb").is_some() {
         return gb::dispatch(args);
     }
@@ -647,7 +658,8 @@ fn main() -> ExitCode {
             pce::USAGE
         );
         println!(
-            "       {}\n       {}\n       {}",
+            "       {}\n       {}\n       {}\n       {}",
+            family::USAGE,
             a7800::USAGE,
             a8::USAGE,
             jag::USAGE

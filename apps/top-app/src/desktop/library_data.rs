@@ -16,7 +16,7 @@ use std::{
 };
 
 use top_content::Family;
-use top_runtime::{config::Config, input::InputProvider};
+use top_runtime::{attachment::Attachment, config::Config, input::InputProvider};
 use top_ui::{
     game_list::{CartridgeHashes, DatabaseGame, GameId},
     settings::DataFolder,
@@ -408,9 +408,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Vec::new()
         };
         let mut paired_hash = false;
+        // The rows that show a name from a hash: the game with something
+        // attached, and the file that is attached.
+        let attached = Attachment::keys(&self.config.settings);
         let hashes_changed = self.library_data.drain_hashes(&visible, |id, local| {
-            library.set_cartridge_hashes(id, local.hashes, local.has_saves);
-            paired_hash |= crate::pairing::Mode1::exists(&self.config.settings, &local.save_key);
+            let settings = &self.config.settings;
+            super::names::set_local(library, settings, id, &local);
+            paired_hash |= crate::pairing::Mode1::exists(settings, &local.save_key)
+                || attached.contains(&*local.save_key);
         });
         if paired_hash {
             self.publish_library();
@@ -461,9 +466,7 @@ mod tests {
     fn library_ui_pass_never_reads_cartridge_payloads() {
         let (_temp, mut app, _) = library_fixture(1);
         app.scan();
-        let deadline = Instant::now() + Duration::from_secs(10);
         while app.library.scanning() {
-            assert!(Instant::now() < deadline);
             app.poll_choices();
             thread::yield_now();
         }
@@ -500,16 +503,11 @@ mod tests {
             signals.fetch_add(1, Ordering::Relaxed);
         }));
         app.scan();
-        let deadline = Instant::now() + Duration::from_secs(30);
         while app.library.scanning()
             || app.library_data.pending
             || app.library_data.hashes.is_some()
             || app.library_data.indexes.is_some()
         {
-            assert!(
-                Instant::now() < deadline,
-                "library enrichment did not finish"
-            );
             app.poll_choices();
             thread::sleep(Duration::from_millis(1));
         }

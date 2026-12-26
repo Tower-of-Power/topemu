@@ -357,6 +357,32 @@ fn ei_promotes_after_next_issue_and_repeats_last_on_underflow() {
     assert_eq!(chip.peek_ei_head(0), Some(0));
     assert_eq!(chip.peek_eo_status(0), Some(0));
     assert_eq!(chip.fifo_errors(), 0);
+    assert_eq!(chip.fifo_dma_requests(), 0x1fff);
+}
+
+#[test]
+fn dma_request_lines_follow_every_queue_change() {
+    let mut chip = Dspp::power_on();
+    assert_eq!(chip.fifo_dma_requests(), 0x1fff);
+    for value in 0..3 {
+        assert!(chip.push_ei(4, value));
+    }
+    assert_eq!(chip.fifo_dma_requests(), 0x1fef);
+    // The lines are not saved. A load rebuilds them.
+    assert_eq!(round_trip(chip.state()).fifo_dma_requests(), 0x1fef);
+    chip.reset_ei(4);
+    assert_eq!(chip.fifo_dma_requests(), 0x1fff);
+
+    let mut chip = program(EO_WRITES);
+    step(&mut chip, 42);
+    assert_eq!(chip.fifo_dma_requests(), 0x1_1fff);
+    assert_eq!(round_trip(chip.state()).fifo_dma_requests(), 0x1_1fff);
+    assert!(chip.pop_eo(0).is_some());
+    assert!(chip.pop_eo(0).is_some());
+    assert!(chip.pop_eo(0).is_some());
+    assert_eq!(chip.fifo_dma_requests(), 0x1fff);
+    chip.reset_eo(0);
+    assert_eq!(chip.fifo_dma_requests(), 0x1fff);
 }
 
 #[test]
@@ -650,6 +676,7 @@ fn random_programs_digest() -> u64 {
                 _ => chip.set_audlock(value.trailing_zeros() >= 2),
             }
             events[5] = u64::from(chip.fifo_errors());
+            assert_eq!(chip.fifo_dma_requests(), chip.state().fifo_request_mask());
             let mut wire = Wire {
                 words: [0; DsppState::WIRE_LEN],
                 len: 0,

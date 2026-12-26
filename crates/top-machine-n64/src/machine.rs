@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use core::fmt;
 
 use top_bus::DevicePath;
+use top_bus::work::Workers;
 use top_joybus::Controller;
 use top_n64::ai::Ai;
 use top_n64::board::{Board, ProcessorBus, Stop};
@@ -20,8 +21,9 @@ use top_n64::si::Activity;
 use top_rdp::Opcode;
 use top_rdp::dp::status;
 use top_state::StateError;
+use top_time::civil::CivilTime;
 use top_time::{N64Standard, N64Timebase};
-use top_vr4300::{Cpu, EXCEPTION_CLOCKS, Part, Step};
+use top_vr4300::{Cpu, EXCEPTION_CLOCKS, IDLE_CLOCKS, Part, Step};
 
 use crate::output::{Beam, Converter, Picture};
 use crate::plugs::{Pak, PathError, Plugs};
@@ -58,6 +60,13 @@ pub struct Launch {
     /// accepts (U-5163). `None` finds the chip by the boot code.
     pub chip: Option<Cic>,
     pub save: SaveKind,
+    /// Whether the cartridge carries a joybus real-time clock (commands `0x06` to `0x08`).
+    pub clock: bool,
+    /// Initial calendar date of the cartridge clock (ADR-0069). Not part of identity.
+    pub clock_start: CivilTime,
+    /// Seconds a kept clock was away before tick 0, or `None` to start at
+    /// `clock_start` (ADR-0069). Not part of identity.
+    pub clock_away: Option<u64>,
 }
 
 /// Why a console does not start.
@@ -125,12 +134,28 @@ pub struct Machine {
     pub(crate) picture: Picture,
 }
 
+/// The caller of [`Machine::run`]: observes committed parts and supplies the
+/// executor for render jobs (ADR-0068 §3.1).
+pub(crate) trait Caller {
+    fn each(&mut self, machine: &mut Machine, unit: Unit, tick: u64, parts: u64);
+    fn workers(&self) -> &dyn Workers;
+}
+
 impl Machine {
-    /// Switches a console on.
+    /// Switches a console on with 32 KiB (single-bank) Controller Pak slots.
     ///
     /// # Errors
     /// Returns why the console does not start with this cartridge.
     pub fn new(launch: Launch) -> Result<Self, LaunchError> {
+        Self::new_with_pak_banks(launch, [1; 4])
+    }
+
+    /// Switches a console on with the given number of 32 KiB banks (clamped to
+    /// `1..=MAX_CONTROLLER_PAK_BANKS`) allocated for each port's Controller Pak.
+    ///
+    /// # Errors
+    /// Returns why the console does not start with this cartridge.
+    pub fn new_with_pak_banks(launch: Launch, pak_banks: [u8; 4]) -> Result<Self, LaunchError> {
         let Launch {
             standard,
             expansion_pak,
@@ -138,6 +163,9 @@ impl Machine {
             cartridge,
             chip,
             save,
+            clock,
+            clock_start,
+            clock_away,
         } = launch;
         let start = cartridge
             .first_chunk::<START_BYTES>()
@@ -165,14 +193,22 @@ impl Machine {
             ),
         };
         let chip = started.map_err(LaunchError::Boot)?;
-        let params = Parameters::new(standard, expansion_pak, &boot_rom, (chip, &cartridge), save);
+        let params = Parameters::new(
+            standard,
+            expansion_pak,
+            &boot_rom,
+            (chip, &cartridge),
+            save,
+            clock,
+        );
         board.time.cycle = params.time().rcp_clock();
+        board.display.batch.prepare();
         let mut machine = Self {
             params,
             cpu,
             board,
             boot_rom,
-            plugs: Plugs::new(cartridge, save),
+            plugs: Plugs::new(cartridge, save, pak_banks, clock, clock_start, clock_away),
             schedule: Schedule::new(),
             sync_full: false,
             display_time: 0,
@@ -226,7 +262,17 @@ impl Machine {
     /// Whether the reset button does something (crate note 6).
     #[must_use]
     pub const fn has_reset_button(&self) -> bool {
-        !self.boot_rom.is_empty()
+        true
+    }
+
+    /// The cartridge real-time clock, if this cartridge has one.
+    #[must_use]
+    pub const fn cartridge_clock(&self) -> Option<&top_joybus::Clock> {
+        if self.plugs.clock_present {
+            Some(&self.plugs.clock)
+        } else {
+            None
+        }
     }
 
     /// What a new console with the same parts starts from. The contents of the
@@ -241,6 +287,9 @@ impl Machine {
             cartridge: self.plugs.rom.clone(),
             chip: Some(self.params.lockout),
             save: self.plugs.kind,
+            clock: self.plugs.clock_present,
+            clock_start: self.plugs.clock.date().unwrap_or(CivilTime::Y2000),
+            clock_away: Some(0),
         }
     }
 
@@ -289,6 +338,45 @@ impl Machine {
         pak: Option<Pak<'_>>,
     ) -> Result<(), PathError> {
         self.plugs.set_pak(Plugs::connector(path)?, pak)
+    }
+
+    /// Mounts a Transfer Pak (with or without a Game Boy cartridge) in the
+    /// connector of a controller.
+    pub(crate) fn set_transfer_pak(
+        &mut self,
+        path: DevicePath,
+        cartridge: Option<top_core::gb::cart::GbCart>,
+    ) -> Result<(), PathError> {
+        self.plugs
+            .set_transfer_pak(Plugs::connector(path)?, cartridge)
+    }
+
+    /// Whether a Transfer Pak is mounted in the connector at `path`.
+    #[must_use]
+    pub fn has_transfer_pak(&self, path: DevicePath) -> bool {
+        Plugs::connector(path).is_ok_and(|port| self.plugs.has_transfer_pak(port))
+    }
+
+    /// The Game Boy cartridge mounted inside the Transfer Pak at `path`, if any.
+    #[must_use]
+    pub fn transfer_pak_cartridge(&self, path: DevicePath) -> Option<&top_core::gb::cart::GbCart> {
+        self.plugs
+            .transfer_pak_cartridge(Plugs::connector(path).ok()?)
+    }
+
+    /// Unmounts the Transfer Pak at `path` (if any) and returns its Game Boy
+    /// cartridge so the host can retain any RAM written through the pak.
+    pub(crate) fn take_transfer_pak(
+        &mut self,
+        path: DevicePath,
+    ) -> Result<Option<top_core::gb::cart::GbCart>, PathError> {
+        self.plugs.take_transfer_pak(Plugs::connector(path)?)
+    }
+
+    /// Number of 32 KiB banks allocated for each port's Controller Pak.
+    #[must_use]
+    pub fn pak_banks(&self) -> [u8; 4] {
+        self.plugs.pak_banks()
     }
 
     /// The contents of a Controller Pak, if there is one at the path.
@@ -348,54 +436,180 @@ impl Machine {
         (tick / cycle).saturating_add(1).saturating_mul(cycle)
     }
 
-    /// Runs the parts before `target` (crate note 1). `each` is called after
-    /// each of them, with its unit and tick.
-    pub(crate) fn run(&mut self, target: u64, mut each: impl FnMut(&mut Self, Unit, u64)) {
+    /// Runs the parts before `target` (crate note 1). `caller.each` is called
+    /// after them, with the unit, the tick of the last part and the number of
+    /// parts.
+    pub(crate) fn run(&mut self, target: u64, caller: &mut impl Caller) {
         loop {
+            self.run_processors(target, caller);
             let (now, unit) = self.schedule.first();
             if now >= target {
                 break;
             }
             self.board.time.now = now;
-            match unit {
-                Unit::Processor => {
-                    if self.processor(now) {
-                        self.arm(now);
-                    }
-                }
-                Unit::Signal => {
-                    let clocks = self.board.step_signal();
-                    let next = self.after(now, clocks);
-                    self.schedule.set(Unit::Signal, next);
-                    self.arm_rcp(now);
-                }
-                Unit::Display => {
-                    self.display(now);
-                    self.arm_rcp(now);
-                }
-                unit => {
-                    self.schedule.set(unit, NEVER);
-                    self.device(unit, now);
-                    self.arm(now);
-                }
+            if unit == Unit::Display {
+                self.display(now, caller.workers());
+                self.arm_rcp(now);
+            } else {
+                self.schedule.set(unit, NEVER);
+                self.device(unit, now, caller.workers());
+                self.arm(now);
             }
-            each(self, unit, now);
+            caller.each(self, unit, now, 1);
         }
+        // Q3.6: every run ends with settled memory so cuts, saves and hashes
+        // never see an active queue.
+        self.board.settle_display(caller.workers());
+        self.sync_clock(target);
         let time = self.time();
         self.converter.advance(target, time, &mut self.picture);
     }
 
-    /// Runs one part of the processor. Returns whether it reached a device.
-    fn processor(&mut self, now: u64) -> bool {
-        if self.restart && self.cpu.between_instructions() {
-            self.restart = false;
-            self.cpu.non_maskable_interrupt();
+    /// Runs the two processors until another unit is first or `target` comes.
+    /// What they do to each other and to the other units goes through a
+    /// register, so nothing else is looked at between two such accesses.
+    fn run_processors(&mut self, target: u64, caller: &mut impl Caller) {
+        let clock = self.time().cpu_clock();
+        loop {
+            let limit = self.schedule.first_device().min(target);
+            self.set_lines();
+            loop {
+                let signal = self.schedule.get(Unit::Signal);
+                let now = self.schedule.get(Unit::Processor);
+                if signal.min(now) >= limit {
+                    return;
+                }
+                let turns = if now < limit && !self.restart {
+                    self.cpu.idle_turns()
+                } else {
+                    0
+                };
+                if turns != 0 {
+                    // The processor does nothing but wait. The signal
+                    // processor runs on, and then the processor follows.
+                    let turn = u64::from(IDLE_CLOCKS) * clock;
+                    let mut end = limit.min(now.saturating_add(u64::from(turns) * turn));
+                    let mut reached = None;
+                    while self.schedule.get(Unit::Signal) < end {
+                        let at = self.schedule.get(Unit::Signal);
+                        if self.signal(at) {
+                            reached = Some(at);
+                            end = at;
+                        }
+                    }
+                    let count = u32::try_from(end.saturating_sub(now) / turn).unwrap_or(turns);
+                    if count != 0 {
+                        self.cpu.skip_idle(count);
+                        let count = u64::from(count);
+                        let next = now + count * turn;
+                        self.schedule.set(Unit::Processor, next);
+                        caller.each(self, Unit::Processor, next - clock, 2 * count);
+                    }
+                    // Less than a turn is left, in the cache.
+                    while self.schedule.get(Unit::Processor) < end {
+                        let now = self.schedule.get(Unit::Processor);
+                        self.processor(now, caller.workers());
+                        caller.each(self, Unit::Processor, now, 1);
+                    }
+                    if let Some(at) = reached {
+                        self.arm_rcp(at);
+                        break;
+                    }
+                    continue;
+                }
+                if signal <= now {
+                    if self.signal(signal) {
+                        self.arm_rcp(signal);
+                        break;
+                    }
+                } else {
+                    let reached = self.processor(now, caller.workers());
+                    if reached {
+                        self.arm(now);
+                    }
+                    caller.each(self, Unit::Processor, now, 1);
+                    if reached {
+                        break;
+                    }
+                }
+            }
         }
+    }
+
+    /// Shows the processor the interrupt lines as they are now.
+    fn set_lines(&mut self) {
         self.cpu.cp0.set_line(LINE_RCP, self.board.mi.line());
         let warning = self.board.pif.reset_warning();
         self.cpu.cp0.set_line(LINE_RESET, warning);
+    }
 
-        let mut bus = ProcessorBus::new(&mut self.board, &mut self.plugs, &self.boot_rom);
+    /// Runs one part of the signal processor. Returns whether other units may
+    /// have work or an interrupt now.
+    fn signal(&mut self, now: u64) -> bool {
+        self.board.time.now = now;
+        let (clocks, reached) = self.board.step_signal();
+        let next = self.after(now, clocks);
+        self.schedule.set(Unit::Signal, next);
+        reached
+    }
+
+    /// Advances the cartridge clock to `now` in whole RCP cycles.
+    fn sync_clock(&mut self, now: u64) {
+        if !self.plugs.clock_present || now <= self.plugs.clock_time {
+            return;
+        }
+        let rcp_clock = self.params.time().rcp_clock();
+        let elapsed = (now - self.plugs.clock_time) / rcp_clock;
+        if elapsed == 0 {
+            return;
+        }
+        self.plugs.clock_time += elapsed * rcp_clock;
+        if self.plugs.clock.stopped() {
+            return;
+        }
+        let rate = top_n64::clock::RCP_HZ;
+        let total = u64::from(self.plugs.clock_cycles) + elapsed;
+        let seconds = total / rate;
+        self.plugs.clock_cycles = u32::try_from(total % rate).unwrap_or(0);
+        if seconds != 0 {
+            self.plugs.clock.advance(seconds);
+        }
+    }
+
+    /// Runs one part of the processor. Returns whether it reached a device.
+    fn processor(&mut self, now: u64, workers: &dyn Workers) -> bool {
+        self.board.time.now = now;
+        let mut restarted = false;
+        if self.restart && self.cpu.between_instructions() {
+            self.board.settle_display(workers);
+            self.restart = false;
+            self.cpu.non_maskable_interrupt();
+            if let Some((header, code)) = self
+                .boot_rom
+                .is_empty()
+                .then_some(&*self.plugs.rom)
+                .and_then(|rom| {
+                    let start = rom.first_chunk::<START_BYTES>()?;
+                    start
+                        .first_chunk::<4>()
+                        .zip(start.last_chunk::<BOOT_CODE_BYTES>())
+                })
+            {
+                boot::warm_enter(
+                    &mut self.cpu,
+                    &mut self.board,
+                    self.params.standard(),
+                    self.params.lockout,
+                    *header,
+                    code,
+                );
+                // The entry has changed the units behind the lines.
+                self.set_lines();
+                restarted = true;
+            }
+        }
+        let mut bus = ProcessorBus::new(&mut self.board, &mut self.plugs, &self.boot_rom)
+            .with_workers(workers);
         bus.program_counter = self.cpu.registers.pc;
         let part = self.cpu.part(&mut bus);
         let (reached, write) = (bus.reached_device, bus.cartridge_write);
@@ -413,26 +627,34 @@ impl Machine {
         }
         let next = now.saturating_add(u64::from(clocks) * self.time().cpu_clock());
         self.schedule.set(Unit::Processor, next);
-        reached || self.stop().is_some()
+        restarted || reached || self.stop().is_some()
     }
 
     /// Runs one part of a unit that waits for its work.
-    fn device(&mut self, unit: Unit, now: u64) {
+    fn device(&mut self, unit: Unit, now: u64, workers: &dyn Workers) {
         match unit {
-            Unit::Video => self.line(now),
-            Unit::Audio => self.sample(now),
+            Unit::Video => self.line(now, workers),
+            Unit::Audio => self.sample(now, workers),
             Unit::Pif => {
                 if let Some(cycles) = self.board.pif.next_event() {
                     self.restart |= self.board.pif.pass(cycles);
                 }
             }
             Unit::Serial => {
+                self.board
+                    .settle_display_if(self.board.si.dram_address, 64, workers);
+                self.sync_clock(now);
                 let plugs = &mut self.plugs;
                 self.board
                     .finish_serial(|channel, request, reply| plugs.answer(channel, request, reply));
             }
             Unit::CartridgeWrite => self.board.pi.finish_write(),
             Unit::Cartridge => {
+                self.board.settle_display_if(
+                    self.board.pi.dram_address,
+                    self.board.pi.remaining,
+                    workers,
+                );
                 self.board.pi.block(&mut self.plugs, &mut self.board.ram);
                 if self.board.pi.remaining == 0 {
                     self.board.mi.raise(Source::Pi);
@@ -444,7 +666,7 @@ impl Machine {
                 }
             }
             Unit::SignalTransfer => {
-                self.board.transfer_signal();
+                self.board.transfer_signal_queued(workers);
             }
             Unit::Display | Unit::Signal | Unit::Processor => {
                 unreachable!("these run on their own path")
@@ -453,7 +675,7 @@ impl Machine {
     }
 
     /// Runs one part of the display processor (crate note 7).
-    fn display(&mut self, now: u64) {
+    fn display(&mut self, now: u64, workers: &dyn Workers) {
         let interface = &mut self.board.display.interface;
         if self.sync_full {
             self.sync_full = false;
@@ -467,11 +689,11 @@ impl Machine {
         let idle = (now - self.display_time) / cycle;
         self.board.display.pipeline.rasterizer.noise.pass(idle);
 
-        let clocks = self.board.line_display().or_else(|| {
+        let clocks = self.board.line_display_queued(workers).or_else(|| {
             if self.board.display.pipeline.rasterizer.hung {
                 return None;
             }
-            let (opcode, clocks) = self.board.step_display()?;
+            let (opcode, clocks) = self.board.step_display_queued(workers)?;
             let interface = &mut self.board.display.interface;
             interface.status |=
                 status::COMMAND_BUSY | status::DMA_BUSY | status::PIPE_BUSY | status::START_GCLK;
@@ -506,10 +728,14 @@ impl Machine {
     }
 
     /// The converter takes the next sample (crate note 10).
-    fn sample(&mut self, now: u64) {
+    fn sample(&mut self, now: u64, workers: &dyn Workers) {
         let time = self.time();
         self.converter.advance(now, time, &mut self.picture);
         let sample = self.converter.take_second().or_else(|| {
+            if !self.board.display.batch.is_empty() && self.board.ai.count != 0 {
+                self.board
+                    .settle_display_if(self.board.ai.address[0], 8, workers);
+            }
             let (samples, interrupt) = self.board.ai.fetch(&mut self.board.ram)?;
             self.board.mi.signal(Source::Ai, interrupt);
             Some(self.converter.hold_second(samples))
@@ -585,10 +811,19 @@ impl Machine {
     }
 
     /// The video interface starts a line (crate notes 8 and 9).
-    fn line(&mut self, now: u64) {
+    fn line(&mut self, now: u64, workers: &dyn Workers) {
         let vi = &mut self.board.vi;
         let interrupt = self.beam.next_line(vi, self.params.standard(), now);
         self.board.mi.signal(Source::Vi, interrupt);
+        if !self.board.display.batch.is_empty() {
+            let overlaps = self
+                .scan
+                .line_range(&self.board.vi)
+                .is_none_or(|(start, len)| self.board.display.batch.touches(start, len));
+            if overlaps {
+                self.board.settle_display(workers);
+            }
+        }
         let clocks = Beam::line_clocks(&self.board.vi, self.params.standard());
         self.picture.line(
             &self.beam,

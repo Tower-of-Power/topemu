@@ -370,12 +370,33 @@ settings-playback-heading = Rebobinar y avance rápido
 settings-rewind-enable = Activar rebobinado
 # Context: Hotkeys page, slider of the rewind history length in seconds. Room: ~16 characters.
 settings-rewind-length = Duración del rebobinado
-# Context: Hotkeys page, under the rewind slider. $seconds is the history length, $estimate and $budget are memory sizes in MiB. Room: one line.
-settings-rewind-estimate = La RAM estimada para { $seconds } s es de unos { $estimate } MiB. El presupuesto es de { $budget } MiB.
+# Context: Hotkeys page, choice of the most memory that the rewind history may take. Also named inside the messages below. Room: ~16 characters.
+settings-rewind-memory = Memoria de rebobinado
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of MiB. Room: ~8 characters.
+settings-rewind-memory-mib = { $size } MiB
+# Context: Hotkeys page, a value of "Rewind memory". $size is a number of GiB. Room: ~8 characters.
+settings-rewind-memory-gib = { $size } GiB
+# Context: Hotkeys page, help under "Rewind memory". Room: two lines.
+settings-rewind-memory-help = La memoria máxima que puede usar el rebobinado. Los juegos con mucha memoria necesitan más para conservar la duración completa.
+# Context: Hotkeys page, about the running game. $seconds is the history length, $used and $limit are memory sizes in MiB. Room: one line.
+settings-rewind-full = El rebobinado conserva { $seconds ->
+        [one] el último segundo
+       *[other] los últimos { $seconds } segundos
+    } de este juego ({ $used } de { $limit } MiB).
+# Context: Hotkeys page, warning about the running game: the memory holds $kept of the $seconds that were asked for. Room: two lines.
+settings-rewind-short = El rebobinado conserva solo los últimos { $kept } de { $seconds } segundos de este juego. Aumenta «{ settings-rewind-memory }» para conservar más.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-short-largest = El rebobinado conserva solo los últimos { $kept } de { $seconds } segundos de este juego: se alcanzó el límite de memoria.
+# Context: Hotkeys page, about the running game, when its console starts without rewind. Room: two lines.
+settings-rewind-off-by-default = El rebobinado está desactivado en esta consola hasta que lo actives: puede ralentizar el juego.
+# Context: Hotkeys page, warning about the running game: the memory does not hold one second. Room: two lines.
+settings-rewind-stopped-memory = El rebobinado se detuvo: este juego necesita más memoria de la que permite «{ settings-rewind-memory }». Auméntala para volver a intentarlo.
+# Context: Hotkeys page, the same warning when "Rewind memory" already has its largest value. Room: two lines.
+settings-rewind-stopped-memory-largest = El rebobinado se detuvo: este juego necesita más memoria de la que puede usar el rebobinado.
+# Context: Hotkeys page, warning about the running game: keeping the history took too much time. Room: two lines.
+settings-rewind-stopped-time = El rebobinado se detuvo: estaba ralentizando este juego. Cambia un ajuste del rebobinado para volver a intentarlo.
 # Context: Hotkeys page, under the rewind slider while integrity mode is on. Room: one line.
 settings-rewind-locked = El rebobinado está bloqueado por el modo de integridad.
-# Context: Hotkeys page, warning when the memory budget limits rewind. A field is half a video frame. Room: two lines.
-settings-rewind-budget-warning = El presupuesto de RAM puede acortar el historial de rebobinado. El rebobinado sigue avanzando campo a campo.
 # Context: Hotkeys page, menu of the fast-forward speed cap. Room: ~20 characters.
 settings-fast-forward-speed = Velocidad de avance rápido
 # Context: Hotkeys page, fast-forward speed choice with no cap. Room: ~12 characters.
@@ -626,6 +647,10 @@ settings-library-scanning = Buscando…
 settings-library-rescan-scanning = Volver a buscar, buscando ahora
 # Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
 settings-library-online-database = Base de datos de juegos en línea
+# Context: Library page, check box: show the name from the game database for the console's region instead of the file name. Room: ~28 characters.
+settings-library-database-names = Usar nombres de la base de datos
+# Context: Library page, tooltip of Use database names.
+settings-library-database-names-help = Muestra el nombre que tuvo el juego en la región de la consola elegida. Desactivado: el nombre del archivo.
 # Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
 settings-library-typed = O escribe la ruta de una carpeta
 # Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.
@@ -735,6 +760,14 @@ controls-row-bound = { $control } ahora está en { $row }.
 controls-adjust = Ajustar
 # Context: Controls tab, accessible name of "Adjust". $row is the row's name. Read by screen readers only.
 controls-adjust-for = Ajustar { $row }
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for the device in the port. Room: ~20 characters.
+controls-vibration = Vibración
+# Context: Controls tab, slider in percent: how strongly a controller vibrates for a unit plugged into the device. $unit is the unit's name. Room: ~32 characters.
+controls-vibration-unit = Vibración, { $unit }
+# Context: Controls tab, button beside the vibration slider: the player's controller vibrates for a moment. Room: ~12 characters.
+controls-vibration-test = Probar
+# Context: Controls tab, accessible name of "Test". $row is the name of the slider and its port. Read by screen readers only.
+controls-vibration-test-for = Probar { $row }
 # Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
 controls-reset = Restablecer predeterminados
 # Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.
@@ -1002,53 +1035,6 @@ pce-bios-size = Tamaño incorrecto: { $actual } bytes en lugar de { $expected } 
 pce-bios-unknown = Volcado desconocido
 # Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
 pce-bios-mismatch = Esto es { $found }
-
-## PC-FX desktop.
-
-# Context: Game menu item and Home button that boot a PC-FX console without a disc inserted. Room: ~24 characters.
-pcfx-start-console = PC-FX (sin disco)
-# Context: BIOS settings row and launch-failure text: the PC-FX console BIOS. Room: ~28 characters.
-settings-bios-slot-pcfx-bios = BIOS de PC-FX
-# Context: BIOS settings status when no PC-FX BIOS file is chosen or found. Room: ~20 characters.
-pcfx-bios-needed = Falta archivo
-# Context: BIOS settings note under the PC-FX BIOS row; says which files are accepted.
-pcfx-bios-accepted = BIOS de PC-FX 1.00, 1 MiB.
-# Context: BIOS settings note and launch refusal for the 1.01 PC-FX BIOS, which cannot boot yet.
-pcfx-bios-unqualified = La BIOS de PC-FX 1.01 aún no es compatible. Elige la BIOS 1.00.
-# Context: BIOS settings note and launch refusal when there is no PC-FX BIOS.
-pcfx-bios-missing = Elige una BIOS de PC-FX en Ajustes → BIOS.
-# Context: The chosen PC-FX BIOS file has the wrong size; $bytes is its size.
-pcfx-bios-size = Este archivo tiene { $bytes } bytes. Una BIOS de PC-FX ocupa 1 MiB.
-# Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
-pcfx-bios-unknown = Este archivo no es una BIOS de PC-FX conocida.
-# Context: The chosen console BIOS file is the ROM of the PC-FXGA expansion card for PCs, which has its own row.
-pcfx-bios-fxga = Es la ROM de la tarjeta PC-FXGA. Elígela en la fila BIOS de PC-FXGA.
-# Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
-pcfx-bios-scsi = Es la ROM de FX-SCSI, no la BIOS de la consola.
-# Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
-pcfx-bios-unreadable = No se pudo leer el archivo de BIOS: { $error }
-# Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
-pcfx-disc-foreign = Un disco de este conjunto es de otro sistema.
-# Context: BIOS settings row: the PC-FXGA card ROM. Room: ~28 characters.
-settings-bios-slot-pcfx-fxga = BIOS de PC-FXGA
-# Context: BIOS settings status when no PC-FXGA card ROM is chosen; the file is optional. Room: ~20 characters.
-pcfx-fxga-optional = Sin archivo
-# Context: BIOS settings note under the PC-FXGA BIOS row; says which files are accepted and when they are needed.
-pcfx-fxga-accepted = ROM de la tarjeta PC-FXGA, 1 MiB. Necesaria para discos y programas de PC-FXGA.
-# Context: BIOS settings note and launch refusal when there is no PC-FXGA card ROM.
-pcfx-fxga-missing = Elige una BIOS de PC-FXGA en Ajustes → BIOS.
-# Context: The chosen PC-FXGA card ROM file has the wrong size; $bytes is its size.
-pcfx-fxga-size = Este archivo tiene { $bytes } bytes. La BIOS de PC-FXGA ocupa 1 MiB.
-# Context: The chosen file is not the recognised PC-FXGA card ROM.
-pcfx-fxga-unknown = Este archivo no es una BIOS de PC-FXGA conocida.
-# Context: The chosen PC-FXGA card ROM file is a console BIOS.
-pcfx-fxga-console = Es la BIOS de la consola, no la ROM de la tarjeta PC-FXGA.
-# Context: The file chosen as PC-FXGA card ROM belongs to the FX-SCSI adapter; FX-SCSI is its product name.
-pcfx-fxga-scsi = Es la ROM de FX-SCSI, no la ROM de la tarjeta PC-FXGA.
-# Context: Launch refusal for a PC-FXGA program (.ex or .huexe) that cannot be loaded; $error is the technical reason.
-pcfx-exe-invalid = No se pudo cargar el programa de PC-FXGA: { $error }
-# Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
-pcfx-export-live = Elige otro archivo. La consola guarda en este su memoria de respaldo.
 
 # Context: BIOS settings row: firmware of the NEC module for the Pioneer LaserActive. Product name. Room: ~44 characters.
 settings-bios-slot-pce-nec-pac = NEC PAC de LaserActive

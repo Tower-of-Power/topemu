@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 use top_huc6270::{Vdc, VramGeometry};
 use top_huc6271::{Rainbow, RainbowState};
-use top_huc6272::{KingState, scsi::DriveState};
+use top_huc6272::KingState;
 use top_huc6273::AuroraState;
 use top_hucpsg::{Psg, PsgScalars};
 use top_state::{
@@ -30,6 +30,7 @@ use super::{
         PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B, PCFX_RAM_SIZE,
     },
     bus::{BoardBus, Gates, Receipt},
+    cd::{self, DriveState},
     fxga::{BOARD_PATH as FXGA_PATH, STRAPS},
     huc6261::{HUC6261_PATH, Huc6261, Huc6261State},
     input::KPort,
@@ -290,7 +291,7 @@ impl PcfxMachine {
             video: self.bus.video,
             vdc,
             king: *self.bus.king.state(),
-            cd: self.bus.drive.chip.state(),
+            cd: self.bus.drive.state(),
             rainbow: self.bus.rainbow.0.state(),
             sound: self.bus.sound,
             psg: self.bus.psg.scalars(),
@@ -339,8 +340,7 @@ impl Stateful for PcfxMachine {
             .expect("validated KING continuation");
         self.bus
             .drive
-            .chip
-            .load_state(s.cd)
+            .load_state(&s.cd)
             .expect("validated CD continuation");
         self.bus.drive.mounted = s.board.mounted;
         self.bus.rainbow.0.load_scalars(&s.rainbow);
@@ -492,7 +492,7 @@ impl Stateful for PcfxMachine {
         if let Some(card) = &self.bus.card {
             f(&card.cells);
         }
-        f(self.bus.drive.chip.buffer_block());
+        f(self.bus.drive.buffer_block());
         f(self.bus.king.kram());
         f(&self.bus.dram);
         self.bus.psg.blocks(&mut f);
@@ -511,7 +511,7 @@ impl Stateful for PcfxMachine {
         if let Some(card) = &mut self.bus.card {
             f(&mut card.cells);
         }
-        f(self.bus.drive.chip.buffer_block_mut());
+        f(self.bus.drive.buffer_block_mut());
         f(self.bus.king.kram_mut());
         f(&mut self.bus.dram);
         self.bus.psg.blocks_mut(&mut f);
@@ -633,7 +633,7 @@ fn hash(s: &PcfxScalars, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
     if let Some(card) = s.card {
         one(&mut f, CARD_PATH, *b"FXBM", &card);
     }
-    one(&mut f, CD_PATH, top_huc6272::scsi::SCHEMA.tag, &s.cd);
+    one(&mut f, CD_PATH, cd::SCHEMA.tag, &s.cd);
     one(&mut f, CPU_PATH, *b"V810", &s.cpu);
     if let Some(parallel) = s.parallel {
         one(&mut f, FXGA_PATH, FXGA_SCHEMA.tag, &parallel);
@@ -667,12 +667,7 @@ fn describe(w: &mut impl Put, card: bool, fxga: bool) {
     if card {
         one::<u64>(w, CARD_PATH, *b"FXBM", 1);
     }
-    one::<DriveState>(
-        w,
-        CD_PATH,
-        top_huc6272::scsi::SCHEMA.tag,
-        top_huc6272::scsi::SCHEMA.version,
-    );
+    one::<DriveState>(w, CD_PATH, cd::SCHEMA.tag, cd::SCHEMA.version);
     one::<Snapshot>(w, CPU_PATH, *b"V810", 1);
     if fxga {
         one::<u64>(w, FXGA_PATH, FXGA_SCHEMA.tag, FXGA_SCHEMA.version);
@@ -738,7 +733,7 @@ fn visit(s: &mut PcfxScalars, v: &mut impl Visitor) -> Result<(), Error> {
     if let Some(card) = &mut s.card {
         one(v, CARD_PATH, *b"FXBM", 1, card)?;
     }
-    v.instance(CD_PATH, &top_huc6272::scsi::SCHEMA, &mut s.cd)?;
+    v.instance(CD_PATH, &cd::SCHEMA, &mut s.cd)?;
     one(v, CPU_PATH, *b"V810", 1, &mut s.cpu)?;
     if let Some(parallel) = &mut s.parallel {
         v.instance(FXGA_PATH, &FXGA_SCHEMA, parallel)?;

@@ -320,6 +320,11 @@ encoding), a body shorter or longer than its bitmap announces.
 `type "END "`, path 0, kind 0, version 1. The payload is one `u32`: the
 number of chunks before it, session chunks included. Nothing follows it.
 
+A slot on disk may be this file inside another one: with a label and a picture
+around it (`crates/top-session/src/state.rs`), and packed if it is longer than
+1 MiB (`crates/top-runtime/src/slot.rs`, ADR-0071 §8). A reader of slots opens
+those first. This format does not change with them.
+
 ## 8. What a reader does
 
 A load is validate, then commit (ADR-0003 §5.3). Everything below happens
@@ -604,6 +609,13 @@ bit 6 and DL from bit 5. Positional 32X images bind epochs **42** (legacy),
 32X CD advances to `0x3243_440a`. No migration is supplied for this
 pre-release change.
 
+SH2 v7 adds field 59 (`left_power_on_reset`), recording whether the chip has
+left its power-on reset so `warm_restart_vectors` selects vectors 8 and 12 on
+subsequent external resets without relying on power-on reset being edge 1.
+Positional 32X images bind epochs **47** (legacy), **48** (grid), **49**
+(peer), **50** (cooperative) and **51** (PRO cart), and 32X CD advances to
+`0x3243_440b`. No migration is supplied for this pre-release change.
+
 Front-panel media inputs are admitted only at the current exclusive cut.
 `CdSwapMovie` records admitted tray and disc-index events in cut/order with
 the machine fingerprint; replay requires that fingerprint and the exact cut.
@@ -614,3 +626,10 @@ The SH timer acknowledgement change advances cartridge 32X behaviour epochs
 from 24/25/26 to **27/28/29** for legacy, grid and development peer boards,
 respectively. The existing WDT read-history byte now also records a read of
 RSTCSR.WOVF in bit 0. Earlier writers left that bit zero.
+
+`SERX` v21 (legacy non-grid), v22 (peer), v23 (cartridge 32X) and v24 (32X CD)
+add field 11 (`metadata_written: u8`) to the DREQ0 FIFO to track which of the
+four metadata registers the 68000 has written for strict U-0205 reporting. No
+emulated value changes, so no behaviour epoch moves. Pre-release v14–v20 Files
+are refused; `BoardStateV13` keeps the ten-field `LegacyFifo` layout for its
+existing v13 migration.

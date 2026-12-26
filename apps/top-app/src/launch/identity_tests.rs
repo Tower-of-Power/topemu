@@ -385,6 +385,7 @@ fn a_disc_keeps_the_key_of_each_system() {
         (DiscFamily::Tdo, "tdo-disc-"),
         (DiscFamily::PcFx, "pcfx-disc-"),
         (DiscFamily::PlayStation, "psx-disc-"),
+        (DiscFamily::Dreamcast, "dc-disc-"),
     ] {
         assert_eq!(
             player.disc_key(&disc, family),
@@ -513,4 +514,85 @@ fn a_hosted_core_keeps_its_state_files() {
         files("libretro-nogame-core", false),
         "libretro-nogame-core.slot1.state"
     );
+}
+
+#[test]
+fn no_launcher_builds_a_staged_game_with_another_consoles_family() {
+    let expected: &[(&str, &[&str])] = &[
+        ("a2600.rs", &["Atari2600"]),
+        ("a5200.rs", &["Atari5200"]),
+        // Atari 2600 cartridges started on Atari 7800 hardware keep their content family.
+        ("a7800.rs", &["Atari2600"]),
+        ("a8.rs", &["Atari8Bit"]),
+        ("channelf.rs", &["Channelf"]),
+        ("coleco.rs", &["Coleco"]),
+        ("dc.rs", &["Dc"]),
+        ("gb.rs", &["GameBoy", "GameBoyColor"]),
+        ("gba.rs", &["GameBoyAdvance"]),
+        ("intv.rs", &["Intellivision"]),
+        ("jag.rs", &["Jaguar"]),
+        // Hosted third-party cores dispatch through `Launch::Libretro`.
+        ("libretro.rs", &["MegaDrive"]),
+        ("lynx.rs", &["Lynx"]),
+        // Mega LD is a Mega Drive disc system.
+        ("mld.rs", &["MegaDrive"]),
+        ("n64.rs", &["N64"]),
+        ("neogeo.rs", &["NeoGeo"]),
+        ("nes.rs", &["Nes", "Fds"]),
+        ("ngcd.rs", &["NeoGeoCd"]),
+        ("odyssey.rs", &["Odyssey"]),
+        // LaserActive NEC PAC is a PC Engine disc system.
+        ("pceld.rs", &["PcEngine"]),
+        ("pcfx.rs", &["Pcfx"]),
+        ("psx.rs", &["Psx"]),
+        ("snes.rs", &["Snes"]),
+        ("tdo.rs", &["Tdo"]),
+        ("vb.rs", &["VirtualBoy"]),
+    ];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/launch");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "rs") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        if name.ends_with("_tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let families: Vec<String> = text
+            .lines()
+            .filter_map(|line| {
+                let value = line.trim().strip_prefix("family:")?.trim();
+                let (_, rest) = value.split_once("Family::")?;
+                let variant = rest
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                    .collect::<String>();
+                (!variant.is_empty()).then_some(variant)
+            })
+            .collect();
+        if !families.is_empty() {
+            found.push((name, families));
+        }
+    }
+    found.sort();
+    let mut wrong = Vec::new();
+    for (file, variants) in &found {
+        let Some((_, allowed)) = expected.iter().find(|(name, _)| *name == file) else {
+            wrong.push(format!("{file}: unlisted launcher sets {variants:?}"));
+            continue;
+        };
+        for variant in variants {
+            if !allowed.contains(&variant.as_str()) {
+                wrong.push(format!(
+                    "{file}: found Family::{variant}, expected {allowed:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(found.iter().any(|(name, _)| name == "pcfx.rs"));
+    assert!(found.iter().any(|(name, _)| name == "tdo.rs"));
 }

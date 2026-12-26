@@ -21,7 +21,7 @@ use top_cart::{
 
 const USAGE: &str = "usage:
   compat-sweep run --output DIR [--fields N] [--stuck-fields N] [--black-fields N]
-                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a52|a78|gb|gbc|lynx|odyssey2]
+                   [--silent-below N] [--script FILE] [--family auto|KEY] [--bios-dir DIR]
                    [--sg-manifest FILE]
                    [--boot direct|bios] [--pal] [--japan]
                    [--32x-bios M68000 MASTER SLAVE] [--svp-irom FILE]
@@ -30,11 +30,13 @@ const USAGE: &str = "usage:
   SG/SC manifest: map full lowercase payload SHA-256 to {\"board\":\"sc-basic-iii-b\",\"peripheral\":\"cassette\"}.
   Both fields are optional. Supply only independently identified requirements.
   Peripheral values: cassette, tablet, multivision, sf7000.
+  KEY is the short name of a system, such as md, 32x, sms or gamecom.
+  --bios-dir has the firmware files of the systems without an option of their own.
   compat-sweep summary [--hashes] RESULTS.jsonl";
 
 const EXTENSIONS: &[&str] = &[
     "bin", "md", "gen", "smd", "mdx", "sms", "gg", "32x", "sg", "sg1000", "sc", "sc3000", "a26",
-    "a78", "sf",
+    "a78", "sf", "tgc", "o2",
 ];
 
 /// The SSP1601 internal program ROM, 1024 words.
@@ -78,6 +80,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
         script: run::default_script(),
         s32x_bios: None,
         svp_irom: None,
+        firmware: PathBuf::new(),
         japan: false,
     };
     let mut family = FamilyChoice::Auto;
@@ -118,34 +121,20 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                 }
                 settings.svp_irom = Some(irom.into());
             }
+            Some("--bios-dir") => settings.firmware = PathBuf::from(next()?),
             Some("--japan") => settings.japan = true,
             Some("--pal") => settings.pal = true,
             Some("--family") => {
-                family =
-                    match next()?.to_str() {
-                        Some("auto") => FamilyChoice::Auto,
-                        Some("md") => FamilyChoice::Explicit(Family::MegaDrive),
-                        Some("32x") => FamilyChoice::Explicit(Family::S32x),
-                        Some("sms") => FamilyChoice::Explicit(Family::MasterSystem),
-                        Some("gg") => FamilyChoice::Explicit(Family::GameGear),
-                        Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
-                        Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
-                        Some("a78") => FamilyChoice::Explicit(Family::Atari7800),
-                        Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
-                        Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
-                        Some("snes") => FamilyChoice::Explicit(Family::Snes),
-                        Some("nes") => FamilyChoice::Explicit(Family::Nes),
-                        Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
-                        Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
-                        Some("odyssey2") => FamilyChoice::Explicit(Family::Odyssey2),
-                        Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
-                        Some("pce") => FamilyChoice::Explicit(Family::PcEngine),
-                        Some("sgx") => FamilyChoice::Explicit(Family::SuperGrafx),
-                        _ => return Err(
-                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a52, a78, gb, gbc, snes, nes, lynx, odyssey2, pce or sgx"
-                                .into(),
-                        ),
-                    };
+                let key = next()?;
+                family = match key.to_str().ok_or(USAGE)? {
+                    "auto" => FamilyChoice::Auto,
+                    key => Family::from_key(key)
+                        .map(FamilyChoice::Explicit)
+                        .ok_or_else(|| {
+                            let keys: Vec<_> = Family::ALL.iter().map(|it| it.key()).collect();
+                            format!("expected family auto or one of {}", keys.join(", "))
+                        })?,
+                };
             }
             Some("--sg-manifest") => sg_manifest = Some(read_sg_manifest(Path::new(&next()?))?),
             Some("--boot") => {
@@ -250,7 +239,9 @@ impl Identity {
             (Some(sha1), None, Some(key), None | Some("md" | "32x")) => {
                 hex(sha1, 40) && hex(key, 64)
             }
-            (None, Some(sha256), Some(key), Some("sms" | "gg" | "sg" | "sc" | "unresolved")) => {
+            (None, Some(sha256), Some(key), Some(family))
+                if family == "unresolved" || Family::from_key(family).is_some() =>
+            {
                 hex(sha256, 64) && hex(key, 64)
             }
             _ => false,
@@ -464,6 +455,12 @@ enum FamilyDetails {
         #[serde(skip_serializing_if = "Option::is_none")]
         media: Option<&'static str>,
     },
+    /// Started through `top_runtime::family`.
+    Declared {
+        build: String,
+        /// SHA-1 of each image in use. `None` when it cannot start.
+        firmware: Option<Vec<&'static str>>,
+    },
     Unavailable {
         status: run::Status,
     },
@@ -509,6 +506,7 @@ enum Route {
     ScDisk(run::SmsProfile),
     Ambiguous([&'static str; 2]),
     AmbiguousAtari,
+    Declared(Family),
     Unsupported(Family),
 }
 
@@ -554,6 +552,9 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 | Family::GameBoyAdvance
                 | Family::PcEngine
                 | Family::SuperGrafx => Route::LegacyLoadError,
+                family if top_runtime::family::starting(family).is_some() => {
+                    Route::Declared(family)
+                }
                 family => Route::Unsupported(family),
             };
             return (route, result.conflicting_hints);
@@ -707,6 +708,24 @@ fn identify_run(
                 },
             )
         }
+        Route::Declared(family) => {
+            sha256 = format!("{:x}", Sha256::digest(bytes));
+            if build.is_none() {
+                *build = Some(executable_digest()?);
+            }
+            let start = top_runtime::tool::prepare(family, bytes, &settings.firmware).ok();
+            let firmware = start.map(|start| {
+                let images = start.facts().firmware.into_iter();
+                images.map(|(image, _)| image.sha1).collect()
+            });
+            (
+                family.key(),
+                FamilyDetails::Declared {
+                    build: build.as_ref().unwrap().clone(),
+                    firmware,
+                },
+            )
+        }
         Route::Unsupported(family) => {
             sha256 = format!("{:x}", Sha256::digest(bytes));
             (
@@ -731,6 +750,7 @@ fn identify_run(
         wall_time: _,
         s32x_bios: _,
         svp_irom: _,
+        firmware: _,
         japan: _,
         script,
     } = settings;
@@ -743,9 +763,14 @@ fn identify_run(
         bios_boot,
         script,
     );
-    let configuration =
+    let configuration = if matches!(route, Route::Declared(_)) {
+        // `run::declared` reads no other setting.
+        let options = (fields, black_fields, silent_below);
+        serde_json::to_vec(&("declared-sweep-v1", &sha256, family, &details, options))
+    } else {
         serde_json::to_vec(&("sms-sweep-v2", &sha256, family, &details, emulated_options))
-            .map_err(|error| error.to_string())?;
+    }
+    .map_err(|error| error.to_string())?;
     let run_key = format!("{:x}", Sha256::digest(configuration));
     Ok(OutputIdentity::Family {
         sha256,
@@ -876,6 +901,7 @@ fn sweep(
         Route::Ambiguous(_) | Route::AmbiguousAtari => {
             run::Report::with_status(run::Status::Ambiguous)
         }
+        Route::Declared(family) => run::declared::sweep(family, &bytes, settings),
         Route::Unsupported(_) => run::Report::with_status(run::Status::UnsupportedFamily),
         Route::ScDisk(_) => run::Report::without_peripheral("sf7000"),
         Route::Sms(profile) if timeout.is_zero() => {
@@ -1093,5 +1119,29 @@ mod tests {
             false,
         );
         assert!(matches!(forced, Route::Unsupported(Family::Atari2600)));
+    }
+
+    #[test]
+    fn a_declared_family_needs_its_firmware_and_its_row_reads_back() {
+        let folder = std::env::temp_dir().join(format!("compat-sweep-{}", std::process::id()));
+        let args = ["--output", "x", "--family", "gamecom", "--bios-dir"].map(Into::into);
+        let args = args.into_iter().chain([folder.into(), "game.bin".into()]);
+        let options = options(args).unwrap_or_else(|error| panic!("{error}"));
+        let (bytes, settings) = (vec![0xa1; 0x8000], &options.settings);
+        let (route, _) = route(Path::new("game.bin"), &bytes, options.family, false);
+        assert!(matches!(route, Route::Declared(Family::Gamecom)));
+
+        let identity = identify_run(route, &bytes, settings, &mut None, &BTreeMap::new()).unwrap();
+        let hints = run::SgHints::default();
+        let output = Path::new("");
+        let report = sweep(route, bytes, output, "", settings, Duration::ZERO, &hints).unwrap();
+        assert_eq!(report["class"], "unavailable_bios");
+        let slots = report["needs_firmware"].as_array().unwrap();
+        assert!(!slots.is_empty());
+
+        let identity = &identity;
+        let row = serde_json::to_string(&Record { identity, report }).unwrap();
+        let read: Identity = serde_json::from_str(&row).unwrap();
+        assert!(read.valid(), "{row}");
     }
 }

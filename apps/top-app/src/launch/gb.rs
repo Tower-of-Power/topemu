@@ -20,12 +20,13 @@ use std::{
 };
 
 use top_content::{
-    Source,
+    Family, Source,
     firmware::{
         gb::{self as firmware, Class, Role},
         images,
     },
 };
+use top_host_api::clock::CivilTime;
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
@@ -33,7 +34,7 @@ use top_runtime::{
     launch::gb::{
         self as rt, BootClass, BootMode, DEFAULT_CUSTOM_PALETTE, DEFAULT_SEED, GB_BLEND_KEY,
         GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_CUSTOM_PALETTE_KEY, GB_MODEL_KEY, GB_ON_GBA_KEY,
-        GB_PALETTE_KEY, GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY,
+        GB_PALETTE_KEY, GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RTC_KEY, GB_RUN_AHEAD_KEY,
         GbCartridgeSummary, GbCgbMode, GbDesktop, GbLaunchParams, GbPresentation, GbProfile,
         GbScreen, ResolveError, SgbModel, UnsupportedMapper,
     },
@@ -46,7 +47,7 @@ use top_runtime::{
 use top_session::{SNES_BOARD_KEY, SNES_IPL_KEY, SnesPeripheral, SnesSession};
 use top_ui::settings::{AlternativeBoot, BiosRow, DataFolder};
 
-use super::{Launch, Refusal, Staged, system_status};
+use super::{Launch, Refusal, Staged, clock, system_status};
 use crate::{
     folders::{Folders, GameFiles},
     load_error::{self, Problem},
@@ -508,6 +509,7 @@ struct SgbDesktopStart {
 #[derive(Clone)]
 pub(super) struct GbStart {
     params: GbLaunchParams,
+    fixed_clock: Option<CivilTime>,
     role: Role,
     boot_class: BootClass,
     boot_sha1: Option<&'static str>,
@@ -584,6 +586,7 @@ impl GbStart {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         if let Some(sgb) = self.sgb.clone() {
             let gb_boot = self.params.boot.clone();
+            let fixed_clock = self.fixed_clock;
             return Runtime::spawn_snes(clock, save_path, None, options, move |save, _| {
                 let launch = SnesLaunch {
                     board: sgb.board,
@@ -614,28 +617,26 @@ impl GbStart {
                         format!("Could not boot Super Game Boy session: {error:?}"),
                     )
                 })?;
-                let epoch = top_platform_sdl::local_clock()
-                    .ok()
-                    .map(|clock| clock.unix_seconds);
-                if let Some(save) = save {
-                    session.import_sgb_save(save, epoch).map_err(|error| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("Could not load Super Game Boy save: {error:?}"),
-                        )
-                    })?;
+                let clock = clock::start(fixed_clock)?;
+                match save {
+                    Some(save) => session.import_sgb_save(save, clock).map(|_| ()),
+                    None => session.start_sgb_clock(clock),
                 }
-                session.set_sgb_save_epoch(epoch);
+                .map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Could not load Super Game Boy save: {error:?}"),
+                    )
+                })?;
                 session.set_run_ahead(sgb.run_ahead);
                 Ok(session)
             });
         }
         let params = self.params.clone();
+        let fixed_clock = self.fixed_clock;
         Runtime::spawn_with(clock, save_path, options, move |initial_save| {
-            let epoch = top_platform_sdl::local_clock()
-                .ok()
-                .map(|clock| clock.unix_seconds);
-            GbDesktop::open(params, bytes, initial_save, epoch)
+            let clock = clock::start(fixed_clock)?;
+            GbDesktop::open(params, bytes, initial_save, clock)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
         })
     }
@@ -819,12 +820,14 @@ pub(super) fn stage(
             ))
         })?;
         if let Some(save) = initial_save.as_deref() {
-            preflight.import_sgb_save(save, None).map_err(|error| {
-                refuse(Problem::new(
-                    format!("Could not load Super Game Boy save: {error:?}"),
-                    format!("{error:?}"),
-                ))
-            })?;
+            preflight
+                .import_sgb_save(save, rt::FIXED_CLOCK)
+                .map_err(|error| {
+                    refuse(Problem::new(
+                        format!("Could not load Super Game Boy save: {error:?}"),
+                        format!("{error:?}"),
+                    ))
+                })?;
         }
         (
             sgb_fw.boot_rom,
@@ -867,8 +870,8 @@ pub(super) fn stage(
             custom_palette,
             palette_auto,
             run_ahead,
-            use_host_rtc_epoch: true,
         },
+        fixed_clock: clock::fixed(config, &key, GB_RTC_KEY, Family::GameBoy),
         role,
         boot_class: resolved_boot.class,
         boot_sha1: resolved_boot.sha1,
@@ -1007,9 +1010,8 @@ pub(crate) fn headless(
         custom_palette,
         palette_auto,
         run_ahead: stored_run_ahead(config, key),
-        use_host_rtc_epoch: false,
     };
-    GbDesktop::open(params, rom, None, None).map_err(io::Error::other)
+    GbDesktop::open(params, rom, None, rt::FIXED_CLOCK).map_err(io::Error::other)
 }
 
 /// Return `true` when the configured model for `rom` selects Super Game Boy (`sgb` / `sgb2`).
@@ -1084,7 +1086,7 @@ pub(crate) fn headless_sgb(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_content::{Family, FamilyProvenance, FamilyResolution};
+    use top_content::{FamilyProvenance, FamilyResolution};
     use top_runtime::MonotonicClock;
 
     fn synthetic_cart(title: &str, cgb: u8, sgb: bool, cart_type: u8, ram: u8) -> Vec<u8> {

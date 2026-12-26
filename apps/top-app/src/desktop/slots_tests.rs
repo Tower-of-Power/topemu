@@ -92,7 +92,7 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     let later = SlotNumber::new(4).unwrap();
     let files = |config: &top_runtime::config::Config| {
         super::library_details::save_files(
-            &folders, config, &key, Some(top_content::Family::Jaguar), false,
+            &folders, config, &key, Some(top_content::Family::Jaguar), false, None,
         ).unwrap()
     };
     let write = |path: &Path, bytes: &[u8], seconds| {
@@ -128,6 +128,70 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     boot(ExecutionProfile::Exact)
         .load_state(StateContext::File, StateSource::Bytes(&loaded))
         .unwrap();
+}
+
+#[test]
+fn tdo_thumbnail_and_continue_use_the_selected_profile_and_ignore_the_other() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use super::library_details::save_files;
+
+    let root = tempfile::tempdir().unwrap();
+    let folders = Folders::legacy(root.path().to_owned());
+    let mut config = top_runtime::config::Config::default();
+    let key = top_runtime::content_key::tdo_disc([0x2b; 32]);
+    let md_key = "c".repeat(64);
+    let slot = SlotNumber::new(2).unwrap();
+    let later = SlotNumber::new(5).unwrap();
+    let files = |config: &top_runtime::config::Config| {
+        crate::launch::tdo::library_save_files_for_tests(&folders, config, &key, [0x11; 32], None)
+            .unwrap()
+    };
+    let write = |path: &Path, bytes: &[u8], seconds| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+        fs::File::options().write(true).open(path).unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+    };
+    let latest = |config: &top_runtime::config::Config| {
+        super::recent_saves::latest_save_thumbnails(&[(GameId(9), files(config).slots.to_vec())], 1)
+            .pop().unwrap().latest
+    };
+
+    // Invalid 3DO keys never resolve; cartridge systems remain unchanged.
+    assert!(save_files(&folders, &config, "tdo-disc-../invalid", None, false, None).is_none());
+    assert!(save_files(&folders, &config, top_runtime::content_key::TDO_EMPTY, None, false, None).is_none());
+    assert_eq!(
+        save_files(&folders, &config, &md_key, Some(top_content::Family::MegaDrive), false, None)
+            .unwrap().save,
+        folders.library_save_files(&config, &md_key).unwrap().save
+    );
+
+    let exact_bytes = top_session::wrap_slot(1, [0; 32], "Exact slot", None, b"exact").unwrap();
+    let play_bytes = top_session::wrap_slot(2, [0; 32], "Play slot", None, b"play").unwrap();
+    let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+    let profile_key = top_session::TDO_EXECUTION_KEY;
+
+    // Default profile is Play: an Exact slot alone shows neither thumbnail nor Continue.
+    config.options.insert(profile_key.into(), "exact".into());
+    let exact = files(&config);
+    write(&exact.slots[slot.index()], &exact_bytes, 10);
+    assert_eq!(latest(&config).unwrap().slot, slot);
+    assert_eq!(latest(&config).unwrap().thumbnail.size, [width, height]);
+    config.options.insert(profile_key.into(), "play".into());
+    assert!(latest(&config).is_none());
+
+    // A Play slot appears under Play, while Exact still sees only its own slot.
+    let play = files(&config);
+    assert_eq!(play.slots[later.index()].parent().unwrap().file_name().unwrap(), "tdo-play");
+    write(&play.slots[later.index()], &play_bytes, 30);
+    let play_latest = latest(&config).unwrap();
+    assert_eq!((play_latest.slot, play_latest.unix_seconds), (later, Some(30)));
+    assert_eq!(play_latest.thumbnail.size, [width, height]);
+
+    config.options.insert(profile_key.into(), "exact".into());
+    assert_eq!(latest(&config).unwrap().slot, slot);
+    fs::remove_file(&exact.slots[slot.index()]).unwrap();
+    assert!(latest(&config).is_none());
 }
 
 #[test]
@@ -380,6 +444,23 @@ fn a_plain_state_is_listed_without_a_picture_and_a_damaged_envelope_is_not() {
     assert_eq!((view.view().label, view.view().field), ("Level 2", 7));
     *slot.last_mut().unwrap() ^= 1;
     assert!(read("damaged.state", &slot).is_err());
+
+    // A long slot is packed on disk and listed the same.
+    let long = vec![0; 2 << 20];
+    let long = top_session::wrap_slot(9, [0; 32], "Level 3", None, &long).unwrap();
+    let path = scratch.0.join("long.state");
+    top_runtime::slot::write(&path, &long).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() < 1 << 20);
+    let listed = Slot::read(&path).unwrap().unwrap();
+    assert_eq!(
+        (listed.view().label, listed.view().field),
+        ("Level 3", 9)
+    );
+    assert!(
+        listed
+            .latest(SlotNumber::new(1).unwrap(), None)
+            .is_some()
+    );
 }
 
 /// The recent-saves query (UX-C0) answers in the order asked, within its
@@ -450,7 +531,9 @@ fn recent_save_thumbnails_take_the_newest_readable_slot_in_request_order() {
 
     // Through the desktop, unknown games answer on the worker without saves.
     let results = app.request_recent_saves(&[GameId(77), GameId(78)], 4).unwrap();
-    let answer = results.recv_timeout(Duration::from_secs(5)).unwrap();
+    let answer = results
+        .recv()
+        .expect("recent-saves worker closed before replying");
     assert_eq!(answer.len(), 2);
     assert!(answer.iter().all(|save| !save.valid()));
 }

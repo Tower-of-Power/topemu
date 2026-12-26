@@ -67,10 +67,29 @@
 //!    field of an entry must match. A code that the Mega-CD release shares
 //!    never decides alone.
 //!
-//! Anything else stays a plain Mega-CD disc. Usual CD loaders for homebrew
-//! leave no 32X mark in the boot area, so for those the player's per-game
-//! "Disc system" choice is the answer. A stored choice always wins over both
-//! rules (`apps/top-app/src/disc_target.rs`).
+//! Anything else stays a plain Mega-CD disc here. Usual CD loaders for
+//! homebrew leave no 32X mark in the boot area. No static rule covers them:
+//! a `MARS` string elsewhere in the data track is weak evidence, and finding
+//! it means a read of the whole track at import.
+//!
+//! What the program does settles those discs (#4461). A 32X CD program must
+//! find the adapter before it can use it, so the main 68000 reads the
+//! identification at `$A130EC–$A130EF` or accesses the adapter control
+//! register at `$A15100`. Without the adapter the first address floats inside
+//! the `/TIME` select, and nothing acknowledges the second
+//! (`crates/top-md/src/decode.rs`). A Mega CD session reports the first such
+//! access once (`EffectKind::X32Sought`), and the desktop starts the disc
+//! again on the 32X CD and keeps the answer. The player's "Disc system"
+//! choice wins over all of this (`apps/top-app/src/disc_target.rs`).
+//!
+//! **Firmware survey (measured, 2026-12-25).** Retail firmware must not look
+//! for a 32X, or every disc would restart. None of 24 firmware images (20 for
+//! the Mega CD, 4 for the `LaserActive`) contains the absolute address of the
+//! identification or of the control register. The test
+//! `no_retail_firmware_looks_for_a_32x` (`apps/top-app/tests/mdcd.rs`) boots
+//! the Mega CD images given to it with no disc, an audio CD and a data disc.
+//! Its data disc is authored and has no Sega security block, so it does not
+//! show what the firmware does after it accepts a disc.
 //!
 //! **Survey (measured, high confidence for the listed images).** ID blocks
 //! read on 2026-12-23 from 60 images, 20 of them 32X CD. Source: the Redump
@@ -300,7 +319,7 @@ impl DiscFamily {
     /// Families with disc evidence here and no disc launch path in the hosts.
     #[must_use]
     pub const fn is_import_only(self) -> bool {
-        matches!(self, Self::Cdi | Self::Saturn | Self::Dreamcast)
+        matches!(self, Self::Cdi | Self::Saturn)
     }
 }
 
@@ -644,6 +663,36 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
         }
     }
     Ok(evidence)
+}
+
+/// Area symbols (bytes `0x30..0x38` of IP.BIN) from a Dreamcast disc's boot track.
+#[must_use]
+pub fn dreamcast_area_symbols(toc: &top_core::CdToc) -> Option<[u8; 8]> {
+    let layout = toc.layout()?;
+    let boot_tracks = layout
+        .area_toc(top_disc::Density::High)
+        .map(|area| area.first_track..=area.last_track)
+        .or_else(|| {
+            let sessions = layout.sessions();
+            let last = sessions.last().filter(|_| sessions.len() > 1)?;
+            Some(last.first_track..=last.last_track)
+        })?;
+    let track = toc
+        .tracks()
+        .iter()
+        .enumerate()
+        .find(|(index, track)| {
+            track.data && u8::try_from(index + 1).is_ok_and(|number| boot_tracks.contains(&number))
+        })?
+        .1;
+    let at = track.index_one;
+    let mut frame = Frame::default();
+    toc.read_normalized(at, &mut frame).ok()?;
+    let block = data_payload(at, &frame).ok()?;
+    if !dreamcast_boot_sector(&block) {
+        return None;
+    }
+    block[0x30..0x38].try_into().ok()
 }
 
 fn jaguar_marker(toc: &top_core::CdToc) -> Result<bool, DiscError> {
