@@ -34,6 +34,7 @@ mod jag;
 mod lspc;
 mod lynx;
 mod md;
+mod n64;
 mod neogeo;
 mod nes;
 mod ngcd;
@@ -71,6 +72,7 @@ macro_rules! with_families {
             lspc, Lspc, lspc_ext, lspc_ext_mut, LspcProbeExt, LspcCommand;
             lynx, Lynx, lynx_ext, lynx_ext_mut, LynxProbeExt, LynxCommand;
             md, Md, md_ext, md_ext_mut, MdProbeExt, MdCommand;
+            n64, N64, n64_ext, n64_ext_mut, N64ProbeExt, N64Command;
             neogeo, NeoGeo, neogeo_ext, neogeo_ext_mut, NeoGeoProbeExt, NeoGeoCommand;
             nes, Nes, nes_ext, nes_ext_mut, NesProbeExt, NesCommand;
             ngcd, Ngcd, ngcd_ext, ngcd_ext_mut, NgcdProbeExt, NgcdCommand;
