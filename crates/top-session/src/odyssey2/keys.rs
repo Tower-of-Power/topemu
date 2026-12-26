@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The keyboard of the Odyssey² and Videopac as data (ADR-0067 §10).
 //!
-//! The on-screen keyboard is drawn from this table. The session does not
-//! answer it from [`PortSet::keys`](top_host_api::PortSet::keys) yet: its keys
-//! still travel in [`HostEventKind::ScKeyboard`](top_host_api::HostEventKind),
-//! until the family moves (step 10 of the ADR).
+//! Answered from [`PortSet::keys`](top_host_api::PortSet::keys) on
+//! [`DevicePath::CONSOLE`](top_host_api::DevicePath::CONSOLE) and driven by
+//! [`HostEventKind::Keys`](top_host_api::HostEventKind::Keys). Legacy
+//! recordings that carry [`HostEventKind::ScKeyboard`](top_host_api::HostEventKind::ScKeyboard)
+//! remain accepted in [`super::input`].
 
 use top_core::odyssey2::Key;
 use top_host_api::{
@@ -14,7 +15,7 @@ use top_host_api::{
 };
 
 /// The code of RESET, after the 48 places of the matrix.
-const ODYSSEY2_RESET: u8 = 48;
+pub(super) const ODYSSEY2_RESET: u8 = 48;
 
 /// The keys as printed on the console. A code is `row × 8 + column` of the
 /// matrix, as [`Key::code`] has it. Y and YES are one contact, and so are N

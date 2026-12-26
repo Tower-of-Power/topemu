@@ -1366,6 +1366,16 @@ fn every_declared_device_keys_passes_k7_and_k8() {
             .filter_map(|port| Some((port.path, port.devices.first()?)))
             .collect();
         let mut system_control_keys = BTreeSet::new();
+        // Mixed families keep their pad defaults in the legacy layout table,
+        // so include those host keys in the K8 quick-key collision check too.
+        if runtime.keeps_older_controls() {
+            let layout = super::controls::input_layout_or_default(Some(family));
+            for binding in layout.defaults() {
+                if let Control::Key(usage) = binding.control {
+                    system_control_keys.insert(usage);
+                }
+            }
+        }
         for &(path, _) in &default_plugged {
             for sources in top_runtime::input::edit::default_sources(&default_plugged, path, &[]) {
                 for by in
@@ -1411,7 +1421,7 @@ fn every_declared_device_keys_passes_k7_and_k8() {
         }
     }
     // Standalone key tables not yet wired through `FamilyRuntime::ports`.
-    for keys in [&top_session::jag::KEYPAD, &top_session::odyssey2::KEYBOARD] {
+    for keys in [&top_session::jag::KEYPAD] {
         assert_eq!(keys.validate(), Ok(()), "{} failed K7", keys.key);
         for key in keys.keys.iter().filter(|key| key.quick) {
             for usage in key.usage.into_iter().filter(|&usage| usage != 0) {
@@ -1736,4 +1746,69 @@ fn picker_row_absent_without_quick_keys_and_follows_player_swap() {
         swap_app.config.settings.options["input.coleco-hand.0.picker"],
         r#"{"Gamepad":[1,"L3"]}"#
     );
+}
+
+#[test]
+fn odyssey2_mixed_controls_page_shows_joysticks_and_declared_keyboard_with_legacy_bindings() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("odyssey2-mixed-page");
+    let mut app = desktop(&scratch.0.join("config"));
+    // Legacy saved binding (`input.odyssey2-keyboard.0.32` = Key::A -> Q = 0x14).
+    app.config.settings.options.insert(
+        "input.odyssey2-keyboard.0.32".into(),
+        r#"{"Key":20}"#.into(),
+    );
+    open_system_controls(&mut app, System::Odyssey2);
+
+    let page = app.controls_page();
+    assert_eq!(page.ports.len(), 3);
+    assert_eq!(page.ports[2].title, "Keyboard");
+    assert!(page.ports[2].rows.is_empty());
+    assert_eq!(page.keys.len(), 1);
+    let kbd = &page.keys[0];
+    assert_eq!(kbd.port, 2);
+    assert_eq!(kbd.rows.len(), 47);
+    assert_eq!(kbd.typing_start, Some(false));
+    assert!(kbd.picker.is_some());
+
+    // Key::A is at index 30 in `KEYBOARD.keys` and shows the legacy binding (Q).
+    let a_idx = top_session::odyssey2::KEYBOARD
+        .keys
+        .iter()
+        .position(|k| k.key == "a")
+        .unwrap();
+    assert_eq!(kbd.rows[a_idx].keyboard.as_deref(), Some("Q"));
+
+    // Capturing writes the new declared key name and overrides the legacy row.
+    let target = BindingTarget {
+        port: 2,
+        row: kbd.row_offset + a_idx,
+    };
+    app.capture(target, Control::Key(0x1a));
+    assert!(
+        app.config
+            .settings
+            .options
+            .contains_key("input.odyssey2-keyboard.console.a")
+    );
+    let page = app.controls_page();
+    assert_eq!(page.keys[0].rows[a_idx].keyboard.as_deref(), Some("W"));
+
+    // Resetting the keyboard section clears both new and legacy bindings.
+    app.binding_edit(BindingEdit::Reset(2));
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.odyssey2-keyboard.console.a")
+    );
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.odyssey2-keyboard.0.32")
+    );
+    let page = app.controls_page();
+    assert_eq!(page.keys[0].rows[a_idx].keyboard.as_deref(), Some("A"));
 }

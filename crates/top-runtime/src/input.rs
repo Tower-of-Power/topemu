@@ -13,7 +13,6 @@ mod calibration;
 mod declared;
 mod jaguar;
 mod mixed;
-mod odyssey2;
 mod profiles;
 mod rumble;
 mod typing;
@@ -30,13 +29,13 @@ pub use calibration::{STICK_DEAD_ZONE, StickCalibration, Sticks, Triggers};
 pub use declared::{
     AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, KeyLayout,
     KeyPickerState, KeyPickers, SECOND_PAD_KEYS, TypingStart, calibration_key, edit,
-    has_light_probe, layout_key, option_key, picker_key, stays, typing_key, vibration_key,
+    has_light_probe, layout_key, legacy_key_option, option_key, picker_key, stays, typing_key,
+    vibration_key,
 };
 pub(crate) use declared::{
     Declared, declared_devices, neutral_device_input, older_controls, older_pairs, sees_picture,
 };
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
-pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
 pub use rumble::{HostRumble, scaled as scaled_rumble};
 pub use typing::{ESCAPE_USAGE, TypingKeys, TypingTarget, has_non_quick_keys, is_system_key};
@@ -1368,7 +1367,6 @@ pub struct Input {
     a7800: a7800::State,
     jaguar: jaguar::State,
     a8: a8::State,
-    odyssey2: odyssey2::State,
     declared: declared::State,
     declares: Declares,
     /// On a bench seat without host player 1, host keyboard keys reach only
@@ -1442,7 +1440,6 @@ impl Input {
             a7800: a7800::State::default(),
             jaguar: jaguar::State::default(),
             a8: a8::State::default(),
-            odyssey2: odyssey2::State::default(),
             declared,
             declares: Declares::Nothing,
             keyboard_quick_only: false,
@@ -1457,7 +1454,7 @@ impl Input {
     /// Whether the session reads keyboard events from the host typing queue.
     pub(crate) fn reads_matrix(&self) -> bool {
         self.board == InputBoard::Sc
-            || matches!(self.layout, Layout::Odyssey2 | Layout::Atari2600)
+            || self.layout == Layout::Atari2600
             || self.has_a8_keyboard()
             || self.declared.has_keyboard()
     }
@@ -1607,7 +1604,6 @@ impl Input {
         self.atari.loaded();
         self.a7800.loaded();
         self.jaguar.release();
-        self.odyssey2.release();
     }
 
     pub(crate) fn observe_devices(&mut self, devices: [Option<u32>; 2]) {
@@ -1731,9 +1727,6 @@ impl Input {
         }
         if self.layout == Layout::Jaguar {
             return self.latch_jaguar(field, cut, devices, push);
-        }
-        if self.layout == Layout::Odyssey2 {
-            return self.latch_odyssey2(field, cut, push);
         }
         // Hosted cores take live pad levels at the next run.
         let at = (self.layout != Layout::Libretro).then_some(cut);

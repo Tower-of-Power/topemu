@@ -1235,3 +1235,39 @@ fn device_without_quick_keys_has_no_picker() {
     let mut bindings = DeclaredBindings::default();
     assert!(!bindings.read("input.picker-grid.0.picker", r#"{"Gamepad":[0,"B"]}"#));
 }
+
+#[test]
+fn legacy_odyssey2_bindings_read_and_yield_to_new_names() {
+    use top_host_api::DevicePath;
+
+    let mut bindings = DeclaredBindings::default();
+    assert!(bindings.read("input.odyssey2-keyboard.0.32", r#"{"Key":20}"#));
+    assert!(bindings.read("input.odyssey2-keyboard.0.48", "null"));
+    assert!(!bindings.read("input.odyssey2-keyboard.0.10", r#"{"Key":20}"#));
+    assert_eq!(
+        bindings.row(DevicePath::CONSOLE, "odyssey2-keyboard", "a"),
+        Some(&[HostSource::Control(Control::Key(20))][..])
+    );
+    assert_eq!(
+        bindings.row(DevicePath::CONSOLE, "odyssey2-keyboard", "reset"),
+        Some(&[][..])
+    );
+
+    // New name wins over legacy name regardless of read order.
+    let mut new_first = DeclaredBindings::default();
+    assert!(new_first.read("input.odyssey2-keyboard.console.a", r#"[{"Key":21}]"#));
+    assert!(new_first.read("input.odyssey2-keyboard.0.32", r#"{"Key":20}"#));
+    assert_eq!(
+        new_first.row(DevicePath::CONSOLE, "odyssey2-keyboard", "a"),
+        Some(&[HostSource::Control(Control::Key(21))][..])
+    );
+
+    // A per-game legacy override beats a global new-name binding via overlay.
+    let mut game = DeclaredBindings::default();
+    assert!(game.read("input.odyssey2-keyboard.0.32", r#"{"Key":22}"#));
+    new_first.overlay(game);
+    assert_eq!(
+        new_first.row(DevicePath::CONSOLE, "odyssey2-keyboard", "a"),
+        Some(&[HostSource::Control(Control::Key(22))][..])
+    );
+}
