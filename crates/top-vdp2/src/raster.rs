@@ -5,7 +5,7 @@
 
 use super::{
     FIELD_LINES_NTSC, FIELD_LINES_PAL, Interlace, LINE_DOTS_320, LINE_DOTS_352, Registers, Vdp2,
-    reg, tvstat,
+    Vdp2State, reg, tvstat,
 };
 
 /// Dot at which horizontal sync starts in the 320-dot modes.
@@ -131,7 +131,8 @@ impl Vdp2 {
             }
             H_BORDER => {
                 self.state.h_phase = H_SYNC;
-                self.step_line();
+                let vertical = self.vertical();
+                Self::step_line(&mut self.state, vertical);
                 Some(Edge::LineStep)
             }
             _ => {
@@ -145,10 +146,8 @@ impl Vdp2 {
         }
     }
 
-    fn step_line(&mut self) {
-        let vertical = self.vertical();
-        let interlaced = self.state.registers.interlaced();
-        let s = &mut self.state;
+    fn step_line(s: &mut Vdp2State, vertical: Vertical) {
+        let interlaced = s.registers.interlaced();
         s.line += 1;
         if !s.past_active && s.line >= vertical.active_end {
             s.past_active = true;
@@ -169,6 +168,47 @@ impl Vdp2 {
             s.past_active = false;
             s.in_sync = false;
             s.blank = !s.registers.display();
+        }
+    }
+
+    /// Normal dots to the next two V-blank-in edges with unchanged registers
+    /// (ADR-0005 §2.1). At an exclusive cut the first can still be pending at
+    /// the cut itself. Use the same line step as the live counters, including
+    /// the skipped count of an interlaced field.
+    #[must_use]
+    pub fn vblank_in_dots(&self) -> [u32; 2] {
+        let mut state = self.state;
+        let vertical = self.vertical();
+        let [_, sync, width] = state.registers.horizontal();
+        let dot = u32::from(state.dot);
+        let mut next = if state.h_phase == H_SYNC {
+            width.saturating_sub(dot) + sync
+        } else {
+            sync.saturating_sub(dot)
+        };
+        core::array::from_fn(|_| {
+            loop {
+                let active = !state.past_active;
+                Self::step_line(&mut state, vertical);
+                let at = next;
+                next += width;
+                if active && state.past_active {
+                    break at;
+                }
+            }
+        })
+    }
+
+    /// Normal dots since horizontal sync began, while still in that phase
+    /// and assuming unchanged horizontal timing. Whether this sync raised
+    /// V-blank is a separate question, independent of the current height.
+    #[must_use]
+    pub const fn horizontal_sync_age(&self) -> Option<u32> {
+        let s = &self.state;
+        if s.h_phase == H_SYNC {
+            (s.dot as u32).checked_sub(s.registers.horizontal()[1])
+        } else {
+            None
         }
     }
 

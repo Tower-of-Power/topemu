@@ -634,6 +634,21 @@ pub(super) fn transfer_rom() -> Vec<u8> {
     rom
 }
 
+/// Put red and green in the draw buffer, select direct RGB and priority 1,
+/// turn on the display, then sleep. As above, do not depend on zeroed RAM.
+pub(super) fn video_rom(mode: u16) -> Vec<u8> {
+    let mut image = rom(false, |_| {});
+    let mut code = Assembly::at(ENTRY);
+    code.poke(0x25C8_0000, 0x801F_83E0)
+        .poke(0x25F8_00E0, 0x0020_0000)
+        .poke(0x25F8_00F0, 0x0001_0000)
+        .poke(0x25F8_0000, u32::from(mode | 0x8000) << 16)
+        .op(0x001B);
+    code.count_loop(MASTER_LOOPS);
+    code.put(&mut image);
+    image
+}
+
 fn dma_runs(machine: &Machine) -> bool {
     machine.devices.hw.board.dma_at.is_some()
 }

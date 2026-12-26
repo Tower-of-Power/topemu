@@ -65,6 +65,18 @@ fn cycle_pattern_slots_run_from_the_top_nibble_of_the_low_register() {
 }
 
 #[test]
+fn colour_calculation_enables_are_distinct_from_mode_selection() {
+    let mut chip = vdp2(false);
+    for bit in 0..16 {
+        chip.write(reg::CCCTL, 1 << bit);
+        assert_eq!(
+            chip.state().registers.colour_calculation_enabled(),
+            matches!(bit, 0..=6 | 10 | 15)
+        );
+    }
+}
+
+#[test]
 fn ramctl_and_bgon_fields_sit_where_the_manual_puts_them() {
     let mut chip = vdp2(false);
     chip.write(reg::RAMCTL, 0x1200);
@@ -169,6 +181,33 @@ fn the_standard_display_area_has_240_lines_on_ntsc_and_288_on_pal() {
                 })
                 .count();
             assert_eq!(count, shown);
+        }
+    }
+}
+
+#[test]
+fn vblank_prediction_matches_the_live_counter_in_both_fields() {
+    for pal in [false, true] {
+        for mode in [0x8000, 0x8011, 0x80A2, 0x80C3] {
+            let mut chip = vdp2(pal);
+            chip.write(reg::TVMD, mode);
+            for _ in 0..3 {
+                let [first, second] = chip.vblank_in_dots();
+                let mut elapsed = 0;
+                loop {
+                    let blank = chip.vblank_out();
+                    elapsed += chip.dots_to_edge();
+                    edge(&mut chip);
+                    if !blank && chip.vblank_out() {
+                        break;
+                    }
+                }
+                assert_eq!(elapsed, first);
+                assert_eq!(chip.horizontal_sync_age(), Some(0));
+                assert_eq!(chip.advance(&mut 7), None);
+                assert_eq!(chip.horizontal_sync_age(), Some(7));
+                assert_eq!(elapsed + 7 + chip.vblank_in_dots()[0], second);
+            }
         }
     }
 }
