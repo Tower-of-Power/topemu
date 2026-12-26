@@ -13,15 +13,19 @@ pod_struct!(Turns {1=>now:u64,2=>cpu:[PlayState;2]});
 
 impl Default for Turns {
     fn default() -> Self {
+        Self::power_on()
+    }
+}
+
+impl Turns {
+    fn power_on() -> Self {
         // At tick zero both SHs still have to fetch their reset vectors.
         Self {
             now: 0,
             cpu: [PlayState::default(); 2],
         }
     }
-}
 
-impl Turns {
     pub fn valid(&self, cut: u64) -> bool {
         self.now == cut && self.cpu.iter().all(PlayState::valid)
     }
