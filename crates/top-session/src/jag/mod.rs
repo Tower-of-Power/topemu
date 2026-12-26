@@ -597,6 +597,7 @@ impl JagSession {
     fn requested_keypad(&self, port: u8, socket: u8) -> u16 {
         let cut = self.cut();
         let mut device = self.system.jag_controller(port);
+        let mut connected_now = (self.system.jag_sockets(port) & (1 << socket)) != 0;
         let mut keys = input::keypad_mask(self.system.jag_socket_pad(port, socket));
         for &(_, input) in self.events.iter().take_while(|(at, _)| *at == cut) {
             match input {
@@ -605,14 +606,18 @@ impl JagSession {
                     device: next,
                 } if at == port && next != device => {
                     device = next;
+                    connected_now = next == Controller::TeamTap;
                     keys = 0;
                 }
                 Input::Socket {
                     port: at,
                     socket: s,
-                    connected: _,
+                    connected,
                 } if at == port && device == Controller::TeamTap && s == socket => {
-                    keys = 0;
+                    if connected != connected_now {
+                        connected_now = connected;
+                        keys = 0;
+                    }
                 }
                 Input::Keypad {
                     port: at,

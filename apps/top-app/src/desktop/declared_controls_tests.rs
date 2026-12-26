@@ -1936,8 +1936,25 @@ fn jaguar_mixed_controls_page_shows_pads_keypads_team_tap_and_legacy_bindings() 
             .contains_key("input.jag-keypad.0.digit-1")
     );
 
-    // Capturing row 9 writes `input.jag-keypad.0.digit-1`; row 0 edits the older pad;
-    // Reset(0) clears both new and legacy keypad keys while leaving older defaults intact.
+    // Row 0 edits the older Jaguar pad without touching declared keypad options;
+    // row 9 writes `input.jag-keypad.0.digit-1`; Reset(0) restores the older pad
+    // default and clears both new and legacy keypad keys.
+    let default_pad_key = app.controls_page().ports[0].rows[0].keyboard.clone();
+    app.capture(BindingTarget { port: 0, row: 0 }, Control::Key(0x17));
+    assert_eq!(
+        app.controls_page().ports[0].rows[0].keyboard.as_deref(),
+        Some(top_platform_sdl::key_label(0x17).as_str())
+    );
+    assert_ne!(
+        app.controls_page().ports[0].rows[0].keyboard,
+        default_pad_key
+    );
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.jag-keypad.0.digit-1")
+    );
     app.capture(k1, Control::Key(0x16));
     assert!(
         app.config
@@ -1946,6 +1963,10 @@ fn jaguar_mixed_controls_page_shows_pads_keypads_team_tap_and_legacy_bindings() 
             .contains_key("input.jag-keypad.0.digit-1")
     );
     app.binding_edit(BindingEdit::Reset(0));
+    assert_eq!(
+        app.controls_page().ports[0].rows[0].keyboard,
+        default_pad_key
+    );
     assert!(
         !app.config
             .settings
@@ -1958,6 +1979,27 @@ fn jaguar_mixed_controls_page_shows_pads_keypads_team_tap_and_legacy_bindings() 
             .options
             .contains_key("input.jag-keypad.0.16")
     );
+
+    // Customizing all keypad gamepad rows on port 0 to keyboard-only must not
+    // break controller reassignment for the older Jaguar pads.
+    for key in ["digit-4", "digit-6", "digit-9"] {
+        app.config
+            .settings
+            .options
+            .insert(format!("input.jag-keypad.0.{key}"), "null".into());
+    }
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    let p1_slot = app
+        .binding_layer(top_runtime::input::Layout::Jaguar, None)
+        .into_iter()
+        .find_map(|binding| match binding.control {
+            Control::Gamepad(slot, _) if binding.port == top_runtime::input::Port::One => {
+                Some(slot)
+            }
+            _ => None,
+        });
+    assert_eq!(p1_slot, Some(1));
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
 
     // Team Tap on port 1 exposes 4 socket keypads; ST Mouse on port 2 has no keypad.
     app.config

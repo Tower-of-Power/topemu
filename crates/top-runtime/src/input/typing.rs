@@ -123,7 +123,7 @@ impl TypingKeys {
         keys: &'static DeviceKeys,
         bindings: &DeclaredBindings,
     ) -> Self {
-        let defaults = declared::edit::default_key_sources(plugged, path);
+        let defaults = declared::edit::default_key_sources(plugged, path, &[]);
         let mut table = Self::EMPTY;
         for (spec, fallback) in keys.keys.iter().zip(defaults) {
             let sources = bindings

@@ -424,12 +424,16 @@ mod tests {
             .set_device(0, Controller::TeamTap as u32)
             .unwrap();
         let mut script = ScriptedInput::default();
-        // Socket 1 gets player 0 (number row `1` = 0x1e); socket 3 gets player 2
-        // (Gamepad 2 L = `4` = code 3); socket 4 gets player 3 (Gamepad 3 R = `6` = code 5).
+        // Team Tap on port 1 maps sockets 1..4 to slots 0, 2, 3, 4 while port 2 keeps
+        // slot 1 (`multitap_pad(0, socket - 1, false)`). Port 1 socket 1 takes the
+        // number row (`1` = 0x1e) and port 2 takes the numpad (`#` = 0x58).
         for control in [
             Control::Key(0x1e),
+            Control::Key(0x58),
+            Control::Gamepad(1, Button::X),
             Control::Gamepad(2, Button::L),
-            Control::Gamepad(3, Button::R),
+            Control::Gamepad(3, Button::L),
+            Control::Gamepad(4, Button::R),
         ] {
             script.push(
                 0,
@@ -460,7 +464,7 @@ mod tests {
         }));
         assert!(events.contains(&HostEventKind::Keys {
             path: sock(2),
-            down: KeySet::EMPTY.with(7),
+            down: KeySet::EMPTY.with(3).with(7),
         }));
         assert!(events.contains(&HostEventKind::Keys {
             path: sock(3),
@@ -470,9 +474,105 @@ mod tests {
             path: sock(4),
             down: KeySet::EMPTY.with(5),
         }));
+        assert!(events.contains(&HostEventKind::Keys {
+            path: DevicePath::port(1),
+            down: KeySet::EMPTY.with(8).with(11),
+        }));
         assert!(!events.iter().any(|ev| matches!(
             ev,
             HostEventKind::AtariKeypad { .. } | HostEventKind::JagTapKeypad { .. }
         )));
+    }
+
+    #[test]
+    fn saved_pad_slot_remapping_moves_default_keypad_buttons_while_keeping_overrides() {
+        let mut session = boot_jag();
+        step_field(&mut session);
+        // Swap controller slots between Port 1 (slot 1) and Port 2 (slot 0).
+        let mut bindings = Layout::Jaguar.defaults();
+        for binding in &mut bindings {
+            if let Control::Gamepad(slot, button) = binding.control {
+                binding.control = Control::Gamepad(1 - slot, button);
+            }
+        }
+        let mut script = ScriptedInput::default();
+        // Field 0: Port 1 default `4` follows slot 1; Port 1 custom override `6` stays
+        // on slot 0; Port 2 default `4` follows slot 0.
+        for control in [
+            Control::Gamepad(1, Button::L),
+            Control::Gamepad(0, Button::R),
+            Control::Gamepad(0, Button::L),
+        ] {
+            script.push(
+                0,
+                ControlChange {
+                    control,
+                    pressed: true,
+                },
+            );
+            script.push(
+                1,
+                ControlChange {
+                    control,
+                    pressed: false,
+                },
+            );
+        }
+        // Field 1: slot 1 opens Port 1's key picker (R3) and presses South (B) + Up.
+        for control in [
+            Control::Gamepad(1, Button::R3),
+            Control::Gamepad(1, Button::B),
+            Control::Gamepad(1, Button::Up),
+        ] {
+            script.push(
+                1,
+                ControlChange {
+                    control,
+                    pressed: true,
+                },
+            );
+        }
+        let mut input = Input::for_layout(script, bindings, Layout::Jaguar);
+        let mut profiles = ProfileBindings::default();
+        assert!(
+            profiles
+                .declared
+                .read("input.jag-keypad.0.digit-6", r#"[{"Gamepad":[0,"R"]}]"#)
+        );
+        input.set_profiles(profiles);
+        input.observe_declared(&declared_devices(session.ports()));
+
+        let mut events0 = Vec::new();
+        input
+            .latch(0, session.cut(), [Some(1), Some(1)], |ev| {
+                events0.push(ev.kind.clone());
+                session.push_event(ev)
+            })
+            .unwrap();
+        assert!(events0.contains(&HostEventKind::Keys {
+            path: DevicePath::port(0),
+            down: KeySet::EMPTY.with(3).with(5),
+        }));
+        assert!(events0.contains(&HostEventKind::Keys {
+            path: DevicePath::port(1),
+            down: KeySet::EMPTY.with(3),
+        }));
+        step_field(&mut session);
+
+        let mut events1 = Vec::new();
+        input
+            .latch(1, session.cut(), [Some(1), Some(1)], |ev| {
+                events1.push(ev.kind.clone());
+                session.push_event(ev)
+            })
+            .unwrap();
+        assert!(events1.contains(&HostEventKind::Pad {
+            port: 0,
+            buttons: 0,
+        }));
+        assert!(events1.contains(&HostEventKind::Keys {
+            path: DevicePath::port(0),
+            down: KeySet::EMPTY.with(0),
+        }));
     }
 }

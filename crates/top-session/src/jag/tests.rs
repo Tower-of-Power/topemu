@@ -1030,6 +1030,18 @@ fn jag_declared_keys_refuse_invalid_events_and_restore_on_load() {
         },
     );
     frame(&mut session);
+    // Queueing an unchanged `connected: true` socket event must preserve held keys.
+    push(
+        &mut session,
+        HostEventKind::JagTapSocket {
+            port: 0,
+            socket: 1,
+            connected: true,
+        },
+    );
+    assert_eq!(session.key_state(sock2), Some(held));
+    frame(&mut session);
+    assert_eq!(session.key_state(sock2), Some(held));
     let saved = image(&mut session, StateContext::File);
     push(
         &mut session,

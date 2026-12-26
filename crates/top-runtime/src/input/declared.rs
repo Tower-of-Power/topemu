@@ -649,6 +649,74 @@ fn players(devices: &[Declared]) -> Vec<u8> {
     players
 }
 
+/// Host controller slot for a keys-only non-console device whose pad buttons
+/// still come from `older` bindings (such as Jaguar pads and Team Tap sockets).
+fn older_key_slot(path: DevicePath, older: &[Binding]) -> u8 {
+    let port = u8::try_from(path.port).unwrap_or(u8::MAX);
+    if path.sockets[0] > 1 {
+        return top_host_api::multitap_pad(port, path.sockets[0] - 1, false);
+    }
+    let side = match port {
+        0 => Some(Port::One),
+        1 => Some(Port::Two),
+        _ => None,
+    };
+    side.and_then(|side| {
+        older.iter().find_map(|binding| match binding.control {
+            Control::Gamepad(slot, _) if binding.port == side => Some(slot),
+            _ => None,
+        })
+    })
+    .unwrap_or(port)
+}
+
+/// Positional column rank for a keys-only non-console device on a mixed family:
+/// direct port or first tap socket uses `port`, while tap sockets 2..4 use
+/// `multitap_pad(port, socket - 1, false)` so Port 1 and Port 2 keep the two
+/// keyboard columns even when a Team Tap is plugged in or pads are remapped.
+fn older_key_rank(path: DevicePath) -> u8 {
+    let port = u8::try_from(path.port).unwrap_or(u8::MAX);
+    if path.sockets[0] > 1 {
+        top_host_api::multitap_pad(port, path.sockets[0] - 1, false)
+    } else {
+        port
+    }
+}
+
+/// Whether `device` is a keys-only port or socket whose pad buttons live in
+/// `older` bindings rather than in declared [`DeviceControls`].
+fn follows_older_pad(device: &Declared, older: &[Binding]) -> bool {
+    !older.is_empty()
+        && device.controls.is_none()
+        && device.keys.is_some()
+        && device.path != DevicePath::CONSOLE
+}
+
+/// Host controller slot of each device's keys: identical to [`players`] except
+/// for keys-only mixed-family ports and multitap sockets, which follow their
+/// pad's controller slot from `older` (and `multitap_pad` for sockets 2..4).
+fn key_players(devices: &[Declared], older: &[Binding]) -> Vec<u8> {
+    let mut result = players(devices);
+    for (device, player) in devices.iter().zip(&mut result) {
+        if follows_older_pad(device, older) {
+            *player = older_key_slot(device.path, older);
+        }
+    }
+    result
+}
+
+/// Positional rank used to assign the two default quick-key keyboard columns
+/// (ADR-0067 §4.3).
+fn key_column_ranks(devices: &[Declared], older: &[Binding]) -> Vec<u8> {
+    let mut result = players(devices);
+    for (device, rank) in devices.iter().zip(&mut result) {
+        if follows_older_pad(device, older) {
+            *rank = older_key_rank(device.path);
+        }
+    }
+    result
+}
+
 /// What a player has to give to a device.
 struct Seat {
     player: u8,
@@ -1560,6 +1628,7 @@ impl State {
                 device.bind(&self.bindings, &self.older);
             }
         }
+        self.keys.follow_older(&self.older, &self.bindings);
         self.refresh_pickers();
     }
 
@@ -1675,7 +1744,10 @@ impl State {
 
     pub(super) fn observe(&mut self, seen: &[Declared]) {
         let players = players(seen);
-        self.keys.observe(seen, &players, &self.bindings);
+        let key_players = key_players(seen, &self.older);
+        let key_ranks = key_column_ranks(seen, &self.older);
+        self.keys
+            .observe(seen, &key_players, &key_ranks, &self.bindings);
         let devices = seen;
         let seen: Vec<_> = seen
             .iter()

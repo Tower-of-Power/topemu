@@ -762,7 +762,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let plugged = with(sections, section);
         Defaults {
             controls: Self::declared_defaults(older, sections, section),
-            keys: edit::default_key_sources(&plugged, section.port.path),
+            keys: edit::default_key_sources(&plugged, section.port.path, older),
             picker: edit::default_picker(&plugged, section.port.path, older, rows),
         }
     }
@@ -1621,7 +1621,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .declared_pads(scope, &sections)
             .into_iter()
             .enumerate()
-            .filter(|&(port, _)| sections[port].declared())
+            .filter(|&(port, _)| sections[port].device().controls.is_some())
         {
             if let Some(slot) = slots.get_mut(port) {
                 *slot = pad;
