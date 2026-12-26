@@ -20,6 +20,10 @@ const RETAIN: RunControl = RunControl {
     audio_never_needed: false,
     phase: ExecutionPhase::Retained,
 };
+const NO_VIDEO: RunControl = RunControl {
+    video: false,
+    ..RETAIN
+};
 const PORT: DevicePath = DevicePath::port(0);
 const SOCKET: DevicePath = DevicePath {
     port: 0,
@@ -961,7 +965,7 @@ fn debugger_reports_the_unanswered_request_and_its_instruction() {
         N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
     assert!(session.caps().probe);
     assert_eq!(session.probe().unwrap().n64_ext().unwrap().n64_stop(), None);
-    session.run_field(false).unwrap();
+    session.run_field(NO_VIDEO).unwrap();
     let expected = N64Stop {
         program_counter: 0xffff_ffff_a400_0048,
         cause: N64StopCause::Request {
@@ -1004,7 +1008,7 @@ fn debugger_reports_the_unsupported_word_at_its_pc() {
     program.0.extend([0x4088_6000, 0x4808_0000]); // MTC0 t0, Status; MFC2 t0, $0
     let mut session =
         N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
-    session.run_field(false).unwrap();
+    session.run_field(NO_VIDEO).unwrap();
     let probe = session.probe().unwrap();
     assert_eq!(
         probe.n64_ext().unwrap().n64_stop(),
@@ -1033,7 +1037,7 @@ fn debugger_reports_the_pif_failure_at_the_frozen_pc() {
     let mut start = boot(Program(Vec::new()).cartridge());
     start.launch.boot = Boot::Rom(rom);
     let mut session = N64Session::boot(start, NonZeroU64::MIN, &Serial).unwrap();
-    session.run_field(false).unwrap();
+    session.run_field(NO_VIDEO).unwrap();
     assert_eq!(
         session.probe().unwrap().n64_ext().unwrap().n64_stop(),
         Some(N64Stop {
@@ -1056,7 +1060,7 @@ fn debugger_reads_all_rcp_interfaces_without_changing_the_machine() {
     program.store(0x0410_0000, 0x9876);
     let mut session =
         N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
-    session.run_field(false).unwrap();
+    session.run_field(NO_VIDEO).unwrap();
     let before = session.state_hash().unwrap();
     let cut = session.cut();
     let cycles = cut.edge / timebase(session.standard()).rcp_clock();
