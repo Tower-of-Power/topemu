@@ -32,7 +32,9 @@ pub use declared::{
     KeyPickerState, KeyPickers, SECOND_PAD_KEYS, TypingStart, calibration_key, edit,
     has_light_probe, layout_key, option_key, picker_key, stays, typing_key, vibration_key,
 };
-pub(crate) use declared::{Declared, declared_devices, older_controls, older_pairs, sees_picture};
+pub(crate) use declared::{
+    Declared, declared_devices, neutral_device_input, older_controls, older_pairs, sees_picture,
+};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
@@ -1369,6 +1371,9 @@ pub struct Input {
     odyssey2: odyssey2::State,
     declared: declared::State,
     declares: Declares,
+    /// On a bench seat without host player 1, host keyboard keys reach only
+    /// quick keys that received a bench §4.3 column (ADR-0067 §8 B3).
+    keyboard_quick_only: bool,
 }
 
 /// Which devices of a game's family have declared controls
@@ -1440,6 +1445,7 @@ impl Input {
             odyssey2: odyssey2::State::default(),
             declared,
             declares: Declares::Nothing,
+            keyboard_quick_only: false,
         }
     }
 
@@ -1453,7 +1459,46 @@ impl Input {
         self.board == InputBoard::Sc
             || matches!(self.layout, Layout::Odyssey2 | Layout::Atari2600)
             || self.has_a8_keyboard()
-            || self.declared.has_keys()
+            || self.declared.has_keyboard()
+    }
+
+    /// Resolve a host typing target to a declared keyboard path on this seat.
+    pub(crate) fn typing_path(
+        &self,
+        requested: top_host_api::DevicePath,
+    ) -> Option<top_host_api::DevicePath> {
+        self.declared.typing_path(requested)
+    }
+
+    /// Restrict host keyboard keys on this bench seat to quick keys only
+    /// (ADR-0067 §8 B3).
+    pub(crate) fn set_keyboard_quick_only(&mut self, only: bool) {
+        self.keyboard_quick_only = only;
+    }
+
+    /// Apply bench-wide §4.3 quick-key default columns (ADR-0067 §8 B3).
+    pub(crate) fn set_bench_key_columns(
+        &mut self,
+        overrides: BTreeMap<top_host_api::DevicePath, [bool; 2]>,
+    ) {
+        self.declared.set_bench_key_columns(overrides);
+    }
+
+    /// Synchronise latch state after `Bench::route` released a port directly on
+    /// the seat (ADR-0067 §8 B5).
+    pub(crate) fn route_released_port(&mut self, port: u8) {
+        self.pressed
+            .retain(|control| !matches!(control, Control::Gamepad(slot, _) if *slot == port));
+        self.declared.route_released_port(port);
+    }
+
+    /// Synchronise latch state after `Bench::route` released console keys
+    /// directly on the seat (ADR-0067 §8 B5).
+    pub(crate) fn route_released_console(&mut self) {
+        self.pressed.retain(|control| !control.is_key());
+        self.typing_pressed.clear();
+        self.typing_path = None;
+        self.declared.route_released_console();
     }
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
@@ -1631,9 +1676,13 @@ impl Input {
     ) -> Result<(), EventError> {
         if let Some((seats, seat_bindings)) = &self.seat_bindings {
             let count = usize::from(*seats).min(8);
+            let quick_only = self.keyboard_quick_only;
             let seat_masks = |pressed: &BTreeSet<Control>| {
                 let mut masks = [0u16; 8];
                 for binding in seat_bindings {
+                    if quick_only && binding.control.is_key() {
+                        continue;
+                    }
                     let seat = usize::from(binding.seat);
                     if seat < count && pressed.contains(&binding.control) {
                         masks[seat] |= 1 << (binding.button as u8);
@@ -1719,8 +1768,10 @@ impl Input {
         // bind per device rather than through the shared rows.
         let extra = (self.layout == Layout::PcFx).then_some(&self.profiles);
         let declared = &self.declared;
+        let quick_only = self.keyboard_quick_only;
         let masks = |pressed: &BTreeSet<Control>, capture| {
-            let picking = declared.picking_controllers(pressed, capture);
+            let suppress_keys = capture || quick_only;
+            let picking = declared.picking_controllers(pressed, suppress_keys);
             let filtered;
             let pressed = if picking.is_empty() {
                 pressed
@@ -1732,10 +1783,10 @@ impl Input {
                     .collect();
                 &filtered
             };
-            let mut masks = pad_masks(bindings, pressed, capture);
+            let mut masks = pad_masks(bindings, pressed, suppress_keys);
             if let Some(extra) = extra {
                 for (port, mask) in masks.iter_mut().enumerate() {
-                    *mask = extra.buttons(port, profiles[port], *mask, pressed, capture);
+                    *mask = extra.buttons(port, profiles[port], *mask, pressed, suppress_keys);
                 }
             }
             masks

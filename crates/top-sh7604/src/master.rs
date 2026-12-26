@@ -19,7 +19,7 @@ use crate::{
 pub use play::{Admission, FetchLine, PlayPort, PlayState};
 use top_bus::{Access, AsyncIn, Bus, CycleKind, CycleReq, Finish, Limit, Master, Size, Stop};
 use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
-use top_time::{SH2_TICKS, Time};
+use top_time::{DomainId, SH2_TICKS, Time};
 
 #[derive(Clone, Copy, Debug)]
 #[allow(clippy::struct_excessive_bools)] // Independent hardware hypotheses.
@@ -80,6 +80,11 @@ pub struct Config {
     pub irl_samples: core::num::NonZeroU8,
 }
 impl Config {
+    fn frt_clocks(&self, edge: u64) -> u16 {
+        let phase = (edge / u64::from(SH2_TICKS) % 4) as usize;
+        u16::from(self.frt_access_clocks[phase].clamp(3, 12))
+    }
+
     /// Whether this fold implements the requested lockstep hypotheses.
     #[must_use]
     pub fn supports_hypotheses(&self) -> bool {
@@ -539,6 +544,26 @@ pod_struct!(Memory {
     8 => size: Size,
     9 => open_wait: bool,
 });
+
+impl Memory {
+    fn idle(domain: DomainId) -> Self {
+        Self {
+            active: false,
+            grant: false,
+            open_wait: false,
+            req: CycleReq {
+                request: Time { domain, edge: 0 },
+                ..CycleReq::default()
+            },
+            fill: false,
+            beat: 0,
+            way: 0,
+            original: 0,
+            size: Size::Long,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 #[allow(clippy::struct_excessive_bools)] // Independent hardware latches.
 pub struct Scalars {
@@ -793,6 +818,7 @@ pub struct Sh7604 {
     decoded_ram: alloc::boxed::Box<[[Decoded; 2]]>,
     dirty_code: [bool; 256],
     config: Config,
+    domain: DomainId,
     // Observations: neither feeds behaviour, so neither is saved or hashed.
     retired: u64,
     last_interrupt: Option<u64>,
@@ -830,6 +856,18 @@ impl Sh7604 {
     /// Panics if the board requests an unsupported pipeline hypothesis.
     #[must_use]
     pub fn new(config: Config, path: [u8; 4], regs: Registers) -> Self {
+        Self::new_in_domain(config, path, regs, DomainId::Md)
+    }
+
+    /// Tag CPU and DMAC requests with the board's clock domain. All edges
+    /// still use `SH2_TICKS` ticks per CPU clock. Restore on the same grid.
+    ///
+    /// # Panics
+    /// Panics for unsupported pipeline hypotheses or the drive domain,
+    /// which cannot be encoded in a saved chip request.
+    #[must_use]
+    pub fn new_in_domain(config: Config, path: [u8; 4], regs: Registers, domain: DomainId) -> Self {
+        assert_ne!(domain, DomainId::Drive);
         assert!(
             config.supports_hypotheses(),
             "unsupported SH7604 pipeline hypothesis"
@@ -846,6 +884,7 @@ impl Sh7604 {
             horizon_inputs: None,
             peripheral_boundary: 0,
             config,
+            domain,
             data: cache::ram(path),
             instruction: Decoded::new(0),
             queue: None,
@@ -893,17 +932,7 @@ impl Sh7604 {
                 pending_addr: 0,
                 now: 0,
                 stage: Stage::ResetPc,
-                mem: Memory {
-                    active: false,
-                    grant: false,
-                    open_wait: false,
-                    req: CycleReq::default(),
-                    fill: false,
-                    beat: 0,
-                    way: 0,
-                    original: 0,
-                    size: Size::Long,
-                },
+                mem: Memory::idle(domain),
                 seq: 0,
                 slot: None,
                 word: 0,
@@ -932,6 +961,12 @@ impl Sh7604 {
         cpu.reset(false);
         cpu
     }
+
+    #[must_use]
+    pub const fn domain(&self) -> DomainId {
+        self.domain
+    }
+
     /// Select the optimized execution path for differential qualification.
     /// Finite decoder/configuration compatibility check, not a proof of runtime
     /// certificate guards. Independent action/cut audits qualify those guards. Runtime
@@ -1095,7 +1130,7 @@ impl Sh7604 {
     }
 
     /// Next clock-driven transition on the configured watchdog output, in
-    /// MD reference ticks. Register writes and reset can change this deadline.
+    /// local ticks. Register writes and reset can change this deadline.
     #[must_use]
     pub fn next_watchdog_output_change(&self) -> Option<u64> {
         self.next_watchdog_output_change_with_queries(())
@@ -1159,7 +1194,7 @@ impl Sh7604 {
     }
 
     /// Earliest armed DMAC start under the current DREQ and SCI inputs, in
-    /// MD reference ticks. A channel waiting for a future input has no start.
+    /// local ticks. A channel waiting for a future input has no start.
     /// An already posted or granted beat is scheduled by the bus owner.
     /// Recompute after CPU register accesses and changes to DREQ or SCI.
     #[must_use]
@@ -1194,7 +1229,7 @@ impl Sh7604 {
         queries.optional("master.next_dma_start", value)
     }
 
-    /// Next internally clocked SCI shift edge, in MD reference ticks, with
+    /// Next internally clocked SCI shift edge, in local ticks, with
     /// the current registers. External SCK edges come from the board.
     #[must_use]
     pub fn next_sci_edge(&self) -> Option<u64> {
@@ -1254,7 +1289,10 @@ impl Sh7604 {
             serial,
             limit,
             &mut self.s.peripherals.ubc,
-            not_before,
+            Time {
+                domain: self.domain,
+                edge: not_before,
+            },
         )
     }
     /// Drop all derived leaves on composition/observer entry or restore.
@@ -1501,7 +1539,7 @@ impl Sh7604 {
         s.pending_pair = None;
         s.older_pair = None;
         s.peripherals.reset(manual);
-        s.peripherals.clock = s.now / 7;
+        s.peripherals.clock = s.now / u64::from(SH2_TICKS);
         s.mem.active = false;
         s.mem.grant = false;
         s.queue = None;
@@ -1665,8 +1703,8 @@ impl Sh7604 {
         let frt = (0xffff_fe10..=0xffff_fe19).contains(&addr);
         let mut commit = true;
         if frt && writing && !self.config.io_bus_wait {
-            let clocks = self.config.frt_access_clocks[(self.s.now / 7 % 4) as usize].clamp(3, 12);
-            let end = self.s.now + u64::from(bus.charge(u16::from(clocks))) * 7;
+            let clocks = self.config.frt_clocks(self.s.now);
+            let end = self.s.now + u64::from(bus.charge(clocks)) * u64::from(SH2_TICKS);
             commit = self.s.peripherals.finish_frt_write(end, addr);
             self.s.now = end;
         }
@@ -1769,10 +1807,7 @@ impl Sh7604 {
                     if writing {
                         0
                     } else {
-                        u16::from(
-                            self.config.frt_access_clocks[(self.s.now / 7 % 4) as usize]
-                                .clamp(3, 12),
-                        )
+                        self.config.frt_clocks(self.s.now)
                     }
                 }
                 0xffff_fe00..=0xffff_fe0f | 0xffff_fe80..=0xffff_fe83 => 11,
@@ -1816,7 +1851,10 @@ impl Sh7604 {
                 },
                 size: if fill.is_some() { Size::Long } else { op.size },
                 data: op.data,
-                request: Time::md(s.now),
+                request: Time {
+                    domain: self.domain,
+                    edge: s.now,
+                },
                 fc: 0,
                 refresh: None,
                 extra_clocks: 0,
@@ -1889,7 +1927,7 @@ impl Sh7604 {
                 s.mem.beat += 1;
                 s.seq = s.seq.wrapping_add(1);
                 s.mem.req.seq = s.seq;
-                s.mem.req.request = Time::md(end);
+                s.mem.req.request.edge = end;
                 s.mem.req.addr = cache::fill_address(s.mem.original, s.mem.beat);
                 return;
             }
@@ -4254,8 +4292,9 @@ impl Sh7604 {
                             s.dma_fault_seen = false;
                         }
                         let mask = (s.regs.sr >> 4) & 15;
-                        let (mut level, mut vector) =
-                            s.peripherals.irq_at(s.qualified, id_edge / 7);
+                        let (mut level, mut vector) = s
+                            .peripherals
+                            .irq_at(s.qualified, id_edge / u64::from(SH2_TICKS));
                         if level == s.qualified && level % 2 == 1 {
                             vector = self.config.odd_vectors[usize::from(level / 2)];
                         }
@@ -4520,6 +4559,16 @@ impl Stateful for Sh7604 {
             || s.cache.tags.iter().flatten().any(|t| t & !0x1fff_fc04 != 0)
             || s.mem.active && (s.mem.req.master != config.master || s.mem.req.seq != s.seq)
             || s.mem.grant && !s.mem.active
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+    fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
+        if s.pending_transfers()
+            .into_iter()
+            .flatten()
+            .any(|pending| pending.req.request.domain != self.domain)
         {
             return Err(StateError::InvalidScalar);
         }

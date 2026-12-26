@@ -933,10 +933,16 @@ impl<'a> Stage<'a> {
     fn event(&mut self, event: BenchEvent) -> Result<(), BenchError> {
         let bench = self.machines.bench.as_mut().ok_or(BenchError::MidTurn)?;
         let reset = matches!(event, BenchEvent::Reset { .. });
+        let before_router =
+            matches!(event, BenchEvent::Route { .. }).then(|| bench.router().clone());
         // These replace a machine's own ring or take the machine away.
         let restart =
             reset || matches!(event, BenchEvent::Import { .. } | BenchEvent::Remove { .. });
         let refused = bench.apply(event)?;
+        if let Some(before) = before_router {
+            let after = bench.router().clone();
+            self.controls.route_changed(&before, &after);
+        }
         if restart {
             self.restart_history();
         }
@@ -1074,6 +1080,7 @@ impl<'a> Stage<'a> {
             | BenchCommand::SetBalance(_)
             | BenchCommand::SetSameClock(None)
             | BenchCommand::SetEarlyStarts(_)
+            | BenchCommand::SetTypingSeat(_)
             | BenchCommand::SetAudioBufferTarget(_)
             | BenchCommand::TakeLog => false,
         }
@@ -1142,6 +1149,10 @@ impl<'a> Stage<'a> {
             }
             BenchCommand::SetEarlyStarts(on) => {
                 self.early_starts = on;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::SetTypingSeat(seat) => {
+                self.controls.set_typing_seat(seat);
                 return Ok(BenchReply::Done);
             }
             BenchCommand::SetAudioBufferTarget(target) => {
@@ -1743,8 +1754,10 @@ impl<'a> Stage<'a> {
                 PacingMode::Timer
             };
             if let Some(machine) = machine {
+                let seat_index = usize::from(seat.0);
                 let levels = machine.session.core().levels().unwrap_or_default();
-                port.shown.rumble = self.controls.rumble(usize::from(seat.0), levels);
+                port.shown.rumble = self.controls.rumble(seat_index, levels);
+                port.shown.key_pickers = self.controls.key_pickers(seat_index);
                 port.publish(machine);
             }
         }
@@ -1765,6 +1778,7 @@ impl<'a> Stage<'a> {
             slips: self.slips,
             balance: self.balance,
             same_clock: (self.dated() > 1).then_some(self.same_clock),
+            typing_seat: self.controls.typing_seat(),
             audio,
         };
         *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = state;
