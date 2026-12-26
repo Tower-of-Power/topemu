@@ -582,6 +582,14 @@ fn bus_timeline_subscription_shares_writers_without_leaving_capture_armed() {
 /// Boot a CD board that copies stubs over the CD BIOS jump table and then runs
 /// `title` from `TITLE`. A stub is placed by its DRAM address, below `$3200`.
 fn cd_bios(stubs: &[(usize, &[u16])], title: &[u16]) -> JagSession {
+    cd_bios_with_discs(stubs, title, Arc::from([]))
+}
+
+fn cd_bios_with_discs(
+    stubs: &[(usize, &[u16])],
+    title: &[u16],
+    discs: Arc<[CdMedia]>,
+) -> JagSession {
     const IMAGE: usize = 0x200;
     let mut rom = alloc::vec![0x4e71_u16; IMAGE];
     let setup = [
@@ -609,7 +617,7 @@ fn cd_bios(stubs: &[(usize, &[u16])], title: &[u16]) -> JagSession {
     JagSession::boot_with_discs(
         Firmware::synthetic_cd(&console, &[]),
         None,
-        Arc::from([]),
+        discs,
         0,
         NonZeroU64::MIN,
         "Jaguar CD",
@@ -658,6 +666,31 @@ fn cd_bios_trace_names_every_call_and_leaves_the_machine_alone() {
     let calls = cd_bios_calls(&traced);
     let names: Vec<_> = calls.iter().map(|row| row.call).collect();
     assert_eq!(names, JagCdBiosCall::ALL);
+    // Independent of the enum and ALL, in ascending address order.
+    assert_eq!(
+        calls.iter().map(|row| row.call.name()).collect::<Vec<_>>(),
+        [
+            "CD_init",
+            "CD_mode",
+            "CD_ack",
+            "CD_jeri",
+            "CD_spin",
+            "CD_stop",
+            "CD_mute",
+            "CD_umute",
+            "CD_paus",
+            "CD_upaus",
+            "CD_read",
+            "CD_uread",
+            "CD_setup",
+            "CD_ptr",
+            "CD_osamp",
+            "CD_getoc",
+            "CD_initm",
+            "CD_initf",
+            "CD_switch",
+        ]
+    );
     let mut last = 0;
     for (index, row) in (0..).zip(&calls) {
         assert_eq!(row.return_pc, Some(TITLE + 20 + 6 * (index + 1)));
@@ -686,6 +719,114 @@ fn cd_bios_trace_names_every_call_and_leaves_the_machine_alone() {
     traced.set_jag_device_capture(None).unwrap();
     assert!(!traced.debug.active());
     assert!(traced.jag_ext().unwrap().jag_cd_bios_view().is_none());
+}
+
+fn boot_cd_player() -> JagSession {
+    let disc = CdMedia::new(
+        alloc::vec![top_core::CdTrack {
+            start: 0,
+            index_one: 150,
+            data: false,
+        }]
+        .into_boxed_slice(),
+        152,
+    )
+    .unwrap();
+    cd_bios_with_discs(
+        &[
+            (0x3012, &[0x4ef9, 0, 0x3100]), // CD_jeri: JMP $3100
+            (
+                0x3100,
+                &[
+                    0x33fc, 3, 0x00df, 0xff12, // Route to Jerry.
+                    0x33fc, 0x00f2, 0x00df, 0xff16, // Arm Q.
+                    0x4ef9, 0, 0x300c, // Tail jump to CD_ack.
+                ],
+            ),
+        ],
+        &[
+            0x7001, 0x4eb9, 0, 0x3012, // MOVEQ #1,D0; JSR CD_jeri
+            0x33fc, 6, 0x00df, 0xff00, // Hold the drive in reset with I2CNTRL still set.
+            0x4eb9, 0, 0x3048, // JSR CD_setup
+            0x33fc, 4, 0x00df, 0xff00, // Release the drive.
+            0x33fc, 0, 0x00df, 0xff12, // Disconnect Jerry.
+            0x33fc, 1, 0x00df, 0xff04, // Enable DSA.
+            0x33fc, 0x5180, 0x00df, 0xff0a, // Set drive volume.
+            0x60fe,
+        ],
+        Arc::from([disc]),
+    )
+}
+
+#[test]
+fn cd_bios_player_snapshots_follow_tail_jumps_without_changing_time_or_saves() {
+    use top_host_api::{JagCdTransport, JagDeviceCapture, JagDsaWord};
+
+    let mut reference = boot_cd_player();
+    let mut traced = boot_cd_player();
+    let initial = image(&mut traced, StateContext::SameBinary);
+    traced
+        .set_jag_device_capture(Some(JagDeviceCapture::CdBios))
+        .unwrap();
+    let view = |s: &JagSession| s.jag_ext().unwrap().jag_cd_bios_view().unwrap();
+    assert_eq!(view(&traced).live.transport, JagCdTransport::SpinUp);
+    assert_eq!(image(&mut traced, StateContext::SameBinary), initial);
+    frame(&mut reference);
+    frame(&mut traced);
+    let first = view(&traced);
+    let calls = &first.calls.entries;
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].call.name(), "CD_jeri");
+    assert_eq!(calls[1].call.name(), "CD_ack");
+    assert_eq!(calls[0].return_pc, Some(TITLE + 8));
+    assert_eq!(calls[0].return_pc, calls[1].return_pc);
+    assert!(calls[0].start < calls[1].start);
+    assert!(calls[0].end.at().unwrap() > calls[1].start);
+    assert_eq!(calls[0].end.at(), calls[1].end.at());
+    assert!(!calls[0].player.to_jerry);
+    assert_eq!(calls[0].player.sub_control, 0);
+    assert!(calls[1].player.to_jerry);
+    assert_eq!(calls[1].player.sub_control, 0xf2);
+    assert_eq!(calls[1].player.volume, 255);
+    assert_eq!(calls[2].call.name(), "CD_setup");
+    assert_eq!(calls[2].player.transport, JagCdTransport::Reset);
+    assert!(!calls[2].player.to_jerry);
+    assert!(calls[2].end.at().is_some());
+    assert_ne!(first.live.transport, JagCdTransport::Reset);
+    assert!(!first.live.to_jerry);
+    assert_eq!(first.live.volume, 128);
+    assert_eq!(first.live.position, None);
+    assert!(matches!(
+        first.dsa.entries.as_slice(),
+        [
+            (_, JagDsaWord::Command(0x5180)),
+            (_, JagDsaWord::Response(0x5180))
+        ]
+    ));
+    assert_eq!(traced.cut(), reference.cut());
+    assert_eq!(traced.replay_identity(), reference.replay_identity());
+    assert_eq!(native(&traced), native(&reference));
+    for context in [
+        StateContext::SameBinary,
+        StateContext::File,
+        StateContext::Netplay,
+    ] {
+        assert_eq!(image(&mut traced, context), image(&mut reference, context));
+    }
+
+    traced
+        .load_state(StateContext::SameBinary, StateSource::Bytes(&initial))
+        .unwrap();
+    let restored = view(&traced);
+    assert!(restored.calls.entries.is_empty() && restored.dsa.entries.is_empty());
+    assert_eq!(restored.live.volume, 255);
+    frame(&mut traced);
+    let replay = view(&traced);
+    assert_eq!(replay.calls.entries, *calls);
+    assert_eq!(replay.live, first.live);
+    assert_eq!(replay.dsa.entries, first.dsa.entries);
+    assert_eq!(traced.cut(), reference.cut());
+    assert_eq!(native(&traced), native(&reference));
 }
 
 #[test]

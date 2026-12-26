@@ -6670,6 +6670,46 @@ fn jag_cd_page_shows_fifo_and_dsa() {
 }
 
 #[test]
+fn jag_cd_bios_page_shows_player_hardware_before_the_first_call() {
+    use top_host_api::{JagCdBiosView, JagCdPlayer, JagCdPosition, JagCdTransport};
+
+    let mut view = JagCdBiosView {
+        live: JagCdPlayer {
+            transport: JagCdTransport::Paused,
+            volume: 128,
+            to_jerry: true,
+            sub_control: 0xf2,
+            sub_data: 0x0110,
+            position: Some(JagCdPosition {
+                track: 12,
+                index: 1,
+                data: false,
+                relative: 82,
+                absolute: 4500 + 74,
+            }),
+            dsp_pc: Some(0xf1_b000),
+            gpu_pc: None,
+        },
+        ..JagCdBiosView::default()
+    };
+    let mut viewers = top_ui::debugger::JagViewers::default();
+    let state = jag_device_page(|ui| viewers.show_cd_bios(ui, &view));
+    state.node(Role::Label, "CD player and VLM hardware · live");
+    state.node(Role::Label, "Paused");
+    state.node(Role::Label, "Volume 128/255");
+    state.node(Role::Label, "to Jerry");
+    state.node(
+        Role::Label,
+        "Q · Track 12 (audio) · Index 1 · Track time 00:01:07 · Disc time 01:00:74",
+    );
+    state.node(Role::Label, "SBCNTRL $000000F2 · SUBDATA $0110");
+    state.node(Role::Label, "DSP PC $F1B000 · GPU PC —");
+    view.live.position = None;
+    let state = jag_device_page(|ui| viewers.show_cd_bios(ui, &view));
+    state.node(Role::Label, "No valid Q position");
+}
+
+#[test]
 fn jag_cd_bios_page_lists_calls_with_their_documented_arguments() {
     use top_host_api::{
         JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagCdBiosRow, JagCdBiosView, JagHistory,
@@ -6681,6 +6721,10 @@ fn jag_cd_bios_page_lists_calls_with_their_documented_arguments() {
         data: [d0, 0, 0],
         address: [0x4000, 0x8000],
         version: Some(0x0405),
+        player: top_host_api::JagCdPlayer {
+            transport: top_host_api::JagCdTransport::Reset,
+            ..top_host_api::JagCdPlayer::default()
+        },
         end,
     };
     let view = JagCdBiosView {
@@ -6702,12 +6746,20 @@ fn jag_cd_bios_page_lists_calls_with_their_documented_arguments() {
         ..JagCdBiosView::default()
     };
     let mut viewers = top_ui::debugger::JagViewers::default();
-    let state = jag_device_page(|ui| viewers.show_cd_bios(ui, &view));
+    let mut gallery = gallery();
+    let mut draw = |ui: &mut egui::Ui| viewers.show_cd_bios(ui, &view);
+    gallery.page([], &mut draw);
+    let state = gallery.see().page([], &mut draw);
     state.node(Role::Label, "D0 $0003  double speed, data");
     state.node(Role::Label, "err_flag $00000000");
     state.node(Role::Label, "250");
     state.node(Role::Label, "running");
     state.dump("jag-cd-bios");
+    assert!(state.find(Role::Label, "Drive held in reset").is_none());
+    let selected = gallery.page([state.click(Role::Button, "CD_mode")], draw);
+    selected.node(Role::Label, "Hardware on entry to CD_mode");
+    selected.node(Role::Label, "Drive held in reset");
+    selected.node(Role::Label, "No disc");
 }
 
 #[test]
