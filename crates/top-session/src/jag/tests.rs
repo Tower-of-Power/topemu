@@ -851,3 +851,197 @@ fn memory_search_reads_dram_and_ends_with_the_timeline() {
         Err(DebugError::Unavailable)
     );
 }
+
+#[test]
+fn jag_declared_keys_match_legacy_events_on_port_and_team_tap() {
+    let mut old = boot(JagOptions::default());
+    let mut new = boot(JagOptions::default());
+    frame(&mut old);
+    frame(&mut new);
+    old.begin_movie().unwrap();
+    new.begin_movie().unwrap();
+
+    // Direct pad on port 0 (`1` + `#`), rotary on port 1 (`*` + `0`).
+    for session in [&mut old, &mut new] {
+        session
+            .set_device(1, u32::from(Controller::Rotary as u8))
+            .unwrap();
+    }
+    assert!(new.keys(DevicePath::port(0)).is_some() && new.keys(DevicePath::port(1)).is_some());
+    push(
+        &mut old,
+        HostEventKind::AtariKeypad {
+            port: 0,
+            rows: [0b001, 0, 0, 0b100],
+        },
+    );
+    push(
+        &mut old,
+        HostEventKind::AtariKeypad {
+            port: 1,
+            rows: [0, 0, 0, 0b011],
+        },
+    );
+    push(
+        &mut new,
+        HostEventKind::Keys {
+            path: DevicePath::port(0),
+            down: KeySet::EMPTY.with(0).with(11),
+        },
+    );
+    push(
+        &mut new,
+        HostEventKind::Keys {
+            path: DevicePath::port(1),
+            down: KeySet::EMPTY.with(9).with(10),
+        },
+    );
+    assert_eq!(
+        new.key_state(DevicePath::port(0)),
+        Some(KeySet::EMPTY.with(0).with(11))
+    );
+    frame(&mut old);
+    frame(&mut new);
+    assert_eq!(native(&old), native(&new));
+    assert_eq!(
+        new.key_state(DevicePath::port(1)),
+        Some(KeySet::EMPTY.with(9).with(10))
+    );
+
+    // Team Tap on port 0: tap itself has no keys; sockets 1..=4 each have KEYPAD.
+    for session in [&mut old, &mut new] {
+        session
+            .set_device(0, u32::from(Controller::TeamTap as u8))
+            .unwrap();
+    }
+    assert!(new.keys(DevicePath::port(0)).is_none());
+    let sock = |s| DevicePath {
+        port: 0,
+        sockets: [s, 0, 0],
+    };
+    for s in 1..=4 {
+        assert!(new.keys(sock(s)).is_some());
+        assert_eq!(new.socket_device(sock(s)), Some(1));
+    }
+    for (socket, rows) in [(0, [0b010, 0, 0, 0]), (2, [0, 0b100, 0, 0])] {
+        push(
+            &mut old,
+            HostEventKind::JagTapKeypad {
+                port: 0,
+                socket,
+                rows,
+            },
+        );
+    }
+    for (socket, code) in [(1, 1), (3, 5)] {
+        push(
+            &mut new,
+            HostEventKind::Keys {
+                path: sock(socket),
+                down: KeySet::EMPTY.with(code),
+            },
+        );
+    }
+    frame(&mut old);
+    frame(&mut new);
+    assert_eq!(native(&old), native(&new));
+    assert_eq!(new.key_state(sock(1)), Some(KeySet::EMPTY.with(1)));
+    assert_eq!(new.key_state(sock(3)), Some(KeySet::EMPTY.with(5)));
+    assert_eq!(
+        old.finish_movie().unwrap().encode().unwrap(),
+        new.finish_movie().unwrap().encode().unwrap()
+    );
+}
+
+#[test]
+fn jag_declared_keys_refuse_invalid_events_and_restore_on_load() {
+    let mut session = boot(JagOptions::default());
+    frame(&mut session);
+    let cut = session.cut();
+    let send = |s: &mut JagSession, at, path, down| {
+        s.push_event(HostEvent {
+            at: Some(at),
+            kind: HostEventKind::Keys { path, down },
+        })
+    };
+    // Past -> Past; future, wrong domain, or undeclared code -> Refused.
+    assert_eq!(
+        send(
+            &mut session,
+            Time::jag(cut.edge - 1),
+            DevicePath::port(0),
+            KeySet::EMPTY
+        ),
+        Err(EventError::Past)
+    );
+    for (at, down) in [
+        (Time::jag(cut.edge + 1), KeySet::EMPTY),
+        (Time::md(cut.edge), KeySet::EMPTY),
+        (cut, KeySet::EMPTY.with(12)),
+        (cut, KeySet::EMPTY.with(63)),
+    ] {
+        assert_eq!(
+            send(&mut session, at, DevicePath::port(0), down),
+            Err(EventError::Refused)
+        );
+    }
+    // Paths without keys -> Unsupported.
+    session
+        .set_device(1, u32::from(Controller::MouseSt as u8))
+        .unwrap();
+    session
+        .set_device(0, u32::from(Controller::TeamTap as u8))
+        .unwrap();
+    push(
+        &mut session,
+        HostEventKind::JagTapSocket {
+            port: 0,
+            socket: 3,
+            connected: false,
+        },
+    );
+    for path in [
+        DevicePath::CONSOLE,
+        DevicePath::port(0),
+        DevicePath::port(1),
+        DevicePath {
+            port: 0,
+            sockets: [4, 0, 0],
+        },
+    ] {
+        assert!(session.keys(path).is_none(), "{path:?}");
+        assert_eq!(
+            send(&mut session, cut, path, KeySet::EMPTY),
+            Err(EventError::Unsupported),
+            "{path:?}"
+        );
+    }
+    // Savestate round-trip preserves keypad state on a Team Tap socket.
+    let sock2 = DevicePath {
+        port: 0,
+        sockets: [2, 0, 0],
+    };
+    let held = KeySet::EMPTY.with(4).with(11);
+    push(
+        &mut session,
+        HostEventKind::Keys {
+            path: sock2,
+            down: held,
+        },
+    );
+    frame(&mut session);
+    let saved = image(&mut session, StateContext::File);
+    push(
+        &mut session,
+        HostEventKind::Keys {
+            path: sock2,
+            down: KeySet::EMPTY,
+        },
+    );
+    frame(&mut session);
+    assert_eq!(session.key_state(sock2), Some(KeySet::EMPTY));
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&saved))
+        .unwrap();
+    assert_eq!(session.key_state(sock2), Some(held));
+}

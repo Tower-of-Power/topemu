@@ -130,18 +130,22 @@ impl Section {
             .map(|device| Line::Picker { device })
     }
 
+    /// The key or picker row at `index` within this section's key rows.
+    fn key_line_at(&self, index: usize) -> Option<Line> {
+        let keys = self.key_lines();
+        if let Some(&line) = keys.get(index) {
+            return Some(line);
+        }
+        (index == keys.len()).then(|| self.picker_line()).flatten()
+    }
+
     /// The control, key, or picker row targeted by `row` on the Controls page.
     fn line_at(&self, row: usize) -> Option<Line> {
         let controls = self.lines();
         if let Some(&line) = controls.get(row) {
             return Some(line);
         }
-        let keys = self.key_lines();
-        let after = row - controls.len();
-        if let Some(&line) = keys.get(after) {
-            return Some(line);
-        }
-        (after == keys.len()).then(|| self.picker_line()).flatten()
+        self.key_line_at(row - controls.len())
     }
 
     fn declared(&self) -> bool {
@@ -516,7 +520,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn declared_family(&self, system: System) -> Option<&'static dyn FamilyRuntime> {
         self.families
             .iter()
-            .find(|(family, _)| family.system() == system)
+            .find(|(family, _)| {
+                family.system() == system
+                    || (*family == top_content::Family::Jaguar && system == System::JaguarCd)
+            })
             .map(|(_, family)| *family)
             .filter(|family| !family.ports().is_empty())
     }
@@ -603,7 +610,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// the page.
     pub(super) fn declared_press(&self) -> bool {
         match self.controls_capturing() {
-            Some(target) => self.declared_at(target.port).is_some(),
+            Some(target) => self.declared_at(target.port).is_some_and(|scope| {
+                self.declared_section(&scope, target.port)
+                    .is_some_and(|section| {
+                        self.hybrid_older_rows(&scope, section, target.port)
+                            .is_none_or(|older| target.row >= older)
+                    })
+            }),
             None => self.declared_scope().is_some_and(|scope| {
                 let sections = self.declared_sections(&scope);
                 !scope.mixed || sections.iter().any(Section::declared)
@@ -654,11 +667,22 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::Atari5200 => crate::launch::a5200::profiles(config, game.unwrap_or(""))
                         .map(|unit| unit as u32)
                         .to_vec(),
+                    System::Jaguar | System::JaguarCd => {
+                        crate::launch::jag::ports(config, game.unwrap_or("")).to_vec()
+                    }
                     _ => Vec::new(),
                 };
                 let mut status = PortStatus::default();
-                for (place, id) in status.devices.iter_mut().zip(ports) {
+                for (index, (place, id)) in status.devices.iter_mut().zip(ports).enumerate() {
                     *place = Some(id);
+                    if matches!(scope.system, System::Jaguar | System::JaguarCd)
+                        && id == 2
+                        && let Some(units) = status.units.get_mut(index)
+                    {
+                        for unit in units.iter_mut().take(4) {
+                            *unit = Some(1);
+                        }
+                    }
                 }
                 status
             },
@@ -776,14 +800,41 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         names
     }
 
+    /// On a mixed page, a port whose controls still come from the older layout
+    /// while its keys are declared (like Jaguar) keeps its older pad rows at
+    /// `0..older_rows` and places its `KeySection` at `row_offset = older_rows`.
+    fn hybrid_older_rows(&self, scope: &Scope, section: Section, port: usize) -> Option<usize> {
+        let layout = self.selected_layout();
+        (scope.mixed
+            && section.device().controls.is_none()
+            && section.device().keys.is_some()
+            && port < layout.ports())
+        .then(|| library::control_section(layout, port, None).map_or(0, |(_, _, rows)| rows.len()))
+    }
+
+    fn section_line_at(&self, scope: &Scope, port: usize, row: usize) -> Option<(Section, Line)> {
+        let section = self.declared_section(scope, port)?;
+        let line = if let Some(older) = self.hybrid_older_rows(scope, section, port) {
+            section.key_line_at(row.checked_sub(older)?)?
+        } else {
+            section.line_at(row)?
+        };
+        Some((section, line))
+    }
+
     fn declared_section_rows(
         &self,
         scope: &Scope,
         sections: &[Section],
         section: Section,
         port: usize,
+        older_rows: Option<usize>,
     ) -> (Vec<BindingRow>, Option<KeySection>) {
-        let mut raw_lines = section.lines();
+        let mut raw_lines = if older_rows.is_some() {
+            Vec::new()
+        } else {
+            section.lines()
+        };
         let control_count = raw_lines.len();
         raw_lines.extend(section.key_lines());
         let picker_line = section.picker_line();
@@ -798,6 +849,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut all = self.rows_for_lines(scope, sections, section, raw_lines, &card_names);
         let mut key_rows = all.split_off(control_count);
         let picker = picker_line.and_then(|_| key_rows.pop());
+        let row_offset = older_rows.unwrap_or(control_count);
         let key_section = section.device().keys.map(|device| {
             let rows = stored(&self.config.settings, scope.game.as_deref());
             let typing_start = has_non_quick_keys(device)
@@ -812,7 +864,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 port,
                 device,
                 rows: key_rows,
-                row_offset: control_count,
+                row_offset,
                 typing_start,
                 layout,
                 picker,
@@ -969,7 +1021,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .enumerate()
             .filter(|&(index, _)| {
                 let section = sections[index];
-                section.seat() && (!scope.mixed || section.declared())
+                section.seat() && (!scope.mixed || section.device().controls.is_some())
             })
             .map(|(port, slot)| PlayerCard {
                 port,
@@ -1020,15 +1072,21 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let () = top_i18n::with_locale(self.bridge.locale(), || {
             let sections = self.declared_sections(&scope);
             for (port, section) in mixed_page_sections(layout, &sections) {
-                let (rows, keys) = self.declared_section_rows(&scope, &sections, section, port);
+                let older_rows = self.hybrid_older_rows(&scope, section, port);
+                let (rows, keys) =
+                    self.declared_section_rows(&scope, &sections, section, port, older_rows);
                 if let Some(shown) = page.ports.get_mut(port) {
                     debug_assert_eq!(
                         section.port.path.port,
                         u32::try_from(port).unwrap_or(u32::MAX),
                         "a section is at its port"
                     );
-                    shown.title = section.port.label.into();
-                    shown.rows = rows;
+                    if let Some(older) = older_rows {
+                        debug_assert_eq!(shown.rows.len(), older, "hybrid port keeps older rows");
+                    } else {
+                        shown.title = section.port.label.into();
+                        shown.rows = rows;
+                    }
                 } else {
                     debug_assert_eq!(page.ports.len(), port, "appended sections stay contiguous");
                     page.ports.push(PortBindings {
@@ -1040,6 +1098,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 if let Some(keys) = keys {
                     page.keys.push(keys);
                 }
+            }
+            for card in &mut page.players {
+                let keys_pressed = page
+                    .keys
+                    .iter()
+                    .find(|keys| keys.port == card.port)
+                    .is_some_and(|keys| {
+                        keys.rows.iter().any(|row| row.pressed)
+                            || keys.picker.as_ref().is_some_and(|row| row.pressed)
+                    });
+                card.active |= keys_pressed;
             }
             for mut card in self.declared_cards(&scope, &sections) {
                 let rows = page.ports.get(card.port).map(|port| &port.rows);
@@ -1068,7 +1137,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .enumerate()
             .map(|(index, &section)| {
                 let (rows, key_section) =
-                    self.declared_section_rows(scope, &sections, section, index);
+                    self.declared_section_rows(scope, &sections, section, index, None);
                 if let Some(key_section) = key_section {
                     keys.push(key_section);
                 }
@@ -1092,7 +1161,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .collect(),
             selected: selected.map(|(_, section)| {
                 let (rows, key_section) =
-                    self.declared_section_rows(scope, &sections, section, PROFILE_BINDINGS);
+                    self.declared_section_rows(scope, &sections, section, PROFILE_BINDINGS, None);
                 if let Some(key_section) = key_section {
                     keys.push(key_section);
                 }
@@ -1183,6 +1252,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some(scope) = self.declared_at(target.port) else {
             return false;
         };
+        if let Some(section) = self.declared_section(&scope, target.port)
+            && self
+                .hybrid_older_rows(&scope, section, target.port)
+                .is_some_and(|older| target.row < older)
+        {
+            return false;
+        }
         let locale = self.bridge.locale().clone();
         let outcome = top_i18n::with_locale(&locale, || self.declared_answer(&scope, target, by));
         self.finish_controls_capture(outcome);
@@ -1190,10 +1266,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn declared_answer(&mut self, scope: &Scope, target: BindingTarget, by: HostMove) -> String {
-        let found = self
-            .declared_section(scope, target.port)
-            .and_then(|section| Some((section, section.line_at(target.row)?)));
-        let Some((section, line)) = found else {
+        let Some((section, line)) = self.section_line_at(scope, target.port, target.row) else {
             return t!("controls-row-gone");
         };
         let (row, way) = (line.name(), line.way());
@@ -1202,6 +1275,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 return t!("controls-row-cancelled", row = row);
             }
             HostMove::Control(Control::Key(0x2b)) => return t!("controls-row-tab", row = row),
+            // System keys (Command / Windows) always stay with the host
+            // (ADR-0067 §4.2 H7, Q4), so refuse them on key and picker rows.
+            HostMove::Control(Control::Key(usage))
+                if matches!(line, Line::Key { .. } | Line::Picker { .. })
+                    && top_runtime::input::is_system_key(usage) =>
+            {
+                return t!("controls-row-cancelled", row = row);
+            }
             // A key is pressed by a key or a button.
             HostMove::Stick { .. } if matches!(line, Line::Key { .. }) => {
                 return t!("controls-row-cancelled", row = row);
@@ -1300,6 +1381,21 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 _ => return false,
             };
             if port.is_some_and(|port| self.declared_at(port).is_none()) {
+                return false;
+            }
+            if let BindingEdit::UseGlobal(target) = *edit
+                && let Some(section) = self.declared_section(&scope, target.port)
+                && self
+                    .hybrid_older_rows(&scope, section, target.port)
+                    .is_some_and(|older| target.row < older)
+            {
+                return false;
+            }
+            if let BindingEdit::Reset(port) = *edit
+                && let Some(section) = self.declared_section(&scope, port)
+                && self.hybrid_older_rows(&scope, section, port).is_some()
+            {
+                self.forget_declared(&scope, port, None);
                 return false;
             }
         }
@@ -1429,8 +1525,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         };
         let path = section.port.path;
         let keys: Vec<_> = if let Some(row) = row {
-            section
-                .line_at(row)
+            self.section_line_at(scope, port, row)
+                .map(|(_, line)| line)
                 .into_iter()
                 .flat_map(|line| std::iter::once(line.option(path)).chain(line.legacy_option(path)))
                 .collect()

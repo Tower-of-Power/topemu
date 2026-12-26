@@ -1447,9 +1447,6 @@ impl Driver<'_> {
                 kind: HostEventKind::PortDevice { port, device },
             })?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
-            Command::JagKeypad { port, keys } => {
-                self.update_input(|input| input.set_jag_keys(port, keys));
-            }
             Command::PanelKeys { path, down } => {
                 self.update_input(|input| input.set_panel_keys(path, down));
             }

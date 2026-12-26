@@ -1406,3 +1406,47 @@ fn legacy_sc_bindings_read_and_dual_usage_non_quick_keys_both_bind() {
     rig.type_key(0xe5, false);
     assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
 }
+
+#[test]
+fn legacy_jaguar_keypad_bindings_read_on_both_ports_and_yield_to_new_names() {
+    use top_host_api::DevicePath;
+
+    let mut bindings = DeclaredBindings::default();
+    assert!(bindings.read("input.jag-keypad.0.16", r#"{"Key":21}"#));
+    assert!(bindings.read("input.jag-keypad.1.27", "null"));
+    assert!(!bindings.read("input.jag-keypad.0.15", r#"{"Key":21}"#));
+    assert!(!bindings.read("input.jag-keypad.0.28", r#"{"Key":21}"#));
+    assert!(!bindings.read("input.jag-keypad.2.16", r#"{"Key":21}"#));
+    assert_eq!(
+        bindings.row(DevicePath::port(0), "jag-keypad", "digit-1"),
+        Some(&[HostSource::Control(Control::Key(21))][..])
+    );
+    assert_eq!(
+        bindings.row(DevicePath::port(1), "jag-keypad", "hash"),
+        Some(&[][..])
+    );
+    assert_eq!(
+        super::super::legacy_key_option("jag-keypad", DevicePath::port(1), 11).as_deref(),
+        Some("input.jag-keypad.1.27")
+    );
+    assert_eq!(
+        super::super::legacy_key_option(
+            "jag-keypad",
+            DevicePath {
+                port: 0,
+                sockets: [1, 0, 0],
+            },
+            0,
+        ),
+        None
+    );
+
+    // New named key wins over legacy numeric key regardless of read order.
+    let mut new_first = DeclaredBindings::default();
+    assert!(new_first.read("input.jag-keypad.0.digit-1", r#"[{"Key":22}]"#));
+    assert!(new_first.read("input.jag-keypad.0.16", r#"{"Key":21}"#));
+    assert_eq!(
+        new_first.row(DevicePath::port(0), "jag-keypad", "digit-1"),
+        Some(&[HostSource::Control(Control::Key(22))][..])
+    );
+}

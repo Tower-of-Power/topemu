@@ -1511,10 +1511,6 @@ impl<'a> Stage<'a> {
                 self.controls
                     .update(index, |input| input.console_action(action));
             }
-            Command::JagKeypad { port, keys } => {
-                self.controls
-                    .update(index, |input| input.set_jag_keys(port, keys));
-            }
             Command::PanelKeys { path, down } => {
                 self.controls
                     .update(index, |input| input.set_panel_keys(path, down));

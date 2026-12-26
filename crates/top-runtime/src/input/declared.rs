@@ -246,23 +246,42 @@ pub fn legacy_key_option(device: &str, path: DevicePath, code: u8) -> Option<Str
     {
         return Some(format!("input.{device}.0.{code}"));
     }
+    if device == top_session::jag::KEYPAD.key && path.sockets == [0; 3] && path.port < 2 {
+        return Some(format!(
+            "input.{device}.{}.{}",
+            path.port,
+            u16::from(code) + 16
+        ));
+    }
     None
 }
 
 /// Map a pre-ADR-0067 numeric key setting (`input.<device>.<port>.<action>`)
 /// to its declared `row_key`, when the device moved to declared keys.
 fn legacy_key_row(device: &str, place: &str, control: &str) -> Option<String> {
-    if place == "0" {
+    if place == "0"
+        && (device == top_session::odyssey2::KEYBOARD.key || device == top_session::SC_KEYBOARD.key)
+    {
         let keys = if device == top_session::odyssey2::KEYBOARD.key {
-            Some(&top_session::odyssey2::KEYBOARD)
-        } else if device == top_session::SC_KEYBOARD.key {
-            Some(&top_session::SC_KEYBOARD)
+            &top_session::odyssey2::KEYBOARD
         } else {
-            None
-        }?;
+            &top_session::SC_KEYBOARD
+        };
         let code: u8 = control.parse().ok()?;
         let spec = keys.keys.iter().find(|spec| spec.code == code)?;
         return Some(row_key(DevicePath::CONSOLE, device, spec.key));
+    }
+    if device == top_session::jag::KEYPAD.key
+        && let Ok(port) = place.parse::<u32>()
+        && port < 2
+    {
+        let action: u16 = control.parse().ok()?;
+        let code = u8::try_from(action.checked_sub(16)?).ok()?;
+        let spec = top_session::jag::KEYPAD
+            .keys
+            .iter()
+            .find(|spec| spec.code == code)?;
+        return Some(row_key(DevicePath::port(port), device, spec.key));
     }
     None
 }

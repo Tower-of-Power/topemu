@@ -91,5 +91,4 @@ profile pce-pad
 profile pce-multitap
 profile pcfx-pad
 profile pcfx-mouse
-profile jag-keypad
 profile activator

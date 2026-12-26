@@ -252,7 +252,6 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::SetAudioBufferTarget(_)
         | Command::RewindHold(false)
         | Command::Console(_)
-        | Command::JagKeypad { .. }
         | Command::PanelKeys { .. }
         | Command::SetControl { .. }
         | Command::SetBindings(_)
