@@ -804,7 +804,6 @@ fn straight_one() -> InputRouter {
 
 #[test]
 fn route_change_releases_port_and_console_even_on_held_seat_and_on_replay() {
-    #[derive(Clone)]
     struct ReleaseSeat {
         inner: Pulse,
         released_ports: Vec<u8>,

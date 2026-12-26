@@ -239,10 +239,9 @@ impl Controls {
             let seat_id = SeatIndex(seat_num);
             let before_ports: Vec<u8> = before.sources(seat_id).map(|(_, port, _)| port).collect();
             let after_ports: Vec<u8> = after.sources(seat_id).map(|(_, port, _)| port).collect();
-            let had_first = before.sources(seat_id).any(|(player, ..)| player == 0);
-            let has_first = after.sources(seat_id).any(|(player, ..)| player == 0);
-            let had_any = !before_ports.is_empty();
-            let has_any = !after_ports.is_empty();
+            let lost_first = before.sources(seat_id).any(|(player, ..)| player == 0)
+                && !after.sources(seat_id).any(|(player, ..)| player == 0);
+            let lost_all = !before_ports.is_empty() && after_ports.is_empty();
 
             for port in before_ports {
                 if after_ports.contains(&port) {
@@ -259,7 +258,7 @@ impl Controls {
                 }
             }
 
-            if (had_first && !has_first) || (had_any && !has_any) {
+            if lost_first || lost_all {
                 seat.level.retain(|control| !control.is_key());
                 seat.down.clear();
                 seat.resync_typing = false;

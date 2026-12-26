@@ -620,10 +620,10 @@ impl<S: Seat> Bench<S> {
             if released_console.contains(&seat) {
                 continue;
             }
-            let had_first = before_router.sources(seat).any(|(p, ..)| p == 0);
-            let has_first = self.router.sources(seat).any(|(p, ..)| p == 0);
-            let has_any = self.router.sources(seat).next().is_some();
-            if (had_first && !has_first) || !has_any {
+            let lost_first = before_router.sources(seat).any(|(p, ..)| p == 0)
+                && !self.router.sources(seat).any(|(p, ..)| p == 0);
+            let empty = self.router.sources(seat).next().is_none();
+            if lost_first || empty {
                 released_console.push(seat);
                 let released = self.seat_mut(seat).map_or(Ok(()), Seat::release_console);
                 if let Err(error) = released {
