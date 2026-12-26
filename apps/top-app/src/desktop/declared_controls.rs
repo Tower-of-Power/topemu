@@ -661,31 +661,25 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    fn declared_rows(
-        &self,
-        scope: &Scope,
-        sections: &[Section],
-        section: Section,
-    ) -> Vec<BindingRow> {
-        self.rows_for_lines(scope, sections, section, section.lines())
-    }
-
-    fn declared_key_section(
+    fn declared_section_rows(
         &self,
         scope: &Scope,
         sections: &[Section],
         section: Section,
         port: usize,
-        row_offset: usize,
-    ) -> Option<KeySection> {
-        let device = section.device().keys?;
-        let rows = self.rows_for_lines(scope, sections, section, section.key_lines());
-        Some(KeySection {
+    ) -> (Vec<BindingRow>, Option<KeySection>) {
+        let mut raw_lines = section.lines();
+        let control_count = raw_lines.len();
+        raw_lines.extend(section.key_lines());
+        let mut all = self.rows_for_lines(scope, sections, section, raw_lines);
+        let key_rows = all.split_off(control_count);
+        let key_section = section.device().keys.map(|device| KeySection {
             port,
             device,
-            rows,
-            row_offset,
-        })
+            rows: key_rows,
+            row_offset: control_count,
+        });
+        (all, key_section)
     }
 
     #[allow(clippy::too_many_lines)] // Builds rows with warnings, badges, overrides, and test state.
@@ -876,14 +870,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 debug_assert_eq!(section.port.path.port, index, "a section is at its port");
                 if section.declared() {
                     shown.title = section.port.label.into();
-                    shown.rows = self.declared_rows(&scope, &sections, section);
-                    if let Some(keys) = self.declared_key_section(
+                    let (rows, keys) = self.declared_section_rows(
                         &scope,
                         &sections,
                         section,
                         usize::try_from(index).unwrap_or(0),
-                        shown.rows.len(),
-                    ) {
+                    );
+                    shown.rows = rows;
+                    if let Some(keys) = keys {
                         page.keys.push(keys);
                     }
                 }
@@ -911,10 +905,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .iter()
             .enumerate()
             .map(|(index, &section)| {
-                let rows = self.declared_rows(scope, &sections, section);
-                if let Some(key_section) =
-                    self.declared_key_section(scope, &sections, section, index, rows.len())
-                {
+                let (rows, key_section) =
+                    self.declared_section_rows(scope, &sections, section, index);
+                if let Some(key_section) = key_section {
                     keys.push(key_section);
                 }
                 PortBindings {
@@ -936,14 +929,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 })
                 .collect(),
             selected: selected.map(|(_, section)| {
-                let rows = self.declared_rows(scope, &sections, section);
-                if let Some(key_section) = self.declared_key_section(
-                    scope,
-                    &sections,
-                    section,
-                    PROFILE_BINDINGS,
-                    rows.len(),
-                ) {
+                let (rows, key_section) =
+                    self.declared_section_rows(scope, &sections, section, PROFILE_BINDINGS);
+                if let Some(key_section) = key_section {
                     keys.push(key_section);
                 }
                 PortBindings {
