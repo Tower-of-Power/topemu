@@ -667,8 +667,11 @@ impl Debugger {
             listing_at: self.listing_at,
             vdp: None,
             windows: self.memory_windows.requests(),
-            console: true,
-            jag_export: self.console_open && self.jag_export,
+            console: if self.console_open && self.jag_export {
+                view::ConsoleRequest::TextAndJagFiles
+            } else {
+                view::ConsoleRequest::Text
+            },
             watches: self.tools.watched_bytes(cpus),
         }
     }
