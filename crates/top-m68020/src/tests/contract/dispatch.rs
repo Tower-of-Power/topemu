@@ -13,8 +13,10 @@ mod atomic;
 mod control;
 mod coprocessor;
 mod frames;
+mod interrupts;
 mod modules;
 mod system;
+mod trace;
 
 // Address, direction, number of bytes granted and function code.
 type Cycle = (u32, bool, u8, u8);

@@ -16,7 +16,9 @@
 use super::{BusUnit, Cpu, Sequencer, Size, dispatch, high_word, low_word};
 use crate::bus::{FC_SUPERVISOR_DATA, Pipe, TRANSFER_CLOCKS, Transfer};
 use crate::exception::{CoprocessorFrame, Frame, Vector};
-use crate::pending::{EXCEPTION_IDLE, EXCEPTION_RTE, EXCEPTION_STACK, EXCEPTION_VECTOR};
+use crate::pending::{
+    EXCEPTION_ACK, EXCEPTION_IDLE, EXCEPTION_RTE, EXCEPTION_STACK, EXCEPTION_VECTOR,
+};
 use crate::state::{SR_I, SR_M, SR_S, SR_T0, SR_T1};
 
 // Keep the first four read steps compatible with saved $0 and $2 returns.
@@ -89,6 +91,7 @@ impl Cpu {
     }
 
     fn start_frame(&mut self, vector: Vector, frame: Frame, pc: u32, instruction: u32) {
+        self.pending.trace_pending = false;
         self.pending.saved_sr = self.registers.sr;
         self.pending.saved_pc = pc;
         self.pending.instruction_address = instruction;
@@ -128,6 +131,7 @@ impl Cpu {
             );
             return;
         }
+        self.begin_trace(true);
         self.pending.instruction_address = instruction_address;
         self.pending.exception_step = EXCEPTION_RTE;
         self.pending.frame_left = READ_SR;
@@ -142,6 +146,7 @@ impl Cpu {
             return false;
         }
         let request = match self.pending.exception_step {
+            EXCEPTION_ACK => self.interrupt_acknowledge(),
             EXCEPTION_STACK => {
                 let word = self.next_frame_word();
                 self.registers.a[7] = self.registers.a[7].wrapping_sub(2);
@@ -322,6 +327,7 @@ impl Cpu {
         } else {
             self.registers.pc = pc;
             self.bus.pipe = Pipe::empty(pc);
+            self.boundary();
         }
     }
 }

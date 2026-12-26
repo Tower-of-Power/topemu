@@ -75,6 +75,7 @@ mod session_flow;
 mod settings_ui;
 mod shutdown;
 mod slots;
+mod slowdown;
 mod soundtrack;
 mod starting;
 mod starting_two;
@@ -653,6 +654,10 @@ fn event_loop(
         if let Err(error) = app.poll_playback(input.focused && drawable) {
             app.report(error);
         }
+        let visible = drawable && top_platform_sdl::is_visible(window);
+        if let Err(error) = app.sync_suggestions(input.focused, visible) {
+            app.report(error);
+        }
         let (changed, ticket) = app.refresh_game();
         let changed = app.refresh_compare() || changed;
         if app.sync_display(window)? {
@@ -736,6 +741,7 @@ fn event_loop(
 
 #[allow(clippy::struct_excessive_bools)] // Independent launch, refresh and capture flags.
 struct Running {
+    slowdown: slowdown::Suggestions,
     /// Host settings of the sensors of a Game Boy Advance cartridge.
     gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     live_m92: bool,

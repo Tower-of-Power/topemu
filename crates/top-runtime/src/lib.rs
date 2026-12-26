@@ -16,6 +16,7 @@ pub mod content;
 pub mod content_key;
 pub mod diagnostics;
 mod driver;
+pub use driver::slowdown::{ProfileOffer, ProfileReply, ProfileWatch};
 mod events;
 pub mod execution;
 pub mod family;
@@ -647,6 +648,7 @@ pub struct Status {
     /// Stays at zero on a bench, whose seats share one history.
     pub rewind_activity: RewindActivity,
     pub fast_forward: Option<FastForwardSpeed>,
+    pub profile_offer: Option<ProfileOffer>,
     pub audio: AudioStatus,
     /// Consecutive save-RAM failures, reset on a successful write. Each
     /// failure produces a coalescible `Event::SaveFailed`. Retry delays
@@ -715,6 +717,8 @@ type Inspection = Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, Inspected) + 
 pub type EventPacket = std::sync::Weak<top_host_api::observe::ObservationPacket>;
 
 enum Message {
+    WatchProfile(Option<ProfileWatch>),
+    AnswerProfile(ProfileOffer, bool, mpsc::Sender<ProfileReply>),
     Diagnostics(Option<diagnostics::Sink>),
     Command(u64, Command),
     Inspect(Inspection),

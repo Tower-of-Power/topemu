@@ -3,6 +3,8 @@
 //! order in docs/research/model1/plan.md:162-194. Absolute time determines
 //! every oscillator phase. Each chip retains its own execution continuation.
 
+mod file;
+
 use crate::{
     Board, EepromTiming, RegionError, Regions,
     audio::{Mixer, PCM_HZ, Sound},
@@ -73,11 +75,23 @@ pub struct Config {
 }
 
 #[derive(Clone, Copy)]
-pub struct Scalars {
+struct RegistersState {
     identity: Identity,
     tick: u64,
     cycles: [Transaction; 2],
     system: System,
+}
+
+pod_struct!(RegistersState {
+    1 => identity: Identity,
+    2 => tick: u64,
+    3 => cycles: [Transaction; 2],
+    4 => system: System,
+});
+
+#[derive(Clone, Copy)]
+pub struct Scalars {
+    regs: RegistersState,
     pub main: top_v60::State,
     pub dsp: [top_mb86233::State; 5],
     pub ports: Ports,
@@ -89,14 +103,12 @@ pub struct Scalars {
     mixer: Mixer,
     pub io_cpu: top_z80::Z80State,
     pins: Pins,
+    comm: [u8; 2],
     pub eeprom: top_eeprom_93c46::State,
 }
 
 pod_struct!(Scalars {
-    1 => identity: Identity,
-    2 => tick: u64,
-    3 => cycles: [Transaction; 2],
-    4 => system: System,
+    1 => regs: RegistersState,
     5 => main: top_v60::State,
     6 => dsp: [top_mb86233::State; 5],
     7 => ports: Ports,
@@ -109,16 +121,50 @@ pod_struct!(Scalars {
     14 => io_cpu: top_z80::Z80State,
     15 => pins: Pins,
     16 => eeprom: top_eeprom_93c46::State,
+    17 => comm: [u8; 2],
 });
 
 impl Scalars {
+    fn has_link(&self) -> bool {
+        self.regs.identity.population & 2 != 0
+    }
+
     #[must_use]
     pub const fn tick(&self) -> u64 {
-        self.tick
+        self.regs.tick
     }
 }
 
 impl Board {
+    /// Apply independently retained images before the first edge. An absent
+    /// image leaves its power-on contents or declared seed in place.
+    ///
+    /// # Errors
+    /// Rejects a late mount or either wrong length before changing memory.
+    pub fn mount_saves(
+        &mut self,
+        battery: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
+    ) -> Result<(), StateError> {
+        if self.tick != 0
+            || battery.is_some_and(|b| b.len() != self.battery().len())
+            || eeprom.is_some_and(|e| e.len() != self.eeprom().len())
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if let Some(bytes) = battery {
+            let written = self.bus.battery.write(0, bytes);
+            debug_assert!(written);
+        }
+        if let Some(bytes) = eeprom {
+            self.bus.io.eeprom.blocks_mut(|block| {
+                let written = block.write(0, bytes);
+                debug_assert!(written);
+            });
+        }
+        Ok(())
+    }
+
     /// Assemble the first-generation cabinet. Seed fresh durable storage
     /// before the machine applies any user's persisted blocks.
     ///
@@ -180,10 +226,12 @@ impl Board {
     pub fn scalars(&self) -> Scalars {
         let b = &self.bus;
         let mut s = Scalars {
-            identity: self.config.identity,
-            tick: self.tick,
-            cycles: self.cycles,
-            system: b.system,
+            regs: RegistersState {
+                identity: self.config.identity,
+                tick: self.tick,
+                cycles: self.cycles,
+                system: b.system,
+            },
             main: self.main.snapshot(),
             dsp: [top_mb86233::State::power_on(); 5],
             ports: b.ports,
@@ -195,6 +243,7 @@ impl Board {
             mixer: b.sound.mixer,
             io_cpu: *self.io_cpu.state(),
             pins: b.io.pins,
+            comm: b.io.comm,
             eeprom: top_eeprom_93c46::State::reset(Organization::X16),
         };
         for (chip, state) in self.dsp.iter().zip(&mut s.dsp) {
@@ -226,9 +275,9 @@ impl Stateful for Board {
 
     fn load_scalars(&mut self, s: &Scalars) {
         let b = &mut self.bus;
-        self.tick = s.tick;
-        self.cycles = s.cycles;
-        b.system = s.system;
+        self.tick = s.regs.tick;
+        self.cycles = s.regs.cycles;
+        b.system = s.regs.system;
         self.main.load_scalars(&s.main);
         for (chip, state) in self.dsp.iter_mut().zip(&s.dsp) {
             chip.load_scalars(state);
@@ -244,25 +293,27 @@ impl Stateful for Board {
         b.sound.mixer = s.mixer;
         self.io_cpu.load_scalars(&s.io_cpu);
         b.io.pins = s.pins;
+        b.io.comm = s.comm;
         b.io.eeprom.load_scalars(&s.eeprom);
     }
 
     fn validate(s: &Scalars, cfg: &Config) -> Result<(), StateError> {
-        if s.identity != cfg.identity {
+        if s.regs.identity != cfg.identity {
             return Err(StateError::Identity);
         }
-        if !s.system.valid()
+        if !s.regs.system.valid()
             || !s.ports.valid()
-            || !s.mixer.valid(s.tick)
+            || !s.mixer.valid(s.regs.tick)
             || !s.uart.iter().all(I8251::valid)
-            || !s.pins.comm.iter().all(|&b| b <= 1)
-            || !local::valid(&s.cycles[0], 0, s.tick / 8)
-            || !local::valid(&s.cycles[1], 1, s.tick / 20)
+            || !s.comm.iter().all(|&b| b <= 1)
+            || (!s.has_link() && s.comm != [0; 2])
+            || !local::valid(&s.regs.cycles[0], 0, s.regs.tick / 8)
+            || !local::valid(&s.regs.cycles[1], 1, s.regs.tick / 20)
         {
             return Err(StateError::InvalidScalar);
         }
         V60::validate(&s.main, &Variant::Upd70615)?;
-        if s.system.mailbox_wait {
+        if s.regs.system.mailbox_wait {
             let mut cpu = V60::new(Variant::Upd70615);
             cpu.load_scalars(&s.main);
             if !cpu.pending().is_some_and(|c| {
@@ -283,16 +334,16 @@ impl Stateful for Board {
         Eeprom93c46::validate(&s.eeprom, &Organization::X16)?;
         M68000::validate(&s.sound_cpu, &AUDIO)?;
         Z80::validate(&s.io_cpu, &IO)?;
-        let sound = M68000::validate_transaction(&s.sound_cpu, AUDIO, &s.cycles[0], 0)?;
-        let io = Z80::validate_transaction(&s.io_cpu, &s.cycles[1], 0)?;
-        if sound < s.tick / 8 || io < s.tick / 20 {
+        let sound = M68000::validate_transaction(&s.sound_cpu, AUDIO, &s.regs.cycles[0], 0)?;
+        let io = Z80::validate_transaction(&s.io_cpu, &s.regs.cycles[1], 0)?;
+        if sound < s.regs.tick / 8 || io < s.regs.tick / 20 {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
     }
 
     fn validate_cut(s: &Scalars, cfg: &Config, cut: Time) -> Result<(), StateError> {
-        if cut != Time::arcade(s.tick) {
+        if cut != Time::arcade(s.regs.tick) {
             return Err(StateError::InvalidScalar);
         }
         Self::validate(s, cfg)

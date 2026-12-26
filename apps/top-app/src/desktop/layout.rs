@@ -432,6 +432,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .unwrap_or_default();
         self.vdp_viewers.set_run_ahead_depth(run_ahead);
         let input_focused = input.focused;
+        let suggestion = self.suggestion();
+        let mut profile_click = None;
         let mut gun = super::gun::Presentation::new(self, input_focused);
         let config = &self.config.settings;
         let mut pointer_down = false;
@@ -514,6 +516,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.shell.justifier_reload_down(ui),
                 );
                 return;
+            }
+            if let Some((offer, banner)) = &suggestion {
+                profile_click = banner.show(ui).map(|action| (*offer, action));
             }
             self.vdp_viewers.pick_picture(
                 ui,
@@ -1060,6 +1065,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.presenter.preview.set(preview);
         self.gun_presses = gun.presses;
         self.presenter.crosshair = gun.crosshair;
+        if let Some((offer, action)) = profile_click
+            && let Err(error) = self.answer_suggestion(offer, action, input_focused)
+        {
+            self.report(error);
+        }
         if let Some(answer) = mdplus_answer
             && let Err(error) = self.answer_mdplus(answer)
         {

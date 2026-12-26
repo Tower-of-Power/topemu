@@ -1337,3 +1337,15 @@ execution-mute = Do not suggest lighter profiles for { $system }
 execution-unavailable = The { $profile } profile is unavailable for this hardware in this build. Choose Exact or use a compatible build.
 # Context: Config warning. $profile is the stored value and $key is the setting key.
 execution-fallback = The saved profile “{ $profile }” for { $key } is unavailable. The preference was kept. Exact will be used.
+# Context: Banner during play after sustained slowdown or audio underruns.
+execution-slowdown = The game is struggling to run at full speed.
+# Context: Button proposing the next lighter profile. $profile is its localized name.
+execution-switch = Switch to { $profile }
+# Context: Dismiss suggestions until the game closes.
+execution-not-now = Not now
+# Context: Disable suggestions for this system across games.
+execution-do-not-ask = Do not ask me again
+# Context: Return from the restart choices to the suggestion.
+execution-back = Back
+# Context: The running session refused a live switch.
+execution-switch-failed = Could not switch profiles. Check the current session in Settings.

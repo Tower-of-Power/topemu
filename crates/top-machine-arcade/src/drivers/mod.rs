@@ -5,16 +5,46 @@ pub mod cps1;
 pub mod cps2;
 pub mod cps3;
 pub mod frogger;
+pub mod model1;
 pub mod system32;
 pub mod test_board;
 
 use crate::Parameters;
-use top_arcade::{CabinetInput, DriverRegistry, GameDef};
+use top_arcade::{CabinetInput, DipBank, DipSetting, DipSwitch, DriverRegistry, GameDef};
 use top_core::{Exec, Execution};
 use top_state::StateError;
 use top_time::Time;
 
 pub const MACHINE_TAG: [u8; 4] = *b"ARCD";
+
+macro_rules! switch {
+    ($key:literal,$bit:literal) => {
+        DipSwitch {
+            key: $key,
+            mask: 1 << $bit,
+            default: 1 << $bit,
+            settings: &[
+                DipSetting {
+                    key: "off",
+                    bits: 1 << $bit,
+                },
+                DipSetting { key: "on", bits: 0 },
+            ],
+        }
+    };
+}
+const SWITCH_BANK: DipBank = DipBank {
+    switches: &[
+        switch!("sw1", 0),
+        switch!("sw2", 1),
+        switch!("sw3", 2),
+        switch!("sw4", 3),
+        switch!("sw5", 4),
+        switch!("sw6", 5),
+        switch!("sw7", 6),
+        switch!("sw8", 7),
+    ],
+};
 
 pub static REGISTRY: DriverRegistry = DriverRegistry {
     games: &[
@@ -65,6 +95,7 @@ pub enum ArcadeMachine {
     Cps3(alloc::boxed::Box<cps3::Cabinet>),
     Frogger(alloc::boxed::Box<frogger::Frogger>),
     System32(alloc::boxed::Box<system32::Cabinet>),
+    Model1(alloc::boxed::Box<model1::Cabinet>),
 }
 
 impl ArcadeMachine {
@@ -77,6 +108,7 @@ impl ArcadeMachine {
             Self::Cps3(_) => &cps3::TEST,
             Self::Frogger(c) => c.game,
             Self::System32(c) => c.game,
+            Self::Model1(c) => c.game,
         }
     }
     #[must_use]
@@ -88,6 +120,7 @@ impl ArcadeMachine {
             Self::Cps3(c) => Time::arcade(c.board.tick()),
             Self::Frogger(c) => Time::arcade(c.board.tick()),
             Self::System32(c) => Time::arcade(c.board.tick()),
+            Self::Model1(c) => Time::arcade(c.board.tick()),
         }
     }
     #[must_use]
@@ -99,6 +132,7 @@ impl ArcadeMachine {
             Self::Cps3(c) => Some(c.board.frame_rgb()),
             Self::Frogger(c) => Some(c.board.frame_rgb()),
             Self::System32(c) => Some(c.board.frame_rgb()),
+            Self::Model1(c) => Some(c.board.frame_rgb()),
         }
     }
     #[must_use]
@@ -109,6 +143,14 @@ impl ArcadeMachine {
             Self::Cps2(c) => c.board.nvram(),
             Self::Cps3(c) => c.board.settings(),
             Self::System32(c) => c.board.eeprom(),
+            Self::Model1(c) => c.board.battery(),
+        }
+    }
+    #[must_use]
+    pub fn eeprom(&self) -> Option<&[u8]> {
+        match self {
+            Self::Model1(c) => Some(c.board.eeprom()),
+            _ => None,
         }
     }
     #[must_use]
@@ -120,6 +162,7 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.inputs(),
             Self::Frogger(c) => c.input,
             Self::System32(c) => c.inputs(),
+            Self::Model1(c) => c.inputs(),
         }
     }
     pub(crate) const fn params(&self) -> &Parameters {
@@ -130,6 +173,7 @@ impl ArcadeMachine {
             Self::Cps3(c) => &c.params,
             Self::Frogger(c) => &c.params,
             Self::System32(c) => &c.params,
+            Self::Model1(c) => &c.params,
         }
     }
     pub(crate) fn set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
@@ -143,6 +187,7 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.set_inputs(inputs),
             Self::Frogger(c) => c.set_inputs(inputs),
             Self::System32(c) => c.set_inputs(inputs),
+            Self::Model1(c) => c.set_inputs(inputs),
         }
         Ok(())
     }
@@ -154,6 +199,7 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.board.reset(),
             Self::Frogger(c) => c.board.reset(),
             Self::System32(c) => c.board.reset(),
+            Self::Model1(c) => c.board.reset(),
         }
     }
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
@@ -164,6 +210,7 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.advance(exec, sink),
             Self::Frogger(c) => c.advance(exec, sink),
             Self::System32(c) => c.advance(exec, sink),
+            Self::Model1(c) => c.advance(exec, sink),
         }
     }
 }

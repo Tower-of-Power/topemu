@@ -18,7 +18,6 @@
 //! # Known limits
 //!
 //! Instruction timing outside the reset pulse is provisional (U-4908).
-//! Interrupt and trace wake-up from STOP belong to C-18.
 //!
 //! # References
 //!
@@ -31,6 +30,7 @@ use super::{
     BREAKPOINT_ACK, BusUnit, Cpu, DRIVE_RESET, EXECUTE, Effective, Mnemonic, PLACE_DISPATCH,
     PLACE_UNSUPPORTED, READ_OPERAND, RETIRE, Size, low_word,
 };
+use crate::bus::Pipe;
 use crate::exception::{Frame, Vector};
 use crate::exec_sys::{self, SystemOutcome};
 use crate::second::AlternateMove;
@@ -56,6 +56,18 @@ pub(super) fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
         }),
         _ => None,
     }
+}
+
+/// RTE has its own sequencer for SR loads and restarting the pipe.
+pub(super) fn writes_sr(mnemonic: Mnemonic) -> bool {
+    matches!(
+        mnemonic,
+        Mnemonic::MoveToSr
+            | Mnemonic::AndiToSr
+            | Mnemonic::OriToSr
+            | Mnemonic::EoriToSr
+            | Mnemonic::Stop
+    )
 }
 
 pub(super) fn privileged(mnemonic: Mnemonic) -> bool {
@@ -136,19 +148,21 @@ impl Cpu {
         };
         match outcome {
             SystemOutcome::Exception { vector, frame } => {
-                let start = self.pending.instruction_address;
-                let pc = if matches!(vector, Vector::ILLEGAL | Vector::PRIVILEGE) {
-                    start
+                if matches!(vector, Vector::ILLEGAL | Vector::PRIVILEGE) {
+                    let start = self.pending.instruction_address;
+                    self.take_exception(vector, frame, start, start);
                 } else {
-                    self.registers.pc
-                };
-                self.take_exception(vector, frame, pc, start);
+                    self.instruction_trap(vector, frame);
+                }
             }
             SystemOutcome::ResetPulse => {
                 self.sequencer.mode_field = DRIVE_RESET;
                 self.sequencer.operand = RESET_CLOCKS;
             }
             SystemOutcome::Ok | SystemOutcome::Stopped | SystemOutcome::Moves { .. } => {
+                if writes_sr(mnemonic) {
+                    self.bus.pipe = Pipe::empty(self.registers.pc);
+                }
                 self.retire();
             }
         }

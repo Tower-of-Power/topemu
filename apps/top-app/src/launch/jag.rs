@@ -339,7 +339,7 @@ fn execution_profile(config: &Config, game: &str) -> ExecutionProfile {
     } else {
         System::Jaguar
     };
-    match config.execution_profile(system, Some(game), top_host_api::ExecutionProfile::Play) {
+    match config.launch_profile(system, game) {
         top_host_api::ExecutionProfile::Play => ExecutionProfile::Play,
         _ => ExecutionProfile::Exact,
     }
@@ -1465,7 +1465,11 @@ impl Args {
         } else {
             System::Jaguar
         };
-        match top_runtime::execution::requested(system, top_host_api::ExecutionProfile::Play, key) {
+        match top_runtime::execution::requested(
+            system,
+            top_runtime::execution::launch_limit(system),
+            key,
+        ) {
             Some(top_host_api::ExecutionProfile::Exact) => Ok(ExecutionProfile::Exact),
             Some(top_host_api::ExecutionProfile::Play) => Ok(ExecutionProfile::Play),
             _ => Err(io::Error::new(

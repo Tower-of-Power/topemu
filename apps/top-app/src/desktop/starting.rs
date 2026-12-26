@@ -52,7 +52,7 @@ pub(super) struct Built {
 }
 
 impl Built {
-    fn execution_matches(&self, choice: top_host_api::ExecutionProfile) -> bool {
+    fn execution_matches(&self, selection: &super::profiles::Selection) -> bool {
         let Ok((core, _)) = &self.session else {
             // Preserve the launcher's own error if construction failed.
             return true;
@@ -60,7 +60,14 @@ impl Built {
         core.0
             .as_ref()
             .and_then(|game| game.execution.as_ref())
-            .is_some_and(|report| report.valid() && report.selected == choice)
+            .is_some_and(|report| {
+                report.valid()
+                    && report.selected == selection.choice
+                    && selection
+                        .expected
+                        .as_ref()
+                        .is_none_or(|expected| expected == report)
+            })
     }
 
     pub(super) fn into_parts(
@@ -302,7 +309,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Some(built)
                 if restage
                     || matches!(&then, After::Profile(selection)
-                if self.profile_locked() || !built.execution_matches(selection.choice)) =>
+                if self.profile_locked() || !built.execution_matches(selection)) =>
             {
                 // The prepared game must still match the requested unlocked session.
                 drop(built);

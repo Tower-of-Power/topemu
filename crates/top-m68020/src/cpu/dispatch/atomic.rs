@@ -146,12 +146,7 @@ impl Cpu {
             }
         };
         if outcome == CheckOutcome::TrapChk {
-            self.take_exception(
-                Vector::CHK,
-                Frame::InstructionAddress,
-                self.registers.pc,
-                self.pending.instruction_address,
-            );
+            self.instruction_trap(Vector::CHK, Frame::InstructionAddress);
         } else {
             self.retire();
         }

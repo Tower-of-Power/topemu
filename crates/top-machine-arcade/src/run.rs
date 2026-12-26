@@ -4,7 +4,7 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    frogger, test_board,
+    drivers::model1, frogger, test_board,
 };
 use core::num::NonZeroU64;
 use top_core::{
@@ -38,6 +38,24 @@ impl Arcade {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
+        Self::from_game_with_eeprom(game, regions, dips, kept, None, instance)
+    }
+
+    /// Start with independent retained battery and serial memory images.
+    ///
+    /// # Errors
+    /// Rejects incompatible storage, switches, media or state layout.
+    pub fn from_game_with_eeprom(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        dips: &[u8],
+        kept: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        if eeprom.is_some() && game.driver.board_id != BoardId::Model1 {
+            return Err(StateError::InvalidScalar);
+        }
         if crate::REGISTRY
             .game(game.set.set_name)
             .is_some_and(|known| known.driver.board_id != game.driver.board_id)
@@ -88,6 +106,16 @@ impl Arcade {
                 Machine::Frogger(frogger::Frogger::new(game, regions, *bank)?),
                 instance,
             ),
+            (BoardId::Model1, [a, b, c]) => Self::start(
+                Machine::Model1(model1::Cabinet::new(
+                    game,
+                    regions,
+                    [*a, *b, *c],
+                    kept,
+                    eeprom,
+                )?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -120,7 +148,7 @@ impl Arcade {
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         let machine = match board {
-            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 => {
+            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 | BoardId::Model1 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Frogger => {
@@ -140,7 +168,7 @@ impl Arcade {
                     regions,
                     crate::state::DriverConfig::Test,
                 );
-                Machine::TestBoard(test_board::TestBoard::new(params, nvram))
+                Machine::TestBoard(test_board::TestBoard::new(&params, nvram))
             }
         };
         Self::start(machine, instance)
@@ -204,6 +232,12 @@ pub trait ArcadeExt {
         &mut self,
         panel: crate::drivers::system32::Panel,
     ) -> Result<(), StateError>;
+
+    /// Sample the wheel and pedals at the current published cut.
+    ///
+    /// # Errors
+    /// Rejects provisional machines and cabinets without the driving panel.
+    fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError>;
 
     /// Presses the reset button.
     ///
@@ -301,6 +335,13 @@ impl ArcadeExt for System<Arcade> {
     fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
         self.access(&owner::KEY)
             .admit(|machine| machine.set_inputs(inputs))
+    }
+
+    fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| match machine {
+            Machine::Model1(c) => c.set_driving_inputs(axes),
+            _ => Err(StateError::InvalidScalar),
+        })
     }
 
     fn arcade_reset(&mut self) -> Result<(), StateError> {
