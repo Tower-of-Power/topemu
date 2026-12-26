@@ -270,7 +270,7 @@ impl Music {
             }
             Instrument::Tia(tia) => atari_controls(ui, tia, &mut releases, "AUDV volume"),
             Instrument::Pokey(patch) => {
-                atari_controls(ui, patch, &mut releases, "AUDC bits 3–0 volume")
+                atari_controls(ui, patch, &mut releases, "AUDC bits 3–0 volume");
             }
             Instrument::Lynx(lynx) => lynx_controls(ui, lynx, &mut releases),
             Instrument::Gb(gb) => gb_controls(ui, gb, &mut releases),
