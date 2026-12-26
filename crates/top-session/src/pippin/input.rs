@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! AppleJack controls (ADR-0065). Buttons use the host pad numbering.
+//! `AppleJack` controls (ADR-0065). Buttons use the host pad numbering.
 //! Motion is relative, in the trackball's own counts. The machine retains
 //! the levels and unreported motion. Attachment is a launch choice.
 

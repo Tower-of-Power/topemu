@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use core::fmt;
 
 use top_cuda::{Kept, Power};
-use top_disc::{DiscSet, MediaFault};
+use top_disc::{DiscSet, Lid, MediaFault};
 use top_pippin::{
     memory::{Memory, MemoryError, MemoryIds},
     model::Model,
@@ -17,6 +17,7 @@ use top_time::{PippinTimebase, Time, civil::CivilTime};
 use crate::{
     PROCESSOR_REVISION,
     board::Board,
+    disc::Disc,
     reach::{Refusal, Refused},
     state::{Parameters, power_on},
 };
@@ -45,8 +46,11 @@ pub struct Launch<'a> {
     /// Mebibytes of the memory module, 0 for none.
     pub module_mib: usize,
     pub rom: Box<[u8]>,
-    /// The discs of the title. The first is in the drive at the start.
+    /// The discs of the title.
     pub discs: DiscSet,
+    /// Tray at power-on. By default it is closed with the first disc,
+    /// if any. A power cycle keeps the physical tray as it was.
+    pub tray: Option<Lid>,
     /// What the battery kept. A new console has an empty parameter memory.
     pub kept: Option<&'a Kept>,
     /// What the flash storage holds, 128 KiB in the order of the chip. A new
@@ -69,6 +73,7 @@ impl Launch<'_> {
             module_mib: 0,
             rom,
             discs: DiscSet::default(),
+            tray: None,
             kept: None,
             flash: None,
             now,
@@ -89,6 +94,8 @@ pub enum BuildError {
     FlashSize,
     /// A disc of the set has no tracks.
     EmptyDisc,
+    /// The tray names a disc outside this set.
+    InvalidTray,
 }
 
 impl fmt::Display for BuildError {
@@ -100,6 +107,7 @@ impl fmt::Display for BuildError {
             ),
             Self::RomSize => f.write_str("the ROM image does not have 4 MiB"),
             Self::FlashSize => f.write_str("the image of the flash storage does not have 128 KiB"),
+            Self::InvalidTray => f.write_str("the disc on the tray is not in this set"),
             Self::EmptyDisc => f.write_str("a disc of the set has no tracks"),
         }
     }
@@ -171,6 +179,7 @@ impl Machine {
             module_mib,
             rom,
             discs,
+            tray,
             kept,
             flash,
             now,
@@ -188,7 +197,8 @@ impl Machine {
         })?;
         power_on(memory.ram_mut());
         power_on(memory.frame_buffer_mut());
-        let mut board = Board::new(memory, discs);
+        let disc = Disc::new(discs, tray).ok_or(BuildError::InvalidTray)?;
+        let mut board = Board::new(memory, disc);
         if flash.is_some_and(|image| !board.flash.set_image(image)) {
             return Err(BuildError::FlashSize);
         }

@@ -362,6 +362,35 @@ mod tests {
     }
 
     #[test]
+    fn pippin_power_cycle_keeps_the_clock_base_and_a_file_load_replaces_it() {
+        use top_host_api::{ResetKind, StateContext};
+
+        let dir = Scratch::new();
+        let host = ClockChoice::Host(HostInstant {
+            utc: 15,
+            offset_seconds: 0,
+        });
+        let mut console = start(&dir, host).unwrap();
+        let state = console.session.save_bytes(StateContext::File).unwrap();
+        let seconds = console.session.system().pippin_kept().seconds;
+        let saved = |console: &mut Console, now| {
+            let bytes = console.save_clock(PARAMETER_RAM, now).unwrap();
+            read_clock(&bytes).unwrap()
+        };
+        assert_eq!(saved(&mut console, 20), (seconds, Some(15)));
+        console.core().reset(ResetKind::PowerOn).unwrap();
+        assert_eq!(saved(&mut console, 25), (seconds, Some(15)));
+        assert_eq!(saved(&mut console, 30), (seconds, Some(15)));
+        assert!(console.session.saves().offer(PARAMETER_RAM).is_none());
+        console
+            .session
+            .load_bytes(StateContext::File, &state)
+            .unwrap();
+        assert_eq!(saved(&mut console, 35), (seconds, Some(35)));
+        assert_eq!(saved(&mut console, 40), (seconds, Some(35)));
+    }
+
+    #[test]
     fn pippin_parameter_clock_resumes_from_its_stamp_and_rejects_bad_files() {
         let dir = Scratch::new();
         let clock = dir.0.join("pippin-parameter-ram-atmark.rtc");

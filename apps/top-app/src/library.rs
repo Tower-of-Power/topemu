@@ -2299,9 +2299,25 @@ pub(crate) mod tests {
         let first = key(&image);
         assert!(first.starts_with("pippin-disc-"));
         assert_eq!(key(&playlist), first);
+        for path in [&image, &playlist] {
+            let source = Source::file(path);
+            let trace = crate::load_trace::Trace::for_test();
+            let refusal = crate::launch::stage_disc(&config, &folders, &source, &trace, false)
+                .err()
+                .unwrap();
+            assert_eq!(
+                refusal.problem.message(),
+                "Apple Pippin disc launch is not available."
+            );
+        }
         bytes[4096] = 1;
         fs::write(&image, &bytes).unwrap();
         assert_ne!(key(&image), first);
+        bytes[2597] = 0xff;
+        fs::write(&image, &bytes).unwrap();
+        let row = inspect(&image, &stop, &open, &options, None);
+        assert_eq!(row.games[0].title(), row.games[0].source.title());
+        assert_eq!(row.games[0].disc, Some(ListedDisc::Pippin));
         assert_eq!(disc_system(DiscFamily::Pippin), Some(System::Pippin));
         assert_eq!(
             top_content::Profile::from_key("apple.pippin")

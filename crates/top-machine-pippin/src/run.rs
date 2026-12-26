@@ -85,8 +85,22 @@ fn execute<X: Exec, const FIELD: bool>(
     // Start of the last part that has run, up to which every device has come:
     // a later part starts with the events since then. The first part has none.
     let mut start = Time::pippin(0);
-    while machine.now().edge < target {
+    loop {
         let now = machine.now();
+        // A part can take the processor past the cut. Check the devices
+        // before the first part too, even if the CPU is past the limit.
+        // The guest can start or retime the raster in any later part.
+        let board = &machine.board;
+        if FIELD
+            && board.beam.line_ends_by(now.edge)
+            && let Some(end) = board.beam.frame_end(board.generator.clock())
+            && end <= now.edge
+        {
+            target = target.min(end.next_multiple_of(PippinTimebase::CORE_CLOCK));
+        }
+        if now.edge >= target {
+            break;
+        }
         match machine.advance() {
             Ok(()) => start = now,
             Err(Stop::Disc(fault)) => {
@@ -104,17 +118,6 @@ fn execute<X: Exec, const FIELD: bool>(
         exec.note_commit(CPU, machine.now().edge);
         machine.board.picture.deliver(sink);
         machine.board.sound.deliver(sink, false);
-        // The guest can start or retime the raster in this very part.
-        // Cut before the next part runs the devices across a frame end.
-        let board = &machine.board;
-        if FIELD
-            && board.beam.line_ends_by(machine.now().edge)
-            && let Some(end) = board.beam.frame_end(board.generator.clock())
-            && end <= machine.now().edge
-        {
-            let edge = end.next_multiple_of(PippinTimebase::CORE_CLOCK);
-            target = target.min(edge);
-        }
     }
     if result.is_ok() {
         if let Err(fault) = machine.settle(target) {

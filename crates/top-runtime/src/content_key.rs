@@ -239,6 +239,11 @@ pub fn pippin_disc(fingerprint: [u8; 32]) -> String {
 }
 
 #[must_use]
+pub fn is_pippin(key: &str) -> bool {
+    key.starts_with(PIPPIN_DISC)
+}
+
+#[must_use]
 pub fn psx_disc(fingerprint: [u8; 32]) -> String {
     hex(PSX_DISC, &fingerprint)
 }

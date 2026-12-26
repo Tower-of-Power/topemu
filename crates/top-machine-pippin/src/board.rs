@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The units behind the processor and the routing of each access.
 
-use top_disc::{DiscSet, LidAction, MediaFault};
+use top_disc::{LidAction, MediaFault};
 use top_pippin::{
     clock::ClockGenerator,
     dma::{Channel, Direction, Progress},
@@ -155,7 +155,7 @@ fn lanes(offset: u32, size: Size, read: impl FnOnce(u32) -> Option<u32>) -> Opti
 }
 
 impl Board {
-    pub(crate) fn new(memory: Memory, discs: DiscSet) -> Self {
+    pub(crate) fn new(memory: Memory, disc: Disc) -> Self {
         let mut board = Self {
             memory,
             interrupts: InterruptController::new(),
@@ -165,7 +165,7 @@ impl Board {
             beam: Beam::new(),
             picture: Picture::default(),
             desktop: Desktop::new(),
-            disc: Disc::new(discs),
+            disc,
             sound: Sound::new(),
             flash: Storage::new(),
             serial: Serial::new(),

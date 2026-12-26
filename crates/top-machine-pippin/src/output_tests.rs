@@ -180,6 +180,40 @@ impl FrameSink for Log {
     }
 }
 
+#[test]
+fn pippin_field_resumes_inside_a_divide_that_crosses_the_last_line() {
+    let mut program = picture();
+    // divwu r3, r30, r31. At 37 clocks each the fourteenth divide
+    // spans the last line end, about 506 clocks after enabling video.
+    program.words(&[0x7c7e_fb96; 32]).word(LOOP);
+    let mut system = power_on(&program);
+    start(&mut system);
+    let end = system.pippin_field_candidate().unwrap();
+    let before = Time::pippin(end.edge - PippinTimebase::CORE_CLOCK);
+    let mut recovery = system.slot();
+    let mut log = Log::default();
+    assert_eq!(
+        system.run_pippin_field(before, &mut recovery, &mut log),
+        RunOutcome::Reached(before)
+    );
+    assert!(system.machine().now().edge > end.edge);
+    assert_eq!(system.pippin_fields_completed(), 0);
+    let limit = Time::pippin(end.edge + PippinTimebase::TICKS_PER_SECOND / 60);
+    assert_eq!(
+        system.run_pippin_field(limit, &mut recovery, &mut log),
+        RunOutcome::Reached(end)
+    );
+    assert_eq!(system.pippin_fields_completed(), 1);
+    let mut straight = power_on(&program);
+    let mut expected = Log::default();
+    assert_eq!(
+        straight.run_pippin_with_output(&mut Play, end, &mut recovery, &mut expected),
+        RunOutcome::Reached(end)
+    );
+    assert_eq!(log.spans, expected.spans);
+    assert_eq!(hash(&mut system), hash(&mut straight));
+}
+
 /// ADR-0058 §4: a cut leaves no mark on the picture.
 #[test]
 fn cuts_do_not_change_the_picture() {

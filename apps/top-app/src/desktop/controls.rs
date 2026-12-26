@@ -1245,6 +1245,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::dc::game_key(key) {
             return Some(System::Dc);
         }
+        if top_runtime::content_key::is_pippin(key) {
+            return Some(System::Pippin);
+        }
         if top_runtime::content_key::is_a8_console(key) {
             return Some(System::Atari8Bit);
         }

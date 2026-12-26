@@ -2,7 +2,7 @@
 //! Apple Pippin host session (ADR-0058, ADR-0069, ADR-0070).
 //!
 //! 1. The caller supplies the identified ROM and an ordered, immutable set
-//!    of discs. The tray, AppleJack switches and motion are machine state.
+//!    of discs. The tray, `AppleJack` switches and motion are machine state.
 //! 2. Run to a physical frame boundary. With no raster, give control back
 //!    after 1/60 s of emulated time, with sound and no invented picture.
 //!    A late start or reprogramming can extend a call to at most 1/30 s.
@@ -16,7 +16,7 @@ use core::num::NonZeroU64;
 
 use top_core::{
     Slot, System, av,
-    pippin::{Launch, LidAction, Machine, Model, Pippin, PippinExt, PowerOnError, applejack::Unit},
+    pippin::{Launch, Machine, Model, Pippin, PippinExt, PowerOnError, applejack::Unit},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
@@ -82,7 +82,7 @@ pub struct PippinSession {
 }
 
 impl PippinSession {
-    /// Start with an AppleJack on the first port. The caller supplies an
+    /// Start with an `AppleJack` on the first port. The caller supplies an
     /// empty save set, sealed for playback.
     ///
     /// # Errors
@@ -155,10 +155,10 @@ impl PippinSession {
     fn power_cycle(&mut self) -> Result<(), EventError> {
         let board = self.system.machine().board();
         let kept = self.system.pippin_kept();
-        let tray = self.system.pippin_tray();
         let mut launch = Launch::new(self.model, board.memory().rom().into(), CivilTime::MIN);
         launch.module_mib = self.module_mib;
         launch.discs = board.disc().discs().clone();
+        launch.tray = Some(self.system.pippin_tray());
         launch.kept = Some(&kept);
         launch.away = Some(0);
         launch.flash = Some(self.system.pippin_flash().bytes());
@@ -172,21 +172,9 @@ impl PippinSession {
             next.pippin_plug(index, unit)
                 .map_err(|_| EventError::Refused)?;
         }
-        let initial = next.pippin_tray();
-        let mut apply = |action| {
-            next.pippin_move_tray(action)
-                .map_err(|_| EventError::Refused)?
-                .map_err(|_| EventError::Refused)
-        };
-        if tray != initial {
-            apply(LidAction::Open)?;
-            apply(tray.disc().map_or(LidAction::Remove, LidAction::Insert))?;
-            if !tray.is_open() {
-                apply(LidAction::Close)?;
-            }
-        }
         self.system = next;
         *self.recovery = self.system.slot();
+        self.restart_clock();
         Ok(())
     }
 

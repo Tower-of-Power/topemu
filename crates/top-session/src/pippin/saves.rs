@@ -24,6 +24,10 @@ pub(super) struct Confirmed {
     cut: Time,
     seconds: u32,
     writes: u64,
+    /// K2 and K3 span power cycles. The machine's own counters start at
+    /// zero each time, so add the confirmed counters of earlier runs.
+    previous_ticks: u64,
+    previous_writes: u64,
     foreign: bool,
 }
 
@@ -33,6 +37,8 @@ impl Confirmed {
             cut: system.cut(),
             seconds: system.pippin_kept().seconds,
             writes: system.pippin_date_writes(),
+            previous_ticks: 0,
+            previous_writes: 0,
             foreign: false,
         }
     }
@@ -43,14 +49,15 @@ impl PippinSession {
         &mut self.saves
     }
 
-    /// The confirmed cut, seconds since 1904, date-write count and whether
-    /// the runtime must start a new clock base after loading another state.
+    /// The confirmed session time, seconds since 1904, date-write count
+    /// and whether a foreign state load requires a new clock base. Session
+    /// time and writes include earlier power cycles on this timeline.
     pub fn confirmed_clock(&mut self) -> (Time, u32, u64, bool) {
         let clock = &mut self.clock;
         (
-            clock.cut,
+            Time::pippin(clock.previous_ticks.saturating_add(clock.cut.edge)),
             clock.seconds,
-            clock.writes,
+            clock.previous_writes.wrapping_add(clock.writes),
             core::mem::take(&mut clock.foreign),
         )
     }
@@ -60,12 +67,13 @@ impl PippinSession {
             .confirm(FLASH, self.system.pippin_flash().bytes());
         self.saves
             .confirm(PARAMETER_RAM, &self.system.pippin_kept().parameters);
-        let mut clock = Confirmed::new(&self.system);
-        if clock.writes != self.clock.writes {
+        let writes = self.system.pippin_date_writes();
+        if writes != self.clock.writes {
             self.saves.touch(PARAMETER_RAM);
         }
-        clock.foreign = self.clock.foreign;
-        self.clock = clock;
+        self.clock.cut = self.system.cut();
+        self.clock.seconds = self.system.pippin_kept().seconds;
+        self.clock.writes = writes;
     }
 
     pub(super) fn saves_restored(&mut self, context: StateContext) {
@@ -81,5 +89,15 @@ impl PippinSession {
         );
         self.clock = Confirmed::new(&self.system);
         self.clock.foreign = true;
+    }
+
+    /// Keep the session clock base across a power cycle. A new counter
+    /// starting at zero is neither a guest write nor a foreign load.
+    pub(super) fn restart_clock(&mut self) {
+        let clock = &mut self.clock;
+        clock.previous_ticks = clock.previous_ticks.saturating_add(clock.cut.edge);
+        clock.previous_writes = clock.previous_writes.wrapping_add(clock.writes);
+        clock.cut = Time::pippin(0);
+        clock.writes = 0;
     }
 }

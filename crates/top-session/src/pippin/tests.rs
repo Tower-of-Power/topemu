@@ -242,9 +242,29 @@ fn pippin_tray_mount_eject_swap_empty_and_reset_share_machine_state() {
     assert_eq!(session.cut(), cut);
     assert!(!session.ejected());
     assert_eq!(session.image_index(), 1);
+    // Powering up with disc two already seated must leave the drive's
+    // reset sense intact, without a synthetic media-change notification.
+    let clock = session.confirmed_clock();
+    assert_eq!(clock.0, cut);
+    let mut seated = launch();
+    seated.tray = Some(session.system().pippin_tray());
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.confirmed_clock(), clock);
+    assert_eq!(
+        session.state_hash().unwrap(),
+        start(seated).state_hash().unwrap()
+    );
+    let mut invalid = launch();
+    invalid.tray = Some(session.system().pippin_tray());
+    invalid.discs = DiscSet::default();
+    assert!(matches!(
+        PippinSession::boot(invalid, NonZeroU64::MIN, SaveSet::new()),
+        Err(PowerOnError::Build(BuildError::InvalidTray))
+    ));
     session.set_ejected(true).unwrap();
     session.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(session.cut(), Time::pippin(0));
+    assert_eq!(session.confirmed_clock(), clock);
     assert!(session.ejected());
     assert_eq!(session.image_index(), 1);
     assert!(session.retained_picture().is_none());

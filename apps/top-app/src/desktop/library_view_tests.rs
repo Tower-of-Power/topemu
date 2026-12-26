@@ -1040,6 +1040,18 @@ fn shows(frame: &UiFrame, text: &str) -> bool {
         .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
 }
 
+#[test]
+fn pippin_disc_key_takes_precedence_over_the_generic_cd_path() {
+    let scratch = Scratch::new("pippin-disc-system");
+    let mut app = desktop(&scratch.0.join("config"));
+    let key = top_runtime::content_key::pippin_disc([17; 32]);
+    for file in ["disc.iso", "disc.cue", "disc.chd", "set.m3u"] {
+        let source = top_content::Source::file(scratch.0.join(file));
+        app.known.insert(key.clone(), source);
+        assert_eq!(app.game_system(&key), Some(top_ui::game_list::System::Pippin));
+    }
+}
+
 /// #2130. A game that never ran has no key prefix or running session to tell
 /// its system, and its file may be out of reach.
 #[test]
