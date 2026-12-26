@@ -33,15 +33,11 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
     let (first, first_path) = make_game("first.32x", b'A');
     let (second, second_path) = make_game("second.32x", b'B');
     let add_games = |app: &mut Desktop| {
-        app.known
-            .insert(first.clone(), top_content::Source::file(&first_path));
-        app.known
-            .insert(second.clone(), top_content::Source::file(&second_path));
+        app.known.insert(first.clone(), top_content::Source::file(&first_path));
+        app.known.insert(second.clone(), top_content::Source::file(&second_path));
     };
     let checked = |tree: &TreeUpdate| {
-        tree.nodes
-            .iter()
-            .find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some(LABEL))
+        tree.nodes.iter().find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some(LABEL))
             .and_then(|(_, node)| node.toggled())
     };
     let game_page = |app: &mut Desktop, key: &str, time: &mut f64| {
@@ -73,28 +69,14 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
     assert_eq!(change.apply, ApplySetting::NextStart);
     app.apply(change).unwrap();
     app.config.save().unwrap();
-    assert!(
-        fs::read_to_string(dir.join("Games").join(format!("{first}.toml")))
-            .unwrap()
-            .contains(KEY)
-    );
-    assert!(
-        !fs::read_to_string(&config_path)
-            .unwrap_or_default()
-            .contains(KEY)
-    );
+    assert!(fs::read_to_string(dir.join("Games").join(format!("{first}.toml"))).unwrap().contains(KEY));
+    assert!(!fs::read_to_string(&config_path).unwrap_or_default().contains(KEY));
     drop(app);
 
     let mut app = open();
     add_games(&mut app);
-    assert_eq!(
-        checked(&game_page(&mut app, &first, &mut time)),
-        Some(Toggled::True)
-    );
-    assert_eq!(
-        checked(&game_page(&mut app, &second, &mut time)),
-        Some(Toggled::False)
-    );
+    assert_eq!(checked(&game_page(&mut app, &first, &mut time)), Some(Toggled::True));
+    assert_eq!(checked(&game_page(&mut app, &second, &mut time)), Some(Toggled::False));
     assert!(
         !app.options
             .for_system(top_ui::game_list::System::MegaDrive)
@@ -233,20 +215,12 @@ fn settings_swap_and_reset_to_global_keep_the_running_game_and_cut() {
         game: Some(key),
         key: "md_pad_2".into(),
         value: Some("mega-mouse".into()),
-        apply: ApplySetting::Live(HostEvent {
-            at: None,
-            kind: HostEventKind::Option {
-                key: "md_pad_2".into(),
-                value: "mega-mouse".into(),
-            },
-        }),
-    })
-    .unwrap();
+        apply: ApplySetting::Live(HostEvent { at: None, kind: HostEventKind::Option {
+            key: "md_pad_2".into(), value: "mega-mouse".into()
+        }}),
+    }).unwrap();
     barrier(&mut app);
-    assert_eq!(
-        game(&mut app).core.runtime.status().port_two_device,
-        Some(top_session::MD_MEGA_MOUSE)
-    );
+    assert_eq!(game(&mut app).core.runtime.status().port_two_device, Some(top_session::MD_MEGA_MOUSE));
     app.binding_edit(BindingEdit::ResetGame);
     barrier(&mut app);
     let running = game(&mut app);
@@ -288,11 +262,7 @@ fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
 
     let scratch = Scratch::new("disc-region");
     let mut app = desktop(&scratch.0.join("config"));
-    let bios = write(
-        &scratch.0,
-        "bios",
-        &crate::launch::no_disc_tests::stand_in(),
-    );
+    let bios = write(&scratch.0, "bios", &crate::launch::no_disc_tests::stand_in());
     for slot in ["mega_cd_europe", "mega_cd_japan"] {
         crate::bios::set_path(&mut app.config.settings, slot, bios.to_str());
     }
@@ -388,9 +358,9 @@ fn settings_pages_are_built_only_for_an_open_window() {
 
     let dialog = |frame: &UiFrame| {
         let nodes = &frame.accessibility.as_ref().unwrap().nodes;
-        nodes
-            .iter()
-            .any(|(_, node)| node.role() == Role::Dialog && node.label() == Some("Settings"))
+        nodes.iter().any(|(_, node)| {
+            node.role() == Role::Dialog && node.label() == Some("Settings")
+        })
     };
     let escape = || {
         [true, false]
@@ -571,20 +541,4 @@ fn running_system_uses_pcfx_and_tdo_family_even_with_a_mounted_disc() {
         assert_eq!(super::settings_ui::running_system(running), expected);
     }
     app.close().unwrap();
-}
-
-#[test]
-fn general_preload_toggle_persists_for_the_next_launch() {
-    let scratch = Scratch::new("preload-setting");
-    let config = scratch.0.join("config");
-    let mut app = desktop(&config);
-    pass(&mut app, Vec::new());
-    for name in ["Open settings", "General", "Preload game into RAM"] {
-        pass(&mut app, Vec::new());
-        let tree = pass(&mut app, Vec::new()).0.accessibility.unwrap();
-        pass(&mut app, sms_ui_click(&tree, name));
-    }
-    assert!(app.config.settings.preload_game_in_ram);
-    let saved = ConfigFile::open(config.join("config.toml")).unwrap();
-    assert!(saved.settings.preload_game_in_ram);
 }

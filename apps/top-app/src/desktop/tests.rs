@@ -176,6 +176,22 @@ fn event_viewer_detaches_on_close() {
 }
 
 #[test]
+fn general_preload_toggle_persists_for_the_next_launch() {
+    let scratch = Scratch::new("preload-setting");
+    let config = scratch.0.join("config");
+    let mut app = desktop(&config);
+    pass(&mut app, Vec::new());
+    for name in ["Open settings", "General", "Preload game into RAM"] {
+        pass(&mut app, Vec::new());
+        let tree = pass(&mut app, Vec::new()).0.accessibility.unwrap();
+        pass(&mut app, sms_ui_click(&tree, name));
+    }
+    assert!(app.config.settings.preload_game_in_ram);
+    let saved = ConfigFile::open(config.join("config.toml")).unwrap();
+    assert!(saved.settings.preload_game_in_ram);
+}
+
+#[test]
 fn diagnostic_log_records_a_synthetic_md_run() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config");
