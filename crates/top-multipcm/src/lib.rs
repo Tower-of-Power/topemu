@@ -124,7 +124,7 @@ const UNIT: u64 = 1 << 18;
 const ADDRESS_MASK: u32 = 0x3f_ffff;
 
 /// Non-consuming view of a voice. Position is in source samples (Q18).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Voice {
     pub registers: [u8; 11],
     /// Original descriptor. Later register writes leave it intact.
@@ -154,6 +154,18 @@ pod_struct!(Voice {
 });
 
 impl Voice {
+    const IDLE: Self = Self {
+        registers: [0; 11],
+        descriptor: [0; 12],
+        position: 0,
+        previous: 0,
+        stage: Stage::Off,
+        envelope: 0,
+        level: 0,
+        phases: [0; 2],
+        loaded: false,
+    };
+
     #[must_use]
     pub fn length(&self) -> u32 {
         65536 - u32::from(u16::from_be_bytes([self.descriptor[5], self.descriptor[6]]))
@@ -293,10 +305,10 @@ impl State {
     /// # Panics
     /// The input clock must be nonzero.
     #[must_use]
-    pub fn reset(hz: u32) -> Self {
-        assert_ne!(hz, 0);
+    pub const fn reset(hz: u32) -> Self {
+        assert!(hz != 0);
         Self {
-            voices: [Voice::default(); VOICES],
+            voices: [Voice::IDLE; VOICES],
             hz,
             elapsed: 0,
             slot: 0,
@@ -322,7 +334,7 @@ impl MultiPcm {
     /// # Panics
     /// The input clock must be nonzero.
     #[must_use]
-    pub fn new(clock_hz: u32) -> Self {
+    pub const fn new(clock_hz: u32) -> Self {
         Self {
             state: State::reset(clock_hz),
         }

@@ -3,10 +3,9 @@
 
 use super::Voice;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Stage {
-    #[default]
     Off,
     Attack,
     Decay,
