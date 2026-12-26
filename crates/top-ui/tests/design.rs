@@ -439,7 +439,7 @@ fn player_keeps_the_toolbar_during_play() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn settings_window_opens_from_the_toolbar() {
+fn settings_sidebar_opens_from_the_toolbar() {
     let mut gallery = gallery();
     let mut window = SettingsWindow::default();
     let options = MdSettings::default();
@@ -517,12 +517,16 @@ fn settings_window_opens_from_the_toolbar() {
         libretro: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
-        gallery.frame(ShellModel::default(), events, |ui, output| {
+        let mut shell = std::mem::take(&mut gallery.shell);
+        let state = gallery.page(events, |ui| {
+            let _ = window.show(ui, &model);
+            let output = shell.show(ui, ShellModel::default());
             if let Some(opener) = &output.settings_opener {
                 window.open_global(opener);
             }
-            let _ = window.show(ui, &model);
-        })
+        });
+        gallery.shell = shell;
+        state
     };
     let idle = draw(&mut gallery, vec![]);
     draw(
@@ -531,12 +535,13 @@ fn settings_window_opens_from_the_toolbar() {
     );
     draw(&mut gallery, vec![]);
     let open = draw(gallery.see(), vec![]);
-    open.node(Role::Dialog, "Settings");
+    open.node(Role::Pane, "Settings");
+    assert!(open.find(Role::Dialog, "Settings").is_none());
     open.node(Role::Button, "Done");
     open.dump("settings");
 
     // A schema page: rows of toggles and menus.
-    draw(&mut gallery, vec![open.click(Role::Button, "Audio")]);
+    draw(&mut gallery, vec![open.click(Role::Tab, "Audio")]);
     draw(&mut gallery, vec![]);
     let audio = draw(gallery.see(), vec![]);
     audio.node(Role::CheckBox, "Mute");
@@ -548,7 +553,7 @@ fn settings_window_opens_from_the_toolbar() {
     audio.dump("settings-audio");
 
     // The renderer is read-only; VSync is a toggle.
-    draw(&mut gallery, vec![audio.click(Role::Button, "Video")]);
+    draw(&mut gallery, vec![audio.click(Role::Tab, "Video")]);
     draw(&mut gallery, vec![]);
     let shown = draw(gallery.see(), vec![]);
     assert!(shown.find(Role::ComboBox, "Renderer").is_none());
@@ -591,7 +596,7 @@ fn settings_window_opens_from_the_toolbar() {
         video: Some(&active),
         ..model
     };
-    let state = gallery.frame(ShellModel::default(), [], |ui, _| {
+    let state = gallery.page([], |ui| {
         let _ = window.show(ui, &calibrated);
     });
     state.node(Role::ComboBox, "Paper white");

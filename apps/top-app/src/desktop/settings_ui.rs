@@ -1515,7 +1515,9 @@ pub(super) fn open_settings(
         settings.open_bios_for(opener, system);
     } else if output.commands.contains(&ShellCommand::OpenGameSettings) {
         if let Some(game) = game.filter(|game| !game.no_disc) {
-            if game.xband.is_some() {
+            if settings.game() == Some(game.key.as_str()) {
+                settings.close();
+            } else if game.xband.is_some() {
                 settings.open_cartridge(opener, game.key.clone(), game.title.clone());
             } else {
                 settings.open_game(opener, game.key.clone(), game.title.clone());
@@ -1526,7 +1528,11 @@ pub(super) fn open_settings(
         .iter()
         .any(|command| matches!(command, ShellCommand::OpenLibraryGameSettings(_)))
     {
-        settings.open_global(opener);
+        if settings.is_open() && settings.target().is_none() {
+            settings.close();
+        } else {
+            settings.open_global(opener);
+        }
     }
 }
 

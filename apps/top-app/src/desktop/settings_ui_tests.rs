@@ -81,8 +81,8 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
         open_sms_game_settings(app, key);
         app.refresh_cartridge_page();
         sms_ui(app, time, vec![], None);
-        let tree = sms_ui(app, time, vec![], None);
-        sms_ui(app, time, sms_ui_click(&tree, "General"), None);
+        // Game settings opens on the system's General page. The strip
+        // also has an emulator-wide General tab.
         sms_ui(app, time, vec![], None)
     };
     let mut time = 0.;
@@ -194,7 +194,7 @@ fn bios_page_opens_from_settings_and_labels_each_picker() {
     frame(&mut app, click(&tree, "Settings"));
     let tree = frame(&mut app, Vec::new());
     frame(&mut app, click(&tree, "BIOS…"));
-    // Allow both the taller page and the re-centered modal to lay out.
+    // Allow the BIOS shortcut to focus the first file row.
     frame(&mut app, Vec::new());
     let tree = frame(&mut app, Vec::new());
     assert!(app.settings_window.is_open());
@@ -328,8 +328,6 @@ fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
     open_sms_game_settings(&mut app, &key);
     sms_ui(&mut app, &mut time, vec![], None);
     let tree = sms_ui(&mut app, &mut time, vec![], None);
-    sms_ui(&mut app, &mut time, sms_ui_click(&tree, "General"), None);
-    let tree = sms_ui(&mut app, &mut time, vec![], None);
     assert_eq!(region(&tree).as_deref(), Some("Automatic (Europe)"));
 
     let choose = |app: &mut Desktop, value: Option<&str>| {
@@ -379,7 +377,7 @@ fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
 /// builds them only for a window that is open, and builds them again on each
 /// such pass: an edit made while it was closed can never show an old row.
 #[test]
-fn settings_pages_are_built_only_for_an_open_window() {
+fn settings_pages_are_built_only_for_an_open_sidebar() {
     use top_ui::accesskit::{Action, ActionRequest, Role, TreeId};
 
     let scratch = Scratch::new("settings-pages");
@@ -393,10 +391,10 @@ fn settings_pages_are_built_only_for_an_open_window() {
     assert_eq!(app.settings_page_builds.get(), 0, "a game plays");
     app.close().unwrap();
 
-    let dialog = |frame: &UiFrame| {
+    let sidebar = |frame: &UiFrame| {
         let nodes = &frame.accessibility.as_ref().unwrap().nodes;
         nodes.iter().any(|(_, node)| {
-            node.role() == Role::Dialog && node.label() == Some("Settings")
+            node.role() == Role::Pane && node.label() == Some("Settings")
         })
     };
     let escape = || {
@@ -429,12 +427,12 @@ fn settings_pages_are_built_only_for_an_open_window() {
         assert_eq!(app.settings_page_builds.get(), 0);
         assert_eq!(frame.repaint_after, Duration::ZERO);
         app.config.settings.vsync = vsync;
-        // egui measures a new window on this pass and shows it on the next.
+        // Build the sidebar from the current config on the next pass.
         pass(&mut app, Vec::new());
         assert_eq!(app.settings_page_builds.get(), 1);
         assert_eq!(app.settings_pages().video.vsync, vsync);
         app.settings_page_builds.set(0);
-        assert!(dialog(&pass(&mut app, Vec::new()).0));
+        assert!(sidebar(&pass(&mut app, Vec::new()).0));
         assert_eq!(app.settings_page_builds.get(), 1, "rows stay live");
 
         pass(&mut app, escape());
@@ -443,7 +441,7 @@ fn settings_pages_are_built_only_for_an_open_window() {
         // The first closed pass gives focus back to the opener.
         pass(&mut app, Vec::new());
         let frame = pass(&mut app, Vec::new()).0;
-        assert!(!dialog(&frame));
+        assert!(!sidebar(&frame));
         assert_eq!(
             frame.accessibility.as_ref().unwrap().focus,
             library_focus_target(&frame, "Open settings")

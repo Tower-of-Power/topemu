@@ -76,7 +76,7 @@ pub struct SettingsModel<'a> {
     /// System entries shown below emulator-wide pages in global settings, in
     /// library sidebar order (excluding All Games).
     pub systems: &'a [System],
-    /// The game's system when the window is open for a single game.
+    /// The system of the target game, including while visiting global pages.
     /// `None` in a per-game settings view represents a hosted-core context
     /// when `options.schema()` is non-empty.
     pub game_system: Option<System>,
@@ -551,17 +551,22 @@ enum Page {
     Library,
     Folders,
     Hotkeys,
+    Controls(System),
     Audio,
     Video,
     Achievements,
     Libretro,
     System(System),
+    Game,
     CartridgeOnly,
 }
 
-#[allow(clippy::struct_excessive_bools)] // Independent modal view flags.
+#[allow(clippy::struct_excessive_bools)] // Independent page and focus flags.
 struct OpenSettings {
-    game: Option<(String, String)>,
+    // Retain a game's tab across visits to emulator-wide pages. Only the
+    // Game and CartridgeOnly pages read or write its overrides.
+    target: Option<(String, String)>,
+    session: Option<(String, Option<String>, Option<System>)>,
     return_focus: Option<Id>,
     page: Page,
     tab: SettingsTab,
@@ -582,7 +587,8 @@ struct OpenSettings {
     execution: Option<ExecutionPage>,
 }
 
-/// A modal in the shell's egui surface. Draw it after the screen that opened it.
+/// Desktop settings, docked before the central library or game surface.
+/// The living room's in-game menu retains its own modal presentation.
 #[derive(Default)]
 pub struct SettingsWindow {
     open: Option<OpenSettings>,
@@ -624,11 +630,8 @@ impl SettingsWindow {
     #[must_use]
     pub fn selected_system(&self) -> Option<System> {
         let open = self.open.as_ref()?;
-        if open.game.is_some() {
-            return None;
-        }
         match open.page {
-            Page::System(system) => Some(system),
+            Page::System(system) | Page::Controls(system) => Some(system),
             _ => None,
         }
     }
@@ -653,7 +656,6 @@ impl SettingsWindow {
         if let Some(open) = &mut self.open {
             open.page = page;
             open.tab = tab;
-            open.pinned = self.last_global_page.is_some();
         }
     }
 
@@ -823,22 +825,102 @@ impl SettingsWindow {
         }
     }
 
-    /// The game key the window is open for, or `None` for the global
-    /// settings or a closed window.
+    /// The active edit scope. Emulator-wide pages never inherit a game key.
     #[must_use]
     pub fn game(&self) -> Option<&str> {
+        self.open.as_ref()?.game().map(|(key, _)| key.as_str())
+    }
+
+    /// The game whose tab is available, even while editing a global page.
+    #[must_use]
+    pub fn target(&self) -> Option<&str> {
         self.open
             .as_ref()?
-            .game
+            .target
             .as_ref()
             .map(|(key, _)| key.as_str())
     }
 
+    /// Reconcile desktop navigation before building the selected system's
+    /// model. A session can start, stop or change while the dock stays open.
+    /// The tuple names the key, game title (absent without a disc), and
+    /// native system (absent for a hosted core).
+    pub fn follow_game(&mut self, running: Option<(&str, Option<&str>, Option<System>)>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let Some((key, title, system)) = running else {
+            if open.session.take().is_some() {
+                open.controls.leave();
+                open.target = None;
+                open.page = Page::Library;
+                open.cartridge_only = false;
+                open.first_pass = true;
+                open.focus_bios = false;
+            }
+            return;
+        };
+        if open
+            .session
+            .as_ref()
+            .is_some_and(|(old, _, machine)| old == key && *machine == system)
+        {
+            return;
+        }
+        let new_session = !open.first_pass || open.session.is_some();
+        open.session = Some((key.to_owned(), title.map(str::to_owned), system));
+        let other_game = open
+            .target
+            .as_ref()
+            .is_some_and(|(target, _)| target != key);
+        if new_session || other_game {
+            open.controls.leave();
+            open.target = None;
+            open.cartridge_only = false;
+            open.focus_bios = false;
+            open.pinned = false;
+            open.first_pass = true;
+        }
+        if system.is_none() {
+            open.target = Some((key.to_owned(), title.unwrap_or_default().to_owned()));
+        }
+        if open.target.is_some() && (!open.pinned || matches!(open.page, Page::System(_))) {
+            open.page = Page::Game;
+        } else if let Some(system) = system
+            && (!open.pinned || matches!(open.page, Page::System(_)))
+        {
+            open.page = Page::System(system);
+            if !open.pinned {
+                open.tab = SettingsTab::General;
+            }
+        }
+    }
+
+    /// Close the dock from its toolbar toggle or the panel's own controls.
+    pub fn close(&mut self) {
+        if let Some(open) = self.open.take() {
+            if open.target.is_none() && open.session.is_none() {
+                self.last_global_page = Some(open.page);
+                if let Page::System(system) = open.page {
+                    self.last_system_tabs.insert(system, open.tab);
+                }
+            }
+            self.last_tab = open.tab;
+            self.restore_focus = open.return_focus;
+        }
+    }
+
     fn open(&mut self, opener: &Response, game: Option<(String, String)>) {
+        self.restore_focus = None;
         self.open = Some(OpenSettings {
-            game,
+            page: if game.is_some() {
+                Page::Game
+            } else {
+                Page::Library
+            },
+            target: game,
+            session: None,
             return_focus: opener.ctx.memory(egui::Memory::focused).or(Some(opener.id)),
-            page: Page::Library,
             tab: SettingsTab::General,
             nav: None,
             first_pass: true,
@@ -864,11 +946,7 @@ impl SettingsWindow {
         std::mem::take(&mut self.edits)
     }
 
-    /// The pass of a closed window, which needs no model. Does nothing while
-    /// the window is open.
-    ///
-    /// The modal owned the foreground on the closing pass, so focus returns
-    /// to the opener after the screen is laid out without it.
+    /// Restore the opener once it is present in the layout again.
     pub fn show_closed(&mut self, ui: &Ui) {
         if self.open.is_none()
             && let Some(id) = self.restore_focus.take()
@@ -878,205 +956,183 @@ impl SettingsWindow {
         }
     }
 
-    pub fn show(&mut self, ui: &Ui, model: &SettingsModel<'_>) -> Vec<SettingsChange> {
-        self.show_closed(ui);
-        let Some(open) = &mut self.open else {
+    /// Reserve room before the central panel, including in fullscreen.
+    pub fn show(&mut self, ui: &mut Ui, model: &SettingsModel<'_>) -> Vec<SettingsChange> {
+        if !self.is_open() {
+            self.show_closed(ui);
             return Vec::new();
-        };
-        open.living_room = self.living_room;
-        open.preload_game_in_ram = self.preload_game_in_ram;
-        open.execution = self.execution.take();
+        }
+        let max = ui.available_width() * 0.55;
+        let popup = egui::Popup::is_any_open(ui.ctx());
+        let (done, changes) = egui::Panel::right("settings panel")
+            .default_size(420.)
+            .size_range(270_f32.min(max)..=max)
+            .resizable(true)
+            .show(ui, |ui| {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                    n.set_role(Role::Pane);
+                    n.set_label(t!("settings-title"));
+                });
+                self.draw(ui, model)
+            })
+            .inner;
+        if done
+            || (!popup
+                && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)))
+        {
+            self.close();
+            ui.ctx().request_repaint();
+        }
+        changes
+    }
+
+    /// The living room's quick menu owns the pause and the focus behind
+    /// this dialog. Its Home settings use `GlobalTree` independently.
+    pub fn show_living_room(&mut self, ui: &Ui, model: &SettingsModel<'_>) -> Vec<SettingsChange> {
         let id = ui.make_persistent_id("settings window");
-        let edits = &mut self.edits;
-        let last_global_page = &mut self.last_global_page;
-        let last_system_tabs = &mut self.last_system_tabs;
-        let last_tab = &mut self.last_tab;
         let dialog = design::modal(id).show(ui.ctx(), |ui| {
             ui.ctx().accesskit_node_builder(id, |n| {
-                n.set_role(egui::Role::Dialog);
+                n.set_role(Role::Dialog);
                 n.set_label(t!("settings-title"));
                 n.set_modal();
             });
-            open.draw(
-                ui,
-                model,
-                edits,
-                last_global_page,
-                last_system_tabs,
-                last_tab,
-            )
+            let surface = ui.ctx().content_rect().size();
+            ui.set_width((surface.x - 56.).clamp(0., 960.));
+            ui.set_height((surface.y - 56.).clamp(0., 680.));
+            self.draw(ui, model)
         });
         if dialog.inner.0 || dialog.should_close() {
-            if open.game.is_none() && !open.cartridge_only {
-                *last_global_page = Some(open.page);
-                if let Page::System(system) = open.page {
-                    last_system_tabs.insert(system, open.tab);
-                }
-            }
-            *last_tab = open.tab;
-            self.restore_focus = open.return_focus;
-            self.open = None;
+            self.close();
             ui.ctx().request_repaint();
         }
         dialog.inner.1
     }
+
+    fn draw(&mut self, ui: &mut Ui, model: &SettingsModel<'_>) -> (bool, Vec<SettingsChange>) {
+        let Some(open) = &mut self.open else {
+            return (false, Vec::new());
+        };
+        open.living_room = self.living_room;
+        open.preload_game_in_ram = self.preload_game_in_ram;
+        open.execution = self.execution.take();
+        open.draw(
+            ui,
+            model,
+            &mut self.edits,
+            &mut self.last_system_tabs,
+            &mut self.last_tab,
+        )
+    }
 }
 
 impl OpenSettings {
-    #[allow(clippy::too_many_lines)]
+    fn game(&self) -> Option<&(String, String)> {
+        match self.page {
+            Page::Game | Page::CartridgeOnly => self.target.as_ref(),
+            _ => None,
+        }
+    }
+
     fn draw(
         &mut self,
         ui: &mut Ui,
         model: &SettingsModel<'_>,
         edits: &mut Vec<SettingsEdit>,
-        last_global_page: &mut Option<Page>,
         last_system_tabs: &mut BTreeMap<System, SettingsTab>,
         last_tab: &mut SettingsTab,
     ) -> (bool, Vec<SettingsChange>) {
-        // A capture takes every key before any control can act on it.
         let taken = self.controls.swallow_keys(ui);
         if let Some(index) = self.controls.capturing_hotkey() {
             self.hotkey_capture(index, &taken, model, edits);
         }
-        let surface = ui.ctx().content_rect().size();
-        let width = (surface.x - 56.).clamp(0., 960.);
-        let height = (surface.y - 56.).clamp(0., 680.);
-        ui.set_width(width);
-        ui.set_height(height);
         design::comfortable(ui);
-
-        // The title, and beside it whose settings these are.
-        let mut switch_to_defaults = None;
-        ui.horizontal(|ui| {
-            ui.label(text::heading(t!("settings-title")));
-            match &self.game {
-                Some((_, title)) => {
-                    let chip = model.game_system.map_or_else(
-                        || title.clone(),
-                        |system| format!("{title} · {}", system.info().short),
-                    );
-                    design::Chip::new(&chip, Tone::Accent).show(ui)
-                }
-                None => design::Chip::new(&t!("settings-scope-global"), Tone::Neutral).show(ui),
-            };
-            if self.game.is_some()
-                && !self.cartridge_only
-                && let Some(system) = model.game_system
-            {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let button = ui.button(t!(
-                        "settings-edit-system-defaults",
-                        system = system.info().short
-                    ));
-                    focus_ring(ui, &button);
-                    if button.clicked() {
-                        switch_to_defaults = Some(system);
-                    }
-                });
+        ui.spacing_mut().button_padding.x = space::SM;
+        ui.add_space(space::XS);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(t!("settings-title"));
+            if let Some((_, title)) = self.game() {
+                ui.add(egui::Label::new(text::label(title)).truncate())
+                    .on_hover_text(title);
+            } else {
+                design::Chip::new(&t!("settings-scope-global"), Tone::Neutral).show(ui);
             }
         });
-        if let Some(system) = switch_to_defaults {
-            self.controls.leave();
-            self.game = None;
-            self.page = Page::System(system);
-            self.pinned = true;
-            self.first_pass = true;
-            *last_global_page = Some(Page::System(system));
-            last_system_tabs.insert(system, self.tab);
-            *last_tab = self.tab;
-            ui.ctx().request_repaint();
-        }
-        design::divider(ui, space::SM);
-
         let mut changes = Vec::new();
-        // Keep the footer visible while the pages scroll: a divider and
-        // one row of buttons.
-        let footer = size::CONTROL + 2. * space::SM + 3. * ui.spacing().item_spacing.y + 1.;
-        let body_height = (ui.available_height() - footer).max(0.);
-        ui.allocate_ui(vec2(width, body_height), |ui| {
-            ui.set_height(body_height);
-            if self.game.is_some() {
-                ScrollArea::vertical()
-                    .id_salt(("settings game page", &self.page, self.tab))
-                    .max_height(body_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            self.draw_game(ui, model, edits, &mut changes, last_tab);
-                        });
-                    });
-                return;
-            }
-            if model.options.schema().is_empty()
-                && self.extra_pages(model).is_empty()
-                && model.systems.is_empty()
-            {
-                ui.label(RichText::new(t!("settings-none")).strong());
-                ui.label(RichText::new(t!("settings-none-help")).weak());
-                return;
-            }
-            ui.horizontal_top(|ui| {
-                let nav_width = (width * 0.24).min(196.);
-                ScrollArea::vertical()
-                    .id_salt("settings categories")
-                    .max_height(body_height)
-                    .show(ui, |ui| {
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            self.pages(ui, model, nav_width, last_global_page, last_system_tabs);
-                        });
-                    });
-                ui.separator();
-                ScrollArea::vertical()
-                    .id_salt(("settings page", &self.page, self.tab))
-                    .max_height(body_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            self.draw_selected(
-                                ui,
-                                model,
-                                edits,
-                                &mut changes,
-                                last_system_tabs,
-                                last_tab,
-                            );
-                        });
-                    });
-            });
-        });
-        design::divider(ui, space::SM);
-        let done = ui
-            .horizontal(|ui| {
-                // Interface preferences live here, keeping the owner's page
-                // list intact: the view (A1) and the Language (B0).
-                audience_selector(ui, model.audience, edits);
-                ui.add_space(space::MD);
-                if let Some(language) = crate::i18n::language_picker(ui, "settings footer") {
-                    edits.push(SettingsEdit::Language(language));
+        let previous = self.page;
+        if !self.cartridge_only {
+            self.pages(ui, model, last_system_tabs);
+        }
+        design::divider(ui, space::XS);
+        let footer = 3. * size::CONTROL + 5. * ui.spacing().item_spacing.y + 2. * space::SM;
+        let height = (ui.available_height() - footer).max(0.);
+        // Most rows stack at narrow widths. A wide binding or file name
+        // can still scroll horizontally without moving the tab strip.
+        ScrollArea::both()
+            .id_salt(("settings page", self.page, self.tab))
+            .min_scrolled_height(0.)
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                if previous != self.page
+                    && matches!(self.page, Page::System(_) | Page::Game | Page::Controls(_))
+                    && self.session.is_some()
+                {
+                    // The host resolves the schema and overrides before layout.
+                    // Never show the previous scope under a newly chosen tab.
+                    ui.ctx().request_repaint();
+                    return;
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.first_pass && !ui.is_sizing_pass() {
-                        let id = ui.next_auto_id();
-                        ui.memory_mut(|m| m.request_focus(id));
-                        self.first_pass = false;
+                if self.game().is_some() {
+                    if !self.cartridge_only
+                        && let Some(system) = model.game_system
+                    {
+                        let button = ui.button(t!(
+                            "settings-edit-system-defaults",
+                            system = system.info().short
+                        ));
+                        focus_ring(ui, &button);
+                        if button.clicked() {
+                            self.controls.leave();
+                            self.target = None;
+                            self.page = Page::System(system);
+                            self.first_pass = true;
+                            last_system_tabs.insert(system, self.tab);
+                            ui.ctx().request_repaint();
+                            return;
+                        }
                     }
-                    let label = top_i18n::t!("settings-done");
-                    let done = ui.add(design::Button::primary(&label));
-                    focus_ring(ui, &done);
-                    done.clicked()
-                })
-                .inner
-            })
-            .inner;
-        (done, changes)
+                    self.draw_game(ui, model, edits, &mut changes, last_tab);
+                } else if model.options.schema().is_empty()
+                    && self.extra_pages(model).is_empty()
+                    && model.systems.is_empty()
+                {
+                    ui.label(RichText::new(t!("settings-none")).strong());
+                    ui.label(RichText::new(t!("settings-none-help")).weak());
+                } else {
+                    self.draw_selected(ui, model, edits, &mut changes, last_system_tabs, last_tab);
+                }
+            });
+        design::divider(ui, space::XS);
+        ui.horizontal_wrapped(|ui| audience_selector(ui, model.audience, edits));
+        ui.horizontal_wrapped(|ui| {
+            if let Some(language) = crate::i18n::language_picker(ui, "settings footer") {
+                edits.push(SettingsEdit::Language(language));
+            }
+        });
+        let done = ui.add(design::Button::primary(&t!("settings-done")));
+        if self.first_pass && !ui.is_sizing_pass() {
+            done.request_focus();
+            self.first_pass = false;
+        }
+        focus_ring(ui, &done);
+        (done.clicked(), changes)
     }
 
     /// Emulator-wide pages first, in the owner's fixed order.
     fn extra_pages(&self, model: &SettingsModel<'_>) -> Vec<(Page, String)> {
         let mut pages = Vec::new();
-        if self.game.is_some() {
-            return pages;
-        }
         if model.library.is_some() {
             pages.push((Page::Library, t!("settings-page-library")));
         }
@@ -1101,6 +1157,14 @@ impl OpenSettings {
         }
         if model.video.is_some() {
             pages.push((Page::Video, t!("settings-page-video")));
+        }
+        if model.controls.is_some()
+            && let Some((_, _, Some(system))) = &self.session
+        {
+            pages.push((
+                Page::Controls(*system),
+                SettingsTab::Controls.display_label(),
+            ));
         }
         if model.achievements.is_some() {
             // A service's name: the catalogue may keep it as it is.
@@ -1164,9 +1228,26 @@ impl OpenSettings {
 
     fn available_pages(&self, model: &SettingsModel<'_>) -> Vec<(Page, String)> {
         let mut pages = self.extra_pages(model);
-        for &system in model.systems {
-            // System names are not translated (ADR-0023).
-            pages.push((Page::System(system), system.info().short.to_owned()));
+        let target = self.target.as_ref().and(model.game_system);
+        let mut add_system = |system: System| {
+            let page = if target == Some(system) {
+                Page::Game
+            } else {
+                Page::System(system)
+            };
+            pages.push((page, system.info().short.to_owned()));
+        };
+        match &self.session {
+            Some((_, _, Some(system))) => add_system(*system),
+            Some((_, _, None)) => pages.push((Page::Game, t!("settings-libretro-options-heading"))),
+            None => {
+                for &system in model.systems {
+                    add_system(system);
+                }
+                if self.target.is_some() && !target.is_some_and(|s| model.systems.contains(&s)) {
+                    pages.push((Page::Game, t!("shell-toolbar-game-settings")));
+                }
+            }
         }
         pages
     }
@@ -1175,20 +1256,16 @@ impl OpenSettings {
         &mut self,
         ui: &mut Ui,
         model: &SettingsModel<'_>,
-        width: f32,
-        last_global_page: &mut Option<Page>,
         last_system_tabs: &BTreeMap<System, SettingsTab>,
     ) {
         let pages = self.available_pages(model);
-        let keep = self.pinned && pages.iter().any(|(key, _)| *key == self.page);
-        if !keep
-            && (self.first_pass || !pages.iter().any(|(key, _)| *key == self.page))
+        if !pages.iter().any(|(key, _)| *key == self.page)
             && let Some((key, _)) = pages.first()
         {
             self.page = *key;
         }
-        // The list is one Tab stop, the selected page. Up, Down, Home and
-        // End on it select another page and take the focus with them.
+        // A single Tab stop in a potentially long list. The wheel, drag,
+        // arrows and Home/End reach every system without shrinking its name.
         let current = pages
             .iter()
             .position(|(key, _)| *key == self.page)
@@ -1199,7 +1276,9 @@ impl OpenSettings {
             let mut target = current;
             ui.input_mut(|input| {
                 for (key, to) in [
+                    (Key::ArrowLeft, current.saturating_sub(1)),
                     (Key::ArrowUp, current.saturating_sub(1)),
+                    (Key::ArrowRight, (current + 1).min(last)),
                     (Key::ArrowDown, (current + 1).min(last)),
                     (Key::Home, 0),
                     (Key::End, last),
@@ -1211,74 +1290,65 @@ impl OpenSettings {
                 }
             });
             if moved && let Some((next, _)) = pages.get(target) {
-                // egui read the arrow before this pass; keep it from also
-                // moving the focus to a neighbour.
                 ui.memory_mut(|m| m.move_focus(FocusDirection::None));
-                self.select_global_page(*next, last_global_page, last_system_tabs);
+                self.select_page(*next, last_system_tabs);
             }
         }
-        ui.set_width(width);
-        let mut group: Option<&str> = None;
-        let mut drew_system_divider = false;
-        for (key, label) in pages {
-            if let Page::System(system) = key {
-                if !drew_system_divider {
-                    design::divider(ui, space::XS);
-                    drew_system_divider = true;
-                }
-                let maker = system.maker();
-                if !maker.is_empty() && group != Some(maker) {
-                    if group.is_some() {
-                        ui.add_space(space::XS);
+        ScrollArea::horizontal()
+            .id_salt("settings tabs")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                        n.set_role(Role::TabList);
+                        n.set_label(t!("settings-title"));
+                    });
+                    for (key, label) in pages {
+                        let selected = self.page == key;
+                        let response = ui.add(
+                            Button::new(label)
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .min_size(vec2(0., size::CONTROL))
+                                .frame_when_inactive(selected)
+                                .selected(selected)
+                                .sense(if selected {
+                                    Sense::click()
+                                } else {
+                                    Sense::CLICK
+                                }),
+                        );
+                        ui.ctx().accesskit_node_builder(response.id, |n| {
+                            n.set_role(Role::Tab);
+                            n.set_selected(selected);
+                        });
+                        if selected {
+                            self.nav = Some(response.id);
+                            if moved || (self.first_pass && !ui.is_sizing_pass()) {
+                                response.scroll_to_me(None);
+                                if moved || self.page != Page::Game {
+                                    response.request_focus();
+                                    self.first_pass = false;
+                                }
+                            }
+                        }
+                        if response.clicked() {
+                            response.request_focus();
+                            self.select_page(key, last_system_tabs);
+                        }
+                        focus_ring(ui, &response);
                     }
-                    ui.label(
-                        RichText::new(maker)
-                            .font(text::semibold(text::XS))
-                            .color(design::DARK.muted),
-                    );
-                    group = Some(maker);
-                }
-            }
-            let selected = self.page == key;
-            let id = ui.next_auto_id();
-            if selected && (moved || (self.first_pass && !ui.is_sizing_pass())) {
-                ui.memory_mut(|m| m.request_focus(id));
-                self.first_pass = false;
-            }
-            let response = ui.add(
-                Button::new(())
-                    .left_text(label)
-                    .truncate()
-                    .min_size(vec2(width, size::CONTROL))
-                    .frame_when_inactive(selected)
-                    .selected(selected)
-                    .sense(if selected {
-                        Sense::click()
-                    } else {
-                        Sense::CLICK
-                    }),
-            );
-            if selected {
-                self.nav = Some(response.id);
-            }
-            if response.clicked() {
-                response.request_focus();
-                self.select_global_page(key, last_global_page, last_system_tabs);
-            }
-            focus_ring(ui, &response);
-        }
+                });
+            });
     }
 
-    fn select_global_page(
-        &mut self,
-        page: Page,
-        last_global_page: &mut Option<Page>,
-        last_system_tabs: &BTreeMap<System, SettingsTab>,
-    ) {
+    fn select_page(&mut self, page: Page, last_system_tabs: &BTreeMap<System, SettingsTab>) {
         if self.page != page {
             self.controls.leave();
             self.page = page;
             self.focus_bios = false;
+            if page != Page::Achievements {
+                self.achievements.clear_password();
+            }
             if let Page::System(system) = page {
                 self.tab = last_system_tabs
                     .get(&system)
@@ -1286,7 +1356,6 @@ impl OpenSettings {
                     .unwrap_or(SettingsTab::General);
             }
         }
-        *last_global_page = Some(page);
     }
 
     fn draw_game(
@@ -1301,7 +1370,9 @@ impl OpenSettings {
             self.draw_cartridge_section(ui, model, edits, changes);
             return;
         }
-        if model.game_system.is_none() && !model.options.schema().is_empty() {
+        if model.game_system.is_none()
+            && (!model.options.schema().is_empty() || matches!(self.session, Some((_, _, None))))
+        {
             self.draw_hosted_core_options(ui, model, changes);
             return;
         }
@@ -1315,10 +1386,7 @@ impl OpenSettings {
         model: &SettingsModel<'_>,
         changes: &mut Vec<SettingsChange>,
     ) {
-        let overrides = self
-            .game
-            .as_ref()
-            .and_then(|(key, _)| model.per_game.get(key));
+        let overrides = self.game().and_then(|(key, _)| model.per_game.get(key));
         let visible: Vec<&OptionDef> = model
             .options
             .schema()
@@ -1479,8 +1547,10 @@ impl OpenSettings {
         last_system_tabs: &mut BTreeMap<System, SettingsTab>,
         last_tab: &mut SettingsTab,
     ) {
-        if !matches!(self.page, Page::Hotkeys | Page::System(_))
-            || (matches!(self.page, Page::System(_)) && self.tab != SettingsTab::Controls)
+        if !matches!(
+            self.page,
+            Page::Hotkeys | Page::Controls(_) | Page::System(_)
+        ) || (matches!(self.page, Page::System(_)) && self.tab != SettingsTab::Controls)
         {
             self.controls.leave();
         }
@@ -1536,7 +1606,26 @@ impl OpenSettings {
                     libretro::draw(ui, page, edits);
                 }
             }
+            (Page::Controls(system), _) => {
+                ui.label(text::title(system.info().short));
+                if let Some(note) = model.shared_controls_note {
+                    ui.label(text::help(note));
+                }
+                self.controls_page(ui, model, edits, changes);
+            }
             (Page::System(system), _) => {
+                if let Some((key, Some(title), _)) = &self.session {
+                    let button = ui.button(t!("shell-toolbar-game-settings"));
+                    focus_ring(ui, &button);
+                    if button.clicked() {
+                        self.controls.leave();
+                        self.target = Some((key.clone(), title.clone()));
+                        self.page = Page::Game;
+                        self.first_pass = true;
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                }
                 ui.label(text::title(system.info().short));
                 self.draw_system_tabs(
                     ui,
@@ -1548,8 +1637,8 @@ impl OpenSettings {
                     last_tab,
                 );
             }
-            (Page::CartridgeOnly, _) => {
-                self.draw_cartridge_section(ui, model, edits, changes);
+            (Page::Game | Page::CartridgeOnly, _) => {
+                self.draw_game(ui, model, edits, changes, last_tab);
             }
             (Page::Library, None) => {}
         }
@@ -1666,7 +1755,7 @@ impl OpenSettings {
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
     ) {
-        if let (Some(page), Some((game, _))) = (model.cartridge, &self.game) {
+        if let (Some(page), Some((game, _))) = (model.cartridge, self.game()) {
             if let Some((modem, inserted)) = &page.xband {
                 xband_pair(ui, modem, inserted, edits);
             } else if page.x32cd_pro.is_some() || page.pcb.is_some() {
@@ -1682,7 +1771,7 @@ impl OpenSettings {
 
     fn show_in_general(&self, model: &SettingsModel<'_>, option: &OptionDef) -> bool {
         // On global settings, guest_diagnostics lives under Folders → Diagnostics.
-        if self.game.is_none()
+        if self.game().is_none()
             && model.guest_diagnostics.is_some()
             && option.key == model.guest_diagnostics.map_or("", |def| def.key.as_str())
         {
@@ -1696,10 +1785,7 @@ impl OpenSettings {
         model: &'a SettingsModel<'_>,
         tab: SettingsTab,
     ) -> Vec<&'a OptionDef> {
-        let overrides = self
-            .game
-            .as_ref()
-            .and_then(|(key, _)| model.per_game.get(key));
+        let overrides = self.game().and_then(|(key, _)| model.per_game.get(key));
         model
             .options
             .schema()
@@ -1722,8 +1808,8 @@ impl OpenSettings {
 
     fn available_tabs(&self, model: &SettingsModel<'_>) -> Vec<SettingsTab> {
         let mut tabs = Vec::new();
-        let has_general = (self.game.is_some() && model.cartridge.is_some())
-            || (self.game.is_none() && model.bios.is_some_and(|bios| !bios.rows.is_empty()))
+        let has_general = (self.game().is_some() && model.cartridge.is_some())
+            || (self.game().is_none() && model.bios.is_some_and(|bios| !bios.rows.is_empty()))
             || self.execution.is_some()
             || model.system_note.is_some()
             || model.ngcd_card_prep.is_some()
@@ -1780,7 +1866,7 @@ impl OpenSettings {
                         .frame_when_inactive(selected)
                         .selected(selected),
                 );
-                if selected && self.game.is_some() && self.first_pass && !ui.is_sizing_pass() {
+                if selected && self.game().is_some() && self.first_pass && !ui.is_sizing_pass() {
                     response.request_focus();
                     self.first_pass = false;
                 }
@@ -1840,11 +1926,11 @@ impl OpenSettings {
         changes: &mut Vec<SettingsChange>,
     ) {
         let mut wrote_section = false;
-        if self.game.is_some() && model.cartridge.is_some() {
+        if self.game().is_some() && model.cartridge.is_some() {
             self.draw_cartridge_section(ui, model, edits, changes);
             wrote_section = true;
         }
-        if self.game.is_none()
+        if self.game().is_none()
             && let Some(bios) = model.bios
             && !bios.rows.is_empty()
         {
@@ -1880,10 +1966,7 @@ impl OpenSettings {
             .into_iter()
             .partition(|option| is_advanced_option(&option.key));
 
-        let overrides = self
-            .game
-            .as_ref()
-            .and_then(|(key, _)| model.per_game.get(key));
+        let overrides = self.game().and_then(|(key, _)| model.per_game.get(key));
         if model.integrity_mode
             && console
                 .iter()
@@ -1935,7 +2018,7 @@ impl OpenSettings {
             if let Some(note) = model.shared_console_note {
                 ui.label(text::help(note));
             }
-            if self.game.is_some()
+            if self.game().is_some()
                 && overrides.is_none_or(BTreeMap::is_empty)
                 && (!console.is_empty() || !run_ahead.is_empty() || !advanced.is_empty())
             {
@@ -2006,10 +2089,7 @@ impl OpenSettings {
         tab: SettingsTab,
         changes: &mut Vec<SettingsChange>,
     ) {
-        let overrides = self
-            .game
-            .as_ref()
-            .and_then(|(key, _)| model.per_game.get(key));
+        let overrides = self.game().and_then(|(key, _)| model.per_game.get(key));
         let rows = self.visible_options(model, tab);
         if rows.is_empty() {
             if tab != SettingsTab::Audio || !model.show_enhanced_psg {
@@ -2017,7 +2097,7 @@ impl OpenSettings {
             }
             return;
         }
-        if self.game.is_some() && overrides.is_none_or(BTreeMap::is_empty) {
+        if self.game().is_some() && overrides.is_none_or(BTreeMap::is_empty) {
             ui.label(RichText::new(t!("settings-game-uses-global")).weak());
         }
         if model.integrity_mode && rows.iter().any(|o| !o.allowed_in_integrity_mode()) {
@@ -2061,7 +2141,7 @@ impl OpenSettings {
             }
             return;
         };
-        let game = self.game.is_some();
+        let game = self.game().is_some();
         ui.label(
             RichText::new(if game {
                 t!("settings-controls-help-game")
@@ -2072,10 +2152,7 @@ impl OpenSettings {
         );
         if game {
             // The game's own rows, or its own device on a port.
-            let devices = self
-                .game
-                .as_ref()
-                .and_then(|(key, _)| model.per_game.get(key));
+            let devices = self.game().and_then(|(key, _)| model.per_game.get(key));
             let own = devices.is_some_and(|d| {
                 d.contains_key("md_gun_crosshair")
                     || d.contains_key("md_gun_shot_marker")
@@ -2182,10 +2259,7 @@ impl OpenSettings {
                 }
                 continue;
             }
-            let custom = self
-                .game
-                .as_ref()
-                .and_then(|(key, _)| model.per_game.get(key));
+            let custom = self.game().and_then(|(key, _)| model.per_game.get(key));
             let selected = device.and_then(|option| {
                 choice(
                     option,
@@ -2266,11 +2340,11 @@ impl OpenSettings {
         option: &OptionDef,
         overrides: Option<&BTreeMap<String, String>>,
     ) -> bool {
-        if option.key == top_host_api::X32_FAST_CARTRIDGE_ROM_KEY && self.game.is_none() {
+        if option.key == top_host_api::X32_FAST_CARTRIDGE_ROM_KEY && self.game().is_none() {
             return false;
         }
         if option.key == top_host_api::SVP_CLOCK_KEY
-            && (self.game.is_none()
+            && (self.game().is_none()
                 || !model
                     .cartridge
                     .is_some_and(|page| page.coprocessor == Some(CartridgeCoprocessor::Svp)))
@@ -2305,10 +2379,7 @@ impl OpenSettings {
         option: &OptionDef,
         changes: &mut Vec<SettingsChange>,
     ) {
-        let overrides = self
-            .game
-            .as_ref()
-            .and_then(|(key, _)| model.per_game.get(key));
+        let overrides = self.game().and_then(|(key, _)| model.per_game.get(key));
         let global = model.global.get(&option.key).map(String::as_str);
         let custom = overrides
             .and_then(|values| values.get(&option.key))
@@ -2395,7 +2466,7 @@ impl OpenSettings {
         let source_width = 100.;
         let label_width = ui.available_width()
             - value_width
-            - if self.game.is_some() {
+            - if self.game().is_some() {
                 source_width
             } else {
                 0.
@@ -2425,7 +2496,7 @@ impl OpenSettings {
                         option,
                         current,
                         value_width,
-                        self.game.is_some() && custom.is_none(),
+                        self.game().is_some() && custom.is_none(),
                     )
                 })
                 .inner;
@@ -2435,7 +2506,7 @@ impl OpenSettings {
             });
             focus_ring(ui, &response);
             edit = selected.map(RowEdit::Set);
-            if self.game.is_some() {
+            if self.game().is_some() {
                 let inherit_reason = reason
                     .as_ref()
                     .filter(|_| locked || (custom.is_none() && current.is_none()));
@@ -2485,7 +2556,7 @@ impl OpenSettings {
         option: &OptionDef,
         value: Option<String>,
     ) -> SettingsChange {
-        let game = self.game.as_ref().map(|(key, _)| key.clone());
+        let game = self.game().map(|(key, _)| key.clone());
         let apply = if option.takes_effect_on_load {
             ApplySetting::NextStart
         } else if let Some(key) = model.running_game
@@ -3475,7 +3546,7 @@ impl OpenSettings {
         let label = option_text::lookup(&id).unwrap_or_else(|| ENHANCED_PSG_LABEL.to_owned());
         let global =
             EnhancedPsgOverride::from_key(model.global.get(ENHANCED_PSG_KEY).map(String::as_str));
-        let next = if let Some((game, _)) = &self.game {
+        let next = if let Some((game, _)) = self.game() {
             let saved = model
                 .per_game
                 .get(game)
@@ -3522,8 +3593,7 @@ impl OpenSettings {
         let help = option_text::lookup("settings-enhanced-psg-help")
             .unwrap_or_else(|| ENHANCED_PSG_HELP.to_owned());
         ui.label(text::help(help));
-        if (self.game.is_none()
-            || self.game.as_ref().map(|(key, _)| key.as_str()) == model.running_game)
+        if (self.game().is_none() || self.game().map(|(key, _)| key.as_str()) == model.running_game)
             && let Some(enabled) = model.enhanced_psg_running
         {
             ui.label(top_i18n::t!(
@@ -3533,7 +3603,7 @@ impl OpenSettings {
         }
         if let Some(value) = next {
             changes.push(SettingsChange {
-                game: self.game.as_ref().map(|(game, _)| game.clone()),
+                game: self.game().map(|(game, _)| game.clone()),
                 key: ENHANCED_PSG_KEY.into(),
                 value: Some(value.into()),
                 apply: ApplySetting::NextStart,
@@ -3877,7 +3947,8 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
         Self {
             model,
             open: OpenSettings {
-                game: None,
+                target: None,
+                session: None,
                 return_focus: None,
                 page: Page::Library,
                 tab: SettingsTab::General,
