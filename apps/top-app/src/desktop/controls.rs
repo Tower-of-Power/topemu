@@ -492,7 +492,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .collect();
         let both = attached.len() > 1;
         for (port, profile) in attached {
-            let path = top_host_api::DevicePath::port(u8::try_from(port).unwrap_or(0));
+            let path = top_host_api::DevicePath::port(u32::try_from(port).unwrap_or(0));
             let table = input::TypingKeys::for_md_keyboard(port, profile, profiles);
             let name = match profile {
                 input::Profile::SaturnKeyboard => "Saturn keyboard",

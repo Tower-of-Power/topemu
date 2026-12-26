@@ -1730,7 +1730,7 @@ impl Input {
                     let Some(profile) = profile.filter(|profile| profile.is_md_keyboard()) else {
                         continue;
                     };
-                    let path = top_host_api::DevicePath::port(u8::try_from(port).unwrap_or(0));
+                    let path = top_host_api::DevicePath::port(u32::try_from(port).unwrap_or(0));
                     let targeted = typing_target.is_none_or(|target| target == path);
                     let key = (port, usage);
                     let code = if change.pressed {
