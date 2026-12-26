@@ -47,14 +47,15 @@ The table in `top-smpc` named `MAXIMUM_MICROSECONDS` mislabels the
 minimums. The separate board budgets drive execution. In particular,
 23 µs falls below even the 30 µs minimum (T1).
 
-There are other observable differences under [plan D1](plan.md#decisions).
+This comparison covers the two software references in
+[plan D1](plan.md#decisions). It uses no FPGA timing data.
 
 - **Mednafen (M1–M2)** echoes codes below `20` after 92 periods. Changing
   the slave state can add a wait for the handover. SYSRES waits on the
   reset path and CKCHG waits on video and clock events. TopEmu writes
   the echo at the end of the budget, before any INTBACK collection
   (T1–T2). See [R-03](timing.md#clock-change) for the clock sequence.
-- **Ymir (Y1)** schedules 200 scheduler cycles for ordinary commands,
+- **Ymir (single-source, Y1)** schedules 200 cycles for ordinary commands,
   8,000 for INTBACK and 200,000 for reset and clock changes. These are
   scheduler delays, distinct from SMPC periods. CDON and CDOFF fall
   through its unimplemented-command path.
@@ -109,7 +110,7 @@ With neither status nor peripherals requested they finish without an
 interrupt. A break or a new blank during collection costs another 87
 periods once detected (single-source Mednafen, M2–M3, T2). Ymir clears
 SF on each report, schedules an unoptimised continue after 8,000 cycles
-and uses a video callback for optimised reads (Y2).
+and uses a video callback for optimised reads (single-source Ymir, Y2).
 
 For a timing example, count from collection start. Mednafen charges 120
 periods once and 380 for each port, even a skipped one. A digital pad
@@ -120,6 +121,11 @@ excluding the wait for the start. Handshake devices add 50 periods per
 input nibble plus any wait for acknowledgement. The model pauses before
 writing past OREG31 and resumes at OREG0 on continue. Device delays and
 software response time thus change the next interrupt (M3, T2).
+
+An empty or unrecognised port changes the comparison. TopEmu charges
+two 21-period writes for the port status byte. Mednafen emits both
+nibbles without that delay. Allow for a difference of 42 periods
+(10.5 µs) per such port when comparing traces (T2, M3).
 
 ## Peripheral identifiers
 
@@ -179,6 +185,24 @@ the digital pad and the handshake paths for initial IDs `3` and `5`.
 It does not decode the Mega Drive pad or SEGA Tap probes in table 3.24,
 or consume an extended size byte (T2, compare M3).
 
+### Shuttle Mouse vertical direction
+
+Sega shows positive X to the right and **positive Y down** in both
+[preliminary bulletin 44, p. 2](https://antime.kapsi.fi/sega/files/ST-TECH-44.pdf#page=2)
+and the [STN-44 movement diagram](https://www.infochunk.com/saturn/segahtml_en/info/grp/stn44_1.gif)
+(official). TopEmu follows that convention. Its negative overflow test
+checks the sign bit for a supplied delta, without measuring physical
+direction (T3).
+
+Mednafen and Ymir both negate a downward-positive input before encoding
+the report, making **positive Y up** (emulator consensus, M5, Y4).
+For one count down with no buttons or horizontal motion, Sega's table
+1.2 and diagram give `E3 00 00 01` starting at the device ID. The two
+references give `E3 20 00 FF`, with bit 5 of the first data byte set.
+Capture the sign and Y byte for small movements in each direction on
+a console to distinguish the two readings. The physical sign remains
+unverified.
+
 ## Reference readings
 
 Sega's STN links above use the [1997 electronic edition](https://www.infochunk.com/saturn/segahtml_en/info/index.htm)
@@ -187,20 +211,25 @@ and its section titles. Source ranges below identify model behaviour.
 [Mednafen 1.32.1, f0ee9d59](https://github.com/libretro-mirrors/mednafen-git/tree/f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc/src/ss),
 relative to `src/ss/`
 
-- M1 — `smpc.cpp:694–701,787–808,1089–1100,1139–1211`.
+- M1 — `smpc.cpp:684–701,787–808,1089–1100,1139–1211`.
 - M2 — `smpc.cpp:1212–1253,1524–1589`.
 - M3 — `smpc.cpp:1095–1099,1252–1522,1597–1614`.
 - M4 — `input/mission.cpp:161–185`.
+- M5 — `input/mouse.cpp:47–52,106–137,160–163`.
 
 [Ymir, e12c8689](https://github.com/StrikerX3/Ymir/tree/e12c8689a1fb8d85d679315abc815a6add9fd310/libs/ymir-core/src/ymir/hw/smpc),
 relative to `libs/ymir-core/src/ymir/hw/smpc/`
 
 - Y1 — `smpc.cpp:495–535,608–630`.
-- Y2 — `smpc.cpp:376–397,738–800,870–889`.
+- Y2 — `smpc.cpp:376–397,738–800,870–897`.
 - Y3 — `peripheral/peripheral_impl_mission_stick.cpp:59–86`.
+- Y4 — `peripheral/peripheral_impl_shuttle_mouse.cpp:9–42` and
+  [the input convention](https://github.com/StrikerX3/Ymir/blob/e12c8689a1fb8d85d679315abc815a6add9fd310/libs/ymir-core/include/ymir/hw/smpc/peripheral/peripheral_report.hpp#L51-L58)
+  in `libs/ymir-core/include/ymir/hw/smpc/peripheral/peripheral_report.hpp:51–58`.
 
 [TopEmu, dd5bbe39](https://github.com/Tower-of-Power/topemu/tree/dd5bbe395456f475263d1dcbbd79954f0e97323f/crates),
 relative to `crates/`
 
 - T1 — `top-saturn/src/profile.rs:23–29`, `top-smpc/src/lib.rs:193–257,594–607,621–628,700–740`.
 - T2 — `top-smpc/src/intback.rs:14–31,124–417,435–440`.
+- T3 — `top-saturn/src/controller.rs:206–229`, `top-saturn/src/tests.rs:274–275`.

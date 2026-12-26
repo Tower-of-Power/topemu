@@ -25,7 +25,8 @@ filed_from: "[SMPC](../../crates/top-smpc/src/lib.rs)"
   at V-blank-out or, after measurement, leaves a 1 ms margin before the
   next V-blank-in. An unfinished collection times out there (official,
   pp. 49–50, 55–57). Exact pass latencies remain open. Mednafen models
-  the port transactions, while Ymir schedules reports (R-09 M1–M3, Y1–Y2).
+  the port transactions, while Ymir schedules reports (single-source
+  timings for each model, R-09 M1–M3, Y1–Y2).
 - **How it could be settled** — On identified NTSC and PAL boards, timestamp
   COMREG, OREG31, SF, both blank edges and each interrupt against the SH-2
   free-running timer. Use an independent trace across resets and clock
