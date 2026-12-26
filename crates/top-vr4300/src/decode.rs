@@ -5,6 +5,12 @@
 //! Every instruction is one 32-bit word. Bits 31..26 select a row of the
 //! primary map; rows 0 and 1 are sub-maps on bits 5..0 and 20..16; rows 16 and
 //! 17 are the coprocessors, selected on bits 25..21 and then 5..0.
+//!
+//! The execution tables store the operation, unit, base clocks and access
+//! rule together. Each entry is the ordinary decoder applied at compile
+//! time to the selector of its row. Rows 16 and 17 still decode the full
+//! word. Privilege, coprocessor enables and interlocks are always checked
+//! at execution time, including on a decoded block hit.
 
 use self::Op as O;
 
@@ -504,6 +510,104 @@ pub const fn decode(word: u32) -> Op {
     }
 }
 
+/// The integer instructions that need 64-bit addressing outside kernel mode.
+const fn is_double(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Dadd
+            | Op::Daddi
+            | Op::Daddiu
+            | Op::Daddu
+            | Op::Ddiv
+            | Op::Ddivu
+            | Op::Dmult
+            | Op::Dmultu
+            | Op::Dsll
+            | Op::Dsll32
+            | Op::Dsllv
+            | Op::Dsra
+            | Op::Dsra32
+            | Op::Dsrav
+            | Op::Dsrl
+            | Op::Dsrl32
+            | Op::Dsrlv
+            | Op::Dsub
+            | Op::Dsubu
+            | Op::Ld
+            | Op::Ldl
+            | Op::Ldr
+            | Op::Lld
+            | Op::Scd
+            | Op::Sd
+            | Op::Sdl
+            | Op::Sdr
+    )
+}
+
+/// Which check the instruction needs against the current CP0 Status.
+/// The primary opcode selects the coprocessor even for reserved encodings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AccessRule {
+    Any,
+    Double,
+    Cop0,
+    Cop1,
+    Cop2,
+}
+
+/// The parts of execution that depend only on the instruction selector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Operation {
+    pub op: Op,
+    pub unit: Unit,
+    pub clocks: u8,
+    pub access: AccessRule,
+}
+
+impl Operation {
+    const fn decode(word: u32) -> Self {
+        let op = decode(word);
+        let access = match opcode(word) {
+            16 | 47 => AccessRule::Cop0,
+            17 | 49 | 53 | 57 | 61 => AccessRule::Cop1,
+            18 | 50 | 54 | 58 | 62 => AccessRule::Cop2,
+            _ if is_double(op) => AccessRule::Double,
+            _ => AccessRule::Any,
+        };
+        let clocks = word_clocks(op, word);
+        assert!(clocks <= u8::MAX as u32);
+        Self {
+            op,
+            unit: Unit::of(op),
+            clocks: clocks as u8,
+            access,
+        }
+    }
+
+    const fn table<const N: usize>(base: u32, shift: u32) -> [Self; N] {
+        let mut table = [Self::decode(0); N];
+        let mut index = 0;
+        while index < N {
+            table[index] = Self::decode(base | (index as u32) << shift);
+            index += 1;
+        }
+        table
+    }
+
+    #[inline]
+    pub(crate) const fn lookup(word: u32) -> Self {
+        const ROWS: [Operation; PRIMARY.len()] = Operation::table(0, 26);
+        const FUNCTIONS: [Operation; SPECIAL.len()] = Operation::table(0, 0);
+        const IMMEDIATES: [Operation; REGIMM.len()] = Operation::table(1 << 26, 16);
+        match opcode(word) {
+            0 => FUNCTIONS[funct(word) as usize],
+            1 => IMMEDIATES[rt(word) as usize],
+            16 | 17 => Self::decode(word),
+            row => ROWS[row as usize],
+        }
+    }
+}
+
 /// Pipeline clocks an integer instruction occupies (quirk 5 of the crate
 /// header). Instructions without a multi-clock entry in the manual's table
 /// return 1. The load interlock, cache misses, bus waits and the
@@ -564,4 +668,19 @@ pub const fn word_clocks(op: Op, word: u32) -> u32 {
         return spent;
     }
     clocks(op)
+}
+
+/// Exercise every combination of fields read by decode, including reserved
+/// encodings. Also vary the ten operand bits omitted from the table keys.
+#[test]
+fn execution_tables_match_the_word_decoder() {
+    for selector in 0..1_u32 << 22 {
+        let word = (selector >> 6) << 16 | (!selector & 0x3ff) << 6 | (selector & 63);
+        let op = decode(word);
+        let info = Operation::lookup(word);
+        assert_eq!(info.op, op, "{word:08x}");
+        assert_eq!(info.unit, Unit::of(op), "{word:08x}");
+        assert_eq!(u32::from(info.clocks), word_clocks(op, word), "{word:08x}");
+        assert_eq!(info.access, Operation::decode(word).access, "{word:08x}");
+    }
 }
