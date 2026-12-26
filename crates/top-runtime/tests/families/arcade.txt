@@ -1,0 +1,8 @@
+family arcade "Arcade" frame-cut=1
+picker arcade "Arcade"
+mark arcade 25 0:546f70456d752041726361646520746573745f626f6172640a
+detect board.arc auto - | arcade | arcade Header
+detect board.bin auto - | arcade | arcade Header
+detect board.arc arcade - | arcade | arcade Explicit
+detect board.arc auto - | plain varied small | arcade Extension
+detect board.arc auto - | zip | refused Foreign(Archive("ZIP"))

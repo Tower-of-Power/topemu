@@ -1,0 +1,8 @@
+family arcade arcade layout=Declared recording=arcade disc=arcade
+files arcade data/Saves/arcade-<key>.sav data/States/arcade-<key>.slot1.state
+system arcade "Arcade" "Arcade" ARC e67e44 catalog
+page arcade shader.arcade layout=Declared console=- controls=- enhanced-psg=false
+options arcade arcade_test_mode=off arcade_coinage=one neogeo_dip_free_play=off neogeo_dip_freeze=off neogeo_dip_setting=off neogeo_dip_chutes=off neogeo_dip_controller=off neogeo_dip_comm_id=0 neogeo_dip_link=off shader=off
+bios arcade
+play arcade cheats=None advance=field
+sample arcade board.arc 25 00 546f70456d752041726361646520746573745f626f6172640a

@@ -684,6 +684,7 @@ mod tests {
     #[test]
     fn systems_are_named_by_key_label_or_common_name() {
         assert_eq!(system("auto").unwrap(), None);
+        assert_eq!(system("Arcade").unwrap(), Some(System::Arcade));
         assert_eq!(system("md").unwrap(), Some(System::Cartridge("md")));
         assert_eq!(system("Mega Drive").unwrap(), Some(System::Cartridge("md")));
         assert_eq!(
@@ -705,27 +706,5 @@ mod tests {
         assert!(parse(&["--bios-dir"]).is_err());
         assert!(parse(&["--config", "/nonexistent/settings.toml"]).is_err());
         assert!(parse(&["--gdb", "127.0.0.1:0"]).is_err());
-    }
-    #[test]
-    fn arcade_mcp_coin_frame_screenshot_and_audio() {
-        use serde_json::json;
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("board.arc");
-        std::fs::write(&marker, top_content::arcade::MARKER).unwrap();
-        let script = dir.path().join("test.json");
-        let screenshot = dir.path().join("picture.png");
-        let steps = json!([
-            {"tool":"session.load_rom","arguments":{"path":marker,"system":"arcade"}},
-            {"tool":"input.console","arguments":{"action":"coin1"},"expect":{"accepted":true}},
-            {"tool":"run.step_frames","arguments":{"frames":4}},
-            {"tool":"video.screenshot","arguments":{"path":screenshot},"expect":{"width":320,"height":224}},
-            {"tool":"audio.analyze","arguments":{},"expect":{"sample_rate":48000}}
-        ]);
-        std::fs::write(&script, steps.to_string()).unwrap();
-        let mut server = Server::new(Box::new(Host::parse(&[]).unwrap()));
-        let report = top_mcp::run_file(&mut server, &script).unwrap();
-        assert_eq!(report["ok"], true, "{report}");
-        assert!(report["results"][4]["result"]["peak_l"].as_f64().unwrap() > 0.0);
-        assert!(screenshot.is_file());
     }
 }
