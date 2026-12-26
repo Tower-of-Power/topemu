@@ -1045,6 +1045,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (126 | 422 | 534, _, _) => Mirroring::Vertical,
         (167, _, _) => Mirroring::Horizontal,
         (234, _, _) => Mirroring::Vertical,
+        (252 | 253, _, _) => Mirroring::Vertical,
         (552, _, _) => Mirroring::Horizontal,
         (137..=139 | 141 | 150 | 243, _, _) => Mirroring::Vertical,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
@@ -1394,11 +1395,13 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
         resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
         && (input.chips.chr_len() == 0
-            || matches!(mapper.value, 74 | 77 | 119 | 165 | 191 | 192 | 194 | 195))
-    {
+            || matches!(
+                mapper.value,
+                74 | 77 | 119 | 165 | 191 | 192 | 194 | 195 | 252 | 253
+            )) {
         match mapper.value {
             13 => 16 * KIB,
-            74 | 191 | 194 => 2 * KIB,
+            74 | 191 | 194 | 252 | 253 => 2 * KIB,
             165 | 192 => 4 * KIB,
             224 | 268 => 256 * KIB,
             _ => 8 * KIB,
@@ -1628,6 +1631,7 @@ fn tier2_legacy_memory(
         (18 | 32 | 68, _) if legacy && battery => (0, 8 * KIB),
         (177 | 240 | 241, _) if legacy => split_memory(8 * KIB, battery),
         (227 | 242, _) if legacy && battery => (0, 8 * KIB),
+        (252 | 253, _) if legacy => split_memory(8 * KIB, battery),
         _ => return None,
     };
     // These boards use specific chip capacities. iNES 1.0 units cannot

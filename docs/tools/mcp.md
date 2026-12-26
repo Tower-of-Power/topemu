@@ -6,8 +6,9 @@ and plays no sound. It speaks JSON-RPC 2.0 on the standard streams, one message
 per line. Only protocol messages go to standard output.
 
 The server drives the same session and debugger as the desktop app. Emulated
-time passes only inside a `run.*` call, so every other tool sees a stopped
-machine.
+time passes only inside `run.*`, `input.tap`, `input.console`, and
+`compare.step` / `compare.filmstrip` / `compare.find_frame` calls, so every
+other tool sees a stopped machine.
 
 The [agent skills](../../skills/README.md) teach a coding agent to use this
 server. They link to [Support by system](#support-by-system), so keep that
@@ -49,15 +50,18 @@ client names, and writes to the ones a client gives as `path` or `base_dir`.
    `breakpoint_hit`.
 4. `cpu.registers`, `memory.read`, `cpu.disassemble`, `video.screenshot`.
 
-One game is open at a time. `session.load_rom` replaces it. Saves are discarded
-unless `base_dir` is given.
+By default `session.load_rom` replaces the active session. Pass `name` (or
+`keep_open: true`) to keep multiple games open side by side in the same server
+for cross-port comparisons, and address any session by handle or alias via the
+`session` argument (or switch the default with `session.select`). Saves are
+discarded unless `base_dir` is given.
 
 ## Tools
 
 | Group | Tools |
 | --- | --- |
-| Session | `session.load_rom`, `session.info`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
-| Time | `run.step_frames`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
+| Session | `session.load_rom`, `session.list`, `session.select`, `session.info`, `session.options`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
+| Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
@@ -66,9 +70,11 @@ unless `base_dir` is given.
 | Time window | `trace.start`, `trace.stop`, `trace.list` |
 | Code and data log | `cdl.start`, `cdl.stop`, `cdl.clear`, `cdl.status`, `cdl.get`, `cdl.export` |
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
-| Input and media | `input.set`, `input.get`, `media.tray`, `media.insert` |
-| Picture | `video.screenshot` (PNG), `video.export_frame` (PPM) |
-| States | `state.save`, `state.load` |
+| Input and media | `input.set`, `input.tap`, `input.console`, `input.get`, `media.tray`, `media.insert` |
+| Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM) |
+| Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
+| Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame` |
+| States | `state.save`, `state.list`, `state.load` |
 | Scripts | `script.run`, `script.record_start`, `script.record_stop` |
 
 `tools/list` gives the arguments of each. An argument a tool does not declare is
@@ -191,6 +197,9 @@ Known differences:
 - `device.*`, `console.state` and `logpoint.*` do not exist. Use `watch.create`
   for logging without a stop.
 - There is no `address_mask` or `negate` on a breakpoint.
-- `input.set` covers pads. There is no light gun, mouse or keyboard input.
+- `input.set` / `input.tap` cover pads (`buttons`, `md_buttons`, `neogeo_buttons`) and `input.console` covers cabinet/console switches (`coin1`–`coin4`, `service`, `test`, `reset`, `select`, `pause`, etc.). There is no light gun, mouse or keyboard input.
 - A screenshot is the native picture, without the aspect correction and shaders
-  of the desktop app.
+  of the desktop app. Optional `crop`, `scale` and `grid` transforms are
+  applied on the native picture.
+- Captured audio is resampled deterministically to 48 kHz stereo for `audio.*`
+  and `compare.audio` while reporting each system's native sample rate.

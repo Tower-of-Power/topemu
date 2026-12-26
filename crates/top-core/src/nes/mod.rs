@@ -602,6 +602,8 @@ mod tier2_maxi15_tests;
 #[cfg(test)]
 mod tier2_tests;
 #[cfg(test)]
+mod tier2_waixing_vrc4_tests;
+#[cfg(test)]
 mod vrc24_tests;
 #[cfg(test)]
 mod vrc6_tests;

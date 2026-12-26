@@ -11,13 +11,24 @@ use serde_json::{Map, Value, json};
 use top_host_api::Probe;
 
 use crate::{
-    Machine, MachineInfo, Opener, Result, ToolError,
+    Machine, MachineInfo, Opener, Picture, Result, ToolError,
     args::{self, Args},
+    audio::AudioBuffer,
     breakpoints::Point,
     catalog::Cpu,
     coverage::Coverage,
     tools::{self, Tool},
 };
+
+/// Saved in-memory checkpoint including deterministic stepping and pad state.
+#[derive(Clone, Debug)]
+pub(crate) struct SavedSlot {
+    pub data: Vec<u8>,
+    pub frame: u64,
+    pub time_remainder_frames: f64,
+    pub pads: BTreeMap<u32, u16>,
+    pub picture: Option<Picture>,
+}
 
 /// A tool's JSON result, and a PNG to show beside it.
 pub(crate) struct Output {
@@ -33,6 +44,8 @@ impl From<Value> for Output {
 
 pub(crate) struct Session {
     pub handle: String,
+    /// Optional human-friendly alias (e.g. `"neogeo"`, `"32x"`).
+    pub name: Option<String>,
     pub machine: Box<dyn Machine>,
     pub info: MachineInfo,
     pub path: PathBuf,
@@ -48,13 +61,28 @@ pub(crate) struct Session {
     /// Register values at the last `cpu.registers`, by processor.
     pub seen: BTreeMap<String, BTreeMap<&'static str, u64>>,
     pub pads: BTreeMap<u32, u16>,
-    pub states: BTreeMap<String, (Vec<u8>, u64)>,
+    pub states: BTreeMap<String, SavedSlot>,
     pub coverage: Coverage,
     /// The open `trace.start` window: its handle, frame and clock edge.
     pub window: Option<(String, u64, u64)>,
+    /// Rolling canonical stereo PCM buffer captured during `run.*` calls.
+    pub audio: AudioBuffer,
+    /// Fractional frame remainder carried across `compare.step` `duration_ms` calls.
+    pub time_remainder_frames: f64,
+    /// Fallback picture captured at `state.save`, valid immediately after
+    /// `state.load` until the next field runs or reset occurs.
+    pub restored_picture: Option<Picture>,
 }
 
 impl Session {
+    /// Last completed picture, falling back to a checkpoint's captured picture
+    /// right after `state.load` when the core has not published a fresh frame yet.
+    pub fn current_picture(&mut self) -> Result<Picture> {
+        match self.machine.picture() {
+            Ok(pic) => Ok(pic),
+            Err(err) => self.restored_picture.clone().ok_or(err),
+        }
+    }
     /// Run `operation` on the probe and return its result.
     pub fn probe<T: Send + 'static>(
         &mut self,
@@ -73,23 +101,63 @@ impl Session {
         format!("mem-{}-", self.handle)
     }
 
+    pub fn fps_hz(&self) -> Option<f64> {
+        self.machine.av_info().and_then(|av| av.fps_hz())
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub fn virtual_time_ms(&self) -> Option<f64> {
+        let fps = self.fps_hz()?;
+        let ms = (self.frame as f64) * 1000.0 / fps;
+        Some((ms * 100.0).round() / 100.0)
+    }
+
+    pub fn drain_audio(&mut self) {
+        for chunk in self.machine.take_audio() {
+            self.audio.push_chunk(&chunk);
+        }
+    }
+
+    pub fn av_json(&self) -> Option<Value> {
+        let av = self.machine.av_info()?;
+        Some(json!({
+            "width": av.width,
+            "height": av.height,
+            "fps": av.fps_hz().map(|f| (f * 10_000.0).round() / 10_000.0),
+            "fps_ratio": [av.fps_num, av.fps_den],
+            "sample_rate": av.sample_rate_hz().map(|r| (r * 100.0).round() / 100.0),
+            "aspect_ratio": [av.aspect_num, av.aspect_den],
+        }))
+    }
+
     pub fn status(&self) -> Value {
         let cut = self.machine.cut();
-        json!({
+        let mut value = json!({
             "running": false,
             "frame": self.frame,
             "masterClock": cut.edge,
             "clock_domain": format!("{:?}", cut.domain),
             "stopped_at": self.stopped,
-        })
+        });
+        if let Some(ms) = self.virtual_time_ms() {
+            value["virtual_time_ms"] = ms.into();
+        }
+        if let Some(fps) = self.fps_hz() {
+            value["fps"] = ((fps * 10_000.0).round() / 10_000.0).into();
+        }
+        value
     }
 }
 
-/// One MCP server with at most one open session.
+/// One MCP server that can hold one or more open sessions side by side.
 pub struct Server {
     pub(crate) opener: Box<dyn Opener>,
-    pub(crate) session: Option<Session>,
-    sessions: u64,
+    pub(crate) sessions: BTreeMap<String, Session>,
+    /// Default session handle when a call omits `session`.
+    pub(crate) active: Option<String>,
+    /// Temporary override set by `Server::call` when a call passes `session`.
+    target: Option<String>,
+    sessions_created: u64,
     handles: u64,
     pub(crate) recording: Option<Vec<Value>>,
 }
@@ -99,16 +167,18 @@ impl Server {
     pub fn new(opener: Box<dyn Opener>) -> Self {
         Self {
             opener,
-            session: None,
-            sessions: 0,
+            sessions: BTreeMap::new(),
+            active: None,
+            target: None,
+            sessions_created: 0,
             handles: 0,
             recording: None,
         }
     }
 
     pub(crate) fn next_session(&mut self) -> String {
-        self.sessions += 1;
-        format!("session-{}", self.sessions)
+        self.sessions_created += 1;
+        format!("session-{}", self.sessions_created)
     }
 
     /// Handles count up for the life of the server, so a stale one never
@@ -118,10 +188,41 @@ impl Server {
         format!("{prefix}-{}", self.handles)
     }
 
-    pub(crate) fn session(&mut self) -> Result<&mut Session> {
-        self.session
-            .as_mut()
+    /// Resolve a session handle or alias to its canonical handle.
+    pub(crate) fn resolve_session(&self, spec: &str) -> Result<String> {
+        if self.sessions.contains_key(spec) {
+            return Ok(spec.to_owned());
+        }
+        if let Some((handle, _)) = self
+            .sessions
+            .iter()
+            .find(|(_, s)| s.name.as_deref() == Some(spec))
+        {
+            return Ok(handle.clone());
+        }
+        Err(ToolError(format!(
+            "The session `{spec}` is not open. Handles are never reused."
+        )))
+    }
+
+    pub(crate) fn session_mut(&mut self, handle: &str) -> Result<&mut Session> {
+        self.sessions.get_mut(handle).ok_or_else(|| {
+            ToolError(format!(
+                "The session `{handle}` is not open. Handles are never reused."
+            ))
+        })
+    }
+
+    pub(crate) fn target_handle(&self) -> Result<String> {
+        self.target
+            .clone()
+            .or_else(|| self.active.clone())
             .ok_or_else(|| ToolError::new("No game is open. Call session.load_rom first."))
+    }
+
+    pub(crate) fn session(&mut self) -> Result<&mut Session> {
+        let handle = self.target_handle()?;
+        self.session_mut(&handle)
     }
 
     pub(crate) fn find(name: &str) -> Result<&'static Tool> {
@@ -138,21 +239,30 @@ impl Server {
     /// Check the arguments, run the tool and record a call that worked.
     pub(crate) fn call(&mut self, tool: &Tool, given: &Map<String, Value>) -> Result<Output> {
         let args = Args::check(tool.name, tool.params, given)?;
-        if let Some(handle) = args.text("session")
-            && self.session.as_ref().map(|open| open.handle.as_str()) != Some(handle)
-        {
-            return Err(ToolError(format!(
-                "The session `{handle}` is not open. Handles are never reused."
-            )));
+        let previous_target = self.target.take();
+        if let Some(spec) = args.text("session") {
+            match self.resolve_session(spec) {
+                Ok(handle) => self.target = Some(handle),
+                Err(error) => {
+                    self.target = previous_target;
+                    return Err(error);
+                }
+            }
         }
-        let output = (tool.run)(self, &args)?;
+        let result = (tool.run)(self, &args);
+        self.target = previous_target;
+        let output = result?;
         // A refused call would stop the replay.
         if !tool.name.starts_with("script.")
             && let Some(steps) = &mut self.recording
         {
-            // The handle belongs to this run, so a replay must not carry it.
+            // Keep a user-chosen alias in multi-session recordings, drop raw handles.
             let mut arguments = given.clone();
-            arguments.remove("session");
+            if let Some(Value::String(spec)) = arguments.get("session")
+                && spec.starts_with("session-")
+            {
+                arguments.remove("session");
+            }
             steps.push(json!({"tool": tool.name, "arguments": arguments}));
         }
         Ok(output)

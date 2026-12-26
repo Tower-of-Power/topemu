@@ -6,6 +6,7 @@ with TopEmu, without reading TopEmu's source.
 | Skill | Use it to |
 | --- | --- |
 | [topemu-run](topemu-run/SKILL.md) | Run a game without a window, step frames, press buttons, read registers and memory, take pictures, write a repeatable test script |
+| [topemu-compare](topemu-compare/SKILL.md) | Hold two games open side by side across consoles, step in sync, diff frames/filmstrips and compare audio/WAVs |
 | [topemu-debug](topemu-debug/SKILL.md) | Find what wrote an address, stop on code or data, read the instructions that led to a bug |
 | [topemu-disassembly](topemu-disassembly/SKILL.md) | Separate code from data by running the game, and export the result |
 

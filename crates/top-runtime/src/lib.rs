@@ -742,6 +742,9 @@ enum Message {
     Shutdown(mpsc::Sender<()>),
 }
 
+/// Callback observing canonical stereo PCM batches emitted by a session.
+pub type PcmTap = Arc<dyn Fn(top_host_api::Ratio, &[StereoFrame]) + Send + Sync>;
+
 /// What a runtime attaches besides its session. The default polls no
 /// controls, plays into a 48 kHz [`NullAudioDevice`] and uses the default
 /// bands of [`AudioConfig`].
@@ -750,6 +753,9 @@ pub struct RuntimeOptions {
     pub input: Option<input::Input>,
     /// Started on the core thread. It must not wait for a playback callback.
     pub audio_device: Box<dyn AudioDevice + Send>,
+    /// Optional non-blocking observer for each canonical PCM batch produced by
+    /// the core before host resampling.
+    pub pcm_tap: Option<PcmTap>,
     pub audio: AudioConfig,
     pub playback: PlaybackConfig,
     /// Mega Net gateway URL or TCP address from the configuration. The
@@ -776,6 +782,7 @@ impl Default for RuntimeOptions {
         Self {
             input: None,
             audio_device: Box::new(NullAudioDevice::default()),
+            pcm_tap: None,
             audio: AudioConfig::default(),
             playback: PlaybackConfig::default(),
             meganet_server: None,
@@ -1161,6 +1168,7 @@ impl Runtime {
         let RuntimeOptions {
             input,
             audio_device,
+            pcm_tap,
             audio,
             playback,
             meganet_server,
@@ -1210,8 +1218,7 @@ impl Runtime {
                     (save_path, auxiliary),
                     create,
                     endpoints,
-                    audio_device,
-                    audio,
+                    (audio_device, audio, pcm_tap),
                     &starting,
                 )
             })?;

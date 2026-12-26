@@ -1185,7 +1185,7 @@ impl PcmQueue {
         self.frames.truncate(frames);
     }
 
-    fn batches(&self) -> impl Iterator<Item = (Ratio, &[StereoFrame])> {
+    pub(crate) fn batches(&self) -> impl Iterator<Item = (Ratio, &[StereoFrame])> {
         let ends = self
             .batches
             .iter()

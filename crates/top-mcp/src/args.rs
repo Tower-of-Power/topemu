@@ -52,7 +52,7 @@ impl Param {
 const SESSION: Param = Param::new(
     "session",
     Kind::Text,
-    "Session handle from session.load_rom. Defaults to the open session.",
+    "Session handle or alias from session.load_rom. Defaults to the active session.",
 );
 
 pub(crate) fn schema(params: &[Param]) -> Value {

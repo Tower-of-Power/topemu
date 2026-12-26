@@ -17,7 +17,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         157 => "Bandai Datach Joint ROM System",
         168 => "RacerMate Challenge II",
         188 => "Bandai Karaoke Studio",
-        253 => "Waixing VRC4 clone",
         547 => "Konami QTa adapter",
         555 => "Nintendo Campus Challenge 1991",
         558 => "Yancheng YC-03-09",
