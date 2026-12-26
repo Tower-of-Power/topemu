@@ -487,7 +487,7 @@ fn event_loop(
                 && !app.lynx_link.running()
                 && !app.gba_link.running()
                 && app.pad_drives_ui()
-                && app.sc_capture() != Some(true),
+                && !app.typing_active(),
         );
         // The quick menu opening or closing returns every pad to neutral
         // (ADR-0024 §5.1).
@@ -496,8 +496,7 @@ fn event_loop(
             previous_overlay = overlay;
             platform.set_pad_overlay(overlay);
         }
-        platform.set_md_keyboard(app.md_keyboard());
-        platform.set_sc_capture(app.sc_capture() == Some(true));
+        platform.set_typing(app.typing_target());
         platform.set_mouse_enabled(
             window,
             app.relative_mouse() && !captures_keys && window.has_input_focus(),
@@ -559,10 +558,10 @@ fn event_loop(
             }
             redraw_state.request_immediate();
         }
-        if batch.sc_capture_exited {
-            app.set_sc_capture(false);
+        if batch.typing_exited {
+            app.set_typing(None);
             if !captures_keys {
-                app.shell.show_sc_input_menu();
+                app.shell.show_typing_menu();
             }
             redraw_state.request_immediate();
         }
@@ -753,7 +752,9 @@ struct Running {
     /// The controllers in the jacks of a running Atari 5200, fixed at start.
     a5200: Option<a5200::A5200Running>,
     ngcd: bool,
-    sc_capture: bool,
+    /// The one keyboard device currently receiving the host keyboard in typing
+    /// mode (ADR-0067 §4.2, H5).
+    typing: Option<top_host_api::DevicePath>,
     locator: top_content::Locator,
     cd: Option<disc::Mounted>,
     mdplus: Option<mdplus::Mounted>,
@@ -2115,8 +2116,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::MouseCapture(captured) => {
                 self.mouse_capture_request = Some(captured);
             }
-            ShellCommand::ScKeyboardCapture(enabled) => {
-                self.set_sc_capture(enabled);
+            ShellCommand::SetTyping(path) => {
+                self.set_typing(path);
             }
             ShellCommand::OpenAchievements => {
                 self.achievements.drawer.open = !self.achievements.drawer.open;

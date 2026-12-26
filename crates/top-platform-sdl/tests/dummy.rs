@@ -650,10 +650,24 @@ mod desktop {
         platform: &mut SdlPlatform<Recording>,
         bridge: &mut UiBridge,
     ) {
+        use top_host_api::DevicePath;
+        use top_runtime::input::{ProfileBindings, TypingKeys, TypingTarget};
+        use top_ui::shell::{TypingDevice, TypingState};
+
         let mut shell = top_ui::shell::Shell::default();
-        shell.set_sc_capture(Some(true));
-        platform.set_sc_capture(true);
-        let mut provider = platform.input_provider();
+        shell.set_typing(TypingState {
+            devices: vec![TypingDevice {
+                path: DevicePath::CONSOLE,
+                label: "SC-3000 keyboard".into(),
+                plain_escape: true,
+            }],
+            active: Some(DevicePath::CONSOLE),
+        });
+        platform.set_typing(Some(TypingTarget {
+            path: DevicePath::CONSOLE,
+            keys: TypingKeys::for_sc_keyboard(&ProfileBindings::default()),
+        }));
+        let provider = platform.input_provider();
         let key = Control::Key(4);
         let push_a = || push_key(events, window.id(), Keycode::A, Scancode::A, Mod::NOMOD);
         let ui_input = |time| UiInput {
@@ -666,8 +680,8 @@ mod desktop {
         push_a();
         let batch = platform.pump(window, bridge, None, shell.owns_input(bridge));
         assert!(batch.ui.is_empty() && batch.pressed.is_empty());
-        assert!(provider.poll_with_sc_capture(0, &mut |_| {}));
-        assert!(provider.is_pressed(key));
+        assert_eq!(provider.typing_target(), Some(DevicePath::CONSOLE));
+        assert!(provider.is_typing_pressed(key));
 
         let mut text = String::new();
         bridge
@@ -700,8 +714,8 @@ mod desktop {
             UiEvent::Preedit { .. },
             UiEvent::Commit(commit),
         ] if commit == "a"));
-        assert!(!provider.poll_with_sc_capture(1, &mut |_| {}));
-        assert!(!provider.is_pressed(key));
+        assert_eq!(provider.typing_target(), None);
+        assert!(!provider.is_typing_pressed(key));
         bridge
             .run(ui_input(2.), batch.ui, |ui| {
                 ui.text_edit_singleline(&mut text);
@@ -720,14 +734,14 @@ mod desktop {
         assert!(!shell.owns_input(bridge));
         let batch = platform.pump(window, bridge, None, shell.owns_input(bridge));
         assert!(batch.ui.is_empty() && batch.pressed.is_empty());
-        assert!(provider.poll_with_sc_capture(2, &mut |_| {}));
-        assert!(!provider.is_pressed(key));
+        assert_eq!(provider.typing_target(), Some(DevicePath::CONSOLE));
+        assert!(!provider.is_typing_pressed(key));
         push_a();
         let batch = platform.pump(window, bridge, None, shell.owns_input(bridge));
         assert!(batch.ui.is_empty() && batch.pressed.is_empty());
-        assert!(provider.poll_with_sc_capture(3, &mut |_| {}));
-        assert!(provider.is_pressed(key));
-        platform.set_sc_capture(false);
+        assert_eq!(provider.typing_target(), Some(DevicePath::CONSOLE));
+        assert!(provider.is_typing_pressed(key));
+        platform.set_typing(None);
     }
 
     fn ui_round_trip(

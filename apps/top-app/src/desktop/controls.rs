@@ -338,48 +338,209 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.console_panel.takes_pad()
     }
 
-    pub(super) fn sc_capture(&self) -> Option<bool> {
-        self.game
-            .as_ref()
-            .filter(|game| {
-                matches!(
-                    game.family,
-                    top_content::Family::Sc3000 | top_content::Family::Odyssey2
-                ) || self.md_keyboard()
-            })
-            .map(|game| game.sc_capture)
+    /// Every keyboard device of the running game that can take typing mode
+    /// (ADR-0067 §4.2 H4), together with its bound host keys and whether
+    /// **Type when the game starts** (H11) is enabled.
+    pub(super) fn typing_devices(
+        &self,
+    ) -> Vec<(top_ui::shell::TypingDevice, input::TypingKeys, bool)> {
+        use top_host_api::DevicePath;
+        use top_ui::shell::TypingDevice;
+
+        let Some(game) = &self.game else {
+            return Vec::new();
+        };
+        let status = game.core.runtime.status();
+        let profiles = crate::desktop::input_profiles::bindings(&self.config.settings, &game.key);
+        let mut out: Vec<(TypingDevice, input::TypingKeys, bool)> = Vec::new();
+
+        // 1. Declared keyboard devices (with at least one non-quick key, H2/H4).
+        if let Some(runtime) = top_runtime::family::of(game.family) {
+            let ports = runtime.ports();
+            let plugged: Vec<_> = ports
+                .iter()
+                .filter_map(|port| {
+                    let chosen = status
+                        .ports
+                        .device(port.path)
+                        .and_then(|id| port.devices.iter().find(|dev| dev.id == id))
+                        .or_else(|| port.devices.first())?;
+                    Some((port.path, chosen))
+                })
+                .collect();
+            for &(path, device) in &plugged {
+                let Some(keys) = device.keys else {
+                    continue;
+                };
+                if !input::has_non_quick_keys(keys) {
+                    continue;
+                }
+                let table =
+                    input::TypingKeys::for_declared(&plugged, path, keys, &profiles.declared);
+                let start =
+                    profiles.declared.typing_start(path, keys.key) == input::TypingStart::Start;
+                out.push((
+                    TypingDevice {
+                        path,
+                        label: device.label.into(),
+                        plain_escape: !table.has_escape(),
+                    },
+                    table,
+                    start,
+                ));
+            }
+        }
+
+        // 2. Legacy keyboards (enter the exact same rule via their key tables,
+        //    ADR-0067 §11 step 6; skipped once their family declares keys).
+        Self::push_legacy_typing_devices(game.family, &status, &profiles, &mut out);
+        out
     }
 
-    pub(super) fn set_sc_capture(&mut self, enabled: bool) {
-        if let Some(game) = &mut self.game {
-            game.sc_capture = enabled;
+    fn push_legacy_typing_devices(
+        family: top_content::Family,
+        status: &top_runtime::Status,
+        profiles: &input::ProfileBindings,
+        out: &mut Vec<(top_ui::shell::TypingDevice, input::TypingKeys, bool)>,
+    ) {
+        use top_host_api::DevicePath;
+        use top_ui::shell::TypingDevice;
+
+        let has_path = |list: &[(TypingDevice, input::TypingKeys, bool)], path: DevicePath| {
+            list.iter().any(|(dev, ..)| dev.path == path)
+        };
+        let mut push = |path: DevicePath, label: String, table: input::TypingKeys| {
+            if !has_path(out, path) {
+                out.push((
+                    TypingDevice {
+                        path,
+                        label,
+                        plain_escape: !table.has_escape(),
+                    },
+                    table,
+                    false,
+                ));
+            }
+        };
+        if family == top_content::Family::Sc3000 {
+            push(
+                DevicePath::CONSOLE,
+                "SC-3000 keyboard".into(),
+                input::TypingKeys::for_sc_keyboard(profiles),
+            );
+        }
+        if family == top_content::Family::Odyssey2 {
+            push(
+                DevicePath::CONSOLE,
+                "Odyssey² keyboard".into(),
+                input::TypingKeys::for_odyssey2(profiles),
+            );
+        }
+        if family == top_content::Family::Atari2600
+            && [status.port_one_device, status.port_two_device]
+                .contains(&Some(top_session::A2600_COMPUMATE))
+        {
+            push(
+                DevicePath::CONSOLE,
+                "CompuMate keyboard".into(),
+                input::TypingKeys::for_compumate(),
+            );
+        }
+        if family == top_content::Family::Atari8Bit && status.a8_keyboard == Some(true) {
+            push(
+                DevicePath::CONSOLE,
+                "XEGS keyboard".into(),
+                input::TypingKeys::for_a8_keyboard(),
+            );
+        }
+        if matches!(
+            family,
+            top_content::Family::MegaDrive | top_content::Family::S32x
+        ) {
+            let attached: Vec<_> = [status.port_one_device, status.port_two_device]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(port, device)| {
+                    let profile = match device? {
+                        top_session::MD_SATURN_KEYBOARD => input::Profile::SaturnKeyboard,
+                        top_session::MD_PS2_LOW | top_session::MD_PS2_HIGH => {
+                            input::Profile::Ps2Keyboard
+                        }
+                        top_session::MD_XBAND_KEYBOARD => input::Profile::XbandKeyboard,
+                        _ => return None,
+                    };
+                    Some((port, profile))
+                })
+                .collect();
+            let both = attached.len() > 1;
+            for (port, profile) in attached {
+                let path = DevicePath::port(u8::try_from(port).unwrap_or(0));
+                let table = input::TypingKeys::for_md_keyboard(port, profile, profiles);
+                let name = match profile {
+                    input::Profile::SaturnKeyboard => "Saturn keyboard",
+                    input::Profile::Ps2Keyboard => "PS/2 keyboard",
+                    _ => "XBAND keyboard",
+                };
+                let label = if both {
+                    format!("Port {} · {name}", port + 1)
+                } else {
+                    name.into()
+                };
+                push(path, label, table);
+            }
+        }
+        if family == top_content::Family::Snes
+            && status.port_two_device == Some(top_session::SNES_XBAND_KEYBOARD)
+        {
+            push(
+                DevicePath::port(1),
+                "XBAND keyboard".into(),
+                input::TypingKeys::for_md_keyboard(1, input::Profile::XbandKeyboard, profiles),
+            );
         }
     }
 
-    /// Whether a keyboard device is plugged in: a Mega Drive keyboard, an SNES
-    /// XBAND keyboard, or the Atari 2600 `CompuMate`, which the player captures
-    /// to type on.
-    pub(super) fn md_keyboard(&self) -> bool {
-        self.game.as_ref().is_some_and(|game| {
-            let status = game.core.runtime.status();
-            if game.family == top_content::Family::Atari2600 {
-                return [status.port_one_device, status.port_two_device]
-                    .contains(&Some(top_session::A2600_COMPUMATE));
-            }
-            if game.family == top_content::Family::Snes {
-                return status.port_two_device == Some(top_session::SNES_XBAND_KEYBOARD);
-            }
-            if game.family == top_content::Family::Atari8Bit {
-                return status.a8_keyboard == Some(true);
-            }
-            matches!(
-                game.family,
-                top_content::Family::MegaDrive | top_content::Family::S32x
-            ) && [status.port_one_device, status.port_two_device]
-                .into_iter()
-                .flatten()
-                .any(top_session::md_keyboard_device)
-        })
+    /// The active typing target for the platform layer, or `None` if typing
+    /// mode is off or its device was unplugged (H9).
+    pub(super) fn typing_target(&self) -> Option<input::TypingTarget> {
+        let active = self.game.as_ref()?.typing?;
+        self.typing_devices()
+            .into_iter()
+            .find(|(dev, ..)| dev.path == active)
+            .map(|(dev, keys, _)| input::TypingTarget {
+                path: dev.path,
+                keys,
+            })
+    }
+
+    pub(super) fn typing_active(&self) -> bool {
+        self.typing_target().is_some()
+    }
+
+    /// Shell-facing typing state (available devices and active path).
+    pub(super) fn typing_state(&self) -> top_ui::shell::TypingState {
+        let devices: Vec<_> = self
+            .typing_devices()
+            .into_iter()
+            .map(|(dev, ..)| dev)
+            .collect();
+        let active = self
+            .game
+            .as_ref()
+            .and_then(|game| game.typing)
+            .filter(|path| devices.iter().any(|dev| dev.path == *path));
+        top_ui::shell::TypingState { devices, active }
+    }
+
+    pub(super) fn set_typing(&mut self, target: Option<top_host_api::DevicePath>) {
+        let valid = target.filter(|path| {
+            self.typing_devices()
+                .iter()
+                .any(|(dev, ..)| dev.path == *path)
+        });
+        if let Some(game) = &mut self.game {
+            game.typing = valid;
+        }
     }
 
     /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Master

@@ -600,6 +600,16 @@ shell-capture-mouse-capture-hint = Ctrl+Shift+M でマウスを取り込む
 shell-capture-keyboard-captured = キーボード取り込み中
 # Context: Hint above the Keyboard captured chip. Ctrl+Alt+Esc is a key name and stays as it is. Room: one line.
 shell-capture-keyboard-release-hint = Ctrl+Alt+Esc でキーボードを解放
+shell-hotkey-type-in-game = ゲーム内で入力
+shell-menu-type-in-game = ゲーム内で入力
+shell-menu-type-in-game-device = ゲーム内で入力 — { $device }
+shell-menu-stop-typing = 入力を終了 ({ $keys })
+shell-menu-stop-typing-plain = ゲーム内入力を終了
+shell-menu-stop-typing-device = 入力を終了 — { $device }
+shell-menu-stop-typing-device-keys = 入力を終了 — { $device } ({ $keys })
+shell-typing-active = 入力中: { $device }
+shell-typing-release-hint = { $keys } またはキーボードメニューで入力終了
+shell-typing-keys-escape = Esc または { $chord }
 
 ## Disc menu and Achievements item (UX-B1).
 

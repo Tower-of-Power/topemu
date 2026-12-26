@@ -605,6 +605,16 @@ shell-capture-mouse-capture-hint = Ctrl+Shift+M captura o mouse
 shell-capture-keyboard-captured = Teclado capturado
 # Context: Hint above the Keyboard captured chip. Ctrl+Alt+Esc is a key name and stays as it is. Room: one line.
 shell-capture-keyboard-release-hint = Ctrl+Alt+Esc libera o teclado
+shell-hotkey-type-in-game = Digitar no jogo
+shell-menu-type-in-game = Digitar no jogo
+shell-menu-type-in-game-device = Digitar no jogo — { $device }
+shell-menu-stop-typing = Parar de digitar ({ $keys })
+shell-menu-stop-typing-plain = Parar de digitar no jogo
+shell-menu-stop-typing-device = Parar de digitar — { $device }
+shell-menu-stop-typing-device-keys = Parar de digitar — { $device } ({ $keys })
+shell-typing-active = Digitando: { $device }
+shell-typing-release-hint = { $keys } ou menu Teclado encerra a digitação
+shell-typing-keys-escape = Esc ou { $chord }
 
 ## Disc menu and Achievements item (UX-B1).
 

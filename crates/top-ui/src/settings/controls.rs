@@ -83,6 +83,9 @@ pub struct KeySection {
     pub rows: Vec<BindingRow>,
     /// Row index in `BindingTarget { port, row }` where `rows[0]` begins.
     pub row_offset: usize,
+    /// When the device has non-quick keys (ADR-0067 §4.2 H11), whether typing
+    /// mode starts automatically when the game starts. `None` for pure keypads.
+    pub typing_start: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -145,6 +148,9 @@ pub enum BindingEdit {
     ResolveConflict(ConflictChoice),
     /// An edit of the row at this index of [`ControlsPage::vibration`].
     Vibration(usize, VibrationEdit),
+    /// Toggle **Type when the game starts** (ADR-0067 §4.2 H11) for the keyed
+    /// device at `port`.
+    SetTypingStart { port: usize, start: bool },
 }
 
 /// The note while a row waits for its key or controller button.
@@ -655,6 +661,17 @@ impl State {
             if has_controls {
                 ui.add_space(space::SM);
                 ui.label(text::label(keypad::title(section.device)));
+            }
+            if let Some(mut start) = section.typing_start {
+                let toggle = ui.checkbox(&mut start, top_i18n::t!("controls-type-on-start"));
+                focus_ring(ui, &toggle);
+                if toggle.changed() {
+                    edits.push(SettingsEdit::Binding(BindingEdit::SetTypingStart {
+                        port: section.port,
+                        start,
+                    }));
+                }
+                ui.add_space(space::XS);
             }
             self.key_panel(ui, port_title, section);
             ui.add_space(space::XS);

@@ -53,6 +53,10 @@ pub enum QuickMenuItem {
     Rewind,
     Reset,
     Keypad,
+    /// Give or take back the host keyboard (ADR-0067 §4.2, H4).
+    TypeInGame,
+    /// Second keyboard device when two are attached (H4).
+    TypeInGameSecond,
     /// The switches and knobs of the console.
     Console,
     Controls,
@@ -62,13 +66,15 @@ pub enum QuickMenuItem {
 
 impl QuickMenuItem {
     /// Every item, in the order the menu lists them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Resume,
         Self::SaveState,
         Self::LoadState,
         Self::Rewind,
         Self::Reset,
         Self::Keypad,
+        Self::TypeInGame,
+        Self::TypeInGameSecond,
         Self::Console,
         Self::Controls,
         Self::Settings,
@@ -85,6 +91,7 @@ impl QuickMenuItem {
             Self::Rewind => "shell-menu-rewind",
             Self::Reset => "shell-quick-menu-reset",
             Self::Keypad => "shell-menu-keypad",
+            Self::TypeInGame | Self::TypeInGameSecond => "shell-menu-type-in-game",
             Self::Console => "shell-menu-console-panel",
             Self::Controls => "shell-menu-controls",
             Self::Settings => "shell-quick-menu-settings",
@@ -101,7 +108,10 @@ impl QuickMenuItem {
     /// Listed only for a machine that has it.
     #[must_use]
     pub const fn optional(self) -> bool {
-        matches!(self, Self::Keypad | Self::Console)
+        matches!(
+            self,
+            Self::Keypad | Self::TypeInGame | Self::TypeInGameSecond | Self::Console
+        )
     }
 
     const fn index(self) -> usize {
@@ -112,10 +122,12 @@ impl QuickMenuItem {
             Self::Rewind => 3,
             Self::Reset => 4,
             Self::Keypad => 5,
-            Self::Console => 6,
-            Self::Controls => 7,
-            Self::Settings => 8,
-            Self::BackToLibrary => 9,
+            Self::TypeInGame => 6,
+            Self::TypeInGameSecond => 7,
+            Self::Console => 8,
+            Self::Controls => 9,
+            Self::Settings => 10,
+            Self::BackToLibrary => 11,
         }
     }
 }
@@ -147,6 +159,8 @@ pub struct QuickMenu {
     open: bool,
     /// The keypad item opens the on-screen keyboard instead.
     screen_keyboard: bool,
+    /// Labels for up to two typing-mode entries (H4).
+    typing_labels: [Option<String>; 2],
 }
 
 /// One pass's navigation, from the keyboard and the controller.
@@ -162,6 +176,11 @@ impl QuickMenu {
     /// Name the keypad item for a console that has a keyboard there.
     pub fn set_screen_keyboard(&mut self, screen_keyboard: bool) {
         self.screen_keyboard = screen_keyboard;
+    }
+
+    /// Set the display labels for the typing-mode quick menu entries.
+    pub fn set_typing_labels(&mut self, labels: [Option<String>; 2]) {
+        self.typing_labels = labels;
     }
 
     /// The menu was put away: the next opening starts on Resume.
@@ -245,6 +264,14 @@ impl QuickMenu {
                 let selected = index == self.selected;
                 let label = if item == QuickMenuItem::Keypad && self.screen_keyboard {
                     t!("a8-console-screen-keyboard")
+                } else if item == QuickMenuItem::TypeInGame
+                    && let Some(label) = &self.typing_labels[0]
+                {
+                    label.clone()
+                } else if item == QuickMenuItem::TypeInGameSecond
+                    && let Some(label) = &self.typing_labels[1]
+                {
+                    label.clone()
                 } else {
                     item.label()
                 };
@@ -405,7 +432,10 @@ mod tests {
             assert_eq!(item.index(), position, "{item:?}");
         }
         assert_eq!(QuickMenuItem::ALL[0], QuickMenuItem::Resume);
-        assert_eq!(QuickMenuItem::ALL[9], QuickMenuItem::BackToLibrary);
+        assert_eq!(
+            *QuickMenuItem::ALL.last().unwrap(),
+            QuickMenuItem::BackToLibrary
+        );
     }
 
     #[test]
@@ -414,17 +444,19 @@ mod tests {
         let mut enabled = [true; QuickMenuItem::ALL.len()];
         enabled[QuickMenuItem::SaveState.index()] = false;
         enabled[QuickMenuItem::LoadState.index()] = false;
+        enabled[QuickMenuItem::TypeInGame.index()] = false;
+        enabled[QuickMenuItem::TypeInGameSecond.index()] = false;
         menu.step(enabled, false);
         assert_eq!(menu.selected(), QuickMenuItem::Resume);
         enabled[QuickMenuItem::Keypad.index()] = false;
         menu.step(enabled, true);
         assert_eq!(menu.selected(), QuickMenuItem::Rewind);
-        for _ in 0..10 {
+        for _ in 0..12 {
             menu.step(enabled, true);
         }
         assert_eq!(menu.selected(), QuickMenuItem::BackToLibrary);
         enabled[QuickMenuItem::Resume.index()] = true;
-        for _ in 0..10 {
+        for _ in 0..12 {
             menu.step(enabled, false);
         }
         assert_eq!(menu.selected(), QuickMenuItem::Resume);

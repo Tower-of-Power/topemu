@@ -686,6 +686,7 @@ controls-column-from = Quelle
 controls-row-name = { $action } an { $port }
 # Context: Controls tab, accessible name of a cap on a device's clickable key panel. $key is the key legend, $port the port's name in lower case. Read by screen readers only.
 controls-key-cap = Taste { $key } an { $port }
+controls-type-on-start = Beim Spielstart tippen
 # Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
 controls-binding-none = Keine
 # Context: Controls tab, a binding row's accessible description. $keyboard and $controller are bindings or "None". Read by screen readers only.

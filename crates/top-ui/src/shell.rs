@@ -496,7 +496,9 @@ pub enum ShellCommand {
     OpenLibretroSettings,
     /// Open the `RetroAchievements` drawer.
     OpenAchievements,
-    ScKeyboardCapture(bool),
+    /// Give the host keyboard to one guest keyboard device, or take it back
+    /// (`None`) (ADR-0067 §4.2, H4–H5).
+    SetTyping(Option<top_host_api::DevicePath>),
     MouseCapture(bool),
     OpenBios,
     SetIntegrityMode(bool),
@@ -556,11 +558,6 @@ pub enum ShellCommand {
     /// desktop (UX-D5). The host restores the window's earlier fullscreen
     /// state and keeps the selection and any running session.
     SwitchToDesktop,
-}
-
-fn is_function_key(key: egui::Key) -> bool {
-    use egui::Key;
-    (Key::F1..=Key::F24).contains(&key)
 }
 
 fn library_command(command: GameListCommand) -> ShellCommand {
@@ -659,6 +656,9 @@ pub enum Hotkey {
     /// Run one frame of that screen alone while paused (no default key).
     CompareAdvanceOne,
     CompareAdvanceTwo,
+    /// Give or take back the host keyboard for a guest keyboard (no default key,
+    /// ADR-0067 §4.2 H4).
+    TypeInGame,
 }
 
 /// Shortcuts that toggle fullscreen besides the [`Hotkey::Fullscreen`]
@@ -687,7 +687,7 @@ pub fn fullscreen_aliases() -> Vec<KeyboardShortcut> {
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -722,6 +722,7 @@ impl Hotkey {
         Self::CompareHoldTwo,
         Self::CompareAdvanceOne,
         Self::CompareAdvanceTwo,
+        Self::TypeInGame,
     ];
 
     /// A stable name for the config file.
@@ -747,6 +748,7 @@ impl Hotkey {
             Self::CompareHoldTwo => "compare_hold_2",
             Self::CompareAdvanceOne => "compare_advance_1",
             Self::CompareAdvanceTwo => "compare_advance_2",
+            Self::TypeInGame => "type_in_game",
             Self::VolumeDown => "volume_down",
             Self::Reset => "reset",
             Self::TogglePause => "toggle_pause",
@@ -790,6 +792,7 @@ impl Hotkey {
             Self::CompareHoldTwo => "shell-hotkey-compare-hold-two",
             Self::CompareAdvanceOne => "shell-hotkey-compare-advance-one",
             Self::CompareAdvanceTwo => "shell-hotkey-compare-advance-two",
+            Self::TypeInGame => "shell-hotkey-type-in-game",
             Self::VolumeDown => "shell-hotkey-volume-down",
             Self::Reset => "shell-hotkey-reset",
             Self::TogglePause => "shell-hotkey-toggle-pause",
@@ -832,6 +835,7 @@ impl Hotkey {
             Self::CompareHoldTwo => "Compare: screen 2 waits",
             Self::CompareAdvanceOne => "Compare: advance screen 1",
             Self::CompareAdvanceTwo => "Compare: advance screen 2",
+            Self::TypeInGame => "Type in the game",
             Self::VolumeDown => "Volume down",
             Self::Reset => "Reset",
             Self::TogglePause => "Pause / Resume",
@@ -1004,7 +1008,8 @@ impl Default for Hotkeys {
                 | Hotkey::CompareHoldOne
                 | Hotkey::CompareHoldTwo
                 | Hotkey::CompareAdvanceOne
-                | Hotkey::CompareAdvanceTwo => return None,
+                | Hotkey::CompareAdvanceTwo
+                | Hotkey::TypeInGame => return None,
             };
             Some(KeyboardShortcut::new(egui::Modifiers::NONE, key))
         }))
@@ -1084,6 +1089,45 @@ impl Hotkeys {
 /// View state for one shell. Only library data, focus and UI choices live here.
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent shell actions and host capture modes.
+/// One keyboard device that can take the host keyboard in typing mode
+/// (ADR-0067 §4.2, H4–H10).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypingDevice {
+    pub path: top_host_api::DevicePath,
+    /// Short name for menus, palette and the status line.
+    pub label: String,
+    /// Plain Escape leaves typing mode because Escape is not bound to the device.
+    pub plain_escape: bool,
+}
+
+/// Typing-mode state of the running game (ADR-0067 §4.2).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TypingState {
+    /// Keyboard devices with at least one non-quick key (H2, H4).
+    pub devices: Vec<TypingDevice>,
+    /// The one device currently receiving the host keyboard (H5).
+    pub active: Option<top_host_api::DevicePath>,
+}
+
+/// The platform-specific release chord shown in hints (ADR-0067 §4.2 H8).
+#[must_use]
+pub const fn typing_chord() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Control+Option+Esc"
+    } else {
+        "Ctrl+Alt+Esc"
+    }
+}
+
+fn typing_leave_keys(plain_escape: bool) -> String {
+    let chord = typing_chord();
+    if plain_escape {
+        t!("shell-typing-keys-escape", chord = chord)
+    } else {
+        chord.into()
+    }
+}
+
 pub struct Shell {
     pub library: GameList,
     /// The living room's own state: its focus, screens and textures
@@ -1099,14 +1143,11 @@ pub struct Shell {
     game_only: bool,
     fullscreen_overlay_bottom: Option<f32>,
     fullscreen_cursor_until: Option<f64>,
-    sc_capture: Option<bool>,
-    /// The keyboard to capture is a console's own, not the SC-3000's.
-    console_keyboard: bool,
-    md_keyboard: bool,
+    typing: TypingState,
     memory_windows: Option<bool>,
     mouse_capture: Option<bool>,
     mouse_hint_started: Option<f64>,
-    open_sc_input_menu: bool,
+    open_typing_menu: bool,
     guest: Option<GuestNotes>,
     launching: Option<Launching>,
     compare: Option<CompareModel>,
@@ -1152,10 +1193,6 @@ impl Shell {
         self.launching.as_ref()
     }
 
-    pub fn set_md_keyboard(&mut self, enabled: bool) {
-        self.md_keyboard = enabled;
-    }
-
     /// Report whether a Memory window is open. None means this session has no viewer.
     pub fn set_memory_windows(&mut self, open: Option<bool>) {
         self.memory_windows = open;
@@ -1173,20 +1210,18 @@ impl Shell {
         self.mouse_capture == Some(true)
     }
 
-    /// Name the capture menu after no particular computer.
-    pub fn set_console_keyboard(&mut self, on: bool) {
-        self.console_keyboard = on;
-    }
-
-    pub fn set_sc_capture(&mut self, capture: Option<bool>) {
-        self.sc_capture = capture;
-        if capture.is_none() {
-            self.open_sc_input_menu = false;
+    /// Update the available keyboard devices and active typing target (ADR-0067 §4.2).
+    pub fn set_typing(&mut self, typing: TypingState) {
+        if typing.devices.is_empty() {
+            self.open_typing_menu = false;
         }
+        self.typing = typing;
     }
 
-    pub fn show_sc_input_menu(&mut self) {
-        self.open_sc_input_menu = true;
+    pub fn show_typing_menu(&mut self) {
+        if !self.typing.devices.is_empty() {
+            self.open_typing_menu = true;
+        }
     }
 
     /// Drop managed slot textures after the host has reset the painter.
@@ -1707,10 +1742,10 @@ impl Shell {
         let guide = crate::pad::pad_actions(ui.ctx()).iter().any(|event| {
             event.pressed && !event.repeat && event.action == crate::pad::PadAction::QuickMenu
         });
-        // The emulated computer's keyboard types Escape into the guest;
-        // Guide stays the way out there.
-        let guest_keyboard = self.md_keyboard && self.sc_capture == Some(true);
-        let escape = !guest_keyboard
+        // While typing mode is active, Escape belongs to the typing rule
+        // (leaving typing mode or reaching the guest); Guide always opens the
+        // quick menu (ADR-0067 §4.2 H7–H8).
+        let escape = self.typing.active.is_none()
             && ui.input(|input| {
                 input.focused
                     && input.events.iter().any(|event| {
@@ -1779,8 +1814,35 @@ impl Shell {
             QuickMenuItem::Rewind => rewind,
             QuickMenuItem::Reset => Hotkey::Reset.enabled(model, self.slot),
             QuickMenuItem::Keypad => model.status.keypad,
+            QuickMenuItem::TypeInGame => !self.typing.devices.is_empty(),
+            QuickMenuItem::TypeInGameSecond => self.typing.devices.len() > 1,
             QuickMenuItem::Console => model.status.console_panel,
         });
+        let multiple = self.typing.devices.len() > 1;
+        let typing_label = |index: usize| {
+            self.typing.devices.get(index).map(|device| {
+                let active = self.typing.active == Some(device.path);
+                if active {
+                    if multiple {
+                        t!(
+                            "shell-menu-stop-typing-device",
+                            device = device.label.as_str()
+                        )
+                    } else {
+                        t!("shell-menu-stop-typing-plain")
+                    }
+                } else if multiple {
+                    t!(
+                        "shell-menu-type-in-game-device",
+                        device = device.label.as_str()
+                    )
+                } else {
+                    t!("shell-menu-type-in-game")
+                }
+            })
+        };
+        self.quick_menu
+            .set_typing_labels([typing_label(0), typing_label(1)]);
         self.quick_menu
             .set_screen_keyboard(model.status.console().is_some_and(ConsoleReading::is_xegs));
         let Some(choice) = self.quick_menu.show(ui, menu, enabled, !model.host_overlay) else {
@@ -1804,6 +1866,13 @@ impl Shell {
             // The game plays on under the keypad.
             QuickMenuItem::Keypad => {
                 out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenKeypadForPad]);
+            }
+            QuickMenuItem::TypeInGame | QuickMenuItem::TypeInGameSecond => {
+                let index = usize::from(choice.item == QuickMenuItem::TypeInGameSecond);
+                if let Some(device) = self.typing.devices.get(index) {
+                    let next = (self.typing.active != Some(device.path)).then_some(device.path);
+                    out.extend([ShellCommand::CloseQuickMenu, ShellCommand::SetTyping(next)]);
+                }
             }
             QuickMenuItem::Console => {
                 out.extend([
@@ -2209,10 +2278,10 @@ impl Shell {
     ) -> Vec<Hotkey> {
         ui.input_mut(|input| {
             let mut actions = Vec::new();
-            // The emulated keyboard owns every key, but only while its game
-            // is in front.
-            let guest_keyboard = !window_only && self.md_keyboard && self.sc_capture == Some(true);
-            if !input.focused || guest_keyboard {
+            // The single host-keyboard rule in the platform layer already
+            // routes bound guest keys away from the UI; any key reaching here
+            // belongs to the desktop (ADR-0067 §4.2 H6).
+            if !input.focused {
                 return actions;
             }
             input.events.retain(|event| {
@@ -2283,13 +2352,6 @@ impl Shell {
         self.hotkeys.binding(action).is_some_and(|binding| {
             ui.input(|input| {
                 input.focused
-                    && !(self.md_keyboard && self.sc_capture == Some(true))
-                    && (self.sc_capture != Some(true)
-                        || binding.modifiers.command
-                        || binding.modifiers.ctrl
-                        || binding.modifiers.alt
-                        || binding.modifiers.mac_cmd
-                        || is_function_key(binding.logical_key))
                     && input.key_down(binding.logical_key)
                     && input.modifiers.matches_exact(binding.modifiers)
             })
@@ -2352,6 +2414,17 @@ impl Shell {
                 Some(command) => ShellCommand::Compare(command),
                 None => return,
             },
+            Hotkey::TypeInGame => {
+                let Some(first) = self.typing.devices.first() else {
+                    return;
+                };
+                let next = if self.typing.active.is_some() {
+                    None
+                } else {
+                    Some(first.path)
+                };
+                ShellCommand::SetTyping(next)
+            }
             Hotkey::PreviousSlot | Hotkey::NextSlot => {
                 self.slot = self.slot.adjacent(action == Hotkey::NextSlot);
                 self.slot_notice_until = ui.input(|input| input.time) + 2.;
@@ -2842,32 +2915,44 @@ impl Shell {
             });
             menu_title(ui, &menu);
         }
-        if let Some(capture) = self.sc_capture {
-            let title = if self.md_keyboard || self.console_keyboard {
-                if capture {
-                    t!("shell-menu-keyboard-captured")
-                } else {
-                    t!("shell-menu-keyboard-input")
-                }
+        if !self.typing.devices.is_empty() {
+            let active_device = self
+                .typing
+                .active
+                .and_then(|path| self.typing.devices.iter().find(|d| d.path == path));
+            let title = if active_device.is_some() {
+                t!("shell-menu-keyboard-captured")
             } else {
-                t!("shell-menu-sc3000-input")
+                t!("shell-menu-keyboard-input")
             };
+            let multiple = self.typing.devices.len() > 1;
             let menu = bar_menu(ui, &title, |ui| {
-                menu_item(
-                    ui,
-                    &if capture && self.md_keyboard {
-                        t!("shell-menu-release-keyboard-md")
-                    } else if capture {
-                        t!("shell-menu-release-keyboard")
+                for device in &self.typing.devices {
+                    let active = self.typing.active == Some(device.path);
+                    let label = if active {
+                        let keys = typing_leave_keys(device.plain_escape);
+                        if multiple {
+                            t!(
+                                "shell-menu-stop-typing-device-keys",
+                                device = device.label.as_str(),
+                                keys = keys
+                            )
+                        } else {
+                            t!("shell-menu-stop-typing", keys = keys)
+                        }
+                    } else if multiple {
+                        t!(
+                            "shell-menu-type-in-game-device",
+                            device = device.label.as_str()
+                        )
                     } else {
-                        t!("shell-menu-capture-keyboard")
-                    },
-                    true,
-                    ShellCommand::ScKeyboardCapture(!capture),
-                    out,
-                );
+                        t!("shell-menu-type-in-game")
+                    };
+                    let next = (!active).then_some(device.path);
+                    menu_item(ui, &label, true, ShellCommand::SetTyping(next), out);
+                }
             });
-            if std::mem::take(&mut self.open_sc_input_menu) {
+            if std::mem::take(&mut self.open_typing_menu) {
                 egui::Popup::open_id(ui.ctx(), egui::Popup::menu(&menu.response).get_id());
                 ui.ctx().request_repaint();
             }
@@ -3237,7 +3322,10 @@ impl Shell {
     }
 
     fn input_hints(&mut self, ui: &mut Ui, area: egui::Rect) {
-        let keyboard = self.md_keyboard && self.sc_capture == Some(true);
+        let active_typing = self
+            .typing
+            .active
+            .and_then(|path| self.typing.devices.iter().find(|d| d.path == path));
         let now = ui.input(|input| input.time);
         let mouse = self.mouse_capture.filter(|captured| {
             let start = *self.mouse_hint_started.get_or_insert(now);
@@ -3249,7 +3337,7 @@ impl Shell {
                     (self.mouse_hint_started.unwrap() + 4. - now).max(0.),
                 ));
         }
-        if mouse.is_some() || keyboard {
+        if mouse.is_some() || active_typing.is_some() {
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(area.shrink(design::space::LG))
@@ -3275,11 +3363,12 @@ impl Shell {
                             },
                         );
                     }
-                    if keyboard {
+                    if let Some(device) = active_typing {
+                        let keys = typing_leave_keys(device.plain_escape);
                         Self::capture_hint(
                             ui,
-                            &t!("shell-capture-keyboard-captured"),
-                            t!("shell-capture-keyboard-release-hint"),
+                            &t!("shell-typing-active", device = device.label.as_str()),
+                            t!("shell-typing-release-hint", keys = keys),
                             design::Tone::Accent,
                         );
                     }

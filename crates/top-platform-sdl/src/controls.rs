@@ -4,12 +4,13 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use top_host_api::DevicePath;
 use top_runtime::{
     Clock as _, MonotonicClock,
     gba_sensors::{GbaSensorSample, HostMotion},
     input::{
         Button, Control, ControlChange, InputChange, InputProvider, InputStamp, Sticks,
-        TrackballInput, Triggers,
+        TrackballInput, Triggers, TypingTarget,
     },
 };
 
@@ -41,7 +42,7 @@ type Trackball = Arc<Mutex<TrackballState>>;
 struct Levels {
     held: BTreeSet<Control>,
     pad_presses: BTreeSet<Control>,
-    sc_capture: bool,
+    typing: Option<DevicePath>,
     keyboard: Vec<ControlChange>,
     keyboard_held: BTreeSet<Control>,
     keyboard_sent: BTreeSet<Control>,
@@ -97,7 +98,8 @@ pub struct SdlInput {
 type GbaSensors = Arc<Mutex<Option<GbaSensorSample>>>;
 
 impl SdlInput {
-    /// Read one held control from the last completed event pump.
+    /// Read one held control from the last completed event pump (play mode
+    /// and controllers).
     #[must_use]
     pub fn is_pressed(&self, control: Control) -> bool {
         self.shared
@@ -107,20 +109,26 @@ impl SdlInput {
             .contains(&control)
     }
 
-    fn sample_controls(&mut self, pad_taps: bool, change: &mut dyn FnMut(ControlChange)) -> bool {
-        let (next, sc_capture) = {
+    /// Read one held physical key from the typing-mode buffer.
+    #[must_use]
+    pub fn is_typing_pressed(&self, control: Control) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keyboard_held
+            .contains(&control)
+    }
+
+    fn sample_controls(&mut self, change: &mut dyn FnMut(ControlChange)) {
+        let next = {
             let mut levels = self
                 .shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut next = levels.held.clone();
-            if pad_taps {
-                next.append(&mut levels.pad_presses);
-            } else {
-                levels.pad_presses.clear();
-            }
+            next.append(&mut levels.pad_presses);
             self.sampled = Some(levels.stamp);
-            (next, levels.sc_capture)
+            next
         };
         for (changes, pressed) in [
             (self.previous.difference(&next), false),
@@ -131,7 +139,6 @@ impl SdlInput {
             }
         }
         self.previous = next;
-        sc_capture
     }
 }
 
@@ -301,20 +308,28 @@ impl InputProvider for SdlInput {
             .clear_pulses();
     }
     fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
-        self.sample_controls(true, change);
+        self.sample_controls(change);
     }
 
-    fn poll_with_sc_capture(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
-        self.sample_controls(false, change)
+    fn typing_target(&self) -> Option<DevicePath> {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .typing
     }
 
-    fn release_sc_capture(&self) {
+    fn release_typing(&self) {
         let mut levels = self
             .shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if levels.sc_capture {
-            levels.sc_capture = false;
+        if levels.typing.take().is_some() {
+            for control in std::mem::take(&mut levels.keyboard_held) {
+                levels.keyboard.push(ControlChange {
+                    control,
+                    pressed: false,
+                });
+            }
             levels.held.retain(|control| !control.is_key());
             levels.pad_presses.retain(|control| !control.is_key());
         }
@@ -324,19 +339,16 @@ impl InputProvider for SdlInput {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CaptureKey {
     Host,
-    Matrix,
-    Keyboard,
+    Guest,
     Exit,
 }
 
 #[derive(Default)]
-#[allow(clippy::struct_excessive_bools)] // Independent host input states.
 pub(crate) struct Controls {
     slots: Vec<Option<(JoystickId, Gamepad)>>,
     held: BTreeSet<Control>,
     pad_presses: BTreeSet<Control>,
-    sc_capture_requested: bool,
-    md_keyboard: bool,
+    typing: Option<TypingTarget>,
     keyboard_held: BTreeSet<Control>,
     ui_captures_keyboard: bool,
     shared: Shared,
@@ -403,7 +415,11 @@ impl Controls {
         };
         levels.raw_sticks = self.sticks;
         levels.raw_triggers = self.triggers;
-        levels.sc_capture = self.sc_capture();
+        levels.typing = self
+            .typing_active()
+            .then_some(self.typing)
+            .flatten()
+            .map(|t| t.path);
         if levels.suspended {
             self.pad_presses.clear();
         } else {
@@ -411,38 +427,32 @@ impl Controls {
         }
     }
 
-    pub const fn sc_capture(&self) -> bool {
-        self.sc_capture_requested && !self.ui_captures_keyboard
+    pub const fn typing_active(&self) -> bool {
+        self.typing.is_some() && !self.ui_captures_keyboard
     }
 
-    pub fn set_md_keyboard(&mut self, on: bool) {
-        if self.md_keyboard != on {
+    pub fn set_typing(&mut self, target: Option<TypingTarget>) {
+        if self.typing != target {
             self.release_keys();
-            self.md_keyboard = on;
-        }
-    }
-
-    pub fn set_sc_capture(&mut self, on: bool) {
-        if on != self.sc_capture_requested {
-            self.sc_capture_requested = on;
-            self.release_keys();
+            self.typing = target;
         }
     }
 
     pub fn focus_lost(&mut self) -> bool {
-        let captured = self.sc_capture_requested;
-        self.set_sc_capture(false);
+        let active = self.typing.is_some();
+        self.set_typing(None);
         self.release_keys();
-        captured
+        active
     }
 
     pub fn set_ui_captures_keyboard(&mut self, captures: bool) {
-        self.ui_captures_keyboard = captures;
-        if captures {
+        if captures && !self.ui_captures_keyboard {
             self.release_keys();
         }
+        self.ui_captures_keyboard = captures;
     }
 
+    /// One host-keyboard rule for every guest keyboard (ADR-0067 §4.2, H6–H8).
     pub fn capture_key(
         &mut self,
         scan: Scancode,
@@ -450,58 +460,51 @@ impl Controls {
         pressed: bool,
         repeat: bool,
     ) -> CaptureKey {
-        use top_runtime::input::sc_reserved_usage;
-        if !self.sc_capture_requested {
+        if self.ui_captures_keyboard {
             return CaptureKey::Host;
         }
-        let release = scan == Scancode::Escape
-            && (!self.md_keyboard
-                || (modifiers.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
-                    && modifiers.intersects(Mod::LALTMOD | Mod::RALTMOD)));
-        if release && pressed && !repeat {
-            self.set_sc_capture(false);
-            return CaptureKey::Exit;
-        }
-        if !self.sc_capture() {
+        let Some(target) = self.typing else {
             return CaptureKey::Host;
-        }
-        if self.md_keyboard {
-            if !repeat {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let usage = scan as u16;
-
-                let control = Control::Key(usage);
-                let changed = if pressed {
-                    self.keyboard_held.insert(control)
-                } else {
-                    self.keyboard_held.remove(&control)
-                };
-                if changed {
-                    self.queue_key(ControlChange { control, pressed });
-                }
-            }
-            return CaptureKey::Keyboard;
-        }
-        if modifiers.intersects(
-            Mod::LCTRLMOD
-                | Mod::RCTRLMOD
-                | Mod::LALTMOD
-                | Mod::RALTMOD
-                | Mod::LGUIMOD
-                | Mod::RGUIMOD,
-        ) {
-            self.release_keys();
-            return CaptureKey::Host;
-        }
+        };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let usage = scan as u16;
-        if sc_reserved_usage(usage) {
+        let ctrl = modifiers.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD);
+        let alt = modifiers.intersects(Mod::LALTMOD | Mod::RALTMOD);
+        let gui = modifiers.intersects(Mod::LGUIMOD | Mod::RGUIMOD);
+
+        if target.keys.exits(usage, ctrl, alt, gui) {
+            if pressed && !repeat {
+                self.set_typing(None);
+                return CaptureKey::Exit;
+            }
+            if pressed {
+                return CaptureKey::Exit;
+            }
+        }
+        let control = Control::Key(usage);
+        // Always release a key that was previously pressed into the guest,
+        // even if a modifier changed before release.
+        if !pressed && self.keyboard_held.remove(&control) {
+            self.queue_key(ControlChange {
+                control,
+                pressed: false,
+            });
+            return CaptureKey::Guest;
+        }
+        if !target.keys.takes(usage, ctrl, alt, gui) {
             return CaptureKey::Host;
         }
         if !repeat {
-            self.set(Control::Key(usage), pressed);
+            let changed = if pressed {
+                self.keyboard_held.insert(control)
+            } else {
+                self.keyboard_held.remove(&control)
+            };
+            if changed {
+                self.queue_key(ControlChange { control, pressed });
+            }
         }
-        CaptureKey::Matrix
+        CaptureKey::Guest
     }
 
     pub fn held(&self, control: Control) -> bool {
@@ -981,6 +984,14 @@ mod pad_tests {
 #[cfg(test)]
 mod sc_tests {
     use super::*;
+    use top_runtime::input::{Profile, ProfileBindings, TypingKeys};
+
+    fn sc_target() -> TypingTarget {
+        TypingTarget {
+            path: DevicePath::CONSOLE,
+            keys: TypingKeys::for_sc_keyboard(&ProfileBindings::default()),
+        }
+    }
 
     #[test]
     fn sc_sdl_keys_reach_the_ppi_at_runtime_boundaries() {
@@ -993,7 +1004,7 @@ mod sc_tests {
         use top_test_pattern::sc::{self, STEPS};
 
         let mut controls = Controls::default();
-        controls.set_sc_capture(true);
+        controls.set_typing(Some(sc_target()));
         let layout = Layout::MasterSystem;
         let input = Input::for_layout(controls.provider(), layout.defaults(), layout)
             .with_sc_keyboard(Vec::new());
@@ -1042,7 +1053,7 @@ mod sc_tests {
                 ] {
                     assert_eq!(
                         controls.capture_key(scan, Mod::NOMOD, held, false),
-                        CaptureKey::Matrix
+                        CaptureKey::Guest
                     );
                 }
             }
@@ -1070,7 +1081,7 @@ mod sc_tests {
         let pad = Control::Gamepad(1, Button::Left);
         controls.set(Control::Key(0x04), true);
         controls.set(pad, true);
-        controls.set_sc_capture(true);
+        controls.set_typing(Some(sc_target()));
         controls.publish();
         let mut input = controls.provider();
         assert!(!input.is_pressed(Control::Key(0x04)));
@@ -1078,10 +1089,12 @@ mod sc_tests {
         let none = Mod::NOMOD;
         for (scan, mods) in [
             (Scancode::F1, none),
+            (Scancode::F11, none),
             (Scancode::F24, none),
             (Scancode::A, Mod::LCTRLMOD),
             (Scancode::A, Mod::RGUIMOD),
             (Scancode::A, Mod::LALTMOD),
+            (Scancode::Escape, Mod::RGUIMOD),
         ] {
             assert_eq!(
                 controls.capture_key(scan, mods, true, false),
@@ -1090,27 +1103,28 @@ mod sc_tests {
         }
         assert_eq!(
             controls.capture_key(Scancode::A, none, true, true),
-            CaptureKey::Matrix
+            CaptureKey::Guest
         );
         controls.publish();
-        assert!(!input.is_pressed(Control::Key(0x04)));
+        assert!(!input.is_typing_pressed(Control::Key(0x04)));
         for scan in [Scancode::A, Scancode::LShift, Scancode::Delete] {
             assert_eq!(
                 controls.capture_key(scan, none, true, false),
-                CaptureKey::Matrix
+                CaptureKey::Guest
             );
         }
         controls.publish();
+        assert_eq!(input.typing_target(), Some(DevicePath::CONSOLE));
         let mut edges = Vec::new();
-        assert!(input.poll_with_sc_capture(0, &mut |edge| edges.push(edge)));
-        assert_eq!(edges.len(), 4);
+        input.keyboard(16, &mut |edge| edges.push(edge));
+        assert_eq!(edges.len(), 3);
         for usage in [0x04, 0x4c, 0xe1] {
-            assert!(input.is_pressed(Control::Key(usage)));
+            assert!(input.is_typing_pressed(Control::Key(usage)));
         }
         controls.release_keys(); // FocusLost path.
         controls.publish();
         edges.clear();
-        assert!(input.poll_with_sc_capture(1, &mut |edge| edges.push(edge)));
+        input.keyboard(16, &mut |edge| edges.push(edge));
         assert_eq!(edges.len(), 3);
         assert!(
             edges
@@ -1118,37 +1132,116 @@ mod sc_tests {
                 .all(|edge| !edge.pressed && edge.control.is_key())
         );
         assert!(input.is_pressed(pad));
-        for mods in [none, Mod::LCTRLMOD, Mod::LALTMOD, Mod::RGUIMOD] {
-            controls.set_sc_capture(true);
+        // Plain Escape and Ctrl+Alt+Escape both leave SC-3000 typing mode (H8).
+        for mods in [none, Mod::LCTRLMOD | Mod::LALTMOD] {
+            controls.set_typing(Some(sc_target()));
             controls.capture_key(Scancode::A, none, true, false);
             assert_eq!(
                 controls.capture_key(Scancode::Escape, mods, true, false),
                 CaptureKey::Exit
             );
             controls.publish();
-            assert!(!input.poll_with_sc_capture(2, &mut |_| {}));
-            assert!(!input.is_pressed(Control::Key(0x04)));
+            assert_eq!(input.typing_target(), None);
+            assert!(!input.is_typing_pressed(Control::Key(0x04)));
         }
 
-        controls.set_sc_capture(true);
+        controls.set_typing(Some(sc_target()));
         controls.capture_key(Scancode::A, none, true, false);
         controls.publish();
-        assert!(input.is_pressed(Control::Key(0x04)));
-        input.release_sc_capture(); // Desktop::close path.
-        assert!(!input.poll_with_sc_capture(3, &mut |_| {}));
-        assert!(!input.is_pressed(Control::Key(0x04)));
+        assert!(input.is_typing_pressed(Control::Key(0x04)));
+        input.release_typing(); // Desktop::close path.
+        assert_eq!(input.typing_target(), None);
+        assert!(!input.is_typing_pressed(Control::Key(0x04)));
+    }
+
+    #[test]
+    fn compumate_keeps_function_keys_for_desktop_and_lets_plain_escape_leave() {
+        let mut controls = Controls::default();
+        let target = TypingTarget {
+            path: DevicePath::CONSOLE,
+            keys: TypingKeys::for_compumate(),
+        };
+        controls.set_typing(Some(target));
+        // F11 (Fullscreen) and Alt+F4 stay with the desktop (H6, H7).
+        assert_eq!(
+            controls.capture_key(Scancode::F11, Mod::NOMOD, true, false),
+            CaptureKey::Host
+        );
+        assert_eq!(
+            controls.capture_key(Scancode::F4, Mod::LALTMOD, true, false),
+            CaptureKey::Host
+        );
+        // Ctrl+A goes to CompuMate (Ctrl is Function).
+        assert_eq!(
+            controls.capture_key(Scancode::A, Mod::LCTRLMOD, true, false),
+            CaptureKey::Guest
+        );
+        // Plain Escape leaves (CompuMate has no Escape key).
+        assert_eq!(
+            controls.capture_key(Scancode::Escape, Mod::NOMOD, true, false),
+            CaptureKey::Exit
+        );
+    }
+
+    #[test]
+    fn saturn_keeps_system_keys_and_alt_f4_for_desktop_and_needs_chord_to_leave() {
+        let mut controls = Controls::default();
+        let target = TypingTarget {
+            path: DevicePath::port(0),
+            keys: TypingKeys::for_md_keyboard(
+                0,
+                Profile::SaturnKeyboard,
+                &ProfileBindings::default(),
+            ),
+        };
+        controls.set_typing(Some(target));
+        // System keys and Cmd+Q / Alt+F4 stay with the desktop (H7, Q4).
+        for (scan, mods) in [
+            (Scancode::LGui, Mod::LGUIMOD),
+            (Scancode::RGui, Mod::RGUIMOD),
+            (Scancode::Q, Mod::LGUIMOD),
+            (Scancode::F4, Mod::LALTMOD),
+            (Scancode::Escape, Mod::LGUIMOD | Mod::LALTMOD),
+        ] {
+            assert_eq!(
+                controls.capture_key(scan, mods, true, false),
+                CaptureKey::Host,
+                "{scan:?} {mods:?}"
+            );
+        }
+        // Plain Escape goes to the Saturn keyboard; Control+Option/Alt+Escape exits (H8).
+        assert_eq!(
+            controls.capture_key(Scancode::Escape, Mod::NOMOD, true, false),
+            CaptureKey::Guest
+        );
+        assert_eq!(
+            controls.capture_key(Scancode::Escape, Mod::LCTRLMOD | Mod::LALTMOD, true, false),
+            CaptureKey::Exit
+        );
     }
 }
 
 #[cfg(test)]
 mod md_keyboard_tests {
     use super::*;
+    use top_runtime::input::{Profile, ProfileBindings, TypingKeys};
+
+    fn saturn_target() -> TypingTarget {
+        TypingTarget {
+            path: DevicePath::port(0),
+            keys: TypingKeys::for_md_keyboard(
+                0,
+                Profile::SaturnKeyboard,
+                &ProfileBindings::default(),
+            ),
+        }
+    }
+
     #[test]
     fn keyboard_burst_is_paced_and_pause_drops_typing_with_held_sync() {
         let mut controls = Controls::default();
         let mut provider = controls.provider();
-        controls.set_md_keyboard(true);
-        controls.set_sc_capture(true);
+        controls.set_typing(Some(saturn_target()));
         for _ in 0..40 {
             controls.capture_key(Scancode::A, Mod::NOMOD, true, false);
             controls.capture_key(Scancode::A, Mod::NOMOD, false, false);
@@ -1187,7 +1280,7 @@ mod md_keyboard_tests {
             [(Control::Key(4), false), (Control::Key(6), true)]
         );
         assert!(controls.focus_lost());
-        assert!(!controls.sc_capture_requested);
+        assert!(controls.typing.is_none());
         provider.keyboard(16, &mut |event| events.push(event));
         assert!(!events.last().unwrap().pressed);
     }
@@ -1224,8 +1317,7 @@ mod md_keyboard_tests {
     fn paused_keyboard_queue_is_bounded_and_keeps_a_release_for_consumed_make() {
         let mut controls = Controls::default();
         let mut provider = controls.provider();
-        controls.set_md_keyboard(true);
-        controls.set_sc_capture(true);
+        controls.set_typing(Some(saturn_target()));
         controls.capture_key(Scancode::A, Mod::NOMOD, true, false);
         provider.keyboard(16, &mut |_| {});
         controls.capture_key(Scancode::A, Mod::NOMOD, false, false);
@@ -1248,8 +1340,7 @@ mod md_keyboard_tests {
     fn capture_keeps_short_taps_modifiers_function_keys_and_escape() {
         let mut controls = Controls::default();
         let mut provider = controls.provider();
-        controls.set_md_keyboard(true);
-        controls.set_sc_capture(true);
+        controls.set_typing(Some(saturn_target()));
         for scan in [
             Scancode::A,
             Scancode::Escape,
@@ -1260,7 +1351,7 @@ mod md_keyboard_tests {
             for pressed in [true, false] {
                 assert_eq!(
                     controls.capture_key(scan, Mod::NOMOD, pressed, false),
-                    CaptureKey::Keyboard
+                    CaptureKey::Guest
                 );
             }
         }
@@ -1275,7 +1366,7 @@ mod md_keyboard_tests {
         );
         assert_eq!(
             controls.capture_key(Scancode::A, Mod::NOMOD, true, true),
-            CaptureKey::Keyboard
+            CaptureKey::Guest
         );
         controls.capture_key(Scancode::B, Mod::NOMOD, true, false);
         assert_eq!(
@@ -1290,7 +1381,7 @@ mod md_keyboard_tests {
             released,
             [(Control::Key(5), true), (Control::Key(5), false)]
         );
-        assert!(!controls.sc_capture());
+        assert!(!controls.typing_active());
     }
 }
 
@@ -1299,7 +1390,8 @@ mod adapter_test {
     use super::*;
     use std::{io, num::NonZeroU64};
     use top_runtime::{
-        Command, Event, MonotonicClock, Reply, Runtime, RuntimeOptions, input::Input,
+        Command, Event, MonotonicClock, Reply, Runtime, RuntimeOptions,
+        input::{Input, Profile, ProfileBindings, TypingKeys},
     };
     use top_session::{Format, MdSettings};
 
@@ -1349,8 +1441,14 @@ mod adapter_test {
                 .map_err(|error| io::Error::other(format!("{error:?}")))
         };
         let mut controls = Controls::default();
-        controls.set_md_keyboard(true);
-        controls.set_sc_capture(true);
+        controls.set_typing(Some(TypingTarget {
+            path: DevicePath::port(0),
+            keys: TypingKeys::for_md_keyboard(
+                0,
+                Profile::SaturnKeyboard,
+                &ProfileBindings::default(),
+            ),
+        }));
         let (runtime, _frames) = Runtime::spawn_with(
             MonotonicClock::default(),
             None,
@@ -1377,7 +1475,7 @@ mod adapter_test {
         for (tag, pressed) in [(0, true), (1, false)] {
             assert_eq!(
                 controls.capture_key(Scancode::A, Mod::NOMOD, pressed, false),
-                CaptureKey::Keyboard
+                CaptureKey::Guest
             );
             controls.publish();
             assert!(matches!(reply(tag, Command::RunField), Reply::Done));

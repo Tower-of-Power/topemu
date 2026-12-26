@@ -353,6 +353,9 @@ pub struct KeypadModel<'a> {
     pub card_area: Option<CardArea>,
     /// Offer the calibration of the device's stick.
     pub calibrate: bool,
+    /// When the active device has non-quick keys (H4), whether typing mode is
+    /// currently on (`Some(true)` / `Some(false)`). `None` for pure keypads.
+    pub typing: Option<bool>,
 }
 
 /// What the player asked for.
@@ -362,6 +365,11 @@ pub enum KeypadAction {
     Keys {
         path: DevicePath,
         keys: KeySet,
+    },
+    /// Toggle typing mode on `path` (ADR-0067 §4.2, H4).
+    SetTyping {
+        path: DevicePath,
+        active: bool,
     },
     ChoosePicture,
     RemovePicture,
@@ -821,6 +829,19 @@ impl Keypad {
     fn footer(&self, ui: &mut Ui, model: &KeypadModel<'_>, actions: &mut Vec<KeypadAction>) {
         design::divider(ui, space::SM);
         ui.horizontal_wrapped(|ui| {
+            if let Some(active) = model.typing {
+                let label = if active {
+                    t!("shell-menu-stop-typing-plain")
+                } else {
+                    t!("shell-menu-type-in-game")
+                };
+                if ui.add(Button::ghost(&label)).clicked() {
+                    actions.push(KeypadAction::SetTyping {
+                        path: self.path,
+                        active: !active,
+                    });
+                }
+            }
             if model.calibrate && ui.add(Button::ghost(&t!("keypad-calibrate"))).clicked() {
                 actions.push(KeypadAction::Calibrate { path: self.path });
             }

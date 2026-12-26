@@ -720,7 +720,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     profiles,
                     labels: staged.a5200_labels(),
                 }),
-            sc_capture: false,
+            typing: None,
             cd,
             palette_notice_seen: false,
             last_port_two_device: None,
@@ -946,6 +946,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.library_meta.ran_as(source, system);
         }
         self.game = Some(running);
+        // ADR-0067 §4.2 H11: start in typing mode when opted in for a device.
+        if let Some((dev, ..)) = self
+            .typing_devices()
+            .into_iter()
+            .find(|(_, _, start)| *start)
+        {
+            self.set_typing(Some(dev.path));
+        }
         self.read_watch_list();
         if tdo {
             self.refresh_tdo_title();
@@ -1202,7 +1210,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
     pub(super) fn close(&mut self) -> io::Result<()> {
         self.finish_movie();
-        self.input.release_sc_capture();
+        self.input.release_typing();
         let two = self.starting_two.take();
         if two.is_some() {
             self.queued = None;

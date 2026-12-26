@@ -144,12 +144,31 @@ impl PortSet for Machine {
 }
 
 #[derive(Clone, Default)]
-struct Desk(Arc<Mutex<Vec<ControlChange>>>);
+struct DeskState {
+    changes: Vec<ControlChange>,
+    typing: Option<DevicePath>,
+    keyboard: Vec<ControlChange>,
+}
+
+#[derive(Clone, Default)]
+struct Desk(Arc<Mutex<DeskState>>);
 
 impl InputProvider for Desk {
     fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
-        let changes = std::mem::take(&mut *self.0.lock().unwrap());
+        let changes = std::mem::take(&mut self.0.lock().unwrap().changes);
         changes.into_iter().for_each(change);
+    }
+
+    fn typing_target(&self) -> Option<DevicePath> {
+        self.0.lock().unwrap().typing
+    }
+
+    fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+        let mut state = self.0.lock().unwrap();
+        let count = state.keyboard.len().min(capacity);
+        let drained: Vec<_> = state.keyboard.drain(..count).collect();
+        drop(state);
+        drained.into_iter().for_each(change);
     }
 }
 
@@ -192,7 +211,19 @@ impl Rig {
             .0
             .lock()
             .unwrap()
+            .changes
             .push(ControlChange { control, pressed });
+    }
+
+    fn set_typing(&self, path: Option<DevicePath>) {
+        self.desk.0.lock().unwrap().typing = path;
+    }
+
+    fn type_key(&self, usage: u16, pressed: bool) {
+        self.desk.0.lock().unwrap().keyboard.push(ControlChange {
+            control: Control::Key(usage),
+            pressed,
+        });
     }
 
     fn key(&self, usage: u16, pressed: bool) {
@@ -537,4 +568,43 @@ fn a_device_that_changes_player_drops_what_the_other_player_did() {
     for _ in 0..8 {
         assert_eq!(rig.field(), []);
     }
+}
+
+#[test]
+fn typing_mode_routes_all_keys_to_one_path_and_keeps_controllers_working() {
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &WIDE), (PORT, &PAD)]);
+    // Play mode: quick keys arrive, non-quick keys (A = 0x04) do not.
+    rig.key(0x04, true);
+    rig.key(0x1e, true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![1])]);
+    rig.key(0x04, false);
+    rig.key(0x1e, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // Typing mode on CONSOLE: non-quick key A reaches CONSOLE, PAD's quick key
+    // on the keyboard stays silent, while PAD's controller button still works.
+    rig.set_typing(Some(DevicePath::CONSOLE));
+    rig.type_key(0x04, true);
+    rig.key(0x59, true); // PAD column 1 quick key on keyboard -> silent in typing mode.
+    rig.host(Control::Gamepad(0, Button::L), true); // PAD hint button -> still works!
+    assert_eq!(
+        rig.field(),
+        [(DevicePath::CONSOLE, vec![4]), (PORT, vec![4])]
+    );
+
+    // Leaving typing mode releases the typed key.
+    rig.set_typing(None);
+    rig.key(0x59, false);
+    rig.host(Control::Gamepad(0, Button::L), false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![]), (PORT, vec![])]);
+}
+
+#[test]
+fn typing_mode_preserves_key_order_for_a_serial_keyboard() {
+    let mut rig = Rig::new(&[(PORT, &SERIAL)]);
+    rig.set_typing(Some(PORT));
+    rig.type_key(0x04, true);
+    rig.type_key(0x05, true);
+    assert_eq!(rig.field(), [(PORT, vec![10])]);
+    assert_eq!(rig.field(), [(PORT, vec![10, 11])]);
 }

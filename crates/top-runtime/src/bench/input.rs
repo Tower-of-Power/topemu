@@ -51,7 +51,7 @@ pub(super) struct View {
 struct Feed {
     changes: VecDeque<ControlChange>,
     keys: VecDeque<ControlChange>,
-    capture: bool,
+    typing: Option<top_host_api::DevicePath>,
     gun: Option<GunInput>,
     mouse: TrackballInput,
     trackball: TrackballInput,
@@ -130,9 +130,8 @@ impl InputProvider for SharedFeed {
         feed.changes = later;
     }
 
-    fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
-        self.poll(field, change);
-        self.lock().capture
+    fn typing_target(&self) -> Option<top_host_api::DevicePath> {
+        self.lock().typing
     }
 }
 
@@ -289,8 +288,12 @@ impl Controls {
 
         // Typed keys, in order, never more than every reader has room for.
         let types = |seat: &SeatInput, first: bool| {
-            first && !seat.held && seat.view.as_ref().is_some_and(|view| view.keys != 0)
+            first
+                && !seat.held
+                && (seat.view.as_ref().is_some_and(|view| view.keys != 0)
+                    || seat.input.as_ref().is_some_and(Input::reads_matrix))
         };
+        let host_typing = host.typing_target();
         let mut typing = Vec::new();
         for (seat, &first) in self.seats.iter_mut().zip(&first) {
             if types(seat, first) {
@@ -318,16 +321,8 @@ impl Controls {
             }
         });
 
-        let matrix = |seat: &SeatInput, first: bool| {
-            first && !seat.held && seat.input.as_ref().is_some_and(Input::reads_matrix)
-        };
         let mut changes = Vec::new();
-        let capture = if self.seats.iter().zip(&first).any(|(s, &f)| matrix(s, f)) {
-            host.poll_with_sc_capture(self.polls, &mut |change| changes.push(change))
-        } else {
-            host.poll(self.polls, &mut |change| changes.push(change));
-            false
-        };
+        host.poll(self.polls, &mut |change| changes.push(change));
         for change in changes {
             apply_change(&mut self.pressed, change);
             follow(&mut self.seats, &self.router, &self.pressed);
@@ -343,7 +338,7 @@ impl Controls {
                 continue;
             }
             let mut feed = seat.feed.lock();
-            feed.capture = capture && matrix(seat, first);
+            feed.typing = host_typing.filter(|_| types(seat, first));
             feed.sticks = Sticks::default();
             feed.triggers = Triggers::default();
             for (player, port, _) in self.router.sources(index) {

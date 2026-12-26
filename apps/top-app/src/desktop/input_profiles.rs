@@ -368,7 +368,16 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 } else {
                     usage
                 };
-                let default = usage.map_or_else(|| "Default".into(), key_label);
+                let default = usage.map_or_else(
+                    || {
+                        if profile.is_md_keyboard() {
+                            "Unbound".into()
+                        } else {
+                            "Default".into()
+                        }
+                    },
+                    key_label,
+                );
                 let label = |value: Option<Control>| {
                     value.map_or_else(
                         || "Unbound".into(),
@@ -503,8 +512,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.finish_controls_capture("Press a physical keyboard key.");
             return;
         }
-        if matches!(profile, Profile::ScKeyboard | Profile::Odyssey2Keyboard)
-            && matches!(control, Control::Key(k) if k != 0x4c && top_runtime::input::sc_reserved_usage(k))
+        if (profile.is_md_keyboard()
+            || matches!(profile, Profile::ScKeyboard | Profile::Odyssey2Keyboard))
+            && matches!(control, Control::Key(k) if top_runtime::input::is_system_key(k))
         {
             self.finish_controls_capture("This key is reserved by the host.");
             return;

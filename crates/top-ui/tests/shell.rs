@@ -3170,26 +3170,28 @@ fn legacy_md_probe_captures_without_native_sms_methods() {
 
 #[test]
 fn md_capture_keeps_release_hints_visible_and_suspends_application_hotkeys() {
+    use top_host_api::DevicePath;
+    use top_ui::shell::{TypingDevice, TypingState, typing_chord};
+
     let mut script = UiScript::default();
     let model = running(&EMPTY);
-    script.shell.set_md_keyboard(true);
-    script.shell.set_sc_capture(Some(true));
+    let device = TypingDevice {
+        path: DevicePath::port(0),
+        label: "Saturn keyboard".into(),
+        plain_escape: false,
+    };
+    script.shell.set_typing(TypingState {
+        devices: vec![device.clone()],
+        active: Some(DevicePath::port(0)),
+    });
     script.shell.set_mouse_capture(Some(true));
-    let frame = script.frame(
-        model,
-        [key_event(Key::P, true), key_event(Key::Space, true)],
-    );
-    assert!(frame.output.commands.is_empty());
-    assert!(!frame.output.fast_forward_held);
-    frame.text("Keyboard captured");
-    frame.text("Ctrl+Alt+Esc releases the keyboard");
+    let frame = script.frame(model, []);
+    let expected_hint = format!("{} or Keyboard menu leaves typing mode", typing_chord());
+    frame.text("Typing: Saturn keyboard");
+    frame.text(&expected_hint);
     frame.text("Mouse captured");
     frame.text("Ctrl+Shift+M releases the mouse");
-    let keyboard_hint = frame
-        .node(Role::Label, "Ctrl+Alt+Esc releases the keyboard")
-        .1
-        .bounds()
-        .unwrap();
+    let keyboard_hint = frame.node(Role::Label, &expected_hint).1.bounds().unwrap();
     let mouse_hint = frame
         .node(Role::Label, "Ctrl+Shift+M releases the mouse")
         .1
@@ -3199,13 +3201,22 @@ fn md_capture_keeps_release_hints_visible_and_suspends_application_hotkeys() {
     let area = frame.output.game_rect.unwrap();
     assert!(keyboard_hint.y0 >= f64::from(area.y));
     assert!(mouse_hint.y1 <= f64::from(area.y + area.height));
-    script.shell.set_sc_capture(Some(false));
-    script.shell.set_mouse_capture(Some(false));
-    let released = script.frame(
-        model,
-        [key_event(Key::P, false), key_event(Key::Space, false)],
+    // Unbound host hotkeys that pass the platform keyboard rule still work
+    // in typing mode (ADR-0067 §4.2 H6).
+    assert_eq!(
+        script
+            .frame(model, [key_event(Key::F11, true)])
+            .output
+            .commands,
+        [ShellCommand::ToggleFullscreen]
     );
-    released.no_text("Keyboard captured");
+    script.shell.set_typing(TypingState {
+        devices: vec![device],
+        active: None,
+    });
+    script.shell.set_mouse_capture(Some(false));
+    let released = script.frame(model, []);
+    released.no_text("Typing: Saturn keyboard");
     released.text("Ctrl+Shift+M captures the mouse");
     assert_eq!(
         script
@@ -5177,6 +5188,8 @@ fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
             "Rewind",
             "Reset",
             "Keypad",
+            "Type in the game",
+            "Type in the game",
             "Console controls",
             "Controls",
             "Settings",

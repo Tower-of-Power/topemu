@@ -16,6 +16,7 @@ mod mixed;
 mod odyssey2;
 mod profiles;
 mod rumble;
+mod typing;
 pub use a8::{
     A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, Observed as A8Observed,
 };
@@ -36,6 +37,7 @@ pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_ke
 pub use odyssey2::ODYSSEY2_RESET;
 pub use profiles::{Profile, ProfileBindings};
 pub use rumble::{HostRumble, scaled as scaled_rumble};
+pub use typing::{ESCAPE_USAGE, TypingKeys, TypingTarget, has_non_quick_keys, is_system_key};
 
 use serde::{Deserialize, Serialize};
 use top_host_api::{EventError, HostEvent, HostEventKind, Time};
@@ -1034,7 +1036,7 @@ pub struct ScKeyBinding {
 impl ScKeyBinding {
     #[must_use]
     pub fn control(self) -> Option<Control> {
-        (self.usage != 0 && !sc_reserved_usage(self.usage)).then_some(Control::Key(self.usage))
+        (self.usage != 0 && !is_system_key(self.usage)).then_some(Control::Key(self.usage))
     }
 }
 
@@ -1061,12 +1063,8 @@ const SC_KEYS: [[u16; 12]; 7] = [
     ],
 ];
 
-/// Keep host Escape, function keys, system keys and Ctrl/Alt/GUI modifiers.
-#[must_use]
-pub const fn sc_reserved_usage(usage: u16) -> bool {
-    matches!(usage, 0x29 | 0x3a..=0x48 | 0x65..=0x66 | 0x68..=0x73
-        | 0x74..=0x84 | 0x9a..=0xa4 | 0xe0 | 0xe2..=0xe4 | 0xe6..=u16::MAX)
-}
+// One host-keyboard rule (`typing::TypingKeys`, ADR-0067 §4.2 H6–H8) replaces
+// the old SC-3000 reserved-usage list.
 
 fn sc_level(pressed: &BTreeSet<Control>, profiles: &ProfileBindings) -> HostEventKind {
     let held = |contact, usage| {
@@ -1185,14 +1183,14 @@ pub trait InputProvider: Send {
     fn clear_gun_pulses(&self) {}
     fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange));
 
-    /// Sample the capture mode and its keys from the same host pump.
-    fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
-        self.poll(field, change);
-        false
+    /// The device that currently owns the host keyboard in typing mode, or
+    /// `None` in play mode or while a dialog/menu suspends typing (ADR-0067 §4.2).
+    fn typing_target(&self) -> Option<top_host_api::DevicePath> {
+        None
     }
 
-    /// Drop host keyboard capture when its session closes.
-    fn release_sc_capture(&self) {}
+    /// Drop typing mode and any held keyboard keys when a session closes.
+    fn release_typing(&self) {}
 }
 
 #[derive(Clone, Default)]
@@ -1298,13 +1296,6 @@ impl Host {
             change(next);
         });
     }
-
-    fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
-        self.provider.poll_with_sc_capture(field, &mut |next| {
-            self.changes.push(next);
-            change(next);
-        })
-    }
 }
 
 impl std::ops::Deref for Host {
@@ -1325,6 +1316,10 @@ pub struct Input {
     provider: Host,
     bindings: Vec<Binding>,
     pressed: BTreeSet<Control>,
+    /// Physical host keys held in typing mode (drained from `provider.keyboard`).
+    typing_pressed: BTreeSet<Control>,
+    /// The path that owned `typing_pressed` on the previous field.
+    typing_path: Option<top_host_api::DevicePath>,
     last_field: Option<u64>,
     layout: Layout,
     profiles: ProfileBindings,
@@ -1394,6 +1389,8 @@ impl Input {
             provider: Host::new(provider),
             bindings,
             pressed: BTreeSet::new(),
+            typing_pressed: BTreeSet::new(),
+            typing_path: None,
             last_field: None,
             layout,
             profiles: ProfileBindings::default(),
@@ -1687,11 +1684,24 @@ impl Input {
             masks
         };
         if self.board == InputBoard::Sc {
-            let capture = self.provider.poll_with_sc_capture(field, &mut |change| {
+            self.provider.poll(field, &mut |change| {
                 apply_change(&mut self.pressed, change);
             });
-            let kind = if capture {
-                sc_level(&self.pressed, &self.profiles)
+            let typing = self.provider.typing_target() == Some(top_host_api::DevicePath::CONSOLE);
+            if typing {
+                let mut changes = Vec::new();
+                self.provider
+                    .keyboard(256, &mut |change| changes.push(change));
+                for change in changes {
+                    apply_change(&mut self.typing_pressed, change);
+                }
+            } else {
+                self.typing_pressed.clear();
+            }
+            let kind = if typing {
+                let mut all = self.pressed.clone();
+                all.extend(&self.typing_pressed);
+                sc_level(&all, &self.profiles)
             } else {
                 HostEventKind::ScKeyboard {
                     rows: [0; 7],
@@ -1702,11 +1712,12 @@ impl Input {
                 at: Some(cut),
                 kind,
             })?;
-            return masks(&self.pressed, capture)
+            return masks(&self.pressed, typing)
                 .into_iter()
                 .enumerate()
                 .try_for_each(|(port, buttons)| push(pad(port, buttons)));
         }
+        let typing_target = self.provider.typing_target();
         if (self.layout == Layout::MegaDrive && !self.pbc) || self.layout == Layout::Snes {
             let mut keys = Vec::new();
             self.provider
@@ -1719,17 +1730,24 @@ impl Input {
                     let Some(profile) = profile.filter(|profile| profile.is_md_keyboard()) else {
                         continue;
                     };
+                    let path = top_host_api::DevicePath::port(u8::try_from(port).unwrap_or(0));
+                    let targeted = typing_target.is_none_or(|target| target == path);
                     let key = (port, usage);
                     let code = if change.pressed {
+                        if !targeted {
+                            continue;
+                        }
                         self.profiles
                             .keyboard_code(port, profile, usage)
                             .inspect(|&code| {
                                 self.adapter_keys.insert(key, code);
                             })
+                    } else if let Some(code) = self.adapter_keys.remove(&key) {
+                        Some(code)
+                    } else if targeted {
+                        self.profiles.keyboard_code(port, profile, usage)
                     } else {
-                        self.adapter_keys
-                            .remove(&key)
-                            .or_else(|| self.profiles.keyboard_code(port, profile, usage))
+                        None
                     };
                     if let Some(code) = code {
                         let port = [0, 1][port];
@@ -1766,8 +1784,9 @@ impl Input {
             self.layout.ports()
         };
         let ordered = self.pbc || self.layout != Layout::MegaDrive;
+        let typing_on = typing_target.is_some();
         let mut levels = if ordered {
-            masks(&self.pressed, false)
+            masks(&self.pressed, typing_on)
         } else {
             [0; 2]
         };
@@ -1776,7 +1795,7 @@ impl Input {
         self.provider.poll(field, &mut |change| {
             apply_change(&mut self.pressed, change);
             if ordered {
-                let next = masks(&self.pressed, false);
+                let next = masks(&self.pressed, typing_on);
                 for port in 0..ports {
                     if next[port] != levels[port] {
                         result = result.and_then(|()| push(pad(port, next[port])));
@@ -1787,7 +1806,7 @@ impl Input {
             }
         });
         result?;
-        for (port, buttons) in masks(&self.pressed, false)
+        for (port, buttons) in masks(&self.pressed, typing_on)
             .into_iter()
             .take(ports)
             .enumerate()
@@ -2351,19 +2370,30 @@ mod tests {
 
         struct DesktopKeys {
             script: ScriptedInput,
+            field: u64,
         }
         impl InputProvider for DesktopKeys {
             fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
-                self.script.poll(field, change);
+                self.field = field;
+                if let Some(changes) = self.script.changes.get_mut(&field) {
+                    let mut keep = Vec::new();
+                    for item in changes.drain(..) {
+                        if item.control.is_key() {
+                            keep.push(item);
+                        } else {
+                            change(item);
+                        }
+                    }
+                    *changes = keep;
+                }
             }
 
-            fn poll_with_sc_capture(
-                &mut self,
-                field: u64,
-                change: &mut dyn FnMut(ControlChange),
-            ) -> bool {
-                self.poll(field, change);
-                field < 4
+            fn typing_target(&self) -> Option<top_host_api::DevicePath> {
+                (self.field < 4).then_some(top_host_api::DevicePath::CONSOLE)
+            }
+
+            fn keyboard(&mut self, _capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+                self.script.poll(self.field, change);
             }
         }
 
@@ -2391,8 +2421,9 @@ mod tests {
             );
         }
         let layout = Layout::MasterSystem;
-        let mut input = Input::for_layout(DesktopKeys { script }, layout.defaults(), layout)
-            .with_sc_keyboard(Vec::new());
+        let mut input =
+            Input::for_layout(DesktopKeys { script, field: 0 }, layout.defaults(), layout)
+                .with_sc_keyboard(Vec::new());
         let mut profiles = ProfileBindings::default();
         profiles.devices.insert(
             (0, Profile::ScKeyboard),

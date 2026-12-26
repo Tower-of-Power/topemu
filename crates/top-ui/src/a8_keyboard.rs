@@ -157,6 +157,8 @@ const ROWS: [&[Cap]; 5] = [
 pub struct A8KeyboardModel {
     /// The keyboard peripheral is plugged into the console.
     pub attached: bool,
+    /// Typing mode is currently active on the keyboard (ADR-0067 §4.2, H4).
+    pub typing: bool,
 }
 
 /// What the player asked for.
@@ -166,6 +168,8 @@ pub enum A8KeyboardAction {
     Input(a8::Input),
     /// Plug the keyboard in.
     Attach,
+    /// Toggle typing mode on the keyboard (H4).
+    SetTyping(bool),
     Close,
 }
 
@@ -267,6 +271,17 @@ impl A8Keyboard {
                 ui.add_enabled_ui(model.attached, |ui| {
                     self.keys(ui, &mut down, &mut tapped);
                 });
+                if model.attached {
+                    design::divider(ui, space::SM);
+                    let label = if model.typing {
+                        t!("shell-menu-stop-typing-plain")
+                    } else {
+                        t!("shell-menu-type-in-game")
+                    };
+                    if ui.add(Button::ghost(&label)).clicked() {
+                        actions.push(A8KeyboardAction::SetTyping(!model.typing));
+                    }
+                }
                 ui.label(text::help(t!("a8-keyboard-hint")));
             });
         // A pointer press on the window means the player is using the mouse.

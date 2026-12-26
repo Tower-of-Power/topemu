@@ -16,9 +16,10 @@
 //!    keeps the keys that are still held.
 //! 3. A serial device gets one key transition per field, in the order the host
 //!    gave them. When too many wait, it gets the keys held at the cut instead.
-//! 4. The host's keyboard reaches the quick keys only. The other keys come
-//!    from the panel or from a controller, until a player can give the whole
-//!    keyboard to a device (step 6 of the ADR).
+//! 4. In play mode the host's keyboard reaches quick keys only; other keys come
+//!    from the panel or from a controller. In typing mode on one path, that
+//!    device receives all of its bound host keys while other devices ignore
+//!    keyboard keys and keep their controllers (ADR-0067 §4.2, H4–H6).
 //! 5. With one device that has quick keys, both columns of default host keys
 //!    play it. With two, each has one column. A third has none. A stored
 //!    binding replaces every default of its key.
@@ -84,7 +85,7 @@ impl Device {
                 let stored = bindings
                     .rows
                     .get(&row_key(self.path, self.keys.key, key.key));
-                let mut line: Vec<_> = if let Some(row) = stored {
+                if let Some(row) = stored {
                     row.iter()
                         .filter_map(|source| match source {
                             HostSource::Control(control) => Some(*control),
@@ -92,22 +93,46 @@ impl Device {
                         })
                         .collect()
                 } else {
-                    default_controls(key, self.player, self.columns)
-                };
-                line.retain(|control| key.quick || !control.is_key());
-                line
+                    let key_columns = if key.quick {
+                        self.columns
+                    } else {
+                        [true, false]
+                    };
+                    default_controls(key, self.player, key_columns)
+                }
             })
             .collect();
     }
 
     /// Take the host controls that are held.
-    fn hear(&mut self, held: &BTreeSet<Control>) {
+    fn hear(
+        &mut self,
+        held: &BTreeSet<Control>,
+        typing_held: &BTreeSet<Control>,
+        typing: Option<DevicePath>,
+    ) {
+        let is_target = typing == Some(self.path);
+        let any_typing = typing.is_some();
         self.host = self
             .keys
             .keys
             .iter()
             .zip(&self.lines)
-            .filter(|(_, line)| line.iter().any(|control| held.contains(control)))
+            .filter(|(key, line)| {
+                line.iter().any(|control| {
+                    if control.is_key() {
+                        if is_target {
+                            typing_held.contains(control)
+                        } else if !any_typing && key.quick {
+                            held.contains(control)
+                        } else {
+                            false
+                        }
+                    } else {
+                        held.contains(control)
+                    }
+                })
+            })
             .fold(KeySet::EMPTY, |set, (key, _)| set.with(key.code));
         self.settle();
     }
@@ -354,14 +379,30 @@ impl Input {
         cut: Time,
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
+        let typing = self.provider.typing_target();
+        if self.typing_path != typing {
+            self.typing_pressed.clear();
+            self.typing_path = typing;
+        }
+        let mut typing_changes = Vec::new();
+        if typing.is_some() {
+            self.provider
+                .keyboard(256, &mut |change| typing_changes.push(change));
+        }
         let mut result = Ok(());
         for device in &mut self.declared.keys.devices {
-            device.hear(&held);
+            device.hear(&held, &self.typing_pressed, typing);
         }
         for &change in changes {
             apply_change(&mut held, change);
             for device in &mut self.declared.keys.devices {
-                device.hear(&held);
+                device.hear(&held, &self.typing_pressed, typing);
+            }
+        }
+        for &change in &typing_changes {
+            apply_change(&mut self.typing_pressed, change);
+            for device in &mut self.declared.keys.devices {
+                device.hear(&held, &self.typing_pressed, typing);
             }
         }
         for device in &mut self.declared.keys.devices {

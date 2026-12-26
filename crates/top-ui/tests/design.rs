@@ -5922,6 +5922,7 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
         picture_problem: None,
         card_area: None,
         calibrate: true,
+        typing: None,
     };
     let mut actions = Vec::new();
     gallery.page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
@@ -5969,6 +5970,7 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
         picture_problem: None,
         card_area: None,
         calibrate: true,
+        typing: None,
     };
     let mut actions = Vec::new();
     gallery.page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
@@ -7123,6 +7125,7 @@ impl Panel {
                     picture_problem: None,
                     card_area: None,
                     calibrate: false,
+                    typing: None,
                 },
             ));
         })
@@ -7289,6 +7292,7 @@ fn a_device_that_leaves_lets_its_keys_go() {
                 picture_problem: None,
                 card_area: None,
                 calibrate: false,
+                typing: None,
             },
         ));
     });
@@ -7316,6 +7320,7 @@ fn the_window_offers_the_keys_of_the_chosen_device() {
         picture_problem: None,
         card_area: None,
         calibrate: false,
+        typing: None,
     };
     let mut actions = Vec::new();
     let mut draw = |ui: &mut egui::Ui| actions.extend(keypad.show(ui.ctx(), &model));
@@ -7385,6 +7390,7 @@ fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
                     picture_problem: problem,
                     card_area: None,
                     calibrate: false,
+                    typing: None,
                 },
             ));
         };
@@ -7432,6 +7438,7 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
                     picture_problem: None,
                     card_area: area,
                     calibrate: false,
+                    typing: None,
                 },
             ));
         });
@@ -7512,6 +7519,7 @@ fn the_controls_page_shows_a_clickable_key_panel_above_the_key_list() {
             device: &top_session::intv::KEYS,
             rows: key_rows,
             row_offset: 0,
+            typing_start: None,
         }],
         ..ControlsPage::default()
     };
@@ -7751,7 +7759,10 @@ fn atari_xegs_console_bar_and_on_screen_keyboard() {
     let mut keyboard = A8Keyboard::default();
     keyboard.open(true);
     for (attached, scene) in [(true, "xegs-keyboard"), (false, "xegs-keyboard-unplugged")] {
-        let keys = A8KeyboardModel { attached };
+        let keys = A8KeyboardModel {
+            attached,
+            typing: false,
+        };
         let mut draw = |ui: &mut egui::Ui| {
             keyboard.show(ui.ctx(), keys);
         };

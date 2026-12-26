@@ -359,7 +359,14 @@ impl Profile {
             Self::SaturnKeyboard | Self::Ps2Keyboard | Self::XbandKeyboard => {
                 top_host_api::keyboard::SATURN_KEYS
                     .iter()
-                    .map(|&(usage, _, code)| (u16::from(code), "", Some(usage)))
+                    .map(|&(usage, _, code)| {
+                        let name = match code {
+                            0x1f => "Left system",
+                            0x27 => "Right system",
+                            _ => "",
+                        };
+                        (u16::from(code), name, (usage != 0).then_some(usage))
+                    })
                     .collect()
             }
             Self::ScKeyboard => (0u16..)

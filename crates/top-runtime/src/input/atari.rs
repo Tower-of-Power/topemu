@@ -477,6 +477,15 @@ fn pointer_event(port: u32, delta: [i16; 2], fire: bool) -> HostEventKind {
     }
 }
 
+/// Every USB HID keyboard usage bound to the `CompuMate` keyboard.
+pub(super) fn compumate_usages() -> impl Iterator<Item = u16> {
+    MATE.into_iter()
+        .flatten()
+        .chain(MATE_FUNCTION)
+        .chain(MATE_SHIFT)
+        .chain([0x2f, 0x30])
+}
+
 /// Whether the physical keys put a `CompuMate` key down. `[` and `]` are a
 /// second way to type `<` and `>`.
 fn mate_down(held: &BTreeSet<u16>, row: usize, column: usize) -> bool {
