@@ -1420,10 +1420,8 @@ impl Input {
     /// Whether the session reads keyboard events from the host typing queue.
     pub(crate) fn reads_matrix(&self) -> bool {
         self.board == InputBoard::Sc
-            || matches!(
-                self.layout,
-                Layout::Odyssey2 | Layout::Atari2600 | Layout::Atari8Bit
-            )
+            || matches!(self.layout, Layout::Odyssey2 | Layout::Atari2600)
+            || self.a8.observed.is_some_and(|observed| observed.keyboard)
             || self.declared.has_keys()
     }
 

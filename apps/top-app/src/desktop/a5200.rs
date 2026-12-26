@@ -544,8 +544,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     let target = self
                         .game
                         .as_ref()
-                        .map(|game| typing_path(game.family, path))
-                        .unwrap_or(path);
+                        .map_or(path, |game| typing_path(game.family, path));
                     self.set_typing(active.then_some(target));
                 }
                 KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
