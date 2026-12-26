@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a2600_pacing;
+mod psx_interlace;
 mod save_rewind;
 mod slowdown;
 mod vsync;

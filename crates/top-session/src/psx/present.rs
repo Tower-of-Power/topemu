@@ -17,7 +17,8 @@
 //!
 //! One dot period gives the native width. Mixed periods share a grid down
 //! to two video clocks per cell (ADR-0063 §5). Finer grids are sampled at
-//! cell centres. Interlaced fields are woven.
+//! cell centres. Each raster occupies one row in the field. The host uses
+//! its parity to place that row in the final picture (ADR-0063 §4).
 //!
 //! Nothing here is machine state.
 //!
@@ -28,9 +29,9 @@
 use alloc::{vec, vec::Vec};
 
 use top_core::av::{
-    Field, FieldWriter, Parity, PixelCode, SourceId, SourceLine, SourceSpan, VideoStandard,
+    Field, FieldWriter, PixelCode, SourceId, SourceLine, SourceSpan, VideoStandard,
 };
-use top_host_api::{FrameRef, PixelFormat, Ratio};
+use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio, Time};
 
 use super::ratio;
 use crate::video::grid::CellGrid;
@@ -54,7 +55,7 @@ const LINES: usize = 314;
 const PARTS: usize = 3;
 const DOTS: usize = 3_413 / 4 + 3;
 
-/// Room for a field, and the picture made of the last ones.
+/// Room for one canonical field.
 pub(super) struct Picture {
     lines: Vec<SourceLine>,
     spans: Vec<SourceSpan>,
@@ -81,7 +82,7 @@ pub(super) struct Screen {
     width: u32,
     height: u32,
     pixels: Vec<[u8; 4]>,
-    shown: bool,
+    shown: Option<FieldInfo>,
 }
 
 impl Screen {
@@ -90,13 +91,13 @@ impl Screen {
             width: 320,
             height: NTSC.1,
             pixels: Vec::new(),
-            shown: false,
+            shown: None,
         }
     }
 
     /// Forget the picture.
     pub(super) const fn clear(&mut self) {
-        self.shown = false;
+        self.shown = None;
     }
 
     pub(super) const fn size(&self) -> (u32, u32) {
@@ -104,14 +105,14 @@ impl Screen {
     }
 
     pub(super) fn frame(&self) -> Option<FrameRef<'_>> {
-        self.shown.then(|| FrameRef {
+        self.shown.as_ref().map(|field| FrameRef {
             pixels: self.pixels.as_flattened(),
             width: self.width,
             height: self.height,
             pitch: self.width * 4,
             format: PixelFormat::Xrgb8888,
             aspect: ASPECT,
-            field: None,
+            field: Some(field),
         })
     }
 
@@ -120,11 +121,6 @@ impl Screen {
         let (top, rows) = match field.info.standard {
             VideoStandard::Pal => PAL,
             _ => NTSC,
-        };
-        let (offset, step) = match field.info.parity {
-            Parity::Progressive => (0, 1),
-            Parity::Even => (0, 2),
-            Parity::Odd => (1, 2),
         };
         let lines = || {
             let window = u32::from(top)..u32::from(top) + rows;
@@ -140,31 +136,29 @@ impl Screen {
             self.width,
             MAX_WIDTH,
         );
-        let width = grid.width();
-        let size = (width, rows * step);
-        if !self.shown || size != self.size() {
-            (self.width, self.height) = size;
-            self.pixels.clear();
-            self.pixels.resize(width as usize * size.1 as usize, [0; 4]);
-        }
-        self.shown = true;
-
-        // The rows this field draws. One without a line keeps
-        // what it showed.
-        let mut drawn = self
-            .pixels
-            .chunks_exact_mut(width as usize)
-            .skip(offset)
-            .step_by(step as usize);
-        let mut next = top;
+        self.width = grid.width();
+        self.height = rows;
+        // A missing raster in a partial field must not show an older field.
+        let width = self.width as usize;
+        self.pixels.clear();
+        self.pixels.resize(width * rows as usize, [0; 4]);
         for line in lines() {
-            let Some(row) = drawn.nth(usize::from(line.raster - next)) else {
-                break;
-            };
-            next = line.raster + 1;
-            row.fill([0; 4]);
+            let start = usize::from(line.raster - top) * width;
+            let row = &mut self.pixels[start..start + width];
             grid.paint(shown(field, line), field.codes, row, xrgb);
         }
+        let info = field.info;
+        self.shown = Some(FieldInfo {
+            index: info.index,
+            start: Time::psx(info.start),
+            end: Time::psx(info.end),
+            parity: info.parity,
+            aligned: info.aligned,
+            start_cut: info.start_cut,
+            complete: info.complete,
+            standard: info.standard,
+            aperture: info.aperture,
+        });
     }
 }
 
@@ -199,7 +193,7 @@ fn xrgb(code: PixelCode) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_core::av::{Aperture, FieldInfo, FrameSink, Span};
+    use top_core::av::{Aperture, FieldInfo, FrameSink, Parity, Span};
     use top_time::{PsxTimebase, PsxTimingProfile};
 
     const RED: PixelCode = PixelCode::rgb888(SourceId::PsxGpu, Some([255, 0, 0]));

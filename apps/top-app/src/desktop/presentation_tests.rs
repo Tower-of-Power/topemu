@@ -339,7 +339,7 @@ fn a_still_3do_screen_is_one_steady_and_smooth_picture_by_default() {
 
 #[test]
 fn interlace_follows_the_running_system_and_changes_live() {
-    use crate::shading::{INTERLACE_SNES, INTERLACE_TDO, interlace_chosen};
+    use crate::shading::{INTERLACE_PSX, INTERLACE_SNES, INTERLACE_TDO, interlace_chosen};
     use top_gfx::deinterlace::Interlace;
     use top_ui::game_list::System;
     let scratch = Scratch::new("desktop-interlace");
@@ -363,6 +363,9 @@ fn interlace_follows_the_running_system_and_changes_live() {
     let chosen = |config: &_, system| interlace_chosen(config, None, Some(system));
     assert_eq!(chosen(config, System::Tdo), Interlace::Weave);
     assert_eq!(chosen(config, System::Snes), Interlace::Weave);
+    assert_eq!(chosen(config, System::Psx), Interlace::Bob);
+    config.options.insert(INTERLACE_PSX.into(), "weave".into());
+    assert_eq!(chosen(config, System::Psx), Interlace::Weave);
     config.options.insert(INTERLACE_TDO.into(), "bob".into());
     assert_eq!(chosen(config, System::Tdo), Interlace::Bob);
     config
