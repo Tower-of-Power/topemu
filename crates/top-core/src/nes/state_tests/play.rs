@@ -110,13 +110,14 @@ fn capture(sys: &mut System<Nes>, path: Path) -> (Evidence, Vec<usize>) {
     let horizon = Time::nes(tb.full_frame_ticks());
     if matches!(path, Path::Exact) {
         let mut exec = Inspect::trace(Journal::default(), TableKind::Exact);
+        exec.stopping = true;
         let run =
             sys.nes_run_frame_stoppable_av(&mut exec, horizon, &mut ws, (None, None), &mut sink);
-        assert!(run.frame_cut);
+        assert!(run.frame_cut, "Exact frame run failed: {run:?}");
         assert_eq!(sink.calls, sink.video.prefix().codes());
     } else {
         let run = sys.nes_run_frame_video(&mut Play, horizon, &mut ws, &mut sink);
-        assert!(run.frame_cut);
+        assert!(run.frame_cut, "Play frame run failed: {run:?}");
         assert!(
             sink.calls < sink.video.prefix().codes(),
             "no grants batched"
