@@ -695,7 +695,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Declared printed-card key names for the Controls page of a single game
-    /// (ADR-0067 C1, C2). Empty on the global Controls page.
+    /// (ADR-0067 C1, C2). Empty on the global Controls page. Running titles use
+    /// their staged `ContentId`; non-running library lookup hashes `"cartridge"`
+    /// media (matching all current keypad families).
     fn game_key_names(&self, scope: &Scope) -> Vec<KeyNames> {
         let Some(game_key) = scope.game.as_deref() else {
             return Vec::new();

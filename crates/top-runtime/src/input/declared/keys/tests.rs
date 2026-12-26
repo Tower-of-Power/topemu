@@ -1176,3 +1176,68 @@ fn key_picker_does_not_fire_if_south_held_before_open_and_closes_on_load() {
     rig.input.loaded();
     assert!(rig.input.key_pickers().is_empty());
 }
+
+/// B1 proof: on the legacy pad path (`latch_older` / `pad_masks`), a picking
+/// controller stays neutral (`HostEventKind::Pad { buttons: 0 }`) while the
+/// other player's pad continues reaching the guest.
+#[test]
+fn legacy_pad_path_stays_neutral_while_picking_and_other_player_plays() {
+    let desk = Desk::default();
+    let mut rig = Rig {
+        input: Input::for_layout(desk.clone(), Layout::Libretro.defaults(), Layout::Libretro),
+        desk,
+        machine: Machine {
+            keys: [(PORT, &PICKER_GRID), (SECOND, &PICKER_GRID)].into(),
+            ..Machine::default()
+        },
+        field: 0,
+    };
+    rig.field();
+    rig.machine.rest.clear();
+
+    // Player 1 opens picker (R3) and presses South (B) + East (A); Player 2 presses B.
+    rig.host(Control::Gamepad(0, Button::R3), true);
+    rig.host(Control::Gamepad(0, Button::B), true);
+    rig.host(Control::Gamepad(0, Button::A), true);
+    rig.host(Control::Gamepad(1, Button::B), true);
+    assert_eq!(rig.field(), [(PORT, vec![1])]);
+    assert!(rig.machine.rest.iter().any(|event| matches!(
+        event,
+        HostEventKind::Pad {
+            port: 0,
+            buttons: 0
+        }
+    )));
+    assert!(rig.machine.rest.iter().all(|event| !matches!(
+        event,
+        HostEventKind::Pad { port: 0, buttons } if *buttons != 0
+    )));
+    assert!(rig.machine.rest.iter().any(|event| matches!(
+        event,
+        HostEventKind::Pad { port: 1, buttons } if *buttons != 0
+    )));
+}
+
+/// N1 proof: a keyed device with no quick keys never opens a key picker.
+#[test]
+fn device_without_quick_keys_has_no_picker() {
+    const NO_QUICK: DeviceKeys = DeviceKeys {
+        key: "no-quick",
+        size: KeySize::Wide,
+        rows: &[&[cap(10)]],
+        keys: &[key(10, "a", [A, 0], false)],
+        characters: &[],
+        serial: false,
+        tap: 1,
+    };
+    assert_eq!(NO_QUICK.validate(), Ok(()));
+    let mut rig = Rig::new(&[(PORT, &NO_QUICK)]);
+    rig.host(Control::Gamepad(0, Button::R3), true);
+    rig.field();
+    assert!(rig.input.key_pickers().is_empty());
+
+    rig.rebind(&[("input.no-quick.0.picker", r#"{"Gamepad":[0,"L3"]}"#)]);
+    rig.host(Control::Gamepad(0, Button::L3), true);
+    rig.field();
+    assert!(rig.input.key_pickers().is_empty());
+}

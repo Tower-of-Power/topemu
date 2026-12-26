@@ -1624,4 +1624,115 @@ fn key_picker_row_and_game_key_names_on_controls_page() {
     assert_eq!(game_page.keys[0].rows[1].action, "2 · Shield");
     assert_eq!(game_page.keys[1].rows[0].action, "1 · Pass");
     assert_eq!(game_page.keys[1].rows[1].action, "2 · Shield");
+
+    // Per-game override and UseGlobal on the picker row itself.
+    let picker_target = BindingTarget {
+        port: 0,
+        row: game_page.keys[0].row_offset + game_page.keys[0].rows.len(),
+    };
+    app.capture(picker_target, Control::Gamepad(0, Button::L3));
+    assert!(
+        app.controls_page().keys[0]
+            .picker
+            .as_ref()
+            .unwrap()
+            .overrides
+            .is_some()
+    );
+    app.binding_edit(BindingEdit::UseGlobal(picker_target));
+    assert!(
+        app.controls_page().keys[0]
+            .picker
+            .as_ref()
+            .unwrap()
+            .overrides
+            .is_none()
+    );
+    assert!(!app.config.settings.game_options.contains_key(&game_key));
+}
+
+/// N1 & N2 proof: a device without quick keys shows no picker row, and swapping
+/// players carries custom picker bindings across controller slots.
+#[test]
+fn picker_row_absent_without_quick_keys_and_follows_player_swap() {
+    use top_content::Family;
+    use top_host_api::{
+        DeviceKeys, DevicePath,
+        controls::Hint,
+        keys::{Cap, KeySize, KeySpec},
+    };
+    use top_runtime::family::{DeviceDecl, FamilyRuntime, PortDecl};
+    use top_ui::game_list::System;
+
+    const NO_QUICK: DeviceKeys = DeviceKeys {
+        key: "no-quick-kbd",
+        size: KeySize::Wide,
+        rows: &[&[Cap::Key {
+            mark: "A",
+            code: 1,
+            width: 4,
+        }]],
+        keys: &[KeySpec {
+            code: 1,
+            key: "a",
+            label: "A",
+            usage: [0x04, 0],
+            hint: Hint::None,
+            quick: false,
+            modifier: false,
+        }],
+        characters: &[],
+        serial: false,
+        tap: 1,
+    };
+    const NO_QUICK_PORTS: &[PortDecl] = &[PortDecl {
+        path: DevicePath::CONSOLE,
+        label: "Console",
+        devices: &[DeviceDecl {
+            id: 0,
+            label: "Keyboard",
+            controls: None,
+            keys: Some(&NO_QUICK),
+        }],
+    }];
+    struct NoQuickFamily;
+    impl FamilyRuntime for NoQuickFamily {
+        fn ports(&self) -> &'static [PortDecl] {
+            NO_QUICK_PORTS
+        }
+    }
+    static NO_QUICK_FAMILY: NoQuickFamily = NoQuickFamily;
+    static NO_QUICK_FAMILIES: &[(Family, &dyn FamilyRuntime)] =
+        &[(Family::Coleco, &NO_QUICK_FAMILY)];
+
+    let scratch = Scratch::new("picker-no-quick-and-swap");
+    let mut app = desktop(&scratch.0.join("config"));
+    app.families = NO_QUICK_FAMILIES;
+    open_system_controls(&mut app, System::Coleco);
+    let page = app.controls_page();
+    assert_eq!(page.keys.len(), 1);
+    assert!(page.keys[0].picker.is_none());
+
+    // On a two-port keypad system, swapping Port 1 and Port 2 moves a custom
+    // picker binding to the new controller slot.
+    let mut swap_app = desktop(&scratch.0.join("swap-config"));
+    open_system_controls(&mut swap_app, System::Coleco);
+    let initial = swap_app.controls_page();
+    let picker_row = initial.keys[0].row_offset + initial.keys[0].rows.len();
+    swap_app.capture(
+        BindingTarget {
+            port: 0,
+            row: picker_row,
+        },
+        Control::Gamepad(0, Button::L3),
+    );
+    assert_eq!(
+        swap_app.config.settings.options["input.coleco-hand.0.picker"],
+        r#"{"Gamepad":[0,"L3"]}"#
+    );
+    swap_app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    assert_eq!(
+        swap_app.config.settings.options["input.coleco-hand.0.picker"],
+        r#"{"Gamepad":[1,"L3"]}"#
+    );
 }
