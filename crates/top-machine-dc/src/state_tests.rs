@@ -146,6 +146,71 @@ fn holly_restores_the_latch_live_beam_and_maple_grant() {
 }
 
 #[test]
+fn aica_filter_history_survives_save_and_restore() {
+    use top_aica::LowPass;
+
+    // Sleep while AICA slot 0 filters a looping square wave with sweeping cutoff.
+    let mut dc = machine(ConsoleProfile::default(), 0x1B, 0);
+    let console = &mut dc.console;
+    let aica = 0x0070_0000;
+    let sound_ram = 0x0080_0000;
+    for (address, value) in [
+        (sound_ram, 0x4000_4000_u32),
+        (sound_ram + 4, 0xC000_C000),
+        (sound_ram + 8, 0x4000_4000),
+        (aica + 0x2800, 0x000F),
+        (aica + 0x0008, 0),
+        (aica + 0x000C, 4),
+        (aica + 0x0010, 31),
+        (aica + 0x0014, (0xF << 10) | (31 << 5) | 31),
+        (aica + 0x0018, 0xE << 11),
+        (aica + 0x0024, 0x0F00),
+        (aica + 0x0028, 24), // Active resonant filter, Q = 24.
+        (aica + 0x002C, 0x0800),
+        (aica + 0x0030, 0x1C00),
+        (aica + 0x0034, 0x1000),
+        (aica + 0x0038, 0x1400),
+        (aica + 0x003C, 0x0200),
+        (aica + 0x0040, (28 << 8) | 28),
+        (aica + 0x0044, (28 << 8) | 28),
+        (aica + 0x0000, (1 << 15) | (1 << 14) | (1 << 9)),
+    ] {
+        console
+            .board
+            .write32(address, value, &mut console.memory.lend());
+    }
+    console.arm(&mut dc.chip);
+    dc.due = console.due(&dc.chip);
+
+    let cut = Time::dc(Machine::normalize(40 * SAMPLE));
+    dc.run_until(cut).unwrap();
+    let voice = dc.board().sound.chip().voices()[0];
+    assert_ne!(voice.low_pass, LowPass::RESET);
+    assert_ne!(voice.low_pass.y1(), 0);
+    assert_ne!(voice.low_pass.y2(), 0);
+    assert_ne!(voice.low_pass.carry(), 0);
+    assert!(voice.filter.level() > 0x0800);
+
+    let saved = dc.scalars();
+    Machine::validate_cut(&saved, dc.config(), cut).unwrap();
+
+    // Advance the live machine 20 more samples and record the resulting voice.
+    let after = Time::dc(Machine::normalize(60 * SAMPLE));
+    dc.run_until(after).unwrap();
+    let expected_voice = dc.board().sound.chip().voices()[0];
+
+    // Reset, restore at `cut` and run to `after`: filter state must match exactly.
+    dc.console
+        .board
+        .reset(GdRom::new(DriveIdentity::RETAIL, None));
+    assert_eq!(dc.board().sound.chip().voices()[0].low_pass, LowPass::RESET);
+    dc.load_scalars(&saved);
+    assert_eq!(dc.board().sound.chip().voices()[0], voice);
+    dc.run_until(after).unwrap();
+    assert_eq!(dc.board().sound.chip().voices()[0], expected_voice);
+}
+
+#[test]
 fn an_impossible_state_is_refused() {
     let machine = stock();
     let check = |cut, change: fn(&mut Scalars)| {

@@ -6,6 +6,7 @@ use top_aica::slot::{SLOTS, SlotRegs};
 
 const KEY_ON: u16 = 1 << 14;
 const LOOP: u16 = 1 << 9;
+const FILTER_OFF: u16 = 1 << 5;
 /// Full scale of the test sample.
 const LOUD: i16 = 0x4000;
 
@@ -27,6 +28,8 @@ impl Chip {
         // Key rate scaling off, decay level 31, release rate 31.
         slot[5] = (0xF << 10) | (31 << 5) | 31;
         slot[9] = 0xF << 8;
+        // Bypass the low-pass filter so mixer gain and pan tests observe raw samples.
+        slot[10] = FILTER_OFF;
         Self {
             slots,
             voices: [Voice::SILENT; SLOTS],
@@ -79,7 +82,7 @@ fn total_level_bits_have_the_documented_weight() {
         (1, -0.75),
     ] {
         let mut chip = Chip::new();
-        chip.slots[0].raw[10] = 1 << (8 + bit);
+        chip.slots[0].raw[10] = (1 << (8 + bit)) | FILTER_OFF;
         close(chip.settled().direct[0], wanted);
     }
 }

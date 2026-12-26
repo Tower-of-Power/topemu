@@ -4,13 +4,14 @@
 //! ## Overview
 //!
 //! A [`Voice`] is what a slot remembers while it plays: its place in the
-//! sample data, its two envelopes and its oscillator. [`mix`] runs all slots
-//! for one output sample and adds them to the direct stereo output and to the
-//! 16 inputs of the DSP. [`master`] turns the sum into the output of the chip.
+//! sample data, its two envelopes, its low-pass filter history and its
+//! oscillator. [`mix`] runs all slots for one output sample and adds them to
+//! the direct stereo output and to the 16 inputs of the DSP. [`master`] turns
+//! the sum into the output of the chip.
 //!
 //! [`add_returns`] adds what comes back from the DSP and from the disc drive.
 //!
-//! Not modelled yet: the low-pass filter and the noise source.
+//! Not modelled yet: the noise source.
 //!
 //! ## Volumes
 //!
@@ -43,6 +44,11 @@
 //!    for the first half, confidence high; the width is inferred)
 //! 5. The output is limited to 16 bits after the master volume. (inferred,
 //!    U-5256)
+//! 6. **Filter and bypasses.** Each slot's 16-bit sample is shifted left by
+//!    four bits to a 20-bit signal for [`LowPass`]. Direct sends discard 19
+//!    product bits and DSP sends discard 15 (`single-source` \[6]). Register
+//!    `28` bit 6 bypasses total level, amplitude envelope and amplitude LFO
+//!    together while leaving sends and pan active (`single-source` \[6]).
 //!
 //! ## Known unknowns
 //!
@@ -53,6 +59,7 @@
 use top_state::pod_struct;
 
 use crate::envelope::{Amplitude, Filter, RELEASE};
+use crate::filter::{LowPass, SAMPLE_SHIFT, is_bypassed};
 use crate::lfo::Lfo;
 use crate::play::Playback;
 use crate::slot::{SLOTS, SlotRegs};
@@ -120,6 +127,7 @@ pub struct Voice {
     pub amplitude: Amplitude,
     pub filter: Filter,
     pub lfo: Lfo,
+    pub low_pass: LowPass,
 }
 
 pod_struct!(Voice {
@@ -127,6 +135,7 @@ pod_struct!(Voice {
     2 => amplitude: Amplitude,
     3 => filter: Filter,
     4 => lfo: Lfo,
+    5 => low_pass: LowPass,
 });
 
 impl Voice {
@@ -136,6 +145,7 @@ impl Voice {
         amplitude: Amplitude::SILENT,
         filter: Filter::RESET,
         lfo: Lfo::START,
+        low_pass: LowPass::RESET,
     };
 
     /// Applies the key-on bit (quirk 1).
@@ -145,6 +155,7 @@ impl Voice {
             self.play = Playback::start(regs, memory);
             self.amplitude.key_on();
             self.filter.key_on(regs);
+            self.low_pass = LowPass::RESET;
             self.lfo = Lfo::START;
         } else if !regs.key_on() && !released {
             self.amplitude.key_off();
@@ -152,17 +163,30 @@ impl Voice {
         }
     }
 
-    /// The sample of the slot and its attenuation, before the envelopes move
-    /// on.
+    /// The 20-bit sample of the slot and its attenuation, before the envelopes
+    /// move on.
     fn step(&mut self, regs: &SlotRegs, memory: &[u8]) -> (i32, u32) {
-        let attenuation = u32::from(self.amplitude.level())
-            + u32::from(regs.total_level()) * 4
-            + self.lfo.attenuation(regs);
-        let sample = i32::from(self.play.step_bent(regs, memory, self.lfo.bend(regs)));
+        let attenuation = if regs.attenuation_off() {
+            0
+        } else {
+            u32::from(self.amplitude.level())
+                + u32::from(regs.total_level()) * 4
+                + self.lfo.attenuation(regs)
+        };
+        let raw = i32::from(self.play.step_bent(regs, memory, self.lfo.bend(regs))) << SAMPLE_SHIFT;
+        let bypassed = is_bypassed(regs);
+        let sample = if bypassed {
+            raw
+        } else {
+            self.low_pass
+                .step(raw, self.filter.level(), regs.resonance())
+        };
         self.lfo.step(regs);
         let at_loop_start = self.play.position() >= u32::from(regs.loop_start());
         self.amplitude.step(regs, at_loop_start);
-        self.filter.step(regs);
+        if !bypassed {
+            self.filter.step(regs);
+        }
         if self.amplitude.finished() {
             self.play.stop();
         }
@@ -174,6 +198,13 @@ impl Voice {
         }
         (sample, attenuation)
     }
+}
+
+/// Scales a signed 20-bit sample by a 15-bit gain and discards `shift` low bits
+/// (rounding toward negative infinity).
+fn scaled_shift(sample: i32, gain: i32, shift: u32) -> i32 {
+    let product = (i64::from(sample) * i64::from(gain)) >> shift;
+    i32::try_from(product).unwrap_or_default()
 }
 
 /// Key on execute: applies the key-on bits of all slots.
@@ -208,10 +239,12 @@ pub fn mix(
         let (sample, attenuation) = voice.step(regs, memory);
         let sides = if mono { [0, 0] } else { pan(regs.pan()) };
         for (sum, side) in mix.direct.iter_mut().zip(sides) {
-            *sum += (sample * gain(attenuation + level(regs.send_level()) + side)) >> 15;
+            let weight = gain(attenuation + level(regs.send_level()) + side);
+            *sum += scaled_shift(sample, weight, 15 + SAMPLE_SHIFT);
         }
-        let input = sample * gain(attenuation + level(regs.dsp_level()));
-        mix.inputs[usize::from(regs.dsp_input())] += input >> (15 - INPUT_FRACTION);
+        let weight = gain(attenuation + level(regs.dsp_level()));
+        mix.inputs[usize::from(regs.dsp_input())] +=
+            scaled_shift(sample, weight, 15 + SAMPLE_SHIFT - INPUT_FRACTION);
     }
     mix
 }

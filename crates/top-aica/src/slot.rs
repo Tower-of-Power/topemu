@@ -276,6 +276,13 @@ impl SlotRegs {
         field(self.raw[10], 5, 1) != 0
     }
 
+    /// Attenuation bypass: ignores total level, amplitude envelope and
+    /// amplitude LFO while leaving sends and pan active (single-source \[6]).
+    #[must_use]
+    pub const fn attenuation_off(&self) -> bool {
+        field(self.raw[10], 6, 1) != 0
+    }
+
     /// Filter level `n`, 0 to 4.
     #[must_use]
     pub const fn filter_level(&self, n: usize) -> u16 {

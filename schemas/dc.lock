@@ -13,3 +13,5 @@
 4443424d 1 21532f81cc47ec72
 44434155 1 5b6773a45d5fbcd3
 4443444b 1 dcff457bd798d4cb
+# AICA v2: per-slot two-pole low-pass filter history and fractional carry.
+44434149 2 4065e416fbeed9e4

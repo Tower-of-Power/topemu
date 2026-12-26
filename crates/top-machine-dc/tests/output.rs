@@ -349,6 +349,96 @@ fn a_session_plugs_controllers_and_keeps_states() {
     assert!(refused.is_err(), "the boot ROM is another one");
 }
 
+#[test]
+fn filtered_aica_voice_is_deterministic_across_cuts_and_portable_state() {
+    let mut program = Program::new();
+    program
+        .store(&[
+            // Looping 4-sample square wave in AICA sound RAM.
+            (0xA080_0000, 0x4000_4000),
+            (0xA080_0004, 0xC000_C000),
+            (0xA080_0008, 0x4000_4000),
+            // AICA master volume and slot 0 with an active sweeping resonant filter.
+            (0xA070_2800, 0x000F),
+            (0xA070_0008, 0),
+            (0xA070_000C, 4),
+            (0xA070_0010, 31),
+            (0xA070_0014, (0xF << 10) | (31 << 5) | 31),
+            (0xA070_0018, 0xE << 11),
+            (0xA070_0024, 0x0F00),
+            (0xA070_0028, 24),
+            (0xA070_002C, 0x0800),
+            (0xA070_0030, 0x1C00),
+            (0xA070_0034, 0x1000),
+            (0xA070_0038, 0x1400),
+            (0xA070_003C, 0x0200),
+            (0xA070_0040, (28 << 8) | 28),
+            (0xA070_0044, (28 << 8) | 28),
+            (0xA070_0000, (1 << 15) | (1 << 14) | (1 << 9)),
+        ])
+        .halt();
+
+    // Uninterrupted run over 10 ms (~480 host PCM frames, ~441 AICA samples).
+    let end = SECOND / 100 / CORE;
+    let mid = end / 2;
+    let whole = record(&mut start(&program), [end]);
+    assert!(whole.frames.len() >= 470, "frames={}", whole.frames.len());
+    assert!(
+        whole.frames.iter().any(|&[l, r]| l != 0 && l == r),
+        "expected audible filtered stereo output"
+    );
+
+    // Splitting across many arbitrary core-clock cuts produces identical PCM.
+    let cuts = (1_000..end).step_by(3_137).chain([end]);
+    let split = record(&mut start(&program), cuts);
+    assert_eq!(split.frames, whole.frames);
+
+    // Saving a portable state file mid-sweep and resuming in a fresh console
+    // reproduces the remaining filtered PCM frames bit-for-bit.
+    let mut first = start(&program);
+    let prefix = record(&mut first, [mid]);
+    let mut scratch = Scratch::new(first.machine().scalars());
+    let (size, entries) = first.dc_file_requirements(&mut scratch).unwrap();
+    let mut image = vec![0; size];
+    let len = first.dc_save_file(&mut image, &mut scratch).unwrap();
+    image.truncate(len);
+
+    let mut second = start(&program);
+    let mut directory = Directory::new(entries);
+    second
+        .dc_load_file(&image, &mut scratch, &mut directory)
+        .unwrap();
+    let mut tail = Vec::new();
+    let mut recovery = second.slot();
+    let mut sink = TailPcm {
+        expected: second.dc_audio_position(),
+        frames: &mut tail,
+    };
+    let target = Time::dc(end * CORE);
+    let outcome = second.run_dc_with_output(&mut Play, target, &mut recovery, &mut sink);
+    assert_eq!(outcome, RunOutcome::Reached(target));
+
+    let mut combined = prefix.frames;
+    combined.extend(tail);
+    assert_eq!(combined, whole.frames);
+}
+
+struct TailPcm<'a> {
+    expected: u64,
+    frames: &'a mut Vec<[i16; 2]>,
+}
+
+impl FrameSink for TailPcm<'_> {
+    fn span(&mut self, _: Span, _: &[PixelCode]) {}
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, 48_000);
+        assert_eq!(batch.first, self.expected);
+        self.expected += batch.frames.len() as u64;
+        self.frames.extend(batch.frames);
+    }
+}
+
 /// Keeps the places of the pixels.
 struct Lines<'a>(&'a mut Vec<(u64, u64, usize)>);
 

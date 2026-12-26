@@ -4,8 +4,8 @@
 //! ## Overview
 //!
 //! [`Amplitude`] is the attenuation of a slot over time, [`Filter`] the cutoff
-//! value of its low-pass filter. Both have an attack, two decays and a
-//! release, each with a rate of its own. The filter itself does not exist yet.
+//! value of its low-pass filter ([`crate::filter::LowPass`]). Both have an
+//! attack, two decays and a release, each with a rate of its own.
 //!
 //! ## Rates
 //!

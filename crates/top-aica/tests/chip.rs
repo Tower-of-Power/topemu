@@ -9,6 +9,7 @@ use top_aica::{Effect, Interrupt, Side};
 const EXECUTE: u16 = 1 << 15;
 const KEY_ON: u16 = 1 << 14;
 const LOOP: u16 = 1 << 9;
+const FILTER_OFF: u16 = 1 << 5;
 const LOUD: i16 = 0x4000;
 
 struct Bench {
@@ -30,6 +31,8 @@ impl Bench {
             (0x290, 31),
             (0x294, (0xF << 10) | (31 << 5) | 31),
             (0x2A4, 0xF << 8),
+            // Bypass the low-pass filter so baseline chip tests observe raw samples.
+            (0x2A8, FILTER_OFF),
             (0x280, KEY_ON | LOOP),
         ] {
             bench.write(offset, value);

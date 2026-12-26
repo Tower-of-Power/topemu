@@ -4,9 +4,9 @@
 //! ## Overview
 //!
 //! [`Playback`] walks through the sample data of one slot: pitch, loop, the
-//! three PCM formats and ADPCM. Its output is the sample before the filter,
-//! the envelope and the mixer, none of which exist yet. The noise source is
-//! not modelled: the noise bit of the slot is not looked at.
+//! three PCM formats and ADPCM. Its output is the 16-bit sample before the
+//! filter, the envelope and the mixer. The noise source is not modelled: the
+//! noise bit of the slot is not looked at.
 //!
 //! ## Sample data
 //!
