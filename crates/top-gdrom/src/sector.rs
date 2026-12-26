@@ -22,7 +22,7 @@
 //! For type 3 the document says that dummy bytes follow the data, "28" for
 //! form 1 and 4 for form 2. The sector is 2,336 bytes long, which needs 280
 //! for form 1: 28 is read here as a misprint. The bytes returned in that
-//! place are the ones on the disc (choice).
+//! place are the ones on the disc (choice, U-5265).
 
 use core::ops::Range;
 

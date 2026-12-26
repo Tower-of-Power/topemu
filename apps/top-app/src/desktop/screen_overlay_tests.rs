@@ -1,3 +1,14 @@
+fn write_test_sheet(dir: &Path) -> PathBuf {
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255, 0, 0, 255]).unwrap();
+    }
+    write(dir, "sheet.png", &png)
+}
+
 /// Each side of a split screen shows the sheet of its own game, from its own
 /// settings, and nothing reaches the pictures themselves (ADR-0074).
 #[test]
@@ -10,14 +21,7 @@ fn a_screen_overlay_belongs_to_one_game() {
         game(&mut app).key.clone(),
         app.compare.as_ref().unwrap().running().key.clone(),
     ];
-    let mut png = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut png, 1, 1);
-        encoder.set_color(png::ColorType::Rgba);
-        let mut writer = encoder.write_header().unwrap();
-        writer.write_image_data(&[255, 0, 0, 255]).unwrap();
-    }
-    let file = write(&scratch.0, "sheet.png", &png);
+    let file = write_test_sheet(&scratch.0);
     let shown = |app: &mut Desktop| {
         app.present_screen_overlays();
         app.presenter.sheets.each_ref().map(Option::is_some)

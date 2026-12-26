@@ -191,10 +191,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_config();
         let locale = interface_locale(&self.config.settings.language);
         self.options.localize_tdo(&locale);
+        let () = top_i18n::with_locale(&locale, || self.bios.refresh_pcfx(&self.config.settings));
         self.bridge.set_locale(locale);
+        self.cartridge_page = None;
+        self.invalidate_library_boards();
         self.refresh_font_fallbacks();
         // The rows of the build are named by catalogue messages.
         if !self.library.built_in().is_empty() {
+            let second = self
+                .compare
+                .as_mut()
+                .map(super::compare::Compare::running_mut);
+            for game in self.game.iter_mut().chain(second) {
+                if let Some(entry) = self.library.declared(&game.locator) {
+                    game.title = self.bridge.locale().t(entry.name);
+                }
+            }
+            if let Some(key) = self.settings_window.game()
+                && let Some((_, entry)) = self
+                    .library
+                    .built_in()
+                    .iter()
+                    .find(|(_, entry)| entry.key == key)
+            {
+                self.settings_window
+                    .set_game_title(self.bridge.locale().t(entry.name));
+            }
             self.publish_library();
         }
     }
@@ -312,7 +334,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::Folder(edit) => return self.folder_edit(edit, drawn),
             SettingsEdit::Bios(edit) => {
                 self.diagnostic(format_args!("BIOS preference changed"));
-                if let Err(error) = self.bios.edit(edit, &mut self.config) {
+                let result = top_i18n::with_locale(self.bridge.locale(), || {
+                    self.bios.edit(edit, &mut self.config)
+                });
+                if let Err(error) = result {
                     self.report(error);
                 }
             }
@@ -797,9 +822,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
-                    } else if let Some(line) =
+                    } else if let Some(line) = top_i18n::with_locale(self.bridge.locale(), || {
                         launch::family::medium_line(config, &key, resolution.family, &bytes)
-                    {
+                    }) {
                         (page.in_use, page.problem) = line;
                     } else if resolution.family == Family::GameBoyAdvance {
                         (page.in_use, page.problem) =
@@ -1035,7 +1060,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &mut self.config.settings.options
         };
         // `shader`, a system's `shader.<system id>` (#1223), the dither rows
-        // and the 3DO and SNES interlace rows are the desktop's own presentation choices.
+        // and these interlace rows are the desktop's own presentation choices.
         let shader = shading::is_shader_key(&change.key)
             || matches!(
                 change.key.as_str(),
@@ -1045,6 +1070,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | shading::DITHER_GG
                     | shading::INTERLACE_TDO
                     | shading::INTERLACE_SNES
+                    | shading::INTERLACE_PSX
             );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
         let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;
@@ -1103,7 +1129,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(jack) = a2600_jack {
             self.pair_keyboard_jacks(scope.as_deref(), jack);
         }
-        if cd_region_changed || super::names::follows(&changed_key) {
+        let names_changed = super::names::follows(&changed_key);
+        if names_changed || changed_key == top_runtime::family::odyssey2::ODYSSEY2_VOICE_KEY {
+            self.invalidate_library_boards();
+        }
+        if cd_region_changed || names_changed {
             self.publish_library();
         }
         if changed_key == top_session::INTERLACE_KEY {

@@ -117,6 +117,18 @@ pub struct Odyssey2BankView {
     pub next: Option<u32>,
 }
 
+/// The Voice between console and cartridge, at the same cut as the 8048.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Odyssey2VoiceView {
+    /// Data bit 5 of the last selected write held the processor in reset.
+    pub reset: bool,
+    /// High while the load request is inactive, even before a phrase starts.
+    pub t0: bool,
+    /// Next bit to read on the serial speech bus, as byte address and bit.
+    pub address: u16,
+    pub bit: u8,
+}
+
 /// The 8048 at a cut, beyond its registers.
 #[allow(clippy::struct_excessive_bools)] // Independent flip-flops.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -145,6 +157,8 @@ pub struct Odyssey2ProcessorView {
     pub ports: [u8; 2],
     /// Levels on the port 2 pins, where the keyboard answers.
     pub port2_pins: u8,
+    /// Present only when the speech module is plugged in.
+    pub voice: Option<Odyssey2VoiceView>,
     /// `None` without a cartridge.
     pub cartridge: Option<Odyssey2BankView>,
 }

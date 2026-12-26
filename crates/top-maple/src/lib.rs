@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Sega Maple bus: frames and peripheral devices
 //!
-//! Skeleton of the Dreamcast plan (`docs/research/dc/plan.md`, tickets
-//! MPL-01, MPL-03 and the data half of MPL-04). Never compiled when it was
-//! written: the crate is not a workspace member yet.
-//!
 //! ## Overview
 //!
 //! Maple is the serial peripheral bus of the Dreamcast. The console has four
@@ -23,30 +19,38 @@
 //!
 //! ## Frame format
 //!
-//! A frame is a sequence of 32-bit words, little-endian in memory. The first
-//! word is the header. Official \[2], recalled.
+//! In SH-4 memory the first four bytes of the frame form the header.
+//! The table gives increasing byte offsets. Official \[2] §§3.2.1–4,
+//! \[5] §5.1 fig. 5.6.
 //!
 //! | Byte | Field |
 //! |---|---|
-//! | 0 | Command (signed: negative values are error replies) |
+//! | 0 | Command or response code |
 //! | 1 | Recipient address |
 //! | 2 | Sender address |
 //! | 3 | Number of additional words (0 to 255) |
 //!
 //! An address has the port number in bits 7..6, the main-device bit in bit 5
 //! and one bit per expansion socket in bits 4..0. The host's address is the
-//! port number with bits 5..0 clear. Official \[2], recalled.
+//! port number with bits 5..0 clear. Official \[2] §3.2.3 figs. 3-4 to 3-7.
+//!
+//! Codes 1–14 and error codes `FE` to `FB` follow \[2] §§6.1–2 (official).
+//! Command 13 (`0D`) is missing from \[3]. It asks for the result of the
+//! last storage operation at the specified partition and block. The device
+//! acknowledges success or returns a file error (\[2] §6.1.13 and FT1
+//! §4.1.4). The timeout word in quirk 4 comes from the transport.
 //!
 //! ## Quirks
 //!
 //! 1. In its reply a main device sets, in its own sender address, the socket
 //!    bits of the sub-devices that are connected. This is how a program
-//!    finds them without polling each socket. Consensus \[3]\[4].
+//!    finds them without polling each socket. Official \[2] §3.2.3.
 //! 2. Function codes and function definition words are stored most
 //!    significant byte first inside the little-endian frame, so the
 //!    controller function (bit 0 in the specification) reads as
 //!    `0x0100_0000` when the word is loaded as a little-endian integer.
-//!    Consensus \[3]\[4]. [`function::FunctionSet::to_wire`] does the swap.
+//!    Official \[2] §3.6 and \[5] §5.1, also \[3] and \[4].
+//!    [`function::FunctionSet::to_wire`] does the swap.
 //! 3. Button bits of the controller condition are active low: 1 means
 //!    released. Official \[5] §4.1.
 //! 4. A port with nothing connected gives no reply; the transport stores the
@@ -72,28 +76,18 @@
 //! 1. Sega, *Dreamcast / Dev.Box System Architecture*, chapter 5 (Maple
 //!    interface: command table, trigger, registers; control pad) and
 //!    §8.4.1.2 (registers).
-//! 2. Sega, *Maple Bus Specification* and the function specifications
-//!    (FT0 controller, FT1 storage, FT2 LCD, FT3 timer, FT6 keyboard, FT7
-//!    gun, FT8 vibration, FT9 pointing), developer documentation.
+//! 2. Sega, *Maple Bus 1.0 Standard Specification*, revision 0.82, and
+//!    *Function Type Specifications* FT0–FT9, respectively revisions 0.90,
+//!    0.80, 0.81, 0.80, 1.00, 0.75, 0.90, 0.85, 0.80 and 0.91.
 //! 3. Marcus Comstedt, "Dreamcast Programming: Maple bus",
 //!    <https://mc.pp.se/dc/maplebus.html> and the controller page
 //!    <https://mc.pp.se/dc/controller.html>.
-//! 4. KOS homebrew system library documentation, Maple driver notes.
+//! 4. `KallistiOS` at `bc311e9a9c470a6c61df24e86e1465867d629c6d`,
+//!    `kernel/arch/dreamcast/include/dc/maple.h:134–181,269–275`.
 //! 5. Sega, *Function Type Specifications FT0: Controller Function*,
 //!    revision 0.90, developer documentation.
 //! 6. Sega, *Maple Bus 1.0 Peripheral Hardware Specifications: Dreamcast
 //!    Controller*, revision 1.00, 21 May 1998, developer documentation.
-//!
-//! Claims marked "recalled" were written from memory of the cited document
-//! in the run that created this crate and must be re-read against it
-//! (plan ticket R-06) before behaviour depends on them.
-//!
-//! Checked against \[3] after the crate was written, with no difference:
-//! the header byte order, the address bits, command codes 1 to 12 and 14
-//! and the five error replies, the ten function codes, the 112-byte device
-//! status layout and the controller condition bytes and button bits.
-//! \[3] does not list command 13, which stays "recalled". The command table
-//! entry was checked against \[1] §5.1.1.
 
 #![no_std]
 #![forbid(unsafe_code)]

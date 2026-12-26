@@ -48,3 +48,45 @@ pcfx-fxga-scsi = Es la ROM de FX-SCSI, no la ROM de la tarjeta PC-FXGA.
 pcfx-exe-invalid = No se pudo cargar el programa de PC-FXGA: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Elige otro archivo. La consola guarda en este su memoria de respaldo.
+# Context: BIOS settings, the file picker refused a PC-FX or PC-FXGA image. $file is its name and $reason is the diagnosis.
+pcfx-bios-rejected = No se pudo usar { $file }. { $reason }
+# Context: Soundtrack tab of a standalone PC-FXGA program, launched without a CD.
+pcfx-program-no-disc = Este programa de PC-FXGA no tiene audio de CD.
+# Context: Game menu item to export the 32 KiB of internal PC-FX backup RAM. Room: ~30 characters.
+pcfx-export-internal = Exportar memoria interna…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = Exportar FX-BMP…
+# Context: Confirmation after exporting the internal PC-FX backup RAM.
+pcfx-exported-internal = Memoria interna exportada
+# Context: Confirmation after exporting the external FX-BMP card.
+pcfx-exported-card = Tarjeta FX-BMP exportada
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = Tarjeta de memoria FX-BMP
+    .help = Instala la tarjeta de respaldo de 128 KiB.
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = Puerto de mando 1
+    .help = Elige qué está conectado a este puerto.
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = Desconectado
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = Mando PC-FX
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = Ratón de PC-FX
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = Puerto de mando 2
+    .help = Elige qué está conectado a este puerto.
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = Desconectado
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = Mando PC-FX
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = Ratón de PC-FX
+# Context: PC-FX setting, no FX-BMP card in the console.
+option-pcfx-fxbmp-off = Sin tarjeta
+# Context: PC-FX setting, the FX-BMP card is plugged in.
+option-pcfx-fxbmp-on = Con tarjeta

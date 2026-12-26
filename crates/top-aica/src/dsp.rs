@@ -34,14 +34,15 @@
 //! | 3 | 15, 14..9, 8, 7 | linear data, address offset number, add the latched address, next address |
 //!
 //! The fields and their meaning are official \[5] §8.1.1.8, confidence high.
-//! Their places are from memory of public descriptions of the chip; they fill
-//! the documented 55 bits exactly (confidence medium, U-5258).
+//! The bit positions match \[6] (single-source). In particular the address
+//! selector has six bits, as in the program overview of \[1] and \[5].
 //!
 //! The order inside a step (official \[5] for the parts, inferred for the
 //! order):
 //!
 //! 1. The memory value requested two steps before can go to the input buffer.
-//!    (the delay is from memory of public descriptions, U-5258)
+//!    This delay agrees with \[6] within a sample. Visibility to a read in
+//!    the same step and carry across samples remain open (U-5258).
 //! 2. The input is chosen, and widened to 24 bits.
 //! 3. The shifter takes the sum of the step before: ×1 or ×2, limited to 24
 //!    bits, or ×2 or ×1 without a limit (shift 0 to 3).

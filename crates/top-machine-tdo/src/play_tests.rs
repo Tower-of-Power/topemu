@@ -637,7 +637,7 @@ fn play_and_exact_refuse_each_others_states() {
         .map(|execution| boot(false, execution));
     run_to(&mut exact, edge);
     run_to(&mut play, edge);
-    assert_eq!(play.tdo_state_identity().1, 1001);
+    assert_eq!(play.tdo_state_identity().1, 1002);
     assert_ne!(exact.tdo_state_identity().0, play.tdo_state_identity().0);
     assert_eq!(exact.tdo_state_identity().2, play.tdo_state_identity().2);
 

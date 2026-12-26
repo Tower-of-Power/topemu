@@ -3,7 +3,7 @@ system: cdi
 component: "disc format"
 question: "How is a bridge disc laid out, and how does a player recognise it?"
 impact: medium
-impact_note: "ordinary and ready discs are covered; a bridge disc cannot be identified"
+impact_note: "bridge layouts without an explicit system identifier and player application discovery"
 filed_from: "[CD-i sector format](../../crates/top-cdi/src/sector.rs)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -29,11 +29,19 @@ The *CD-i Ready* application note (Philips and Sony, October 1991, marked tentat
 <https://icdia.co.uk/docs/>) settles the ready disc. Its layout and the player's test are in
 the header of `top_cdi::sector`.
 
-psx-spx says the table of contents of a bridge disc has disc type `$20`, as for CD-ROM XA.
+[DICOM PS3.12 F.2.2.1](https://dicom.nema.org/medical/Dicom/2015c/output/chtml/part12/sect_F.2.2.html)
+specifies the ISO 9660 primary volume's system identifier `CD-RTOS CD-BRIDGE` for
+a disc with a CD-i application (official for that profile).
+[psx-spx, CDROM Subchannels](https://psx-spx.consoledev.net/cdromformat/)
+gives bridge discs the same table of contents type as CD-ROM XA, `$20`.
 
 ## Current behaviour
 
-`LabelRecord::parse` accepts only the `CD-I` identifier. Nothing recognises a bridge disc.
+`LabelRecord::parse` handles native CD-i records. The
+[importer](../../crates/top-content/src/disc/family/cdi.rs) recognises an
+explicit bridge identifier in a validated primary volume. For a CD-i mount
+it supplies type `$20` when track one has that label. It does not infer a
+bridge from XA data alone or check whether the player can start the application.
 
 ## How to resolve
 
