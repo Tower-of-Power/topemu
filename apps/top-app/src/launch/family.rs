@@ -91,11 +91,19 @@ pub(crate) fn stage_set(
     forced: Option<Family>,
     saved_key: Option<&str>,
 ) -> Option<Result<Staged, Refusal>> {
-    if source.member.is_some() {
-        return None;
-    }
     let firmware = folders.path(DataFolder::Bios, config);
-    let (family, result) =
+    let (family, result) = if source.merged_set_name().is_some() {
+        if forced.is_some_and(|family| family != Family::Arcade) {
+            return None;
+        }
+        (
+            Family::Arcade,
+            top_runtime::family::arcade::merged_content(source, &firmware),
+        )
+    } else {
+        if source.member.is_some() {
+            return None;
+        }
         top_runtime::family::FAMILIES
             .iter()
             .find_map(|&(family, runtime)| {
@@ -105,7 +113,8 @@ pub(crate) fn stage_set(
                 runtime
                     .whole_set(&source.path, &firmware, config, forced.is_some())
                     .map(|r| (family, r))
-            })?;
+            })?
+    };
     Some((|| {
         let content = result.map_err(|error| {
             Refusal::new(
@@ -160,10 +169,46 @@ fn stage_content(
             StartError::Start(error) => failed(error),
             error => refuse(Problem::family(family, error)),
         })?;
+    stage_prepared(
+        config,
+        folders,
+        source,
+        key,
+        bytes,
+        resolution,
+        (content, start),
+    )
+}
+
+fn stage_prepared(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: FamilyResolution,
+    (content, start): (Content, Box<dyn FamilyStart>),
+) -> Result<Staged, Refusal> {
+    let family = resolution.family;
+    let runtime = top_runtime::family::starting(family).expect("a declared start");
+    let failed = |error: io::Error| {
+        Refusal::new(
+            &source,
+            Some(key.clone()),
+            load_error::from_start(&error, &source.path),
+        )
+    };
     // A trial start, so that a refusal leaves the running game alone.
     start.session().map_err(&failed)?;
+    // MVS shares the Neo Geo settings namespace. Only the legacy folder
+    // journal needs a plain digest. Cabinet/card data stays in the MVS store.
+    let folder_key = if family == Family::Arcade && content.medium("mvs").is_some() {
+        crate::game_key(key.as_bytes())
+    } else {
+        key.clone()
+    };
     folders
-        .game(config, &key, Some(&source.title()))
+        .game(config, &folder_key, Some(&source.title()))
         .map_err(&failed)?;
 
     let unfit = match start.expected_save().map_err(&failed)? {

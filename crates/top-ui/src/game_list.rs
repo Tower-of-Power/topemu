@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The library screen. The shell supplies catalog data and handles launch requests.
+mod arcade;
 pub mod compat;
 pub mod cover;
 mod database;
@@ -150,6 +151,9 @@ pub struct CartridgeDetails {
     pub archive: Option<String>,
     pub file: Option<String>,
     pub code: Option<String>,
+    /// Arcade set whose revisions include this game.
+    pub parent_set: Option<String>,
+    pub arcade_board: Option<String>,
     pub publisher: Option<String>,
     pub year: Option<u16>,
     pub neogeo: Option<NeoGeoEntry>,
@@ -484,6 +488,13 @@ impl Entry {
     fn matches(&self, query: &str) -> bool {
         query.split_whitespace().all(|word| {
             self.title_contains(word)
+                || (self.game.catalogue_system == System::Arcade
+                    && self
+                        .game
+                        .details
+                        .code
+                        .as_ref()
+                        .is_some_and(|code| code.contains(word)))
                 || self.header_name.as_ref().is_some_and(|s| s.contains(word))
                 || self.system.as_ref().is_some_and(|s| s.contains(word))
                 || self.region.as_ref().is_some_and(|s| s.contains(word))
@@ -588,6 +599,7 @@ pub struct GameList {
     /// A firmware launch row, excluded from game counts and play history.
     entries: HashMap<GameId, Entry>,
     rows: Vec<GameId>,
+    arcade: arcade::Tree,
     filter: LibraryFilter,
     counts: systems::Counts,
     sidebar: systems::Sidebar,
@@ -968,6 +980,20 @@ impl GameList {
     /// played (UX-A5). The stored preference is kept as it is.
     fn table_view(&self) -> LibraryView {
         let mut view = self.view;
+        // The Arcade table uses the existing secondary text column for
+        // the set code. Keep the saved column preferences for other systems.
+        if self.arcade_table() {
+            view.system = System::Arcade;
+            view.mode = ViewMode::Table;
+            for column in Column::ALL {
+                view.columns[column as usize].visible = matches!(
+                    column,
+                    Column::Title | Column::HeaderName | Column::Compatibility
+                );
+            }
+            return view;
+        }
+        view.system = System::All;
         let single = !self.filter.recently_played && self.filter.system != System::All;
         let others = view
             .columns
@@ -1024,6 +1050,7 @@ impl GameList {
                 self.focus.enter();
             }
             self.view.mode = mode;
+            self.changed = true;
             self.focus.scroll_to_selection();
             ui.ctx().request_repaint();
         }
@@ -1532,6 +1559,9 @@ impl GameList {
     }
 
     fn version_choices(&self, selected: GameId) -> Vec<sidebar::VersionChoice> {
+        if self.arcade_table() {
+            return Vec::new();
+        }
         let Some(group) = self.entries.get(&selected).and_then(Entry::version_group) else {
             return Vec::new();
         };
@@ -1716,6 +1746,9 @@ impl GameList {
         } else if let Some(systems::Action::Select(system)) = drawer.inner {
             self.choose_system(system);
             ui.ctx().request_repaint();
+        } else if let Some(systems::Action::Board(board)) = drawer.inner {
+            self.select_board(board);
+            ui.ctx().request_repaint();
         } else if let Some(systems::Action::Recent) = drawer.inner {
             self.toggle_recent(ui);
         }
@@ -1730,6 +1763,10 @@ impl GameList {
             Some(systems::Action::Toggle) => self.toggle_systems(ui, narrow),
             Some(systems::Action::Select(system)) => {
                 self.choose_system(system);
+                ui.ctx().request_repaint();
+            }
+            Some(systems::Action::Board(board)) => {
+                self.select_board(board);
                 ui.ctx().request_repaint();
             }
             Some(systems::Action::Recent) => self.toggle_recent(ui),
@@ -1760,6 +1797,10 @@ impl GameList {
     }
 
     fn choose_system(&mut self, system: System) {
+        self.changed |= self.sidebar.board.take().is_some();
+        if system == System::Arcade {
+            self.sidebar.boards_open = true;
+        }
         self.view.system = system;
         self.refresh();
     }
@@ -1810,7 +1851,7 @@ impl GameList {
         if self.view.mode == ViewMode::Grid && keyboard && !egui::Popup::is_any_open(ui.ctx()) {
             self.zoom_grid(ui);
         }
-        let command = match self.view.mode {
+        let command = match self.table_view().mode {
             ViewMode::Table => {
                 let viewport = ui.available_width();
                 ScrollArea::horizontal()
@@ -1885,7 +1926,7 @@ impl GameList {
         if self.rows.is_empty() {
             return self.empty_collection(ui);
         }
-        let mode = self.view.mode;
+        let mode = self.table_view().mode;
         let cards = grid::Cards {
             tall: self.rows_tall,
             chip: self.filter.system == System::All,
@@ -1917,12 +1958,18 @@ impl GameList {
             view: &view,
             cards,
             motion: self.motion,
+            child: false,
         };
+        let mut toggle = None;
         let mut last_visible = None;
         let mut paint = |ui: &mut Ui, id: &GameId, index, tab_stop| {
             let entry = &self.entries[id];
             let game = &entry.game;
             let result = entry.compatibility(&self.database);
+            let row = RowStyle {
+                child: self.arcade.child(*id),
+                ..row
+            };
             let response = draw_row(ui, game, row, result, index, tab_stop, |ui| {
                 let Some(key) = (cover_height != 0)
                     .then(|| entry.cover(&self.database, cover_height))
@@ -1938,6 +1985,9 @@ impl GameList {
             if ui.is_rect_visible(response.rect) {
                 last_visible = Some(index);
                 self.visible_games.push(*id);
+                if self.arcade.disclosure(ui, game, &response) {
+                    toggle = Some(*id);
+                }
             }
             let removable = self.filter.recently_played && game.details.xband;
             if removable && remove_recent_shortcut(ui, &response) {
@@ -1999,6 +2049,12 @@ impl GameList {
             ui.spacing_mut().item_spacing.y = gap;
             self.focus
                 .show_rows(ui, area, &self.rows, height, true, paint);
+        }
+        if let Some(parent) = toggle {
+            self.arcade.toggle(parent);
+            self.focus.request(parent);
+            self.changed = true;
+            ui.ctx().request_repaint();
         }
         self.cover_height = cover_height;
         if let Some(last) = last_visible {
@@ -2225,7 +2281,7 @@ impl GameList {
             }
 
             self.sort_trigger = None;
-            if self.view.mode != ViewMode::Table {
+            if self.table_view().mode != ViewMode::Table {
                 let (trigger, column) = presentation::sort_menu(ui, self.sort(), plan.compact);
                 self.sort_trigger = Some(trigger);
                 if let Some(column) = column {
@@ -2317,7 +2373,7 @@ impl GameList {
             )
             .size()
             .x;
-        let show_sort = self.view.mode != ViewMode::Table;
+        let show_sort = self.table_view().mode != ViewMode::Table;
         let fixed_width = |compact: bool| {
             let gap = if compact { space::SM } else { space::MD };
             // Inter-item gaps between: Filter | field | [Sort |] Filters |
@@ -2511,7 +2567,11 @@ impl GameList {
                             .map(|region| filters::region_name(region).to_owned()),
                     );
                 }
-                if matches_filters(entry, &query) {
+                let matches = matches_filters(entry, &query);
+                if let Some(board) = arcade::board(&entry.game) {
+                    *self.counts.boards.entry(board).or_default() += usize::from(matches);
+                }
+                if matches {
                     self.counts.matching[System::All as usize] += 1;
                     self.counts.matching[system] += 1;
                 }
@@ -2523,10 +2583,19 @@ impl GameList {
             System::All
         };
         let system_changed = selected != self.filter.system;
-        if !filters_changed && !system_changed {
+        if !filters_changed && !system_changed && self.arcade.active == self.arcade_table() {
             return;
         }
         self.filter.system = selected;
+        if selected != System::Arcade
+            || self
+                .sidebar
+                .board
+                .is_some_and(|b| !self.counts.boards.contains_key(b))
+        {
+            self.sidebar.board = None;
+        }
+        let cascade = self.arcade_table();
         let query = self.filter.text.to_lowercase();
         self.rows.clear();
         let asks_for_folder = self.asks_for_folder();
@@ -2539,7 +2608,14 @@ impl GameList {
             {
                 continue;
             }
-            if let Some((system, group)) = entry.version_group() {
+            if self
+                .sidebar
+                .board
+                .is_some_and(|board| arcade::board(&entry.game) != Some(board))
+            {
+                continue;
+            }
+            if !cascade && let Some((system, group)) = entry.version_group() {
                 grouped
                     .entry((system, group.to_owned()))
                     .or_default()
@@ -2576,8 +2652,24 @@ impl GameList {
         }
         let sort = self.sort();
         self.rows.sort_unstable_by(|a, b| {
-            sort.compare(&self.entries[a], &self.entries[b], &self.database)
+            let first = &self.entries[a];
+            let second = &self.entries[b];
+            if cascade && sort.column == Column::HeaderName {
+                sort.values(
+                    first.game.details.code.as_ref(),
+                    second.game.details.code.as_ref(),
+                )
+                .then_with(|| a.cmp(b))
+            } else {
+                sort.compare(first, second, &self.database)
+            }
         });
+        self.arcade.rebuild(
+            &self.entries,
+            &mut self.rows,
+            cascade,
+            !query.trim().is_empty(),
+        );
         self.rows_tall = self.rows.iter().any(|id| {
             cover::BoxAspect::of(self.entries[id].game.catalogue_system) == cover::BoxAspect::Tall
         });
@@ -2597,7 +2689,7 @@ impl GameList {
             for (column, cell) in view.visible() {
                 let sort = self.sort();
                 let active = sort.column == column;
-                let label = column.label();
+                let label = arcade::label(&view, column);
                 let text = if active {
                     let marker = if sort.descending { "↓" } else { "↑" };
                     format!("{label} {marker}")
@@ -2624,8 +2716,11 @@ impl GameList {
                     response.scroll_to_me(None);
                 }
                 self.table_headers[column as usize] = Some(response.id);
-                let (toggled, by_key) =
-                    presentation::columns_menu(ui, &response, column, &self.view);
+                let (toggled, by_key) = if self.arcade_table() {
+                    (None, false)
+                } else {
+                    presentation::columns_menu(ui, &response, column, &self.view)
+                };
                 if let Some(toggled) = toggled {
                     self.view.toggle(toggled);
                     if by_key && toggled == column {
@@ -2641,10 +2736,12 @@ impl GameList {
                 grips.push((column, response.id, response.rect.left(), grip));
                 ui.ctx().accesskit_node_builder(response.id, |node| {
                     node.set_label(label);
-                    node.set_description(t!(
-                        "library-columns-shortcut",
-                        key = presentation::COLUMNS_KEY
-                    ));
+                    if view.system != System::Arcade {
+                        node.set_description(t!(
+                            "library-columns-shortcut",
+                            key = presentation::COLUMNS_KEY
+                        ));
+                    }
                     if active {
                         node.set_sort_direction(if sort.descending {
                             accesskit::SortDirection::Descending
@@ -2914,6 +3011,7 @@ struct RowStyle<'a> {
     view: &'a LibraryView,
     cards: grid::Cards,
     motion: Motion,
+    child: bool,
 }
 
 #[allow(clippy::too_many_lines)] // Keep the cells of one row in column order.
@@ -3023,7 +3121,7 @@ fn draw_row(
         ui,
         &response,
         game,
-        view,
+        style,
         size.as_deref(),
         compatibility,
         selected,
@@ -3161,11 +3259,12 @@ fn paint_cells(
     ui: &Ui,
     response: &Response,
     game: &Game,
-    view: &LibraryView,
+    style: RowStyle<'_>,
     size: Option<&str>,
     compatibility: Option<Compat>,
     selected: bool,
 ) {
+    let view = style.view;
     let painter = ui.painter();
     let rect = response.rect;
     // The title leads; metadata is quieter, and an absent value is a dash
@@ -3212,7 +3311,13 @@ fn paint_cells(
             }
             _ => {}
         }
-        let mut cell = cell;
+        let indent = if view.system == System::Arcade && column == Column::Title {
+            if style.child { 44. } else { 20. }
+        } else {
+            0.
+        };
+        let left = left + indent;
+        let mut cell = cell - indent;
         let flag = game.details.flag_badge();
         let badge = if game.details.xband {
             Some(("XBAND", Tone::Neutral))
@@ -3232,13 +3337,20 @@ fn paint_cells(
             }
         }
         let (value, color, font) = match column {
-            Column::Title => (Some(game.title.as_str()), title, text::MD),
+            Column::Title => (
+                Some(game.title.as_str()),
+                if style.child { meta } else { title },
+                text::MD,
+            ),
             Column::Size => (size, meta, text::BASE),
             Column::LastPlayed => (
                 game.last_played.as_ref().map(|d| d.label.as_str()),
                 meta,
                 text::BASE,
             ),
+            Column::HeaderName if view.system == System::Arcade => {
+                (game.details.code.as_deref(), meta, text::BASE)
+            }
             Column::HeaderName => (game.details.header_name.as_deref(), meta, text::BASE),
             Column::System | Column::Region | Column::Compatibility => (None, meta, text::BASE),
         };
@@ -3309,6 +3421,90 @@ mod tests {
                 label: String::new(),
             }),
         }
+    }
+
+    fn cabinet(id: u64, code: &str, parent: Option<&str>, board: &str) -> Game {
+        let mut game = played(id, System::Arcade, None);
+        game.details.code = Some(code.into());
+        game.details.parent_set = parent.map(str::to_owned);
+        game.details.arcade_board = Some(board.into());
+        game
+    }
+
+    #[test]
+    fn arcade_list_columns_clone_disclosure_orphans_and_search() {
+        let parent = cabinet(1, "sf2ce", None, "cps1");
+        let mut clone = cabinet(2, "sf2m7", Some("sf2ce"), "cps1");
+        clone.title = "Champion Edition (M7)".into();
+        for mode in [ViewMode::Table, ViewMode::List] {
+            let mut list = GameList::default();
+            list.view.mode = mode;
+            let stored = list.view.columns;
+            list.set_games([parent.clone(), clone.clone()]);
+            list.choose_system(System::Arcade);
+            let view = list.table_view();
+            assert_eq!(view.mode, ViewMode::Table);
+            assert_eq!(
+                view.visible().map(|(column, _)| column).collect::<Vec<_>>(),
+                [Column::Title, Column::HeaderName, Column::Compatibility]
+            );
+            assert_eq!(arcade::label(&view, Column::Title), "Name");
+            assert_eq!(arcade::label(&view, Column::HeaderName), "Set");
+            assert_eq!(list.rows, [parent.id]);
+            for expanded in [true, false] {
+                list.arcade.toggle(parent.id);
+                list.changed = true;
+                list.refresh();
+                assert_eq!(list.rows.contains(&clone.id), expanded);
+                if expanded {
+                    assert_eq!(list.rows, [parent.id, clone.id]);
+                    assert!(list.arcade.child(clone.id));
+                }
+            }
+            for query in ["SF2M7", "champion edition"] {
+                list.filter.text = query.into();
+                list.changed = true;
+                list.refresh();
+                assert_eq!(list.rows, [clone.id]);
+                assert!(!list.arcade.child(clone.id));
+            }
+            list.clear_filters();
+            list.set_games([clone.clone()]);
+            list.refresh();
+            assert_eq!(list.rows, [clone.id]);
+            list.choose_system(System::All);
+            assert_eq!(list.table_view().columns, stored);
+            assert_eq!(list.table_view().mode, mode);
+        }
+    }
+
+    #[test]
+    fn arcade_sidebar_counts_and_filters_boards_without_losing_clones() {
+        let mut list = GameList::default();
+        list.view.mode = ViewMode::Table;
+        list.set_games([
+            cabinet(1, "sf2ce", None, "cps1"),
+            cabinet(2, "sf2hf", Some("sf2ce"), "cps1"),
+            cabinet(3, "radm", None, "system32"),
+            played(4, System::MegaDrive, None),
+        ]);
+        list.choose_system(System::Arcade);
+        assert!(list.sidebar.boards_open);
+        assert_eq!(list.counts.boards.len(), 2);
+        assert_eq!(list.counts.boards["arcade-board-cps1"], 2);
+        assert_eq!(list.counts.boards["arcade-board-system32"], 1);
+        list.select_board("arcade-board-system32");
+        assert_eq!(list.rows, [GameId(3)]);
+        list.select_board("arcade-board-cps1");
+        assert_eq!(list.rows, [GameId(1)]);
+        list.arcade.toggle(GameId(1));
+        list.changed = true;
+        list.refresh();
+        assert_eq!(list.rows, [GameId(1), GameId(2)]);
+        assert_eq!(list.table_view().visible().count(), 3);
+        list.choose_system(System::Arcade);
+        assert_eq!(list.sidebar.board, None);
+        assert_eq!(list.rows.len(), 3);
     }
 
     #[test]

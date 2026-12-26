@@ -2,7 +2,7 @@
 //! CPS-B register and graphics PAL selection.
 //!
 //! ## Used in
-//! CPS-1 B/C board combinations. Only the six standard profiles are bootable.
+//! CPS-1 B/C board combinations. Includes S9263B conversions.
 //!
 //! ## Overview
 //! A C-board layout selects register offsets independently of the B-board
@@ -16,9 +16,21 @@
 //! 1. B-04 scatters priority groups around the layer port. Single-source \[1].
 //! 2. Native codes select sockets before bank-relative address wrapping.
 //!    Unselected outputs are transparent. Inferred \[2].
-//! 3. Only the EE/UE revisions move both the block and kick port \[3].
+//! 3. The EE/UE revisions move both the block and kick port \[3].
+//! 4. The 12 MHz M4–M7, YYC and Xiang Long conversions duplicate system and
+//!    DIP data on D0–7 and D8–15 at 800018–1f. Kicks occupy bits 8–10 and
+//!    12–14 of 800176. M4 uses B+14 for layers, a common 0e enable mask,
+//!    B+12/10/0e/0c for pen masks and B+0a for palette pages. The rest
+//!    keep B-21. OBJ reads the fixed 910000 page in reverse list order.
+//!    Map X origins move by −12, −14 and −16 dots. Single-source \[4]\[5].
+//! 5. Rainbow has standard video and input lanes. Its read-only decode at
+//!    200000–2fffff drives D1 at 201200 and D6 at 281200. Other words
+//!    read zero. Hyper Fighting uses ordinary Champion Edition wiring.
+//!    These all retain Z80, YM2151, OKI and IPL2. M7 is distinct from
+//!    Magic Delta Turbo (sf2mdt), an IPL4/MSM5205 board \[4]–\[6].
 //!
 //! ## Known unknowns
+//! - U-5605: function of the additional M6 conversion ROM.
 //! - U-5603: SFZ63B is provisional.
 //! - U-5610: overlapping enables and default ID reads.
 //!
@@ -29,6 +41,12 @@
 //! - \[2] Same revision, cps1_v.cpp:370-421,2410-2450 and PAL evidence
 //!   in docs/research/cps1/README.md:296-339.
 //! - \[3] docs/research/cps1/plan.md:82-115, single-source assignments.
+//! - \[4] MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
+//!   src/mame/capcom/cps1.cpp:257-269,2135-2176,2210-2217,3941-3997,
+//!   14549-14566,14603-14607,15088,15106-15113,15140-15142, single-source.
+//! - \[5] Same revision, cps1_v.cpp:498-511,1900,1920-1929,1989-1991,
+//!   2292-2300,2338-2347,2774-2790, single-source.
+//! - \[6] Same revision, cps1bl_5205.cpp:413-460,566-583,1386-1388.
 
 use alloc::boxed::Box;
 
@@ -47,6 +65,10 @@ pub enum Profile {
     Sf2ue,
     Sf2ce,
     Sfzch,
+    // These discriminants are part of the saved board identity.
+    Rainbow = 7,
+    Sf2M,
+    Sf2M4,
 }
 
 impl Profile {
@@ -61,7 +83,10 @@ impl Profile {
 
     #[must_use]
     pub const fn main_hz(self) -> u32 {
-        if matches!(self, Self::Sf2ce | Self::Sfzch) {
+        if matches!(
+            self,
+            Self::Sf2ce | Self::Sfzch | Self::Rainbow | Self::Sf2M | Self::Sf2M4
+        ) {
             12_000_000
         } else {
             10_000_000
@@ -74,7 +99,8 @@ impl Profile {
             Self::Ffight => Layout::B04,
             Self::Sf2 => Layout::B11,
             Self::Sf2ee | Self::Sf2ue => Layout::B18,
-            Self::Sf2ce | Self::Sfzch => Layout::B21,
+            Self::Sf2ce | Self::Sfzch | Self::Rainbow | Self::Sf2M => Layout::B21,
+            Self::Sf2M4 => Layout::M4,
         }
     }
 
@@ -83,9 +109,13 @@ impl Profile {
         match self {
             Self::Ffight => Pal::S224B,
             Self::Sf2 | Self::Sf2ee | Self::Sf2ue => Pal::Stf29,
-            Self::Sf2ce => Pal::S9263B,
+            Self::Sf2ce | Self::Rainbow | Self::Sf2M | Self::Sf2M4 => Pal::S9263B,
             Self::Sfzch => Pal::Sfz63B,
         }
+    }
+
+    pub(crate) const fn m_series(self) -> bool {
+        matches!(self, Self::Sf2M | Self::Sf2M4)
     }
 
     pub(crate) const fn b_base(self) -> u32 {
@@ -99,7 +129,7 @@ impl Profile {
     pub(crate) const fn kicks(self) -> Option<usize> {
         match self {
             Self::Sf2ee | Self::Sf2ue => Some(0x3c),
-            Self::Sf2 | Self::Sf2ce => Some(0x36),
+            Self::Sf2 | Self::Sf2ce | Self::Rainbow | Self::Sf2M | Self::Sf2M4 => Some(0x36),
             _ => None,
         }
     }
@@ -112,7 +142,7 @@ impl Profile {
         let (program, graphics) = match self {
             Self::Ffight => (0x10_0000, 0x20_0000),
             Self::Sf2 | Self::Sf2ee | Self::Sf2ue => (0x10_0000, 0x60_0000),
-            Self::Sf2ce => (0x18_0000, 0x60_0000),
+            Self::Sf2ce | Self::Rainbow | Self::Sf2M | Self::Sf2M4 => (0x18_0000, 0x60_0000),
             Self::Sfzch => (0x20_0000, 0x80_0000),
         };
         [program, graphics, 0x1_0000, 0x4_0000]
@@ -266,6 +296,7 @@ pub enum Layout {
     Punisher,
     Slammast,
     Mbombrd,
+    M4,
 }
 
 #[derive(Clone, Copy)]
@@ -319,6 +350,7 @@ impl Layout {
         };
         let standard = [2, 4, 8];
         match self {
+            Self::M4 => regular(0x14, false, [0x0e; 3], None),
             Self::B01 => regular(0x26, true, standard, None),
             Self::B02 => regular(0x2c, false, standard, Some((0x20, 2))),
             Self::B03 => regular(0x30, false, [32, 16, 8], Some((0x24, 3))),

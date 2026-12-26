@@ -70,6 +70,7 @@ pub(crate) struct Video {
     pub frame: MemBlock,
     ports: Ports,
     pal: Pal,
+    m_series: bool,
     row: Option<usize>,
     sprites: [usize; WIDTH],
 }
@@ -115,6 +116,7 @@ impl Video {
             frame: ram(6, WIDTH * HEIGHT * 3),
             ports: profile.layout().ports(),
             pal: profile.pal(),
+            m_series: profile.m_series(),
             row: None,
             sprites: [CLEAR; WIDTH],
         }
@@ -171,7 +173,12 @@ impl Video {
     }
 
     pub fn latch(&mut self) {
-        let start = base(self.control.a[0], 0x800);
+        let page = if self.m_series {
+            0x9100
+        } else {
+            self.control.a[0]
+        };
+        let start = base(page, 0x800);
         if let Some(list) = self.gfx.bytes().get(start..start + 0x800) {
             assert!(self.objects.write(0, list));
         } else {
@@ -231,7 +238,12 @@ impl Video {
             0
         };
         let size = 4 << layer;
-        let sx = x + usize::from(a[4 + 2 * layer]) + delta;
+        let origin = if self.m_series {
+            [12, 14, 16][layer - 1]
+        } else {
+            0
+        };
+        let sx = (x + usize::from(a[4 + 2 * layer]) + delta).wrapping_sub(origin);
         let sy = y + usize::from(a[5 + 2 * layer]);
         let column = (sx / size) & 63;
         let tile = tile_index(column, (sy / size) & 63, size);

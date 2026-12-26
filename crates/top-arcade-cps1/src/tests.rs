@@ -429,3 +429,29 @@ fn bad_region_pending_event_or_phase_is_refused() {
         Err(StateError::InvalidScalar)
     );
 }
+
+#[test]
+fn cps1_m_series_panel_lanes_and_rainbow_read_decode() {
+    for profile in [Profile::Sf2M, Profile::Sf2M4, Profile::Rainbow] {
+        assert_eq!(profile.main_hz(), 12_000_000);
+        let mut b = board(profile);
+        let mut input = Inputs::IDLE;
+        input.coins[0] = true;
+        input.pads[1].actions = 32;
+        b.set_inputs(input);
+        if profile == Profile::Rainbow {
+            assert_eq!(b.read_word(0x80_001a), 0x12ff);
+            assert_eq!(b.read_word(0x80_0176), 0xffbf);
+            for (addr, value) in [(0x20_1200, 2), (0x28_1200, 64), (0x20_1202, 0)] {
+                b.write_main(addr, true, 0xffff);
+                assert_eq!(b.read_word(addr), value);
+            }
+        } else {
+            assert_eq!(b.read_word(0x80_0018), 0xfefe);
+            assert_eq!(b.read_word(0x80_001a), 0x1212);
+            assert_eq!(b.read_word(0x80_001c), 0x3434);
+            assert_eq!(b.read_word(0x80_001e), 0x5656);
+            assert_eq!(b.read_word(0x80_0176), 0xbfff);
+        }
+    }
+}

@@ -140,3 +140,22 @@ option-arcade-frogger-dip-7 = Frogger DIP 7
 option-arcade-frogger-dip-7-0 = 0
 # Context: Electrical level of one raw cabinet switch. Room: 1 character.
 option-arcade-frogger-dip-7-1 = 1
+
+# Context: Arcade table column for the full game title. Room: 20 characters.
+arcade-column-name = 名前
+# Context: Arcade table column for the short ROM set identifier. Room: 16 characters.
+arcade-column-set = セット
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-mvs = Neo Geo MVS
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-cps1 = CPS-1
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-cps2 = CPS-2
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-cps3 = CPS-3
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-system32 = Sega System 32
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-model1 = Sega Model 1
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-frogger = Frogger

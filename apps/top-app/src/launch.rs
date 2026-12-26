@@ -278,6 +278,9 @@ fn stage_tray(
 /// Whether the game is one ROM image, which a cartridge patch can change: not
 /// a disc, a PC-FX program or a Neo Geo set. Reads the disk.
 pub(crate) fn is_single_rom(source: &Source) -> bool {
+    if source.merged_set_name().is_some() {
+        return false;
+    }
     source.member.is_some()
         || !(mld::is_mmi(&source.path)
             || pcfx::is_huexe(&source.path)

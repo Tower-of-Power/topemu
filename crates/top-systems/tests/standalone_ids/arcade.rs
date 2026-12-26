@@ -525,3 +525,38 @@ fn model1_mid_instruction_file_binds_all_banks_and_preserves_both_saves() {
         .unwrap();
     assert_eq!(file[..len], second[..used]);
 }
+
+#[test]
+fn cps1_sf2m7_state_preserves_board_identity_even_with_identical_media() {
+    let regions = blank_regions(REGISTRY.game("sf2m7").unwrap().set);
+    let boot = |name| {
+        Arcade::from_game(
+            REGISTRY.game(name).unwrap(),
+            &regions,
+            &[255; 3],
+            None,
+            INSTANCE,
+        )
+        .unwrap()
+    };
+    let mut system = boot("sf2m7");
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut same = boot("sf2m7");
+    same.arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(system.arcade_fingerprint(), same.arcade_fingerprint());
+    for name in ["sf2ce", "sf2m4", "sf2rb"] {
+        let mut other = boot(name);
+        assert_ne!(system.arcade_fingerprint(), other.arcade_fingerprint());
+        assert!(
+            other
+                .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+                .is_err()
+        );
+    }
+}

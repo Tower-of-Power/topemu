@@ -39,6 +39,7 @@ pub(super) struct Counts {
     pub matching: [usize; System::ROWS.len()],
     /// Games with a last-played date, the Recently played entry's count.
     pub recent: usize,
+    pub boards: std::collections::BTreeMap<&'static str, usize>,
 }
 
 impl Default for Counts {
@@ -48,6 +49,7 @@ impl Default for Counts {
             present: [0; System::ROWS.len()],
             matching: [0; System::ROWS.len()],
             recent: 0,
+            boards: Default::default(),
         }
     }
 }
@@ -84,6 +86,8 @@ pub(super) enum Drawer {
 #[derive(Default)]
 pub(super) struct Sidebar {
     pub drawer: Drawer,
+    pub boards_open: bool,
+    pub board: Option<&'static str>,
     fold_focus: bool,
     was_focused: bool,
 }
@@ -92,6 +96,7 @@ pub(super) struct Sidebar {
 pub(super) enum Action {
     Toggle,
     Select(System),
+    Board(&'static str),
     /// The Recently played entry under All Games (UX-A5): it narrows the
     /// list to played games, whichever system is shown.
     Recent,
@@ -117,6 +122,7 @@ impl Sidebar {
         id.with("recently played")
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the focus order and the visible rows together.
     pub fn draw(
         &mut self,
         ui: &mut Ui,
@@ -170,24 +176,56 @@ impl Sidebar {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
                 n.set_role(Role::List);
                 n.set_label(t!("library-systems"));
-                n.set_size_of_set(counts.rows().count());
+                let boards = if !rail && self.boards_open {
+                    counts.boards.len()
+                } else {
+                    0
+                };
+                n.set_size_of_set(counts.rows().count() + boards);
             });
             ui.spacing_mut().item_spacing.y = space::XXS;
             for row in counts.rows() {
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
                 let rect = rect.shrink2(vec2(if rail { 6. } else { space::SM }, 0.));
+                let boards = row == System::Arcade && !rail && !counts.boards.is_empty();
+                let mut body = rect;
+                if boards {
+                    body.min.x += 24.;
+                }
+                let active = row == selected && (!boards || self.board.is_none());
                 let count = counts.matching[row as usize];
                 let label = t!("library-system-row", system = row_name(row), count = count);
                 let response = control(
                     ui,
-                    rect,
+                    body,
                     Self::row_id(id, row),
                     row == selected && !self.fold_focus,
                     &label,
-                    Some(row == selected),
+                    Some(active),
                 );
-                draw_row(ui, &response, row, count, row == selected, rail);
+                draw_row(ui, &response, row, count, active, rail);
+                if boards {
+                    let hit = Rect::from_min_size(rect.min, vec2(24., rect.height()));
+                    if super::arcade::disclosure(
+                        ui,
+                        hit,
+                        id.with("boards"),
+                        self.boards_open,
+                        &label,
+                    ) {
+                        self.boards_open = !self.boards_open;
+                        ui.ctx().request_repaint();
+                    }
+                    if self.boards_open {
+                        for (&board, &count) in &counts.boards {
+                            let active = selected == row && self.board == Some(board);
+                            if super::arcade::board_row(ui, id.with(board), board, count, active) {
+                                action = Some(Action::Board(board));
+                            }
+                        }
+                    }
+                }
                 design::context_menu(&response, |ui| {
                     if let Some(boot) = start_console_items(ui) {
                         action = Some(Action::StartConsole(boot));
@@ -391,7 +429,7 @@ fn recent_row(ui: &mut Ui, id: Id, count: usize, active: bool, rail: bool) -> bo
     response.clicked()
 }
 
-fn control(
+pub(super) fn control(
     ui: &Ui,
     rect: Rect,
     id: Id,
