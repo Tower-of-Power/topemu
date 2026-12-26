@@ -47,7 +47,7 @@ table. Access rights and side effects need separate evidence.
 
 | Offsets | Result of the comparison | Evidence |
 | --- | --- | --- |
-| Slot `00–0C` | Address in bytes, loop points in samples. Format 0/1 selects signed PCM16/PCM8, 2/3 selects ADPCM/stream. Bit 15 of `00` consumes all 64 key bits together and clears itself. A set key starts a released voice. Repeating it on a playing voice leaves the attack alone. | F Voice:240-269,743-779,937-952,1088-1096, M Sound:55-65,559-584 (`consensus` for retrigger) |
+| Slot `00–0C` | Address in bytes, loop points in samples. Format 0/1 selects signed PCM16/PCM8, 2/3 selects ADPCM/stream. Bit 10 of `00` selects noise in place of sample data (U-5257). Bit 15 consumes all 64 key bits together and clears itself. A set key starts a released voice. Repeating it on a playing voice leaves the attack alone. | F Voice:240-269,743-789,937-952,1079-1096, M Sound:55-65,559-585 (`consensus` for retrigger) |
 | Slot `10–24` | Rate, link, pitch, LFO and both sends agree. Pitch uses bits 9–0 and 14–11 of `18`. Bit 10 contributes to neither field. | F Voice:271-320, M Sound:67-92, K `aica.c:148-156` |
 | Slot `28–44` | Five 13-bit levels and four five-bit rates agree. At `28`, bit 5 bypasses the filter (`consensus`, K writes `24` with Q=4). Bit 6 bypasses **total level, amplitude envelope and amplitude LFO** together, leaving sends and pan in force (`single-source (F)`). The slot table's “envelope bypass” understates this. | F Voice:325-379,663-684,890-930, M Sound:97-107, K `aica.c:157-160` |
 | `2800–2814` | Master, ring, MIDI, slot selection, level and position fields agree. `280C` bit 14 selects the filter monitor. Reading `2810` clears the loop flag. F clears it on a word or high-byte read, lacks filter readback and reports `1FFF` above amplitude `3BF`. Its position cap near loop end is a compatibility measure. | S §8.4.5, F `aica/aica.h:26-68`, Voice:1485-1539, M Sound:119-136, K `aica.c:242-249` |
@@ -222,8 +222,10 @@ without a filter model.
 
 **Response** (`single-source (F)`, Voice:108-117,617-653,912-930). A way to
 describe the two-pole response is by its correction to linear extrapolation.
-Let *x* be the signed interpolated sample multiplied by 16, *p* and *r*
-the last two signed 20-bit outputs, newest first. In units of one output
+Every slot scales the signed interpolated sample by 16 to give a 20-bit
+input *x*. A bypassed filter passes *x* unchanged to the mixer, preserving
+its sign and scale. For an active filter let *p* and *r* be the last two
+signed 20-bit outputs, newest first. In units of one output
 step, before rounding, the response is
 
 > 2p − r − A(x + p) − D(p − r) + carry.
@@ -263,9 +265,16 @@ gives the following phase convention and arithmetic (`single-source (F)`).
   Wave 2 rises in twos to 254, repeats the peak and descends in twos.
   Wave 3 is noise. A synthetic phase mapping in F and random table in
   M Sound:1597-1649 do not identify a hardware noise generator.
-- For wave value *v* and amplitude depth *d*, the extra attenuation in
-  total-level units is `floor(v × 2^(d−8))`. Pitch uses the same wave
-  shapes centred on 128. At depth zero the multiplier is unity. Depths
+- **Amplitude.** Use Sega's nominal depths for the model. Depth 0 disables
+  modulation. Depth 7 spans 24 dB and each lower nonzero depth halves the
+  span (S tables 8-8 and 8-9, `official`). The current model scales wave
+  value *v* at nonzero depth *d* to `floor(v × 2^(d−7))` steps of 6/64 dB
+  ([lfo.rs](../../../crates/top-aica/src/lfo.rs), lines 25–29 and 87–101).
+  F instead adds `floor(v × 2^(d−8))` **total-level** steps of 0.375 dB
+  (Voice:670-683,864,1233,1440-1441). At *v* = 255 and *d* = 7 this gives
+  127 steps, or 47.625 dB, about twice the documented depth.
+- **Pitch.** F uses the same wave shapes centred on 128. At depth zero
+  the multiplier is unity. Depths
   1–7 roughly double from 3.61 to 231 cents. For depth limit *b* in cents,
   the pitch ratio is `2^(b × (v−128) / 153600)`, rounded down to a multiple
   of 1/1024. M starts the pitch saw at neutral and its square high
@@ -287,13 +296,15 @@ panned sums before master gain.
 
 **Precision** (`single-source (F)`, same ranges). In steps of 0.375 dB,
 add total level, integer amplitude attenuation divided by four with
-remainder discarded, and the amplitude wave contribution. Add the send's
+remainder discarded, and F's amplitude wave contribution above. Add the send's
 loss separately for each destination. Level 0 mutes, levels 1–15 lose
 eight steps per code below 15. Pan adds eight steps per low-nibble count
 on the left if bit 4 is clear, right if set. Count 15 mutes that side.
 An attenuation *a* selects the integer part of `32768 × 2^(−a/16)`,
-with silence at 255 or above. Multiply once per route. Discard 19 low
-product bits for direct output and 15 for DSP input. Signed shifts round
+with silence at 255 or above. Multiply the 20-bit filter output or bypass
+value once per route. Discard 19 low product bits for direct output and 15
+for DSP input. At unity gain a bypassed sample of +1 contributes +1 to
+the direct sum and +16 to the DSP bus. Signed shifts round
 toward negative infinity. Returns instead apply level and pan as separate
 15-fractional-bit gains. Apply master gain on the wide sum, drop two more
 bits for 18-bit DAC mode when presenting 16-bit audio, then saturate to
