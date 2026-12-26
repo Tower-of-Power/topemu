@@ -475,7 +475,7 @@ impl Stateful for Machine {
             )
             || s.eeprom
                 .deadline()
-                .is_some_and(|end| end < at || end - at >= u64::from(PROGRAM_TICKS))
+                .is_some_and(|end| end < at || end - at >= PROGRAM_TICKS)
             || sound.ticks_until_input() != clock - at % clock
             || s.board.fired.into_iter().flatten().any(|fired| fired > at)
             || !s

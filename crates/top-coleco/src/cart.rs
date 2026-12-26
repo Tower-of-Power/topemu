@@ -454,7 +454,7 @@ impl EepromPart {
 }
 
 /// One 5 ms page write in board ticks (note 8).
-pub const PROGRAM_TICKS: u32 = crate::timing::TICKS_PER_SECOND.div_ceil(200) as u32;
+pub const PROGRAM_TICKS: u64 = crate::timing::TICKS_PER_SECOND.div_ceil(200);
 
 /// The chip that the Activision board drives through its two latches.
 pub struct Eeprom {

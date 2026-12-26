@@ -227,7 +227,7 @@ pub struct SerialConfig {
     /// Device address pins, excluding bits the part uses for the address.
     pub straps: u8,
     /// Programming time in the caller's ticks per page.
-    pub page_ticks: u32,
+    pub page_ticks: u64,
 }
 
 impl From<Eeprom> for SerialConfig {
@@ -235,7 +235,7 @@ impl From<Eeprom> for SerialConfig {
         Self {
             part: chip.part,
             straps: chip.straps,
-            page_ticks: chip.page_ticks,
+            page_ticks: u64::from(chip.page_ticks),
         }
     }
 }
@@ -311,7 +311,7 @@ impl Serial {
             && self.ptr < part.capacity()
             && self.base < part.capacity()
             && self.high < part.capacity()
-            && self.high.is_multiple_of(256)
+            && self.high.trailing_zeros() >= 8
             && (matches!(part, Part::C24c65 | Part::C24c256)
                 || (self.phase != Phase::High && self.after_ack != Phase::High))
             && self.slot < part.grouping()
@@ -365,8 +365,7 @@ impl Serial {
                 }
             }
             self.dirty &= !dirty;
-            self.deadline =
-                (self.dirty != 0).then(|| edge.saturating_add(u64::from(cfg.page_ticks)));
+            self.deadline = (self.dirty != 0).then(|| edge.saturating_add(cfg.page_ticks));
         }
     }
 
@@ -407,7 +406,7 @@ impl Serial {
         self.phase = Phase::Idle;
         self.pull_low = false;
         if self.dirty != 0 && self.deadline.is_none() {
-            self.deadline = Some(now.saturating_add(u64::from(cfg.page_ticks)));
+            self.deadline = Some(now.saturating_add(cfg.page_ticks));
         }
     }
 
