@@ -4,7 +4,7 @@
 
 use top_pvr2::frame::render;
 use top_pvr2::scene::{Registers, Snapshot};
-use top_pvr2::series::{Canvas, Series, collect};
+use top_pvr2::series::{Canvas, Series};
 use top_pvr2_format::texture::{SIZE, view32_to_view64};
 
 const REGIONS: u32 = 0x10_0000;
@@ -205,7 +205,53 @@ fn any_number_of_jobs_in_any_order() {
             for canvas in order {
                 canvas.draw(&snapshot);
             }
-            collect(&snapshot, batch, &mut output);
+            series.collect(&snapshot, batch, &mut output);
+        }
+        assert!(output == expected.0, "{jobs} jobs");
+    }
+}
+
+#[test]
+fn type_a_filters_across_tiles_and_job_batches() {
+    // Fig. 3-34. Two columns, each 480 source lines. Only the top left
+    // tile is light. End the list with a tile that writes nothing.
+    let mut scene = Scene::new(0x0010_1010);
+    let block = scene.block(ALWAYS, REPLACE, [0, 0, 32, 32], 0.5, 0x0090_9090);
+    let light = scene.list(&[block]);
+    for x in 0..2 {
+        for y in 0..15 {
+            let list = if (x, y) == (0, 0) { light } else { EMPTY };
+            scene.region(0, [x, y], [list, EMPTY]);
+        }
+    }
+    scene.region(LAST | NO_FLUSH, [2, 0], [EMPTY; 2]);
+    let mut snapshot = scene.snapshot();
+    snapshot.registers.scaler = 0x0401;
+    snapshot.registers.y_coeff = 0x8040;
+    let mut expected = Picture(scene.memory.clone());
+    render(&snapshot, &mut expected.0);
+    // The filter changes 144,144,16,16 to 144,112,48,16. Interpolation
+    // then advances an extra 1/1024 of a line per destination row.
+    let blue = |y| expected.pixel(10, y) & 0xFF;
+    assert_eq!([30, 31, 32, 33].map(blue), [143, 110, 47, 16]);
+    for x in [10, 42] {
+        assert_eq!(expected.pixel(x, 478), 0x0010_1010);
+        assert_eq!(expected.pixel(x, 479), 0);
+    }
+    assert_eq!(expected.pixel(42, 0), 0x0010_1010);
+    for jobs in [1, 2, 7, 31] {
+        let mut canvases = vec![Canvas::default(); jobs];
+        let mut output = scene.memory.clone();
+        let mut series = Series::new(&snapshot.registers);
+        loop {
+            let batch = series.deal(&snapshot, &mut canvases);
+            if batch.is_empty() {
+                break;
+            }
+            for canvas in batch.iter_mut().rev() {
+                canvas.draw(&snapshot);
+            }
+            series.collect(&snapshot, batch, &mut output);
         }
         assert!(output == expected.0, "{jobs} jobs");
     }
@@ -228,7 +274,7 @@ fn jobs_on_threads() {
                 scope.spawn(move || canvas.draw(&snapshot));
             }
         });
-        collect(&snapshot, batch, &mut output);
+        series.collect(&snapshot, batch, &mut output);
     }
     assert!(output == scene.drawn().0, "on threads");
 }

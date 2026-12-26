@@ -61,7 +61,8 @@ pub enum Direction {
 pub struct Transfer {
     /// Full 32-bit address. The pins carry [`Transfer::driven_address`].
     pub address: u32,
-    /// Bytes requested: 1, 2 or 4. A cycle may move fewer when the port
+    /// Bytes requested: 1 to 4, including a three-byte bit field.
+    /// A cycle may move fewer when the port
     /// is narrower or the address is not aligned to the port.
     pub size: u8,
     /// Read or write.

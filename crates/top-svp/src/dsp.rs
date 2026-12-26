@@ -1,4 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
+//! SSP1601 instruction execution and scheduling.
+//!
+//! # Proved fast path
+//!
+//! [`Svp::run`] batches [`Svp::clock_with_irom_overlay`] on the seven-tick
+//! hardware grid, away from clock saturation. The caller fixes inputs and
+//! reservations up to the exclusive bound. Only a boundary samples interrupts.
+//! A suspended opcode or extension already sampled them, and `clock_edge`
+//! only decrements `left` until the last clock. The batch can therefore go
+//! straight to that clock, where it must still ask for the same grant. A
+//! denial leaves one clock to retry. Both paths use `act` for the effects.
+//! Other phases and unmapped fetches use the single-edge model.
+//!
+//! Use the `svp-reference` feature to force single edges. The tests
+//! `run_equals_single_edges_at_every_bound` and `split_rom_fetches_match_clock`
+//! compare requests, edge counts and state at scheduler cuts.
+
 use top_bus::CycleKind;
 use top_time::Time;
 
@@ -382,8 +399,23 @@ fn fetch_clocks(address: u16, cartridge_boot: bool) -> u8 {
     {
         1
     } else {
-        5
+        ROM_CLOCKS
     }
+}
+
+const ROM_CLOCKS: u8 = 5;
+
+/// Skip the effect-free clocks, stopping at the grant edge or the first
+/// edge outside the window. An extension may start outside it already.
+#[inline]
+fn countdown(next: u64, before: u64, left: u8) -> (u8, u64) {
+    let last = next + u64::from(left - 1) * DSP_TICKS;
+    if last <= before {
+        return (1, last);
+    }
+    let elapsed = before.saturating_sub(next).div_ceil(DSP_TICKS);
+    let clocks = u8::try_from(elapsed).expect("fewer than one ROM slot elapsed");
+    (left - clocks, next + elapsed * DSP_TICKS)
 }
 
 impl Svp<'_> {
@@ -436,7 +468,8 @@ impl Svp<'_> {
     ) -> Batch {
         let mut batch = Batch::default();
         // The closed forms below hold for the plain seven-tick grid only.
-        if !matches!(self.config.clock_multiplier, ClockMultiplier::Hardware)
+        if cfg!(feature = "svp-reference")
+            || !matches!(self.config.clock_multiplier, ClockMultiplier::Hardware)
             || before > u64::MAX - 8 * DSP_TICKS
         {
             while self.s.next < before && !batch.missing_irom {
@@ -446,47 +479,37 @@ impl Svp<'_> {
             return batch;
         }
         let start = self.s.next;
+        // Only a host beat or reset can change the halt latch.
+        if self.s.halted && start < before {
+            batch.edges = (before - start).div_ceil(DSP_TICKS);
+            self.s.next += batch.edges * DSP_TICKS;
+            return batch;
+        }
         while self.s.next < before {
-            if self.s.halted {
-                self.skip_edges(before, u64::MAX);
-                break;
-            }
-            if self.s.pipe.left > 1 {
-                let most = u64::from(self.s.pipe.left - 1);
-                self.s.pipe.left -= self.skip_edges(before, most);
+            if self.instruction(before, overlay, &mut grant) {
                 continue;
             }
-            let boundary = match self.s.pipe.phase {
-                Phase::Boundary => true,
-                Phase::Reset
-                | Phase::Opcode
-                | Phase::Extension
-                | Phase::Speculate
-                | Phase::ProgramData
-                | Phase::Execute
-                | Phase::Write
-                | Phase::Delay => false,
-            };
-            if !boundary
-                || (self.s.st & IE != 0 && self.s.pending & 7 != 0)
-                || !self.instruction(before, overlay, &mut grant)
-            {
-                self.edge(before, overlay, &mut batch, &mut grant);
-                if batch.missing_irom {
-                    // `clock` put the clock back, but the edge was tried.
-                    batch.edges = 1;
+            if self.s.pipe.left > 1 {
+                let (left, next) = countdown(self.s.next, before, self.s.pipe.left);
+                self.s.pipe.left = left;
+                self.s.next = next;
+                if next >= before {
                     break;
                 }
+            }
+            self.edge(before, overlay, &mut batch, &mut grant);
+            if batch.missing_irom {
+                // `clock` put the clock back, but the edge was tried.
+                batch.edges = 1;
+                break;
             }
         }
         batch.edges += self.s.next.saturating_sub(start) / DSP_TICKS;
         batch
     }
 
-    /// Run one whole instruction from its boundary on the seven-tick grid, or
-    /// as much of it as the bound and the grants allow. The rest stays in the
-    /// pipeline exactly as single edges would leave it. Returns `false`, with
-    /// nothing done, for a fetch only a general edge can answer.
+    /// Start or resume a fetch on the seven-tick grid. Returns `false`
+    /// without changing state when the general edge must take over.
     #[inline(always)]
     #[allow(clippy::inline_always)] // The body of the batch loop.
     fn instruction(
@@ -495,10 +518,28 @@ impl Svp<'_> {
         overlay: bool,
         grant: &mut impl FnMut(Request) -> bool,
     ) -> bool {
-        let (opcode, at) = match self.fetch_slot(self.s.next, before, overlay, grant) {
+        let (clocks, extension) = match self.s.pipe.phase {
+            Phase::Boundary => {
+                if self.s.st & IE != 0 && self.s.pending & 7 != 0 {
+                    return false;
+                }
+                (ROM_CLOCKS, false)
+            }
+            Phase::Opcode => (self.s.pipe.left, false),
+            Phase::Extension => (self.s.pipe.left, true),
+            Phase::Reset
+            | Phase::Speculate
+            | Phase::ProgramData
+            | Phase::Execute
+            | Phase::Write
+            | Phase::Delay => return false,
+        };
+        let (first, at) = match self.fetch_slot(clocks, before, overlay, grant) {
             Slot::Word(word, at) => (word, at),
             Slot::Held(left, next) => {
-                self.s.pipe.phase = Phase::Opcode;
+                if !extension {
+                    self.s.pipe.phase = Phase::Opcode;
+                }
                 self.s.pipe.left = left;
                 self.s.next = next;
                 return true;
@@ -507,36 +548,38 @@ impl Svp<'_> {
         };
         self.s.pc = self.s.pc.wrapping_add(1);
         self.s.next = at + DSP_TICKS;
+        let opcode = if extension { self.s.pipe.opcode } else { first };
         let op = Op::decode(opcode);
-        if self.s.st & 0x18 != 0 && !self.config.ignore_rb && op.uses_short(opcode) {
+        if !extension && self.s.st & 0x18 != 0 && !self.config.ignore_rb && op.uses_short(opcode) {
             self.boundary();
             return true;
         }
         let form = op.form();
         let (operand, at) = match form {
-            Operand::Extension => match self.fetch_slot(self.s.next, before, overlay, grant) {
+            Operand::Extension if extension => (first, at),
+            Operand::Extension => match self.fetch_slot(ROM_CLOCKS, before, overlay, grant) {
                 Slot::Word(word, at) => {
                     self.s.pc = self.s.pc.wrapping_add(1);
                     self.s.next = at + DSP_TICKS;
                     (word, at)
                 }
                 Slot::Held(left, next) => {
-                    self.hold(Phase::Extension, left, opcode, 0);
+                    self.hold(Phase::Extension, left, opcode, self.s.pipe.operand);
                     self.s.next = next;
                     return true;
                 }
                 Slot::General => {
                     let clocks = fetch_clocks(self.s.pc, self.config.cartridge_boot);
-                    self.hold(Phase::Extension, clocks, opcode, 0);
+                    self.hold(Phase::Extension, clocks, opcode, self.s.pipe.operand);
                     return true;
                 }
             },
             Operand::Program(_) | Operand::AtAh => {
                 let clocks = fetch_clocks(self.s.pc, self.config.cartridge_boot);
-                self.hold(Phase::Speculate, clocks, opcode, 0);
+                self.hold(Phase::Speculate, clocks, opcode, self.s.pipe.operand);
                 return true;
             }
-            _ => (0, at),
+            _ => (self.s.pipe.operand, at),
         };
         match self.act(op, opcode, operand, Time::md(at), grant) {
             Ok(Flow::Retired | Flow::Unresolved) => self.boundary(),
@@ -550,16 +593,17 @@ impl Svp<'_> {
         true
     }
 
-    /// The program word at PC when its fetch starts on the edge `next`.
+    /// The program word at PC, with `rom_clocks` left for an external fetch.
     #[inline(always)]
     #[allow(clippy::inline_always)] // The body of the batch loop.
     fn fetch_slot(
         &self,
-        next: u64,
+        rom_clocks: u8,
         before: u64,
         overlay: bool,
         grant: &mut impl FnMut(Request) -> bool,
     ) -> Slot {
+        let next = self.s.next;
         let pc = self.s.pc;
         let internal = |bytes, index: u16| {
             if next < before {
@@ -579,16 +623,9 @@ impl Svp<'_> {
         } else {
             return Slot::General;
         };
-        // One edge starts the fetch and the fifth completes it.
-        let at = next + 4 * DSP_TICKS;
+        let (left, at) = countdown(next, before, rom_clocks);
         if at >= before {
-            let mut left = 5;
-            let mut next = next;
-            while next < before {
-                left -= 1;
-                next += DSP_TICKS;
-            }
-            return Slot::Held(left, next);
+            return Slot::Held(left, at);
         }
         let request = Request {
             resource,
@@ -607,13 +644,9 @@ impl Svp<'_> {
     /// Leave an unfinished instruction in the pipeline.
     #[inline]
     fn hold(&mut self, phase: Phase, left: u8, opcode: u16, operand: u16) {
-        self.s.pipe = crate::Pipeline {
-            phase,
-            left,
-            opcode,
-            operand,
-            program_address: 0,
-        };
+        self.arm(phase, left);
+        self.s.pipe.opcode = opcode;
+        self.s.pipe.operand = operand;
     }
 
     /// One general edge of `run`, outside its fast paths.
@@ -636,15 +669,6 @@ impl Svp<'_> {
             | Event::Instruction { .. }
             | Event::Unresolved(_) => {}
         }
-    }
-
-    /// Pass up to `most` edges below the bound that have no effect. Returns
-    /// their number, saturated: only a halted chip passes more than four.
-    #[inline]
-    fn skip_edges(&mut self, before: u64, most: u64) -> u8 {
-        let count = (before - self.s.next).div_ceil(DSP_TICKS).min(most);
-        self.s.next += count * DSP_TICKS;
-        u8::try_from(count).unwrap_or(u8::MAX)
     }
 
     #[inline(always)]
