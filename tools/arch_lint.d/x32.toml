@@ -19,11 +19,5 @@ reason = "derived input calendar, dropped on load"
 cell = "Cell"
 reason = "derived raster calendars, dropped on load"
 
-[derived_power_on]
-"crates/top-core/src/x32/cooperative.rs" = ["Devices", "State"]
-"crates/top-core/src/x32/peer.rs" = ["Turns"]
-"crates/top-core/src/x32/turn.rs" = ["Turns"]
-"crates/top-core/src/x32/video.rs" = ["IrqRaster", "RasterPhase"]
-
 [single_view_sinks."crates/top-session/src/x32_video.rs"]
 Source = "one layer of the 32X mixer"

@@ -163,7 +163,7 @@ impl<H: Host, const SLOT: u8> Host for DiscSlot<'_, H, SLOT> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct State {
     pub active: bool,
     pub turns: Turns,
@@ -171,7 +171,7 @@ pub(super) struct State {
     pub(super) devices: Devices,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Devices {
     cursor: u64,
     next: u64,
@@ -192,6 +192,25 @@ pod_struct!(Devices {
     5 => busy_ticks: u64, 6 => turn_cursor: u64, 10 => fifo: [u16;8], 11 => head: u8,
     12 => used: u8, 13 => armed: bool, 14 => metadata: [u16;5], 19 => programmed: bool,
 });
+
+impl Default for State {
+    fn default() -> Self {
+        // Cold boot has not selected cooperative Play or serviced an MD wait.
+        Self {
+            active: false,
+            turns: Turns::default(),
+            next_md: 0,
+            devices: Devices::POWER_ON,
+        }
+    }
+}
+
+impl Default for Devices {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl State {
     #[inline]
     fn reload_on_wait(&mut self, at: u64, service: MainService) -> bool {
@@ -222,6 +241,22 @@ impl State {
 }
 
 impl Devices {
+    // Service starts at tick zero with no DREQ transfer programmed or queued.
+    const POWER_ON: Self = Self {
+        cursor: 0,
+        next: 0,
+        next_raster: 0,
+        dreq1: [false; 2],
+        busy_ticks: 0,
+        turn_cursor: 0,
+        fifo: [0; 8],
+        head: 0,
+        used: 0,
+        armed: false,
+        metadata: [0; 5],
+        programmed: false,
+    };
+
     pub(super) fn inspect(&self) -> super::dreq::DreqView {
         // The debugger uses two groups of four words. A group is readable
         // as soon as any of its lanes is occupied in the Play queue.

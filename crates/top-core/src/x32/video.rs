@@ -615,7 +615,7 @@ pub(super) fn sh_clocks(req: &CycleReq) -> u64 {
 }
 
 /// SH-facing raster programming, independent of immediate scanout writes.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct IrqRaster {
     origin: u64,
     mode: u8,
@@ -624,12 +624,34 @@ pub(super) struct IrqRaster {
 pod_struct!(IrqRaster {1 => origin: u64, 2 => mode: u8, 3 => pal: bool});
 
 /// Device phase adopted from the MD raster, independent of exact VDP data.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct RasterPhase {
     origin: u64,
     synced: bool,
 }
 pod_struct!(RasterPhase {1 => origin: u64, 2 => synced: bool});
+
+impl Default for IrqRaster {
+    fn default() -> Self {
+        // The default view is NTSC. Video::irq_raster supplies the board region.
+        Self {
+            origin: Registers::POWER.origin,
+            mode: Registers::POWER.mode,
+            pal: false,
+        }
+    }
+}
+
+impl Default for RasterPhase {
+    fn default() -> Self {
+        // Before the first MD sync, the raster runs from the power-on origin.
+        Self {
+            origin: Registers::POWER.origin,
+            synced: Registers::POWER.synced,
+        }
+    }
+}
+
 impl RasterPhase {
     pub fn valid(self) -> bool {
         self.origin < 313 * Video::LINE
