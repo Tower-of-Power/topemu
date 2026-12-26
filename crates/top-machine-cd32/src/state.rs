@@ -233,7 +233,7 @@ macro_rules! instances {
     ($visit:ident) => {
         $visit!(board, Board, BOARD, BOARD_CHUNK, BOARD_VERSION);
         $visit!(cpu, Cpu, [1, 0, 0, 0], *b"M020", 1_u16);
-        $visit!(alice, Alice, [2, 0, 0, 0], *b"ALIC", 1_u16);
+        $visit!(alice, Alice, [2, 0, 0, 0], *b"ALIC", 2_u16);
         $visit!(lisa, Lisa, [3, 0, 0, 0], *b"LISA", 1_u16);
         $visit!(paula, PaulaState, [4, 0, 0, 0], *b"PAUL", 1_u16);
         $visit!(cia_a, CiaState, [5, 1, 0, 0], *b"C852", 1_u16);

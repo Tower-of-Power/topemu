@@ -8,10 +8,13 @@ use top_aga::slot::Owner;
 use top_cd32::CHIP_RAM_BYTES;
 use top_cd32::ram;
 use top_m68020::bus::Port;
-use top_paula::{INT_BLIT, INT_VERTB};
+use top_paula::disk::{DiskWord, NO_DRIVE_DATA};
 use top_state::MemBlock;
 
 use crate::machine::{CIA_A, CIA_B, COUNT_LINES, E_CLOCK, Machine};
+
+/// The fire pin of port 2, which is Alice's light-pen pin too (crate note 11).
+const PEN_PIN: u8 = 0x80;
 
 /// Processor clocks in a step.
 const CPU_CLOCKS: u8 = 4;
@@ -39,18 +42,16 @@ pub(crate) fn write_ram(block: &mut MemBlock, address: u32, bytes: &[u8]) {
 /// Runs one colour clock and returns who had its slot.
 pub(crate) fn step(machine: &mut Machine) -> Owner {
     // 1. Beam.
-    let edge = machine.alice.begin();
-    if edge.field {
-        machine.paula.request(INT_VERTB);
-    }
+    let edge = machine.alice.begin(machine.board.fire & PEN_PIN != 0);
 
     // 2. Timed devices.
     devices(machine, edge.line);
 
-    // 3. Slot owner. The requests of Paula come with ticket A-17.
-    let decision = machine.alice.decide(0, 0);
+    // 3. Slot owner.
+    let decision = machine.alice.decide();
 
     // 4. Transfer. The Copper also takes its internal steps here.
+    let before = machine.interrupt_level();
     let answer = transfer(machine, decision);
     let memory = machine.ram.bytes();
     let write = machine
@@ -59,23 +60,25 @@ pub(crate) fn step(machine: &mut Machine) -> Owner {
     if let Some((reg, value)) = write {
         machine.write_register(reg, value);
     }
+    let delayed = matches!(decision.owner, Owner::Processor | Owner::Copper)
+        && machine.interrupt_level() != before;
 
     // 5. Chips.
     let finished = machine
         .alice
         .blitter
         .clock(decision.blitter, &mut Ram(&mut machine.ram));
-    if finished {
-        machine.paula.request(INT_BLIT);
-    }
     machine.paula.run(1);
 
     // 6. Interrupts.
+    let requests = machine.alice.interrupts(decision, finished);
+    machine.paula.request(requests);
     let [ports, exter] = [CIA_A, CIA_B].map(|index| machine.cias[index].interrupt());
     machine.paula.sample_pins(ports, exter);
 
     // 7. Processor.
-    processor(machine);
+    let level = machine.interrupt_level();
+    processor(machine, if delayed { before } else { level }, level);
     if machine.alice.access.ends(decision.owner) {
         let (data, port) = answer;
         machine.cpu.complete_waiting_transfer(data, port);
@@ -97,6 +100,12 @@ fn devices(machine: &mut Machine, line: bool) {
     }
     if line {
         machine.cias[CIA_B].tod_edge();
+        let audio = machine.paula.take_audio_requests();
+        let disk = machine.paula.disk_slots_wanted();
+        machine
+            .alice
+            .dma
+            .latch_line(audio.words, audio.restarts, disk);
     }
     machine.adapter_step();
 
@@ -146,16 +155,34 @@ fn transfer(machine: &mut Machine, decision: Decision) -> (u32, Port) {
                 machine.lisa.sprite_data(sprite, second, data);
             }
         }
+        Owner::Audio(channel) => {
+            if let Some((address, reg)) = machine.alice.dma.fetch_audio(channel) {
+                let word = ram::read_word(machine.ram.bytes(), address);
+                machine.write_register(reg, word);
+            }
+        }
+        Owner::Disk => disk_word(machine, decision.slot),
         Owner::Processor => return machine.slot_access(),
-        Owner::Free
-        | Owner::Refresh
-        | Owner::Disk
-        | Owner::Audio(_)
-        | Owner::Copper
-        | Owner::CopperLost
-        | Owner::Blitter => {}
+        Owner::Free | Owner::Refresh | Owner::Copper | Owner::CopperLost | Owner::Blitter => {}
     }
     (0, Port::Long)
+}
+
+/// A stopped transfer can lose its word after Alice sampled the request.
+fn disk_word(machine: &mut Machine, slot: top_aga::beam::Slot) {
+    let Some(word) = machine.paula.take_disk_word() else {
+        return;
+    };
+    let Some(address) = machine.alice.dma.disk_address(slot) else {
+        return;
+    };
+    match word {
+        DiskWord::ToMemory => write_ram(&mut machine.ram, address, &NO_DRIVE_DATA.to_be_bytes()),
+        DiskWord::FromMemory => {
+            // The controller clocks the word out to an empty connector.
+            let _discarded = ram::read_word(machine.ram.bytes(), address);
+        }
+    }
 }
 
 /// The 1, 2 or 4 words of a wide access, from the highest bit on. The access
@@ -172,8 +199,9 @@ fn read_words(machine: &Machine, address: u32, words: u8) -> u64 {
     }
 }
 
-/// Item 7: four clocks of the processor.
-fn processor(machine: &mut Machine) {
+/// Item 7. A write can change IPL between the second and third clocks
+/// (crate note 13). No half-step state survives a cut.
+fn processor(machine: &mut Machine, first: u8, last: u8) {
     let mut clock = 0;
     loop {
         machine.follow(clock);
@@ -181,12 +209,17 @@ fn processor(machine: &mut Machine) {
             break;
         }
         // The processor does not stop where a transfer begins to wait.
-        let left = CPU_CLOCKS - clock;
+        let (end, level) = if first != last && clock < CPU_CLOCKS / 2 {
+            (CPU_CLOCKS / 2, first)
+        } else {
+            (CPU_CLOCKS, last)
+        };
+        let left = end - clock;
         let limit = match machine.cpu.bus.transfer {
             Some(transfer) if !transfer.waiting => transfer.clocks_left.clamp(1, left),
             _ => left,
         };
-        let run = machine.cpu.run(limit.into());
+        let run = machine.cpu.run_with_ipl(limit.into(), level);
         let clocks = u8::try_from(run.clocks).unwrap_or(limit).min(limit);
         // A processor that neither runs nor opens a transfer waits.
         let idle = clocks == 0 && machine.cpu.bus.transfer.is_none();
