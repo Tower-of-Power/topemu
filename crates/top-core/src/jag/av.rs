@@ -10,10 +10,10 @@ use top_bus::{
 use top_state::Slot;
 use top_time::Time;
 
-use super::{Jag, JagMachine, stages::Samples};
+use super::{Jag, JagMachine};
 use crate::{
     Exec, ProfiledPlay, Rewind, RunOutcome, System,
-    profile::{Callbacks, Hooks, Stage},
+    profile::{Callbacks, FlatSamples, Hooks, Stage},
 };
 
 #[derive(Default)]
@@ -119,7 +119,7 @@ impl System<Jag> {
     ) -> RunOutcome<core::convert::Infallible> {
         let _scheduler = hooks.scope(Stage::Scheduler);
         if let Some(callbacks) = hooks.sampling {
-            let samples = Samples::new(callbacks);
+            let samples = FlatSamples::new(callbacks);
             let result =
                 self.jag_run_until_av(&mut ProfiledPlay(&samples), target, recovery, video, audio);
             samples.finish();

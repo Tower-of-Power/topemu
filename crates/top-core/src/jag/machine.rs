@@ -210,8 +210,9 @@ impl Board {
             });
             let was = self.blitter.sequence();
             self.blitter.finish_bus(bus, signals);
-            if !hooks.is_noop() && self.blitter.sequence() != was {
-                hooks.work(Stage::JagBlitter, 1);
+            let transfers = self.blitter.sequence().wrapping_sub(was);
+            if !hooks.is_noop() && transfers != 0 {
+                hooks.work(Stage::JagBlitter, u64::from(transfers));
             }
             return;
         }
@@ -444,8 +445,9 @@ impl JagMachine {
             board
                 .op
                 .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
-            if !hooks.is_noop() && board.op.sequence() != was {
-                hooks.work(Stage::JagObjects, 1);
+            let phrases = board.op.sequence().wrapping_sub(was);
+            if !hooks.is_noop() && phrases != 0 {
+                hooks.work(Stage::JagObjects, u64::from(phrases));
             }
         }
         board.ports.effects(at, &mut signals);
