@@ -1,4 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Mega Drive bus scheduling.
+//!
+//! # Proved fast path for SVP ROM
+//!
+//! On the native board, an unobserved 68000 read or fetch of a complete,
+//! unpatched SVP ROM word has the same lanes as `SlotContents::sample_svp`.
+//! `Svp::host_effect` does nothing on that read. Use the existing cartridge
+//! storage and residue rules (ADR-0008) for its effect only. The physical
+//! route stays `Target::Svp`, so `Port::reserve` still blocks DSP fetches
+//! through the end of the beat. DMA, which advances a latch, stays on the
+//! device path. Stepping, observation or `md-play-reference` force that path.
+
 #[cfg(feature = "serial-measurement")]
 use crate::measurement::{Bound, Mark};
 use crate::profile::{Hooks, Stage};
@@ -475,7 +487,7 @@ pub(super) trait Devices<const N: usize>: MdExt {
     fn extra_route(route: Route, _req: &CycleReq) -> Route {
         route
     }
-    fn linear_rom(&self, _addr: u32) -> Option<top_cart::LinearRom<'_>> {
+    fn linear_rom(&self, _route: Route) -> Option<top_cart::LinearRom<'_>> {
         None
     }
     fn inline_cart(&self, _route: Route, req: &CycleReq) -> bool {
@@ -1239,19 +1251,31 @@ fn storage_rom<'a, E: Responses>(
     route: Route,
     req: &CycleReq,
 ) -> Option<top_cart::LinearRom<'a>> {
-    if route.target == Target::Cartridge && !req.kind.is_write() {
-        ext.linear_rom(route.address)
+    if matches!(route.target, Target::Cartridge | Target::Svp) && !req.kind.is_write() {
+        ext.linear_rom(route)
     } else {
         None
     }
 }
 
-fn effect_entry<const N: usize>(
+fn effect_entry<X: Exec, const N: usize>(
     board: &BoardState<N>,
     ext: &impl Responses,
     route: Route,
     req: &CycleReq,
 ) -> effects::Entry {
+    if route.target == Target::Svp {
+        let rom = !cfg!(feature = "md-play-reference")
+            && !X::OBSERVED
+            && !X::STEPPED
+            && board.svp
+            && req.master == MAIN
+            && matches!(req.kind, CycleKind::Fetch | CycleKind::Read)
+            && route.buses == Resource::Main.bit()
+            && storage_rom(ext, route, req).is_some();
+        let target = if rom { Target::Cartridge } else { Target::Svp };
+        return effects::entry(target, req.master, req.kind, rom);
+    }
     effects::entry(
         route.target,
         req.master,
@@ -1486,7 +1510,7 @@ impl Effect {
         // Device masters acquire their backing ROM view here, through
         // DeviceResponses rather than the extra master's grant port.
         let entry = board.grant_classes[i].map_or_else(
-            || effect_entry(board, ext, route, &req),
+            || effect_entry::<X, N>(board, ext, route, &req),
             |class| class.entry,
         );
         let (data, status) = sample_effect(board, ext, route, &req, edge, exec, entry);
@@ -2297,7 +2321,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 if board.grant_classes[i].is_none() && record.phase() == RecordPhase::Granted {
                     let route = board.state.route(i);
                     let req = record.req();
-                    let entry = effect_entry(board, &responses, route, req);
+                    let entry = effect_entry::<X, N>(board, &responses, route, req);
                     board.grant_classes[i] =
                         Some(GrantClass::new::<N>(entry, route, req, E::FOREIGN_STORAGE));
                 }
@@ -4702,7 +4726,7 @@ trait Responses: MdExt {
     fn pbc_media(&mut self) -> Option<&mut super::pbc::Pbc> {
         None
     }
-    fn linear_rom(&self, _addr: u32) -> Option<top_cart::LinearRom<'_>> {
+    fn linear_rom(&self, _route: Route) -> Option<top_cart::LinearRom<'_>> {
         None
     }
     fn inline_cart(&self, _route: Route, req: &CycleReq) -> bool {
@@ -4796,8 +4820,8 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     fn pbc_media(&mut self) -> Option<&mut super::pbc::Pbc> {
         self.0.pbc_media()
     }
-    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-        self.0.linear_rom(addr)
+    fn linear_rom(&self, route: Route) -> Option<top_cart::LinearRom<'_>> {
+        self.0.linear_rom(route)
     }
     fn inline_cart(&self, route: Route, req: &CycleReq) -> bool {
         self.0.inline_cart(route, req)
@@ -5413,7 +5437,7 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
         let entry = if local.is_some() {
             effects::entry(route.target, req.master, req.kind, true)
         } else {
-            effect_entry(self.board, &self.extension, route, req)
+            effect_entry::<X, N>(self.board, &self.extension, route, req)
         };
         let invalid_open =
             timing.effect.is_none() && (response.is_some() || fifo_wait) && entry.object.is_some();
@@ -5494,7 +5518,7 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
             assert_eq!(
                 class.covered,
                 GrantClass::new::<N>(
-                    effect_entry(self.board, &self.extension, route, req),
+                    effect_entry::<X, N>(self.board, &self.extension, route, req),
                     route,
                     req,
                     self.foreign

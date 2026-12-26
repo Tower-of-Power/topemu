@@ -2183,9 +2183,7 @@ impl Devices<3> for Chips {
         }
         match route.target {
             Target::Cartridge => {
-                req.master == SOUND
-                    && !req.kind.is_write()
-                    && self.linear_rom(route.address).is_some()
+                req.master == SOUND && !req.kind.is_write() && self.linear_rom(route).is_some()
             }
             Target::Io | Target::Version | Target::VdpCounter => !req.kind.is_write(),
             Target::VdpData => {
@@ -2240,8 +2238,8 @@ impl Devices<3> for Chips {
         ))
     }
 
-    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-        self.slot.linear_rom(addr)
+    fn linear_rom(&self, route: Route) -> Option<top_cart::LinearRom<'_>> {
+        self.slot.linear_rom(route)
     }
 
     fn selects_cartridge_save(&self, address: u32, req: &CycleReq) -> bool {

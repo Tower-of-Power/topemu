@@ -63,6 +63,67 @@ fn compare_local_paths<C: crate::Composition>(make: impl Fn(u64) -> crate::Syste
 }
 
 #[test]
+fn svp_rom_grant_rechecks_storage_when_a_patch_changes_at_a_cut() {
+    let mut rom = support::header();
+    support::write(&mut rom, 0xff_0000, 0x1111, true);
+    support::emit(&mut rom, &[0x60fe]);
+    rom.resize(0x800, 0);
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    let mut md = crate::System::load_image(
+        Board::EARLY_NTSC,
+        &rom,
+        crate::cartridge::Format::Raw,
+        alloc::boxed::Box::new([]),
+        &[0; 2048],
+        crate::MdOptions::default(),
+        core::num::NonZeroU64::MIN,
+    )
+    .unwrap();
+    // Stop just after the grant of the immediate word. Its physical
+    // reservation and latched route must survive a change of sampler.
+    let mut slot = md.slot();
+    let at = (1..2000)
+        .step_by(7)
+        .find(|&at| {
+            let cut = Time::md(at);
+            assert_eq!(
+                md.run_until(&mut Play, cut, &mut slot),
+                RunOutcome::Reached(cut)
+            );
+            let record = &md.machine.sys.island.board.state.transactions[0];
+            record.phase() == RecordPhase::Granted && record.req().addr == 0x102
+        })
+        .expect("immediate fetch");
+    let board = &md.machine.sys.island.board;
+    assert_eq!(board.state.route(0).target, Target::Svp);
+    let effect = board.state.transactions[0].pending_effect().unwrap();
+    assert!(board.state.svp_buses[0].holds_through(MAIN, effect));
+    let class = board.grant_classes[0].unwrap();
+    assert_eq!(class.covered, !cfg!(feature = "md-play-reference"));
+    assert_eq!(class.entry.object == Some(Object::Cartridge), class.covered);
+    let patches = top_cheats::Patches::from_patches([top_cheats::Patch::RomWord {
+        address: 0x102,
+        value: 0xbeef,
+    }]);
+    assert!(md.set_cheats(&patches).rom);
+    assert!(at < effect);
+    let cut = Time::md(effect);
+    assert_eq!(
+        md.run_until(&mut Play, cut, &mut slot),
+        RunOutcome::Reached(cut)
+    );
+    let board = &md.machine.sys.island.board;
+    assert!(!board.grant_classes[0].unwrap().covered);
+    assert!(board.state.svp_buses[0].holds_through(MAIN, effect));
+    let end = Time::md(10_000);
+    assert_eq!(
+        md.run_until(&mut Play, end, &mut slot),
+        RunOutcome::Reached(end)
+    );
+    assert_eq!(&md.work_ram()[..2], &[0xbe, 0xef]);
+}
+
+#[test]
 fn decode_is_addressed_again_after_map_changes() {
     use super::super::decode::{MASTERS, Map};
     use top_bus::Size;
