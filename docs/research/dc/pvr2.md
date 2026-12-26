@@ -48,7 +48,7 @@ operation to nearest binary32. The precision of the chip and ownership of
 shared edges remain U-5223 and U-5238.
 (S §§3.7.9.1, 8.4.2, R `pvr_regs.h:365–374`, `refsw_tile.h:34–60`,
 `refsw_tile.cpp:111–129,248–250,329–355`, `refsw_pixel.cpp:440–486`,
-T `number.rs:4–22`, `shade.rs:195–229`.)
+T `number.rs:4–22`, `setup.rs:176–184,194–202`, `shade.rs:197–229`.)
 
 **Attributes.** R interpolates colour components and texel coordinates
 weighted by vertex 1/W, then multiplies by the reciprocal of the pixel depth.
@@ -56,7 +56,7 @@ Flat shading assigns vertex three's colour to all corners. A short UV is the
 upper half of a binary32 number with zeros below. Base and offset channels
 become unsigned bytes by truncation for in-range results. T keeps flat colour
 directly and rounds Gouraud channels to nearest with halves up, saturating at
-255. Thus 12.5 gives 12 in R and 13 in T before any shadow.
+255. Thus an unshadowed channel of 12.5 gives 12 in R and 13 in T.
 (R `refsw_tile.h:73–110`, `refsw_tile.cpp:139–143,167–190`,
 `refsw_pixel.cpp:209–252`, T `shade.rs:117–137,211–224`.)
 
@@ -76,7 +76,7 @@ R counts a byte factor in 256ths and its complement from 255. Even a
 source-only blend of 255 with factor one yields 254. T counts an extra
 256th for factors 128 through 255 in products, mixes and blending. This
 preserves the endpoints and makes complementary weights sum to one. The
-endpoint requirement follows from punch-through, the intermediate mapping
+endpoint requirement follows from punch-through. The intermediate mapping
 is provisional ([U-5223](../../unknowns/U-5223-dc-isp-tsp-internal-precision.md)).
 (R `refsw_pixel.cpp:164–195,259–292`, T `shade.rs:28–38,89–107`.)
 
@@ -131,18 +131,23 @@ except for one-bit alpha. T repeats high bits for twiddled data and uses
 zeros for raster data, expanding one-bit alpha in both. For YUV, centre U
 and V at 128. Truncate each signed chroma correction toward zero before
 adding it to Y, then clamp to a byte. The RGB corrections are 11V/8,
-−(11U + 22V)/32 and 55U/32.
-(S §§3.6.1.2, 3.6.3, R `TexConv.h:105–131,157–195,235–273`,
-T `texture.rs:10–19,271–314`.)
+−(11U + 22V)/32 and 55U/32. In R the YUV converter puts red in the low
+byte, which the sampler and RGB565 writer treat as blue on a little-endian
+host. Expect red and blue to trade places relative to T on a YUV decal.
+(S §§3.6.1.2, 3.6.3, R `TexConv.h:105–131,157–225,235–304`,
+`TexCacheEntry.cpp:281–294`, `refsw_tile.h:102–111`,
+`refsw_pixel.cpp:107–121,154–163`, `refsw_lists.cpp:476–482`,
+T `texture.rs:10–19,155–170,271–314`, `frame.rs:172–183`.)
 
 ## Which fragments contribute
 
 S §§3.4.2–3, 3.7.7 and 3.7.9.1 give the order below. T uses the pre-sort
-bit in word one (bit 29) for six-word regions and `ISP_FEED_CFG` bit 0 for
+bit in control word 0 (bit 29) for six-word regions and `ISP_FEED_CFG` bit 0 for
 five-word regions. Compare **per pixel**, so two crossing surfaces can trade
 places within a tile. List position counts primitives in traversal order,
 including those in a strip, independent of parameter addresses.
-(T `scene.rs:15–24,158–166`, `passes.rs:66–100,144–263`, `series.rs:208–229`.)
+(T `crates/top-pvr2-format/src/region.rs:15–30`, `scene.rs:15–24,158–166`,
+`passes.rs:66–100,144–263`, `series.rs:208–229`.)
 
 | Pass | Rule in T | Difference in R |
 | --- | --- | --- |
@@ -181,10 +186,11 @@ or in intensity mode scale base RGBA and offset RGB by the low byte of
 `FPU_SHAD_SCALE` in 256ths. Offset alpha survives. Disabling base alpha
 forces 255 after scaling. T truncates the scaled bytes. R scales before
 conversion to bytes and uses the first material even when it reads a second
-one. Its shading path uses the area bit for intensity without testing the
-polygon's receiver flag.
-(S §§3.4.5.2–3, 8.4.2, R `refsw_tile.cpp:195–243`,
-`refsw_pixel.cpp:209–252,414–430`, T `shade.rs:185–224,315–324`.)
+one. R consults `FPU_SHAD_SCALE` bit 8 when decoding the layout, but in
+area 1 it applies intensity even in two-volume mode and even when the
+polygon's receiver flag is clear.
+(S §§3.4.5.2–3, 8.4.2, R `pvr_regs.h:355–363`, `refsw_tile.cpp:195–243`,
+`refsw_pixel.cpp:209–252,414–430`, T `scene.rs:104–108`, `shade.rs:185–224,315–324`.)
 
 ## Fog
 
@@ -200,10 +206,13 @@ and 128 in T under their respective factor rules.
 
 Table mode 1 mixes RGB toward the table fog colour using that coefficient.
 Vertex fog uses offset alpha and the vertex fog colour. Both preserve alpha.
+On an untextured polygon with offset enabled, T skips vertex fog. R mixes
+with zero offset alpha, which still scales RGB by 255/256 and truncates.
 Mode 2 replaces RGB with table fog colour and puts the coefficient in
 alpha per S. R instead takes alpha from the colour register too. Disabled
 fog leaves the clamped colour intact.
-(S §§3.4.8.1–2, R `refsw_pixel.cpp:340–400`, T `shade.rs:248–270`.)
+(S §§3.4.8.1–2, R `refsw_pixel.cpp:340–400,414–430`,
+T `shade.rs:186–193,244–270`.)
 
 ## Frame-buffer writes
 
