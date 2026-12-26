@@ -152,7 +152,7 @@ mod tests {
     use top_core::jag::{Firmware, JagOptions};
     use top_host_api::{
         AudioSink, CoreSession as _, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
-        HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome, StateContext, VideoOut,
+        HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome, VideoOut,
         wire::{decode_event, encode_event},
     };
     use top_session::jag::JagSession;
@@ -193,15 +193,15 @@ mod tests {
         };
         let ctl = RunControl {
             video: false,
+            audio: false,
+            audio_never_needed: true,
             phase: ExecutionPhase::Retained,
         };
         assert_eq!(session.run_frame(ctl, &mut out), RunOutcome::FrameDone);
     }
 
     fn state_bytes(session: &mut JagSession) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        session.save_state(StateContext::File, &mut bytes).unwrap();
-        bytes
+        crate::session::save_file(session).unwrap()
     }
 
     #[test]

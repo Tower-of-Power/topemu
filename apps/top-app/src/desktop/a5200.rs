@@ -231,6 +231,11 @@ type RunningKeypad = (
     Option<&'static str>,
 );
 
+/// The jack index of a top-level controller port.
+fn jack(path: DevicePath) -> u8 {
+    u8::try_from(path.port).unwrap_or(0)
+}
+
 /// The runtime command for the keys held on screen.
 pub(super) const fn keys_command(path: DevicePath, down: KeySet) -> Command {
     Command::PanelKeys { path, down }
