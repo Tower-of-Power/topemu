@@ -4,6 +4,8 @@
 //! NROM cartridge, and the half-master tick scheduler (ADR-0029 §4, `S-NES-SYS`
 //! §§1–6).
 
+mod play;
+
 use alloc::boxed::Box;
 use core::fmt;
 
@@ -20,7 +22,7 @@ use top_io::nes::NesPortDevice;
 use top_nes::family_basic::{FamilyBasic, NesTapeImage};
 use top_ppu::{ExtraSprites, Ppu, PpuRevision};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
-use top_time::Time;
+use top_time::{NesTimebase, Time};
 
 use super::{
     AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait, RicohCpu,
@@ -44,7 +46,7 @@ use super::{
     sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b},
     vrc7_audio::Vrc7Audio,
 };
-use crate::{Exec, Execution, Resource, Storage};
+use crate::{Exec, Execution, Resource, Storage, TableKind};
 
 pub(crate) const BOARD_MEM_PATH: [u8; 4] = [0, 0, 0, 0];
 pub(crate) const WRAM_KEY: u8 = 1;
@@ -726,6 +728,15 @@ impl NesMachine {
         }
 
         let mut debug_ppu_accesses = alloc::vec::Vec::new();
+        let mut batch = (!X::OBSERVED
+            && !X::STEPPED
+            && !X::COUNTED
+            && exec.policy().table_kind() == TableKind::Fast
+            && hook.is_none()
+            && faults.is_none()
+            && stop_on_line.is_none()
+            && self.extra_sprites.is_none())
+        .then(play::Batch::new);
         loop {
             let ppu_at = self.board.next_ppu_dot_at;
             let cpu_at = self.board.next_cpu_cycle_at;
@@ -907,8 +918,10 @@ impl NesMachine {
             }
 
             // Phase 3 & Phase 4c: CPU cycle completion, APU/DMA/OUT tick, and next arbitration.
+            let mut granted = None;
             if at == cpu_at {
-                self.step_cpu_boundary(exec, at, cpu_ticks, phi2_edge, hook);
+                let previous = self.cpu.in_flight().map(|(req, _, _)| req);
+                granted = self.step_cpu_boundary(exec, at, tb, hook, previous);
                 if let Some(probe) = faults.as_deref_mut() {
                     probe.cpu_boundary(self);
                 }
@@ -944,6 +957,19 @@ impl NesMachine {
                         );
                     }
                 }
+            }
+            // Host events at this very edge may have changed the port topology.
+            if let (Some(proposal), Some(batch)) = (granted, &mut batch)
+                && !self.joy.has_zapper()
+            {
+                (stems, expansion) = batch.run(
+                    self,
+                    exec,
+                    proposal,
+                    stop_on_frame_cut,
+                    (stems, expansion),
+                    output,
+                );
             }
         }
         // A cut can fall anywhere inside a held DAC span or at a sample boundary.
@@ -1198,12 +1224,12 @@ impl NesMachine {
         &mut self,
         exec: &mut Execution<'_, X>,
         at: u64,
-        cpu_ticks: u64,
-        phi2_edge: u64,
+        tb: NesTimebase,
         hook: Option<NesDebugHook<X>>,
-    ) {
+        previous: Option<Proposal>,
+    ) -> Option<Proposal> {
         let mut completed_at = None;
-        if let Some((req, _, _)) = self.cpu.in_flight() {
+        if let Some(req) = previous {
             let prev_kind = req.kind;
             self.cpu
                 .complete(req.id, at)
@@ -1239,28 +1265,28 @@ impl NesMachine {
             .dispatch_scripted_events(self.board.m2_cycle, self.board.is_put());
 
         // Arbitrate the next CPU cycle `[at, at + cpu_ticks)`.
-        let next_end = at.saturating_add(cpu_ticks);
+        let next_end = at.saturating_add(tb.cpu_ticks());
         self.board.next_cpu_cycle_at = next_end;
 
-        if let Some(proposal) = self.cpu.proposal() {
-            if self
-                .dma
-                .will_claim_cycle(proposal, self.config.profile.is_pal_cpu())
-            {
-                self.claim_dma_cycle(exec, at, next_end);
-                return;
-            }
-            self.grant_cpu_cycle(
-                exec,
-                proposal,
-                at,
-                cpu_ticks,
-                phi2_edge,
-                next_end,
-                completed_at,
-                hook,
-            );
+        let proposal = self.cpu.proposal()?;
+        if self
+            .dma
+            .will_claim_cycle(proposal, self.config.profile.is_pal_cpu())
+        {
+            self.claim_dma_cycle(exec, at, next_end);
+            return None;
         }
+        self.grant_cpu_cycle(
+            exec,
+            proposal,
+            at,
+            tb.cpu_ticks(),
+            tb.phi2_edge(),
+            next_end,
+            completed_at,
+            hook,
+        );
+        Some(proposal)
     }
 
     fn claim_dma_cycle<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, next_end: u64) {
@@ -1393,17 +1419,8 @@ impl NesMachine {
         let (cpu, mut bus) = self.cpu_bus();
         bus.journal = journal;
         bus.at = at;
-        cpu.effect(req.id, at, |proposal| {
-            let addr = proposal.pin_address;
-            match proposal.direction {
-                Direction::Read => bus.read(addr, false),
-                Direction::Write(value) => {
-                    bus.write(addr, value);
-                    value
-                }
-            }
-        })
-        .expect("scheduled CPU effect")
+        cpu.effect(req.id, at, |proposal| bus.transfer(proposal))
+            .expect("scheduled CPU effect")
     }
 
     pub(super) fn cpu_bus(&mut self) -> (&mut RicohCpu, NesCpuBus<'_>) {
@@ -1727,6 +1744,17 @@ pub(super) struct NesCpuBus<'a> {
 }
 
 impl NesCpuBus<'_> {
+    fn transfer(&mut self, proposal: Proposal) -> u8 {
+        let addr = proposal.pin_address;
+        match proposal.direction {
+            Direction::Read => self.read(addr, false),
+            Direction::Write(value) => {
+                self.write(addr, value);
+                value
+            }
+        }
+    }
+
     pub(super) fn read(&mut self, addr: u16, oam_dma: bool) -> u8 {
         if addr == 0x4015 && !oam_dma {
             // Internal APU read preserves the external data latch (S-NES-SYS §1).

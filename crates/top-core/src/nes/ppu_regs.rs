@@ -117,14 +117,34 @@ impl PpuRegs {
         sink: &mut impl FrameSink,
     ) -> DotEvent {
         let rev = PpuRevision::from_timing(timing);
-        let mut bus = BoardPpuBus {
+        let (state, mut bus) = self.dot_bus(board, m2_cycle);
+        Ppu::tick_dot(state, rev, at_tick, &mut bus, sink)
+    }
+
+    pub(super) fn tick_dot_into(
+        &mut self,
+        revision: PpuRevision,
+        board: &mut impl NesBoardTrait,
+        m2_cycle: u64,
+        pixel: &mut PixelCode,
+    ) -> DotEvent {
+        let (state, mut bus) = self.dot_bus(board, m2_cycle);
+        Ppu::tick_dot_with(state, revision, &mut bus, |code| *pixel = code)
+    }
+
+    fn dot_bus<'a, B: NesBoardTrait>(
+        &'a mut self,
+        board: &'a mut B,
+        m2_cycle: u64,
+    ) -> (&'a mut PpuRegState, BoardPpuBus<'a, B>) {
+        let bus = BoardPpuBus {
             ciram: &mut self.ciram,
             oam: &mut self.oam,
             palette: &mut self.palette,
             board,
             m2_cycle,
         };
-        Ppu::tick_dot(&mut self.state, rev, at_tick, &mut bus, sink)
+        (&mut self.state, bus)
     }
 
     /// Pixel of a sprite beyond the hardware limit at the dot about to run.

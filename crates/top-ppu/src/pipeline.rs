@@ -66,6 +66,20 @@ impl Ppu {
         sink: &mut impl FrameSink,
     ) -> DotEvent {
         let line = state.line;
+        Self::tick_dot_with(state, revision, bus, |code| {
+            emit_dot(sink, line, at_tick, revision, code);
+        })
+    }
+
+    /// The same dot as [`Self::tick_dot`] for a board collecting a contiguous
+    /// span. Deliver the code once, before shifting, even on blanking dots.
+    pub fn tick_dot_with(
+        state: &mut PpuState,
+        revision: PpuRevision,
+        bus: &mut impl PpuBus,
+        emit: impl FnOnce(PixelCode),
+    ) -> DotEvent {
+        let line = state.line;
         let dot = state.dot;
         let vbl_line = revision.vblank_start_line();
         let pre_line = revision.pre_render_line();
@@ -100,7 +114,7 @@ impl Ppu {
 
         // Emit canonical pixel/blanking sample BEFORE mutating shifters for this dot.
         let pixel_code = resolve_dot_output(state, revision, line, dot, rendering, bus);
-        emit_dot(sink, line, at_tick, revision, pixel_code);
+        emit(pixel_code);
 
         // Run BG fetch/shift, scroll clocks, sprite evaluation/fetch, and bus release.
         let mut v_write_committed = false;

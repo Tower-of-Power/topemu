@@ -126,6 +126,24 @@ impl RicohCpu {
         }
     }
 
+    /// Strobe the proposal retained from an uninterrupted grant. No hold,
+    /// reset or completion may intervene between the grant and this call.
+    ///
+    /// # Errors
+    /// Propagates [`BusError`] if the receipt or its effect edge is not due.
+    #[inline]
+    pub fn effect_on(
+        &mut self,
+        proposal: Proposal,
+        at: u64,
+        apply: impl FnOnce(Proposal) -> u8,
+    ) -> Result<Transfer, BusError> {
+        match self {
+            Self::Rp2a03(cpu) => cpu.effect_on(proposal, at, apply),
+            Self::Rp2a07(cpu) => cpu.effect_on(proposal, at, apply),
+        }
+    }
+
     /// Complete the granted cycle at its exclusive `end` edge.
     ///
     /// # Errors
