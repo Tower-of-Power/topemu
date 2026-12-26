@@ -4,6 +4,8 @@
 
 use crate::archive::{ArchiveFormat, MAX_ROM_CANDIDATES};
 use std::{
+    cell::RefCell,
+    collections::BTreeSet,
     fmt,
     fs::{self, File},
     io::{self, Read},
@@ -11,7 +13,7 @@ use std::{
     sync::Arc,
 };
 use top_core::arcade::{
-    DriverRegistry, GameDef, Layout, MemberSource, RomFlags, Signature, assemble_regions,
+    DriverRegistry, GameDef, Layout, MemberSource, RegionId, RomFlags, Signature, assemble_regions,
 };
 
 pub mod mvs;
@@ -104,10 +106,14 @@ impl MemberSource for Pool {
     }
 }
 impl Pool {
-    fn read(&mut self, path: &Path, accept: impl Fn(&str, u64) -> bool) -> io::Result<()> {
+    fn read(
+        &mut self,
+        path: &Path,
+        accept: impl Fn(&str, u64, Option<u32>) -> bool,
+    ) -> io::Result<()> {
         let mut add = |name: &str, size: u64, reader: &mut dyn Read| {
             let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-            if !marker_length(size) && !accept(name, size) {
+            if !marker_length(size) && !accept(name, size, None) {
                 return Ok(());
             }
             if size > MAX_BYTES - self.total {
@@ -125,7 +131,7 @@ impl Pool {
             if bytes == CPS3_MARKER {
                 self.cps3_marker = true;
             }
-            if accept(name, size) {
+            if accept(name, size, None) {
                 self.members.push(Member {
                     name: name.into(),
                     sig: Signature::of(&bytes),
@@ -154,16 +160,22 @@ impl Pool {
                     let size = entry.metadata()?.len();
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
-                    if marker_length(size) || accept(&name, size) {
+                    if marker_length(size) || accept(&name, size, None) {
                         add(&name, size, &mut File::open(entry.path())?)?;
                     }
                 }
             }
             Ok(())
         } else if let Some(format) = ArchiveFormat::from_extension(path) {
-            let candidate = |name: &str, size: u64| {
+            let candidate = |name: &str, size: u64, crc: Option<u32>| {
                 let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-                marker_length(size) || accept(base, size)
+                accept(base, size, crc)
+                    || (marker_length(size)
+                        && crc.is_none_or(|value| {
+                            [MARKER, CPS3_MARKER]
+                                .iter()
+                                .any(|m| Signature::of(m).crc32 == value)
+                        }))
             };
             format.visit_set(File::open(path)?, &candidate, add)
         } else {
@@ -188,6 +200,33 @@ fn named(registry: &DriverRegistry, path: &Path) -> Option<&'static GameDef> {
         .iter()
         .find(|game| game.set.set_name.eq_ignore_ascii_case(name))
 }
+/// Exclude firmware and peripheral archives before generic cartridge probing.
+/// A Neo Geo inventory may contain machine records as well as games.
+#[must_use]
+pub fn support_archive(path: &Path) -> bool {
+    if !container(path) {
+        return false;
+    }
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let name = stem.to_ascii_lowercase();
+    if matches!(name.as_str(), "qsound" | "qsound_hle" | "qsoundhle")
+        || top_core::arcade::REGISTRY
+            .auxiliary
+            .iter()
+            .any(|set| set.set_name == name)
+    {
+        return true;
+    }
+    crate::neogeo::inventory::builtin().is_ok_and(|inv| {
+        inv.knows(&name)
+            && !inv
+                .named(&name)
+                .any(|s| s.members.iter().any(|m| m.region == "P"))
+    })
+}
+
 fn container(path: &Path) -> bool {
     matches!(
         ArchiveFormat::from_extension(path),
@@ -210,19 +249,12 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
         return None;
     }
     let mut pool = Pool::default();
-    let lengths: Vec<_> = registry
+    let layouts = registry
         .games
         .iter()
-        .filter_map(|g| registry.resolve(g.set).ok())
-        .flat_map(|layout| {
-            layout
-                .loads()
-                .iter()
-                .filter_map(|l| l.signature.map(|s| s.length as u64))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    pool.read(path, |_, len| lengths.contains(&len)).ok()?;
+        .filter_map(|g| registry.resolve(g.set).ok().map(|layout| (g, layout)))
+        .collect::<Vec<_>>();
+    pool.read_layouts(path, &layouts).ok()?;
     if pool.cps3_marker
         && let Some(game) = registry.game(CPS3_TEST)
     {
@@ -233,36 +265,77 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     {
         return Some(game);
     }
-    // A shared BIOS by itself must not choose one of several cabinets.
-    let mut matches = registry
+    // A renamed split set must supply its own program sockets. Even
+    // individual program chips can be shared across unrelated systems.
+    let mut matches = layouts.iter().filter_map(|(game, layout)| {
+        let mut programs = layout
+            .loads()
+            .iter()
+            .filter(|l| {
+                l.entry.region == RegionId::MainCpu
+                    && l.signature.is_some()
+                    && !l.entry.flags.contains(RomFlags::OPTIONAL)
+                    && game.set.entries.iter().any(|e| std::ptr::eq(e, l.entry))
+            })
+            .peekable();
+        (programs.peek().is_some()
+            && programs.all(|l| pool.members.iter().any(|m| Some(m.sig) == l.signature)))
+        .then_some(*game)
+    });
+    let game = matches.next()?;
+    matches.next().is_none().then_some(game)
+}
+
+impl Pool {
+    fn read_layouts(&mut self, path: &Path, layouts: &[(&GameDef, Layout)]) -> io::Result<()> {
+        let mut lengths = BTreeSet::new();
+        let mut directory = BTreeSet::new();
+        for sig in layouts
+            .iter()
+            .flat_map(|(_, l)| l.loads())
+            .filter_map(|l| l.signature)
+        {
+            lengths.insert(sig.length as u64);
+            directory.insert((sig.length as u64, sig.crc32));
+        }
+        self.read(path, |_, size, crc| match crc {
+            Some(crc) => directory.contains(&(size, crc)),
+            None => lengths.contains(&size),
+        })
+    }
+}
+
+/// Find complete children of a named parent by verified sockets. Merged
+/// collections can place a shared file under any sibling or at the root.
+/// A split child remains discoverable under its own container.
+///
+/// # Errors
+/// Returns an error if the archive cannot be inspected within the set limits.
+pub fn merged_games(
+    registry: &'static DriverRegistry,
+    path: &Path,
+) -> io::Result<Vec<&'static GameDef>> {
+    let Some(base) = named(registry, path).filter(|_| extension(path, "zip") || path.is_dir())
+    else {
+        return Ok(Vec::new());
+    };
+    let layouts = registry
         .games
         .iter()
-        .filter_map(|game| {
-            let layout = registry.resolve(game.set).ok()?;
-            let score = layout
-                .loads()
-                .iter()
-                .filter(|l| pool.members.iter().any(|m| Some(m.sig) == l.signature))
-                .count();
-            (score > 0).then_some((score, game))
-        })
+        .filter(|g| g.set.archive_parent.or(g.set.parent) == Some(base.set.set_name))
+        .filter_map(|g| registry.resolve(g.set).ok().map(|layout| (g, layout)))
+        .filter(|(_, l)| l.disks.is_empty())
         .collect::<Vec<_>>();
-    matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    let &(score, game) = matches.first()?;
-    if matches.get(1).is_some_and(|(next, _)| *next == score) {
-        return None;
+    if layouts.is_empty() {
+        return Ok(Vec::new());
     }
-    // Count inherited files when testing for ambiguity, then require a
-    // game-specific match so a BIOS or device archive cannot win alone.
-    game.set
-        .entries
-        .iter()
-        .any(|entry| {
-            pool.members
-                .iter()
-                .any(|m| m.sig.sha1 == entry.sha1 && m.sig.crc32 == entry.crc32)
-        })
-        .then_some(game)
+    let mut pool = Pool::default();
+    pool.read_layouts(path, &layouts)?;
+    Ok(layouts
+        .into_iter()
+        .filter(|(_, layout)| complete(&pool, layout, false))
+        .map(|(game, _)| game)
+        .collect())
 }
 
 fn lookup(root: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
@@ -274,10 +347,11 @@ fn lookup(root: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
     .into_iter()
     .filter(|p| p.exists())
 }
-fn complete(pool: &Pool, layout: &Layout) -> bool {
+fn complete(pool: &Pool, layout: &Layout, include_optional: bool) -> bool {
     layout
         .loads()
         .iter()
+        .filter(|l| include_optional || !l.entry.flags.contains(RomFlags::OPTIONAL))
         .filter_map(|l| l.signature)
         .all(|sig| pool.members.iter().any(|m| m.sig == sig))
 }
@@ -316,10 +390,15 @@ pub fn resolve(
     }
     let root = path.parent().unwrap_or(Path::new(""));
     let mut pool = Pool::default();
-    let wanted = |name: &str, size: u64| {
+    // Keep at most one bad namesake per socket for diagnostics. Thousands
+    // of unrelated same-sized clone chips must not exhaust the decode cap.
+    let diagnostics = RefCell::new(BTreeSet::new());
+    let wanted = |name: &str, size: u64, crc: Option<u32>| {
         layout.loads().iter().any(|l| {
             l.signature.is_some_and(|sig| {
-                sig.length as u64 == size || l.entry.name.eq_ignore_ascii_case(name)
+                (sig.length as u64 == size && crc.is_none_or(|c| sig.crc32 == c))
+                    || (l.entry.name.eq_ignore_ascii_case(name)
+                        && (crc.is_none() || diagnostics.borrow_mut().insert(l.entry.name)))
             })
         })
     };
@@ -336,7 +415,7 @@ pub fn resolve(
                 .then_some(firmware),
         );
         for other in folders.flat_map(|dir| lookup(dir, name)) {
-            if complete(&pool, &layout) {
+            if complete(&pool, &layout, true) {
                 break;
             }
             if other != path {

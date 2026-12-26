@@ -678,9 +678,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut page = launch_page(config, &key, launch_options);
         let mut family = None;
         self.cartridge_sms_board = None;
-        if path.member.is_none()
-            && let Some((set_family, set)) = top_runtime::family::scan_set(&path.path)
-        {
+        if let Some((set_family, set)) = top_runtime::family::source_set(path) {
             page.in_use = set.title.into();
             self.cartridge_page = Some((key, revision, page, Some(set_family)));
             return;

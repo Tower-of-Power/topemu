@@ -246,3 +246,46 @@ fn all_pal_window_ends_holes_and_bank_selection() {
         Some(0x7f_fe00)
     );
 }
+
+#[test]
+fn cps1_m_series_fixed_reverse_objects_and_scroll_origins() {
+    let mut rom = vec![0; 0x60_0000];
+    for profile in [Profile::Sf2M, Profile::Sf2M4] {
+        let mut v = Video::new(profile);
+        if profile == Profile::Sf2M4 {
+            assert_eq!(v.ports.layer, 0x14);
+            assert_eq!(v.ports.palette, 0x0a);
+            assert_eq!(v.ports.priority, Some([0x12, 0x10, 0x0e, 0x0c]));
+            assert_eq!(v.ports.enables, [14; 3]);
+        } else {
+            assert_eq!(v.ports.layer, 0x26);
+        }
+        v.control.a[0] = 0x9000;
+        object(&mut v, 0, [0, 0, 0, 0xff00]);
+        let page = 0x1_0000 / 8;
+        object(&mut v, page, [64, 16, 0, 1]);
+        object(&mut v, page + 1, [64, 16, 1, 2]);
+        object(&mut v, page + 2, [0, 0, 0, 0xff00]);
+        v.latch();
+        assert_eq!(v.compose(&rom, 64, 16), 32);
+        v.control.a[17] = 12;
+        v.control.b[v.ports.layer / 2] = 14;
+        for (layer, source, code, origin) in [
+            (1, Source::Scroll1, 0x4000, 12),
+            (2, Source::Scroll2, 0x2800, 14),
+            (3, Source::Scroll3, 0x400, 16),
+        ] {
+            assert!(v.gfx.set16(0, code));
+            let address = v.pal.address(source, code).unwrap();
+            rom[address] = 0x80;
+            assert_eq!(
+                v.scroll(&rom, layer, origin, 0),
+                Some((layer * 512 + 1, false))
+            );
+            assert_eq!(
+                v.scroll(&rom, layer, origin + 1, 0),
+                Some((layer * 512, false))
+            );
+        }
+    }
+}

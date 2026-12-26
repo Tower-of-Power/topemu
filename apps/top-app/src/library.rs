@@ -157,6 +157,7 @@ impl Listed {
 
     pub fn title(&self) -> String {
         if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::PceLd))
+            || matches!(self.family, Some(Family::Arcade | Family::CpsChanger))
             || is_music_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
@@ -343,8 +344,12 @@ fn inspect(
             }
             Ok(Some(Classified::Game(game, automatic_companion))) => {
                 found.automatic_companion = automatic_companion;
-                found.games.push(*game);
-                found.add_mvs_row();
+                if matches!(game.family, Some(Family::Arcade | Family::CpsChanger)) {
+                    list_sets(&mut found, *game);
+                } else {
+                    found.games.push(*game);
+                    found.add_mvs_row();
+                }
             }
             Ok(None) => {}
             Err(_) => found.stamp = None,
@@ -576,6 +581,98 @@ fn follow_links(
     Some(())
 }
 
+fn set_row(
+    source: Source,
+    size: u64,
+    family: Family,
+    info: top_runtime::family::SetInfo,
+) -> Listed {
+    let mut game = listed(source, size, Some(family), None);
+    game.details.header_name = Some(info.title.into());
+    game.details.code = Some(info.set_name.into());
+    if family == Family::Arcade {
+        game.details.arcade_board = Some(info.board.into());
+    }
+    game.details.parent_set = info.parent_set.map(str::to_owned);
+    game
+}
+
+// Match the loader's depth and ignore disk companions and host metadata.
+fn set_size(path: &Path, nested: bool) -> io::Result<u64> {
+    let mut size = 0_u64;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.')
+            || path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("chd"))
+        {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_file() {
+            size = size.saturating_add(entry.metadata()?.len());
+        } else if nested && kind.is_dir() {
+            size = size.saturating_add(set_size(&path, false)?);
+        }
+    }
+    Ok(size)
+}
+
+fn list_sets(found: &mut FileEntry, game: Listed) {
+    let path = &game.source.path;
+    let directory = path.is_dir();
+    let children = if game.family == Some(Family::Arcade) && game.size != 0 {
+        top_runtime::family::arcade::merged_sets(path).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut siblings = HashSet::new();
+    if (directory || !children.is_empty())
+        && let Some(parent) = path.parent()
+    {
+        found
+            .dependencies
+            .push(cache::Dependency::new(parent.to_owned()));
+        if let Ok(files) = fs::read_dir(parent) {
+            for file in files.flatten() {
+                let other = file.path();
+                if matches!(
+                    ArchiveFormat::from_extension(&other),
+                    Some(ArchiveFormat::Zip | ArchiveFormat::SevenZip)
+                ) && let Some(name) = other.file_stem().and_then(|s| s.to_str())
+                {
+                    siblings.insert(name.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    // A folder cannot use its inode length as game size. Its chips can
+    // change in place without touching that inode's timestamp either.
+    let size = game.size;
+    if directory {
+        found.stamp = None;
+    }
+    if size != 0
+        && !(directory
+            && game
+                .details
+                .code
+                .as_ref()
+                .is_some_and(|name| siblings.contains(name)))
+    {
+        found.games.push(game);
+    }
+    for (source, info) in children {
+        if !siblings.contains(info.set_name) {
+            found
+                .games
+                .push(set_row(source, size, Family::Arcade, info));
+        }
+    }
+}
+
 enum Classified {
     Game(Box<Listed>, bool),
     Archive(ArchiveFormat),
@@ -639,10 +736,16 @@ fn classify(
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
+    if top_content::arcade::support_archive(path) {
+        return Ok(None);
+    }
     if let Some((family, info)) = top_runtime::family::scan_set(path) {
-        let size = fs::metadata(path)?.len();
-        let mut game = listed(Source::file(path), size, Some(family), None);
-        game.details.header_name = Some(info.title.into());
+        let size = if path.is_dir() {
+            set_size(path, true)?
+        } else {
+            fs::metadata(path)?.len()
+        };
+        let game = set_row(Source::file(path), size, family, info);
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
     if let Some(info) = crate::launch::neogeo::scan_file(path) {
@@ -650,6 +753,8 @@ fn classify(
         let mut game = listed(Source::file(path), size, Some(Family::NeoGeo), None);
         game.details.header_name = Some(info.title);
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        game.details.code = Some(info.set.clone());
+        game.details.parent_set.clone_from(&info.parent);
         game.details.year = info.year;
         game.details.publisher = info.publisher;
         game.details.neogeo = Some(top_ui::game_list::NeoGeoEntry {
@@ -3620,7 +3725,7 @@ mod metadata_tests {
         ]
     }
 
-    fn pack(path: &Path, members: &[(&str, Vec<u8>)]) {
+    pub(crate) fn pack(path: &Path, members: &[(&str, Vec<u8>)]) {
         use std::io::Write as _;
         let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
         for (name, bytes) in members {
@@ -3637,6 +3742,75 @@ mod metadata_tests {
             scanner.poll_updates();
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn arcade_library_prefers_archives_counts_loose_chips_and_hides_firmware() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["sf2ce", "sfiii3", "jojoba", "sf2m7", "sf2rb"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        fs::write(root.join("sf2ce/s92e_23b.8f"), [0; 1024]).unwrap();
+        fs::write(root.join("sfiii3/disk.chd"), [0; 4096]).unwrap();
+        fs::write(root.join("jojoba/disk.CHD"), [0; 4096]).unwrap();
+        fs::write(root.join("sf2rb/.DS_Store"), [0; 512]).unwrap();
+        fs::write(root.join("sf2m7/u222-2i"), [0; 8192]).unwrap();
+        fs::write(root.join("sf2m7/u196-2i"), [0; 8192]).unwrap();
+        for name in [
+            "sf2ce", "sfiii3", "jojoba", "sfzch", "neogeo", "aes", "qsound",
+        ] {
+            pack(
+                &root.join(format!("{name}.zip")),
+                &[("game.md", crate::load_error::tests::synthetic_cartridge())],
+            );
+        }
+        let found = scan(&[root.to_owned()], &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.games.len(), 5);
+        let row = |code: &str| {
+            found
+                .games
+                .iter()
+                .find(|row| row.details.code.as_deref() == Some(code))
+                .unwrap()
+        };
+        for code in ["sf2ce", "sfiii3", "jojoba"] {
+            let item = row(code);
+            assert_eq!(item.source, Source::file(root.join(format!("{code}.zip"))));
+            assert!(item.size > 0);
+        }
+        assert_eq!(row("sf2ce").title(), "Street Fighter II': Champion Edition");
+        assert_eq!(
+            row("sf2m7").title(),
+            "Street Fighter II': Champion Edition (M7)"
+        );
+        assert_eq!(row("sf2m7").details.parent_set.as_deref(), Some("sf2ce"));
+        assert_eq!(row("sf2m7").size, 16384);
+        assert!(row("sfzch").title().contains("Street Fighter Zero"));
+    }
+
+    #[test]
+    fn arcade_merged_selection_uses_clone_key_and_reports_its_own_missing_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sf2ce.zip");
+        pack(&path, &[("unrelated", vec![0])]);
+        let child = Source::merged_set(&path, "sf2m7");
+        let parent = Source::file(&path);
+        let key = |source| crate::launch::cartridge_key(source).unwrap().unwrap();
+        assert_eq!(key(&child), crate::game_key(b"sf2m7"));
+        assert_ne!(key(&child), key(&parent));
+        let config = top_runtime::config::Config::default();
+        let folders = crate::folders::Folders::legacy(dir.path().to_owned());
+        let error = crate::launch::family::stage_set(&config, &folders, &child, None, None)
+            .unwrap()
+            .err()
+            .unwrap();
+        assert!(
+            error.problem.detail.contains("u222-2i"),
+            "{:?}",
+            error.problem
+        );
+        assert!(top_runtime::family::source_set(&Source::merged_set(&path, "sf2ee")).is_none());
     }
 
     #[test]

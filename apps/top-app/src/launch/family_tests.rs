@@ -375,3 +375,93 @@ fn library_files_follow_the_speech_attachment() {
     assert_ne!(attached, plain);
     assert!(attached.starts_with("odyssey2-set-"), "{attached}");
 }
+
+// Replace only the externally verified firmware boundary. Trial boot and
+// the desktop's save-name journal still run on the production staging path.
+#[test]
+fn arcade_mvs_launch_keeps_set_settings_and_allocates_a_valid_folder_identity() {
+    use top_runtime::{
+        BoxClock, FrameReceiver, NeoGeoBoard, NeoGeoFirmware, NeoGeoSession, Runtime,
+        RuntimeOptions, save_media::SaveFolder, start::StartFacts,
+    };
+    struct Cabinet;
+    impl FamilyStart for Cabinet {
+        fn session(&self) -> io::Result<Box<dyn top_host_api::CoreSession>> {
+            let board = NeoGeoBoard::Mvs;
+            let firmware = NeoGeoFirmware::new(
+                board,
+                vec![0; 0x2_0000].into(),
+                Some(vec![0; 0x2_0000].into()),
+                Some(vec![0; 0x2_0000].into()),
+                vec![0; 0x1_0000].into(),
+            )
+            .unwrap();
+            Ok(Box::new(
+                NeoGeoSession::boot(board, firmware, None).unwrap(),
+            ))
+        }
+
+        fn spawn(
+            &self,
+            _: BoxClock,
+            _: Option<SaveFolder>,
+            _: RuntimeOptions,
+        ) -> io::Result<(Runtime, FrameReceiver)> {
+            unreachable!("staging only")
+        }
+
+        fn facts(&self) -> StartFacts {
+            StartFacts {
+                model: Some("Neo Geo MVS"),
+                ..StartFacts::default()
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    crate::library::tests::pack(&root.join("samsho2.zip"), &[("fixture", vec![0])]);
+    let found = crate::library::scan(
+        &[root.to_owned()],
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    let row = found.games.iter().find(|g| g.is_mvs_row()).unwrap();
+    assert!(
+        row.title().contains("Samurai Shodown II"),
+        "{}",
+        row.title()
+    );
+    let key = crate::launch::neogeo_key(&row.source).unwrap();
+    assert_eq!(key, "neogeo-samsho2");
+    let config = Config::default();
+    let folders = Folders::load(root.join("data"), root.join("legacy")).unwrap();
+    assert!(folders.game(&config, &key, None).is_err());
+    let family = Family::Arcade;
+    let resolution = FamilyResolution {
+        family,
+        provenance: FamilyProvenance::Declaration,
+        conflicting_hints: false,
+    };
+    let content = Content::new(
+        profile(family),
+        [(image_medium("mvs", &[1]), Medium::Bytes(vec![1].into()))],
+    );
+    let staged = stage_prepared(
+        &config,
+        &folders,
+        row.source.clone(),
+        key.clone(),
+        Vec::new(),
+        resolution,
+        (content, Box::new(Cabinet)),
+    )
+    .unwrap();
+    assert_eq!(staged.key, key);
+    assert_eq!(staged.family, family);
+    assert!(
+        folders
+            .library_save_names(&config)
+            .contains_key(&crate::game_key(key.as_bytes()))
+    );
+    assert!(folders.game(&config, "../invalid", None).is_err());
+}

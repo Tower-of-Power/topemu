@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 use top_content::{
-    Profile,
+    Profile, Source,
     arcade::{self, CPS3_MARKER, Error, MARKER},
 };
 use top_core::arcade::{BoardId, GameDef, LoadedRegions, REGISTRY, assemble_regions};
@@ -200,6 +200,55 @@ pub(super) fn regions(
     );
     assemble_regions(&layout, &members).map_err(|e| refused(e.into()))
 }
+fn info(game: &GameDef) -> super::SetInfo {
+    super::SetInfo {
+        set_name: game.set.set_name,
+        board: game.driver.board_id.key(),
+        parent_set: game.set.parent.or(game.set.archive_parent),
+        title: game.title,
+        descriptor: descriptor(game),
+    }
+}
+
+/// A merged row names a registered child of this container, never a file path.
+pub(super) fn selected(source: &Source) -> Option<super::SetInfo> {
+    let game = REGISTRY.game(source.merged_set_name()?)?;
+    let parent = game.set.archive_parent.or(game.set.parent)?;
+    let stem = if source.path.is_dir() {
+        source.path.file_name()?
+    } else if source.path.extension()?.eq_ignore_ascii_case("zip") {
+        source.path.file_stem()?
+    } else {
+        return None;
+    };
+    let stem = stem.to_str()?;
+    stem.eq_ignore_ascii_case(parent).then(|| info(game))
+}
+
+/// Enumerate verified, bootable cabinet children under their own locators.
+///
+/// # Errors
+/// Returns any error inspecting the container.
+pub fn merged_sets(path: &Path) -> io::Result<Vec<(Source, super::SetInfo)>> {
+    Ok(arcade::merged_games(&REGISTRY, path)?
+        .into_iter()
+        .filter(|game| game.driver.board_id != BoardId::Cps3)
+        .map(|game| (Source::merged_set(path, game.set.set_name), info(game)))
+        .collect())
+}
+
+/// Resolve an explicit library selection without mutating global options.
+///
+/// # Errors
+/// Refuses a stale selection or missing or mismatched sockets.
+pub fn merged_content(source: &Source, firmware: &Path) -> Result<Content, StartError> {
+    let name = source.merged_set_name();
+    if selected(source).is_none() {
+        return Err(refused(Error::UnknownSet(name.unwrap_or_default().into())));
+    }
+    resolve(&source.path, firmware, name, true).map_err(refused)
+}
+
 fn descriptor(game: &GameDef) -> &'static [u8] {
     match game.set.set_name {
         "test_board" => MARKER,
@@ -218,7 +267,7 @@ fn mvs_options() -> impl Iterator<Item = OptionDef> {
 /// descriptor and uses the key of the whole set instead.
 #[must_use]
 pub fn game_options(key: &str) -> Vec<OptionDef> {
-    if key.starts_with("arcade-set-") {
+    if key.starts_with("arcade-set-") || crate::content_key::is_neogeo_set(key) {
         return mvs_options().collect();
     }
     REGISTRY
@@ -295,10 +344,7 @@ impl FamilyRuntime for Cabinets {
         true
     }
     fn scan_set(&self, path: &Path) -> Option<super::SetInfo> {
-        arcade::scan(&REGISTRY, path).map(|g| super::SetInfo {
-            title: g.title,
-            descriptor: descriptor(g),
-        })
+        arcade::scan(&REGISTRY, path).map(info)
     }
     fn whole_set(
         &self,

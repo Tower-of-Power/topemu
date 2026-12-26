@@ -170,7 +170,7 @@ impl ArchiveFormat {
     pub(crate) fn visit_set(
         self,
         file: File,
-        candidate: &dyn Fn(&str, u64) -> bool,
+        candidate: &Candidate<'_>,
         mut member: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<()>,
     ) -> io::Result<()> {
         let errors = self.visit(
@@ -229,7 +229,9 @@ struct Inspection {
 
 type Inspect<'a> = dyn FnMut(MemberId, u64, &mut dyn Read) -> io::Result<Inspection> + 'a;
 
-type Candidate<'a> = dyn Fn(&str, u64) -> bool + 'a;
+// The central directory can reject unrelated sockets before spending
+// any of the payload budget. A CRC is never proof of a match.
+type Candidate<'a> = dyn Fn(&str, u64, Option<u32>) -> bool + 'a;
 
 struct Visitor<'a> {
     set: Option<&'a Candidate<'a>>,
@@ -502,6 +504,22 @@ impl Source {
             .map_or(self.path.as_path(), MemberId::path)
     }
 
+    /// A whole set inside a merged archive. The first index outside the
+    /// archive entry range identifies a logical set, stable across repacks.
+    /// The name must be resolved against the parent registry before launch.
+    #[must_use]
+    pub fn merged_set(path: impl Into<PathBuf>, name: &str) -> Self {
+        Self::archive_member(path.into(), MAX_ARCHIVE_ENTRIES, name.into())
+    }
+
+    #[must_use]
+    pub fn merged_set_name(&self) -> Option<&str> {
+        self.member
+            .as_ref()
+            .filter(|m| m.index == MAX_ARCHIVE_ENTRIES)
+            .map(MemberId::name)
+    }
+
     /// A file-derived display title, shared by library, playback and exports.
     #[must_use]
     pub fn title(&self) -> String {
@@ -771,10 +789,10 @@ fn visit_zip(
         if !entry.is_file() {
             continue;
         }
-        if !visitor
-            .set
-            .map_or_else(|| rom_member(&name), |accept| accept(&name, entry.size()))
-        {
+        if !visitor.set.map_or_else(
+            || rom_member(&name),
+            |accept| accept(&name, entry.size(), Some(entry.crc32())),
+        ) {
             continue;
         }
         let size = entry.size();
@@ -1011,7 +1029,7 @@ fn candidate_indices(
             (has_data(entry)
                 && set.map_or_else(
                     || rom_member(entry.name()),
-                    |accept| accept(entry.name(), entry.size()),
+                    |accept| accept(entry.name(), entry.size(), None),
                 )
                 && selected.is_none_or(|wanted| wanted.index == i))
             .then_some(i)

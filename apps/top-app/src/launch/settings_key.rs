@@ -84,11 +84,7 @@ pub(crate) fn cartridge_key(source: &Source) -> io::Result<Option<String>> {
 }
 
 fn cartridge(source: Source) -> io::Result<(GameConsole, Source)> {
-    let set = source
-        .member
-        .is_none()
-        .then(|| top_runtime::family::scan_set(&source.path))
-        .flatten();
+    let set = top_runtime::family::source_set(&source);
     if let Some(key) = set
         .map(|(_, info)| crate::game_key(info.descriptor))
         .or_else(|| neogeo_key(&source))
