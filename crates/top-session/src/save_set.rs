@@ -118,8 +118,10 @@ pub struct SaveOffer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Waiting {
     pub key: SaveKey,
-    /// Changes with each change of the image or sidecar, and matches
-    /// [`SaveOffer::revision`] for the next offer of this medium.
+    /// Revision of the next write [`SaveSet::offer`] will yield. While a failed
+    /// write is waiting to retry, this holds that pending write's revision
+    /// rather than newer queued edits; otherwise it advances with each change
+    /// of the image or sidecar.
     pub revision: u64,
     /// The unit is out of the machine: nothing more comes, so write it now.
     pub out: bool,
@@ -260,6 +262,12 @@ impl SaveSet {
     /// Adds a medium with its starting memory image and non-ticking sidecar
     /// bytes (for example, battery-backed controller settings kept in the
     /// medium's `.rtc` file beside raw RAM, ADR-0070 §3.1).
+    ///
+    /// A medium registered with sidecar bytes should use the `*_with_sidecar`
+    /// methods consistently (and conversely a medium registered with
+    /// [`Self::add`] should not later pass non-empty bytes to
+    /// [`Self::restored_with_sidecar`], which would see a mismatch against its
+    /// empty sidecar).
     pub fn add_with_sidecar(&mut self, id: SaveId, image: &[u8], sidecar: &[u8]) {
         debug_assert!(self.unit(id).is_none(), "{id:?} has a unit");
         let old = self
@@ -445,6 +453,10 @@ impl SaveSet {
     /// whose memory or sidecar differs from the last confirmed state detaches
     /// the medium, preventing a sidecar-only divergence from overwriting the
     /// host file.
+    ///
+    /// Use this only on media registered with [`Self::add_with_sidecar`] (or
+    /// when passing an empty sidecar slice), so a non-empty sidecar is not
+    /// compared against an empty default sidecar.
     pub fn restored_with_sidecar(
         &mut self,
         id: SaveId,
@@ -580,6 +592,7 @@ impl SaveSet {
         medium.pending = None;
         medium.touched = false;
         medium.keep = false;
+        medium.revision += 1;
         medium.detached = Some(Detached {
             reason: why,
             image,
@@ -597,8 +610,11 @@ impl SaveSet {
     }
 
     /// *Keep these saves*: the medium takes these bytes and goes to its file
-    /// again. A write that failed gives way to it. The caller has the file's
-    /// lock. Returns `false` for a sealed set and for an unknown medium.
+    /// again. When re-attaching a detached medium, it inherits the detached
+    /// copy's non-ticking sidecar bytes (use [`Self::keep_with_sidecar`] to
+    /// supply explicit sidecar bytes). A write that failed gives way to it. The
+    /// caller has the file's lock. Returns `false` for a sealed set and for an
+    /// unknown medium.
     pub fn keep(&mut self, id: SaveId, image: &[u8]) -> bool {
         self.keep_parts(id, image, None)
     }
@@ -621,6 +637,7 @@ impl SaveSet {
         let next_sidecar = sidecar.or_else(|| detached.as_ref().map(|d| d.sidecar.as_slice()));
         let before = medium.revision;
         medium.want_parts(image, next_sidecar);
+        // Keeping identical bytes still forces a write and needs a fresh revision.
         if medium.revision == before {
             medium.revision += 1;
         }
@@ -1196,5 +1213,42 @@ mod tests {
         assert_eq!(offer.sidecar[..], [0x11, 0x22, 0x33, 0x44]);
         dirty.acknowledge(FLASH, offer.write, WriteAck::Complete);
         assert_eq!(dirty.offer(FLASH), None);
+    }
+
+    #[test]
+    fn keeping_while_preload_write_fails_retries_preload_before_kept_write() {
+        let mut set = SaveSet::new();
+        set.add_with_sidecar(FLASH, &[0; 4], &[0x00, 0x00]);
+        set.confirm_with_sidecar(FLASH, &[1; 4], &[0x11, 0x22]);
+        let preload = set.offer(FLASH).unwrap();
+        assert_eq!(preload.revision, 1);
+        assert_eq!(preload.sidecar[..], [0x11, 0x22]);
+        assert!(!preload.keep);
+
+        // Foreign load detaches while pre-load write is still under way.
+        set.restored_with_sidecar(FLASH, &[7; 4], &[0x77, 0x88], Lineage::Foreign);
+        assert_eq!(set.detached(FLASH), Some(DetachReason::Loaded));
+
+        // Player chooses Keep while the pre-load write is still in flight.
+        assert!(set.keep(FLASH, &[7; 4]));
+        assert_eq!(set.detached(FLASH), None);
+        assert_eq!(set.revision(FLASH), Some(2));
+        assert_eq!(set.offer(FLASH), None, "pre-load write is still under way");
+
+        // Pre-load write fails: it retries first with keep=false and rev 1.
+        set.acknowledge(FLASH, preload.write, WriteAck::Incomplete);
+        let retry = set.offer(FLASH).unwrap();
+        assert_eq!(retry, preload);
+        assert!(!retry.keep);
+        set.acknowledge(FLASH, retry.write, WriteAck::Complete);
+
+        // Kept write follows with keep=true, rev 2, and the detached sidecar.
+        let kept = set.offer(FLASH).unwrap();
+        assert_eq!(kept.revision, 2);
+        assert_eq!(kept.image[..], [7; 4]);
+        assert_eq!(kept.sidecar[..], [0x77, 0x88]);
+        assert!(kept.keep);
+        set.acknowledge(FLASH, kept.write, WriteAck::Complete);
+        assert_eq!(set.offer(FLASH), None);
     }
 }

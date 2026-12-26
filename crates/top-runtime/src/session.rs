@@ -699,15 +699,16 @@ pub trait RuntimeSession {
     }
 
     /// The clock part for a specific confirmed
-    /// [`SaveOffer::revision`](top_session::save_set::SaveOffer::revision), for
-    /// the host's time in seconds since 1970. `None` leaves the clock file as
-    /// it is (ADR-0070 C3).
+    /// [`SaveOffer::revision`](top_session::save_set::SaveOffer::revision) and
+    /// paired [`SaveOffer::sidecar`](top_session::save_set::SaveOffer::sidecar),
+    /// for the host's time in seconds since 1970. `None` leaves the clock file
+    /// as it is (ADR-0070 C3).
     ///
     /// Families whose clock or sidecar file accompanies a
     /// [`SaveSet`](top_session::save_set::SaveSet) medium should override this
     /// so retried writes and pre-load flushes after a foreign detach encode the
-    /// exact confirmed snapshot of `revision` rather than the live machine
-    /// state.
+    /// exact confirmed snapshot of `revision` (paired with `sidecar`) rather
+    /// than the live machine state.
     ///
     /// The default delegates to [`Self::save_clock`] only while the medium is
     /// still attached and `revision` matches its current target revision; stale
@@ -717,6 +718,7 @@ pub trait RuntimeSession {
         &mut self,
         id: top_host_api::SaveId,
         revision: u64,
+        _sidecar: &[u8],
         utc: u64,
     ) -> Option<Vec<u8>> {
         let live = self

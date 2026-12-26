@@ -603,8 +603,8 @@ struct RevisionSession {
     set: SaveSet,
     store: Option<SaveStore>,
     live_clock: Option<Vec<u8>>,
-    snapshots: BTreeMap<u64, Vec<u8>>,
-    requested: Vec<u64>,
+    snapshots: BTreeMap<u64, (Vec<u8>, Vec<u8>)>,
+    requested: Vec<(u64, Vec<u8>)>,
 }
 
 impl RevisionSession {
@@ -620,7 +620,7 @@ impl RevisionSession {
         }
         let mut snapshots = BTreeMap::new();
         if let Some(clock) = initial_clock.clone() {
-            snapshots.insert(0, clock);
+            snapshots.insert(0, (sidecar.to_vec(), clock));
         }
         Self {
             core: TestPatternSession::new(),
@@ -638,7 +638,18 @@ impl RevisionSession {
         if self.set.detached(FLASH).is_none()
             && let Some(revision) = self.set.revision(FLASH)
         {
-            self.snapshots.insert(revision, clock);
+            self.snapshots.insert(revision, (sidecar.to_vec(), clock));
+        }
+    }
+
+    fn touch_clock(&mut self, clock: Vec<u8>) {
+        self.live_clock = Some(clock.clone());
+        self.set.touch(FLASH);
+        if self.set.detached(FLASH).is_none()
+            && let Some(revision) = self.set.revision(FLASH)
+            && let Some(sidecar) = self.set.sidecar(FLASH).map(<[u8]>::to_vec)
+        {
+            self.snapshots.insert(revision, (sidecar, clock));
         }
     }
 }
@@ -663,14 +674,24 @@ impl RuntimeSession for RevisionSession {
         assert!(utc > 1_600_000_000);
         self.live_clock.clone()
     }
-    fn save_clock_revision(&mut self, _: SaveId, revision: u64, utc: u64) -> Option<Vec<u8>> {
+    fn save_clock_revision(
+        &mut self,
+        _: SaveId,
+        revision: u64,
+        sidecar: &[u8],
+        utc: u64,
+    ) -> Option<Vec<u8>> {
         assert!(utc > 1_600_000_000);
-        self.requested.push(revision);
-        self.snapshots.get(&revision).cloned()
+        self.requested.push((revision, sidecar.to_vec()));
+        let (expected_sidecar, clock) = self.snapshots.get(&revision)?;
+        assert_eq!(sidecar, expected_sidecar.as_slice());
+        Some(clock.clone())
     }
     fn save_kept(&mut self, _: SaveId, revision: u64) {
-        if let Some(clock) = self.live_clock.clone() {
-            self.snapshots.insert(revision, clock);
+        if let Some(clock) = self.live_clock.clone()
+            && let Some(sidecar) = self.set.sidecar(FLASH).map(<[u8]>::to_vec)
+        {
+            self.snapshots.insert(revision, (sidecar, clock));
         }
     }
 }
@@ -711,15 +732,22 @@ fn a_retried_offer_pairs_with_its_original_clock_revision() {
     media.commit(REST, &mut session).unwrap();
     media.close(&mut session).unwrap();
 
-    assert_eq!(session.requested, [1, 1, 2]);
+    assert_eq!(
+        session.requested,
+        [
+            (1, vec![0x11, 0x22]),
+            (1, vec![0x11, 0x22]),
+            (2, vec![0x33, 0x44]),
+        ]
+    );
     assert_eq!(
         *writes.lock().unwrap(),
         [
-            ("sav".into(), vec![1; 4]),
-            ("sav".into(), vec![1; 4]),
-            ("rtc".into(), vec![10, 0x11, 0x22]),
-            ("sav".into(), vec![2; 4]),
-            ("rtc".into(), vec![20, 0x33, 0x44]),
+            ("sav".to_owned(), vec![1; 4]),
+            ("sav".to_owned(), vec![1; 4]),
+            ("rtc".to_owned(), vec![10, 0x11, 0x22]),
+            ("sav".to_owned(), vec![2; 4]),
+            ("rtc".to_owned(), vec![20, 0x33, 0x44]),
         ]
     );
     assert_eq!(read(&dir.0, "b.sav"), [2; 4]);
@@ -761,10 +789,10 @@ fn a_default_clock_encoder_suppresses_stale_clock_on_retry_and_preload_flush() {
     assert_eq!(
         *writes.lock().unwrap(),
         [
-            ("sav".into(), vec![1; 4]),
-            ("sav".into(), vec![1; 4]),
-            ("sav".into(), vec![2; 4]),
-            ("rtc".into(), vec![22]),
+            ("sav".to_owned(), vec![1; 4]),
+            ("sav".to_owned(), vec![1; 4]),
+            ("sav".to_owned(), vec![2; 4]),
+            ("rtc".to_owned(), vec![22]),
         ]
     );
 
@@ -801,7 +829,7 @@ fn a_preload_flush_after_foreign_detach_uses_preload_clock_snapshot() {
     // Further detached gameplay must not overwrite the pre-load snapshot or disk.
     session.confirm(&[8; 4], &[0x88], vec![88, 0x88]);
     media.commit(Duration::ZERO, &mut session).unwrap();
-    assert_eq!(session.requested, [1]);
+    assert_eq!(session.requested, [(1, vec![0x11])]);
     assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
     assert_eq!(read(&dir.0, "b.rtc"), [11, 0x11]);
 
@@ -859,4 +887,54 @@ fn a_foreign_load_with_identical_ram_and_different_sidecar_leaves_host_sidecar_i
 
     assert_eq!(read(&dir.0, "b.sav"), [2; 4]);
     assert_eq!(read(&dir.0, "b.rtc"), [66, 0x05, 0x06, 0x07, 0x08]);
+}
+
+#[test]
+fn a_clock_touch_behind_a_failed_retry_writes_both_revisions_in_order() {
+    let dir = Scratch::new();
+    let mut session = RevisionSession::start(&dir.0, &[0x00], None);
+    let writes = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+    let seen = Arc::clone(&writes);
+    let mut fail_first_sav = true;
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(move |path, bytes| {
+            let ext = path.extension().unwrap().to_str().unwrap().to_owned();
+            seen.lock().unwrap().push((ext.clone(), bytes.to_vec()));
+            if ext == "sav" && std::mem::take(&mut fail_first_sav) {
+                return Err(io::Error::other("transient failure"));
+            }
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    let (events, _inbox) = crate::events::channel();
+
+    // Revision 1 starts writing and fails while a clock-only touch bumps to rev 2.
+    session.confirm(&[1; 4], &[0x11], vec![10, 0x11]);
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    media.poll(REST, &mut session, &events).unwrap();
+    session.touch_clock(vec![20, 0x11]);
+    media.settle(REST, &mut session, &events);
+    assert_eq!(session.set.pending_revision(FLASH), Some(1));
+    assert_eq!(session.set.revision(FLASH), Some(2));
+
+    // Commit retries revision 1 with rev 1's clock, then flushes rev 2's clock.
+    media.commit(REST, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+
+    assert_eq!(
+        session.requested,
+        [(1, vec![0x11]), (1, vec![0x11]), (2, vec![0x11])]
+    );
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            ("sav".to_owned(), vec![1; 4]),
+            ("sav".to_owned(), vec![1; 4]),
+            ("rtc".to_owned(), vec![10, 0x11]),
+            ("rtc".to_owned(), vec![20, 0x11]),
+        ]
+    );
+    assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [20, 0x11]);
 }

@@ -807,7 +807,7 @@ impl SaveMedia {
         let Some(offer) = session.saves().and_then(|set| set.offer(key)) else {
             return Ok(());
         };
-        let clock = self.clock_for_offer(session, offer.key, offer.revision);
+        let clock = self.clock_for_offer(session, offer.key, offer.revision, &offer.sidecar);
         self.send(Job {
             key: offer.key,
             write: Some(offer.write),
@@ -846,11 +846,12 @@ impl SaveMedia {
         session: &mut dyn RuntimeSession,
         key: SaveKey,
         revision: u64,
+        sidecar: &[u8],
     ) -> Option<Vec<u8>> {
         self.clocks
             .contains(&key)
             .then(|| match key {
-                SaveKey::Place(id) => session.save_clock_revision(id, revision, utc()),
+                SaveKey::Place(id) => session.save_clock_revision(id, revision, sidecar, utc()),
                 // No family has a unit with a clock part yet.
                 SaveKey::Unit(_) => None,
             })
