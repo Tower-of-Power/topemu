@@ -2013,11 +2013,11 @@ fn jaguar_mixed_controls_page_swaps_pads_and_shows_team_tap_sockets() {
     app.config
         .settings
         .options
-        .insert("jag_pad_1".into(), "team-tap".into());
+        .insert("jag_port_1".into(), "tap".into());
     app.config
         .settings
         .options
-        .insert("jag_pad_2".into(), "mouse-st".into());
+        .insert("jag_port_2".into(), "mouse_st".into());
     let page = app.controls_page();
     assert_eq!(page.ports.len(), 6);
     assert_eq!(page.keys.len(), 4);
