@@ -151,11 +151,16 @@ impl N64Session {
         &mut self.saves
     }
 
-    /// Takes the contents of the cards that are plugged in.
+    /// Keep only confirmed contents when a card leaves the machine.
     pub(super) fn collect_cards(&mut self) {
         let machine = self.system.machine();
         for (port, card) in (0..).zip(&mut self.cards) {
-            if let Some(bytes) = machine.pak(connector(port)) {
+            let contents = if self.speculative {
+                self.saves.image(card_medium(port))
+            } else {
+                machine.pak(connector(port))
+            };
+            if let Some(bytes) = contents {
                 card.copy_from_slice(bytes);
             }
         }

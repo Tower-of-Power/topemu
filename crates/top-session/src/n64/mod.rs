@@ -305,7 +305,10 @@ impl N64Session {
     fn run_field(&mut self, ctl: RunControl) -> Result<(), StopReason> {
         let from = self.cut();
         let shown = ctl.phase != ExecutionPhase::Speculative;
-        let confirmed = shown && !self.speculative;
+        // A visible field on a speculative timeline is still provisional
+        // until we restore a confirmed cut.
+        self.speculative |= !shown;
+        let confirmed = !self.speculative;
         if confirmed && self.history.as_deref().is_some_and(History::is_empty) {
             // Only the opening cut. The driver spaces all completed fields.
             self.capture_rewind().map_err(|_| stopped(from, from))?;
@@ -375,6 +378,10 @@ impl N64Session {
     /// Forget what belongs to the timeline that was left.
     fn after_restore(&mut self) {
         self.speculative = false;
+        self.clear_output();
+    }
+
+    fn clear_output(&mut self) {
         self.picture.forget();
         self.digests = None;
         self.read_motors();
@@ -554,12 +561,11 @@ impl CoreSession for N64Session {
         out.video = VideoOut::None;
         let shown = ctl.phase != ExecutionPhase::Speculative;
         let ran = self.run_field(ctl);
-        self.speculative = !shown;
         self.read_motors();
         if let Err(stop) = ran {
             return RunOutcome::Stopped(stop);
         }
-        if shown {
+        if !self.speculative {
             self.confirm_saves();
         }
         if ctl.audio && shown && self.capture.pcm.complete {
@@ -607,7 +613,9 @@ impl CoreSession for N64Session {
                 if let Some(history) = &mut self.history {
                     history.restart(&self.system);
                 }
-                self.after_restore();
+                // Power cycling keeps the save media, including provisional
+                // writes. Only restoring a confirmed cut ends speculation.
+                self.clear_output();
                 Ok(())
             }
         }

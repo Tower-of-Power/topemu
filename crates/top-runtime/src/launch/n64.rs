@@ -480,10 +480,12 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn game() -> N64Game {
+        N64Game::start(own([]), own_rom(), None, []).unwrap()
+    }
+
     pub(crate) fn session() -> N64Session {
-        let cartridge = own([]);
-        let game = N64Game::start(cartridge, own_rom(), None, []);
-        game.unwrap_or_else(|error| panic!("{error}")).session
+        game().session
     }
 
     #[test]

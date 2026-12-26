@@ -121,7 +121,9 @@ impl N64Session {
     pub(super) fn remove_transfer(&mut self, port: u32) -> Result<(), top_host_api::ControlError> {
         let id = transfer_medium(port);
         if self.system.machine().has_transfer_pak(id.at) {
-            self.update_transfer(port, None);
+            if !self.speculative {
+                self.update_transfer(port, None);
+            }
             self.system
                 .n64_set_pak(id.at, None)
                 .map_err(|_| top_host_api::ControlError::Invalid)?;

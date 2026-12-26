@@ -220,6 +220,19 @@ fn run(session: &mut N64Session) -> (Vec<u32>, Sound) {
     (pixels, sound)
 }
 
+fn speculate(session: &mut N64Session) {
+    let control = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAIN
+    };
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Sound::default(),
+        effects: &mut NoEffects,
+    };
+    assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+}
+
 fn device(path: DevicePath, actions: u32, stick: [i32; 2]) -> HostEventKind {
     let mut axes = [0; AXES];
     axes[..2].copy_from_slice(&stick);
@@ -523,16 +536,7 @@ fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
         N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
     let before = session.save_bytes(StateContext::File).unwrap();
 
-    let speculative = RunControl {
-        phase: ExecutionPhase::Speculative,
-        ..RETAIN
-    };
-    let mut out = FrameOutputs {
-        video: VideoOut::None,
-        audio: &mut Sound::default(),
-        effects: &mut NoEffects,
-    };
-    session.run_frame(speculative, &mut out);
+    speculate(&mut session);
     assert_eq!(
         session.controller_pak(0).unwrap()[..33],
         [&[1; 32][..], &[0]].concat()
@@ -543,7 +547,16 @@ fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
         session.cartridge_save()[..9],
         [&[6; 8][..], &[0xff]].concat()
     );
+    assert_eq!(session.saves().waiting().count(), 0);
 
+    plug(&mut session, 0, "controller").unwrap();
+    plug(&mut session, 0, "controller-pak").unwrap();
+    assert_eq!(session.controller_pak(0).unwrap()[0], 0);
+    session
+        .load_bytes(StateContext::SameInstance, &before)
+        .unwrap();
+    run(&mut session);
+    run(&mut session);
     let media = [
         cartridge_medium(SaveKind::Eeprom4k).unwrap(),
         card_medium(0),
@@ -890,8 +903,7 @@ fn transfer_pak_rejects_missing_images_and_other_units_atomically() {
     assert_eq!(session.saves().unit(transfer_medium(0)), None);
 }
 
-#[test]
-fn transfer_pak_writes_survive_power_and_reinsertion_and_replay() {
+fn transfer_writer() -> (N64Session, [u8; 32]) {
     fn write(word: u16, value: u8) -> [u8; 64] {
         let [high, low] = word.to_be_bytes();
         let mut bytes = [value; 38];
@@ -909,6 +921,32 @@ fn transfer_pak_writes_survive_power_and_reinsertion_and_replay() {
     plug(&mut session, 0, "controller").unwrap();
     let first = transfer_image(&mut session, 7);
     event(&mut session, transfer_insert(3, first)).unwrap();
+    (session, first)
+}
+
+#[test]
+fn n64_rewind_keeps_speculative_transfer_writes_private_across_power_and_removal() {
+    let (mut session, first) = transfer_writer();
+    assert!(session.configure_rewind(REWIND_BYTES, 4));
+    speculate(&mut session);
+    let cart = session
+        .system()
+        .machine()
+        .transfer_pak_cartridge(SOCKET)
+        .unwrap();
+    assert_eq!(&cart.ram_bytes()[..32], &[0x5a; 32]);
+    session.reset(ResetKind::PowerOn).unwrap();
+    run(&mut session);
+    assert!(session.capture_rewind().unwrap().is_none());
+    assert_eq!(session.rewind_storage().0, 0);
+    plug(&mut session, 0, "controller").unwrap();
+    assert_eq!(session.saves().waiting().count(), 0);
+    event(&mut session, transfer_insert(3, first)).unwrap();
+}
+
+#[test]
+fn transfer_pak_writes_survive_power_and_reinsertion_and_replay() {
+    let (mut session, first) = transfer_writer();
     let id = transfer_medium(0);
     let before = session.save_bytes(StateContext::File).unwrap();
     run(&mut session);
@@ -1153,8 +1191,11 @@ fn n64_rewind_restores_a_field_and_replays_its_successor() {
 fn n64_rewind_obeys_live_limits_load_and_power_cycle() {
     let mut session = session();
     assert!(session.capture_rewind().unwrap().is_none());
+    assert_eq!(session.rewind(1), Err(StateError::Invalid));
     assert!(!session.configure_rewind(REWIND_BYTES, 0));
     assert!(!session.configure_rewind(4 * 1024 * 1024, 4));
+    // RDRAM and the ninth bits fit, but the erased EEPROM also takes a page.
+    assert!(!session.configure_rewind(4 * 1024 * 1024 + 512 * 1024 + 1, 4));
     assert!(session.configure_rewind(REWIND_BYTES, 4));
     for _ in 0..3 {
         run(&mut session);
@@ -1196,22 +1237,23 @@ fn n64_rewind_confirms_restored_saves_and_excludes_speculation() {
     run(&mut session);
     assert_eq!(session.saves().image(id).unwrap()[0], 7);
     session.capture_rewind().unwrap().unwrap();
-    let control = RunControl {
-        phase: ExecutionPhase::Speculative,
-        ..RETAIN
-    };
-    let mut out = FrameOutputs {
-        video: VideoOut::None,
-        audio: &mut Sound::default(),
-        effects: &mut NoEffects,
-    };
-    assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+    speculate(&mut session);
     assert!(session.capture_rewind().unwrap().is_none());
     assert!(session.recovery.is_some());
+    session
+        .system
+        .n64_set_save(&vec![9; original.len()])
+        .unwrap();
+    run(&mut session);
+    assert_eq!(session.saves().image(id).unwrap()[0], 7);
+    assert!(session.capture_rewind().unwrap().is_none());
+    assert_eq!(session.rewind_storage().0, 2);
     session.rewind(2).unwrap();
     assert_eq!(session.cartridge_save(), original);
     assert_eq!(session.saves().image(id).unwrap(), original);
     assert_eq!(session.saves().detached(id), None);
+    run(&mut session);
+    assert!(session.capture_rewind().unwrap().is_some());
 }
 
 #[test]

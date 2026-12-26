@@ -3,6 +3,7 @@
 
 use super::{Box, History, N64Ext as _, N64Session, StateError, av};
 use crate::{RewindCapture, RewindResult};
+use top_state::{PAGE, Stateful as _};
 
 impl N64Session {
     /// The two gameplay measurements in ADR-0071 §5.5 are still outstanding.
@@ -11,11 +12,14 @@ impl N64Session {
         false
     }
 
-    /// Apply both limits live. The whole power-on fill of RDRAM and its
-    /// ninth bits must fit. History charges other blocks as pages are used.
+    /// Leave room beyond the mirror, including the power-on fill of RDRAM,
+    /// its ninth bits and any written pages of the save media.
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
-        let ram = &self.system.machine().board().ram;
-        if fields == 0 || bytes < ram.bytes().len() + ram.ninth().len() {
+        let mut pages = 0;
+        self.system
+            .machine()
+            .blocks(|block| pages += block.committed_pages());
+        if fields == 0 || bytes <= pages * PAGE {
             self.disable_rewind();
             return false;
         }
@@ -93,7 +97,7 @@ impl N64Session {
     /// # Errors
     /// Refuses a missing cut or a damaged record.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
-        let history = self.history.as_mut().ok_or(StateError::Unsupported)?;
+        let history = self.history.as_mut().ok_or(StateError::Invalid)?;
         history.rewind(&mut self.system, fields)?;
         self.after_restore();
         self.confirm_saves();
