@@ -25,7 +25,7 @@ use top_runtime::{
     config::Config,
     family::{DeviceDecl, FamilyRuntime, KeyNames, PortDecl, key_name},
     input::{
-        Binding, Button, Control, DeclaredBindings, HostSource, InputProvider, KeyLayout,
+        Binding, Button, Control, DeclaredBindings, HostSource, InputProvider, KeyLayout, Layout,
         TypingStart,
         edit::{self, HostMove, MoveWatch, Way},
         has_light_probe, has_non_quick_keys, layout_key, legacy_key_option, option_key, picker_key,
@@ -327,6 +327,37 @@ pub(super) fn plugged_keys(
     found
 }
 
+/// Pair each declared section of a mixed Controls page with its index in
+/// `ControlsPage::ports`. Top-level player ports occupy their numbered slot
+/// (`0..layout.ports()`); console devices and sub-ports append after the older
+/// layout's sections (which may include an older Console section at index 2,
+/// as on Master System / SC-3000 and Atari 2600).
+fn mixed_page_sections(layout: Layout, sections: &[Section]) -> Vec<(usize, Section)> {
+    let mut next_extra = (0..3)
+        .filter(|&index| library::binding_section(layout, index).is_some())
+        .count();
+    let mut mapped = Vec::new();
+    for &section in sections {
+        if !section.declared() {
+            continue;
+        }
+        let path = section.port.path;
+        let port = if path.sockets == [0; 3]
+            && path != DevicePath::CONSOLE
+            && let Ok(port) = usize::try_from(path.port)
+            && port < layout.ports()
+        {
+            port
+        } else {
+            let port = next_extra;
+            next_extra += 1;
+            port
+        };
+        mapped.push((port, section));
+    }
+    mapped
+}
+
 /// What is plugged in when `section` holds its device.
 fn with(sections: &[Section], section: Section) -> Vec<(DevicePath, &'static DeviceDecl)> {
     sections
@@ -565,8 +596,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// ones.
     fn declared_at(&self, section: usize) -> Option<Scope> {
         let scope = self.declared_scope()?;
-        let sections = || self.declared_sections(&scope);
-        (!scope.mixed || sections().get(section).is_some_and(Section::declared)).then_some(scope)
+        (!scope.mixed || self.declared_section(&scope, section).is_some()).then_some(scope)
     }
 
     /// Whether a press may be for a declared row: the waiting one, else any on
@@ -680,6 +710,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if index == PROFILE_BINDINGS {
             self.declared_peripheral(scope, &sections)
                 .map(|(_, section)| section)
+        } else if scope.mixed {
+            mixed_page_sections(self.selected_layout(), &sections)
+                .into_iter()
+                .find_map(|(port, section)| (port == index).then_some(section))
         } else {
             sections.get(index).copied()
         }
@@ -976,28 +1010,27 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Give the ports with a declared device their rows, and append any
-    /// declared console device (such as a keyboard), on the page from before
-    /// of a mixed family.
+    /// declared console device (such as a keyboard) or sub-port, on the page
+    /// from before of a mixed family.
     pub(super) fn add_declared(&self, page: &mut ControlsPage) {
         let Some(scope) = self.declared_scope().filter(|scope| scope.mixed) else {
             return;
         };
+        let layout = self.selected_layout();
         let () = top_i18n::with_locale(self.bridge.locale(), || {
             let sections = self.declared_sections(&scope);
-            for (index, &section) in sections.iter().enumerate() {
-                if !section.declared() {
-                    continue;
-                }
-                let (rows, keys) = self.declared_section_rows(&scope, &sections, section, index);
-                if let Some(shown) = page.ports.get_mut(index) {
+            for (port, section) in mixed_page_sections(layout, &sections) {
+                let (rows, keys) = self.declared_section_rows(&scope, &sections, section, port);
+                if let Some(shown) = page.ports.get_mut(port) {
                     debug_assert_eq!(
                         section.port.path.port,
-                        u32::try_from(index).unwrap_or(u32::MAX),
+                        u32::try_from(port).unwrap_or(u32::MAX),
                         "a section is at its port"
                     );
                     shown.title = section.port.label.into();
                     shown.rows = rows;
                 } else {
+                    debug_assert_eq!(page.ports.len(), port, "appended sections stay contiguous");
                     page.ports.push(PortBindings {
                         title: section.port.label.into(),
                         device: None,

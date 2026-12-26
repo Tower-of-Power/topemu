@@ -437,13 +437,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 });
             }
         };
-        if family == top_content::Family::Sc3000 {
-            push(
-                DevicePath::CONSOLE,
-                "SC-3000 keyboard".into(),
-                input::TypingKeys::for_sc_keyboard(profiles),
-            );
-        }
         if family == top_content::Family::Atari2600
             && [status.port_one_device, status.port_two_device]
                 .contains(&Some(top_session::A2600_COMPUMATE))

@@ -1812,3 +1812,88 @@ fn odyssey2_mixed_controls_page_shows_joysticks_and_declared_keyboard_with_legac
     let page = app.controls_page();
     assert_eq!(page.keys[0].rows[a_idx].keyboard.as_deref(), Some("A"));
 }
+
+#[test]
+fn sc3000_mixed_controls_page_shows_pads_keyboard_character_layout_and_legacy_bindings() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("sc3000-mixed-page");
+    let mut app = desktop(&scratch.0.join("config"));
+    // Legacy saved binding (`input.sc-keyboard.0.18` = S -> Keypad 0 = 0x62 = 98).
+    app.config
+        .settings
+        .options
+        .insert("input.sc-keyboard.0.18".into(), r#"{"Key":98}"#.into());
+    open_system_controls(&mut app, System::Sc3000);
+
+    let page = app.controls_page();
+    assert_eq!(page.ports.len(), 4);
+    assert_eq!(page.ports[2].title, "Console");
+    assert_eq!(page.ports[3].title, "Keyboard");
+    assert!(page.ports[3].rows.is_empty());
+    assert_eq!(page.keys.len(), 1);
+    let kbd = &page.keys[0];
+    assert_eq!(kbd.port, 3);
+    assert_eq!(kbd.rows.len(), 63);
+    assert_eq!(kbd.typing_start, Some(false));
+    assert_eq!(
+        kbd.layout,
+        Some(top_ui::settings::KeyLayoutChoice::Position)
+    );
+    // SC-3000 has no quick keys, so no key picker row is offered.
+    assert!(kbd.picker.is_none());
+
+    let s_idx = top_session::SC_KEYBOARD
+        .keys
+        .iter()
+        .position(|k| k.key == "s")
+        .unwrap();
+    assert_eq!(
+        kbd.rows[s_idx].keyboard.as_deref(),
+        Some(top_platform_sdl::key_label(0x62).as_str())
+    );
+
+    // Switching to Character layout persists `input.sc-keyboard.console.layout`.
+    app.binding_edit(BindingEdit::SetKeyLayout {
+        port: 3,
+        layout: top_ui::settings::KeyLayoutChoice::Character,
+    });
+    assert_eq!(
+        app.config.settings.options["input.sc-keyboard.console.layout"],
+        "character"
+    );
+
+    // Capturing writes `input.sc-keyboard.console.s`; Reset clears both new and legacy keys.
+    let target = BindingTarget {
+        port: 3,
+        row: kbd.row_offset + s_idx,
+    };
+    app.capture(target, Control::Key(0x1a));
+    assert!(
+        app.config
+            .settings
+            .options
+            .contains_key("input.sc-keyboard.console.s")
+    );
+    app.binding_edit(BindingEdit::Reset(3));
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.sc-keyboard.console.s")
+    );
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.sc-keyboard.0.18")
+    );
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.sc-keyboard.console.layout")
+    );
+    let page = app.controls_page();
+    assert_eq!(page.keys[0].rows[s_idx].keyboard.as_deref(), Some("S"));
+}

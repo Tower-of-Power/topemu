@@ -1027,12 +1027,26 @@ mod pad_tests {
 #[cfg(test)]
 mod sc_tests {
     use super::*;
-    use top_runtime::input::{Profile, ProfileBindings, TypingKeys};
+    use top_runtime::{
+        family::DeviceDecl,
+        input::{DeclaredBindings, Declares, Profile, ProfileBindings, TypingKeys},
+    };
 
     fn sc_target() -> TypingTarget {
+        let decl = DeviceDecl {
+            id: 0,
+            label: "SC-3000 keyboard",
+            controls: None,
+            keys: Some(&top_session::SC_KEYBOARD),
+        };
         TypingTarget {
             path: DevicePath::CONSOLE,
-            keys: TypingKeys::for_sc_keyboard(&ProfileBindings::default()),
+            keys: TypingKeys::for_declared(
+                &[(DevicePath::CONSOLE, &decl)],
+                DevicePath::CONSOLE,
+                &top_session::SC_KEYBOARD,
+                &DeclaredBindings::default(),
+            ),
             characters: &[],
         }
     }
@@ -1050,8 +1064,9 @@ mod sc_tests {
         let mut controls = Controls::default();
         controls.set_typing(Some(sc_target()));
         let layout = Layout::MasterSystem;
-        let input = Input::for_layout(controls.provider(), layout.defaults(), layout)
-            .with_sc_keyboard(Vec::new());
+        let mut input = Input::for_layout(controls.provider(), layout.defaults(), layout)
+            .declares(Declares::Mixed);
+        input.set_discrete_board(true);
         let build = || {
             SmsSettings::new(SmsBoard::Sc3000Ntsc)
                 .load(sc::probe(), None, None, NonZeroU64::MIN)

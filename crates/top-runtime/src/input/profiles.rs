@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host bindings for each device type on each physical port.
-use super::{Button, Control, Layout, SC_KEYS, SC_RESET};
+use super::{Button, Control, Layout};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The Jaguar keypad's action names, in [`super::JAG_KEYPAD_LEGENDS`] order.
@@ -29,7 +29,6 @@ pub enum Profile {
     Paddle,
     SportsPad,
     Phaser,
-    ScKeyboard,
     NeoGeoMahjong,
     NeoGeoIrrMaze,
     NeoGeoKizuna4p,
@@ -69,7 +68,6 @@ impl Profile {
         Self::Paddle,
         Self::SportsPad,
         Self::Phaser,
-        Self::ScKeyboard,
         Self::NeoGeoMahjong,
         Self::NeoGeoIrrMaze,
         Self::NeoGeoKizuna4p,
@@ -108,7 +106,6 @@ impl Profile {
             Self::Paddle => "Paddle controller",
             Self::SportsPad => "Sports Pad",
             Self::Phaser => "Light Phaser",
-            Self::ScKeyboard => "SC-3000 keyboard",
             Self::NeoGeoMahjong => "Neo Geo mahjong panel",
             Self::NeoGeoIrrMaze => "Irritating Maze trackball",
             Self::NeoGeoKizuna4p => "Kizuna 4P adapter (NEO-FTC1B)",
@@ -148,7 +145,6 @@ impl Profile {
             Self::Paddle => "paddle",
             Self::SportsPad => "sports-pad",
             Self::Phaser => "light-phaser",
-            Self::ScKeyboard => "sc-keyboard",
             Self::NeoGeoMahjong => "neogeo-mahjong",
             Self::NeoGeoIrrMaze => "neogeo-irrmaze",
             Self::NeoGeoKizuna4p => "neogeo-kizuna4p",
@@ -363,16 +359,6 @@ impl Profile {
                     })
                     .collect()
             }
-            Self::ScKeyboard => (0u16..)
-                .zip(SC_KEYS)
-                .flat_map(|(row, keys)| {
-                    (0u16..)
-                        .zip(keys)
-                        .filter(|(_, usage)| *usage != 0)
-                        .map(move |(bit, usage)| (row * 16 + bit, "", Some(usage)))
-                })
-                .chain([(u16::from(SC_RESET), "Reset", Some(0x4c))])
-                .collect(),
             _ => {
                 let names: &[&str] = match self {
                     Self::SegaMouse | Self::PcfxMouse => &["Left button", "Right button"],

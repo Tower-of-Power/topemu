@@ -16,10 +16,7 @@
 
 use top_host_api::{DeviceKeys, DevicePath, keys::Stroke};
 
-use super::{
-    Control, DeclaredBindings, HostSource, Profile, ProfileBindings, SC_KEYS, SC_RESET, a8, atari,
-    declared,
-};
+use super::{Control, DeclaredBindings, HostSource, Profile, ProfileBindings, a8, atari, declared};
 use crate::family::DeviceDecl;
 
 /// USB HID usage of Escape.
@@ -137,41 +134,6 @@ impl TypingKeys {
                     table.insert(usage);
                 }
             }
-        }
-        table
-    }
-
-    /// Build the key table for the legacy SC-3000 keyboard (until step 11).
-    #[must_use]
-    pub fn for_sc_keyboard(profiles: &ProfileBindings) -> Self {
-        let custom = profiles.devices.get(&(0, Profile::ScKeyboard));
-        let mut table = Self::EMPTY;
-        for (row, keys) in SC_KEYS.iter().enumerate() {
-            for (bit, &usage) in keys.iter().enumerate() {
-                if usage == 0 {
-                    continue;
-                }
-                let contact = u16::try_from(row * 16 + bit).unwrap_or(0);
-                if let Some(bound) = custom.and_then(|rows| rows.get(&contact)) {
-                    if let Some(Control::Key(u)) = *bound {
-                        table.insert(u);
-                    }
-                } else {
-                    table.insert(usage);
-                    // Right Shift shares Left Shift's default contact.
-                    if usage == 0xe1 {
-                        table.insert(0xe5);
-                    }
-                }
-            }
-        }
-        let reset = u16::from(SC_RESET);
-        if let Some(bound) = custom.and_then(|rows| rows.get(&reset)) {
-            if let Some(Control::Key(u)) = *bound {
-                table.insert(u);
-            }
-        } else {
-            table.insert(0x4c);
         }
         table
     }
@@ -296,12 +258,30 @@ mod tests {
             .collect()
     }
 
+    fn declared_typing(
+        keys: &'static top_host_api::DeviceKeys,
+        profiles: &ProfileBindings,
+    ) -> TypingKeys {
+        let decl = DeviceDecl {
+            id: 0,
+            label: keys.key,
+            controls: None,
+            keys: Some(keys),
+        };
+        TypingKeys::for_declared(
+            &[(DevicePath::CONSOLE, &decl)],
+            DevicePath::CONSOLE,
+            keys,
+            &profiles.declared,
+        )
+    }
+
     #[test]
     fn desktop_keys_match_each_device_declaration() {
         let profiles = ProfileBindings::default();
 
-        // SC-3000: no Escape, no Ctrl/Alt, no F1-F12.
-        let sc = TypingKeys::for_sc_keyboard(&profiles);
+        // SC-3000 & Odyssey²: declared keyboards — no Escape, no Ctrl/Alt, no F1-F12.
+        let sc = declared_typing(&top_session::SC_KEYBOARD, &profiles);
         assert!(!sc.has_escape());
         assert!(sc.exits(0x29, false, false, false));
         assert!(sc.exits(0x29, true, true, false));
@@ -324,20 +304,7 @@ mod tests {
                 "LAlt",
             ]
         );
-
-        // Odyssey²: declared keyboard — no Escape, no Ctrl/Alt, no F1-F12.
-        let o2_decl = DeviceDecl {
-            id: 0,
-            label: "Odyssey² keyboard",
-            controls: None,
-            keys: Some(&top_session::odyssey2::KEYBOARD),
-        };
-        let o2 = TypingKeys::for_declared(
-            &[(DevicePath::CONSOLE, &o2_decl)],
-            DevicePath::CONSOLE,
-            &top_session::odyssey2::KEYBOARD,
-            &profiles.declared,
-        );
+        let o2 = declared_typing(&top_session::odyssey2::KEYBOARD, &profiles);
         assert!(!o2.has_escape());
         assert_eq!(desktop_keys(&o2), desktop_keys(&sc));
 
@@ -404,20 +371,23 @@ mod tests {
 
     #[test]
     fn rebinding_a_guest_key_updates_the_desktop_boundary_and_blocks_system_keys() {
-        let mut profiles = ProfileBindings::default();
+        let mut declared = DeclaredBindings::default();
         // Bind SC-3000 Escape (custom) -> plain Escape now goes to guest, only Ctrl+Alt+Esc exits.
-        profiles
-            .devices
-            .entry((0, Profile::ScKeyboard))
-            .or_default()
-            .insert(0x00, Some(Control::Key(0x29)));
+        assert!(declared.read("input.sc-keyboard.console.digit-1", r#"[{"Key":41}]"#));
         // Attempting to bind a system key (0xe3) is refused by H7.
-        profiles
-            .devices
-            .entry((0, Profile::ScKeyboard))
-            .or_default()
-            .insert(0x01, Some(Control::Key(0xe3)));
-        let sc = TypingKeys::for_sc_keyboard(&profiles);
+        assert!(declared.read("input.sc-keyboard.console.q", r#"[{"Key":227}]"#));
+        let sc_decl = DeviceDecl {
+            id: 0,
+            label: "SC-3000 keyboard",
+            controls: None,
+            keys: Some(&top_session::SC_KEYBOARD),
+        };
+        let sc = TypingKeys::for_declared(
+            &[(DevicePath::CONSOLE, &sc_decl)],
+            DevicePath::CONSOLE,
+            &top_session::SC_KEYBOARD,
+            &declared,
+        );
         assert!(sc.has_escape());
         assert!(!sc.exits(0x29, false, false, false));
         assert!(sc.takes(0x29, false, false, false));
