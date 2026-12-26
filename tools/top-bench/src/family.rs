@@ -42,15 +42,17 @@ pub(super) fn run(family: Family, opts: &Options, cpu: Option<usize>) -> Result<
     measure(family, session.as_mut(), &image, opts, cpu)
 }
 
-/// A moving diagonal. The counter drives both coordinate ports, including
-/// the tone selector. Hold the latches for at least one whole line per dot.
+/// Draw and erase diagonals. The low seven counter bits drive the column,
+/// the low six the row. After writing the column, set bit 6 so bit 7 selects
+/// foreground with tone 1 or background with tone 3. Neither pass mutes
+/// the speaker. Hold the latches for at least one whole line per dot.
 const PROGRAM: &[u8] = &[
-    0x20, 0x40, 0xb1, // LI $40, OUTS 1 (red)
     0x43, 0x1f, 0x53, // loop: LR A,3, INC, LR 3,A
-    0xb4, 0xb5, // OUTS 4, OUTS 5
+    0xb4, 0x22, 0x40, // OUTS 4, OI $40
+    0xb5, 0xb1, // OUTS 5, OUTS 1
     0x20, 0x20, 0xb0, 0x70, 0xb0, // raise and release the strobe
     0x78, 0x51, 0x31, 0x94, 0xfe, // LIS 8, LR 1,A, DS 1, BNZ back to DS
-    0x29, 0x00, 0x03, // JMP loop
+    0x29, 0x00, 0x00, // JMP loop
 ];
 
 fn console() -> Result<top_session::ChannelFSession, String> {
@@ -144,10 +146,18 @@ mod tests {
         let sample = || {
             let mut session = console().unwrap();
             frames(&mut session, 4).unwrap();
-            let frame = tool::run_frame(&mut session, &Frame::default()).unwrap();
-            assert!(frame.visible && frame.peak > 0);
-            assert_eq!(session.cut().edge, 5 * 2_661_120);
-            (frame.picture, frame.sound, session.state_hash().unwrap())
+            // Three fields cover a full counter cycle, including the erase pass.
+            let mut last = Frame::default();
+            let captured = [5, 6, 7].map(|field| {
+                let frame = tool::run_frame(&mut session, &last).unwrap();
+                assert!(frame.visible, "uniform picture in field {field}");
+                assert!(frame.peak > 0, "silent field {field}");
+                assert_eq!(session.cut().edge, field * 2_661_120);
+                last = frame;
+                frame
+            });
+            assert_ne!(captured[0].picture, captured[1].picture);
+            (captured, session.state_hash().unwrap())
         };
         assert_eq!(sample(), sample());
     }
