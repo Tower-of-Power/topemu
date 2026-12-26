@@ -303,7 +303,9 @@ fn scanlines_on_the_window(window: &Window, size: [u32; 2]) {
         let frame = empty_ui(&mut bridge, size);
         match screen.draw(size, None, frame, None, None, Duration::ZERO) {
             Drawn::Retry => assert!(!last),
-            Drawn::Stop(reason) => assert!(last && reason.contains("no OpenGL drawable")),
+            Drawn::Stop(reason) => {
+                assert!(last && reason.contains("window surface is unavailable"));
+            }
             Drawn::Shown { .. } => panic!("an empty drawable counted as shown"),
         }
     }

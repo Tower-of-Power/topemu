@@ -549,9 +549,17 @@ impl GlScreen {
         #[cfg(target_os = "macos")]
         if let Some(drawable) = &self.drawable {
             let _drawable = self.presenter.load_trace.step("window_drawable_update");
-            self.presenter
-                .backend
-                .set_drawable_size(drawable.update().unwrap_or([0, 0]));
+            let pixels = match drawable.update() {
+                Ok(pixels) => pixels,
+                Err(error) if self.missing + 1 >= MISSING_DRAWABLE_PASSES => {
+                    return Drawn::Stop(format!(
+                        "The {} shader stopped: {error}. The picture is drawn plain.",
+                        self.preset
+                    ));
+                }
+                Err(_) => [0, 0],
+            };
+            self.presenter.backend.set_drawable_size(pixels);
         }
         let feedback = match self
             .presenter
@@ -567,7 +575,7 @@ impl GlScreen {
                     return Drawn::Retry;
                 }
                 return Drawn::Stop(format!(
-                    "The {} shader stopped: the window has no OpenGL drawable. The picture is drawn plain.",
+                    "The {} shader stopped: the window surface is unavailable. The picture is drawn plain.",
                     self.preset
                 ));
             }

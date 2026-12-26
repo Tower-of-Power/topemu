@@ -159,11 +159,12 @@ fn measure(rom: &[u8], preset: &'static str, window: &top_platform_sdl::Window) 
             let feedback = if let Some(screen) = &mut gl {
                 let source = sdl.picture.as_ref().map(OwnedFrame::as_frame);
                 match screen.draw(SIZE, rect, frame, None, source, FIELD) {
+                    Drawn::Retry => None,
                     Drawn::Shown { feedback, notice } => {
                         if let Some(notice) = notice {
                             stage = notice;
                         }
-                        feedback
+                        Some(feedback)
                     }
                     Drawn::Stop(message) => {
                         stage = format!(
@@ -174,14 +175,16 @@ fn measure(rom: &[u8], preset: &'static str, window: &top_platform_sdl::Window) 
                     }
                 }
             } else {
-                sdl.draw(SIZE, rect, frame, Vsync::Off, None, None).unwrap()
+                Some(sdl.draw(SIZE, rect, frame, Vsync::Off, None, None).unwrap())
             };
-            if measuring.is_some() {
+            if measuring.is_some() && feedback.is_some() {
                 samples.push(painting.elapsed().as_secs_f64() * 1000.);
                 draws += 1;
             }
             if let Some(ticket) = ticket {
-                game.runtime.presented(ticket, feedback).unwrap();
+                game.runtime
+                    .presented(ticket, feedback.unwrap_or_default())
+                    .unwrap();
             }
         }
         // The desktop's own cadence with timer pacing.
