@@ -77,6 +77,33 @@ pub(crate) const fn register_only(op: I) -> bool {
     matches!(op, register_forms!())
 }
 
+// These share a sequential register effect, but not the ordinary register
+// drain's timing and interrupt rules. LDC Rm,SR can unmask a sampled IRQ.
+macro_rules! internal_forms {
+    () => {
+        I::Mulu
+            | I::Muls
+            | I::Mul
+            | I::Dmulu
+            | I::Dmuls
+            | I::Clrmac
+            | I::StcSr
+            | I::StcGbr
+            | I::StcVbr
+            | I::StsPr
+            | I::StsMach
+            | I::StsMacl
+            | I::LdcGbr
+            | I::LdcVbr
+            | I::LdsPr
+            | I::LdsMach
+            | I::LdsMacl
+    };
+}
+pub(crate) const fn internal(op: I) -> bool {
+    matches!(op, internal_forms!())
+}
+
 macro_rules! store_forms {
     () => {
         I::StoreB
@@ -495,6 +522,50 @@ impl Registers {
             _ => unreachable!("register_forms selects this handler"),
         }
     }
+    /// Apply a CPU-internal effect. The architectural dispatcher consumes the
+    /// slot count. Play charges one issue and resolves the delay slot itself.
+    #[inline]
+    pub(crate) fn apply_internal_form(&mut self, op: I, word: u16) -> u16 {
+        let n = usize::from(word >> 8 & 15);
+        let m = usize::from(word >> 4 & 15);
+        let (a, b) = (self.r[n], self.r[m]);
+        match op {
+            I::Mulu => self.macl = (a & 65535) * (b & 65535),
+            I::Muls => self.macl = (i32::from(a as i16) * i32::from(b as i16)) as u32,
+            I::Mul => {
+                self.macl = a.wrapping_mul(b);
+                return 2;
+            }
+            I::Dmulu | I::Dmuls => {
+                let prod = if matches!(op, I::Dmuls) {
+                    (i64::from(a as i32) * i64::from(b as i32)) as u64
+                } else {
+                    u64::from(a) * u64::from(b)
+                };
+                self.mach = (prod >> 32) as u32;
+                self.macl = prod as u32;
+                return 2;
+            }
+            I::Clrmac => {
+                self.mach = 0;
+                self.macl = 0;
+            }
+            I::LdcGbr => self.gbr = a,
+            I::LdcVbr => self.vbr = a,
+            I::LdsPr => self.pr = a,
+            I::LdsMach => self.mach = a,
+            I::LdsMacl => self.macl = a,
+            I::StcSr => self.r[n] = self.sr,
+            I::StcGbr => self.r[n] = self.gbr,
+            I::StcVbr => self.r[n] = self.vbr,
+            I::StsPr => self.r[n] = self.pr,
+            I::StsMacl => self.r[n] = self.macl,
+            I::StsMach => self.r[n] = self.mach,
+            _ => unreachable!("internal_forms selects this handler"),
+        }
+        1
+    }
+
     /// PC remains at the opcode until retirement. `beat` counts completed
     /// operands only; the master separately tracks a posted or granted operand.
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
@@ -562,7 +633,6 @@ impl Registers {
         let n = usize::from(word >> 8 & 15);
         let m = usize::from(word >> 4 & 15);
         let a = self.r[n];
-        let b = self.r[m];
         let imm = u32::from(word as u8);
         let p = self.pc;
         let next = p.wrapping_add(2);
@@ -596,22 +666,7 @@ impl Registers {
         }
         match op {
             register_forms!() => self.register_effect(op, word),
-            I::Mulu => self.macl = (a & 65535) * (b & 65535),
-            I::Muls => self.macl = (i32::from(a as i16) * i32::from(b as i16)) as u32,
-            I::Mul => {
-                slots = 2;
-                self.macl = a.wrapping_mul(b);
-            }
-            I::Dmulu | I::Dmuls => {
-                slots = 2;
-                let prod = if matches!(op, I::Dmuls) {
-                    (i64::from(a as i32) * i64::from(b as i32)) as u64
-                } else {
-                    u64::from(a) * u64::from(b)
-                };
-                self.mach = (prod >> 32) as u32;
-                self.macl = prod as u32;
-            }
+            internal_forms!() => slots = self.apply_internal_form(op, word),
             I::Macw | I::Macl => {
                 let short = matches!(op, I::Macw);
                 let size = if short { Size::Word } else { Size::Long };
@@ -636,10 +691,6 @@ impl Registers {
                 }
                 self.mac(short, values[0], values[1], h);
                 slots = 3;
-            }
-            I::Clrmac => {
-                self.mach = 0;
-                self.macl = 0;
             }
             I::Bt
             | I::Bf
@@ -681,17 +732,6 @@ impl Registers {
                 return Action::Sleep;
             }
             I::LdcSr => self.sr = a & 0x3f3,
-            I::LdcGbr => self.gbr = a,
-            I::LdcVbr => self.vbr = a,
-            I::LdsPr => self.pr = a,
-            I::LdsMach => self.mach = a,
-            I::LdsMacl => self.macl = a,
-            I::StcSr => self.r[n] = self.sr,
-            I::StcGbr => self.r[n] = self.gbr,
-            I::StcVbr => self.r[n] = self.vbr,
-            I::StsPr => self.r[n] = self.pr,
-            I::StsMacl => self.r[n] = self.macl,
-            I::StsMach => self.r[n] = self.mach,
             I::PushSr | I::PushGbr | I::PushVbr | I::PushPr | I::PushMacl | I::PushMach => {
                 slots = if matches!(op, I::PushSr | I::PushGbr | I::PushVbr) {
                     2

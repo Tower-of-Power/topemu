@@ -673,6 +673,16 @@ fn quiet_machine<const TURN: bool>(
     edge: u64,
     timer: (u8, u16, u8),
 ) -> [alloc::vec::Vec<u8>; 3] {
+    quiet_program::<TURN>(&QUIET_LOOP, cut, reload, edge, timer)
+}
+
+fn quiet_program<const TURN: bool>(
+    program: &[u16],
+    cut: u64,
+    reload: bool,
+    edge: u64,
+    timer: (u8, u16, u8),
+) -> [alloc::vec::Vec<u8>; 3] {
     use top_state::{Pod, Put, Stateful};
     #[derive(Default)]
     struct Bytes(alloc::vec::Vec<u8>);
@@ -705,10 +715,10 @@ fn quiet_machine<const TURN: bool>(
     ] {
         cpu.s.peripherals.play_access(address, true, value);
     }
-    let mut ram = Ram::words(0, &QUIET_LOOP);
+    let mut ram = Ram::words(0, program);
     // Level 8 takes autovector 68: the handler is the same loop elsewhere.
     ram.0[0x1000 + 4 * 68..][..4].copy_from_slice(&0x0600_2000_u32.to_be_bytes());
-    for (i, word) in QUIET_LOOP.iter().enumerate() {
+    for (i, word) in program.iter().enumerate() {
         ram.0[0x2000 + 2 * i..][..2].copy_from_slice(&word.to_be_bytes());
     }
     let mut bus = Device::<TURN> {
@@ -743,6 +753,100 @@ fn quiet_machine<const TURN: bool>(
     memory.extend_from_slice(&bus.ram.0[..0x4000]);
     memory.extend_from_slice(&(retired + cpu.retired).to_be_bytes());
     [scalars, turn, memory]
+}
+
+#[test]
+fn quiet_products_and_frequent_exits_match_observed_turns() {
+    let products = [
+        0x7301, // ADD #1,R3
+        0x232f, // MULS.W R2,R3
+        0x041a, // STS MACL,R4
+        0x332d, // DMULS.L R2,R3
+        0x050a, // STS MACH,R5
+        0x0327, // MUL.L R2,R3
+        0xaff8, // BRA loop
+        0x061a, // STS MACL,R6 (slot)
+    ];
+    let exits = [
+        0xd104, // MOV.L pointer,R1
+        0xe303, // MOV #3,R3
+        0x7301, // loop: ADD #1,R3
+        0x2132, // MOV.L R3,@R1
+        0x6312, // MOV.L @R1,R3
+        0x7301, // ADD #1,R3
+        0x2132, // MOV.L R3,@R1
+        0x7401, // ADD #1,R4
+        0xaff8, // BRA loop
+        0x6412, // MOV.L @R1,R4 (slot)
+        0x2600, 0x0800, // pointer: cache-through SDRAM
+    ];
+    for (name, program) in [("products", &products[..]), ("exits", &exits[..])] {
+        let edge = 700 * TICK;
+        let timer = (0, 0xffff, 0);
+        let turn = quiet_program::<true>(program, 1500 * TICK, false, edge, timer);
+        for cut in 1..=11 {
+            let run = quiet_program::<false>(program, cut * TICK, true, edge, timer);
+            assert!(turn == run, "{name}, cut {cut}");
+        }
+    }
+}
+
+#[test]
+fn quiet_exits_count_the_unfinished_issue_and_preserve_the_last_deferral() {
+    let (mut cpu, _) = machine(0x0600_03fc);
+    let mut line = FetchLine::default();
+    cpu.s.word = 0x0009;
+    cpu.s.operand = 1;
+    cpu.s.irq_defer = true;
+    let (issued, phase) = cpu.quiet_run(&mut line, 9);
+    assert!(phase == Phase::Fetch);
+    assert_eq!(
+        (issued, cpu.retired, cpu.s.word, cpu.s.operand),
+        (1, 0, 9, 1)
+    );
+    assert!(cpu.s.irq_defer);
+
+    // MULS.W R2,R3 and STS MACL,R4 occupy the last two words of the array.
+    cpu.s.cache.play_fill(cpu.s.regs.pc, 3);
+    assert!(
+        cpu.data
+            .write(cache::RAM_LEN - 4, &[0x23, 0x2f, 0x04, 0x1a])
+    );
+    cpu.s.regs.r[2] = 3;
+    cpu.s.regs.r[3] = 7;
+    let (issued, phase) = cpu.quiet_run(&mut line, 9);
+    assert!(phase == Phase::Fetch);
+    assert_eq!((issued, cpu.retired, cpu.s.regs.r[4]), (3, 2, 21));
+    assert_eq!((cpu.s.word, cpu.s.operand), (0x041a, 0));
+    assert!(cpu.s.irq_defer);
+
+    // An unretired store cannot consume the transfer's deferral. A retired
+    // ADD before the same store must clear it.
+    cpu.s.cache.play_fill(cpu.s.regs.pc, 0);
+    assert!(cpu.data.write(0, &[0x74, 0x01, 0x21, 0x42]));
+    for prefix in [false, true] {
+        cpu.s.regs.pc = if prefix { 0x0600_0400 } else { 0x0600_0402 };
+        cpu.s.operand = 1;
+        let (issued, phase) = cpu.quiet_run(&mut line, 9);
+        assert!(phase == Phase::Execute);
+        assert_eq!(issued, 1 + u8::from(prefix));
+        assert_eq!(cpu.retired, 2 + u64::from(prefix));
+        assert_eq!((cpu.s.word, cpu.s.operand), (0x2142, 0));
+        assert_eq!(cpu.s.irq_defer, !prefix);
+    }
+}
+
+#[test]
+fn quiet_fetch_wraps_the_data_array_like_the_turn_loop() {
+    let (mut cpu, _) = machine(0x0600_03ff);
+    cpu.s.cache.play_fill(cpu.s.regs.pc, 3);
+    assert!(cpu.data.write(cache::RAM_LEN - 1, &[0xe3]));
+    assert!(cpu.data.write(0, &[0x2a]));
+    let word = cache::get(&cpu.data, cache::RAM_LEN - 1, Size::Word);
+    let (issued, phase) = cpu.quiet_run(&mut FetchLine::default(), 1);
+    assert!(phase == Phase::Issue);
+    assert_eq!((issued, cpu.retired, cpu.s.regs.r[3]), (1, 1, 42));
+    assert_eq!(u32::from(cpu.s.word), word);
 }
 
 #[test]
