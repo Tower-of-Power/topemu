@@ -108,3 +108,5 @@
 51534e44 1 cfb50bf672f013b1
 # Microwire 93C46.
 45393343 1 7c3e4344c7b25fcc
+# NEC V60 / V70 registers, operand sequencer and pending bus transfer.
+56363020 1 82abeeda61be98fa
