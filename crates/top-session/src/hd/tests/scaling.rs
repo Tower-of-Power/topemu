@@ -160,10 +160,9 @@ fn rotated_frames_repeat_after_loading_a_native_slot() {
             draw(&mut session);
             let frames = [0, 1].map(|_| {
                 let frame = draw(&mut session);
-                check_tile(frame, scale);
-                picture(frame)
+                (check_tile(frame, scale), picture(frame))
             });
-            assert!(frames[0].1 != frames[1].1);
+            assert_ne!(frames[0].0, frames[1].0, "{detail} stamp did not flip");
             (frames, session.state_hash().unwrap())
         };
         let expected = replay();
