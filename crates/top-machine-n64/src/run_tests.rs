@@ -174,6 +174,53 @@ fn a_restored_run_is_the_same_run() {
     }
 }
 
+#[test]
+fn a_file_keeps_the_wait_for_a_fetch_or_a_dirty_eviction() {
+    use top_n64::ram::Ram;
+
+    // SW t1, 0(t0) ends an instruction line. LW t2, 0x2000(t0) starts
+    // another and displaces the dirty data line from the same cache slot.
+    let start = || {
+        let mut machine = Program::default().machine();
+        let cached = 0xffff_ffff_8000_0000;
+        machine.cpu.registers.pc = cached + 0x1c;
+        machine.cpu.registers.set(8, cached + 0x1000);
+        machine.cpu.registers.set(9, 7);
+        let ram = &mut machine.board.ram;
+        ram.write(0x1c, &0xad09_0000_u32.to_be_bytes());
+        ram.write(0x20, &0x8d0a_2000_u32.to_be_bytes());
+        ram.write(0x3000, &9_u32.to_be_bytes());
+        N64::start(machine, NonZeroU64::MIN).unwrap()
+    };
+    let mut whole = start();
+    let clock = whole.machine().time().cpu_clock();
+    // Store 48 + 41, then fetch 48, write-back 40, fill 40 and two
+    // clocks for the load after a store. The target is exclusive.
+    let end = 219 * clock;
+    run_to(&mut whole, end);
+    let cpu = whole.machine().cpu();
+    assert_eq!(cpu.registers.get(10), 9);
+    assert_eq!((cpu.cp0.count, cpu.cp0.count_phase), (109, true));
+    let expected = hash(&mut whole);
+
+    for (cut, due) in [(100, 137), (150, 177)] {
+        let mut split = start();
+        run_to(&mut split, cut * clock + 1);
+        assert!(!split.machine().cpu().between_instructions());
+        assert_eq!(split.machine().schedule.get(Unit::Processor), due * clock);
+        let mut scratch = split.state_scratch();
+        let (bytes, entries) = split.n64_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let length = split.n64_save_file(&mut file, &mut scratch).unwrap();
+        let mut fresh = start();
+        fresh
+            .n64_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        run_to(&mut fresh, end);
+        assert_eq!(hash(&mut fresh), expected, "restored at clock {cut}");
+    }
+}
+
 /// The turns of an idle loop that a run leaves out change nothing: runs that
 /// are too short to leave one out come to the same state.
 #[test]

@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "SSP1601 DSP and SVP cartridge gate array for TopEmu."
 
+[features]
+# Run every batch through the single-edge model.
+svp-reference = []
+
 [dependencies]
 top-bus = { path = "../top-bus" }
 top-state = { path = "../top-state" }

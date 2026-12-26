@@ -10,7 +10,7 @@ use crate::{
     Result, Server, ToolError,
     args::{Address, Args},
     catalog::{self, Space},
-    server::Output,
+    server::{Backend, Output},
 };
 
 /// Bytes a client may read into its context in one call.
@@ -197,6 +197,15 @@ fn read(probe: &dyn Probe, place: &Space, start: u64, len: u64) -> Result<Vec<u8
     Ok(bytes)
 }
 
+fn check_region(machine: &Backend, args: &Args) -> Result<()> {
+    if args.has("region") && (args.has("memory") || !matches!(machine, Backend::Native(_))) {
+        return Err(ToolError::new(
+            "Use region only on a native session and omit memory.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn read_tool(server: &mut Server, args: &Args) -> Result<Output> {
     let file = args.text("path").map(str::to_owned);
     let len = args.count(
@@ -209,12 +218,20 @@ pub(crate) fn read_tool(server: &mut Server, args: &Args) -> Result<Output> {
     let memory = args.text("memory").map(str::to_owned);
     let session = server.session()?;
     let prefix = session.memory_prefix();
-    let (name, start, bytes) = session.probe(move |probe| {
-        let place = place(probe, &prefix, cpu.as_deref(), memory.as_deref())?;
-        let start = catalog::resolve_in(probe, &place, &address)?;
-        let bytes = read(probe, &place, start, len)?;
-        Ok((place.name, start, bytes))
-    })?;
+    check_region(&session.machine, args)?;
+    let (name, start, bytes) = if let Backend::Native(port) = &mut session.machine {
+        let (region, start) = port.range(args, &prefix, &address, len, false)?;
+        let bytes = port.read(region.id, start, len)?;
+        (region.name, start, bytes)
+    } else {
+        session.probe(move |probe| {
+            let place = place(probe, &prefix, cpu.as_deref(), memory.as_deref())?;
+            let start = catalog::resolve_in(probe, &place, &address)?;
+            let bytes = read(probe, &place, start, len)?;
+            Ok((place.name, start, bytes))
+        })?
+    };
+
     let mut value = json!({
         "memory": name,
         "address": start,
@@ -244,13 +261,21 @@ pub(crate) fn write_tool(server: &mut Server, args: &Args) -> Result<Output> {
     let session = server.session()?;
     let prefix = session.memory_prefix();
     let cut = session.machine.cut();
-    let (name, start, written, back) = session.probe(move |probe| {
-        let place = place(probe, &prefix, cpu.as_deref(), memory.as_deref())?;
-        let start = catalog::resolve_in(probe, &place, &address)?;
-        // Editors take physical storage. The debugger write also takes a
-        // processor's bus on the systems that admit it.
-        if let Err(first) = probe.edit_memory(place.id, start, &bytes) {
-            probe
+    check_region(&session.machine, args)?;
+    let (name, start, written, back) = if let Backend::Native(port) = &mut session.machine {
+        let len = bytes.len() as u64;
+        let (region, start) = port.range(args, &prefix, &address, len, true)?;
+        port.write(region.id, start, bytes.clone())?;
+        let back = port.read(region.id, start, len)?;
+        (region.name, start, bytes, Some(back))
+    } else {
+        session.probe(move |probe| {
+            let place = place(probe, &prefix, cpu.as_deref(), memory.as_deref())?;
+            let start = catalog::resolve_in(probe, &place, &address)?;
+            // Editors take physical storage. The debugger write also takes a
+            // processor's bus on the systems that admit it.
+            if let Err(first) = probe.edit_memory(place.id, start, &bytes) {
+                probe
                 .write_bytes(place.id, start, &bytes, cut)
                 .map_err(|second| {
                     let editable: Vec<String> = catalog::spaces(probe)
@@ -266,10 +291,11 @@ pub(crate) fn write_tool(server: &mut Server, args: &Args) -> Result<Output> {
                         editable.join(", ")
                     ))
                 })?;
-        }
-        let back = read(probe, &place, start, bytes.len() as u64).ok();
-        Ok((place.name, start, bytes, back))
-    })?;
+            }
+            let back = read(probe, &place, start, bytes.len() as u64).ok();
+            Ok((place.name, start, bytes, back))
+        })?
+    };
     Ok(json!({
         "memory": name,
         "address": start,
@@ -283,22 +309,30 @@ pub(crate) fn write_tool(server: &mut Server, args: &Args) -> Result<Output> {
 pub(crate) fn list_memories(server: &mut Server, _: &Args) -> Result<Output> {
     let session = server.session()?;
     let prefix = session.memory_prefix();
-    let memories = session.probe(move |probe| {
-        Ok(catalog::spaces(probe)
-            .iter()
-            .enumerate()
-            .map(|(index, space)| {
-                json!({
-                    "handle": format!("{prefix}{index}"),
-                    "name": space.name,
-                    "bus_address": space.cpu.as_ref().map(|_| space.base),
-                    "size": space.len,
-                    "cpu": space.cpu,
-                    "writable": space.editable,
+    let memories = if let Backend::Native(port) = &mut session.machine {
+        port.regions()?
+            .into_iter()
+            .map(|region| region.describe(&prefix))
+            .collect()
+    } else {
+        session.probe(move |probe| {
+            Ok(catalog::spaces(probe)
+                .iter()
+                .enumerate()
+                .map(|(index, space)| {
+                    json!({
+                        "handle": format!("{prefix}{index}"),
+                        "name": space.name,
+                        "bus_address": space.cpu.as_ref().map(|_| space.base),
+                        "size": space.len,
+                        "cpu": space.cpu,
+                        "writable": space.editable,
+                    })
                 })
-            })
-            .collect::<Vec<_>>())
-    })?;
+                .collect::<Vec<_>>())
+        })?
+    };
+
     Ok(json!({"memories": memories}).into())
 }
 
