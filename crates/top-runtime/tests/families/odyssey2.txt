@@ -26,7 +26,6 @@ default odyssey2_bindings 16 {"control":{"Gamepad":[1,"Right"]},"port":"Two","bu
 default odyssey2_bindings 17 {"control":{"Key":15},"port":"Two","button":"Right"}
 default odyssey2_bindings 18 {"control":{"Gamepad":[1,"B"]},"port":"Two","button":"B"}
 default odyssey2_bindings 19 {"control":{"Key":17},"port":"Two","button":"B"}
-profile odyssey2-keyboard "Odyssey² / Videopac keyboard" 0:0:39 1:1:30 2:2:31 3:3:32 4:4:33 5:5:34 6:6:35 7:7:36 8:8:37 9:9:38 12:SPACE:44 13:?:56 14:L:15 15:P:19 16:+:87 17:W:26 18:E:8 19:R:21 20:T:23 21:U:24 22:I:12 23:O:18 24:Q:20 25:S:22 26:D:7 27:F:9 28:G:10 29:H:11 30:J:13 31:K:14 32:A:4 33:Z:29 34:X:27 35:C:6 36:V:25 37:B:5 38:M:16 39:.:55 40:-:45 41:×:85 42:÷:84 43:=:46 44:Y_/_YES:28 45:N_/_NO:17 46:CLEAR:42 47:ENTER:40 48:RESET:76
 detect game.o2 auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program | odyssey2 Extension
 detect game.o2 auto - | md | refused Ambiguous { first: Odyssey2, second: MegaDrive }
 detect game.o2 auto - | 32x | 32x Header

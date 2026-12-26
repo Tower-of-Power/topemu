@@ -237,6 +237,30 @@ pub fn option_key(path: DevicePath, device: &str, control: &str) -> String {
     format!("input.{}", row_key(path, device, control))
 }
 
+/// The legacy settings name of a key moved from a pre-ADR-0067 [`Profile`]
+/// table, when one exists (ADR-0067 §10).
+#[must_use]
+pub fn legacy_key_option(device: &str, path: DevicePath, code: u8) -> Option<String> {
+    if device == top_session::odyssey2::KEYBOARD.key && path == DevicePath::CONSOLE {
+        return Some(format!("input.{device}.0.{code}"));
+    }
+    None
+}
+
+/// Map a pre-ADR-0067 numeric key setting (`input.<device>.<port>.<action>`)
+/// to its declared `row_key`, when the device moved to declared keys.
+fn legacy_key_row(device: &str, place: &str, control: &str) -> Option<String> {
+    if device == top_session::odyssey2::KEYBOARD.key && place == "0" {
+        let code: u8 = control.parse().ok()?;
+        let spec = top_session::odyssey2::KEYBOARD
+            .keys
+            .iter()
+            .find(|spec| spec.code == code)?;
+        return Some(row_key(DevicePath::CONSOLE, device, spec.key));
+    }
+    None
+}
+
 fn row_key(path: DevicePath, device: &str, control: &str) -> String {
     use std::fmt::Write as _;
     let mut place = if path.port == DevicePath::CONSOLE.port {
@@ -353,6 +377,7 @@ enum DeviceSetting {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeclaredBindings {
     pub(super) rows: BTreeMap<String, Vec<HostSource>>,
+    legacy_rows: BTreeMap<String, Vec<HostSource>>,
     calibrations: Calibrations,
     settings: BTreeMap<String, DeviceSetting>,
 }
@@ -371,7 +396,7 @@ impl DeclaredBindings {
             return key.starts_with("stick.") && self.calibrations.read(key, value);
         };
         let mut parts = name.split('.');
-        let (Some(_), Some(_), Some(control), None) =
+        let (Some(device), Some(place), Some(control), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return false;
@@ -417,9 +442,22 @@ impl DeclaredBindings {
                 .insert(name.to_owned(), DeviceSetting::Picker(picker));
             return true;
         }
-        // An action of the older settings is a number.
+        // An action of the older settings is a number. Devices that moved to
+        // declared keys read their legacy numeric bindings when the new named
+        // key is absent (ADR-0067 §10).
         if !control.bytes().any(|byte| byte.is_ascii_lowercase()) {
-            return false;
+            let Some(target) = legacy_key_row(device, place, control) else {
+                return false;
+            };
+            let Ok(row) = serde_json::from_str(value) else {
+                return false;
+            };
+            let row = match row {
+                Row::Many(row) => row,
+                Row::One(row) => row.into_iter().collect(),
+            };
+            self.legacy_rows.insert(target, row);
+            return true;
         }
         let Ok(row) = serde_json::from_str(value) else {
             return false;
@@ -432,11 +470,39 @@ impl DeclaredBindings {
         true
     }
 
+    /// Overlay a higher-precedence layer (such as per-game overrides) on top of
+    /// this layer. Any row set in `higher` — whether under its new declared key
+    /// or a legacy numeric key — replaces any row in `self`; within `higher`
+    /// itself, new declared keys still win over legacy ones.
+    pub fn overlay(&mut self, higher: Self) {
+        for (key, row) in higher.legacy_rows {
+            if !higher.rows.contains_key(&key) {
+                self.rows.remove(&key);
+                self.legacy_rows.insert(key, row);
+            }
+        }
+        for (key, row) in higher.rows {
+            self.legacy_rows.remove(&key);
+            self.rows.insert(key, row);
+        }
+        self.settings.extend(higher.settings);
+        for (dst, src) in self.calibrations.0.iter_mut().zip(higher.calibrations.0) {
+            for (dst, src) in dst.iter_mut().zip(src) {
+                if src.is_some() {
+                    *dst = src;
+                }
+            }
+        }
+    }
+
+    pub(super) fn get_row(&self, key: &str) -> Option<&Vec<HostSource>> {
+        self.rows.get(key).or_else(|| self.legacy_rows.get(key))
+    }
+
     /// The stored sources of a control or key. `None` leaves it its default ones.
     #[must_use]
     pub fn row(&self, path: DevicePath, device: &str, control: &str) -> Option<&[HostSource]> {
-        self.rows
-            .get(&row_key(path, device, control))
+        self.get_row(&row_key(path, device, control))
             .map(Vec::as_slice)
     }
 
@@ -1102,8 +1168,7 @@ impl Device {
             .zip(defaults)
             .map(|(control, defaults)| {
                 bindings
-                    .rows
-                    .get(&row_key(self.path, self.controls.key, control.key))
+                    .get_row(&row_key(self.path, self.controls.key, control.key))
                     .cloned()
                     .unwrap_or(defaults)
                     .into_iter()

@@ -571,6 +571,12 @@ impl Machine {
         &self.console.ram
     }
 
+    /// The keyboard matrix.
+    #[must_use]
+    pub const fn keyboard(&self) -> &Keyboard {
+        &self.console.keyboard
+    }
+
     /// Tick at which the next machine cycle begins.
     #[must_use]
     pub const fn now(&self) -> u64 {

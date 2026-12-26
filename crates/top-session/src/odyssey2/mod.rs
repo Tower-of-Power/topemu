@@ -262,6 +262,7 @@ impl Odyssey2Session {
         self.capture.view = None;
         self.shown = false;
         self.partial = None;
+        self.held.reset = false;
         self.debugger.timeline_changed();
         self.digests = None;
         self.surface.clear();
@@ -427,6 +428,7 @@ impl CoreSession for Odyssey2Session {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::Keys { path, down } => self.keys_event(event.at, path, down),
             kind => self.control_event(&kind),
         }
     }

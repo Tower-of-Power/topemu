@@ -1515,10 +1515,6 @@ impl<'a> Stage<'a> {
                 self.controls
                     .update(index, |input| input.set_jag_keys(port, keys));
             }
-            Command::Odyssey2Keyboard(keys) => {
-                self.controls
-                    .update(index, |input| input.set_odyssey2_keys(keys));
-            }
             Command::PanelKeys { path, down } => {
                 self.controls
                     .update(index, |input| input.set_panel_keys(path, down));

@@ -457,3 +457,131 @@ fn a_missing_or_foreign_rom_is_named_by_its_content() {
         Ok(own)
     );
 }
+
+#[test]
+fn declared_keys_match_legacy_sc_keyboard_for_every_key_pair_and_reset() {
+    use top_host_api::{DevicePath, KeySet};
+
+    let mut legacy = session(Model::Odyssey2);
+    let mut declared = session(Model::Odyssey2);
+    assert_eq!(declared.keys(DevicePath::CONSOLE), Some(&KEYBOARD));
+    assert_eq!(declared.keys(DevicePath::port(0)), None);
+    assert_eq!(declared.key_state(DevicePath::CONSOLE), Some(KeySet::EMPTY));
+    assert_eq!(declared.key_state(DevicePath::port(0)), None);
+
+    let step_both = |legacy: &mut Odyssey2Session,
+                     declared: &mut Odyssey2Session,
+                     held: &[Key],
+                     reset: bool| {
+        let mut set = KeySet::EMPTY;
+        for &key in held {
+            set = set.with(key.code());
+        }
+        if reset {
+            set = set.with(super::keys::ODYSSEY2_RESET);
+        }
+        event(legacy, keys(held, reset)).unwrap();
+        event(
+            declared,
+            HostEventKind::Keys {
+                path: DevicePath::CONSOLE,
+                down: set,
+            },
+        )
+        .unwrap();
+        assert_eq!(declared.key_state(DevicePath::CONSOLE), Some(set));
+        assert_eq!(legacy.key_state(DevicePath::CONSOLE), Some(set));
+        run(legacy);
+        run(declared);
+        assert_eq!(seen(declared), seen(legacy));
+        assert_eq!(declared.state_hash().unwrap(), legacy.state_hash().unwrap());
+    };
+
+    // Every single key of the matrix, then pairs across rows, then RESET edge.
+    for key in Key::ALL {
+        step_both(&mut legacy, &mut declared, &[key], false);
+    }
+    for pair in [
+        [Key::Digit1, Key::T],
+        [Key::Plus, Key::Enter],
+        [Key::Yes, Key::No],
+        [Key::A, Key::Clear],
+    ] {
+        step_both(&mut legacy, &mut declared, &pair, false);
+    }
+    step_both(&mut legacy, &mut declared, &[Key::T], true);
+    step_both(&mut legacy, &mut declared, &[Key::T], true);
+    step_both(&mut legacy, &mut declared, &[], false);
+    step_both(&mut legacy, &mut declared, &[], true);
+    step_both(&mut legacy, &mut declared, &[], false);
+    assert_eq!(seen(&declared)[3], 3);
+}
+
+#[test]
+fn declared_keys_refuse_unknown_paths_codes_and_times_and_read_back_after_load() {
+    use top_host_api::{DevicePath, KeySet};
+
+    let mut session = session(Model::Odyssey2);
+    run(&mut session);
+    let before = session.state_hash().unwrap();
+
+    // Wrong path, unwired matrix positions (10, 11), and past-RESET codes.
+    for (path, down) in [
+        (DevicePath::port(0), KeySet::EMPTY.with(Key::Digit1.code())),
+        (DevicePath::CONSOLE, KeySet::EMPTY.with(10)),
+        (DevicePath::CONSOLE, KeySet::EMPTY.with(11)),
+        (DevicePath::CONSOLE, KeySet::EMPTY.with(49)),
+        (DevicePath::CONSOLE, KeySet::EMPTY.with(63)),
+    ] {
+        assert_eq!(
+            event(&mut session, HostEventKind::Keys { path, down }),
+            Err(EventError::Unsupported)
+        );
+    }
+    let cut = session.cut();
+    for (edge, err) in [
+        (cut.edge - 1, EventError::Past),
+        (cut.edge + 1, EventError::Unsupported),
+    ] {
+        assert_eq!(
+            session.push_event(HostEvent {
+                at: Some(Time { edge, ..cut }),
+                kind: HostEventKind::Keys {
+                    path: DevicePath::CONSOLE,
+                    down: KeySet::EMPTY.with(Key::Digit1.code()),
+                },
+            }),
+            Err(err)
+        );
+    }
+    assert_eq!(session.state_hash().unwrap(), before);
+
+    // key_state reads the loaded matrix after save/load (and clears transient RESET).
+    let held = KeySet::EMPTY
+        .with(Key::T.code())
+        .with(Key::Enter.code())
+        .with(super::keys::ODYSSEY2_RESET);
+    event(
+        &mut session,
+        HostEventKind::Keys {
+            path: DevicePath::CONSOLE,
+            down: held,
+        },
+    )
+    .unwrap();
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    event(
+        &mut session,
+        HostEventKind::Keys {
+            path: DevicePath::CONSOLE,
+            down: KeySet::EMPTY,
+        },
+    )
+    .unwrap();
+    assert_eq!(session.key_state(DevicePath::CONSOLE), Some(KeySet::EMPTY));
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(
+        session.key_state(DevicePath::CONSOLE),
+        Some(KeySet::EMPTY.with(Key::T.code()).with(Key::Enter.code()))
+    );
+}
