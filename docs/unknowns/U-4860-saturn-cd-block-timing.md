@@ -1,7 +1,7 @@
 ---
 system: saturn
 component: "CD block drive model"
-question: "How long do seeks, the first sector after a play command and each CD block command take?"
+question: "How do distance, drive state and command overlap affect CR4-to-CMOK and Play-to-first-CSCT latency?"
 impact: high
 impact_note: "streaming video and audio, loading loops with timeouts"
 filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
@@ -9,8 +9,21 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4860 — CD block seek and command timing
 
-- **Question** — What is the seek time as a function of the distance in frame addresses, the delay between a play command and the first sector, the time from the last command word to the command-ready flag for each command, and the behaviour when a command arrives while another runs?
-- **Why it matters** — Streaming code sizes its buffers and its polling to the real drive. Too fast or too slow a model stalls or overruns it.
-- **What the references say** — The CD Communication Interface manual defines the commands, the status codes and the flags and gives no timing (official for the interface, unknown for timing). The firmware of the block is not documented.
-- **How it could be settled** — Plan ticket R-10: the reference emulator's timing model; later, measurements on a console with a program that timestamps each flag against the SH-2 timers, or the low-level block.
-- **Current implementation choice** — The crate has the registers, the command codes and the selector state and runs no command yet (plan tickets CDB-02, CDB-05).
+- **Question** — How long does each command take to answer and finish on
+  hardware? What happens on a second write before CMOK, and how do direction,
+  distance and motor state affect the first data sector?
+- **Why it matters** — Streaming software budgets for both command polling
+  and the time until a buffer can actually be consumed.
+- **What the references say** — Sega gives a 400 ms one-third access figure
+  at 2× and command issue limits (official, Overview p. 43, CD p. 29).
+  [R-10](../research/saturn/cd-block.md#command-map) separates the response
+  from each later HIRQ event. Mednafen charges 84 ticks after dispatch and
+  predicts about 116 ms from answer to first CSCT for a fresh zero-distance
+  data Play. Ymir uses a seek countdown. Both are single-source models.
+- **How it could be settled** — Timestamp the last command word, CMOK,
+  completion bits, FAD and first CSCT with an SH-2 timer on a named drive.
+  Compare forward and backward seeks around 149/150 frames and longer
+  distances, from pause and stop. Test overlapping writes separately.
+- **Current implementation choice** — The host interface latches a pending
+  command and exposes answer helpers. Drive and command scheduling remain
+  for CDB-02 and CDB-05.

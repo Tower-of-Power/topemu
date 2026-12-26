@@ -191,10 +191,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_config();
         let locale = interface_locale(&self.config.settings.language);
         self.options.localize_tdo(&locale);
+        let () = top_i18n::with_locale(&locale, || self.bios.refresh_pcfx(&self.config.settings));
         self.bridge.set_locale(locale);
         self.refresh_font_fallbacks();
         // The rows of the build are named by catalogue messages.
         if !self.library.built_in().is_empty() {
+            let second = self
+                .compare
+                .as_mut()
+                .map(super::compare::Compare::running_mut);
+            for game in self.game.iter_mut().chain(second) {
+                if let Some(entry) = self.library.declared(&game.locator) {
+                    game.title = self.bridge.locale().t(entry.name);
+                }
+            }
+            if let Some(key) = self.settings_window.target()
+                && let Some((_, entry)) = self
+                    .library
+                    .built_in()
+                    .iter()
+                    .find(|(_, entry)| entry.key == key)
+            {
+                self.settings_window
+                    .set_game_title(self.bridge.locale().t(entry.name));
+            }
             self.publish_library();
         }
     }
@@ -312,7 +332,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::Folder(edit) => return self.folder_edit(edit, drawn),
             SettingsEdit::Bios(edit) => {
                 self.diagnostic(format_args!("BIOS preference changed"));
-                if let Err(error) = self.bios.edit(edit, &mut self.config) {
+                let result = top_i18n::with_locale(self.bridge.locale(), || {
+                    self.bios.edit(edit, &mut self.config)
+                });
+                if let Err(error) = result {
                     self.report(error);
                 }
             }

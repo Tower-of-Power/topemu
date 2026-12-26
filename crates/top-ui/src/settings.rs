@@ -861,6 +861,13 @@ impl SettingsWindow {
             .map(|(key, _)| key.as_str())
     }
 
+    /// Refresh the title after a language change without resetting the page.
+    pub fn set_game_title(&mut self, title: String) {
+        if let Some((_, current)) = self.open.as_mut().and_then(|open| open.target.as_mut()) {
+            *current = title;
+        }
+    }
+
     /// Reconcile desktop navigation before building the selected system's
     /// model. A session can start, stop or change while the dock stays open.
     /// The tuple names the key, game title (absent without a disc), and
@@ -881,11 +888,13 @@ impl SettingsWindow {
             }
             return;
         };
-        if open
-            .session
-            .as_ref()
-            .is_some_and(|(old, _, machine)| old == key && *machine == system)
+        if let Some((old, shown, machine)) = &mut open.session
+            && old == key
+            && *machine == system
         {
+            if shown.as_deref() != title {
+                *shown = title.map(str::to_owned);
+            }
             return;
         }
         let new_session = !open.first_pass || open.session.is_some();
@@ -1714,9 +1723,7 @@ impl OpenSettings {
             (Page::Controls(system), _) => {
                 if let Some(system) = system {
                     ui.label(text::title(system.info().short));
-                    if let Some(note) = model.shared_controls_note {
-                        ui.label(text::help(note));
-                    }
+                    Self::controls_notes(ui, system, model);
                 }
                 self.controls_page(ui, model, edits, changes);
             }
@@ -2012,10 +2019,7 @@ impl OpenSettings {
         match self.tab {
             SettingsTab::General => self.draw_general_tab(ui, system, model, edits, changes),
             SettingsTab::Controls => {
-                if let Some(note) = model.shared_controls_note {
-                    ui.label(text::help(note));
-                    ui.add_space(space::XS);
-                }
+                Self::controls_notes(ui, system, model);
                 self.controls_page(ui, model, edits, changes);
             }
             SettingsTab::Video => {
@@ -2027,6 +2031,17 @@ impl OpenSettings {
                 }
                 self.draw_schema_tab(ui, system, model, SettingsTab::Audio, changes);
             }
+        }
+    }
+
+    fn controls_notes(ui: &mut Ui, system: System, model: &SettingsModel<'_>) {
+        if let Some(note) = model.shared_controls_note {
+            ui.label(text::help(note));
+            ui.add_space(space::XS);
+        }
+        if system == System::Odyssey {
+            ui.label(text::help(t!("settings-odyssey-controls")));
+            ui.add_space(space::XS);
         }
     }
 

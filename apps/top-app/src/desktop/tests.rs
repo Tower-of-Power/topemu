@@ -41,6 +41,8 @@ mod mld;
 mod nes;
 #[path = "ngcd_tests.rs"]
 mod ngcd;
+#[path = "pcfx_tests.rs"]
+mod pcfx;
 #[path = "settings_sidebar_tests.rs"]
 mod settings_sidebar;
 #[path = "slowdown_tests.rs"]

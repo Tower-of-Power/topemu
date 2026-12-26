@@ -1,7 +1,7 @@
 ---
 system: saturn
 component: "SCU DSP"
-question: "What are the flag results of each SCU DSP ALU operation, what do undefined instruction words do, and what does a control-port write do while a program runs?"
+question: "Does SCU DSP overflow persist across arithmetic, and how do reserved words, parallel writes, program DMA and running control accesses interact?"
 impact: medium
 impact_note: "titles that use the DSP for geometry or decompression"
 filed_from: "[SCU DSP](../../crates/top-scu/src/dsp.rs)"
@@ -9,8 +9,8 @@ filed_from: "[SCU DSP](../../crates/top-scu/src/dsp.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4832 — SCU DSP flag rules, undefined words and control-port writes
 
-- **Question** — For each ALU operation, which of S, Z, C and V change and from which bits of the 48-bit result? What does a word of class 01, an undefined ALU code or an undefined destination do? What do the pause, step and load bits do while the program is executing?
-- **Why it matters** — A DSP program that tests a flag after a shift or a 48-bit add takes the wrong branch if the rule is wrong.
-- **What the references say** — The SCU User's Manual tabulates the instruction formats and names the flags. A later technical bulletin corrects several entries. Neither covers undefined words (official for the formats, unknown for the rest). The instruction field layout of the crate is confirmed against the manual's figures. The manual states that reading the control port clears V and E.
-- **How it could be settled** — Single-step vectors compared with the reference emulator; then a console program that runs each operation on chosen operands and stores the control port.
-- **Current implementation choice** — The interpreter runs the documented rules; for the open cases it follows the list "This model's choices" in the header of `crates/top-scu/src/exec.rs`. Undefined words do nothing. A control-port read clears V and E.
+- **Question** — Does a non-overflowing add clear V? Which parallel write wins, how does class `01` advance PC, and what happens when pause, step, load, program DMA or a control read coincides with execution?
+- **Why it matters** — Geometry programs depend on RAM counters, branch flags and the next fetched word. A poll can change the interrupt being observed.
+- **What the references say** — [R-07, per-operation flag table and execution rules](../research/saturn/scu.md#dsp-flags) narrows S, Z and C to the result width and shifted bits (official and consensus M5, Y3, F3). Mednafen, Ymir and MiSTer latch signed overflow until read despite the wording of ST-097 pp. 97–99. ST-210 items 26 and 36 require E clear before restart and warn that a running read can lose the interrupt (official). Mednafen accepts a running PC load and gives D1 precedence over X. Ymir rejects an unpaused running load and protects X (single-source per model, M5, M8, Y3, Y6). Program RAM visibility and BTM at zero are also disputed.
+- **How it could be settled** — Run the overflow pair in R-07 and read PPAF twice after END. Use distinct RX and P values for colliding writes, an odd CT for a same-bank store and a marker after a reserved word. Observe the first marker after a program load with a nonzero PC. Compare ENDI counts with no polling, one timed read, and a restart without clearing E. Test EP, PR, ES and LE alone before combined writes.
+- **Current implementation choice** — At `4abcb504e3c5947b8471f7bdd821aad1915a5374`, `crates/top-scu/src/exec.rs:104–152,250–278,317–398,419–438` replaces V on arithmetic, leaves zero LOP alone on BTM, commits D1 last, ignores undefined instructions and starts program DMA at word zero. `crates/top-scu/src/dsp.rs:245–273` clears V and E on read and tests the previous EX for pause and PC load.
