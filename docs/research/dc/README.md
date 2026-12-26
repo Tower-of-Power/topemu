@@ -121,16 +121,24 @@ Interrupts: Holly presents three encoded levels to the SH-4's IRL pins. A normal
 
 ## AICA
 
+[AICA sound and ARM7DI interface](aica.md) (R-04, #2869) compares the
+register tables with pinned sources and specifies a frame of sound,
+including the mixer and DSP. Its source review and confidence levels
+apply to that follow-up, separately from the original survey above.
+
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | Yamaha AICA: 64 channels, each 16-bit PCM, 8-bit PCM or 4-bit Yamaha ADPCM (also a long-stream ADPCM mode), with loop, pitch (octave and 10-bit fraction), a four-phase envelope, a low-pass filter envelope, LFO for pitch and amplitude, pan and two send levels; output at 44 100 Hz. | R6 | `official` |
 | A DSP with a 128-step microprogram, coefficient and address tables, 16 mix inputs and 16 effect outputs, working on a ring buffer in wave memory. It descends from the Saturn sound chip's DSP with differences in the tables. | R6 | `official` for the sizes; the descent `recalled` |
 | Sound processor: an ARM7DI core (`ARMv3` instruction set: no Thumb, no long multiply; 32-bit address space; little-endian here) with 2 MiB of wave memory as its whole address space plus the AICA registers at 0x00800000 of its own map. Held in reset by a register bit the SH-4 controls. | R6, R7 | `consensus`; the core variant is `official` in R7 |
-| Clock: the audio master clock is 33.8688 MHz (768 x 44 100 Hz). The ARM clock derived from it is not stated in the documents read. | R6, R10 | 33.8688 MHz `consensus`; ARM rate `unknown`, U-5250 |
-| Three timers, interrupt registers for the ARM (level-encoded FIQ with a cause code) and for the SH-4 (the external interrupt above), the CD-DA input mix from the GD-ROM drive (digital), and the MIDI pins. | R6 | `official` |
+| The 33.8688 MHz input gives 768 periods per output sample. The ARM comparison budget is 512 cycles per sample. | [R-04 clocks](aica.md#arm-clock-and-address-decode) | Input `official`, ARM budget `single-source (F)`, physical rate `unknown` (U-5250) |
+| Three timers, independent ARM and SH-4 interrupts, digital CD-DA input and MIDI pins. The ARM takes FIQ and reads a three-bit level. | R6, [R-04 interrupts](aica.md#interrupt-service) | `official` for registers, `consensus` for FIQ |
 | Real-time clock: a 32-bit seconds counter (two 16-bit halves and a write-enable register) at 0x00710000, battery-backed, counting from 1950-01-01. | R9 | `consensus` |
 
-`top-arm` today holds the ARM7TDMI-S (`ARMv4T`) and the `armv3` module of the 3DO's ARM60 (big-endian). The ARM7DI is `ARMv3` and little-endian, the same shape as the little-endian `ARMv3` variant that module already reserves for another user. So the sound processor is a variant of the existing `armv3` module, not a new core. To check when implementing: the ARM7DI has the debug and ICE extensions (D, I) that no program can see; data-abort and address-exception behaviour on this board (no MMU, nothing aborts) is unknown U-5251.
+The [ARM7DI configuration](../../../crates/top-arm/src/arm7di.rs) uses
+the little-endian ARMv3 core. Its 32-bit configuration excludes 26-bit
+address exceptions. Whether the board asserts abort on an out-of-range
+access remains open (U-5251).
 
 ## GD-ROM
 
