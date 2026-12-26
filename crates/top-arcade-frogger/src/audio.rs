@@ -12,7 +12,7 @@ pub(super) fn timer(clocks: u64) -> u8 {
     0x26 | (tap(8) << 4) | (tap(10) << 3) | (tap(11) << 6) | (u8::from(clocks % 5120 >= 2560) << 7)
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct Filter {
     #[id(1)]
     switches: u8,
@@ -23,6 +23,12 @@ pub(super) struct Filter {
 }
 
 impl Filter {
+    pub const RESET: Self = Self {
+        switches: 0,
+        levels: [0; 3],
+        dc: 0,
+    };
+
     pub fn valid(self) -> bool {
         self.switches < 64
             && self

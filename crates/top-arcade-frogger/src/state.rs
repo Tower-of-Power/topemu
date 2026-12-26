@@ -107,7 +107,7 @@ impl Registers {
             line: [0; WIDTH],
             meter_lines: [false; 2],
             meters: [0; 2],
-            filter: Filter::default(),
+            filter: Filter::RESET,
         }
     }
 }
