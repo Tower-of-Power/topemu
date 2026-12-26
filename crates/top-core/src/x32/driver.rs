@@ -575,10 +575,10 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             let pro = slot == CartridgeSlot::Pro;
             match (schedule, pro) {
                 (CartridgeSchedule::Cooperative, false) => {
-                    machine.run_cooperative::<_, false>(exec, from)
+                    machine.run_cooperative::<_, false>(exec, from);
                 }
                 (CartridgeSchedule::Cooperative, true) => {
-                    machine.run_cooperative::<_, true>(exec, from)
+                    machine.run_cooperative::<_, true>(exec, from);
                 }
                 #[cfg(test)]
                 (CartridgeSchedule::Serial, false) if slot == CartridgeSlot::PagedRam => {
