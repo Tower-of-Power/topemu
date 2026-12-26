@@ -2,10 +2,18 @@
 //! Scheduled Z80 bus of the Sega 8-bit boards. It dispatches the address and
 //! port decode of `top_sms::decode`, which holds the hardware specification,
 //! and records each access through the kernel.
+//!
+//! Proved fast path for standalone SMS/GG Play. Instead of returning to
+//! `SmsMachine::step` after each Z80 phase, `run_cpu` reuses one input sample
+//! until the next possible /INT change, host input or cut. Memory cycles
+//! commute with the intervening dots except for the shutter latch sampled
+//! at the first pixel. That write and every I/O effect end the run before
+//! the strobe, so the board still orders coincident video and CPU effects.
+//! Inspect, linked boards and discrete VDPs keep the single-tick bound.
 
 use top_bus::{
-    Access, Apply, Bus, Class, CycleKind, CycleReq, CycleStatus, Event, Finish, HackId, Limit,
-    Master, ProbeEvent, Reservation, SourceId, Stop, Transaction,
+    Access, Apply, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, HackId,
+    Limit, Master, ProbeEvent, Reservation, SourceId, Stop, Transaction,
 };
 use top_cart::sms::Cartridge;
 use top_time::Time;
@@ -46,6 +54,7 @@ pub(super) struct SmsBus<'a, 'e, X: Exec, const MASTER: u8 = CPU> {
     pub(super) sc: Option<&'a mut ScIo>,
     exec: &'a mut Execution<'e, X>,
     at: u64,
+    until: u64,
     pub(super) link: Option<LinkPort<'a>>,
 }
 
@@ -68,6 +77,7 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
             vdp,
             exec,
             at,
+            until: at + 1,
             link: None,
             sc: None,
         }
@@ -206,12 +216,8 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
             req.data
         } else {
             let byte = self.read(target, &req);
-            // The instruction operand is a memory read, not an M1 fetch.
-            // U-0440 leaves unclaimed port data for other input forms open.
-            if self.board.has_reset_button()
-                && matches!(req.kind, CycleKind::Fetch | CycleKind::Read)
-            {
-                self.state.io.last_memory_read = byte;
+            if matches!(req.kind, CycleKind::Fetch | CycleKind::Read) {
+                self.latch_memory_read(byte);
             }
             u32::from(byte)
         };
@@ -293,16 +299,24 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
         self.bios.is_some() && self.state.io.memory_control & 8 == 0
     }
 
-    fn read_media(&self, addr: u16) -> u8 {
-        read_media(self.board, self.bios, self.cartridge, &self.state.io, addr)
+    fn read_memory(&self, target: Target, addr: u16) -> u8 {
+        if target == Target::Wram && self.wram_enabled() {
+            self.wram.bytes()[usize::from(addr) & (self.wram.len() - 1)]
+        } else {
+            read_media(self.board, self.bios, self.cartridge, &self.state.io, addr)
+        }
+    }
+
+    // Only the CPU read effect drives the SMS1 open-bus latch (U-0440).
+    fn latch_memory_read(&mut self, byte: u8) {
+        if self.board.has_reset_button() {
+            self.state.io.last_memory_read = byte;
+        }
     }
 
     fn read(&mut self, target: Target, req: &CycleReq) -> u8 {
         match target {
-            Target::Wram if self.wram_enabled() => {
-                self.wram.bytes()[usize::from(address(req)) & (self.wram.len() - 1)]
-            }
-            Target::Cartridge | Target::Wram => self.read_media(address(req)),
+            Target::Cartridge | Target::Wram => self.read_memory(target, address(req)),
             Target::Handheld => {
                 let port = req.addr.to_le_bytes()[0];
                 if let Some(link) = &mut self.link
@@ -353,15 +367,16 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
         }
     }
 
+    fn strobes_shutter(&self, addr: u16) -> bool {
+        !self.board.is_gg() && !self.board.is_discrete_ti() && (0xfff8..=0xfffb).contains(&addr)
+    }
+
     fn write(&mut self, target: Target, req: &CycleReq) {
         let value = req.data.to_le_bytes()[0];
         match target {
             Target::Cartridge | Target::Wram => {
                 let address = address(req);
-                if !self.board.is_gg()
-                    && !self.board.is_discrete_ti()
-                    && (0xfff8..=0xfffb).contains(&address)
-                {
+                if self.strobes_shutter(address) {
                     self.state.io.shutter = Some(if value & 1 == 0 {
                         super::ShutterEye::Right
                     } else {
@@ -438,6 +453,26 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
                 .map_or(self.state.io.pause, |link| link.endpoint.nmi),
             ..Z80Inputs::default()
         };
+        // A sample on the edge that moved /INT still sees the previous
+        // level. Take a fresh sample at the next CPU phase in that case.
+        if !X::OBSERVED
+            && !X::STEPPED
+            && !X::COUNTED
+            && self.link.is_none()
+            && inputs.int.level == self.state.irq.level
+            && self.exec.policy().table_kind() == crate::TableKind::Fast
+            && let BoardVideo::Sega(vdp) = &*self.vdp
+        {
+            let bound = self
+                .exec
+                .target()
+                .min(self.state.reset_at.saturating_add(vdp.next_irq_check()))
+                .min(self.state.host[0].map_or(u64::MAX, |change| change.at))
+                .min(self.state.transaction.pending_effect().unwrap_or(u64::MAX));
+            // `step` already processed a coincident dot and strobe. Only
+            // extend its single-tick grant when the bound is in the future.
+            self.until = self.until.max(bound);
+        }
         let limit = Limit {
             until: self.until(),
             steps: self.exec.steps(),
@@ -461,10 +496,34 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
         debug_assert_eq!(req.master, CPU);
-        debug_assert_eq!(req.request, Time::md(self.at));
+        debug_assert!((self.at..self.until).contains(&req.request.edge));
         debug_assert_eq!(self.state.transaction.phase(), top_bus::RecordPhase::Idle);
         let target = Target::decode(self.board, req);
         let (timing, clocks) = cycle_timing(self.board, req);
+        if !X::OBSERVED
+            && let Some(effect) = timing.effect.filter(|&at| at < self.until)
+        {
+            match req.kind {
+                // M1 supplies the byte before the input sample. The Z80
+                // still schedules that sample, including opcode extensions.
+                CycleKind::Fetch => {
+                    let byte = self.read_memory(target, address(req));
+                    self.latch_memory_read(byte);
+                    return Access::Done(Cycle {
+                        grant: timing.grant,
+                        sample: timing.sample,
+                        effect,
+                        end: timing.end.expect("closed SMS cycle"),
+                        data: u32::from(byte),
+                        status: CycleStatus::Ok,
+                    });
+                }
+                // These sample first. Keep the grant until `finish`.
+                CycleKind::Read => {}
+                CycleKind::Write if !self.strobes_shutter(address(req)) => {}
+                _ => self.until = effect,
+            }
+        }
         let mut record = Transaction::posted(*req);
         assert!(record.grant(target as u16, timing, clocks));
         self.state.transaction = record;
@@ -491,10 +550,19 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
     }
 
     fn finish(&mut self, master: u8, seq: u32) -> Finish {
-        let record = &mut self.state.transaction;
-        if !record.granted(master, seq) {
+        if !self.state.transaction.granted(master, seq) {
             return Finish::Pending;
         }
+        // The core can ask early, even beyond the bound. Leave those
+        // grants intact for the scheduler, including at an exclusive cut.
+        if !X::OBSERVED
+            && let Some(effect) = self.state.transaction.pending_effect()
+            && effect < self.until
+        {
+            self.at = effect;
+            self.apply_effect().expect("standalone memory cycle");
+        }
+        let record = &mut self.state.transaction;
         let req = *record.req();
         let target = record.target();
         let Some(cycle) = record.retire() else {
@@ -537,7 +605,7 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
     }
 
     fn until(&self) -> u64 {
-        self.at + 1
+        self.until
     }
 
     fn step(&mut self) {
@@ -734,6 +802,36 @@ mod tests {
                 memory_control(bus, 8);
                 assert_eq!(sample(bus, 0), 0x5a);
             });
+        }
+    }
+
+    #[test]
+    fn sms1_open_bus_changes_only_at_cpu_read_effects() {
+        use super::super::Z;
+
+        let board = SmsBoard::Sms1ExportNtsc;
+        let program = [0x3e, 0xa5, 0x76]; // LD A,$A5; HALT.
+        let mut exact = boot(board, &program);
+        test_bus(&mut exact, |bus| {
+            assert_eq!(sample(bus, 1), 0xa5);
+            assert_eq!(bus.state.io.open_bus(board), 0xff);
+        });
+        let mut inspect = Inspect::trace(Trace::default(), TableKind::Exact);
+        let mut slot = exact.slot();
+        // The opcode and operand take effect two and seven clocks from reset.
+        // Restart Play so a previous cut cannot force a retained grant.
+        for (cut, byte) in [
+            (2 * Z, 0xff),
+            (2 * Z + 1, 0x3e),
+            (7 * Z, 0x3e),
+            (7 * Z + 1, 0xa5),
+        ] {
+            let mut play = boot(board, &program);
+            let mut play_slot = play.slot();
+            run(&mut play, &mut Play, cut, &mut play_slot);
+            run(&mut exact, &mut inspect, cut, &mut slot);
+            assert_eq!(play.machine().bus.io.open_bus(board), byte, "cut {cut}");
+            assert_eq!(hash(&mut play), hash(&mut exact), "cut {cut}");
         }
     }
 

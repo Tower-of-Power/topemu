@@ -189,14 +189,15 @@ jobs:
       - name: CPU action revisions and savestate schemas against the trusted base
         if: success() || failure()
         env:
-          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.before }}
+          # On PR synchronize, before is the old PR tip. Leave EVENT_BASE empty for HEAD^1.
+          EVENT_BASE: ${{ github.event.merge_group.base_sha || (github.event_name == 'push' && github.event.before) || '' }}
         run: |
           base=$(tools/ci/base-commit.sh)
           git show "$base:actions.lock" | cargo run --locked -p tablegen -- --check --base-actions
           python3 tools/check_schema_history.py --base "$base"
       - name: Tests of the tools
         if: success() || failure()
-        run: python3 -B -m unittest discover -s tools/tests
+        run: python3 -B -m unittest discover -s tools/tests -v
 
   clippy:
     name: clippy (Linux)

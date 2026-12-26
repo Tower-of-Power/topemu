@@ -698,6 +698,62 @@ impl top_bus::av::FrameSink for AvCapture {
 }
 
 #[test]
+fn a5200_dma_slots_match_inspect_across_halt_and_input_edges() {
+    let setup = || {
+        let mut sys = boot(Config::default());
+        wide_scroll(&mut sys);
+        tamper(&mut sys, |m| {
+            m.bus_write(0xd400, 0x3f); // Also fetch missiles and players.
+            m.bus_write(0xc01d, 3);
+            m.bus_write(0xe80f, 3);
+            m.bus_write(0xe808, 0x68); // Fast 1 and a muted linked 3+4.
+            m.bus_write(0xe800, 127);
+            m.bus_write(0xe801, 0xaf);
+            m.bus_write(0xe809, 0);
+        });
+        program_at(&mut sys, &[0x8d, 0x0a, 0xd4, 0x4c, 0, 6]); // WSYNC loop
+        for (tick, lower_fire) in [(g(8, 15) + 1, true), (e(8, 17), false)] {
+            sys.a5200_input(
+                Some(Time::md(tick)),
+                Input::Controller(Controller {
+                    port: 0,
+                    axes: [128; 2],
+                    keys: 0,
+                    lower_fire,
+                    upper_fire: false,
+                }),
+            )
+            .unwrap();
+        }
+        sys
+    };
+    let (mut play, mut model) = (setup(), setup());
+    let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+    let (mut actual, mut expected) = (AvCapture::default(), AvCapture::default());
+    // Include a refresh, a special opening, consecutive full slots, and
+    // cuts immediately before and after the last real playfield read.
+    for edge in [
+        g(0, 26),
+        g(8, 1),
+        g(8, 8),
+        g(8, 18),
+        g(8, 103),
+        e(8, 103) + 1,
+        g(8, 105) + 1,
+        e(8, 105),
+        e(8, 105) + 1,
+        g(9, 0),
+        g(32, 0),
+    ] {
+        capture(&mut play, &mut Play, edge, &mut actual);
+        capture(&mut model, &mut trace, edge, &mut expected);
+        assert_eq!(hash(&mut play), hash(&mut model), "edge {edge}");
+        assert_eq!(actual, expected, "edge {edge}");
+    }
+    assert!(actual.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+}
+
+#[test]
 fn a5200_granted_slots_and_deferred_audio_match_inspection_at_odd_cuts() {
     let setup = || {
         let mut sys = boot(Config::default());

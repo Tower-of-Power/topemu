@@ -31,11 +31,15 @@
 //! - \[2] Motorola, *M68000 Family Programmer's Reference Manual*,
 //!   M68000PM/AD Rev. 1.
 
+mod atomic;
+mod control;
+
 use super::{
     BusUnit, Cpu, Effective, Mode, PLACE_DISPATCH, PLACE_UNSUPPORTED, Sequencer, Size, high_word,
     low_word,
 };
 use crate::decode::{Mnemonic, decode, operand};
+use crate::exec_atomic;
 use crate::exec_bcd::{execute_bcd, predec};
 use crate::exec_bit::{self, MemoryField};
 use crate::kernel::bcd;
@@ -49,18 +53,28 @@ const READ_DESTINATION: u8 = 3;
 const READ_FIFTH: u8 = 4;
 const WRITE_FIFTH: u8 = 5;
 const RETIRE: u8 = 6;
+const JUMP_AFTER_PUSH: u8 = 7;
+const WRITE_SECOND: u8 = 8;
 
 /// Number of words before the EA extensions. Leave an unimplemented
 /// instruction in the pipe, including its address.
 fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
     use Mnemonic::{
-        Abcd, Bchg, Bclr, Bfchg, Bfclr, Bfexts, Bfextu, Bfffo, Bfins, Bfset, Bftst, Bset, Btst,
-        Nbcd, Pack, Sbcd, Unpk,
+        Abcd, Bcc, Bchg, Bclr, Bfchg, Bfclr, Bfexts, Bfextu, Bfffo, Bfins, Bfset, Bftst, Bra, Bset,
+        Bsr, Btst, Cas, Cas2, Chk, Chk2Cmp2, Dbcc, Jmp, Jsr, Link, LinkLong, Nbcd, Pack, Rtd, Rtr,
+        Rts, Sbcd, Scc, Tas, Unlk, Unpk,
     };
     match mnemonic {
         Btst | Bchg | Bclr | Bset => Some(if op & 0x0100 == 0 { 2 } else { 1 }),
-        Bftst | Bfextu | Bfchg | Bfexts | Bfclr | Bfffo | Bfset | Bfins | Pack | Unpk => Some(2),
-        Abcd | Sbcd | Nbcd => Some(1),
+        Bra | Bsr | Bcc => Some(match op & 0xff {
+            0 => 2,
+            0xff => 3,
+            _ => 1,
+        }),
+        Cas2 | LinkLong => Some(3),
+        Bftst | Bfextu | Bfchg | Bfexts | Bfclr | Bfffo | Bfset | Bfins | Pack | Unpk | Dbcc
+        | Rtd | Link | Cas | Chk2Cmp2 => Some(2),
+        Abcd | Sbcd | Nbcd | Jmp | Jsr | Rts | Rtr | Unlk | Scc | Chk | Tas => Some(1),
         _ => None,
     }
 }
@@ -68,6 +82,14 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
 impl Cpu {
     pub(super) fn in_instruction(&self) -> bool {
         self.sequencer.place == PLACE_DISPATCH && self.sequencer.mode_field != FETCH
+    }
+
+    /// The final grant ends the indivisible sequence. A split write or
+    /// the first write of CAS2 must leave RMC asserted.
+    pub(super) fn finish_instruction_write(&mut self) {
+        if self.sequencer.place == PLACE_DISPATCH && self.sequencer.mode_field == RETIRE {
+            self.unlock_rmw();
+        }
     }
 
     /// Take the whole prefix together. Even a full indexed EA then has
@@ -93,7 +115,18 @@ impl Cpu {
         }
         if let (Some(_), Some(mode)) = (operand(mnemonic, op), Mode::decode(op)) {
             let extension = self.sequencer.words[1];
-            self.start_effective_address(mode, Size::Byte);
+            let size = match mnemonic {
+                Mnemonic::Cas => exec_atomic::cas_size(op),
+                Mnemonic::Chk2Cmp2 => Size::from_field(op >> 9),
+                Mnemonic::Chk => Some(exec_atomic::chk_size(op)),
+                Mnemonic::Jmp | Mnemonic::Jsr => Some(Size::Long),
+                _ => Some(Size::Byte),
+            };
+            let Some(size) = size else {
+                self.sequencer.place = PLACE_UNSUPPORTED;
+                return true;
+            };
+            self.start_effective_address(mode, size);
             self.sequencer.operand = (u32::from(op) << 16) | u32::from(extension);
         } else {
             self.sequencer.word_count = count;
@@ -148,10 +181,21 @@ impl Cpu {
                     | Mnemonic::Bchg
                     | Mnemonic::Bclr
                     | Mnemonic::Bset
-                    | Mnemonic::Nbcd => {
+                    | Mnemonic::Nbcd
+                    | Mnemonic::Tas => {
                         self.byte_operand(op, mnemonic);
                     }
-                    _ => self.bit_field(op, mnemonic),
+                    Mnemonic::Bftst
+                    | Mnemonic::Bfextu
+                    | Mnemonic::Bfchg
+                    | Mnemonic::Bfexts
+                    | Mnemonic::Bfclr
+                    | Mnemonic::Bfffo
+                    | Mnemonic::Bfset
+                    | Mnemonic::Bfins => self.bit_field(op, mnemonic),
+                    Mnemonic::Cas | Mnemonic::Cas2 => self.compare_swap(op, mnemonic),
+                    Mnemonic::Chk | Mnemonic::Chk2Cmp2 => self.check_bounds(op, mnemonic),
+                    _ => self.control(op, mnemonic),
                 }
             }
         }
@@ -187,7 +231,11 @@ impl Cpu {
     }
 
     fn write_operand(&mut self, address: u32, size: Size, data: u32) {
-        self.sequencer.mode_field = RETIRE;
+        self.write_then(address, size, data, RETIRE);
+    }
+
+    fn write_then(&mut self, address: u32, size: Size, data: u32, next: u8) {
+        self.sequencer.mode_field = next;
         self.bus.open(BusUnit::write_request(
             address,
             size,
@@ -201,6 +249,9 @@ impl Cpu {
     fn byte_operand(&mut self, op: u16, mnemonic: Mnemonic) {
         let target = self.target(op);
         if let (EXECUTE, Effective::Memory(address)) = (self.sequencer.mode_field, target) {
+            if mnemonic == Mnemonic::Tas {
+                self.lock_rmw();
+            }
             self.read_operand(address, Size::Byte, self.operand_space(op), READ_OPERAND);
             return;
         }
@@ -210,10 +261,12 @@ impl Cpu {
             write = value.map(|data| (address, data));
             byte
         };
-        let ok = if mnemonic == Mnemonic::Nbcd {
-            execute_bcd(mnemonic, op, None, target, &mut self.registers, access).is_ok()
-        } else {
-            exec_bit::execute_bit(
+        let ok = match mnemonic {
+            Mnemonic::Tas => exec_atomic::execute_tas(target, &mut self.registers, access).is_ok(),
+            Mnemonic::Nbcd => {
+                execute_bcd(mnemonic, op, None, target, &mut self.registers, access).is_ok()
+            }
+            _ => exec_bit::execute_bit(
                 mnemonic,
                 op,
                 Some(self.sequencer.words[1]),
@@ -221,7 +274,7 @@ impl Cpu {
                 &mut self.registers,
                 access,
             )
-            .is_ok()
+            .is_ok(),
         };
         if !ok {
             self.sequencer.place = PLACE_UNSUPPORTED;
@@ -330,7 +383,6 @@ impl Cpu {
         let mut bytes = [0; 5];
         let count = window.span.min(4);
         match self.sequencer.mode_field {
-            EXECUTE if mnemonic == Mnemonic::Bfins && window.whole_bytes() => {}
             EXECUTE => {
                 self.sequencer.mode_field = READ_OPERAND;
                 self.bus.open(window.request(space, None));

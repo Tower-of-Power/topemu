@@ -18,7 +18,7 @@ use top_host_api::{DeviceKeys, DevicePath, keys::Stroke};
 
 use super::{
     Control, DeclaredBindings, HostSource, Profile, ProfileBindings, SC_KEYS, SC_RESET, a8, atari,
-    declared, odyssey2,
+    declared,
 };
 use crate::family::DeviceDecl;
 
@@ -176,22 +176,6 @@ impl TypingKeys {
         table
     }
 
-    /// Build the key table for the legacy Odyssey² keyboard (until step 10).
-    #[must_use]
-    pub fn for_odyssey2(profiles: &ProfileBindings) -> Self {
-        let custom = profiles.devices.get(&(0, Profile::Odyssey2Keyboard));
-        let mut table = Self::EMPTY;
-        for (action, _, usage) in odyssey2::actions() {
-            let control = custom
-                .and_then(|rows| rows.get(&action).copied())
-                .unwrap_or(usage.map(Control::Key));
-            if let Some(Control::Key(u)) = control {
-                table.insert(u);
-            }
-        }
-        table
-    }
-
     /// Build the key table for a legacy Mega Drive / SNES keyboard on `port`
     /// (`SaturnKeyboard`, `Ps2Keyboard`, or `XbandKeyboard`).
     #[must_use]
@@ -341,8 +325,19 @@ mod tests {
             ]
         );
 
-        // Odyssey²: no Escape, no Ctrl/Alt, no F1-F12.
-        let o2 = TypingKeys::for_odyssey2(&profiles);
+        // Odyssey²: declared keyboard — no Escape, no Ctrl/Alt, no F1-F12.
+        let o2_decl = DeviceDecl {
+            id: 0,
+            label: "Odyssey² keyboard",
+            controls: None,
+            keys: Some(&top_session::odyssey2::KEYBOARD),
+        };
+        let o2 = TypingKeys::for_declared(
+            &[(DevicePath::CONSOLE, &o2_decl)],
+            DevicePath::CONSOLE,
+            &top_session::odyssey2::KEYBOARD,
+            &profiles.declared,
+        );
         assert!(!o2.has_escape());
         assert_eq!(desktop_keys(&o2), desktop_keys(&sc));
 

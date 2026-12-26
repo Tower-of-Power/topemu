@@ -3404,6 +3404,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-cps2"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "top-bus",
+ "top-dsp16",
+ "top-eeprom-93c46",
+ "top-m68000",
+ "top-qsound",
+ "top-state",
+ "top-time",
+ "top-z80",
+]
+
+[[package]]
 name = "top-arcade-cps3"
 version = "0.1.0"
 dependencies = [
@@ -3422,6 +3437,38 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+ "top-z80",
+]
+
+[[package]]
+name = "top-arcade-model1"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-eeprom-93c46",
+ "top-i8251",
+ "top-m68000",
+ "top-mb86233",
+ "top-multipcm",
+ "top-opn2",
+ "top-state",
+ "top-time",
+ "top-v60",
+ "top-z80",
+]
+
+[[package]]
+name = "top-arcade-system32"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-eeprom-93c46",
+ "top-multipcm",
+ "top-opn2",
+ "top-state",
+ "top-time",
+ "top-v60",
  "top-z80",
 ]
 
@@ -4210,6 +4257,7 @@ version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
  "top-arcade",
+ "top-arcade-cps1",
  "top-core",
  "top-state",
  "top-time",
@@ -4283,6 +4331,18 @@ dependencies = [
  "top-time",
  "top-vdp",
  "top-z80",
+]
+
+[[package]]
+name = "top-machine-cps-changer"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-arcade",
+ "top-arcade-cps1",
+ "top-core",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -5382,6 +5442,7 @@ dependencies = [
  "top-machine-cdi",
  "top-machine-channelf",
  "top-machine-coleco",
+ "top-machine-cps-changer",
  "top-machine-dc",
  "top-machine-gamecom",
  "top-machine-intv",

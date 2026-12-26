@@ -33,7 +33,6 @@ fn ports(profile: Profile) -> &'static [usize] {
         | Profile::SnesMultitap
         | Profile::NesHori4p => &[1],
         Profile::ScKeyboard
-        | Profile::Odyssey2Keyboard
         | Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
@@ -63,40 +62,44 @@ pub(super) fn bindings(config: &Config, game: &str) -> ProfileBindings {
             ),
         );
     }
-    for (key, value) in config
-        .options
-        .iter()
-        .chain(config.game_options.get(game).into_iter().flatten())
-    {
-        if bindings.declared.read(key, value) {
-            continue;
+    let mut read_layer = |entries: &std::collections::BTreeMap<String, String>| {
+        let mut declared = input::DeclaredBindings::default();
+        for (key, value) in entries {
+            if declared.read(key, value) {
+                continue;
+            }
+            let Some((device, action)) = key
+                .strip_prefix("input.")
+                .and_then(|key| key.split_once('.'))
+            else {
+                continue;
+            };
+            let Some(profile) = Profile::ALL
+                .iter()
+                .copied()
+                .find(|profile| profile.key() == device)
+            else {
+                continue;
+            };
+            let Some((port, action)) = action.split_once('.') else {
+                continue;
+            };
+            let Ok(port @ 0..=1) = port.parse::<usize>() else {
+                continue;
+            };
+            if let (Ok(action), Ok(control)) = (action.parse(), serde_json::from_str(value)) {
+                bindings
+                    .devices
+                    .entry((port, profile))
+                    .or_default()
+                    .insert(action, control);
+            }
         }
-        let Some((device, action)) = key
-            .strip_prefix("input.")
-            .and_then(|key| key.split_once('.'))
-        else {
-            continue;
-        };
-        let Some(profile) = Profile::ALL
-            .iter()
-            .copied()
-            .find(|profile| profile.key() == device)
-        else {
-            continue;
-        };
-        let Some((port, action)) = action.split_once('.') else {
-            continue;
-        };
-        let Ok(port @ 0..=1) = port.parse::<usize>() else {
-            continue;
-        };
-        if let (Ok(action), Ok(control)) = (action.parse(), serde_json::from_str(value)) {
-            bindings
-                .devices
-                .entry((port, profile))
-                .or_default()
-                .insert(action, control);
-        }
+        declared
+    };
+    bindings.declared = read_layer(&config.options);
+    if let Some(own) = config.game_options.get(game) {
+        bindings.declared.overlay(read_layer(own));
     }
     bindings
 }
@@ -165,7 +168,6 @@ fn group(profile: Profile) -> &'static str {
         Profile::PcePad | Profile::PceMultitap => "PC Engine / TurboGrafx-16",
         Profile::PcfxPad | Profile::PcfxMouse => "PC-FX",
         Profile::JagKeypad => "Jaguar",
-        Profile::Odyssey2Keyboard => "Odyssey² / Videopac",
         _ => "Master System",
     }
 }
@@ -243,7 +245,6 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     }
                     System::Pcfx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::Jaguar | System::JaguarCd => p == Profile::JagKeypad,
-                    System::Odyssey2 => p == Profile::Odyssey2Keyboard,
                     _ => false,
                 }
             })
@@ -512,17 +513,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             self.finish_controls_capture("Press a physical keyboard key.");
             return;
         }
-        if (profile.is_md_keyboard()
-            || matches!(profile, Profile::ScKeyboard | Profile::Odyssey2Keyboard))
+        if (profile.is_md_keyboard() || profile == Profile::ScKeyboard)
             && matches!(control, Control::Key(k) if top_runtime::input::is_system_key(k))
         {
             self.finish_controls_capture("This key is reserved by the host.");
             return;
         }
         // Delete clears a row, except the one that Delete is the default of.
-        let clear = if (profile, action) == (Profile::ScKeyboard, 0x70)
-            || (profile, action) == (Profile::Odyssey2Keyboard, input::ODYSSEY2_RESET)
-        {
+        let clear = if (profile, action) == (Profile::ScKeyboard, 0x70) {
             Control::Key(0x2a)
         } else {
             Control::Key(0x4c)

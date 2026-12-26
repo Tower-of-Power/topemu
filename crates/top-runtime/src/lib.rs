@@ -187,9 +187,6 @@ pub enum Command {
         port: u8,
         keys: u16,
     },
-    /// The keys the Odyssey² on-screen keyboard holds: one bit per key code,
-    /// and [`input::ODYSSEY2_RESET`].
-    Odyssey2Keyboard(u64),
     /// The keys that the panel of a device with declared keys holds, until the
     /// next command for that device.
     PanelKeys {

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Raster counters, status/IRQ phases and VRAM/CRAM service slots. Citations refer to the numbered references in `crates/top-vdp/src/sms/mod.rs`.
 //!
+//! Proved fast path in `advance_dots_with_video`: between dot zero and
+//! the first IRQ phase, stable Mode 4 with no queued transfer needs only
+//! the picture and output parts of `step_dot`. No port access can intervene
+//! within a call. Single-dot execution (including Inspect) uses `step_dot`.
+//!
 //! ### Raster, counters and interrupts
 //!
 //! Use a dot coordinate for video events and a Z80 bus-strobe time for port accesses. A line has 342 dots, 171 pairs of dots and 228 Z80 T-states. Thus two CPU clocks span three dots. On a 10.738635 MHz NTSC master clock the dot divider is two and the CPU divider three. A whole-line renderer cannot resolve a collision first appearing mid-line, a palette change between adjacent pixels, or a write straddling the R8 latch. \[2] p. 33 (`official`), \[48], \[18] collision and scroll tests (`single-source` for NTSC clock configuration and test phases).
@@ -207,6 +212,24 @@ impl Vdp {
         self.state.next_deadline()
     }
 
+    /// Earliest dot that could change /INT without a port access, in ticks
+    /// since reset. Only `step_sms2_timing` and `step_gg_timing` can do so.
+    /// Check the whole frame/line/V-advance cluster on every line, even
+    /// when a source is masked. Making D7 visible later keeps /INT asserted.
+    #[must_use]
+    pub fn next_irq_check(&self) -> u64 {
+        let next = self.state.raster.next_dot;
+        let width = u64::from(DOTS_PER_LINE);
+        let dot = next % width;
+        let first = u64::from(FRAME_IRQ_DOT);
+        let distance = if dot > u64::from(V_ADVANCE_DOT) {
+            width - dot + first
+        } else {
+            first.saturating_sub(dot)
+        };
+        (next + distance).saturating_mul(DOT_TICKS)
+    }
+
     /// Process one due dot, before any CPU effect at the same tick.
     /// Returns the dot coordinate for tracing when a raster event or
     /// pending CPU transfer ran.
@@ -247,6 +270,30 @@ impl Vdp {
         let (mut line, mut dot) = position(ordinal, lines);
         let irq = self.irq_asserted();
         while ordinal < end {
+            if (1..FRAME_IRQ_DOT).contains(&dot) && self.state.transfer.is_none() {
+                let height = self.height();
+                if self.stable_mode4(height) {
+                    // The mode and scroll latches, /INT and legacy evaluator
+                    // are idle here. Keep every fetch, collision and TH edge.
+                    while ordinal < end && dot < FRAME_IRQ_DOT {
+                        self.step_mode4(line, dot, raster_slot(dot), height);
+                        if let Some(x) = source_x(dot)
+                            && emit(VideoSample {
+                                tick: ordinal * DOT_TICKS,
+                                line,
+                                x,
+                                signal: self.mode4_signal(line, x, height),
+                            })
+                        {
+                            self.state.h_latch = h_counter(dot);
+                        }
+                        ordinal += 1;
+                        dot += 1;
+                    }
+                    self.state.raster.next_dot = ordinal;
+                    continue;
+                }
+            }
             let mut latch = false;
             self.step_dot(ordinal, (line, dot), |sample| latch = emit(sample));
             if latch {

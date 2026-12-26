@@ -225,7 +225,7 @@ fn shading_bench() {
     ))
     .unwrap();
     let presets = std::env::var("TOP_SHADER_BENCH_PRESETS")
-        .unwrap_or_else(|_| "off,scanlines,scale2x,scale4x".into());
+        .unwrap_or_else(|_| "off,scanlines,crt-beam,scale2x,scale4x".into());
     let (_sdl, _video, window) = offscreen(SIZE).unwrap();
     println!(
         "| Preset | Draw p50 / p95 (ms) | Emulated speed | Presented fps | Fields produced | Fields dropped | Presenter |"
@@ -235,6 +235,7 @@ fn shading_bench() {
         let preset: &'static str = match name {
             "off" => "off",
             "scanlines" => "scanlines",
+            "crt-beam" => "crt-beam",
             "scale2x" => "scale2x",
             "scale4x" => "scale4x",
             other => panic!("unknown preset {other}"),

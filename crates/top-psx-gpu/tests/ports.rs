@@ -35,6 +35,9 @@ fn send(gpu: &mut Gpu, memory: &mut VideoMemory, words: &[u32]) -> Vec<Vec<u32>>
                 Step::Taken => {}
                 Step::Draw(packet) => drawn.push(packet.words().to_vec()),
             }
+            if let Some(wait) = gpu.wait() {
+                gpu.advance(wait, memory);
+            }
         }
     }
     drawn
@@ -131,7 +134,10 @@ fn polylines() {
 #[test]
 fn queue_limits() {
     let (mut gpu, mut vram) = (later(), memory());
-    gpu.set_busy(true);
+    for word in [0x0200_0000, 0, 0x0002_0010] {
+        assert!(gpu.write_port0(word));
+    }
+    gpu.advance(0, &mut vram);
     gpu.write_port1(0x0400_0001);
     for _ in 0..16 {
         assert_ne!(gpu.read_status() & (1 << 25), 0);
@@ -145,10 +151,10 @@ fn queue_limits() {
     assert_eq!(gpu.environment().drawing_offset(), (7, 0));
     assert_eq!(gpu.queued(), 16);
     assert_eq!(gpu.step(&mut vram), Step::Waiting);
-    gpu.set_busy(false);
-    for _ in 0..16 {
-        assert_eq!(gpu.step(&mut vram), Step::Taken);
-    }
+    gpu.advance(35, &mut vram);
+    assert_eq!(gpu.queued(), 15);
+    gpu.advance(16, &mut vram);
+    assert_eq!(gpu.queued(), 0);
     assert_eq!(gpu.step(&mut vram), Step::Waiting);
     assert_eq!(gpu.environment().draw_mode, 1);
 
@@ -233,9 +239,10 @@ fn ready_bits() {
     assert_eq!(ready(&gpu), BLOCK);
     send(&mut gpu, &mut vram, &[0]);
     assert_eq!(ready(&gpu), COMMAND | BLOCK);
-    gpu.set_busy(true);
+    assert!(gpu.write_port0(0x0100_0000));
+    gpu.advance(0, &mut vram);
     assert_eq!(ready(&gpu), 0);
-    gpu.set_busy(false);
+    gpu.advance(1, &mut vram);
 
     // DMA request selections 2 and 3.
     gpu.write_port1(0x0400_0002);
@@ -395,6 +402,7 @@ fn copies_from_and_to_the_cpu() {
     assert_eq!(gpu.read_port0(&vram), 0x0000_3333, "latched");
     assert_eq!(gpu.step(&mut vram), Step::Taken);
     assert_eq!(gpu.environment().draw_mode, 5);
+    gpu.advance(1, &mut vram);
 
     // Size zero is the whole memory.
     send(&mut gpu, &mut vram, &[0xa000_0000, 0, 0]);
@@ -518,7 +526,6 @@ fn state_round_trip() {
         &mut vram,
         &[0xe100_0123, 0xa000_0000, 0, 0x0002_0003, 7],
     );
-    gpu.set_busy(true);
     assert!(gpu.write_port0(8));
     let mut bytes = Bytes(Vec::new());
     gpu.state().put(&mut bytes);
@@ -527,6 +534,6 @@ fn state_round_trip() {
     state.get(&mut reader).expect("same layout");
     assert!(reader.is_empty());
     let mut copy = later();
-    copy.restore(state).expect("valid state");
+    copy.restore(&state).expect("valid state");
     assert_eq!(copy, gpu);
 }

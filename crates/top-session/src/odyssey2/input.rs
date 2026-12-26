@@ -9,12 +9,12 @@
 //! | --- | --- |
 //! | `Pad`, port 0 | left joystick: directions, and B or A for the button |
 //! | `Pad`, port 1 | right joystick |
-//! | `ScKeyboard` rows 0 to 5, bits 0 to 7 | matrix rows and columns |
-//! | `ScKeyboard` RESET, `Reset(Soft)` | RESET key |
+//! | `Keys`, `DevicePath::CONSOLE` | matrix keys (`row * 8 + column`) and RESET (`48`) |
+//! | `ScKeyboard` (frozen, legacy recordings) | matrix rows 0..6 and RESET |
+//! | `Reset(Soft)` | RESET key |
 //!
-//! `ScKeyboard` is the one event that carries the levels of a whole matrix
-//! and a RESET key beside it. It names the SC-3000 only in its label; here
-//! each bit is the matrix position of `top-odyssey2` note 2.
+//! `Keys` is the declared keyboard event (ADR-0067 §10). `ScKeyboard` remains
+//! accepted so existing Odyssey² recordings replay to the same state hash.
 //!
 //! The joysticks of the first consoles are wired in and games differ in the
 //! one they give to a single player, so [`ODYSSEY2_SWAP_JOYSTICKS_KEY`]
@@ -24,11 +24,11 @@ use alloc::{vec, vec::Vec};
 
 use top_core::odyssey2::{Key, Odyssey2Ext, stick};
 use top_host_api::{
-    ControlError, EnhancementClass, EventError, HostEventKind, OptionCategory, OptionDef,
-    OptionSet, OptionValue, PortDevice, PortSet,
+    ControlError, DeviceKeys, DevicePath, EnhancementClass, EventError, HostEventKind, KeySet,
+    OptionCategory, OptionDef, OptionSet, OptionValue, PortDevice, PortSet, Time, keys::admit_keys,
 };
 
-use super::Odyssey2Session;
+use super::{Odyssey2Session, keys::ODYSSEY2_RESET};
 
 /// The only device of both ports.
 pub const ODYSSEY2_JOYSTICK: u32 = 1;
@@ -50,7 +50,7 @@ const PAD: [(u16, u8); 6] = [
 pub(super) struct Held {
     /// Closed contacts by host port.
     sticks: [u8; 2],
-    reset: bool,
+    pub(super) reset: bool,
 }
 
 pub(super) fn devices() -> Vec<PortDevice> {
@@ -102,6 +102,27 @@ impl Odyssey2Session {
             HostEventKind::Option { key, value } => self.set_option(key, value),
             _ => Err(EventError::Unsupported),
         }
+    }
+
+    pub(super) fn keys_event(
+        &mut self,
+        at: Option<Time>,
+        path: DevicePath,
+        down: KeySet,
+    ) -> Result<(), EventError> {
+        admit_keys(&*self, self.cut(), at, path, &down)?;
+        for key in Key::ALL {
+            self.system
+                .odyssey2_set_key(key, down.contains(key.code()))
+                .map_err(|_| EventError::Refused)?;
+        }
+        let reset = down.contains(ODYSSEY2_RESET);
+        // The key acts when it goes down.
+        if reset && !self.held.reset {
+            self.press_reset()?;
+        }
+        self.held.reset = reset;
+        Ok(())
     }
 
     fn keyboard(&mut self, rows: &[u16; 7], reset: bool) -> Result<(), EventError> {
@@ -171,6 +192,25 @@ impl PortSet for Odyssey2Session {
         } else {
             Err(ControlError::Invalid)
         }
+    }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        (path == DevicePath::CONSOLE).then_some(&super::KEYBOARD)
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        self.keys(path)?;
+        let keyboard = self.system.machine().keyboard();
+        let mut set = KeySet::EMPTY;
+        for key in Key::ALL {
+            if keyboard.pressed(key) {
+                set = set.with(key.code());
+            }
+        }
+        if self.held.reset {
+            set = set.with(ODYSSEY2_RESET);
+        }
+        Some(set)
     }
 }
 

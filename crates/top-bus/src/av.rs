@@ -1050,42 +1050,54 @@ impl Field<'_> {
     fn write_lines<const WIDE: bool>(&self, h: &mut impl top_state::Put) -> Result<(), VideoError> {
         use VideoError::{Invalid, Wide};
         use top_state::Pod;
+        // Keep adjacent span headers and dots together so the digest sink
+        // usually handles a whole raster line in one write after its metadata.
+        // Each header occupies three (VID2) or five (VID3) big-endian words.
+        let mut words = [[0; 4]; 512];
+        let header = if WIDE { 5 } else { 3 };
         for line in self.lines {
             (self.source as u8).put(h);
             line.raster.put(h);
             line.span_count.put(h);
             let first = line.first_span as usize;
             let end = first.checked_add(line.span_count as usize).ok_or(Invalid)?;
+            let mut used = 0;
             for span in self.spans.get(first..end).ok_or(Invalid)? {
                 let first = span.first as usize;
-                let codes = self
+                let mut codes = self
                     .codes
                     .get(first..first.checked_add(usize::from(span.count)).ok_or(Invalid)?)
                     .ok_or(Invalid)?;
-                let mut bytes = [0; 256];
-                let header = if WIDE {
+                if words.len() - used < header {
+                    h.put(words[..used].as_flattened());
+                    used = 0;
+                }
+                let dst = &mut words[used..used + header];
+                if WIDE {
+                    let bytes = dst.as_flattened_mut();
                     bytes[..8].copy_from_slice(&span.start.to_be_bytes());
                     bytes[8..16].copy_from_slice(&span.period.to_be_bytes());
-                    20
                 } else {
-                    let start = u32::try_from(span.start).map_err(|_| Wide)?;
-                    let period = u32::try_from(span.period).map_err(|_| Wide)?;
-                    bytes[..4].copy_from_slice(&start.to_be_bytes());
-                    bytes[4..8].copy_from_slice(&period.to_be_bytes());
-                    12
-                };
-                bytes[header - 4..header].copy_from_slice(&u32::from(span.count).to_be_bytes());
-                let (head, rest) = codes.split_at(codes.len().min((256 - header) / 4));
-                for (dst, code) in bytes[header..].chunks_exact_mut(4).zip(head) {
-                    dst.copy_from_slice(&code.0.to_be_bytes());
+                    dst[0] = u32::try_from(span.start).map_err(|_| Wide)?.to_be_bytes();
+                    dst[1] = u32::try_from(span.period).map_err(|_| Wide)?.to_be_bytes();
                 }
-                h.put(&bytes[..header + head.len() * 4]);
-                for chunk in rest.chunks(64) {
-                    for (dst, code) in bytes.chunks_exact_mut(4).zip(chunk) {
-                        dst.copy_from_slice(&code.0.to_be_bytes());
+                dst[header - 1] = u32::from(span.count).to_be_bytes();
+                used += header;
+                while !codes.is_empty() {
+                    if used == words.len() {
+                        h.put(words.as_flattened());
+                        used = 0;
                     }
-                    h.put(&bytes[..chunk.len() * 4]);
+                    let (chunk, rest) = codes.split_at(codes.len().min(words.len() - used));
+                    for (word, code) in words[used..].iter_mut().zip(chunk) {
+                        *word = code.0.to_be_bytes();
+                    }
+                    used += chunk.len();
+                    codes = rest;
                 }
+            }
+            if used != 0 {
+                h.put(words[..used].as_flattened());
             }
         }
         Ok(())
@@ -1350,6 +1362,79 @@ mod tests {
         aligned: true,
         start_cut: None,
     };
+
+    #[test]
+    fn batched_video_matches_scalar_bytes_at_span_and_buffer_edges() {
+        struct Bytes(Vec<u8>);
+        impl Put for Bytes {
+            fn put(&mut self, bytes: &[u8]) {
+                self.0.extend_from_slice(bytes);
+            }
+        }
+
+        let codes: Vec<_> = (0..=u32::from(u16::MAX))
+            .map(|i| PixelCode(0x89ab_cdef ^ i))
+            .collect();
+        // Leave just enough room for the second header, split its dots,
+        // force the header into a fresh buffer, or span several buffers.
+        for count in [0, 1, 420, 502, 503, 506, 507, 508, 509, 510, 1025, u16::MAX] {
+            for wide in [false, true] {
+                let spans = [
+                    SourceSpan {
+                        start: 17,
+                        period: 24,
+                        count,
+                        first: 1,
+                    },
+                    SourceSpan {
+                        start: if wide { 1 << 35 } else { 42 },
+                        period: 27,
+                        count: 7,
+                        first: 0,
+                    },
+                ];
+                let field = Field {
+                    info: INFO,
+                    source: SourceId::MegaDrive,
+                    lines: &[SourceLine {
+                        raster: 2,
+                        origin: 0,
+                        first_span: 0,
+                        span_count: 2,
+                    }],
+                    spans: &spans,
+                    codes: &codes,
+                    select: &[],
+                };
+                let mut expected = if wide { b"VID3" } else { b"VID2" }.to_vec();
+                expected.extend_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 2]);
+                for span in spans {
+                    for time in [span.start, span.period] {
+                        if wide {
+                            expected.extend_from_slice(&time.to_be_bytes());
+                        } else {
+                            expected.extend_from_slice(&u32::try_from(time).unwrap().to_be_bytes());
+                        }
+                    }
+                    expected.extend_from_slice(&u32::from(span.count).to_be_bytes());
+                    for i in 0..u32::from(span.count) {
+                        let code = codes[(span.first + i) as usize];
+                        expected.extend_from_slice(&code.0.to_be_bytes());
+                    }
+                }
+                expected.extend_from_slice(&[0; 4]); // No selection runs.
+                let mut actual = Bytes(Vec::new());
+                let result = if wide {
+                    field.write_video::<true>(&mut actual)
+                } else {
+                    field.write_video::<false>(&mut actual)
+                };
+                assert!(result.is_ok());
+                assert!(actual.0 == expected, "wide={wide} count={count}");
+                assert_eq!(field.digest(), Some(top_state::xxh64(0, &expected)));
+            }
+        }
+    }
 
     #[test]
     fn timing_width_is_selected_per_referenced_field() {

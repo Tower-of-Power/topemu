@@ -1,0 +1,2 @@
+family cps_changer "Capcom - CPS Changer" frame-cut=1
+detect sfzch.zip auto - | zip | refused Foreign(Archive("ZIP"))

@@ -216,3 +216,40 @@ impl Board {
 
 #[cfg(test)]
 mod tests;
+
+/// Whole frames and mono samples on the kernel's zero-based crystal grid.
+pub enum Output<'a> {
+    Frame(&'a [u32]),
+    Sample(i16),
+}
+
+impl Board {
+    #[must_use]
+    pub const fn inputs(&self) -> Inputs {
+        self.regs.inputs
+    }
+
+    /// Stop at each frame boundary before pixels of the next frame can
+    /// overwrite the scanout. A tick completed at cut n has timestamp n-1.
+    pub fn present(
+        &mut self,
+        target: u64,
+        pixels: &mut [u32],
+        mut emit: impl FnMut(u64, Output<'_>),
+    ) {
+        while self.tick() < target {
+            let span = (target - self.tick()).min(FRAME_TICKS - self.tick() % FRAME_TICKS);
+            self.advance(span, |tick, event| {
+                if let Event::Mono(sample) = event {
+                    emit(tick - 1, Output::Sample(sample));
+                }
+            });
+            if self.tick() % FRAME_TICKS == 0 {
+                for (pixel, rgb) in pixels.iter_mut().zip(self.frame_rgb().chunks_exact(3)) {
+                    *pixel = u32::from_be_bytes([255, rgb[0], rgb[1], rgb[2]]);
+                }
+                emit(self.tick() - 1, Output::Frame(pixels));
+            }
+        }
+    }
+}

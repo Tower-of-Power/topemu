@@ -4,6 +4,8 @@
 //! and both preserve the original lane and grouping. Fill ends the chain.
 //! The high-water mark of the cursor is the exact file length.
 
+pub mod cps1;
+
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};

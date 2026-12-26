@@ -30,6 +30,7 @@ psg-coverage = ["top-core/psg-coverage"]
 [dependencies]
 top-core = { path = "../top-core", default-features = false }
 top-machine-a8 = { path = "../top-machine-a8" }
+top-machine-cps-changer = { path = "../top-machine-cps-changer" }
 top-machine-arcade = { path = "../top-machine-arcade" }
 top-machine-cd32 = { path = "../top-machine-cd32" }
 top-machine-cdi = { path = "../top-machine-cdi" }

@@ -485,10 +485,12 @@ fn coleco_firmware_text(
     error: &top_runtime::launch::coleco::FirmwareError,
 ) -> String {
     use top_runtime::launch::coleco::FirmwareError;
-    let slot = slot_name(locale, top_runtime::firmware::Slot::ColecoBios);
+    let slot = slot_name(locale, error.slot());
     match error {
-        FirmwareError::Missing => t!(locale => "error-coleco-bios-missing", slot = slot.as_str()),
-        FirmwareError::Unusable(detail) => t!(
+        FirmwareError::Missing(_) => {
+            t!(locale => "error-coleco-bios-missing", slot = slot.as_str())
+        }
+        FirmwareError::Unusable(_, detail) => t!(
             locale => "error-coleco-bios-unusable",
             slot = slot.as_str(),
             detail = detail.as_str()
@@ -2360,7 +2362,9 @@ pub(crate) mod tests {
                 top_runtime::firmware::Slot::A8XegsGame,
             )),
             ProblemKind::A8Cartridge(top_content::a8::ResolveError::TruncatedHeader),
-            ProblemKind::ColecoFirmware(top_runtime::launch::coleco::FirmwareError::Missing),
+            ProblemKind::ColecoFirmware(top_runtime::launch::coleco::FirmwareError::Missing(
+                top_runtime::firmware::Slot::ColecoPalBios,
+            )),
             ProblemKind::ColecoCartridge(top_runtime::launch::coleco::CartridgeError::Empty),
             ProblemKind::ColecoCartridge(
                 top_runtime::launch::coleco::CartridgeError::UnknownBoard { len: 1 },

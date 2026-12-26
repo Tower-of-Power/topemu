@@ -262,6 +262,7 @@ impl Odyssey2Session {
         self.capture.view = None;
         self.shown = false;
         self.partial = None;
+        self.held.reset = false;
         self.debugger.timeline_changed();
         self.digests = None;
         self.surface.clear();
@@ -417,6 +418,11 @@ impl CoreSession for Odyssey2Session {
     }
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        // `Keys` runs its own `admit_keys` checks (ADR-0067 N2: future timestamps
+        // and undeclared codes are `Refused`, paths without keys are `Unsupported`).
+        if let HostEventKind::Keys { path, down } = event.kind {
+            return self.keys_event(event.at, path, down);
+        }
         let cut = self.cut();
         match event.at {
             Some(at) if at.domain == cut.domain && at.edge < cut.edge => {

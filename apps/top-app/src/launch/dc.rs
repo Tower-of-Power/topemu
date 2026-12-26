@@ -6,7 +6,7 @@
 //! to, and the drive swaps between them. The console follows the region of the
 //! first disc's IP.BIN area symbols unless the player chose one.
 
-use std::io;
+use std::{io, path::Path};
 
 use top_content::{
     ContentId, DiscFamily, Family, MediumId, MediumScheme, Profile, ResidentDisc, firmware,
@@ -18,7 +18,7 @@ use top_runtime::{
     config::Config,
     content_key,
     launch::dc::{
-        BootFirmware, CABLE_KEY, CABLES, Cable, CivilTime, ConsoleProfile, ConsoleRegion, DcStart,
+        BootFirmware, CABLE_KEY, CABLES, CivilTime, ConsoleProfile, ConsoleRegion, DcStart,
         REGION_KEY, REGIONS, cable_label, chosen_cable, chosen_region, disc_region, region_label,
         resolve_firmware,
     },
@@ -26,7 +26,9 @@ use top_runtime::{
 };
 use top_ui::{game_list::System, settings::DataFolder};
 
-use super::{BoardStatus, GameRuntime, Launch, Refusal, Source, Staged, ngcd, pcfx::DiscSet};
+use super::{
+    BoardSource, BoardStatus, GameRuntime, Launch, Refusal, Source, Staged, ngcd, pcfx::DiscSet,
+};
 use crate::{
     diagnostic_log::{self, Firmware},
     folders::{Folders, GameFiles},
@@ -86,16 +88,36 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     (vec![general], vec![region, cable])
 }
 
-/// The region of the console for a game: the choice of the player, or else
-/// the region of the first disc's IP.BIN area symbols.
-fn region(config: &Config, key: &str, first: &CdToc) -> ConsoleRegion {
-    chosen_region(ngcd::option(config, key, REGION_KEY))
-        .or_else(|| disc_region(first))
-        .unwrap_or(ConsoleRegion::NorthAmerica)
+struct ConsoleChoice<'a> {
+    profile: ConsoleProfile,
+    bios: Option<&'a Path>,
+    source: BoardSource,
 }
 
-fn cable(config: &Config, key: &str) -> Cable {
-    chosen_cable(ngcd::option(config, key, CABLE_KEY))
+/// The board line describes the region, cable and boot ROM. A saved cable
+/// choice can select composite even though it is also the fallback.
+fn console<'a>(config: &'a Config, key: &str, disc: &CdToc) -> ConsoleChoice<'a> {
+    let chosen = chosen_region(ngcd::option(config, key, REGION_KEY));
+    let (region, mut source) = if let Some(region) = chosen {
+        (region, BoardSource::Explicit)
+    } else if let Some(region) = disc_region(disc) {
+        (region, BoardSource::Header)
+    } else {
+        (ConsoleRegion::NorthAmerica, BoardSource::Detected)
+    };
+    let cable = ngcd::option(config, key, CABLE_KEY)
+        .filter(|value| CABLES.iter().any(|(key, _)| key == value));
+    let bios = crate::bios::path(config, firmware::Slot::DcBoot.key());
+    if cable.is_some() || bios.is_some() {
+        source = BoardSource::Explicit;
+    }
+    let mut profile = ConsoleProfile::retail(region);
+    profile.cable = chosen_cable(cable);
+    ConsoleChoice {
+        profile,
+        bios,
+        source,
+    }
 }
 
 /// An admitted console with its discs, ready to start any number of times.
@@ -193,23 +215,18 @@ pub(crate) fn stage(
     .map_err(|problem| refuse(*problem))?;
     let fingerprints: Vec<_> = set.discs.iter().map(ResidentDisc::fingerprint).collect();
     let discs: Vec<CdToc> = set.discs.iter().map(|disc| disc.toc().clone()).collect();
-    let region = region(config, &key, &discs[set.initial]);
-    let mut profile = ConsoleProfile::retail(region);
-    profile.cable = cable(config, &key);
-    let firmware = resolve_firmware(
-        crate::bios::path(config, firmware::Slot::DcBoot.key()),
-        &folders.path(DataFolder::Bios, config),
-    )
-    .map_err(|error| refuse(Problem::dc_firmware(error)))?;
+    let choice = console(config, &key, &discs[set.initial]);
+    let firmware = resolve_firmware(choice.bios, &folders.path(DataFolder::Bios, config))
+        .map_err(|error| refuse(Problem::dc_firmware(error)))?;
     let files = save_files(folders, config, &state_stem(&key, &discs, &fingerprints));
     let media = Media {
-        profile,
+        profile: choice.profile,
         firmware,
         discs,
         initial: set.initial,
         titles: set.titles,
     };
-    Ok(staged(source, key, files, media, trace))
+    Ok(staged(source, key, files, media, choice.source, trace))
 }
 
 /// The state files of a game. Flash persistence is not yet wired to a file.
@@ -224,7 +241,14 @@ pub(crate) fn save_files(folders: &Folders, config: &Config, stem: &str) -> Game
     }
 }
 
-fn staged(source: &Source, key: String, files: GameFiles, media: Media, trace: &Trace) -> Staged {
+fn staged(
+    source: &Source,
+    key: String,
+    files: GameFiles,
+    media: Media,
+    board_source: BoardSource,
+    trace: &Trace,
+) -> Staged {
     let name = Family::Dc.label();
     let short = format!(
         "{} · {} · {}",
@@ -250,7 +274,7 @@ fn staged(source: &Source, key: String, files: GameFiles, media: Media, trace: &
         board: BoardStatus {
             short,
             full,
-            source: super::BoardSource::Explicit,
+            source: board_source,
             sms_profile: None,
         },
         svp_cartridge_boot: false,
@@ -265,7 +289,10 @@ fn staged(source: &Source, key: String, files: GameFiles, media: Media, trace: &
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::Arc;
+    use std::{fs, sync::Arc};
+
+    use top_content::{ImportOptions, StreamOptions, stream_disc};
+    use top_runtime::launch::dc::Cable;
 
     use super::*;
 
@@ -275,10 +302,9 @@ pub(crate) mod tests {
         // BRA -2; NOP.
         bytes[0..4].copy_from_slice(&[0xFE, 0xAF, 0x09, 0x00]);
         let key = content_key::dc_disc([0x44; 32]);
-        let mut profile = ConsoleProfile::retail(ConsoleRegion::NorthAmerica);
-        profile.cable = cable(config, &key);
+        let choice = console(config, &key, &CdToc::default());
         let media = Media {
-            profile,
+            profile: choice.profile,
             firmware: BootFirmware {
                 bytes: Arc::from(bytes),
                 revision: "0.0",
@@ -294,6 +320,7 @@ pub(crate) mod tests {
             key,
             files,
             media,
+            choice.source,
             &Trace::default(),
         )
     }
@@ -308,6 +335,89 @@ pub(crate) mod tests {
         assert!(set.starts_with("dc-set-") && set.len() == 7 + 64, "{set}");
         assert_eq!(set, state_stem("dc-disc-y", &discs, &[[1; 32], [2; 32]]));
         assert_ne!(set, state_stem("dc-disc-x", &discs, &[[2; 32], [1; 32]]));
+    }
+
+    #[test]
+    fn board_source_follows_region_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disc.gdi");
+        fs::write(
+            &path,
+            "3\n1 0 4 2048 low.bin 0\n2 1 0 2352 audio.raw 0\n3 45000 4 2048 high.bin 0\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("low.bin"), [0; 2048]).unwrap();
+        fs::write(dir.path().join("audio.raw"), [0; 2352]).unwrap();
+        let mut boot = [0; 2048];
+        boot[..16].copy_from_slice(b"SEGA SEGAKATANA ");
+        boot[0x30..0x38].copy_from_slice(b"  E     ");
+        fs::write(dir.path().join("high.bin"), boot).unwrap();
+        let disc = stream_disc(&path, &ImportOptions::new(), &StreamOptions::default()).unwrap();
+        let resolved = |config: &Config, key| {
+            let choice = console(config, key, disc.toc());
+            (choice.profile.region, choice.source)
+        };
+        let mut config = Config::default();
+        let europe = (ConsoleRegion::Europe, BoardSource::Header);
+        assert_eq!(resolved(&config, "game"), europe);
+        config.options.insert(REGION_KEY.into(), "japan".into());
+        let japan = (ConsoleRegion::Japan, BoardSource::Explicit);
+        assert_eq!(resolved(&config, "game"), japan);
+        let own = config.game_options.entry("game".into()).or_default();
+        own.insert(REGION_KEY.into(), "usa".into());
+        assert_eq!(
+            resolved(&config, "game"),
+            (ConsoleRegion::NorthAmerica, BoardSource::Explicit)
+        );
+        assert_eq!(resolved(&config, "other"), japan);
+        for value in ["auto", "invalid"] {
+            let own = config.game_options.entry("game".into()).or_default();
+            own.insert(REGION_KEY.into(), value.into());
+            assert_eq!(resolved(&config, "game"), europe);
+        }
+    }
+
+    #[test]
+    fn board_source_counts_only_valid_cable_choices() {
+        let mut config = Config::default();
+        let disc = CdToc::default();
+        config.options.insert(CABLE_KEY.into(), "vga".into());
+        let choice = console(&config, "game", &disc);
+        assert_eq!(choice.profile.cable, Cable::Vga);
+        assert_eq!(choice.source, BoardSource::Explicit);
+        for (value, cable, source) in [
+            ("rgb", Cable::Rgb, BoardSource::Explicit),
+            ("composite", Cable::Composite, BoardSource::Explicit),
+            ("invalid", Cable::Composite, BoardSource::Detected),
+        ] {
+            let own = config.game_options.entry("game".into()).or_default();
+            own.insert(CABLE_KEY.into(), value.into());
+            let choice = console(&config, "game", &disc);
+            assert_eq!((choice.profile.cable, choice.source), (cable, source));
+        }
+    }
+
+    #[test]
+    fn staged_board_source_follows_the_boot_rom_choice() {
+        let folders = Folders::legacy("root".into());
+        let mut config = Config::default();
+        let slot = firmware::Slot::DcBoot.key();
+        crate::bios::set_path(&mut config, slot, Some(""));
+        let automatic = console(&config, "game", &CdToc::default());
+        assert_eq!(automatic.profile.region, ConsoleRegion::NorthAmerica);
+        assert_eq!(automatic.profile.cable, Cable::Composite);
+        assert_eq!(automatic.bios, None);
+        assert_eq!(
+            synthetic(&folders, &config).board.source,
+            BoardSource::Detected
+        );
+        crate::bios::set_path(&mut config, slot, Some("chosen.bin"));
+        let choice = console(&config, "game", &CdToc::default());
+        assert_eq!(choice.bios, Some(Path::new("chosen.bin")));
+        assert_eq!(
+            synthetic(&folders, &config).board.source,
+            BoardSource::Explicit
+        );
     }
 
     #[test]

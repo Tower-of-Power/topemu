@@ -21,6 +21,15 @@
 //! The caller can present a different clock cadence and supplies pot and
 //! keyboard sense levels and serial pin state at the corresponding chip time.
 //!
+//! In a constant span, `advance_constant_tail` replaces `clock_half` only
+//! between bus or pin changes, with filters and timer-driven serial off.
+//! Only muted, IRQ-disabled timers may pulse. A linked pair is watched as a
+//! unit because a low pulse visits the high byte and a high pulse reloads
+//! both. The span stops before keyboard or POT taps in use, timer strobes
+//! and observable borrows. The original timer and waveform pipelines still
+//! run, but noise need only reach each pulse and the cut, and pot charge
+//! advances once. Call `clock_half` directly for the single-edge model.
+//!
 //! # Register / port map
 //!
 //! ```text
@@ -914,16 +923,19 @@ impl Pokey {
     pub fn constant_half_clocks(&self) -> (u16, u16) {
         let quiet = self.quiet_half_clocks();
         let st = &self.state;
-        let linked_or_filtered = st.audctl & 0x1e != 0;
+        let filtered = st.audctl & 6 != 0;
         let serial_clocked_by_timers = st.skctl & 0x78 != 0;
         // Keep the cheaper bound when it already spans several CPU cycles.
-        if quiet >= 16 || linked_or_filtered || serial_clocked_by_timers {
+        if quiet >= 16 || filtered || serial_clocked_by_timers {
             return (quiet, quiet);
         }
-        // With independent timers and serial and filters out of the path,
-        // a muted channel without an enabled IRQ can run inside the batch.
-        let watched =
+        let mut watched =
             core::array::from_fn(|i| st.audio.audc[i] & 15 != 0 || st.irqen & [1, 2, 0, 4][i] != 0);
+        for (pair, channels) in watched.chunks_exact_mut(2).enumerate() {
+            if st.audctl & (0x10 >> pair) != 0 && (channels[0] || channels[1]) {
+                channels.fill(true);
+            }
+        }
         if watched == [true; 4] || !st.audio.watched_pipeline_empty(watched) {
             return (quiet, quiet);
         }
@@ -934,9 +946,13 @@ impl Pokey {
     /// Pass its returned quiet prefix unchanged, even for a shorter advance.
     ///
     /// # Panics
-    /// Exceeding the span can hit a keyboard tap and panic.
+    /// Debug builds check the span and its event-free prefix.
     #[inline]
     pub fn advance_constant(&mut self, halves: u16, quiet_prefix: u16) {
+        debug_assert!({
+            let (bound, quiet) = self.constant_half_clocks();
+            halves <= bound && quiet_prefix == quiet
+        });
         if halves <= quiet_prefix {
             self.advance_quiet(halves);
         } else {
@@ -947,20 +963,50 @@ impl Pokey {
         }
     }
 
-    fn advance_constant_tail(&mut self, mut halves: u16) {
-        while halves != 0 {
-            // Replay muted events through the original sequencer to retain
-            // every borrow, waveform latch and polynomial sample.
-            self.clock_half(|_| unreachable!("constant batch ends before keyboard scan"));
-            halves -= 1;
-            if halves != 0 {
-                let quiet = self.quiet_half_clocks().min(halves);
-                if quiet != 0 {
-                    self.advance_quiet(quiet);
-                    halves -= quiet;
+    fn advance_constant_tail(&mut self, halves: u16) {
+        let st = &mut self.state;
+        let init = in_init(st.skctl);
+        let clocks = halves
+            .midpoint(u16::from(st.half_clock & 1 != 0))
+            .to_le_bytes()[0];
+        if st.half_clock & 1 == 0 {
+            st.audio.clock_filter(st.audctl);
+        }
+        st.half_clock = st.half_clock.wrapping_add(u64::from(halves));
+        if clocks == 0 {
+            return;
+        }
+        st.pots.advance_quiet(clocks, &mut self.pot_clock);
+        let mut pending = 0;
+        let mut left = clocks;
+        while left != 0 {
+            left -= 1;
+            let taps = st.timers.prescalers(init);
+            let (pulses, preset) = st.timers.clock(st.audctl, taps, false, &mut st.audio);
+            debug_assert!(!preset);
+            pending += 1;
+            if pulses != [false; 4] {
+                st.noise.advance(init, pending);
+                pending = 0;
+            }
+            st.audio.clock_waveform(pulses, &st.noise, init);
+            // A whole-clock cut leaves the due waveform uncommitted.
+            if left != 0 || st.half_clock & 1 != 0 {
+                st.audio.clock_filter(st.audctl);
+            }
+            if left >= 8 && st.audio.pipeline_empty() {
+                let skip = st
+                    .timers
+                    .quiet_clocks(st.audctl, init, false, [true; 4])
+                    .min(left);
+                if skip != 0 {
+                    st.timers.advance_quiet(st.audctl, init, skip);
+                    pending += skip;
+                    left -= skip;
                 }
             }
         }
+        st.noise.advance(init, pending);
     }
 
     /// Advance by at most the last queried quiet bound, with no intervening
@@ -1360,6 +1406,51 @@ mod tests {
             assert_eq!(batch.pot_clock, single.pot_clock);
         }
         assert!(extended > 1_000);
+    }
+
+    #[test]
+    fn muted_linked_pairs_match_every_half_clock_cut() {
+        for (audctl, low) in [(0x28, 4), (0x50, 0), (0x78, 4), (0xa8, 4)] {
+            let mut chip = Pokey::new();
+            chip.write(15, 3);
+            chip.write(8, audctl);
+            chip.write(low + 1, 0xa0);
+            chip.write(low + 3, 0x40);
+            chip.write(low ^ 4, 97);
+            chip.write((low ^ 4) + 1, 0xaf);
+            chip.write(9, 0);
+            chip.write(11, 0);
+            chip.set_pot_inputs([PotInput::Charge(0x0100_0000); 8]);
+            let mut longest = 0;
+            for step in 0..256 {
+                // Include changes within a borrow and a pulse still on its
+                // way to the waveform latch at the next register write.
+                match step {
+                    51 => chip.write(low, 3),
+                    89 => chip.write(low + 3, 0x80),
+                    127 => chip.write(low + 1, 0x20),
+                    159 => chip.write(low, 0),
+                    191 => chip.write(low + 3, 0xaf),
+                    211 => chip.write(low + 3, 0),
+                    233 => chip.write(14, 7),
+                    _ => {}
+                }
+                let (bound, quiet) = chip.constant_half_clocks();
+                longest = longest.max(bound - quiet);
+                let mut model = chip.clone();
+                for count in 1..=bound {
+                    model.clock_half(|_| panic!("batch crossed a keyboard scan"));
+                    assert_eq!(model.audio(), chip.audio());
+                    assert_eq!(model.irq_asserted(), chip.irq_asserted());
+                    let mut batch = chip.clone();
+                    batch.advance_constant(count, quiet);
+                    assert_same(&batch, &model);
+                    assert_eq!(batch.pot_clock, model.pot_clock);
+                }
+                chip.clock_half(|_| (false, false));
+            }
+            assert!(longest >= 64);
+        }
     }
 
     #[test]

@@ -626,7 +626,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .and_then(|game| game.hosted.as_ref())
                 });
                 let empty_hosted_global = std::collections::BTreeMap::new();
-                let (native_options, active_meta) = self.options.resolve(active_system);
+                if active_system == System::Arcade && let Some(key) = self.settings_window.game() {
+                    self.options.set_cabinet(key);
+                }
+                let (native_options, active_meta) = self.options.resolve_game(
+                    active_system,
+                    self.settings_window.game(),
+                );
                 let active_options: &dyn top_host_api::OptionSet = hosted_per_game.map_or(
                     native_options,
                     |hosted| hosted as &dyn top_host_api::OptionSet,

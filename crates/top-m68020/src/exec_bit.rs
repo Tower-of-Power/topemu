@@ -32,9 +32,10 @@
 //!    before modification; `BFINS` sets `N`/`Z` from the inserted bits.
 //!    All eight bit-field instructions clear `V` and `C` and leave `X`
 //!    unchanged. (Official \[2], pp. 4-33 to 4-52.)
-//! 4. Inserting a field that covers complete bytes needs no destination
-//!    read. Partial bytes must keep their other bits. (Official \[1],
-//!    section 8.2.14.)
+//! 4. Memory `BFINS` has a read and a write even for whole-byte fields.
+//!    Five-byte fields take two of each. These accesses do not assert
+//!    the read-modify-write lock. (Official \[1], §§5.3.3 and 8.2.14,
+//!    pp. 5-39 and 8-36, and \[2], p. 4-33.)
 //!
 //! # Known unknowns
 //!
@@ -188,10 +189,6 @@ pub(crate) struct MemoryField {
 }
 
 impl MemoryField {
-    pub(crate) fn whole_bytes(self) -> bool {
-        self.start_bit == 0 && self.width.trailing_zeros() >= 3
-    }
-
     pub(crate) fn new(base: u32, field: BitField, registers: &Registers) -> Self {
         let (offset, width) = resolve_field_spec(field, registers);
         let (displacement, start_bit) =
@@ -287,7 +284,7 @@ fn apply_field_op(
 /// For [`Effective::Memory`], the signed 32-bit offset is split with
 /// [`bitfield::memory_offset`], the base address is adjusted with
 /// wrapping arithmetic, and the field spans 1 to 5 consecutive bytes.
-/// Whole-byte `BFINS` skips the read. Only `BFCHG`, `BFCLR`, `BFSET` and
+/// All operations read the field. Only `BFCHG`, `BFCLR`, `BFSET` and
 /// `BFINS` write back.
 ///
 /// # Errors
@@ -323,11 +320,9 @@ where
         Effective::Memory(base) => {
             let window = MemoryField::new(base, field, registers);
             let mut bytes = [0u8; 5];
-            if mnemonic != Mnemonic::Bfins || !window.whole_bytes() {
-                for (idx, slot) in bytes.iter_mut().take(window.span).enumerate() {
-                    let delta = u32::try_from(idx).unwrap_or(0);
-                    *slot = access(window.address.wrapping_add(delta), None);
-                }
+            for (idx, slot) in bytes.iter_mut().take(window.span).enumerate() {
+                let delta = u32::try_from(idx).unwrap_or(0);
+                *slot = access(window.address.wrapping_add(delta), None);
             }
             if let Some(replaced) = window.apply(mnemonic, bytes, registers)? {
                 for (idx, &byte) in replaced.iter().take(window.span).enumerate() {

@@ -213,6 +213,11 @@ impl SampleState {
         let bit = 1_u64 << (index % SEEN_BITS);
         let first = seen.get() & bit == 0;
         seen.set(seen.get() | bit);
+        self.sample(previous, first);
+    }
+
+    #[inline]
+    fn sample(&self, previous: Stage, first: bool) -> bool {
         let remaining = self.remaining.get();
         let sample = remaining == 0 || first;
         if self.pending.replace(sample) || sample {
@@ -227,6 +232,7 @@ impl SampleState {
         } else {
             self.remaining.set(remaining - 1);
         }
+        sample
     }
 
     /// Flush the last core segment and all exact deterministic work counts.
@@ -280,6 +286,61 @@ impl Drop for SampleScope<'_> {
     #[inline]
     fn drop(&mut self) {
         self.state.boundary(self.parent);
+    }
+}
+
+/// For schedules whose component scopes are all direct children of Scheduler.
+/// Count both boundaries on entry. Only selected visits need an exit hook.
+pub(crate) struct FlatSamples(SampleState);
+
+impl FlatSamples {
+    pub(crate) fn new(callbacks: SampleCallbacks) -> Self {
+        Self(SampleState::new(callbacks))
+    }
+
+    pub(crate) fn finish(self) {
+        // Each component leaves a scheduler gap. SampleState::finish counts
+        // the additional gap and closes any stopwatch left on the scheduler.
+        let visits = self.0.segments.iter().map(core::cell::Cell::get).sum();
+        self.0.segments[Stage::Scheduler as usize].set(visits);
+        self.0.finish();
+    }
+}
+
+pub(crate) struct TimedLeaf {
+    boundary: fn(Stage, bool),
+    stage: Stage,
+}
+
+impl Drop for TimedLeaf {
+    #[inline]
+    fn drop(&mut self) {
+        // Time the immediately following bus/scheduler gap as well.
+        (self.boundary)(self.stage, true);
+    }
+}
+
+impl Hooks for &FlatSamples {
+    type Guard = Option<TimedLeaf>;
+
+    #[inline]
+    fn scope(self, stage: Stage) -> Self::Guard {
+        debug_assert_ne!(stage, Stage::Scheduler);
+        let count = &self.0.segments[stage as usize];
+        let first = count.get() == 0;
+        count.set(count.get() + 1);
+        if !self.0.sample(Stage::Scheduler, first) {
+            return None;
+        }
+        Some(TimedLeaf {
+            boundary: self.0.callbacks.boundary,
+            stage,
+        })
+    }
+
+    #[inline]
+    fn work(self, stage: Stage, count: u64) {
+        self.0.hooks().work(stage, count);
     }
 }
 
