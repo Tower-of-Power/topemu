@@ -834,6 +834,13 @@ impl SettingsWindow {
             .map(|(key, _)| key.as_str())
     }
 
+    /// Refresh the title after a language change without resetting the page.
+    pub fn set_game_title(&mut self, title: String) {
+        if let Some((_, current)) = self.open.as_mut().and_then(|open| open.game.as_mut()) {
+            *current = title;
+        }
+    }
+
     fn open(&mut self, opener: &Response, game: Option<(String, String)>) {
         self.open = Some(OpenSettings {
             game,
@@ -1814,6 +1821,10 @@ impl OpenSettings {
             SettingsTab::Controls => {
                 if let Some(note) = model.shared_controls_note {
                     ui.label(text::help(note));
+                    ui.add_space(space::XS);
+                }
+                if system == System::Odyssey {
+                    ui.label(text::help(t!("settings-odyssey-controls")));
                     ui.add_space(space::XS);
                 }
                 self.controls_page(ui, model, edits, changes);

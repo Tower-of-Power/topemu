@@ -318,6 +318,11 @@ pub enum BoardSource {
     Converter,
     /// An Atari 2600 scheme the catalogue names.
     Catalogue,
+    /// The console board selected at launch and the accessory the card powers.
+    Odyssey {
+        run: &'static str,
+        rifle: bool,
+    },
     /// An Atari 2600 scheme named by the file's suffix.
     FileName,
     /// An Atari 2600 scheme or a disc's console, read from the image itself
@@ -339,6 +344,7 @@ impl BoardSource {
             Self::Revision => "shell-board-source-revision",
             Self::Explicit | Self::Converter => "shell-board-source-explicit",
             Self::Catalogue => "shell-board-source-catalogue",
+            Self::Odyssey { .. } => "shell-board-source-odyssey",
             Self::FileName => "shell-board-source-file-name",
             Self::Detected => "shell-board-source-detected",
         }
@@ -598,6 +604,27 @@ fn launching_chip(launching: &super::Launching) -> Chip {
 
 fn board_chip(board: &BoardReading<'_>) -> Chip {
     let tone = board.source.tone();
+    // The card connects pins on the console. It has no cartridge board.
+    if let BoardSource::Odyssey { run, rifle } = board.source {
+        let short = t!(&format!("option-odyssey-run-{run}"));
+        let mut description = format!("{short}\n{}", board.source.description());
+        if rifle {
+            description.push('\n');
+            description.push_str(&t!("shell-odyssey-rifle"));
+        }
+        return Chip {
+            kind: Kind::Board,
+            label: t!(
+                "shell-chip-board",
+                short = short.as_str(),
+                source = board.source.label()
+            ),
+            short: Some(short),
+            description,
+            tone,
+            command: None,
+        };
+    }
     let converter = board.source == BoardSource::Converter;
     // An Atari 2600 cartridge has a bank-switching scheme, not a board, and
     // its reading already says where the scheme came from.
@@ -1394,6 +1421,32 @@ mod mdplus_tests {
 mod hover_tests {
     use super::*;
     use egui::{Context, Event, Pos2, RawInput, Rect, accesskit};
+
+    #[test]
+    fn odyssey_board_and_rifle_help_follow_the_interface_language() {
+        for language in top_i18n::installed() {
+            let locale = top_i18n::LocaleSnapshot::for_tag(language.tag);
+            for (run, rifle) in [("blak-1", false), ("blak-2", true), ("bk12", true)] {
+                let board = BoardReading {
+                    short: "diagnostic label",
+                    full: "diagnostic detail",
+                    source: BoardSource::Odyssey { run, rifle },
+                    console: None,
+                    tape: None,
+                    pocket: false,
+                    neogeo: None,
+                };
+                let chip = top_i18n::with_locale(&locale, || board_chip(&board));
+                let label = locale.t(&format!("option-odyssey-run-{run}"));
+                assert_eq!(chip.short.as_deref(), Some(label.as_str()));
+                assert!(chip.label.contains(&locale.t("shell-board-source-odyssey")));
+                let help = locale.t("shell-board-source-odyssey-description");
+                assert!(chip.description.contains(&help));
+                let aim = locale.t("shell-odyssey-rifle");
+                assert_eq!(chip.description.contains(&aim), rifle);
+            }
+        }
+    }
 
     fn hacks_chip() -> Chip {
         let mut out = Vec::new();
