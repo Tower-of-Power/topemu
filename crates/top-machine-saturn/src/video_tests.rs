@@ -3,6 +3,7 @@
 
 use core::num::NonZeroU64;
 
+use top_saturn::bus::{Access, Width};
 use top_state::StateHash;
 use top_vdp2::reg;
 
@@ -157,6 +158,85 @@ fn the_upper_pal_field_is_even_and_one_raster_shorter() {
             assert_eq!(row(&field, 32)[160..162], [PixelCode(0x27F8_0000); 2]);
         }
     }
+}
+
+#[test]
+fn clearing_disp_at_dot_one_blacks_the_second_pixel_after_the_live_porch() {
+    let mut system = launch(Area::Japan, 0);
+    let mut recovery = system.slot();
+    let mut video = Video::default();
+    system
+        .run_saturn_field(0, &mut video, &mut recovery)
+        .unwrap();
+    let end = system.saturn_next_field_cut();
+    let capture = Capture::begin(&system, 1, end, video.storage);
+    let mut machine = system.into_machine(&owner::KEY).unwrap();
+    machine.devices.hw.capture = Some(capture);
+    let line = 263 * machine.devices.time.line();
+    machine.run_until(Time::saturn(line + 1)).unwrap();
+    let devices = &mut machine.devices;
+    let dot_one = LocalTime::from_clocks(263 * 1708 + 4);
+    assert!(devices.reach(dot_one, false));
+    assert_eq!(devices.hw.vdp2.state().dot, 1);
+    let capture = devices.hw.capture.as_ref().unwrap();
+    let span = capture.storage.spans.last().unwrap();
+    let first = span.first as usize + 80;
+    assert_eq!(capture.row.as_ref().unwrap().dot_zero, line);
+    assert_eq!(capture.storage.codes[first - 1], BLANK);
+    assert_eq!(capture.storage.codes[first], PixelCode(0x27F8_0000));
+    assert_eq!(capture.storage.codes[first + 1], PixelCode(0x2700_F800));
+
+    devices.transact(Access::write(0x05F8_0000, Width::Word), 0);
+    let capture = devices.hw.capture.as_ref().unwrap();
+    assert!(capture.info.complete);
+    assert_eq!(capture.storage.codes[first - 1], BLANK);
+    assert_eq!(capture.storage.codes[first], PixelCode(0x27F8_0000));
+    assert_eq!(capture.storage.codes[first + 1], BLACK);
+}
+
+#[test]
+fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
+    let mut system = launch(Area::Japan, 0);
+    let mut recovery = system.slot();
+    let mut video = Video::default();
+    system
+        .run_saturn_field(0, &mut video, &mut recovery)
+        .unwrap();
+    for (index, (tvmd, tvmr, bgon, ccctl)) in (1..).zip([
+        (0, 0, 0, 0x0040), // sprite colour calculation
+        (0, 0, 0, 0x0400), // extended calculation
+        (0, 0, 0, 0x8000), // gradation
+        (0, 0, 0x10, 0),   // RBG0
+        (0, 0, 0x20, 0),   // RBG1
+        (0, 2, 0, 0),      // rotated word buffer
+        (0, 3, 0, 0),      // rotated byte buffer
+        (4, 0, 0, 0),      // exclusive monitor
+    ]) {
+        system.access(&owner::KEY).drive(|machine| {
+            let hw = &mut machine.devices.hw;
+            hw.vdp2.write(reg::TVMD, 0x8000 | tvmd);
+            hw.vdp1.write(top_vdp1::reg::TVMR, tvmr);
+            hw.vdp2.write(reg::BGON, bgon);
+            hw.vdp2.write(reg::CCCTL, ccctl);
+        });
+        let field = system
+            .run_saturn_field(index, &mut video, &mut recovery)
+            .unwrap();
+        assert!(field.info.aligned);
+        assert!(!field.info.complete, "case {index}");
+        assert_eq!(field.digest(), None);
+    }
+    system.access(&owner::KEY).drive(|machine| {
+        let hw = &mut machine.devices.hw;
+        hw.vdp2.write(reg::TVMD, 0x8000);
+        // Selecting an arithmetic mode alone enables no calculation.
+        hw.vdp2.write(reg::CCCTL, 0x0300);
+    });
+    let supported = system
+        .run_saturn_field(9, &mut video, &mut recovery)
+        .unwrap();
+    assert!(supported.info.complete);
+    assert!(supported.digest().is_some());
 }
 
 #[test]

@@ -65,6 +65,18 @@ fn cycle_pattern_slots_run_from_the_top_nibble_of_the_low_register() {
 }
 
 #[test]
+fn colour_calculation_enables_are_distinct_from_mode_selection() {
+    let mut chip = vdp2(false);
+    for bit in 0..16 {
+        chip.write(reg::CCCTL, 1 << bit);
+        assert_eq!(
+            chip.state().registers.colour_calculation_enabled(),
+            matches!(bit, 0..=6 | 10 | 15)
+        );
+    }
+}
+
+#[test]
 fn ramctl_and_bgon_fields_sit_where_the_manual_puts_them() {
     let mut chip = vdp2(false);
     chip.write(reg::RAMCTL, 0x1200);

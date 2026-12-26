@@ -16,10 +16,10 @@
 //!    an interrupted raster or a clock transition off the dot grid makes
 //!    that capture incomplete. None of these changes the machine.
 //!
-//! The line model and its limits are in top-vdp2, quirks 2, 3, 8 and 9.
+//! The line model and its limits are in top-vdp2, quirks 2, 3, 8, 9 and 20.
 //! Back screen and border colour selection await the back screen table.
-//! The existing mixer takes black behind the layers. Rotation of the sprite
-//! layer and the exclusive monitor modes are outside this model.
+//! The existing mixer takes black behind the layers. An exclusive monitor
+//! mode or a picture needing rotation or colour calculation has no digest.
 
 use alloc::vec::Vec;
 use core::{convert::Infallible, mem};
@@ -33,7 +33,8 @@ use top_state::Slot;
 use top_time::{SaturnClock, SaturnStandard, SaturnTimebase, Time};
 use top_vdp1::{FrameShape, Vdp1};
 use top_vdp2::{
-    Colour, FIELD_LINES_PAL, Interlace, LINE_DOTS_320, LINE_DOTS_352, LINE_WIDTH, LineKind, Vdp2,
+    Colour, FIELD_LINES_PAL, Interlace, LINE_DOTS_320, LINE_DOTS_352, LINE_WIDTH, Layer, LineKind,
+    Vdp2,
 };
 
 use crate::devices::Hardware;
@@ -131,9 +132,10 @@ pub(crate) fn next_cut(system: &System<Saturn>) -> Time {
 /// The open row, sampled at dot zero. The active dots are already in the
 /// arena, so a change of DISP can blacken the suffix without rereading VRAM.
 struct Row {
-    start: u64,
+    /// Tick and code index both start at active dot zero, after the porch.
+    dot_zero: u64,
+    first_pixel: usize,
     period: u64,
-    first: usize,
 }
 
 /// Present only while the host is collecting a field.
@@ -191,8 +193,8 @@ impl Capture {
 
     pub(crate) fn display_off(&mut self, tick: u64) {
         if let Some(row) = &self.row {
-            let count = tick.saturating_sub(row.start).div_ceil(row.period);
-            let pixels = &mut self.storage.codes[row.first..];
+            let count = tick.saturating_sub(row.dot_zero).div_ceil(row.period);
+            let pixels = &mut self.storage.codes[row.first_pixel..];
             let keep = usize::try_from(count)
                 .unwrap_or(pixels.len())
                 .min(pixels.len());
@@ -206,6 +208,8 @@ impl Capture {
         }
         let state = vdp2.state();
         let registers = &state.registers;
+        self.info.complete &=
+            !registers.exclusive_monitor() && registers.interlace() != Interlace::Undefined;
         if state.line == 0 {
             self.info.parity = match (registers.interlace(), state.odd_field) {
                 (Interlace::None, _) => Parity::Progressive,
@@ -237,8 +241,9 @@ impl Capture {
         let picture = storage.codes.len();
         storage.codes.resize(picture + width, BLANK);
         let pixels = &mut storage.codes[picture..];
-        match vdp2.line_kind() {
-            LineKind::Active => compose(vdp1, vdp2, pixels),
+        let kind = vdp2.line_kind();
+        match kind {
+            LineKind::Active => self.info.complete &= compose(vdp1, vdp2, pixels),
             LineKind::Border => pixels.fill(BLACK),
             LineKind::Blank => {}
         }
@@ -255,9 +260,9 @@ impl Capture {
             count: 0,
         });
         self.row = Some(Row {
-            start,
+            dot_zero: start,
             period,
-            first: if vdp2.line_kind() == LineKind::Active {
+            first_pixel: if kind == LineKind::Active {
                 picture
             } else {
                 storage.codes.len()
@@ -285,21 +290,33 @@ impl Capture {
     }
 }
 
-fn compose(vdp1: &Vdp1, vdp2: &Vdp2, pixels: &mut [PixelCode]) {
-    let shape = FrameShape::from_tvmr(vdp1.state().tvmr);
-    let bytes = shape == FrameShape::HighResolution;
+/// False when the requested picture needs more than the front-layer mixer.
+fn compose(vdp1: &Vdp1, vdp2: &Vdp2, pixels: &mut [PixelCode]) -> bool {
+    let registers = &vdp2.state().registers;
+    if registers.colour_calculation_enabled()
+        || registers.enabled(Layer::Rbg0)
+        || registers.enabled(Layer::Rbg1)
+    {
+        return false;
+    }
+    let bytes = match FrameShape::from_tvmr(vdp1.state().tvmr) {
+        FrameShape::Normal => false,
+        FrameShape::HighResolution => true,
+        _ => return false,
+    };
+    // VDP1 already selects the parity and halves Y when drawing in double
+    // interlace (top-vdp1, draw rule 8). Read the field row in either case.
     let mut sprites = [0; LINE_WIDTH / 2];
-    if !matches!(shape, FrameShape::Rotation8 | FrameShape::Rotation16) {
-        let row = vdp1.display_line(u32::from(vdp2.state().line));
-        for (word, pair) in sprites.iter_mut().zip(row.chunks_exact(2)) {
-            *word = u16::from_be_bytes([pair[0], pair[1]]);
-        }
+    let row = vdp1.display_line(u32::from(vdp2.state().line));
+    for (word, pair) in sprites.iter_mut().zip(row.chunks_exact(2)) {
+        *word = u16::from_be_bytes([pair[0], pair[1]]);
     }
     let mut colours = [Colour::default(); LINE_WIDTH];
     vdp2.draw_line(&sprites, bytes, Colour::default(), &mut colours);
     for (pixel, colour) in pixels.iter_mut().zip(colours) {
         *pixel = PixelCode::rgb888(SOURCE, Some([colour.red, colour.green, colour.blue]));
     }
+    true
 }
 
 pub(crate) fn run<'a>(
