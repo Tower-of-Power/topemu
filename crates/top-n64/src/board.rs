@@ -19,9 +19,15 @@
 //! 5. A processor clock count comes with each access as far as it is known:
 //!    5 clocks for a register of the companion chip and 2 for one of the
 //!    MIPS interface, as the page says "5-6" and "about 2" (`doc-verified`
-//!    \[1], *Memory map*), and the bus time of a cartridge read. The time of
-//!    main memory and of the PIF is not known (U-5103, U-5166) and counts as
-//!    0.
+//!    \[1], *Memory map*), and the bus time of a cartridge read. The PIF
+//!    adds no wait here (U-5166).
+//! 6. A fill or write-back in RDRAM stalls the processor for 48 processor
+//!    clocks for an instruction line or 40 for a data line (`single-source
+//!    (ares)` \[24]). These are whole transfers, including the processor's
+//!    share of a miss. A dirty replacement pays for both transfers. Hits
+//!    make no bus request. Uncached RDRAM fetches, loads and stores add no
+//!    wait in this model, as in \[24]. The actual latencies, including
+//!    contention and the effect of the write buffer, remain U-5103.
 //!
 //! The span test registers of the display processor and the seven words after
 //! the signal processor's program counter read zero and ignore writes, and a
@@ -775,7 +781,16 @@ impl<C: CartridgeBus> Bus for ProcessorBus<'_, C> {
         }
     }
 
-    fn clocks(&mut self, _access: Access, _physical: u32) -> u32 {
-        self.clocks
+    fn clocks(&mut self, access: Access, physical: u32) -> u32 {
+        // Only main memory answers line requests (rule 6). Keep the device
+        // timing for a request that stopped the processor instead.
+        if decode(physical) != Region::Rdram {
+            return self.clocks;
+        }
+        match access {
+            Access::InstructionFill | Access::InstructionWriteBack => 48,
+            Access::DataFill | Access::DataWriteBack => 40,
+            Access::Fetch | Access::Read(_) | Access::Write(_) => 0,
+        }
     }
 }
