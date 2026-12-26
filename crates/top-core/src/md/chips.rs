@@ -2201,7 +2201,7 @@ impl Devices<3> for Chips {
     }
 
     fn local_decode(&self, _fixture_rom: bool) -> super::scheduler::LocalDecode {
-        self.slot.local_decode()
+        self.slot.local_decode(self.console.strict)
     }
 
     fn route(&self, route: Route, req: &CycleReq) -> Route {

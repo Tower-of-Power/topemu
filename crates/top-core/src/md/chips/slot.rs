@@ -80,13 +80,25 @@ impl SlotContents {
     }
 
     pub(in crate::md) fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
-        Some(self.cart.native()?.shared_rom())
+        // The native cartridge and the SVP take the same normalized image.
+        // The SVP drives complete words without cartridge mirroring.
+        let (rom, mask) = self.cart.native()?.shared_rom();
+        Some((rom, if self.svp.is_some() { u32::MAX } else { mask }))
     }
 
-    pub(in crate::md) fn local_decode(&self) -> LocalDecode {
+    pub(in crate::md) fn local_decode(&self, strict: bool) -> LocalDecode {
         let Some(cart) = self.cart.native() else {
             return LocalDecode::default();
         };
+        if self.svp.is_some() {
+            // Only the closed kernel can pair a local ROM read with a DSP
+            // reservation. Keep LocalDecode::route disabled on this board.
+            return LocalDecode {
+                svp_rom: !strict && !cart.rom_patched(),
+                rom_end: 0x20_0000,
+                ..LocalDecode::default()
+            };
+        }
         // This descriptor is cached across latch writes. Certify the stable
         // ROM on either side of the overlay; linear_rom itself can also
         // certify the closed overlay dynamically at each bus effect.
@@ -101,7 +113,8 @@ impl SlotContents {
         };
         LocalDecode {
             aperture: None,
-            enabled: self.svp.is_none(),
+            enabled: true,
+            svp_rom: false,
             rom_before: device.start,
             rom_after: device.end,
             rom_end: 0x40_0000,
