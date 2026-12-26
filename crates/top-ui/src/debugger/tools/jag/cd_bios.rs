@@ -2,7 +2,10 @@
 //! CD BIOS calls, newest first, with the drive traffic of the selected one.
 
 use egui::{Grid, ScrollArea, TextStyle, Ui};
-use top_host_api::{JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagCdBiosRow, JagCdBiosView};
+use top_host_api::{
+    JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagCdBiosRow, JagCdBiosView, JagCdPlayer,
+    JagCdTransport,
+};
 use top_i18n::t;
 
 use super::cd::{disc_sector_row, dsa_row};
@@ -15,6 +18,8 @@ pub(super) struct Viewer {
 
 impl Viewer {
     pub fn show(&mut self, ui: &mut Ui, view: &JagCdBiosView) {
+        player(ui, t!("debug-jag-player-live"), &view.live);
+        ui.separator();
         ui.weak(t!("debug-jag-bios-note"));
         super::omitted(ui, view.calls.omitted);
         let rows = &view.calls.entries;
@@ -38,6 +43,11 @@ impl Viewer {
         let selected = rows.iter().find(|row| Some(row.start) == self.selected);
         if let Some(row) = selected {
             ui.separator();
+            player(
+                ui,
+                t!("debug-jag-player-entry", call = row.call.name()),
+                &row.player,
+            );
             traffic(ui, view, row);
         }
     }
@@ -61,6 +71,69 @@ impl Viewer {
             JagCdBiosEnd::Returned { at, .. } => at.saturating_sub(row.start).to_string(),
         });
     }
+}
+
+fn player(ui: &mut Ui, heading: String, sample: &JagCdPlayer) {
+    let transport = t!(match sample.transport {
+        JagCdTransport::Reset => "debug-jag-bios-reset",
+        JagCdTransport::TrayOpen => "shell-pce-tray-open",
+        JagCdTransport::NoDisc => "shell-pce-no-disc",
+        JagCdTransport::SpinUp => "debug-jag-player-spin-up",
+        JagCdTransport::Stopped => "shell-pce-stopped",
+        JagCdTransport::Seeking => "debug-jag-player-seeking",
+        JagCdTransport::Playing => "shell-pce-playing",
+        JagCdTransport::Paused => "shell-pce-paused",
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(heading);
+        ui.label(transport);
+        ui.label(t!("debug-jag-player-volume", volume = sample.volume));
+        ui.label(t!(if sample.to_jerry {
+            "debug-jag-bios-jerry-on"
+        } else {
+            "debug-jag-bios-jerry-off"
+        }));
+    });
+    if let Some(q) = sample.position {
+        let msf = |frames: u32| {
+            format!(
+                "{:02}:{:02}:{:02}",
+                frames / 4500,
+                frames / 75 % 60,
+                frames % 75
+            )
+        };
+        let kind = t!(if q.data {
+            "debug-jag-bios-data"
+        } else {
+            "debug-jag-bios-audio"
+        });
+        ui.monospace(t!(
+            "debug-jag-player-position",
+            track = q.track,
+            index = q.index,
+            kind = kind,
+            relative = msf(q.relative),
+            absolute = msf(q.absolute),
+        ));
+    } else if matches!(
+        sample.transport,
+        JagCdTransport::Playing | JagCdTransport::Paused
+    ) {
+        ui.weak(t!("debug-jag-player-no-position"));
+    }
+    let pc = |pc: Option<u32>| pc.map_or_else(|| "—".into(), |pc| format!("${pc:06X}"));
+    ui.horizontal_wrapped(|ui| {
+        ui.monospace(format!(
+            "SBCNTRL ${:08X} · SUBDATA ${:04X}",
+            sample.sub_control, sample.sub_data
+        ));
+        ui.monospace(format!(
+            "DSP PC {} · GPU PC {}",
+            pc(sample.dsp_pc),
+            pc(sample.gpu_pc)
+        ));
+    });
 }
 
 /// The drive words and sectors recorded while the call ran.
@@ -195,6 +268,7 @@ mod tests {
             data,
             address: [0x4000, 0x8000],
             version: None,
+            player: JagCdPlayer::default(),
             end: JagCdBiosEnd::Running,
         }
     }

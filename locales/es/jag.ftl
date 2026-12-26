@@ -38,6 +38,21 @@ jaguar-state-requires-older-play = La ranura { $slot } requiere la versión ante
 
 ## CD BIOS call trace
 
+# Context: CD BIOS debugger heading for the current hardware used by the CD player and Virtual Light Machine.
+debug-jag-player-live = Reproductor de CD y VLM · hardware en vivo
+# Context: CD BIOS debugger heading for a snapshot taken when the named function began. $call is its name.
+debug-jag-player-entry = Hardware al entrar en { $call }
+# Context: The CD drive is starting the disc motor.
+debug-jag-player-spin-up = Acelerando
+# Context: The CD drive is moving to a requested position.
+debug-jag-player-seeking = Buscando posición
+# Context: CD drive volume. $volume is the raw level, from 0 to 255.
+debug-jag-player-volume = Volumen { $volume }/255
+# Context: Position from CD subchannel Q. $track and $index are numbers, $kind is audio or data, $relative and $absolute are times in minutes, seconds and frames.
+debug-jag-player-position = Q · Pista { $track } ({ $kind }) · Índice { $index } · Tiempo de pista { $relative } · Tiempo de disco { $absolute }
+# Context: No trustworthy position frame in the staged Q subchannel during playback or pause.
+debug-jag-player-no-position = Sin posición Q válida
+
 # Context: Title and menu item of the debugger panel that lists CD BIOS calls.
 debug-jag-bios = Llamadas al BIOS del CD
 # Context: CD BIOS calls panel, explanation above the list. $3000 is a memory address.

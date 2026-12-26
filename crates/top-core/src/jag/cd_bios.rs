@@ -192,10 +192,19 @@
 //! ### VLM and audio player
 //!
 //! The CD unit's own player and Virtual Light Machine are part of its boot ROM. No published document
-//! found describes a call interface or a state layout for them
-//! (U-3764). A debugger can show the hardware
-//! they drive (drive commands, sectors, CD audio frames, Jerry and the DSP), and nothing named after
-//! their internal variables.
+//! found describes a call interface or a state layout for them (U-3764).
+//!
+//! 1. The player uses the drive's Q subchannel for track and position. Butch
+//!    presents one byte at a time through `SUBDATA` when `SBCNTRL` is armed
+//!    (single-source, \[11\], U-2862). The trace distinguishes the raw latch
+//!    from the complete Q block of the sector already staged by the drive.
+//!    It reports a position only for a CRC-valid ADR 1 program frame with
+//!    legal BCD fields (official format, \[12\]).
+//! 2. At a table entry and at the current debugger cut, show the mechanism,
+//!    serial route and running DSP/GPU program counters. These observations
+//!    also work before the first call. They do not identify a VLM effect or
+//!    imply that the ROM is running. No extra sector fetch or MMIO read is
+//!    needed.
 //!
 //! ### What the trace records
 //!
@@ -282,12 +291,20 @@
 //! \[10\] Installed code of revisions 4.05 and 2.0, same commit as \[2\], disassembled: `jaguar/cdrom/cdbios45.tx`
 //! (`$3078`, `$3310`, `$3506`, `$3544`, `$35BE`–`$3740`, interrupt code from `$30EA` and `$3382`) and
 //! `jaguar/cdrom/cd_bios.20/CDBIOS20.TX` (`$3218`).
+//!
+//! \[11\] Butch, `crates/top-butch/src/lib.rs:374-387`, note 12 and its sources.
+//!
+//! \[12\] ECMA-130, clause 22, Q format and check code, as documented in
+//! `crates/top-disc/src/subchannel.rs:12-32`.
 
 use alloc::vec::Vec;
 
 use top_bus::observe::RegisterSample;
+use top_disc::subchannel::{QContent, SubQ, bcd_frames};
 
-use super::{JagMachine, debug::DebugEvent, machine::CPU};
+pub use super::drive::Transport;
+use super::{Jag, JagMachine, debug::DebugEvent, machine::CPU};
+use crate::System;
 
 const ADDRESS: u32 = 0x00ff_ffff;
 /// First entry of the jump table.
@@ -310,6 +327,61 @@ pub fn slot(pc: u32) -> Option<u8> {
         .filter(|&slot| slot < SLOTS)
 }
 
+/// Validated program position from the drive's current Q block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Position {
+    pub track: u8,
+    pub index: u8,
+    pub data: bool,
+    pub relative: u32,
+    pub absolute: u32,
+}
+
+fn position(bytes: [u8; 12]) -> Option<Position> {
+    let q = SubQ(bytes);
+    let QContent::Position {
+        track,
+        relative,
+        absolute,
+        ..
+    } = q.decode()
+    else {
+        return None;
+    };
+    // Excludes the lead-out ($AA). Track zero was decoded as a TOC entry.
+    if track >> 4 > 9 || track & 15 > 9 || bytes[6] != 0 || !q.is_valid() {
+        return None;
+    }
+    Some(Position {
+        track: (track >> 4) * 10 + (track & 15),
+        index: top_disc::q_position_index(&bytes)?,
+        data: q.control() & 4 != 0,
+        relative: bcd_frames(relative)?,
+        absolute: bcd_frames(absolute)?,
+    })
+}
+
+/// Hardware used by the CD player and VLM. No boot ROM addresses are assumed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Player {
+    pub transport: Transport,
+    pub volume: u8,
+    pub to_jerry: bool,
+    pub sub_control: u32,
+    pub sub_data: u16,
+    pub position: Option<Position>,
+    pub dsp_pc: Option<u32>,
+    pub gpu_pc: Option<u32>,
+}
+
+impl System<Jag> {
+    /// Sample the fitted unit even when the ROM bypasses the jump table.
+    #[must_use]
+    pub fn jag_debug_cd_player(&self) -> Option<Player> {
+        self.machine.sys.cd_player()
+    }
+}
+
 /// A 68000 instruction about to start at a table entry or at the return
 /// address of a call. Memory is `None` where a passive read has no answer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -325,6 +397,8 @@ pub struct Instruction {
     pub stack: Option<u32>,
     pub version: Option<u16>,
     pub err_flag: Option<u32>,
+    /// Slot and player hardware at entry. Absent for a plain return.
+    pub entry: Option<(u8, Player)>,
 }
 
 /// The program counters one debug pass wants, and the registers sampled at
@@ -352,6 +426,25 @@ impl Watch {
 }
 
 impl JagMachine {
+    fn cd_player(&self) -> Option<Player> {
+        let cd = self.board.cd.as_ref()?;
+        let held = cd.chip.mechanism_reset();
+        let (transport, volume, q) = cd.drive.state.debug_playback(held);
+        let (sub_control, sub_data) = cd.chip.subcode_view();
+        let dsp = &self.board.jerry.dsp;
+        let gpu = &self.board.gpu;
+        Some(Player {
+            transport,
+            volume,
+            to_jerry: cd.chip.route_serial() && !held,
+            sub_control,
+            sub_data,
+            position: q.and_then(position),
+            dsp_pc: dsp.running().then(|| dsp.pc()),
+            gpu_pc: gpu.running().then(|| gpu.pc()),
+        })
+    }
+
     /// Complete the sampled instruction start with passive memory reads.
     /// The CPU cannot have written since: its next transfer needs a grant.
     pub(super) fn observe_cd_bios(&self, watch: &mut Watch) -> Option<DebugEvent> {
@@ -374,8 +467,9 @@ impl JagMachine {
             })
         };
         let stack = read(sp, 4);
-        if let Some(target) = stack.map(|target| target & ADDRESS)
-            && slot(pc).is_some()
+        let entry = slot(pc).and_then(|slot| self.cd_player().map(|player| (slot, player)));
+        if entry.is_some()
+            && let Some(target) = stack.map(|target| target & ADDRESS)
             && !watch.returns.contains(&target)
         {
             watch.returns.push(target);
@@ -388,19 +482,120 @@ impl JagMachine {
             stack,
             version: read(VERSION, 2).and_then(|word| u16::try_from(word).ok()),
             err_flag: read(ERR_FLAG, 4),
+            entry,
         }))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::sync::Arc;
     use core::num::NonZeroU64;
 
     use top_time::Time;
 
-    use super::super::{Firmware, Jag, debug::Debugger};
+    use super::super::{Firmware, debug::Debugger};
     use super::*;
-    use crate::System;
+    use crate::{CdMedia, CdSector, CdTrack};
+
+    #[test]
+    fn player_position_requires_a_valid_program_q_block() {
+        let content = [0x41, 0x12, 0x03, 0, 0x15, 0x74, 0, 1, 0x20, 0x35];
+        let mut bytes = SubQ::sealed(content).0;
+        assert_eq!(
+            position(bytes),
+            Some(Position {
+                track: 12,
+                index: 3,
+                data: true,
+                relative: 15 * 75 + 74,
+                absolute: 80 * 75 + 35,
+            })
+        );
+        bytes[11] ^= 1;
+        assert_eq!(position(bytes), None);
+        for (index, value) in [
+            (0, 0x42), // Not ADR 1.
+            (1, 0),    // TOC.
+            (1, 0xaa), // Lead-out.
+            (1, 0x1a),
+            (2, 0xb0),
+            (3, 0x0a),
+            (4, 0x60),
+            (6, 1),
+            (9, 0x75),
+        ] {
+            let mut invalid = content;
+            invalid[index] = value;
+            assert_eq!(position(SubQ::sealed(invalid).0), None);
+        }
+    }
+
+    #[test]
+    fn player_observes_staged_audio_and_the_independent_butch_latch() {
+        let track = CdTrack {
+            start: 0,
+            index_one: 150,
+            data: false,
+        };
+        let mut sectors = alloc::vec![CdSector { raw: [0; 2352], subcode: [0; 96] }; 151];
+        SubQ::sealed([1, 1, 1, 0, 0, 0, 0, 0, 2, 0]).pack(&mut sectors[150].subcode);
+        let disc = CdMedia::new(alloc::vec![track].into_boxed_slice(), 151)
+            .unwrap()
+            .with_sectors(sectors.into_boxed_slice())
+            .unwrap();
+        let mut sys = System::<Jag>::jag_power_on_with_discs(
+            Firmware::synthetic_cd(&[], &[]),
+            None,
+            Arc::from([disc]),
+            0,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let period = sys.jag_timebase().sector_period(false);
+        let player = |sys: &System<Jag>| sys.jag_debug_cd_player().unwrap();
+        assert_eq!(player(&sys).transport, Transport::SpinUp);
+        let board = &mut sys.machine.sys.board;
+        assert!(board.gpu.write_local(0xf0_2110, 0xf0_3000));
+        assert!(board.gpu.write_local(0xf0_2114, 1));
+        assert!(board.jerry.dsp.write_local(0xf1_a110, 0xf1_b000));
+        assert!(board.jerry.dsp.write_local(0xf1_a114, 1));
+        let cd = board.cd.as_mut().unwrap();
+        let turn = cd.drive.turn();
+        cd.chip.write(0x10, 7, u32::MAX, 0, turn);
+        cd.chip.write(0x14, 0xf2, u32::MAX, 0, turn);
+        cd.drive.sample(period, &mut cd.chip, false, &mut ());
+        cd.drive.command(0x0101, period, &mut cd.chip);
+        assert_eq!(player(&sys).transport, Transport::Seeking);
+        let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+        cd.drive.sample(2 * period, &mut cd.chip, false, &mut ());
+        let first = cd.drive.deadline(2 * period, false).unwrap();
+        assert_eq!(player(&sys).position, None);
+        let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+        cd.drive.sample(first, &mut cd.chip, false, &mut ());
+        let before = (cd.drive.state, cd.chip);
+        let playing = player(&sys);
+        assert_eq!(playing.transport, Transport::Playing);
+        assert_eq!(playing.dsp_pc, Some(0xf1_b000));
+        assert_eq!(playing.gpu_pc, Some(0xf0_3000));
+        assert!(playing.to_jerry);
+        assert_eq!((playing.sub_control, playing.sub_data), (0xf2, 0x0110));
+        let q = playing.position.unwrap();
+        assert_eq!((q.track, q.index, q.data, q.absolute), (1, 1, false, 150));
+        let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+        assert_eq!((cd.drive.state, cd.chip), before);
+        cd.drive.command(0x0400, first, &mut cd.chip);
+        assert_eq!(player(&sys).transport, Transport::Paused);
+        assert_eq!(player(&sys).position, Some(q));
+        let cd = sys.machine.sys.board.cd.as_mut().unwrap();
+        cd.drive.command(0x0200, first, &mut cd.chip);
+        let stopped = player(&sys);
+        assert_eq!(stopped.transport, Transport::Stopped);
+        assert_eq!(stopped.position, None);
+        assert_eq!(stopped.sub_data, playing.sub_data);
+        assert!(sys.jag_set_cd_tray(true, Some(0)));
+        assert_eq!(player(&sys).transport, Transport::TrayOpen);
+    }
 
     #[test]
     fn only_the_nineteen_entries_are_slots() {
@@ -454,6 +649,10 @@ mod tests {
         assert!(run(Firmware::synthetic(&console)).is_empty());
 
         let calls = run(Firmware::synthetic_cd(&console, &[]));
+        assert_eq!(calls.len(), 2);
+        let (slot, player) = calls[0].entry.unwrap();
+        assert_eq!((slot, player.transport), (1, Transport::NoDisc));
+        assert!(calls[1].entry.is_none());
         assert_eq!(calls[0].pc, 0x3006);
         assert_eq!(calls[0].sp, 0x1f_fffc);
         assert_eq!(calls[0].stack, Some(0xe0_0016));
