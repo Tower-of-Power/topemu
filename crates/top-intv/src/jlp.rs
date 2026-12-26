@@ -67,8 +67,9 @@
 //!    and `$9F8F` unchanged (U-4315); signed `-32768 / -1` produces `$8000`
 //!    with remainder `0`.
 //! 2. **Reflected CRC-16 (`$AD52`)** (consensus \[1]\[2]). Writing a 16-bit
-//!    word `w` to `$9FFC` XORs `w` into the accumulator and performs 16 right
-//!    shifts, conditionally XORing `$AD52` whenever the shifted-out bit is 1.
+//!    word `w` to `$9FFC` applies exclusive-OR with `w` into the accumulator
+//!    and performs 16 right shifts, conditionally applying exclusive-OR with
+//!    `$AD52` whenever the shifted-out bit is 1.
 //! 3. **Deterministic PRNG** (project determinism policy; U-4315). Real JLP
 //!    hardware mixes PIC24H oscillator/bus timing entropy into `$9FFE` and
 //!    scrambles it with CRC on every read. TopEmu replaces wall-clock entropy
@@ -82,13 +83,13 @@
 //!    flash, `$8023` reports `0` and `$8024` reports `sectors * 8 - 1`. Erased
 //!    flash words are `$FFFF`. `$802F` (`$BEEF`) erases the entire 8-row
 //!    sector containing `flash_row` (`flash_row & !7`). `$802D` (`$C0DE`)
-//!    programs 96 words from JLP RAM by bitwise-ANDing with flash
+//!    programs 96 words from JLP RAM by bitwise AND with flash
 //!    (`flash &= ram`, matching NOR/PIC flash physics; U-4315). While a flash
 //!    command runs on real hardware, polling `$802D`–`$802F` sees `$FFFF`
-//!    (floating bus, `-1` for IntyBASIC's `ADD@ R1, PC` wait loop) and reads
-//!    `$0000` once ready; here commands complete synchronously so `$802D`–`$802F`
-//!    and `$8000` read `$0000` immediately. Operations with out-of-range rows
-//!    or RAM ranges extending past `$9F7F` are ignored.
+//!    (floating bus, `-1` for the `IntyBASIC` `ADD@ R1, PC` wait loop) and
+//!    reads `$0000` once ready; here commands complete synchronously so
+//!    `$802D`–`$802F` and `$8000` read `$0000` immediately. Operations with
+//!    out-of-range rows or RAM ranges extending past `$9F7F` are ignored.
 //! 5. **Enable/disable window** (consensus \[1]\[2]). In switchable modes
 //!    (`SwitchableOff`, `SwitchableOn`), `$8033` (`$4A5A`) and `$8034`
 //!    (`$6A7A`) remain decoded even while JLP RAM and accelerators are
@@ -109,9 +110,9 @@
 //!   flash row/sector geometry and magic triggers (`$C0DE`, `$DEC0`, `$BEEF`),
 //!   multiply/divide registers, CRC-16 polynomial `$AD52`, RNG register
 //!   `$9FFE`, enable/disable registers (`$8033`/`$8034`).
-//! - \[2] Joseph Zbiciak, jzIntv and SDK-1600 documentation (`doc/jlp/` and
+//! - \[2] Joseph Zbiciak, `jzIntv` and SDK-1600 documentation (`doc/jlp/` and
 //!   `.cfg` `[vars]` `jlp`, `jlp_accel`, `jlp_flash`).
-//! - \[3] Oscar Toledo G., IntyBASIC documentation (`--jlp`, `FLASH.FIRST`,
+//! - \[3] Oscar Toledo G., `IntyBASIC` documentation (`--jlp`, `FLASH.FIRST`,
 //!   `FLASH.LAST`, `FLASH READ`/`WRITE`/`ERASE`).
 //! - \[4] `TopEmu`, `docs/research/intv/hardware.md` §6.1 and `plan.md` D8/I1.
 //!
