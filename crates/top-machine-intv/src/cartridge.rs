@@ -379,11 +379,14 @@ impl Cartridge {
                 }
                 return;
             }
-            if let Some(op) = jlp.write(config, address, data) {
+            let op = jlp.write(config, address, data);
+            // Active accelerator writes do not fall through to underlying RAM.
+            let active_accel =
+                jlp.ram_enabled && (jlp::ACCEL_START..=jlp::ACCEL_END).contains(&address);
+            if let Some(op) = op {
                 self.execute_flash(op);
             }
-            // Active accelerator writes do not fall through to underlying RAM.
-            if jlp.ram_enabled && (jlp::ACCEL_START..=jlp::ACCEL_END).contains(&address) {
+            if active_accel {
                 return;
             }
         }
