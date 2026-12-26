@@ -223,8 +223,9 @@ impl Console {
                 profile: FillProfile::Zeros,
             },
         };
-        let mut session = MartySession::boot(launch, NonZeroU64::MIN, SaveSet::new())
-            .map_err(|error| io::Error::other(format!("Marty power-on: {error:?}")))?;
+        let mut session =
+            MartySession::boot(launch, origin.source, NonZeroU64::MIN, SaveSet::new())
+                .map_err(|error| io::Error::other(format!("Marty power-on: {error:?}")))?;
         for (id, detached) in [(SETTINGS, settings.detached), (BACKUP, backup.detached)] {
             if let Some(why) = detached {
                 session.saves().detach(id, why);

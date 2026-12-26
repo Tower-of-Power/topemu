@@ -51,7 +51,7 @@ fn boot_program(program: &[u8], floppy: Option<u8>) -> MartySession {
             profile: FillProfile::Zeros,
         },
     };
-    MartySession::boot(launch, NonZeroU64::MIN, SaveSet::new()).unwrap()
+    MartySession::boot(launch, ClockSource::Host, NonZeroU64::MIN, SaveSet::new()).unwrap()
 }
 
 #[derive(Default)]
@@ -277,6 +277,25 @@ fn marty_a_guest_date_write_alone_marks_settings_due_but_ticking_does_not() {
     run(&mut session, ExecutionPhase::Retained);
     assert_eq!(session.confirmed_clock().revision, clock.revision + 1);
     assert!(session.saves().offer(SETTINGS).is_some());
+}
+
+#[test]
+fn marty_loading_an_older_date_preserves_a_pending_clock_only_write() {
+    let mut session = boot_program(&write_date(), None);
+    let before = session.save_bytes(StateContext::File).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    let written = session.confirmed_clock();
+    assert_eq!(written.chip.digits[12], 9);
+    session.load_bytes(StateContext::File, &before).unwrap();
+    assert_ne!(session.system().machine().clock().kept(), written.chip);
+    assert_eq!(
+        session.saves().detached(SETTINGS),
+        Some(DetachReason::Loaded)
+    );
+    assert_eq!(session.saves().detached(BACKUP), None);
+    let offer = session.saves().offer(SETTINGS).unwrap();
+    assert_eq!(&*offer.image, session.saves().image(SETTINGS).unwrap());
+    assert_eq!(session.confirmed_clock(), written);
 }
 
 #[test]

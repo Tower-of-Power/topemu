@@ -66,7 +66,7 @@ impl MartySession {
         let writes = self.system.machine().clock().date_writes();
         let changed = self.date_writes != Some(writes);
         self.date_writes = Some(writes);
-        if changed {
+        if changed && self.persist_clock {
             self.saves.touch(SETTINGS);
         }
         clock.cut.edge = self.clock_offset.saturating_add(clock.cut.edge);
@@ -87,16 +87,24 @@ impl MartySession {
         self.date_writes = Some(writes);
         self.clock_offset = 0;
         let attached = self.saves.detached(SETTINGS).is_none();
-        let memory = self.system.machine().memory().battery_backed();
-        for (id, block) in [SETTINGS, BACKUP].into_iter().zip(memory) {
-            self.saves.restored(id, block.bytes(), Lineage::Foreign);
-        }
+        let clock = ConfirmedClock::at(&self.system);
+        let [settings, backup] = self.system.machine().memory().battery_backed();
+        // A guest may have set only the date. Even when the RAM is identical,
+        // an outstanding write must keep the clock from before the load.
+        self.saves.restored_with_clock(
+            SETTINGS,
+            settings.bytes(),
+            Lineage::Foreign,
+            self.persist_clock && clock.chip != self.clock.chip,
+        );
+        self.saves
+            .restored(BACKUP, backup.bytes(), Lineage::Foreign);
         if attached && self.saves.detached(SETTINGS).is_some() {
             self.detached_clock = Some(self.clock);
         }
         self.clock = ConfirmedClock {
             revision: self.clock.revision.wrapping_add(1),
-            ..ConfirmedClock::at(&self.system)
+            ..clock
         };
     }
 }

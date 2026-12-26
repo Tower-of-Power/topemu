@@ -18,7 +18,7 @@ use top_host_api::{
     HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
     OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
     RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    StateToken, StopReason, Time, VideoOut, clock::ClockSource,
 };
 use top_state::file::{self, Directory};
 use top_time::MartyTimebase as Grid;
@@ -79,6 +79,7 @@ pub struct MartySession {
     devices: Vec<PortDevice>,
     saves: SaveSet,
     clock: ConfirmedClock,
+    persist_clock: bool,
     /// Elapsed clock ticks in earlier power cycles of this session.
     clock_offset: u64,
     /// None after stepping back across a date write.
@@ -89,11 +90,13 @@ pub struct MartySession {
 
 impl MartySession {
     /// Switch on with the battery images of this launch and an empty save set.
+    /// A fixed date leaves the console's saved clock alone.
     ///
     /// # Errors
     /// Returns the kernel's error for a state layout it cannot represent.
     pub fn boot(
         launch: Launch,
+        source: ClockSource,
         instance: NonZeroU64,
         mut saves: SaveSet,
     ) -> Result<Self, StateError> {
@@ -106,6 +109,7 @@ impl MartySession {
             recovery: Box::new(system.slot()),
             picture: Picture::new(),
             clock: ConfirmedClock::at(&system),
+            persist_clock: source != ClockSource::Fixed,
             clock_offset: 0,
             date_writes: Some(system.machine().clock().date_writes()),
             detached_clock: None,

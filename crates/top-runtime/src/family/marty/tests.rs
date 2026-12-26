@@ -86,6 +86,36 @@ fn marty_files_share_ram_between_launches_and_advance_a_kept_clock_once() {
 }
 
 #[test]
+fn marty_a_foreign_clock_detaches_only_writable_settings_and_preserves_the_file() {
+    use top_host_api::StateContext;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let state = start(dir, host(NOW + 37), 1)
+        .session
+        .save_bytes(StateContext::File)
+        .unwrap();
+    commit(start(dir, host(NOW), 1));
+    let rtc = dir.join(names(SETTINGS).unwrap().clock.unwrap());
+    let saved = fs::read(&rtc).unwrap();
+    for (choice, detached) in [
+        (host(NOW), Some(DetachReason::Loaded)),
+        (ClockChoice::Fixed(CivilTime::Y2000), None),
+    ] {
+        let mut console = start(dir, choice, 1);
+        console
+            .session
+            .load_bytes(StateContext::File, &state)
+            .unwrap();
+        assert_eq!(console.session.system().machine().clock().time().second, 37);
+        assert_eq!(console.session.saves().detached(SETTINGS), detached);
+        assert_eq!(console.session.saves().detached(BACKUP), None);
+        commit(console);
+        assert_eq!(fs::read(&rtc).unwrap(), saved);
+    }
+}
+
+#[test]
 fn marty_invalid_clock_and_short_backup_are_left_untouched() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
