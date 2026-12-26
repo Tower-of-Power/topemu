@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MCU §§10–11, 19. Disconnected ports have local TX timing but no peer
 //! edges, received bytes or loopback. Provisionally CTS0 is high (U-1320).
-use super::{Interrupts, Pod, Source};
+use super::{Interrupts, Link, Pod, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(super) struct Serial {
@@ -14,7 +14,7 @@ pub(super) struct Serial {
     #[id(4)]
     queued: bool,
     // Time to the next TX request, then the end of the UART stop bit.
-    // Units are scheduler ticks or T2 matches. No payload leaves the board.
+    // Units are scheduler ticks or T2 matches. The live peer holds payloads.
     #[id(5)]
     remaining: u32,
     #[id(6)]
@@ -66,23 +66,25 @@ impl Serial {
             _ => {}
         }
     }
-    pub fn write(&mut self, addr: u8, value: u8) {
+    pub fn write(&mut self, addr: u8, value: u8, mut link: Option<&mut Link>) {
+        if addr == 0x50
+            && let Some(peer) = &mut link
+        {
+            peer.wire.holding = Some(value);
+        }
         match addr & 3 {
             0 => self.queued = true,
             1 => self.control = (self.control & 0x9c) | (value & 0x63),
             2 => self.mode = if addr == 0x52 { value } else { value & !0x40 },
             _ => self.baud = value & 63,
         }
-        self.start();
+        self.start(link);
     }
-    fn start(&mut self) {
-        if !self.queued || self.remaining != 0 || self.mode & 0x40 != 0 {
-            return;
-        }
+    fn clock(self) -> Option<(u8, u32)> {
         let format = (self.mode >> 2) & 3;
         let sync = format == 0;
         if sync && self.control & 1 != 0 {
-            return;
+            return None;
         }
         let source = if sync { 1 } else { self.mode & 3 };
         let period = match source {
@@ -90,15 +92,37 @@ impl Serial {
             1 => {
                 let divisor = match self.baud & 15 {
                     0 => 16,
-                    1 => return, // reserved
+                    1 => return None, // reserved
                     n => u32::from(n),
                 };
                 let divider = 4 << (2 * (self.baud >> 4));
                 2 * divider * divisor * if sync { 2 } else { 16 }
             }
             2 => 64,
-            _ => return,
+            _ => return None,
         };
+        Some((source, period))
+    }
+    pub(super) fn start(&mut self, link: Option<&mut Link>) {
+        if !self.queued
+            || self.remaining != 0
+            || (self.mode & 0x40 != 0 && link.as_ref().is_none_or(|peer| peer.inputs.cts_high))
+        {
+            return;
+        }
+        let Some((source, period)) = self.clock() else {
+            return;
+        };
+        let format = (self.mode >> 2) & 3;
+        let sync = format == 0;
+        if let Some(peer) = link {
+            let byte = peer.wire.holding.take();
+            peer.wire.shifting = if format == 1 {
+                byte.map(|b| b & 0x7f)
+            } else {
+                byte
+            };
+        }
         self.queued = false;
         self.timer = source == 0;
         self.generator = source == 1;
@@ -125,9 +149,9 @@ impl Serial {
         delta: u64,
         prescaler: bool,
         t2: bool,
-    ) {
+    ) -> bool {
         if self.remaining == 0 || self.generator && !prescaler {
-            return;
+            return false;
         }
         self.remaining -= if self.timer {
             u32::from(t2)
@@ -135,7 +159,7 @@ impl Serial {
             u32::try_from(delta).expect("serial deadline")
         };
         if self.remaining != 0 {
-            return;
+            return false;
         }
         // Synchronous completion has no stop bit. A UART requests TX at
         // the start of its stop bit and can then buffer the next frame.
@@ -143,7 +167,7 @@ impl Serial {
             irq.request(tx);
             self.remaining = tail;
         }
-        self.start();
+        self.remaining == 0
     }
 }
 
@@ -157,6 +181,83 @@ impl Serial {
             queued: self.queued,
             remaining: self.remaining,
             stop: self.stop,
+        }
+    }
+}
+
+/// A clean 8N1 frame clocked like the selected UART source. Count to
+/// the stop sample, then the remaining half bit before another start.
+#[derive(Clone, Copy)]
+pub(in crate::ngp) struct Receive {
+    byte: u8,
+    source: u8,
+    remaining: u32,
+    tail: u32,
+}
+
+impl Receive {
+    pub(super) fn next(self, running: bool) -> u64 {
+        if self.source == 0 || self.source == 1 && !running {
+            u64::MAX
+        } else {
+            u64::from(self.remaining)
+        }
+    }
+}
+
+impl Serial {
+    pub(super) fn begin_receive(self, link: &mut Link) {
+        if link.wire.receiving.is_some() || self.mode & 0x2c != 0x28 || self.control & 0x20 != 0 {
+            return;
+        }
+        if let Some((source, period)) = self.clock()
+            && let Some(byte) = link.take_byte()
+        {
+            link.wire.receiving = Some(Receive {
+                byte,
+                source,
+                remaining: 9 * period + period / 2,
+                tail: period / 2,
+            });
+        }
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        link: &mut Link,
+        irq: &mut Interrupts,
+        delta: u64,
+        running: bool,
+        t2: bool,
+    ) {
+        let wire = &mut link.wire;
+        let Some(rx) = &mut wire.receiving else {
+            return;
+        };
+        if rx.source == 1 && !running {
+            return;
+        }
+        rx.remaining -= if rx.source == 0 {
+            u32::from(t2)
+        } else {
+            u32::try_from(delta).expect("receive deadline")
+        };
+        if rx.remaining != 0 {
+            return;
+        }
+        if rx.tail == 0 {
+            wire.receiving = None;
+            return;
+        }
+        rx.remaining = core::mem::take(&mut rx.tail);
+        if self.mode & 0x20 != 0 {
+            if wire.unread {
+                self.control |= 0x10;
+            } else {
+                wire.buffer = rx.byte;
+                wire.unread = true;
+            }
+            irq.request(Source::Rx0);
         }
     }
 }

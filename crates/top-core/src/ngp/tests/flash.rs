@@ -429,9 +429,7 @@ fn a_missing_second_select_reads_zero_and_ignores_every_write() {
         });
     });
     let m = s.machine();
-    let data = m
-        .board
-        .sample_main(&m.config, &m.memory, &m.mcu, &m.rtc, &m.flash, 0);
+    let data = m.board.sample_main(m, 0);
     // Low byte is the acknowledge, the high byte is already the array.
     assert_eq!(data.value, 0x4cff);
 }
