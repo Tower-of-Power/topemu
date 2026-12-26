@@ -151,7 +151,7 @@ impl LynxLinkSession {
         }
         let report = self
             .execution()
-            .filter(|r| r.valid())
+            .filter(top_host_api::ExecutionReport::valid)
             .ok_or(StateError::Refused)?;
         Ok(LynxPeerIdentity {
             execution: report.identity,

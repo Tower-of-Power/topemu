@@ -1932,17 +1932,9 @@ mod tests {
     }
 
     #[test]
-    fn gate_p_conformance_x32cd() {
-        use crate::IntegrityClaim;
-        use top_host_api::{DebugError, StateSink, StateToken};
-
-        struct Bytes(Vec<u8>);
-        impl StateSink for Bytes {
-            fn write(&mut self, data: &[u8]) -> Result<(), HostStateError> {
-                self.0.extend_from_slice(data);
-                Ok(())
-            }
-        }
+    fn legacy_x32cd_play_refuses_claims_without_changing_state() {
+        use crate::{IntegrityClaim, state::Buffer};
+        use top_host_api::DebugError;
 
         for claim in [
             IntegrityClaim::Hardcore,
@@ -1950,7 +1942,7 @@ mod tests {
             IntegrityClaim::Verify,
         ] {
             let mut play = session();
-            let mut before = Bytes(Vec::new());
+            let mut before = Buffer(Vec::new());
             play.save_state(StateContext::File, &mut before).unwrap();
             assert_eq!(
                 play.enter_integrity_claim(claim),
@@ -1960,16 +1952,28 @@ mod tests {
             );
             assert_eq!(play.active_integrity_claim(), None);
             assert!(!play.integrity_mode());
-            let mut after = Bytes(Vec::new());
+            let mut after = Buffer(Vec::new());
             play.save_state(StateContext::File, &mut after).unwrap();
             assert_eq!(before.0, after.0);
+        }
+    }
 
+    #[test]
+    fn gate_p_conformance_x32cd() {
+        use crate::{IntegrityClaim, state::Buffer};
+        use top_host_api::DebugError;
+
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
             let mut s = exact(&[0x60, 0xfe]);
             s.enter_integrity_claim(claim).unwrap();
             assert_eq!(s.active_integrity_claim(), Some(claim));
             assert!(s.integrity_mode());
             assert!(s.layers().is_none());
-            let mut saved = Bytes(Vec::new());
+            let mut saved = Buffer(Vec::new());
             assert_eq!(
                 s.save_state(StateContext::File, &mut saved),
                 Ok(StateToken::Unmanaged)
