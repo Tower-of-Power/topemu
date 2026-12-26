@@ -1827,12 +1827,13 @@ fn sc3000_mixed_controls_page_shows_pads_keyboard_character_layout_and_legacy_bi
     open_system_controls(&mut app, System::Sc3000);
 
     let page = app.controls_page();
-    assert_eq!(page.ports.len(), 3);
-    assert_eq!(page.ports[2].title, "Keyboard");
-    assert!(page.ports[2].rows.is_empty());
+    assert_eq!(page.ports.len(), 4);
+    assert_eq!(page.ports[2].title, "Console");
+    assert_eq!(page.ports[3].title, "Keyboard");
+    assert!(page.ports[3].rows.is_empty());
     assert_eq!(page.keys.len(), 1);
     let kbd = &page.keys[0];
-    assert_eq!(kbd.port, 2);
+    assert_eq!(kbd.port, 3);
     assert_eq!(kbd.rows.len(), 63);
     assert_eq!(kbd.typing_start, Some(false));
     assert_eq!(
@@ -1854,7 +1855,7 @@ fn sc3000_mixed_controls_page_shows_pads_keyboard_character_layout_and_legacy_bi
 
     // Switching to Character layout persists `input.sc-keyboard.console.layout`.
     app.binding_edit(BindingEdit::SetKeyLayout {
-        port: 2,
+        port: 3,
         layout: top_ui::settings::KeyLayoutChoice::Character,
     });
     assert_eq!(
@@ -1864,7 +1865,7 @@ fn sc3000_mixed_controls_page_shows_pads_keyboard_character_layout_and_legacy_bi
 
     // Capturing writes `input.sc-keyboard.console.s`; Reset clears both new and legacy keys.
     let target = BindingTarget {
-        port: 2,
+        port: 3,
         row: kbd.row_offset + s_idx,
     };
     app.capture(target, Control::Key(0x1a));
@@ -1874,7 +1875,7 @@ fn sc3000_mixed_controls_page_shows_pads_keyboard_character_layout_and_legacy_bi
             .options
             .contains_key("input.sc-keyboard.console.s")
     );
-    app.binding_edit(BindingEdit::Reset(2));
+    app.binding_edit(BindingEdit::Reset(3));
     assert!(
         !app.config
             .settings
