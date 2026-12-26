@@ -185,6 +185,9 @@ fn general_preload_toggle_persists_for_the_next_launch() {
         pass(&mut app, Vec::new());
         let tree = pass(&mut app, Vec::new()).0.accessibility.unwrap();
         pass(&mut app, sms_ui_click(&tree, name));
+        // A layout pass only queues edits. Dispatch them as the desktop does.
+        let edits = app.settings_window.take_edits();
+        app.settings_edits(edits);
     }
     assert!(app.config.settings.preload_game_in_ram);
     let saved = ConfigFile::open(config.join("config.toml")).unwrap();
