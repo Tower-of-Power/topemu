@@ -84,7 +84,8 @@ fn line_continuations_and_paired_rectangle_reads() {
 #[test]
 fn fills_and_copies_use_their_own_size_rules() {
     let mut chip = Chip::new();
-    chip.timed(&[0x0200_0000, 0, 2 << 16 | 17], 24 + 13);
+    // A 17-pixel fill rounds up to 32 pixels on each of two rows.
+    chip.timed(&[0x0200_0000, 0, 0x0002_0011], 24 + 13);
     chip.timed(&[0x8000_0000, 0, 0, 1 << 16], 1 + 1024);
     chip.gpu.write_port1(0x0800_0024);
     chip.gpu.write_port1(0x0500_0400);

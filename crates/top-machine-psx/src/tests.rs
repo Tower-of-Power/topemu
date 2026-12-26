@@ -307,11 +307,15 @@ fn a_command_list_fills_the_picture() {
     assert_eq!(ram_word(&machine, 0x100) & 8, 8);
 }
 
+const QUAD_WIDTH: u32 = 640;
+const QUAD_HEIGHT: u32 = 480;
+
 /// First node draws a 640 by 480 quad and optionally more commands. The
 /// CPU can write the second node while the GPU is busy with the first.
 pub(crate) fn screen_list(tail: &[u32], link: u32) -> Program {
     let mut program = Program::start();
-    let quad = [0x2800_00ff, 0, 640, 480 << 16, 480 << 16 | 640];
+    let bottom = QUAD_HEIGHT << 16;
+    let quad = [0x2800_00ff, 0, QUAD_WIDTH, bottom, bottom | QUAD_WIDTH];
     let words = u32::try_from(quad.len() + tail.len()).unwrap();
     program.store(0x8000_2000, words << 24 | link);
     for (address, word) in (0x8000_2004..)
@@ -320,7 +324,8 @@ pub(crate) fn screen_list(tail: &[u32], link: u32) -> Program {
     {
         program.store(address, word);
     }
-    program.store(0x1f80_1810, 0xe400_0000 | 479 << 10 | 639);
+    let corner = (QUAD_HEIGHT - 1) << 10 | (QUAD_WIDTH - 1);
+    program.store(0x1f80_1810, 0xe400_0000 | corner);
     program.store(0x1f80_1814, 0x0400_0002);
     program.store(0x1f80_10f0, 0x0000_0800);
     program.store(0x1f80_10a0, 0x0000_2000);
@@ -330,7 +335,7 @@ pub(crate) fn screen_list(tail: &[u32], link: u32) -> Program {
 
 /// Single-source (Mednafen), GPU note 26. The timing starts on the last
 /// vertex word, after the list header and all five word transfers.
-const QUAD_CLOCKS: u32 = 65 + 640 * 480 / 2;
+const QUAD_CLOCKS: u32 = 65 + QUAD_WIDTH * QUAD_HEIGHT / 2;
 
 #[test]
 fn a_list_waits_for_drawing_before_fetching_a_rewritten_link() {
