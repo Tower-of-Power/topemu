@@ -729,7 +729,10 @@ mod tests {
         let default = folders.default_cores();
         let legacy = dir.path().join("Cores");
         let extra = dir.path().join("extra");
-        assert_eq!(catalog_dirs(&folders, &config), [default.clone()]);
+        assert_eq!(
+            catalog_dirs(&folders, &config),
+            std::slice::from_ref(&default)
+        );
 
         fs::create_dir(&legacy).unwrap();
         assert!(has_existing_catalog_dir(&folders, &config));

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Hosted libraries use the desktop catalog and the MCP session's save root.
 
-use std::{io, path::Path};
+use std::path::Path;
 
 use top_content::Source;
 use top_libretro_host::HostedMemoryView;
@@ -14,17 +14,13 @@ use crate::{
     launch::libretro::{CoreLookup, desktop_config, stage_with_catalog},
 };
 
-fn failed(error: io::Error) -> ToolError {
-    ToolError(error.to_string())
-}
-
 impl Host {
     fn catalog(&self) -> Result<(Config, CoreLookup)> {
-        let folders = folders::headless_folders().map_err(failed)?;
+        let folders = folders::headless_folders()?;
         let config = if self.explicit_config {
             self.config.clone()
         } else {
-            desktop_config(&folders).map_err(failed)?
+            desktop_config(&folders)?
         };
         let lookup = CoreLookup::scan(&folders, &config);
         Ok((config, lookup))
@@ -51,7 +47,7 @@ impl Host {
         request: &LoadRequest,
     ) -> Result<Box<dyn Machine>> {
         let (mut config, lookup) = self.catalog()?;
-        let path = lookup.resolve(core).map_err(failed)?;
+        let path = lookup.resolve(core)?;
         if !request.path.is_file() {
             return Err(ToolError(format!(
                 "There is no game at {}.",
@@ -63,7 +59,7 @@ impl Host {
             crate::bios::FOLDER,
             Some(&self.bios_folder(request)?.to_string_lossy()),
         );
-        let (folders, scratch) = session_folders(request).map_err(failed)?;
+        let (folders, scratch) = session_folders(request)?;
         let staged = stage_with_catalog(
             &config,
             &folders,
@@ -87,8 +83,7 @@ impl Session {
             .runtime
             .inspect_hosted_memory(move |view| {
                 read(view.ok_or_else(|| ToolError::new("No hosted memory is available."))?)
-            })
-            .map_err(failed)?
+            })?
             .recv_timeout(TIMEOUT)
             .map_err(|error| ToolError(format!("Could not inspect hosted memory: {error}")))?
     }

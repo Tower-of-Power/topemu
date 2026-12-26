@@ -315,7 +315,6 @@ fn format_refusal(refusal: launch::Refusal) -> ToolError {
 
 impl Opener for Host {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
-        let failed = |error: io::Error| ToolError(error.to_string());
         let asked = request.system.as_deref().map(system).transpose();
         if matches!(asked, Ok(Some(Some(System::A8)))) {
             return self.open_a8(request);
@@ -334,7 +333,7 @@ impl Opener for Host {
         if request.a8.is_some() {
             return Err(ToolError::new(top_i18n::t!("a8-mcp-options")));
         }
-        let (folders, scratch) = session_folders(request).map_err(failed)?;
+        let (folders, scratch) = session_folders(request)?;
         let mut config = self.config.clone();
         crate::bios::set_path(
             &mut config,

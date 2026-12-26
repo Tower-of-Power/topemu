@@ -60,6 +60,12 @@ impl std::fmt::Display for ToolError {
 
 impl std::error::Error for ToolError {}
 
+impl From<std::io::Error> for ToolError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
 impl From<DebugError> for ToolError {
     fn from(error: DebugError) -> Self {
         Self(match error {
