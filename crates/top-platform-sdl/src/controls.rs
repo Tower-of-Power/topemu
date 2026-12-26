@@ -329,9 +329,10 @@ impl InputProvider for SdlInput {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if levels.typing.take().is_some() {
             for control in std::mem::take(&mut levels.keyboard_held) {
-                levels.keyboard.push(ControlChange {
+                levels.keyboard.push(TypedKey {
                     control,
                     pressed: false,
+                    character: None,
                 });
             }
             levels.held.retain(|control| !control.is_key());
