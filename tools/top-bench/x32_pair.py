@@ -26,11 +26,15 @@ def pair(args, row, warmup, fields, directory):
     os.environ["TOP_X32_PER_FIELD"] = "1"
 
     def replay(binary, *, validate=False, exact=False):
-        return profile.run(str(binary), row, fields, args.cpu, directory,
+        return profile.run(str(binary.resolve()), row, fields, args.cpu, directory,
                            validate=validate, exact=exact, pmu=not validate)
 
     base, head = replay(args.base), replay(args.head)
     profile.equivalent(base, head)
+    # The outer counter rejects multiplexing. It also includes the small
+    # amount of work between fields. Keep the inner counts for the distribution
+    # and expose the difference so any undercount is visible on each side.
+    totals = [report["instructions"] for report in (base, head)]
     counts = []
     for report in (base, head):
         if len(report["per_field"]) != fields:
@@ -53,11 +57,13 @@ def pair(args, row, warmup, fields, directory):
     delta = [b - a for a, b in zip(*counts)]
     print(json.dumps(dict(row=row, warmup=warmup, fields=fields,
                           verified=args.verify, final_hash=base["final_hash"],
-                          mean=[statistics.mean(c) for c in counts],
+                          mean=[n / fields for n in totals],
+                          mean_delta=(totals[1] - totals[0]) / fields,
+                          outside_fields=[n - sum(c) for n, c in zip(totals, counts)],
+                          field_mean_delta=statistics.mean(delta),
                           median=[statistics.median(c) for c in counts],
                           p99=[sorted(c)[(99 * fields - 1) // 100] for c in counts],
                           maximum=[max(c) for c in counts],
-                          mean_delta=statistics.mean(delta),
                           worst_delta=max(delta), slower=sum(d > 0 for d in delta))),
           flush=True)
 
@@ -70,6 +76,12 @@ def main():
     parser.add_argument("--corpus", action="store_true")
     parser.add_argument("--verify", action="store_true")
     args = parser.parse_args()
+    affinity = os.sched_getaffinity(0)
+    if args.cpu not in affinity:
+        parser.error("choose an available CPU")
+    helpers = affinity - profile.siblings(args.cpu)
+    if helpers:
+        os.sched_setaffinity(0, helpers)
     for key in ("TOP_X32_MOVIE", "TOP_X32_FAST_ROM", "TOP_X32_PAD6"):
         os.environ.pop(key, None)
     with tempfile.TemporaryDirectory() as directory:
