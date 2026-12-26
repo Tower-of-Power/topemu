@@ -171,12 +171,23 @@ impl Uart {
     /// Advance by matches of timer 0 and return whether a frame ended in
     /// either direction, which requests the interrupt.
     pub fn advance(&mut self, matches: u32) -> bool {
+        self.advance_with_tx(matches, |_, _| {})
+    }
+
+    /// Also report each change of `TxDB` with the zero-based index of the
+    /// timer match that shifted it out. A step can span several bits.
+    pub(crate) fn advance_with_tx(&mut self, matches: u32, mut tx: impl FnMut(u32, bool)) -> bool {
         let mut ended = false;
-        for _ in 0..matches {
+        for index in 0..matches {
             if !self.busy() {
                 break;
             }
+            let before = self.transmit_pin();
             ended |= self.shift_out();
+            let high = self.transmit_pin();
+            if high != before {
+                tx(index, high);
+            }
             ended |= self.shift_in();
         }
         ended

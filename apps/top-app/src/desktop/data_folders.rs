@@ -202,8 +202,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     location,
                     DataFolder::Bios | DataFolder::Root | DataFolder::Config
                 ) {
-                    self.bios
-                        .refresh(&self.config.settings, self.folders.default_bios());
+                    let () = top_i18n::with_locale(self.bridge.locale(), || {
+                        self.bios
+                            .refresh(&self.config.settings, self.folders.default_bios());
+                    });
                 }
                 if matches!(location, DataFolder::Root | DataFolder::Config) {
                     self.rescan_libretro_cores();

@@ -335,15 +335,6 @@ fn a5200_consol_bit3_stays_out_of_pokey() {
     }
 }
 
-fn stock_bios() -> Option<Vec<u8>> {
-    let bios = fs::read(env::var_os(BIOS_GATE)?).unwrap();
-    assert_eq!(
-        format!("{:x}", Sha1::digest(&bios)),
-        "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530"
-    );
-    Some(bios)
-}
-
 fn stock_logo(bios: &[u8], cart: &[u8]) -> System<A5200> {
     System::a5200_power_on(
         Config::default(),

@@ -20,6 +20,9 @@
 //! its pictures, events, status, saves and debugger. Drain the events of every
 //! seat, or a full queue stops the whole bench.
 //!
+//! For a headless field-by-field comparison against a trusted libretro core,
+//! see `bench::compare::LibretroBench`.
+//!
 //! ## What a seat leaves to the bench
 //!
 //! - Pausing or resuming one machine, a breakpoint and a fault act on the whole
@@ -53,6 +56,8 @@ use crate::{
     thread_priority,
 };
 
+#[cfg(any(unix, windows))]
+pub mod compare;
 mod gb_phone;
 mod history;
 mod input;

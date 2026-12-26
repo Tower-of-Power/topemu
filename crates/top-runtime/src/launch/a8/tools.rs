@@ -730,7 +730,89 @@ pub fn parse_cli(mut args: impl Iterator<Item = OsString>) -> Result<Options, To
 mod tests {
     use super::*;
     use top_content::AtariResolveError;
-    use top_core::cartridge::a8::ResolveError;
+    use top_core::cartridge::a8::{ResolveError, Scheme};
+
+    #[test]
+    fn xegs_boot_and_restore_fit_a_two_mib_test_thread() {
+        // Pin the ordinary Rust worker stack even when the runner uses a
+        // larger main thread. Exercise the unoptimized launch and load paths.
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                for scheme in [None, Some(Scheme::Standard8), Some(Scheme::Xegs32)] {
+                    boot_and_restore(scheme);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn boot_and_restore(scheme: Option<Scheme>) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mut os = vec![0xea; 0x4000];
+        let reset = [
+            0x78, 0xad, 0x13, 0xd0, 0x85, 0x80, // SEI, remember TRIG3 (RD5).
+            0xa9, 0x40, 0x8d, 0x01, 0xd3, // DDRB drives only PB6 low, mapping the game.
+            0x4c, 0x00, 0xa0, // Execute whichever ROM answers.
+        ];
+        os[0x1800..][..reset.len()].copy_from_slice(&reset);
+        os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+        fs::write(base.join("os.bin"), os).unwrap();
+        let entry = |marker| {
+            let mut rom = vec![0xea; 0x2000];
+            rom[..7].copy_from_slice(&[0xa9, marker, 0x85, 0x81, 0x4c, 0x04, 0xa0]);
+            rom
+        };
+        fs::write(base.join("game.bin"), entry(0x10)).unwrap();
+        let mut options = Options {
+            testboot: Some("os.bin".into()),
+            game: Some("game.bin".into()),
+            frames: 1,
+            ..Options::default()
+        };
+        let expected = if let Some(cart) = scheme {
+            let (image, marker) = if cart == Scheme::Xegs32 {
+                let mut rom = vec![0; 0x8000];
+                rom[0x4000] = 0x32;
+                let code = [
+                    0xa9, 0x02, 0x8d, 0x00, 0xd5, // Select bank 2 from the fixed bank.
+                    0xad, 0x00, 0x80, 0x85, 0x81, // Copy its first byte to RAM.
+                    0x4c, 0x0a, 0xa0,
+                ];
+                rom[0x6000..][..code.len()].copy_from_slice(&code);
+                (rom, 0x32)
+            } else {
+                (entry(0x20), 0x20)
+            };
+            fs::write(base.join("cart.rom"), image).unwrap();
+            options.cartridge = Some("cart.rom".into());
+            options.cart_type = Some(cart.cart_type());
+            [1, marker]
+        } else {
+            options.boot = Some("game".into());
+            [0, 0x10]
+        };
+
+        let mut session = options.start(base).unwrap();
+        options.run(&mut session, base, |_| {}).unwrap();
+        let board = session.machine().machine();
+        let read = |address| board.peek(session.cut().edge, address).value;
+        assert_eq!([read(0x80), read(0x81)], expected, "{scheme:?}");
+        let state = session.save_bytes(StateContext::File).unwrap();
+        fs::write(base.join("field.state"), state).unwrap();
+        options.state_in = Some("field.state".into());
+        let mut restored = options.start(base).unwrap();
+        let next = |machine: &mut A8Session| {
+            let mut field = None;
+            options
+                .run(machine, base, |digest| field = Some(digest))
+                .unwrap();
+            field.unwrap()
+        };
+        assert_eq!(next(&mut session), next(&mut restored), "{scheme:?}");
+    }
 
     #[test]
     fn file_launch_refuses_invalid_ports_and_firmware_with_typed_reasons() {

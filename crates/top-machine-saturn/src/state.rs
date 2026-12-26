@@ -39,13 +39,38 @@ const SOUND_CPU_PATH: [u8; 4] = [6, 1, 0, 0];
 pub(crate) const BACKUP_PATH: [u8; 4] = [9, 0, 0, 0];
 
 pub const BOARD_CHUNK: [u8; 4] = *b"SABD";
-pub const BOARD_VERSION: u16 = 5;
+pub const BOARD_VERSION: u16 = 6;
 
-/// The scalars of the board itself. The two entries of a pair are the master
-/// and the slave.
-#[allow(clippy::struct_excessive_bools, reason = "independent signals")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub struct BoardScalars {
+// Keep the v5 layout intact. Its SMPC always sampled an open switch.
+macro_rules! board_versions {
+    ($($(#[$attr:meta])* pub $field:ident: $ty:ty,)+) => {
+        #[derive(Clone, Copy, Pod)]
+        struct BoardV5 {
+            $($(#[$attr])* $field: $ty,)+
+        }
+
+        /// The scalars of the board itself. The two entries of a pair are the
+        /// master and the slave.
+        #[allow(clippy::struct_excessive_bools, reason = "independent signals")]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+        pub struct BoardScalars {
+            $($(#[$attr])* pub $field: $ty,)+
+            /// Live switch level, independent of the last V-blank sample.
+            #[id(22)]
+            #[since(6)]
+            pub reset_button: bool,
+        }
+
+        fn migrate_v5(prior: file::Prior<'_>, out: &mut BoardScalars) -> Result<(), file::Error> {
+            let mut old = BoardV5 { $($field: out.$field,)+ };
+            prior.decode(&Schema { tag: BOARD_CHUNK, version: 5, previous: None }, &mut old)?;
+            *out = BoardScalars { $($field: old.$field,)+ reset_button: false };
+            Ok(())
+        }
+    };
+}
+
+board_versions! {
     /// The relation of both processors to the time of the board.
     #[id(1)]
     pub clock: SystemClock,
@@ -138,6 +163,7 @@ impl BoardScalars {
             cd_line: false,
             pads: [0; 2],
             sound: SoundPins::HELD,
+            reset_button: false,
         }
     }
 }
@@ -523,6 +549,17 @@ impl FileMachine for Machine {
         // The file form of the sound processor has stable addresses in place
         // of its table indices, so it goes through the chip's own visitor.
         macro_rules! visit {
+            (board, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                visitor.instance(
+                    $path,
+                    &Schema::<$ty> {
+                        tag: $tag,
+                        version: $version,
+                        previous: Some(migrate_v5),
+                    },
+                    &mut s.board,
+                )?;
+            };
             (sound_cpu, $ty:ty, $path:expr, $chip:ty) => {
                 s.sound_cpu.visit_file($path, visitor)?;
             };

@@ -12,6 +12,7 @@ mod a8;
 mod a8_faults;
 pub(super) use a5200::memory::shadow_label as a5200_shadow_label;
 mod beam;
+mod channelf;
 mod faults;
 mod gb_apu;
 mod gb_events;
@@ -140,6 +141,10 @@ pub(super) enum Panel {
     Odyssey2Processor,
     /// The writes to the Odyssey² video chip and the objects in its picture.
     Odyssey2Picture,
+    ChannelFProcessor,
+    ChannelFRomc,
+    ChannelFVideo,
+    ChannelFPorts,
     /// The frame buffers, worlds, objects and registers of the Virtual Boy.
     VbVideo,
     /// The VSU sound channels, sweep, noise and wave/modulation tables.
@@ -350,6 +355,10 @@ pub(super) enum Data {
         /// Stops before the next instruction, in its cartridge bank.
         rule: Option<top_host_api::Rule>,
     },
+    ChannelFProcessor(Box<top_host_api::ChannelFProcessor>),
+    ChannelFRomc(top_host_api::ChannelFTrace),
+    ChannelFVideo(Box<top_host_api::ChannelFVideo>),
+    ChannelFPorts(top_host_api::ChannelFPorts),
     VbVideo(Option<Box<top_host_api::VbVideoView>>),
     VbSound(Option<Box<top_host_api::VbSoundView>>),
     VbHardware(Option<Box<top_host_api::VbHardwareView>>),
@@ -578,6 +587,14 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::Odyssey2Processor);
         panels.push(Panel::Odyssey2Video);
         panels.push(Panel::Odyssey2Picture);
+    }
+    if probe.channelf_ext().is_some() {
+        panels.extend([
+            Panel::ChannelFProcessor,
+            Panel::ChannelFRomc,
+            Panel::ChannelFVideo,
+            Panel::ChannelFPorts,
+        ]);
     }
     if probe.vb_ext().is_some() {
         panels.push(Panel::VbVideo);
@@ -966,6 +983,14 @@ impl Request {
                     rule: odyssey2.odyssey2_bank_rule().ok(),
                 }
             }
+            Panel::ChannelFProcessor => {
+                Data::ChannelFProcessor(Box::new(probe.channelf_ext()?.channelf_processor()))
+            }
+            Panel::ChannelFRomc => Data::ChannelFRomc(probe.channelf_ext()?.channelf_trace()),
+            Panel::ChannelFVideo => {
+                Data::ChannelFVideo(Box::new(probe.channelf_ext()?.channelf_video()))
+            }
+            Panel::ChannelFPorts => Data::ChannelFPorts(probe.channelf_ext()?.channelf_ports()),
             Panel::VbVideo => Data::VbVideo(probe.vb_ext()?.vb_video().ok().map(Box::new)),
             Panel::VbSound => Data::VbSound(probe.vb_ext()?.vb_sound().ok().map(Box::new)),
             Panel::VbHardware => Data::VbHardware(probe.vb_ext()?.vb_hardware().ok().map(Box::new)),
@@ -1162,6 +1187,7 @@ pub(super) struct Tools {
     data: Option<Data>,
     hardware: Hardware,
     beam: beam::Beam,
+    channelf: channelf::Viewer,
     gb_events: gb_events::GbEvents,
     lynx_events: lynx_events::LynxEvents,
     lynx_buffers: lynx_buffers::Buffers,
@@ -1217,6 +1243,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         DebuggerPreset::Debug => &[(Panel::Cpu, None)],
         DebuggerPreset::Graphics => &[
             (Panel::Raster, None),
+            (Panel::ChannelFVideo, None),
             (Panel::Lspc, None),
             (Panel::Jag(jag::Page::Objects), None),
             (Panel::GbPpu, None),
@@ -1236,6 +1263,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::ChannelFPorts, None),
             (Panel::Jag(jag::Page::Audio), None),
             (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
@@ -1477,6 +1505,10 @@ impl Tools {
                 (Panel::Odyssey2Processor, "debug-odyssey2-processor"),
                 (Panel::Odyssey2Video, "debug-odyssey2-video"),
                 (Panel::Odyssey2Picture, "debug-odyssey2-picture"),
+                (Panel::ChannelFProcessor, "debug-channelf-processor"),
+                (Panel::ChannelFRomc, "debug-channelf-romc"),
+                (Panel::ChannelFVideo, "debug-channelf-video"),
+                (Panel::ChannelFPorts, "debug-channelf-ports"),
                 (Panel::VbVideo, "debug-vb-video"),
                 (Panel::VbSound, "debug-vb-sound"),
                 (Panel::VbHardware, "debug-vb-hardware"),
@@ -1864,6 +1896,17 @@ impl Tools {
             (Panel::Odyssey2Video, Data::Odyssey2Video(view)) => {
                 odyssey2_video::show(ui, view.as_deref());
                 None
+            }
+            (Panel::ChannelFProcessor, Data::ChannelFProcessor(view)) => {
+                return self.channelf.processor(ui, view);
+            }
+            (Panel::ChannelFRomc, Data::ChannelFRomc(view)) => return self.channelf.romc(ui, view),
+            (Panel::ChannelFVideo, Data::ChannelFVideo(view)) => {
+                self.channelf.video(ui, view);
+                None
+            }
+            (Panel::ChannelFPorts, Data::ChannelFPorts(view)) => {
+                return self.channelf.ports(ui, view);
             }
             (Panel::VbVideo, Data::VbVideo(view)) => {
                 vb_video::show(ui, view.as_deref());

@@ -1,7 +1,7 @@
 ---
 system: saturn
 component: "VDP2 registers"
-question: "Which VDP2 registers take effect at once, at the next line or at the next field?"
+question: "At which dots does VDP2 sample line and field state, and what happens on mid-line or forbidden TV mode changes?"
 impact: high
 impact_note: "raster effects, mid-frame mode changes"
 filed_from: "[VDP2](../../crates/top-vdp2/src/lib.rs)"
@@ -9,8 +9,23 @@ filed_from: "[VDP2](../../crates/top-vdp2/src/lib.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4821 — VDP2 register latch points
 
-- **Question** — For each register group (screen mode, scroll, zoom, windows, priority, colour calculation, colour offset, cycle patterns, plane enables), when does a write take effect: immediately, at the next line, or at the next field? Which line and dot is the latch point? What do the undefined screen mode codes select?
-- **Why it matters** — Software changes scroll, priority and colour registers in the horizontal blanking interrupt to build raster effects. A wrong latch point moves the effect by a line or breaks it.
-- **What the references say** — The VDP2 User's Manual states the latch point for the scroll registers and the screen mode and leaves other groups open (official in part, unknown for the rest). Mednafen draws a line from the registers and memories as they are at its dot 0; the table addresses are read at the first active line only; a write of the vertical scroll of NBG2 or NBG3 restarts the row count of the plane from the next line; DISP acts at once when cleared and at the next field when set (reading of its source, which marks the line 0 rule as open).
-- **How it could be settled** — Console programs that write each group at a known dot and capture the picture.
-- **Current implementation choice** — The rule of the reference, with a class per register in `latch_class` of `top-vdp2`. A write between two dots 0 never changes the line being drawn.
+- **Question** — Which writes can affect a line in progress? When are
+  display enable, window edges and table pointers sampled on hardware?
+  What timings do forbidden LSMD and VRESO values produce?
+- **Why it matters** — Moving a sample across an H-blank interrupt can
+  move a raster effect by a line or miss a window edge.
+- **What the references say** — [R-06, register sampling](../research/saturn/vdp2.md#u-4821--register-sampling)
+  assigns every register a class. Sega specifies safe write intervals for
+  DISP, scroll and zoom and one-shot rotation reloads (official pp. 16,
+  125, 128, 157–158). Both references start rendering at active line entry.
+  Mednafen loads selected table bases on line zero and compares window Y
+  at H-sync. Ymir samples DISP at the top border. Exact dots remain unknown.
+- **How it could be settled** — Sweep timed writes across active display,
+  H-sync and dot 0. Record the first affected pixel, line and field. Change
+  a table base separately from its contents and mode bit. Repeat DISP
+  transitions around the top border and log sync periods for reserved modes.
+- **Current implementation choice** — The [classifier](../../crates/top-vdp2/src/latch.rs)
+  treats LSTA, LCTA, BKTA and LWTA as whole field-latched words. SCYN2/3
+  writes reload row counters. DISP clears immediately and re-enables on
+  field entry. [Line drawing](../../crates/top-vdp2/src/mix.rs) reads the
+  current registers, so the classifier alone does not freeze a line.

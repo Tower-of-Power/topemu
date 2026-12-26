@@ -310,8 +310,6 @@ impl PsxSession {
             .flatten()
             .zip(pcm.digest())
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
-        // Every shown field is drawn, even if the host skips it: the next one
-        // may hold only the other lines.
         if show {
             let time = self.system.machine().board().timebase();
             self.screen.show(&field, time.video_clock());

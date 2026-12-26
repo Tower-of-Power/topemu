@@ -1,5 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Console models, television standards and the firmware each needs.
+//!
+//! # NTSC models and address map
+//!
+//! 1. Every board boots at `$1000` from its own 4096-word Executive. Sears
+//!    changes the title screen. The Intellivision II Executive checks the
+//!    cartridge header and can reject older software. Both behaviours follow
+//!    from executing that ROM (consensus \[1]). The II alone also drives
+//!    `$0400..=$04FF` from the first 256 words of its combined image.
+//! 2. All three use the same GROM at `$3000..=$37FF` and the STIC border
+//!    colour and extension registers at `$002C` and `$0032`. The II's
+//!    AY-3-8900-1 changes analogue video and adds an external input
+//!    (single source \[1]). There is no established difference in register
+//!    behaviour or measured model-specific border size. Use the same NTSC
+//!    aperture for all three (project decision \[2]).
+//!
+//! # Known unknowns
+//!
+//! U-4304 covers the II image identity, U-4308 the header test and chip
+//! differences, and U-4314 the extent of the visible border.
+//!
+//! # References
+//!
+//! - \[1] `docs/research/intv/hardware.md:268-270,315-324,355-357,441-446,473-475`.
+//! - \[2] ADR-0050 §§3, 6 and `crates/top-machine-intv/src/lib.rs:53-63`.
 
 /// Console models that differ for software. The Tandy model and the later
 /// reissues use the Master Component electronics.
@@ -120,9 +144,9 @@ const fn identity(
     }
 }
 
-/// The published identities. None was checked against an image of ours
-/// (U-4304). The Executive and the GROM are in both \[1] and \[2]; the others
-/// only in \[2].
+/// The published identities. Only the combined Intellivision II image still
+/// awaits comparison with an owner-supplied image (U-4304). The original
+/// Executive and the GROM are in both \[1] and \[2], the others only in \[2].
 ///
 /// The Intellivision II image is one mask ROM: the 256 words of the
 /// extension, then the 4096 words of the Executive, low byte first. It is

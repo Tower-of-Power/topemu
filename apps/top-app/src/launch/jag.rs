@@ -125,6 +125,8 @@ const WAVE_LEN: u64 = 0x1000;
 const CD_LEN: u64 = 0x4_0000;
 /// The board choice that also connects a computer for the program's text.
 const SKUNKBOARD_CONSOLE: &str = "skunkboard_console";
+const SKUNKBOARD_FILES: &str = "skunkboard_files";
+const GAMEDRIVE_CARD: &str = "gamedrive_card";
 
 const SKUNKBOARD_LEN: u64 = jaguar::BOOT_HEADER_LEN as u64;
 /// Skunkboard firmware 3.0.2, 3.0.1 and 2.0.5, for the board revisions that
@@ -159,8 +161,8 @@ fn upload(bytes: &[u8], path: &Path) -> Option<Result<Executable, SideloadError>
 /// The board a game's cartridge image is put on.
 fn cartridge_board(config: &Config, game: &str) -> CartridgeBoard {
     match option(config, game, CARTRIDGE_BOARD_KEY) {
-        Some("skunkboard" | SKUNKBOARD_CONSOLE) => CartridgeBoard::Skunkboard,
-        Some("gamedrive") => CartridgeBoard::GameDrive,
+        Some("skunkboard" | SKUNKBOARD_CONSOLE | SKUNKBOARD_FILES) => CartridgeBoard::Skunkboard,
+        Some("gamedrive" | GAMEDRIVE_CARD) => CartridgeBoard::GameDrive,
         _ => CartridgeBoard::Standard,
     }
 }
@@ -537,12 +539,14 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
         let mut board = row(
             CARTRIDGE_BOARD_KEY,
             "Cartridge board",
-            "Skunkboard and GameDrive are for homebrew. Skunkboard needs its firmware in Settings → BIOS: on its green screen, press Up to start the game, or A and Up when it is larger than 4 MB. GameDrive takes images up to 16 MB and has no memory card. Text from the program appears in the debugger's text console: always with GameDrive, and with Skunkboard when you choose its text console, which has no files and no keyboard. Not available in Hardcore mode.",
+            "Skunkboard needs firmware in Settings → BIOS. On the green screen press Up, or A and Up above 4 MB. GameDrive takes images up to 16 MB. Both boards can print to the debugger’s text console. The files and memory card choices load an optional .jag.zip named after the game’s save from the Saves folder. Use the text console to export changes or send Skunkboard input. Unavailable in Hardcore mode.",
             &[
                 ("standard", "Standard"),
                 ("skunkboard", "Skunkboard"),
                 (SKUNKBOARD_CONSOLE, "Skunkboard with text console"),
+                (SKUNKBOARD_FILES, "Skunkboard with files and input"),
                 ("gamedrive", "GameDrive"),
+                (GAMEDRIVE_CARD, "GameDrive with memory card"),
             ],
             "standard",
         );
@@ -1225,6 +1229,72 @@ fn cartridge_session(
     Ok(format!("{name} · {board}"))
 }
 
+/// Check the file we actually opened before reading any of its contents.
+fn open_host_archive(path: &Path) -> io::Result<Option<fs::File>> {
+    let before = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    if !before.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || opened.len() > top_content::jag_host::MAX_ARCHIVE_BYTES as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (opened.dev(), opened.ino()) != (before.dev(), before.ino()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(Some(file))
+}
+
+/// Resolve the optional ZIP once. The guest only sees a bounded copy.
+fn attach_host(
+    cartridge: Cartridge,
+    choice: Option<&str>,
+    save: &Path,
+) -> Result<Cartridge, Box<Problem>> {
+    use top_content::jag_host::{HostFileImage, MAX_ARCHIVE_BYTES, decode};
+
+    if !matches!(
+        (cartridge.board(), choice),
+        (CartridgeBoard::Skunkboard, Some(SKUNKBOARD_FILES))
+            | (CartridgeBoard::GameDrive, Some(GAMEDRIVE_CARD))
+    ) {
+        return Ok(cartridge);
+    }
+    let path = save.with_extension("jag.zip");
+    let load = || -> io::Result<HostFileImage> {
+        let Some(file) = open_host_archive(&path)? else {
+            return Ok(HostFileImage::empty());
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_ARCHIVE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        decode(&bytes)
+    };
+    let files = load().map_err(|error| {
+        Box::new(Problem::new(
+            t!("jaguar-host-invalid", path = path.display().to_string()),
+            error.to_string(),
+        ))
+    })?;
+    Ok(cartridge.with_host_files(files))
+}
+
 pub(super) fn stage_cartridge(
     config: &Config,
     folders: &Folders,
@@ -1260,6 +1330,10 @@ pub(super) fn stage_cartridge(
                 source.game_path(),
             )))
         })?;
+    if let Some(cart) = cartridge {
+        let choice = option(config, &key, CARTRIDGE_BOARD_KEY);
+        cartridge = Some(attach_host(cart, choice, &files.save).map_err(refuse)?);
+    }
     if board == CartridgeBoard::Skunkboard {
         // The whole flash is saved, which is no image of the game's EEPROM.
         files.save.set_extension("skunkboard.srm");
@@ -2079,6 +2153,51 @@ mod tests {
             .source,
             BoardSource::Explicit
         );
+    }
+
+    #[test]
+    fn skunkboard_files_and_gamedrive_card_only_read_the_selected_launch_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("Demo.sav");
+        let archive = dir.path().join("Demo.jag.zip");
+        for (board, plain, attached) in [
+            (
+                Cartridge::skunkboard(&[0; 0x2000]),
+                SKUNKBOARD_CONSOLE,
+                SKUNKBOARD_FILES,
+            ),
+            (
+                Cartridge::gamedrive(&[0; 0x2000]),
+                "gamedrive",
+                GAMEDRIVE_CARD,
+            ),
+        ] {
+            let cart = board.unwrap();
+            let start = |choice| attach_host(cart.clone(), Some(choice), &save);
+            assert!(start(attached).ok().unwrap().has_host_files());
+            fs::write(&archive, b"broken").unwrap();
+            assert!(!start(plain).ok().unwrap().has_host_files());
+            assert!(start(attached).is_err());
+            let zip = top_content::jag_host::encode(&[("test".into(), b"hello".to_vec())]).unwrap();
+            fs::write(&archive, zip).unwrap();
+            let launched = start(attached).ok().unwrap();
+            fs::remove_file(&archive).unwrap();
+            assert!(launched.has_host_files());
+            assert_eq!(launched.has_host_console(), attached == SKUNKBOARD_FILES);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gamedrive_card_refuses_a_link_out_of_the_save_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("Saves");
+        fs::create_dir(&saves).unwrap();
+        let outside = dir.path().join("other.zip");
+        fs::write(&outside, top_content::jag_host::encode(&[]).unwrap()).unwrap();
+        std::os::unix::fs::symlink(outside, saves.join("Demo.jag.zip")).unwrap();
+        let cart = Cartridge::gamedrive(&[0; 0x2000]).unwrap();
+        assert!(attach_host(cart, Some(GAMEDRIVE_CARD), &saves.join("Demo.sav")).is_err());
     }
 
     #[test]
