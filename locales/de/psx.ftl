@@ -33,3 +33,12 @@ option-psx-region-europe = Europa
 memory-card-slot-psx-1 = Speicherkarten-Steckplatz 1
 # Context: PlayStation: name of a memory card slot on the console. Room: ~28 characters.
 memory-card-slot-psx-2 = Speicherkarten-Steckplatz 2
+# Context: PlayStation Video tab (advanced), how interlaced pictures are shown. Room: ~24 characters.
+option-psx-interlace = Interlace-Darstellung
+    .help = Weave setzt zwei Halbbilder zu einem schärferen Bild zusammen und zeigt bei Bewegung Kammeffekte. Bob und „Ein Halbbild“ zeigen jedes Halbbild für sich.
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-psx-interlace-bob = Bob
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-psx-interlace-weave = Weave
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-psx-interlace-single = Ein Halbbild

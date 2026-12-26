@@ -46,6 +46,7 @@ pub(crate) const DITHER_GG: &str = "gg_dither_blending";
 pub(crate) const INTERLACE_TDO: &str = "tdo.interlace";
 /// The SNES session hands out native fields; the desktop owns this row too.
 pub(crate) const INTERLACE_SNES: &str = "snes.interlace";
+pub(crate) const INTERLACE_PSX: &str = "psx.interlace";
 
 /// The game's override, and the global entry saved before #1223.
 pub(crate) const SHADER_KEY: &str = "shader";
@@ -615,11 +616,12 @@ fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
     }
 }
 
-/// `PlayStation` settings: the console region and the shader.
+/// `PlayStation` settings for the console region, shader and interlace.
 fn psx_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::psx::options();
     categories.push(video_category);
     rows.push(shader.clone());
+    rows.push(top_gfx::deinterlace::option(INTERLACE_PSX, Interlace::Bob));
     VideoOptions {
         rows,
         categories,
@@ -1172,6 +1174,7 @@ pub(crate) fn interlace_chosen(
         ) => (top_session::INTERLACE_KEY, Interlace::Bob),
         Some(System::Tdo) => (INTERLACE_TDO, Interlace::Weave),
         Some(System::Snes) => (INTERLACE_SNES, Interlace::Weave),
+        Some(System::Psx) => (INTERLACE_PSX, Interlace::Bob),
         _ => return Interlace::Single,
     };
     game.and_then(|game| config.game_options.get(game))
