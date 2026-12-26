@@ -184,8 +184,9 @@ for all integrity claims.
 
 ## Mega Drive time label on SH7604 requests
 
-`top-sh7604` marks its bus requests with `Time::md`. On the Saturn that label
-is wrong: the count is the processor's own time (ADR-0056 §2). The adapter in
+The default `top-sh7604` constructor marks bus requests with `Time::md`.
+The Saturn keeps this default for saved requests. Its count is the
+processor's own time (ADR-0056 §2). The adapter in
 `crates/top-machine-saturn/src/processor.rs` reads the bare count and drops the
 label, and the test `time_labels` keeps it out of every other Saturn module.
 This is debt in a type, not in behaviour. There is nothing to switch off, so it

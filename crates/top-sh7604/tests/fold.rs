@@ -7,6 +7,7 @@ use top_sh7604::{
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{Pod, Put, Stateful, scalar_hash};
+use top_time::{DomainId, Time};
 struct Bytes(Vec<u8>);
 impl Put for Bytes {
     fn put(&mut self, data: &[u8]) {
@@ -170,9 +171,9 @@ fn step(cpu: &mut Sh7604, bus: &mut Ram, steps: u32) {
         },
     );
 }
-// The copy keeps the source's hypotheses.
+// The copy keeps the source's hypotheses and request domain.
 fn copy_chip(cpu: &Sh7604) -> Sh7604 {
-    let mut copy = chip_with(*cpu.config(), false);
+    let mut copy = Sh7604::new_in_domain(*cpu.config(), [0; 4], REGS, cpu.domain());
     let mut image = *cpu.state();
     cpu.save_scalars(&mut image);
     let mut wire = Bytes(Vec::new());
@@ -181,10 +182,138 @@ fn copy_chip(cpu: &Sh7604) -> Sh7604 {
     decoded.get(&mut wire.0.as_slice()).unwrap();
     image = decoded;
     Sh7604::validate(&image, cpu.config()).unwrap();
+    copy.validate_attachments(&image).unwrap();
     copy.load_scalars(&image);
     copy.blocks_mut(|block| assert!(block.write(0, cpu.cache_data())));
     copy
 }
+
+#[test]
+fn arcade_reset_fill_and_timer_match_md_at_each_cut() {
+    for io_bus_wait in [false, true] {
+        let config = Config {
+            io_bus_wait,
+            frt_access_clocks: [3, 5, 9, 12],
+            ..CONFIG
+        };
+        let mut md = Sh7604::new(config, [0; 4], REGS);
+        let mut arcade = Sh7604::new_in_domain(config, [0; 4], REGS, DomainId::Arcade);
+        for cpu in [&mut md, &mut arcade] {
+            cpu.set_fast_paths(false);
+            let mut s = *cpu.state();
+            s.cache.configure(1);
+            s.regs.r[1] = 0xffff_fe10; // TIER
+            s.regs.r[2] = 8;
+            cpu.load_scalars(&s);
+        }
+        // MOV.B R2,@R1 / MOV.B @R1,R3 / SLEEP
+        let program = Ram::program(&[0x2120, 0x6310, 0x001b, 0x0009], true);
+        let mut original = ProbedRam::new(program.clone(), 0);
+        let mut resumed = ProbedRam::new(program, 0);
+        let mut beats = Vec::new();
+        let mut timer = Vec::new();
+        let limit = Limit {
+            steps: 1,
+            until: 1024,
+        };
+        for _ in 0..128 {
+            let stop = md.run(&mut original, &INPUTS, limit);
+            assert_eq!(arcade.run(&mut resumed, &INPUTS, limit), stop);
+            assert_eq!(md.now(), arcade.now());
+            assert_eq!(original.probes, resumed.probes);
+            assert_eq!(md.dormant_deadline(), arcade.dormant_deadline());
+            assert_eq!(md.cache_data(), arcade.cache_data());
+            let expected = original.ram.pending.map(|mut req| {
+                assert_eq!(req.request, Time::md(req.request.edge));
+                req.request = Time::arcade(req.request.edge);
+                req
+            });
+            assert_eq!(resumed.ram.pending, expected);
+            if let Some(req) = expected {
+                if let Some(beat) = arcade.state().fill_beat() {
+                    beats.push((req.addr, beat));
+                }
+                if req.addr == 0xffff_fe10 {
+                    timer.push(req.kind);
+                }
+                assert!(md.validate_attachments(arcade.state()).is_err());
+                arcade = copy_chip(&arcade);
+                arcade.set_fast_paths(false);
+            }
+            if stop == top_bus::Stop::Dormant {
+                break;
+            }
+        }
+        assert_eq!(md.retired(), 3);
+        assert_eq!(arcade.state().regs.r[3], 9);
+        assert_eq!(&beats[..4], &[(4, 0), (8, 1), (12, 2), (0, 3)]);
+        assert_eq!(&beats[4..8], &[(132, 0), (136, 1), (140, 2), (128, 3)]);
+        if io_bus_wait {
+            assert_eq!(
+                timer,
+                [top_bus::CycleKind::IoWrite, top_bus::CycleKind::IoRead]
+            );
+        } else {
+            assert!(timer.is_empty());
+        }
+        md.frt_capture(false, 1024);
+        arcade.frt_capture(false, 1024);
+        for cpu in [&md, &arcade] {
+            assert_eq!(cpu.state().peripherals.frt_count_capture(), (18, 18));
+        }
+    }
+}
+
+#[test]
+fn arcade_dma_preserves_grants_and_tags_the_next_beat_after_restore() {
+    // Load SAR0, DAR0, TCR0, CHCR0 and DMAOR, then sleep until a pin edge.
+    let mut bus = Ram::program(&[0x2122, 0x2342, 0x2562, 0x2782, 0x2962, 0x001b], false);
+    bus.bytes[256..260].copy_from_slice(&0x1357_9bdf_u32.to_be_bytes());
+    let mut cpu = Sh7604::new_in_domain(CONFIG, [0; 4], REGS, DomainId::Arcade);
+    cpu.set_fast_paths(false);
+    let mut s = *cpu.state();
+    s.regs.r[1..=9].copy_from_slice(&[
+        0xffff_ff80,
+        256,
+        0xffff_ff84,
+        512,
+        0xffff_ff88,
+        1,
+        0xffff_ff8c,
+        0x861,
+        0xffff_ffb0,
+    ]);
+    cpu.load_scalars(&s);
+    let mut limit = Limit {
+        steps: 128,
+        until: 2048,
+    };
+    assert_eq!(cpu.run(&mut bus, &INPUTS, limit), top_bus::Stop::Dormant);
+    bus.defer = true;
+    cpu.sample_dreq(0, true, 2048);
+    assert_eq!(cpu.next_dma_start(0), Some(2069));
+    limit.steps = 1;
+    limit.until = 2076;
+    let md = chip(false);
+    for (addr, edge) in [(256, 2076), (512, 2090)] {
+        cpu.run_dma_at(&mut bus, 2, limit, 2076);
+        assert_eq!(bus.pending, None);
+        limit.until = edge + 1;
+        cpu.run_dma_at(&mut bus, 2, limit, 2076);
+        let req = bus.pending.unwrap();
+        assert_eq!((req.addr, req.request), (addr, Time::arcade(edge)));
+        assert!(md.validate_attachments(cpu.state()).is_err());
+        cpu = copy_chip(&cpu);
+        let pending = cpu.state().pending_transfers()[1].unwrap();
+        assert!(pending.granted);
+        assert_eq!(pending.req, req);
+        limit.until = edge + 14;
+        cpu.run_dma_at(&mut bus, 2, limit, 2076);
+    }
+    assert_eq!(&bus.bytes[512..516], &[0x13, 0x57, 0x9b, 0xdf]);
+    assert_eq!(cpu.next_dma_start(0), None);
+}
+
 #[test]
 fn spec_derived_every_cut_resumes_same_stream_and_cache() {
     // MAC.L @R1+,@R1+ followed by a delayed loop. Cut every grant and result.

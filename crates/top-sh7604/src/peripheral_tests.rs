@@ -3,10 +3,27 @@ use crate::{dma::Dma, peripherals::PeripheralState, serial::Sci, ubc::Ubc};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, SampleAt, Size,
 };
+use top_time::Time;
 fn io(p: &mut PeripheralState, addr: u32, w: bool, v: u32) -> u32 {
     p.access(0xffff_fe00 + addr, w, v, false, [0x8000_0001, 0xabcd])
         .unwrap()
 }
+
+#[test]
+fn bsc_width_and_wait_views_follow_keyed_writes_and_reset() {
+    let mut p = PeripheralState::POWER;
+    assert_eq!((p.bcr2(), p.wcr()), (0x00fc, 0xaaff));
+    io(&mut p, 0x1e4, true, 0x0054);
+    io(&mut p, 0x1e8, true, 0x1234);
+    assert_eq!((p.bcr2(), p.wcr()), (0x00fc, 0xaaff));
+    io(&mut p, 0x1e4, true, 0xa55a_0054);
+    io(&mut p, 0x1e8, true, 0xa55a_1234);
+    p.reset(true);
+    assert_eq!((p.bcr2(), p.wcr()), (0x0054, 0x1234));
+    p.reset(false);
+    assert_eq!((p.bcr2(), p.wcr()), (0x00fc, 0xaaff));
+}
+
 #[test]
 fn manual_divu_busy_and_overflow_deadlines() {
     let mut p = PeripheralState::POWER;
@@ -353,11 +370,11 @@ fn manual_short_final_dma_block_four_reads_two_writes() {
             steps: 32,
         },
         &mut ubc,
-        0,
+        Time::md(0),
     );
     assert_eq!(bus.len, 0);
     d.now = 21;
-    d.run(&mut bus, 2, [false; 2], limit, &mut ubc, 0);
+    d.run(&mut bus, 2, [false; 2], limit, &mut ubc, Time::md(0));
     assert!(!d.take_break(20));
     assert!(d.take_break(d.now));
     assert!(!d.take_break(d.now));
@@ -398,7 +415,8 @@ fn dma_reset_revokes_the_master_and_preserves_retry_identity() {
             steps: 1,
             until: 1000,
         };
-        p.dma.run(&mut bus, 7, [false; 2], limit, &mut p.ubc, 0);
+        p.dma
+            .run(&mut bus, 7, [false; 2], limit, &mut p.ubc, Time::md(0));
         let req = bus.requests[pass].unwrap();
         assert_eq!(req.seq, u32::try_from(pass).unwrap() + 1);
         p.dma.abandon(&mut bus, 42);

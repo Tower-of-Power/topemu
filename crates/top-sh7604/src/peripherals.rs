@@ -197,6 +197,7 @@
     clippy::cast_sign_loss
 )]
 use top_state::pod_struct;
+use top_time::SH2_TICKS;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Frt {
@@ -680,7 +681,7 @@ impl PeripheralState {
         frt_ready: [u64::MAX; 4],
     };
     pub(crate) fn advance(&mut self, edge: u64, sleep: bool) {
-        let time = edge / 7;
+        let time = edge / u64::from(SH2_TICKS);
         let clocks = time.saturating_sub(self.clock);
         if clocks == 0 {
             return;
@@ -745,7 +746,7 @@ impl PeripheralState {
     pub(crate) fn clock_edge(&self, clocks: u64) -> Option<u64> {
         self.clock
             .checked_add(clocks)?
-            .checked_mul(u64::from(top_time::SH2_TICKS))
+            .checked_mul(u64::from(SH2_TICKS))
     }
 
     pub(crate) fn next_watchdog_output_change(&self) -> Option<u64> {
@@ -768,7 +769,7 @@ impl PeripheralState {
     }
 
     pub(crate) fn advance_boundary(&mut self, edge: u64, frt_only: bool) {
-        let time = edge / 7;
+        let time = edge / u64::from(SH2_TICKS);
         let clocks = time.saturating_sub(self.clock);
         if clocks == 0 {
             return;
@@ -784,7 +785,7 @@ impl PeripheralState {
         }
     }
     pub(crate) fn finish_frt_write(&mut self, end: u64, addr: u32) -> bool {
-        let clocks = (end / 7).saturating_sub(self.clock);
+        let clocks = (end / u64::from(SH2_TICKS)).saturating_sub(self.clock);
         let clearing = !self.stop_frt()
             && self.frt.status & 1 != 0
             && self.frt.clocks_to(self.frt.compare[0]) <= clocks;
@@ -895,7 +896,9 @@ impl PeripheralState {
         if self.standby & 1 == 0 {
             delta = delta.min(self.serial.next_bit());
         }
-        self.clock.saturating_add(delta).saturating_mul(7)
+        self.clock
+            .saturating_add(delta)
+            .saturating_mul(u64::from(SH2_TICKS))
     }
     pub(crate) fn reset(&mut self, manual: bool) {
         let old_bsc = self.bsc;
@@ -909,6 +912,18 @@ impl PeripheralState {
             self.ubc = old_ubc;
         }
     }
+    /// Raw BCR2 area widths. The board supplies the area 0 mode pins (H §7).
+    #[must_use]
+    pub const fn bcr2(&self) -> u16 {
+        self.bsc[1]
+    }
+
+    /// Raw WCR wait and idle fields, before board WAIT and arbitration (H §7).
+    #[must_use]
+    pub const fn wcr(&self) -> u16 {
+        self.bsc[2]
+    }
+
     #[must_use]
     pub fn frt_count_capture(&self) -> (u16, u16) {
         (self.frt.count, self.frt.capture)
@@ -1001,7 +1016,8 @@ impl PeripheralState {
         if (0xffff_ff80..=0xffff_ffb0).contains(&address)
             || (0xffff_fe71..=0xffff_fe72).contains(&address)
         {
-            self.dma.synchronize(self.clock.saturating_mul(7));
+            self.dma
+                .synchronize(self.clock.saturating_mul(u64::from(SH2_TICKS)));
         }
         if let Some(v) = self.dma.access(address, write, value) {
             return Some(v);
