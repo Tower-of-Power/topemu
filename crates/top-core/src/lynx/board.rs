@@ -2356,9 +2356,10 @@ impl Bus {
                 sink.power();
                 self.mixer
                     .integrate_to_cached(at, self.mikey.powered(), self.pcm.levels());
-                *cpu = match &self.bll {
-                    Some(bll) => bll_cpu(bll.load_addr),
-                    None => cold_cpu(config),
+                *cpu = match (&self.bll, &self.hle) {
+                    (Some(bll), _) => bll_cpu(bll.load_addr),
+                    (None, Some(hle)) => hle_cpu(hle.entry_addr),
+                    (None, None) => cold_cpu(config),
                 };
                 self.reset_devices(config, at);
                 self.pcm.sync_levels(&self.mixer);

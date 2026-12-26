@@ -511,7 +511,7 @@ mod tests {
             &mut old,
             EPYX_OLD_DIRECTORY_OFFSET,
             1,
-            0x0000,
+            0x0010,
             EXEC_FLAG,
             0x0300,
             64,
@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(entry.layout, HleCartLayout::EpyxOld);
         assert_eq!(entry.dir_offset, EPYX_OLD_DIRECTORY_OFFSET);
         assert_eq!(entry.dest, 0x0300);
-        assert_eq!(entry.rom_start, 512);
+        assert_eq!(entry.rom_start, 512 + 0x0010);
 
         // Multi-block cross-page payload: starts at block 1 offset 500 (page_size 512),
         // spans 40 bytes across the block 1 -> block 2 boundary, ending at exact $FC00.
