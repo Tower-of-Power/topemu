@@ -190,10 +190,13 @@
 
 pub mod gdbios;
 
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use top_state::{MemBlock, MemId, Pod};
 
-use crate::host_text::HostText;
+use crate::{
+    host_files::{DATA_LEN, HostFileImage, HostFiles, HostFilesState, MAX_FILES, MAX_NAME_LEN},
+    host_text::HostText,
+};
 
 const PAGE_LEN: usize = 0x10_0000;
 /// The board's SDRAM.
@@ -263,6 +266,33 @@ pub struct State {
     /// Argument and result of [`gdbios`].
     #[id(13)]
     service: u32,
+    /// Secondary argument / byte count of [`gdbios`].
+    #[id(14)]
+    service_arg1: u32,
+    /// Virtual card file store metadata (detached by default).
+    #[id(15)]
+    files: HostFilesState,
+    /// Staged path length in aux buffer (`0..=MAX_NAME_LEN`, `u8::MAX` = overflowed).
+    #[id(16)]
+    name_len: u8,
+    /// Open file and directory handles.
+    #[id(17)]
+    handles: [gdbios::Handle; gdbios::MAX_HANDLES],
+    /// Active byte-stream transfer kind (0=none, 1=file read, 2=file write, 3=info read).
+    #[id(18)]
+    xfer_kind: u8,
+    /// Handle index for active file transfer.
+    #[id(19)]
+    xfer_handle: u8,
+    /// Remaining bytes in active transfer.
+    #[id(20)]
+    xfer_rem: u32,
+    /// Current read offset in the staged info buffer.
+    #[id(21)]
+    info_pos: u16,
+    /// Total valid bytes in the staged info buffer.
+    #[id(22)]
+    info_len: u16,
 }
 
 impl Default for State {
@@ -287,7 +317,28 @@ impl State {
         latch: 0,
         full: false,
         service: 0,
+        service_arg1: 0,
+        files: HostFilesState::DETACHED,
+        name_len: 0,
+        handles: [gdbios::Handle::FREE; gdbios::MAX_HANDLES],
+        xfer_kind: 0,
+        xfer_handle: 0,
+        xfer_rem: 0,
+        info_pos: 0,
+        info_len: 0,
     };
+
+    /// Whether a virtual memory card / host file store is attached.
+    #[must_use]
+    pub const fn host_files_attached(&self) -> bool {
+        self.files.attached
+    }
+
+    /// Monotonic counter incremented on every guest file mutation.
+    #[must_use]
+    pub const fn file_generation(&self) -> u64 {
+        self.files.generation
+    }
 
     /// Whether a restored state can exist at `at` on a grid of `rate` ticks
     /// per second.
@@ -299,6 +350,31 @@ impl State {
                     .is_some_and(|left| left <= ticks(rate, micros))
             })
         };
+        let files_ok = self.files.valid()
+            && self.xfer_kind <= gdbios::XFER_INFO_READ
+            && usize::from(self.xfer_handle) < gdbios::MAX_HANDLES
+            && self.info_pos <= self.info_len
+            && usize::from(self.info_len) <= gdbios::LONG_INFO_LEN
+            && (usize::from(self.name_len) <= MAX_NAME_LEN || self.name_len == u8::MAX)
+            && if self.files.attached {
+                self.handles.iter().all(|h| match h.kind {
+                    0 => h.slot == 0 && h.mode == 0 && h.pos == 0,
+                    1 => h.slot < self.files.file_count && (h.pos as usize) <= DATA_LEN,
+                    2 => usize::from(h.slot) <= MAX_NAME_LEN && (h.pos as usize) <= MAX_FILES,
+                    _ => false,
+                })
+            } else {
+                self.name_len == 0
+                    && self.xfer_kind == 0
+                    && self.xfer_handle == 0
+                    && self.xfer_rem == 0
+                    && self.info_pos == 0
+                    && self.info_len == 0
+                    && self
+                        .handles
+                        .iter()
+                        .all(|h| h.kind == 0 && h.slot == 0 && h.mode == 0 && h.pos == 0)
+            };
         self.pages.iter().all(|&bank| bank < 16)
             && self.control & !(SELECT | REQUEST) == 0
             && (self.control == SELECT | REQUEST) == (self.line || self.line_at.is_some())
@@ -307,6 +383,7 @@ impl State {
             && pending(self.exchange_until, EXCHANGE_MICROS)
             && (self.phase != Phase::Idle || self.command == 0 && self.count == 0)
             && (self.incoming == 0 || self.exchange_until.is_some())
+            && files_ok
     }
 }
 
@@ -322,6 +399,8 @@ pub struct GameDrive {
     gdbios: Box<[u8]>,
     /// SDRAM, in console byte order. The image is its base.
     pub memory: MemBlock,
+    /// Optional deterministic virtual card file store.
+    pub files: Option<HostFiles>,
     /// Text for the connected computer. No part of the saved state.
     text: HostText,
 }
@@ -351,8 +430,32 @@ impl GameDrive {
             versions: [a, b, c, d],
             gdbios: gdbios.into(),
             memory: MemBlock::media_backed(memory, contents),
+            files: None,
             text: HostText::default(),
         })
+    }
+
+    /// Attach a deterministic virtual card file store.
+    pub fn attach_host_files(&mut self, id: MemId, initial: &HostFileImage) {
+        let (store, state) = HostFiles::new(id, initial);
+        self.files = Some(store);
+        self.state.files = state;
+        self.state.name_len = 0;
+        self.state.handles = [gdbios::Handle::FREE; gdbios::MAX_HANDLES];
+        self.state.xfer_kind = 0;
+        self.state.xfer_handle = 0;
+        self.state.xfer_rem = 0;
+        self.state.info_pos = 0;
+        self.state.info_len = 0;
+    }
+
+    /// Export a deterministically sorted snapshot of all files in the virtual
+    /// card store, or `None` when no store is attached.
+    #[must_use]
+    pub fn export_files(&self) -> Option<Vec<(String, Vec<u8>)>> {
+        self.files
+            .as_ref()
+            .map(|store| store.export_files(&self.state.files))
     }
 
     #[must_use]
@@ -441,6 +544,9 @@ impl GameDrive {
             DATA => Some(u16::from(state.latch)),
             gdbios::ARGUMENT_HIGH => u16::try_from(state.service >> 16).ok(),
             gdbios::ARGUMENT_LOW => u16::try_from(state.service & 0xffff).ok(),
+            gdbios::ARG1_HIGH => u16::try_from(state.service_arg1 >> 16).ok(),
+            gdbios::ARG1_LOW => u16::try_from(state.service_arg1 & 0xffff).ok(),
+            gdbios::DATA_BYTE => Some(u16::from(self.peek_data_byte())),
             _ => None,
         }
     }
@@ -448,6 +554,9 @@ impl GameDrive {
     /// One word read of the general-purpose I/O range.
     pub fn read_register(&mut self, address: u32, at: u64) -> Option<u16> {
         self.advance(at);
+        if address == gdbios::DATA_BYTE {
+            return Some(u16::from(self.read_data_byte()));
+        }
         let word = self.peek_register(address);
         if address == DATA {
             self.state.full = false;
@@ -476,8 +585,16 @@ impl GameDrive {
             gdbios::ARGUMENT_LOW => {
                 self.state.service = self.state.service & !0xffff | u32::from(value);
             }
+            gdbios::ARG1_HIGH => {
+                self.state.service_arg1 = self.state.service_arg1 & 0xffff | u32::from(value) << 16;
+            }
+            gdbios::ARG1_LOW => {
+                self.state.service_arg1 = self.state.service_arg1 & !0xffff | u32::from(value);
+            }
             gdbios::CALL => self.call(value),
             gdbios::TEXT => self.text.extend(at, &value.to_be_bytes()[1..]),
+            gdbios::NAME_BYTE => self.push_name_byte(value.to_be_bytes()[1]),
+            gdbios::DATA_BYTE => self.write_data_byte(value.to_be_bytes()[1]),
             _ => {}
         }
     }
@@ -796,5 +913,10 @@ mod tests {
         let new = |image: &[u8], block: &[u8]| GameDrive::new(image, block, [0; 2], RATE, id);
         assert!(new(&vec![0; MEMORY_LEN + 1], &[]).is_none());
         assert!(new(&[], &vec![0; 0x1_0000]).is_none());
+    }
+
+    #[test]
+    fn state_layout_is_locked() {
+        top_state::file::assert_locked_layout(*b"JGDV", 2, top_state::file::layout::<State>());
     }
 }

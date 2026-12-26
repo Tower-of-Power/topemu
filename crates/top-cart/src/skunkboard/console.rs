@@ -37,16 +37,22 @@
 //! \[3\] `tursilion/skunk_bios@8c132eacdd85f400ff7e5a74dd73e8d98702893e`,
 //! `how it works.txt:63-90`.
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use top_state::Pod;
 
 use super::{Mode, Skunkboard, ticks};
+use crate::host_files::{
+    HostFileError, MAX_INPUT_LINES, MAX_LINE_LEN, normalize_file_path, normalize_input_line,
+};
 
 /// The largest block.
 pub const BLOCK_LEN: usize = 0xfe0;
 
 /// Time between two polls: a USB frame. A program waits far longer.
 pub(super) const POLL_MICROS: u64 = 1000;
+/// Sentinel indicating no file is currently open.
+pub(super) const NO_FILE: u8 = u8::MAX;
+const INPUT_SLOT_LEN: usize = MAX_LINE_LEN + 1;
 
 const BUFFERS: [usize; 2] = [0x1800, 0x2800];
 const STATUS: usize = 0xfea;
@@ -132,17 +138,62 @@ fn file_name(payload: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
+pub(super) fn queue_input_line(board: &mut Skunkboard, raw: &[u8]) -> Result<(), HostFileError> {
+    let Some(store) = board.files.as_mut() else {
+        return Err(HostFileError::NotAttached);
+    };
+    if usize::from(board.state.input_count) >= MAX_INPUT_LINES {
+        return Err(HostFileError::TooManyInputLines);
+    }
+    let line = normalize_input_line(raw).ok_or(HostFileError::InvalidInputLine)?;
+    let slot = (usize::from(board.state.input_head) + usize::from(board.state.input_count))
+        % MAX_INPUT_LINES;
+    let mut record = [0u8; INPUT_SLOT_LEN];
+    record[0] = u8::try_from(line.len()).expect("validated against MAX_LINE_LEN");
+    record[1..=line.len()].copy_from_slice(&line);
+    let wrote = store.write_aux(slot * INPUT_SLOT_LEN, &record);
+    debug_assert!(wrote);
+    board.state.input_count += 1;
+    Ok(())
+}
+
 impl Skunkboard {
     /// Put a host with a console on the USB side. It shows text, answers a
-    /// request for a line with an empty one, and has no files: a file it is
-    /// asked to write is lost and one it is asked to read is empty.
+    /// request for a line with a queued line (or an empty one), and serves
+    /// files when [`Self::attach_host_files`] has been called.
     pub fn attach_host(&mut self) {
-        self.state.poll = Some(ticks(self.rate, POLL_MICROS));
+        if self.state.poll.is_none() {
+            self.state.poll = Some(ticks(self.rate, POLL_MICROS));
+        }
     }
 
     /// Text since the last call, each byte with the edge of its poll.
     pub fn take_text(&mut self) -> Vec<(u64, u8)> {
         self.text.take()
+    }
+
+    fn close_open_file(&mut self) {
+        self.state.open_slot = NO_FILE;
+        self.state.open_write = false;
+        self.state.open_pos = 0;
+    }
+
+    fn pop_input_line(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if self.state.input_count > 0
+            && let Some(store) = self.files.as_ref()
+        {
+            let slot = usize::from(self.state.input_head);
+            if let Some(record) = store.aux_bytes(slot * INPUT_SLOT_LEN, INPUT_SLOT_LEN) {
+                let len = usize::from(record[0]).min(MAX_LINE_LEN);
+                out.extend_from_slice(&record[1..=len]);
+            }
+            self.state.input_head =
+                u8::try_from((slot + 1) % MAX_INPUT_LINES).expect("slot fits in u8");
+            self.state.input_count -= 1;
+        }
+        out.push(0);
+        out
     }
 
     pub(super) fn poll_until(&mut self, at: u64) {
@@ -154,18 +205,81 @@ impl Skunkboard {
             Some(due.saturating_add(((at - due) / period + 1).saturating_mul(period)));
         let mut session = self.state.session;
         while let Some(block) = self.poll_host(&mut session) {
-            let reply: &[u8] = match block {
+            let reply: Vec<u8> = match block {
                 Block::Text(text) => {
                     self.text.extend(due, &text);
                     continue;
                 }
-                Block::ReadLine => &[0],
-                Block::Read(_) => &[],
-                _ => continue,
+                Block::ReadLine => self.pop_input_line(),
+                Block::Create(name) => {
+                    self.close_open_file();
+                    if let (Some(store), Some(path)) =
+                        (self.files.as_mut(), normalize_file_path(&name))
+                        && let Some(slot) = store.create_or_truncate(&mut self.state.files, &path)
+                    {
+                        self.state.open_slot = slot;
+                        self.state.open_write = true;
+                        self.state.open_pos = 0;
+                    }
+                    continue;
+                }
+                Block::Open(name) => {
+                    self.close_open_file();
+                    if let (Some(store), Some(path)) =
+                        (self.files.as_ref(), normalize_file_path(&name))
+                        && let Some(slot) = store.find(&self.state.files, &path)
+                    {
+                        self.state.open_slot = slot;
+                        self.state.open_write = false;
+                        self.state.open_pos = 0;
+                    }
+                    continue;
+                }
+                Block::Write(data) => {
+                    if self.state.open_slot != NO_FILE
+                        && self.state.open_write
+                        && let Some(store) = self.files.as_mut()
+                        && store.write_at(
+                            &mut self.state.files,
+                            self.state.open_slot,
+                            self.state.open_pos,
+                            &data,
+                        )
+                    {
+                        self.state.open_pos = self
+                            .state
+                            .open_pos
+                            .saturating_add(u32::try_from(data.len()).unwrap_or(u32::MAX));
+                    }
+                    continue;
+                }
+                Block::Read(wanted) => {
+                    if self.state.open_slot != NO_FILE
+                        && !self.state.open_write
+                        && let Some(store) = self.files.as_ref()
+                    {
+                        let mut buf = vec![0u8; wanted.min(BLOCK_LEN)];
+                        let read =
+                            store.read_at(self.state.open_slot, self.state.open_pos, &mut buf);
+                        buf.truncate(read);
+                        self.state.open_pos = self
+                            .state
+                            .open_pos
+                            .saturating_add(u32::try_from(read).unwrap_or(u32::MAX));
+                        buf
+                    } else {
+                        Vec::new()
+                    }
+                }
+                Block::Close | Block::End => {
+                    self.close_open_file();
+                    continue;
+                }
+                Block::Unknown(_) => continue,
             };
             // The next poll looks at the reply, not this one: a length of 0
             // has to stay in place for the program.
-            self.reply(&mut session, reply);
+            self.reply(&mut session, &reply);
             break;
         }
         self.state.session = session;
@@ -249,6 +363,8 @@ mod tests {
     use alloc::vec;
 
     use top_state::MemId;
+
+    use crate::host_files::HostFileImage;
 
     use super::*;
 
@@ -380,5 +496,112 @@ mod tests {
                 assert_eq!(board.poll_host(&mut session), text);
             }
         }
+    }
+
+    #[test]
+    fn attached_host_files_serve_queued_input_lines() {
+        let (mut board, _) = started();
+        let files_id = MemId {
+            path: [6, 1, 0, 0],
+            key: 18,
+        };
+        assert_eq!(
+            board.queue_input_line(b"unattached"),
+            Err(HostFileError::NotAttached)
+        );
+        board.attach_host_files(files_id, &HostFileImage::empty());
+        assert!(board.state().host_files_attached());
+        board.queue_input_line(b"first").unwrap();
+        board.queue_input_line(b"second").unwrap();
+        assert_eq!(
+            board.queue_input_line(b"bad\nline"),
+            Err(HostFileError::InvalidInputLine)
+        );
+
+        for (step, expected) in [
+            (1000, b"first\0".as_slice()),
+            (3000, b"second\0".as_slice()),
+            (5000, b"\0".as_slice()),
+        ] {
+            send(&mut board, 0, &[0xff, 0xff, 0, 2]);
+            board.advance(step);
+            assert_eq!(usize::from(board.status(1)), expected.len());
+            assert_eq!(
+                &board.ram.bytes()[BUFFERS[1]..BUFFERS[1] + expected.len()],
+                expected
+            );
+            board.set_status(1, 0);
+            board.advance(step + 1000);
+        }
+    }
+
+    #[test]
+    fn attached_host_files_serve_sequential_files() {
+        let (mut board, _) = started();
+        let files_id = MemId {
+            path: [6, 1, 0, 0],
+            key: 18,
+        };
+        let initial = HostFileImage::from_entries(&[("seed.txt", b"hello skunk".as_slice())])
+            .expect("valid seed");
+        board.attach_host_files(files_id, &initial);
+
+        // Open preloaded file (path prefix stripped per Skunkboard spec) and read sequentially.
+        let mut open = vec![0xff, 0xff, 0, 4];
+        open.extend_from_slice(b"C:\\tmp/seed.txt\0");
+        send(&mut board, 0, &open);
+        board.advance(1000);
+
+        for (step, want, expected) in [
+            (2000, 5_u16, b"hello".as_slice()),
+            (4000, 16_u16, b" skunk".as_slice()),
+        ] {
+            send(&mut board, 0, &[0xff, 0xff, 0, 6]);
+            board.set_status(0, want);
+            board.advance(step);
+            assert_eq!(usize::from(board.status(1)), expected.len());
+            assert_eq!(
+                &board.ram.bytes()[BUFFERS[1]..BUFFERS[1] + expected.len()],
+                expected
+            );
+            board.set_status(1, 0);
+            board.advance(step + 1000);
+        }
+
+        // Create and write a new file, then close and export.
+        let mut create = vec![0xff, 0xff, 0, 3];
+        create.extend_from_slice(b"out.bin\0");
+        send(&mut board, 0, &create);
+        board.advance(6000);
+
+        for (step, chunk) in [(7000, b"abc".as_slice()), (8000, b"123".as_slice())] {
+            let mut write = vec![0xff, 0xff, 0, 5];
+            write.extend_from_slice(chunk);
+            send(&mut board, 0, &write);
+            board.advance(step);
+        }
+
+        send(&mut board, 0, &[0xff, 0xff, 0, 7]);
+        board.advance(9000);
+
+        assert!(board.state().file_generation() >= 3);
+        assert_eq!(
+            board.export_files().unwrap(),
+            vec![
+                (alloc::string::String::from("out.bin"), b"abc123".to_vec()),
+                (
+                    alloc::string::String::from("seed.txt"),
+                    b"hello skunk".to_vec()
+                ),
+            ]
+        );
+        assert!(board.state().valid_at(9000, 1_000_000));
+
+        // Traversal/dot name is rejected and leaves no file open.
+        let mut bad = vec![0xff, 0xff, 0, 3];
+        bad.extend_from_slice(b"..\0");
+        send(&mut board, 0, &bad);
+        board.advance(10_000);
+        assert_eq!(board.export_files().unwrap().len(), 2);
     }
 }

@@ -90,6 +90,7 @@ pub struct Parameters {
     memory_track: Option<MemoryTrack>,
     pub(super) cart_board: CartridgeBoard,
     host_console: bool,
+    host_files: bool,
     seed: u64,
     geometry: [u8; 42],
     media: Vec<Medium>,
@@ -140,6 +141,12 @@ impl Parameters {
                 len: 0,
             });
         }
+        let host_files = cart.is_some_and(Cartridge::has_host_files);
+        if let Some(cart) = cart
+            && let Some(files) = cart.host_files()
+        {
+            media.push(host_files_medium(cart.board(), files, cart.host_input()));
+        }
         media.extend(discs.iter().map(disc_medium));
         media.extend(sideload.map(Sideload::medium));
         let cart_profile = cart.map(Cartridge::profile);
@@ -179,6 +186,7 @@ impl Parameters {
             memory_track,
             cart_board: cart.map(Cartridge::board).unwrap_or_default(),
             host_console,
+            host_files,
             grid,
             options,
             seed,
@@ -200,6 +208,10 @@ impl Parameters {
     /// Whether text from the program reaches a connected computer.
     pub(super) fn sends_text(&self) -> bool {
         self.host_console || self.has_gamedrive()
+    }
+
+    pub(super) const fn uses_dev_host(&self) -> bool {
+        self.host_console || self.host_files
     }
 
     fn has_gamedrive(&self) -> bool {
@@ -300,6 +312,34 @@ fn disc_medium(disc: &CdMedia) -> Medium {
     Medium {
         hash: hash.finalize().into(),
         len: u64::from(disc.lead_out()),
+    }
+}
+
+fn host_files_medium(
+    board: CartridgeBoard,
+    files: &top_cart::host_files::HostFileImage,
+    input: &[Vec<u8>],
+) -> Medium {
+    let mut hash = Sha256::new();
+    hash.update(b"jag-devcart-host-files-v1");
+    hash.update([board as u8]);
+    hash.update((files.entries().len() as u64).to_be_bytes());
+    let mut total_bytes = 0u64;
+    for (name, data) in files.entries() {
+        hash.update((name.len() as u64).to_be_bytes());
+        hash.update(name.as_bytes());
+        hash.update((data.len() as u64).to_be_bytes());
+        hash.update(data);
+        total_bytes = total_bytes.saturating_add(data.len() as u64);
+    }
+    hash.update((input.len() as u64).to_be_bytes());
+    for line in input {
+        hash.update((line.len() as u64).to_be_bytes());
+        hash.update(line);
+    }
+    Medium {
+        hash: hash.finalize().into(),
+        len: total_bytes,
     }
 }
 
@@ -551,8 +591,12 @@ impl Stateful for JagMachine {
         if s.cd.is_some() != config.has_cd()
             || s.skunkboard.is_some() != config.has_skunkboard()
             || s.gamedrive.is_some() != config.has_gamedrive()
-            || s.skunkboard
-                .is_some_and(|board| board.host_attached() != config.host_console)
+            || s.skunkboard.is_some_and(|board| {
+                board.host_attached() != config.host_console
+                    || board.host_files_attached() != config.host_files
+            })
+            || s.gamedrive
+                .is_some_and(|board| board.host_files_attached() != config.host_files)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -649,9 +693,15 @@ impl Stateful for JagMachine {
         if let Some(board) = &self.board.cart.skunkboard {
             f(&board.flash);
             f(&board.ram);
+            if let Some(files) = &board.files {
+                f(&files.memory);
+            }
         }
         if let Some(board) = &self.board.cart.gamedrive {
             f(&board.memory);
+            if let Some(files) = &board.files {
+                f(&files.memory);
+            }
         }
         if let Some(cd) = &self.board.cd {
             f(&cd.drive.sector);
@@ -672,9 +722,15 @@ impl Stateful for JagMachine {
         if let Some(board) = &mut self.board.cart.skunkboard {
             f(&mut board.flash);
             f(&mut board.ram);
+            if let Some(files) = &mut board.files {
+                f(&mut files.memory);
+            }
         }
         if let Some(board) = &mut self.board.cart.gamedrive {
             f(&mut board.memory);
+            if let Some(files) = &mut board.files {
+                f(&mut files.memory);
+            }
         }
         if let Some(cd) = &mut self.board.cd {
             f(&mut cd.drive.sector);
@@ -884,6 +940,7 @@ impl System<Jag> {
             memory_track: src.memory_track,
             cart_board: src.cart_board,
             host_console: src.host_console,
+            host_files: src.host_files,
             seed: src.seed,
             geometry: src.geometry,
             media: src
