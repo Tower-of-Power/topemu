@@ -342,4 +342,5 @@ impl RuntimeSession for Console {
 }
 
 #[cfg(test)]
+#[path = "wswan/tests.rs"]
 mod tests;
