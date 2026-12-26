@@ -746,7 +746,10 @@ fn boot_cd_player() -> JagSession {
         ],
         &[
             0x7001, 0x4eb9, 0, 0x3012, // MOVEQ #1,D0; JSR CD_jeri
-            0x33fc, 0, 0x00df, 0xff12, // Disconnect Jerry after return.
+            0x33fc, 6, 0x00df, 0xff00, // Hold the drive in reset with I2CNTRL still set.
+            0x4eb9, 0, 0x3048, // JSR CD_setup
+            0x33fc, 4, 0x00df, 0xff00, // Release the drive.
+            0x33fc, 0, 0x00df, 0xff12, // Disconnect Jerry.
             0x33fc, 1, 0x00df, 0xff04, // Enable DSA.
             0x33fc, 0x5180, 0x00df, 0xff0a, // Set drive volume.
             0x60fe,
@@ -772,7 +775,7 @@ fn cd_bios_player_snapshots_follow_tail_jumps_without_changing_time_or_saves() {
     frame(&mut traced);
     let first = view(&traced);
     let calls = &first.calls.entries;
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert_eq!(calls[0].call.name(), "CD_jeri");
     assert_eq!(calls[1].call.name(), "CD_ack");
     assert_eq!(calls[0].return_pc, Some(TITLE + 8));
@@ -785,6 +788,11 @@ fn cd_bios_player_snapshots_follow_tail_jumps_without_changing_time_or_saves() {
     assert!(calls[1].player.to_jerry);
     assert_eq!(calls[1].player.sub_control, 0xf2);
     assert_eq!(calls[1].player.volume, 255);
+    assert_eq!(calls[2].call.name(), "CD_setup");
+    assert_eq!(calls[2].player.transport, JagCdTransport::Reset);
+    assert!(!calls[2].player.to_jerry);
+    assert!(calls[2].end.at().is_some());
+    assert_ne!(first.live.transport, JagCdTransport::Reset);
     assert!(!first.live.to_jerry);
     assert_eq!(first.live.volume, 128);
     assert_eq!(first.live.position, None);

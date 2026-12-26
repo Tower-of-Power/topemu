@@ -42,6 +42,8 @@ jaguar-state-requires-older-play = スロット { $slot } を開くには、保�
 debug-jag-player-live = CD プレーヤーと VLM のハードウェア（現在）
 # Context: CD BIOS debugger heading for a snapshot taken when the named function began. $call is its name.
 debug-jag-player-entry = { $call } 呼び出し時のハードウェア
+# Context: The CD mechanism reset line is asserted while the console continues to run.
+debug-jag-player-reset = ドライブをリセット中
 # Context: The CD drive is starting the disc motor.
 debug-jag-player-spin-up = 回転開始中
 # Context: The CD drive is moving to a requested position.

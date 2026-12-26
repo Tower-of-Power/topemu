@@ -75,7 +75,7 @@ impl Viewer {
 
 fn player(ui: &mut Ui, heading: String, sample: &JagCdPlayer) {
     let transport = t!(match sample.transport {
-        JagCdTransport::Reset => "debug-jag-bios-reset",
+        JagCdTransport::Reset => "debug-jag-player-reset",
         JagCdTransport::TrayOpen => "shell-pce-tray-open",
         JagCdTransport::NoDisc => "shell-pce-no-disc",
         JagCdTransport::SpinUp => "debug-jag-player-spin-up",

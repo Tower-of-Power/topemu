@@ -42,6 +42,8 @@ jaguar-state-requires-older-play = Speicherplatz { $slot } braucht die frühere 
 debug-jag-player-live = CD-Player und VLM · aktuelle Hardwarewerte
 # Context: CD BIOS debugger heading for a snapshot taken when the named function began. $call is its name.
 debug-jag-player-entry = Hardware beim Eintritt in { $call }
+# Context: The CD mechanism reset line is asserted while the console continues to run.
+debug-jag-player-reset = Laufwerk im Reset
 # Context: The CD drive is starting the disc motor.
 debug-jag-player-spin-up = Läuft an
 # Context: The CD drive is moving to a requested position.
