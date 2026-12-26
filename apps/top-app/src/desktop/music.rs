@@ -99,24 +99,8 @@ impl Schedule {
                 field_ticks,
                 rows: compiled.rows,
             })
-        } else if song.target == System::A2600 {
-            let compiled = compiler::tia::compile(song, subsong, options)?;
-            Ok(Self {
-                end: compiled.end_time(),
-                loop_tick: compiled.loop_time(),
-                events: EditorEvents::Tia(Arc::new(compiled.events), profile.is_pal()),
-                field_ticks,
-                rows: compiled.rows,
-            })
-        } else if song.target == System::A7800 {
-            let compiled = compiler::a7800::compile(song, subsong, options)?;
-            Ok(Self {
-                end: compiled.end_time(),
-                loop_tick: compiled.loop_time(),
-                events: EditorEvents::A7800(Arc::new(compiled.events), profile.is_pal()),
-                field_ticks,
-                rows: compiled.rows,
-            })
+        } else if matches!(song.target, System::A2600 | System::A7800) {
+            Self::atari(song, subsong, options)
         } else if song.target == System::Ngp {
             let compiled = compiler::ngp::compile(song, subsong, options)?;
             Ok(Self {
@@ -152,6 +136,34 @@ impl Schedule {
                 end: compiled.end_time(),
                 loop_tick: compiled.loop_time(),
                 events: EditorEvents::Sms(Arc::new(compiled.events), board),
+                field_ticks,
+                rows: compiled.rows,
+            })
+        }
+    }
+
+    fn atari(
+        song: &Song,
+        subsong: usize,
+        options: compiler::Options,
+    ) -> Result<Self, compiler::Error> {
+        let profile = song.render_profile;
+        let field_ticks = profile.field_ticks();
+        if song.target == System::A2600 {
+            let compiled = compiler::tia::compile(song, subsong, options)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::Tia(Arc::new(compiled.events), profile.is_pal()),
+                field_ticks,
+                rows: compiled.rows,
+            })
+        } else {
+            let compiled = compiler::a7800::compile(song, subsong, options)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::A7800(Arc::new(compiled.events), profile.is_pal()),
                 field_ticks,
                 rows: compiled.rows,
             })
@@ -921,6 +933,25 @@ mod tests {
         assert!(matches!(&schedule.events, EditorEvents::Tia(_, true)));
         assert_eq!(schedule.events.tick_hz(), 159_610_272);
         assert!(schedule.loop_tick.is_some());
+    }
+
+    #[test]
+    fn atari_7800_schedule_uses_the_maria_field_and_region_clock() {
+        let mut song = format::read_song(include_str!(
+            "../../../../crates/top-music/tests/fixtures/a7800.topsong"
+        ))
+        .unwrap();
+        for profile in [RenderProfile::A7800Ntsc, RenderProfile::A7800Pal] {
+            song.render_profile = profile;
+            let schedule = Schedule::new(&song, 0).unwrap();
+            assert!(matches!(
+                &schedule.events,
+                EditorEvents::A7800(_, pal) if *pal == profile.is_pal()
+            ));
+            assert_eq!(schedule.events.tick_hz(), profile.tick_hz());
+            assert_eq!(schedule.end, 6 * profile.field_ticks());
+            assert_eq!(schedule.loop_tick, None);
+        }
     }
 
     #[test]
