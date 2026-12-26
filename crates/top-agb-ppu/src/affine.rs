@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Affine origin latches and independent map, pattern and bitmap slots.
+//!
+//! **Proved.** [`AgbPpu::affine_dots`] groups complete tiled dots by layer
+//! when no other BG slots intervene. The map address wraps to 16 bits and
+//! the largest pattern address is 0xc000 + 255 * 64 + 63. Both always read
+//! VRAM, never a previous BG latch. Only the last dot's samples can survive,
+//! so run that dot through [`AgbPpu::affine_map`] and
+//! [`AgbPpu::affine_pattern`] in BG3, BG2 order. Partial dots, mixed text
+//! and single cycles keep [`AgbPpu::affine_fetch`].
 
 use top_state::pod_struct;
 
@@ -155,50 +163,55 @@ impl AgbPpu {
 
     /// The four slots of whole dots `first..=last`, dot `n` being cycles
     /// `4n` to `4n + 3`, for the tiled layers enabled in `on` (BG3, BG2).
-    /// Same order and result as [`Self::affine_fetch`] on each cycle. Dot 251
-    /// is cut short by HBlank and belongs to the per-cycle path.
+    /// Dot 251 is cut short by HBlank and belongs to the per-cycle path.
     pub(super) fn affine_dots(&mut self, on: [bool; 2], first: u16, last: u16) {
-        for dot in first.max(8)..=last.min(250) {
-            for (slot, layer) in [(0, 1), (1, 0)] {
-                if !on[slot] {
-                    continue;
-                }
-                self.affine_map(layer);
-                let pixel = self.affine_pattern(layer);
+        let (first, last) = (first.max(8), last.min(250));
+        if first > last {
+            return;
+        }
+        for (slot, layer) in [(0, 1), (1, 0)] {
+            if !on[slot] {
+                continue;
+            }
+            let control = self.state.base.regs[6 + layer];
+            let vram = self.vram.bytes();
+            let step = self.affine_delta(layer);
+            let affine = &mut self.state.affine[layer];
+            for dot in first..last {
+                let point = advance(&mut affine.current, step);
                 let x = usize::from(dot - 8);
                 if x < WIDTH {
-                    self.state.affine[layer].pixels[x] = pixel;
+                    let (addr, texel, visible) = map_point(control, point);
+                    let tile = vram[usize::from(addr)];
+                    let index = vram[pattern_address(control, tile, texel) as usize];
+                    affine.pixels[x] = Color::bg(if visible { index } else { 0 });
                 }
+            }
+            self.affine_map(layer);
+            let pixel = self.affine_pattern(layer);
+            let x = usize::from(last - 8);
+            if x < WIDTH {
+                self.state.affine[layer].pixels[x] = pixel;
             }
         }
     }
 
-    fn step_affine(&mut self, layer: usize) -> [i32; 2] {
-        let pos = &mut self.state.affine[layer].current;
-        let integer = pos.map(|axis| axis >> 8);
-        for (axis, value) in pos.iter_mut().enumerate() {
+    fn affine_delta(&self, layer: usize) -> [i32; 2] {
+        core::array::from_fn(|axis| {
             let reg = self.state.base.regs[16 + 8 * layer + 2 * axis];
-            let step = i32::from(i16::from_le_bytes(reg.to_le_bytes()));
-            *value = value.wrapping_add(step);
-        }
-        integer
+            i32::from(i16::from_le_bytes(reg.to_le_bytes()))
+        })
+    }
+
+    fn step_affine(&mut self, layer: usize) -> [i32; 2] {
+        let step = self.affine_delta(layer);
+        advance(&mut self.state.affine[layer].current, step)
     }
 
     fn affine_map(&mut self, layer: usize) {
-        let [u, v] = self.step_affine(layer);
         let control = self.state.base.regs[6 + layer];
-        let size = 128 << (control >> 14);
-        let wrap = control & 0x2000 != 0;
-        let in_bounds = wrap || ((0..size).contains(&u) && (0..size).contains(&v));
-        let [u, v] = if wrap {
-            [u & (size - 1), v & (size - 1)]
-        } else {
-            [u, v]
-        };
-        let screen = i32::from((control >> 8) & 31) * 0x800;
-        let addr = (screen + (v >> 3) * (size / 8) + (u >> 3)).to_le_bytes();
-        let tile = self.sample_bg_byte(u32::from(u16::from_le_bytes([addr[0], addr[1]])));
-        let texel = (((v & 7) * 8) + (u & 7)).to_le_bytes()[0];
+        let (addr, texel, in_bounds) = map_point(control, self.step_affine(layer));
+        let tile = self.sample_bg_byte(u32::from(addr));
         self.state.affine[layer].packet = Some(MapSample {
             tile,
             texel,
@@ -210,9 +223,35 @@ impl AgbPpu {
         let Some(packet) = self.state.affine[layer].packet.take() else {
             return Color::TRANSPARENT;
         };
-        let character = u32::from(self.state.base.regs[6 + layer] & 0x0c) * 0x1000;
-        let index =
-            self.sample_bg_byte(character + u32::from(packet.tile) * 64 + u32::from(packet.texel));
+        let control = self.state.base.regs[6 + layer];
+        let index = self.sample_bg_byte(pattern_address(control, packet.tile, packet.texel));
         Color::bg(if packet.in_bounds { index } else { 0 })
     }
+}
+
+fn advance(pos: &mut [i32; 2], step: [i32; 2]) -> [i32; 2] {
+    let integer = pos.map(|axis| axis >> 8);
+    for (value, delta) in pos.iter_mut().zip(step) {
+        *value = value.wrapping_add(delta);
+    }
+    integer
+}
+
+fn map_point(control: u16, [u, v]: [i32; 2]) -> (u16, u8, bool) {
+    let size = 128 << (control >> 14);
+    let wrap = control & 0x2000 != 0;
+    let in_bounds = wrap || ((0..size).contains(&u) && (0..size).contains(&v));
+    let [u, v] = if wrap {
+        [u & (size - 1), v & (size - 1)]
+    } else {
+        [u, v]
+    };
+    let screen = i32::from((control >> 8) & 31) * 0x800;
+    let addr = (screen + (v >> 3) * (size / 8) + (u >> 3)).to_le_bytes();
+    let texel = (((v & 7) * 8) + (u & 7)).to_le_bytes()[0];
+    (u16::from_le_bytes([addr[0], addr[1]]), texel, in_bounds)
+}
+
+fn pattern_address(control: u16, tile: u8, texel: u8) -> u32 {
+    u32::from(control & 0x0c) * 0x1000 + u32::from(tile) * 64 + u32::from(texel)
 }

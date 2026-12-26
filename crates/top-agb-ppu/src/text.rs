@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Text background screen maps and serialized pattern shifts (note 4).
+//!
+//! **Proved.** [`AgbPpu::text_span`] replaces eight [`AgbPpu::text_fetch`]
+//! calls only for a fresh packet with all eight outputs visible and the
+//! next map sample on the eighth slot. The layer must have the BG bus to
+//! itself. It reads pattern halfwords in shift order (even on latch reads)
+//! and leaves the next map packet just as the last slot would. Ends and
+//! packets out of phase after a register change use individual slots.
 
 use top_state::pod_struct;
 
@@ -74,9 +81,37 @@ impl AgbPpu {
         if let Some(x) = q.checked_sub(9).filter(|x| usize::from(*x) < WIDTH) {
             self.state.base.text[bg].pixels[usize::from(x)] = index;
         }
+        self.text_map(bg, cycle);
+    }
 
+    /// Only this layer samples the BG latch in these cycles.
+    pub(super) fn text_span(&mut self, bg: usize, first: u16, last: u16) {
+        let slot = u16::try_from(bg).unwrap_or_default();
+        let mut cycle = first + (slot.wrapping_sub(first) & 3);
+        let scroll = self.state.base.regs[8 + 2 * bg] & 7;
+        while cycle <= last {
+            let q = cycle / 4;
+            if cycle + 28 <= last
+                && (9..=241).contains(&q)
+                && (q + scroll) & 7 == 1
+                && let Some(packet) = self.state.base.text[bg].packet
+                && packet.consumed == 0
+            {
+                let x = usize::from(q - 9);
+                let row = packet.pixels(self);
+                self.state.base.text[bg].pixels[x..x + 8].copy_from_slice(&row);
+                self.text_map(bg, cycle + 28);
+                cycle += 32;
+            } else {
+                self.text_fetch(bg, cycle);
+                cycle += 4;
+            }
+        }
+    }
+
+    fn text_map(&mut self, bg: usize, cycle: u16) {
         let hofs = self.state.base.regs[8 + 2 * bg];
-        let tile_phase = q + (hofs & 7);
+        let tile_phase = cycle / 4 + (hofs & 7);
         if cycle < 1007 && tile_phase != 0 && tile_phase % 8 == 0 {
             let control = self.state.base.regs[4 + bg];
             let tx = hofs / 8 + tile_phase / 8 - 1;
@@ -151,28 +186,56 @@ impl TextPacket {
         }
     }
 
+    fn pattern(self, ppu: &mut AgbPpu, per_halfword: u8) -> u16 {
+        let pos = if self.flip {
+            7 - self.consumed
+        } else {
+            self.consumed
+        };
+        let word = ppu.sample_bg_halfword(self.row + 2 * u32::from(pos / per_halfword));
+        match (self.depth8, self.flip) {
+            (_, false) => word,
+            (true, true) => word.swap_bytes(),
+            (false, true) => {
+                ((word & 0x000f) << 12)
+                    | ((word & 0x00f0) << 4)
+                    | ((word & 0x0f00) >> 4)
+                    | ((word & 0xf000) >> 12)
+            }
+        }
+    }
+
+    fn pixels(mut self, ppu: &mut AgbPpu) -> [u8; 8] {
+        let mut row = [0; 8];
+        if self.depth8 {
+            for pair in row.chunks_exact_mut(2) {
+                pair.copy_from_slice(&self.pattern(ppu, 2).to_le_bytes());
+                self.consumed += 2;
+            }
+        } else {
+            for group in row.chunks_exact_mut(4) {
+                let [a, b] = self.pattern(ppu, 4).to_le_bytes();
+                group.copy_from_slice(&[a & 15, a >> 4, b & 15, b >> 4]);
+                self.consumed += 4;
+            }
+        }
+        if self.banks != 0 {
+            for pixel in &mut row {
+                if *pixel != 0 {
+                    *pixel |= self.banks;
+                }
+            }
+        }
+        row
+    }
+
     fn shift(&mut self, ppu: &mut AgbPpu) -> u8 {
         if self.consumed >= 8 {
             return 0;
         }
         let per_halfword = if self.depth8 { 2 } else { 4 };
         if self.consumed % per_halfword == 0 {
-            let pos = if self.flip {
-                7 - self.consumed
-            } else {
-                self.consumed
-            };
-            let word = ppu.sample_bg_halfword(self.row + 2 * u32::from(pos / per_halfword));
-            self.shift = match (self.depth8, self.flip) {
-                (_, false) => word,
-                (true, true) => word.swap_bytes(),
-                (false, true) => {
-                    ((word & 0x000f) << 12)
-                        | ((word & 0x00f0) << 4)
-                        | ((word & 0x0f00) >> 4)
-                        | ((word & 0xf000) >> 12)
-                }
-            };
+            self.shift = self.pattern(ppu, per_halfword);
         }
         let bits = if self.depth8 { 8 } else { 4 };
         let raw = self.shift.to_le_bytes()[0] & if self.depth8 { 255 } else { 15 };
