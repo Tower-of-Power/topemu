@@ -90,6 +90,22 @@ fn wswan_footer_and_override_select_a_console_and_its_devices() {
 }
 
 #[test]
+fn wswan_vsync_measures_the_whole_frame_step() {
+    let short = [0xb0, 0, 0xe6, 0x16];
+    for (code, ticks) in [(&[][..], FIELD_TICKS), (&short[..], 80 * 1024)] {
+        let game = start(&Config::default(), 0, 0, false, code);
+        let mut console = game.boot(None).unwrap();
+        let nominal = console.fixed_vsync_field().unwrap();
+        assert_eq!((nominal.ticks, nominal.tolerance), (162_816, 0));
+        assert!(console.take_field_cadence().is_none());
+        run_frame(console.core(), &Frame::default()).unwrap();
+        let measured = console.take_field_cadence().unwrap();
+        assert_eq!((measured.ticks, measured.aligned), (ticks, true));
+        assert!(console.take_field_cadence().is_none());
+    }
+}
+
+#[test]
 fn wswan_two_games_share_one_owner_but_other_models_and_saves_are_separate() {
     let folder = tempfile::tempdir().unwrap();
     let dir = folder.path();

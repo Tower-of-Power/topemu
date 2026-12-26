@@ -5,7 +5,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_core::wswan::{Machine, S3511a, default_owner, new_clock};
+use top_core::wswan::{Machine, RTC_HZ, S3511a, default_owner, new_clock};
 use top_host_api::{
     DevicePath, SaveDecl, SaveId, Time,
     clock::{ClockBase, ClockChoice, ClockOrigin, ClockReading, ClockSource, ClockValue, resolve},
@@ -85,7 +85,7 @@ fn read(bytes: &[u8]) -> Option<(S3511a, Option<u64>)> {
     let mut chip = new_clock();
     chip.get(&mut input).ok()?;
     if !chip.valid()
-        || chip.ticks_per_second() != new_clock().ticks_per_second()
+        || chip.ticks_per_second() != u64::from(RTC_HZ.get())
         || disconnected(chip) != chip
     {
         return None;
@@ -152,6 +152,13 @@ impl Clock {
         } else {
             chip.set_date(start.now);
             chip.clear_phase();
+        }
+        if saved.is_none() {
+            // A date supplied by the session represents a running battery,
+            // with neither the POWER latch nor the calibration output set.
+            let mut seed = chip.seed();
+            seed.status = 0;
+            *chip = S3511a::from_seed(RTC_HZ, seed).ok_or(BootError::Clock)?;
         }
         let cut = Time::ngp(0);
         let base = match choice {

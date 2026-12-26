@@ -50,7 +50,7 @@ pub static PAD: DeviceControls = DeviceControls {
         action("y2", "Y2", 19, Hint::SecondPad(Direction::Right)),
         action("a", "A", 8, Hint::Pad(8)),
         action("b", "B", 0, Hint::Pad(0)),
-        action("start", "Start", 3, Hint::Starts(3)),
+        action("start", "Start", 3, Hint::Pad(3)),
     ],
     motors: &[],
 };

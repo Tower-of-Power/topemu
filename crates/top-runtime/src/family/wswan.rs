@@ -5,7 +5,7 @@
 use std::{io, num::NonZeroU64, sync::Arc};
 
 use top_content::Family;
-use top_core::wswan::{Footer, Mapper, SaveType, cartridge::SMALLEST_ROM};
+use top_core::wswan::{FIELD_TICKS, Footer, Mapper, SaveType, cartridge::SMALLEST_ROM};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, OptionDef, SaveDecl, SaveId, Time,
     clock::{CivilTime, ClockChoice, ClockDecl, ClockReading},
@@ -23,7 +23,7 @@ use top_session::{
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl, cartridge_clock, clock_start_option};
 use crate::{
-    BoxClock, FrameReceiver, Runtime, RuntimeOptions,
+    BoxClock, FieldCadence, FixedVsyncField, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
     save_media::{Attached, FileSize, SaveFolder, SaveStore, utc},
     save_names::{Holder, SaveFiles, save_files},
@@ -278,6 +278,20 @@ impl RuntimeSession for Console {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         WswanSession::ticks_per_second()
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        Some(FixedVsyncField {
+            ticks: FIELD_TICKS,
+            tolerance: 0,
+        })
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        Some(FieldCadence {
+            ticks: self.session.take_step_ticks()?,
+            aligned: true,
+        })
     }
 
     fn slot_ready(&self) -> bool {

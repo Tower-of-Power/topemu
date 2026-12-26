@@ -69,6 +69,7 @@ impl WswanSession {
             .wswan_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
         self.sound_down = down;
+        self.step_ticks = None;
         self.video
             .restore(self.system.machine().board.picture.bytes());
         self.restored(if ctx == StateContext::SameInstance {

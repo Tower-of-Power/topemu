@@ -24,7 +24,7 @@ use top_host_api::{
     OptionSet, OptionValue, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
     SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
     clock::{ClockAct, ClockChoice},
-    controls::admit_device,
+    controls::{admit_device, admit_path},
 };
 
 use crate::{PauseHandle, md::NoMemory, save_set::SaveSet, system::stopped};
@@ -124,6 +124,7 @@ pub struct WswanSession {
     options: [OptionDef; 1],
     ports: [PortDevice; 1],
     sound_down: bool,
+    step_ticks: Option<u64>,
     pause: PauseHandle,
     video: present::Picture,
     saves: SaveSet,
@@ -186,6 +187,7 @@ impl WswanSession {
                 label: "WonderSwan keys".into(),
             }],
             sound_down: false,
+            step_ticks: None,
             pause: PauseHandle::default(),
             video: present::Picture::new(),
             saves,
@@ -216,6 +218,11 @@ impl WswanSession {
     #[must_use]
     pub fn retained_picture(&self) -> FrameRef<'_> {
         self.video.frame()
+    }
+
+    /// Duration of the last retained frame step, including any joined fields.
+    pub fn take_step_ticks(&mut self) -> Option<u64> {
+        self.step_ticks.take()
     }
 
     fn advance(&mut self, audio: Option<&mut dyn AudioSink>) -> bool {
@@ -291,13 +298,6 @@ impl CoreSession for WswanSession {
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
         let cut = self.cut();
-        match event.at {
-            Some(at) if at.domain != cut.domain || at.edge > cut.edge => {
-                return Err(EventError::Unsupported);
-            }
-            Some(at) if at.edge < cut.edge => return Err(EventError::Past),
-            _ => {}
-        }
         match event.kind {
             HostEventKind::Device { path, input } => {
                 admit_device(&*self, cut, event.at, path, &input)?;
@@ -316,13 +316,21 @@ impl CoreSession for WswanSession {
             HostEventKind::Clock { path, act }
                 if path == DevicePath::CONSOLE && self.clock.is_some() =>
             {
+                admit_path(cut, event.at, path)?;
                 self.system
                     .wswan_clock(act)
                     .map_err(|_| EventError::Refused)?;
                 self.adjusted(matches!(act, ClockAct::Set(_)));
                 return Ok(());
             }
-            HostEventKind::Reset(_) => self.system.wswan_reset(),
+            HostEventKind::Reset(_) => {
+                admit_path(cut, event.at, DevicePath::CONSOLE)?;
+                self.system.wswan_reset().map_err(|_| EventError::Refused)?;
+                self.video
+                    .restore(self.system.machine().board.picture.bytes());
+                self.step_ticks = None;
+                return Ok(());
+            }
             _ => return Err(EventError::Unsupported),
         }
         .map_err(|_| EventError::Refused)
@@ -335,6 +343,7 @@ impl CoreSession for WswanSession {
     ) -> RunOutcome {
         out.video = VideoOut::None;
         let retained = ctl.phase == ExecutionPhase::Retained;
+        let start = self.cut();
         if (retained && self.pause.take_debug_pause())
             || !self.advance(ctl.audio.then_some(&mut *out.audio))
         {
@@ -342,6 +351,9 @@ impl CoreSession for WswanSession {
         }
         if ctl.phase != ExecutionPhase::Speculative {
             self.confirm();
+        }
+        if retained {
+            self.step_ticks = Some(self.cut().edge - start.edge);
         }
         if ctl.video {
             out.video = VideoOut::Software(self.video.frame());

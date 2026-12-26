@@ -72,7 +72,8 @@ pub use top_s3511a::S3511a;
 
 /// Processor clocks of a second.
 const SECOND: u64 = 3_072_000;
-const CLOCK_RATE: NonZeroU32 = match NonZeroU32::new(3_072_000) {
+/// Clock grid for a running, battery-backed chip at session start.
+pub const CLOCK_RATE: NonZeroU32 = match NonZeroU32::new(3_072_000) {
     Some(rate) => rate,
     None => unreachable!(),
 };

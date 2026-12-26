@@ -147,6 +147,14 @@ fn wswan_devices_and_clock_survive_a_file_but_not_a_wrong_cartridge() {
     };
     let pad = DevicePath::port(0);
     let keys = (1 << 19) | (1 << 4) | (1 << 8);
+    for at in [Time::ngp(1), Time::md(0)] {
+        let event = HostEvent {
+            at: Some(at),
+            kind: device(pad, keys),
+        };
+        assert_eq!(session.push_event(event), Err(EventError::Refused));
+        assert_eq!(session.device_state(pad).unwrap().actions, 0);
+    }
     push(&mut session, device(pad, keys)).unwrap();
     assert_eq!(push(&mut session, device(pad, 2)), Err(EventError::Refused));
     push(&mut session, device(DevicePath::CONSOLE, 1)).unwrap();
@@ -215,6 +223,8 @@ fn wswan_retained_sram_and_eeprom_writes_exclude_prediction() {
 fn wswan_clock_keeps_its_phase_and_uses_only_the_resolved_time_away() {
     let mut session = boot(cart(0, true, &[]), Images::default(), host(UTC));
     assert_eq!(date(&session), UTC + 3600);
+    let fresh = session.system.machine().board.cartridge.rtc.clock.unwrap();
+    assert_eq!((fresh.status(), fresh.int_register()), (0, 0));
     run(&mut session, ExecutionPhase::Retained);
     assert!(session.saves.waiting().next().is_none());
     let phase = session

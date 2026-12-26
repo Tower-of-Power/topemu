@@ -149,7 +149,7 @@ pub use top_wswan::{
     eeprom::default_owner,
     keys::{Button, Held},
     model::Model,
-    rtc::{S3511a, new_clock},
+    rtc::{CLOCK_RATE as RTC_HZ, S3511a, new_clock},
     timing::MASTER_HZ,
 };
 

@@ -1,0 +1,8 @@
+family wswan bandai.wonderswan layout=Declared recording=wswan disc=wswan
+files wswan data/Saves/wswan-<key>.sav data/States/wswan-<key>.slot1.state
+system bandai.wonderswan "Bandai - WonderSwan" "WonderSwan" WS 4e8ec2 catalog
+page bandai.wonderswan shader.bandai.wonderswan layout=Declared console=- controls=- enhanced-psg=false
+options bandai.wonderswan wswan.model=auto wswan.rtc=host shader=off
+bios bandai.wonderswan
+play wswan cheats=None advance=field
+sample wswan a.ws 65536 00
