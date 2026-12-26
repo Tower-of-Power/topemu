@@ -239,9 +239,11 @@ mod tests {
             })
         });
         let mut action = None;
-        let output = bridge.run(input, event, |ui| {
-            action = action.or_else(|| banner.show(ui));
+        let mut output = bridge.run(input, event, |ui| {
+            action = action.or(banner.show(ui));
         });
+        // This fixture reads the accessibility tree without a painter.
+        output.textures.clear();
         assert!(output.text_input.is_none());
         (output.accessibility.unwrap(), action)
     }
