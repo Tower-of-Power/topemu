@@ -65,8 +65,8 @@
 //!    Banks and Registers, including External EEPROM Clock.
 //! 2. NESdev, [iNES Mapper 016](https://www.nesdev.org/w/index.php?title=INES_Mapper_016&oldid=24671),
 //!    LZ93D50 register descriptions.
-//! 3. Bandai family conventions, `crates/top-cart/src/nes/tier2.rs:263-355`,
-//!    Xicor serial protocol, `crates/top-cart/src/eeprom.rs:145-171,224-464`.
+//! 3. Bandai family conventions, `crates/top-cart/src/nes/tier2.rs:263-374`,
+//!    Xicor serial protocol, `crates/top-cart/src/eeprom.rs:145-171,224-469`.
 
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use alloc::boxed::Box;
@@ -210,11 +210,9 @@ impl Tier2Board {
         let Some(unit) = adapter else {
             return false;
         };
-        if self.eeprom.is_some() {
-            cart.serial.sda == unit.serial.sda && cart.serial.scl == cart.regs.cartridge_clock()
-        } else {
-            cart.regs.select == 0 && cart.regs.chr[..4] == [1; 4]
-        }
+        self.eeprom.is_none()
+            || (cart.serial.sda == unit.serial.sda
+                && cart.serial.scl == cart.regs.cartridge_clock())
     }
 
     /// The main unit's nonvolatile memory, independent of the subcartridge.
@@ -296,14 +294,14 @@ impl Tier2Board {
 
     pub(super) fn datach_select(&mut self, addr: u16, cycle: u64) {
         let select = ((addr >> 10) & 3).to_le_bytes()[0];
-        if self.eeprom.is_some() && self.state.regs.select != select {
+        if self.state.regs.select != select {
             self.state.regs.select = select;
             self.datach_cartridge_lines(self.state.serial.sda, cycle);
         }
     }
 
     pub(super) fn datach_clock(&mut self, register: u16, value: u8, cycle: u64) {
-        if register < 4 && self.eeprom.is_some() {
+        if register < 4 {
             self.state.regs.chr[usize::from(register)] = (value >> 3) & 1;
             self.datach_cartridge_lines(self.state.serial.sda, cycle);
         }

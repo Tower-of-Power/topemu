@@ -1076,6 +1076,15 @@ fn datach_header_distinguishes_shared_and_cartridge_eeproms() {
     assert!(base.to_tier2().is_ok());
 
     image[6] |= 2;
+    let flagged = cart(loader::load(&image, &EMPTY));
+    assert!(flagged.battery_ram().is_none());
+    assert_eq!(flagged.internal_battery_ram(), Some(shared));
+    assert!(
+        !flagged
+            .diagnostics
+            .contains(&Diagnostic::UnconfirmedPrgBattery)
+    );
+
     image[10] = 0x10;
     image[16] = 1;
     let both = cart(loader::load(&image, &EMPTY));

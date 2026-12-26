@@ -103,6 +103,14 @@ fn datach_scanner_drives_d3_independently_of_shared_sda() {
     assert!(!sys.nes_datach_scan(&[false], 1));
     tamper(&mut sys, |m| {
         let cart = &mut m.cart;
+        write(cart, 0x8002, 0);
+        cart.observe_ppu_addr(0x1800, 0);
+        let NesBoard::Tier2(board) = &*cart else {
+            panic!("expected tier-2 board");
+        };
+        let snapshot = board.debug_snapshot();
+        assert_eq!(snapshot.select, 2);
+        assert_eq!(snapshot.chr_regs[..4], [1, 1, 0, 1]);
         assert_eq!(cart.peek_cpu(0x5fff, 0), CpuReadResult::OpenBus);
         assert_eq!(cart.peek_cpu(0x6000, 0).resolve(0x81), 0x99);
         write(cart, 0x800d, 0);
@@ -341,4 +349,53 @@ fn datach_file_resumes_scan_and_partial_serial_byte_and_rejects_bad_length() {
     file[end..end + 8].copy_from_slice(&checksum.to_be_bytes());
     assert!(restored.nes_load_file(&file, &mut tools).is_err());
     assert_eq!(digest(&mut restored), before);
+}
+
+#[test]
+fn datach_direct_clock_and_rejection_of_inconsistent_shared_pins() {
+    let image = rom(true);
+    let mut sys = boot(&image);
+    let mut tools = sys.nes_file_tools().unwrap();
+    let mut idle = vec![0; tools.size_bound()];
+    let len = sys.nes_save_file(&mut idle, &mut tools).unwrap();
+    tamper(&mut sys, |m| {
+        let cart = &mut m.cart;
+        // Hold the PPU address steady and drive external SCL by CPU writes.
+        cart.observe_ppu_addr(0, 0);
+        write(cart, 0x800d, 0x40);
+        write(cart, 0x800d, 0); // External START, internal SCL low.
+        for _ in 0..8 {
+            write(cart, 0xfff0, 0);
+            write(cart, 0xfff0, 8);
+        }
+        write(cart, 0x8000, 0);
+        write(cart, 0x800d, 0x80);
+        write(cart, 0x8000, 8);
+        assert_eq!(cart.peek_cpu(0x6000, 0).resolve(0), 0); // ACK.
+        write(cart, 0x8000, 0);
+        assert_eq!(cart.peek_cpu(0x6000, 0).resolve(0), 0x10);
+        write(cart, 0x800d, 0);
+    });
+
+    // Each chunk is valid on its own. The idle adapter says that the
+    // host released SDA, while the cartridge records the last low write.
+    let mut active = vec![0; tools.size_bound()];
+    let size = sys.nes_save_file(&mut active, &mut tools).unwrap();
+    let frame = |bytes: &[u8]| {
+        let start = bytes
+            .windows(9)
+            .position(|w| w == b"NDAT\x08\0\0\0\x01")
+            .unwrap();
+        start..start + 23 + DatachState::FILE_LEN + 8
+    };
+    let target = frame(&active[..size]);
+    active[target].copy_from_slice(&idle[frame(&idle[..len])]);
+    let before = digest(&mut sys);
+    assert_eq!(
+        sys.nes_load_file(&active[..size], &mut tools),
+        Err(top_state::file::Error::Scalar(
+            top_state::StateError::InvalidScalar
+        ))
+    );
+    assert_eq!(digest(&mut sys), before);
 }
