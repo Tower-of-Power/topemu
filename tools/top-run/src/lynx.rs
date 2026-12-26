@@ -608,6 +608,7 @@ mod tests {
             &image,
             options,
             None,
+            false,
             true,
             LynxInitialSaves::default(),
             None,
@@ -622,11 +623,26 @@ mod tests {
                 options,
                 None,
                 false,
+                false,
                 LynxInitialSaves::default(),
                 None
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn lynx_headless_parses_hle_boot_flag() {
+        let default_opts =
+            Options::parse(["cart.lnx", "1"].into_iter().map(OsString::from)).unwrap();
+        assert!(!default_opts.hle_boot);
+        let hle_opts = Options::parse(
+            ["cart.lnx", "1", "--hle-boot"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap();
+        assert!(hle_opts.hle_boot);
     }
 
     #[test]
