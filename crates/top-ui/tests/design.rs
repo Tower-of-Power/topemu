@@ -7803,7 +7803,7 @@ fn declared_card_names_appear_on_panel_and_borderless_key_picker_overlay() {
             names: &[("digit-1", "Pass")],
         },
     ];
-    let mut gallery = gallery();
+    let mut panel_gallery = gallery();
     let mut keypad = Keypad::default();
     keypad.open(false);
     let model = KeypadModel {
@@ -7822,15 +7822,15 @@ fn declared_card_names_appear_on_panel_and_borderless_key_picker_overlay() {
     let mut draw = |ui: &mut egui::Ui| {
         let _ = keypad.show(ui.ctx(), &model);
     };
-    gallery.page([], &mut draw);
-    let shown = gallery.page([], &mut draw);
+    panel_gallery.page([], &mut draw);
+    let shown = panel_gallery.page([], &mut draw);
     shown.node(Role::Button, "1: Fire");
     shown.node(Role::Button, "2: Shield");
 
     // Switch to Port 2: port-specific card overrides `digit-1` ("Pass") while
     // `digit-2` falls back to the shared card ("Shield").
-    gallery.page([shown.click(Role::Button, "Player 2")], &mut draw);
-    let shown = gallery.page([], &mut draw);
+    panel_gallery.page([shown.click(Role::Button, "Player 2")], &mut draw);
+    let shown = panel_gallery.page([], &mut draw);
     shown.node(Role::Button, "1: Pass");
     shown.node(Role::Button, "2: Shield");
 
