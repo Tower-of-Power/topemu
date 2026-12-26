@@ -62,14 +62,13 @@ fn compare_local_paths<C: crate::Composition>(make: impl Fn(u64) -> crate::Syste
     );
 }
 
-#[test]
-fn svp_rom_grant_rechecks_storage_when_a_patch_changes_at_a_cut() {
+fn svp_rom_machine() -> crate::System<crate::Md> {
     let mut rom = support::header();
     support::write(&mut rom, 0xff_0000, 0x1111, true);
     support::emit(&mut rom, &[0x60fe]);
     rom.resize(0x800, 0);
     rom[0x1c8..0x1ca].copy_from_slice(b"SV");
-    let mut md = crate::System::load_image(
+    crate::System::load_image(
         Board::EARLY_NTSC,
         &rom,
         crate::cartridge::Format::Raw,
@@ -78,7 +77,53 @@ fn svp_rom_grant_rechecks_storage_when_a_patch_changes_at_a_cut() {
         crate::MdOptions::default(),
         core::num::NonZeroU64::MIN,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn svp_rom_lookahead_requires_a_supported_host_beat() {
+    let mut md = svp_rom_machine();
+    let board = &md.machine.sys.island.board;
+    let responses = DeviceResponses::<_, 3, false>(&mut md.machine.sys.chips);
+    // Exercise classification of an already latched route independently
+    // of the checks at grant, even for beats a 68000 would never issue.
+    for (master, kind, size, addr, eligible) in [
+        (MAIN, CycleKind::Fetch, Size::Word, 0x102, true),
+        (MAIN, CycleKind::Read, Size::Byte, 0x102, true),
+        (MAIN, CycleKind::Read, Size::Byte, 0x103, true),
+        (MAIN, CycleKind::Read, Size::Word, 0x103, false),
+        (MAIN, CycleKind::Read, Size::Long, 0x102, false),
+        (MAIN, CycleKind::RmwRead, Size::Byte, 0x102, false),
+        (MAIN, CycleKind::Read, Size::Word, 0xa1_5004, false),
+        (SOUND, CycleKind::Read, Size::Byte, 0x102, false),
+        (DMA, CycleKind::Read, Size::Word, 0x102, false),
+    ] {
+        let req = CycleReq {
+            master,
+            kind,
+            size,
+            addr,
+            ..CycleReq::default()
+        };
+        let route = Route {
+            target: Target::Svp,
+            address: addr,
+            buses: Resource::Main.bit(),
+        };
+        let entry = effect_entry::<Play, 3>(board, &responses, route, &req);
+        assert_eq!(
+            entry.object == Some(Object::Cartridge),
+            eligible && !cfg!(feature = "md-play-reference"),
+            "{req:?}"
+        );
+        let stepped = effect_entry::<Inspect<Silent>, 3>(board, &responses, route, &req);
+        assert_eq!(stepped.object, None, "{req:?}");
+    }
+}
+
+#[test]
+fn svp_rom_grant_rechecks_storage_when_a_patch_changes_at_a_cut() {
+    let mut md = svp_rom_machine();
     // Stop just after the grant of the immediate word. Its physical
     // reservation and latched route must survive a change of sampler.
     let mut slot = md.slot();

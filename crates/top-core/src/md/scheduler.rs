@@ -1265,12 +1265,15 @@ fn effect_entry<X: Exec, const N: usize>(
     req: &CycleReq,
 ) -> effects::Entry {
     if route.target == Target::Svp {
+        // SlotContents::route checks host_peek on a new grant. A restored
+        // grant already has its route, so check the host beat here too.
         let rom = !cfg!(feature = "md-play-reference")
             && !X::OBSERVED
             && !X::STEPPED
             && board.svp
             && req.master == MAIN
             && matches!(req.kind, CycleKind::Fetch | CycleKind::Read)
+            && (req.size == Size::Byte || (req.size == Size::Word && route.address & 1 == 0))
             && route.buses == Resource::Main.bit()
             && storage_rom(ext, route, req).is_some();
         let target = if rom { Target::Cartridge } else { Target::Svp };
