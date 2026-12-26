@@ -21,7 +21,7 @@ Page numbers are printed pages. For TB #8 they identify the page being amended.
   #8, *CD Communication Interface Update*, 2 June 1995. Apply its corrections
   to CD, including the exception for failed drive communication.
 - **OV** — Sega, [Saturn Overview Manual, ST-103-R1-040194](https://antime.kapsi.fi/sega/files/ST-103-R1-040194.pdf),
-  pp. 6, 12, 43 (tables 2.2 and 3.10).
+  pp. 6, 12, 43 (tables 2.2, 3.1 and 3.10).
 - **M** — [Mednafen 1.32.1 at f0ee9d59](https://github.com/libretro-mirrors/mednafen-git/tree/f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc/src/ss).
   Line numbers refer to `src/ss/cdb.cpp` unless specified. One tick here is
   1/11,289,600 s (`src/ss/smpc.cpp:700–702`), a model time unit. Sega gives
@@ -72,7 +72,7 @@ tray exception and the undocumented E0/E1 pair are identified separately.
 | Code and operation | Additional HIRQ and timing | Evidence |
 |---|---|---|
 | 00 status, 01 hardware info, 03 session info | — | M 2606–2621, 2659–2688 |
-| 02 TOC, 20 subcode, 73 file info | DRDY (1) +128. End the transfer with 06. | M 2622–2655, 2880–2929, 3815–3860 |
+| 02 TOC, 20 subcode, 73 file info | DRDY (1) +128. End the transfer with 06. | M 2622–2655, 2880–2929, 3805–3861 |
 | 04 initialize | Software reset sets ESEL (6) on completion. M also sets CMOK, EHST, ECPY, EFLS and MPED at +8192, possibly deferred to a pending answer. Plain initialization has no such event. | CD pp. 49, 78, M 2692–2721, 3977–3992 |
 | 05 open tray | On a top loader, BUSY until opened manually. DCHG (5) and EFLS (9) precede OPEN, including manual opening. M lacks a working 05 handler. | CD pp. 53, 80, M 2722–2729, 3917–3923 |
 | 06 end data transfer | For 61/63, EHST (7) +130. For 64, EHST +270 and BFUL (3) if full. No EHST for 02/20/73. | M 2733–2781 |
@@ -87,8 +87,8 @@ tray exception and the undocumented E0/E1 pair are identified separately.
 | 62 delete sectors | EHST +485, no host transfer | M 3527–3547 |
 | 65 copy, 66 move sectors | ECPY (8) +300 and BFUL if full | M 3609–3667 |
 | 67 copy error, 72 file system scope | — | M 3671–3677, 3786–3803 |
-| 70 change directory, 71 read directory, 75 abort | EFLS 60 ticks after the file worker finishes or handles abort. For 70 with file ID zero, EFLS +400. | M 1070–1078, 1238–1253, 2568–2575, 3707–3780, 3910–3916 |
-| 74 read file | EFLS at file end. M uses this in place of Play's PEND. Fetch buffered sectors separately. | CD p. 52, M 2411–2417, 3875–3905 |
+| 70 change directory, 71 read directory, 75 abort | EFLS 60 ticks after the file worker finishes or handles abort. For 70 with file ID zero, EFLS +400. | M 1070–1078, 1238–1253, 2568–2575, 3681–3784, 3910–3916 |
+| 74 read file | EFLS at file end. M uses this in place of Play's PEND. Fetch buffered sectors separately. | CD p. 52, M 2411–2417, 3865–3906 |
 | E0 authenticate CD | EFLS +200 for an audio first track, otherwise 60 ticks after the data check finishes. | M 1085–1116, 2568–2575, 2935–2964 |
 | E1 authentication result | — | M 2969–2975 |
 
@@ -100,6 +100,11 @@ Y groups all three factors CMOK, DCHG and EFLS for 05 (2012–2026). Y also adds
 ESEL to 43 and 45, EFLS to 72, DRDY to 74 and PEND plus EHST to file completion
 (Y 2452–2468, 2512–2532, 3229–3241, 3293–3301, 1229–1241). Keep these
 differences separate from Sega's end groups.
+
+For 11, M clears the play-end interrupt selection on a position seek, so
+the out-of-range PEND described by TB #8 table 4.5 can be missed. The Stop
+variant takes 380,000 ticks (33.66 ms) from BUSY to STANDBY in M (149,
+1991–1994, 2180–2183, 2411–2417, 2820–2859).
 
 ## Seek and first sector
 
@@ -171,7 +176,7 @@ entering a full-buffer pause. Freeing space in range can restart seek startup
 from a command completion or a later pause update (M 772–794, 1750–1779,
 2078–2098, 2317–2332, 2399–2468, 2770–2778, 3543–3547). Y raises CSCT only
 on insertion and checks for an already exhausted pool before routing another
-sector (Y 988–994, 1110–1145). Neither establishes the physical delay.
+sector (Y 988–994, 1110–1149). Neither establishes the physical delay.
 
 ## Authentication result
 
@@ -182,7 +187,7 @@ authentication command. The [SGL reference](https://antime.kapsi.fi/sega/files/S
 pp. 150–151 covers CD-DA output control and sound command queue capacity.
 It supplies no disc-type result or drive timing.
 
-**M** (1515–1527, 1540–1551, 1085–1116, 2317–2331, 2485–2496, 2598–2602,
+**M** (1085–1116, 1515–1527, 1540–1551, 2317–2331, 2485–2496, 2598–2602,
 2935–2975). E1 returns a type in CR2. Power-up or removal leaves 0. E0 assigns
 1 for an audio first track. For a data first track M reads FAD 150 and
 reports 4 on a matching hardware identifier or 2 otherwise. The check omits
@@ -191,6 +196,12 @@ receive an all-ones rejection and periodic reports carry BUSY with invalid
 payload. Before authentication, type zero suppresses data routing even
 though CSCT can still occur. Y sets 4 for CD authentication regardless of
 media and raises EFLS and CSCT in the command handler (Y 3380–3438).
+
+For audio, M signals EFLS 200 ticks (17.7 µs) after answering E0. For data,
+allow for the seek and read at FAD 150, the file worker's next opportunity
+to process the sector and another 60 ticks before EFLS. The idle worker
+wakes every 500 ticks, but pending commands can delay it (M 1650–1658,
+2568–2579, 2951–2963).
 
 These are image-model results. Neither identifies how an original and a
 ringless disc with the same system area differ on hardware. An initial zero
