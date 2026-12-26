@@ -12,10 +12,15 @@ use super::*;
 use crate::save_set::DetachReason;
 
 fn boot(setting: u8, floppy: Option<u8>) -> MartySession {
+    boot_program(&[0xba, 0, 0x30, 0xb0, setting, 0xee], floppy)
+}
+
+fn boot_program(program: &[u8], floppy: Option<u8>) -> MartySession {
     let mut system = vec![0; Part::System.size()];
     system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0, 0xf8]);
-    system[0x3_8000..][..10]
-        .copy_from_slice(&[0xba, 0, 0x30, 0xb0, setting, 0xee, 0xfa, 0xf4, 0xeb, 0xfd]);
+    let code = &mut system[0x3_8000..];
+    code[..program.len()].copy_from_slice(program);
+    code[program.len()..][..4].copy_from_slice(&[0xfa, 0xf4, 0xeb, 0xfd]);
     let zeros = vec![0; Part::Os.size()];
     let roms = Roms::new(|part| match part {
         Part::System => Some(&system[..]),
@@ -213,4 +218,75 @@ fn marty_only_offers_retained_saves_and_preserves_a_pending_clock_on_detach() {
     assert_eq!(session.saves().image(SETTINGS).unwrap()[0], 0);
     assert_eq!(session.saves().offer(SETTINGS).unwrap().image[0], 0x53);
     assert_eq!(session.confirmed_clock(), written);
+}
+
+#[test]
+fn marty_a_guest_date_write_alone_marks_settings_due_but_ticking_does_not() {
+    // IN AL, DX / TEST AL, 80h / JZ back to IN. Select digit 12 (year
+    // tens), load 9 and release the clock. RAM stays at its power-on fill.
+    let mut program = vec![0xba, 0x70, 0, 0xec, 0xa8, 0x80, 0x74, 0xfb];
+    for (port, value) in [
+        (0x80, 0x80),
+        (0x70, 12),
+        (0x80, 0x81),
+        (0x80, 0x80),
+        (0x70, 9),
+        (0x80, 0x82),
+        (0x80, 0x80),
+    ] {
+        program.extend([0xba, port, 0, 0xb0, value, 0xee]);
+    }
+    let mut session = boot_program(&program, None);
+    run(&mut session, ExecutionPhase::Retained);
+    let clock = session.confirmed_clock();
+    assert_eq!(clock.chip.digits[12], 9);
+    assert_eq!(clock.revision, 1);
+    let offer = session.saves().offer(SETTINGS).unwrap();
+    assert!(offer.image.iter().all(|byte| *byte == 0));
+    session
+        .saves()
+        .acknowledge(offer.key, offer.write, crate::WriteAck::Complete);
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.confirmed_clock().revision, clock.revision);
+    assert!(session.saves().waiting().next().is_none());
+}
+
+#[test]
+fn marty_shows_native_rgb_spans_with_gaps_and_field_parity() {
+    use av::{Aperture, FrameSink, Parity, PixelCode, SourceId, Span, VideoStandard};
+
+    let mut picture = Picture::new();
+    let (mut writer, painter) = picture.begin();
+    let rgb = PixelCode::rgb888(SourceId::MartyVideo, Some([0x12, 0x34, 0x56]));
+    for (raster, dot) in [(12, 300), (12, 302), (14, 301)] {
+        let origin = u64::from(raster) * Grid::LINE;
+        let span = Span {
+            raster,
+            start: origin + dot * 1206,
+            period: 1206,
+        };
+        writer.raster_span(origin, span, &[rgb]);
+    }
+    let field = writer.finish(av::FieldInfo {
+        index: 0,
+        complete: true,
+        aperture: Aperture::FullRaster,
+        standard: VideoStandard::Ntsc,
+        start: 0,
+        end: Grid::FIELD,
+        parity: Parity::Even,
+        aligned: true,
+        start_cut: None,
+    });
+    painter.show(&field);
+    let frame = picture.frame().unwrap();
+    assert_eq!((frame.width, frame.height), (3, 3));
+    assert_eq!(frame.field.unwrap().parity, Parity::Even);
+    let pixels: Vec<_> = frame
+        .pixels
+        .chunks_exact(4)
+        .map(|p| u32::from_ne_bytes(p.try_into().unwrap()))
+        .collect();
+    let colour = 0x0012_3456;
+    assert_eq!(pixels, [colour, 0, colour, 0, 0, 0, 0, colour, 0]);
 }

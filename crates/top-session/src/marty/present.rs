@@ -110,12 +110,10 @@ impl Painter {
             .map(|span| left(span) + u32::from(span.count))
             .max()
             .unwrap_or(640);
-        let y = field.lines.first().map_or(0, |line| line.raster);
+        let rasters = field.lines.iter().map(|line| line.raster);
+        let y = rasters.clone().min().unwrap_or(0);
         self.width = (right - x).clamp(1, MAX_WIDTH);
-        self.height = field
-            .lines
-            .last()
-            .map_or(240, |line| u32::from(line.raster - y) + 1);
+        self.height = rasters.max().map_or(240, |last| u32::from(last - y) + 1);
         let row = self.width as usize * 4;
         self.pixels.clear();
         self.pixels.resize(row * self.height as usize, 0);
