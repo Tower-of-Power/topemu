@@ -1290,6 +1290,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.screen_overlay = super::screen_overlay::ScreenOverlayDesk::default();
         self.a8_type_prompt = None;
         self.a8 = super::a8::A8Desk::default();
+        self.input_roll.close();
+        self.bench_fields = top_ui::input_roll::Fields::default();
         self.console_panel.close();
         self.start_hint = super::declared_controls::StartHint::default();
         self.drop_card_rows();

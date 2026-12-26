@@ -569,6 +569,14 @@ impl Shell {
         if let Some(label) = model.status.movie_label() {
             list.player(Tools, label, true, ShellCommand::ToggleMovie);
         }
+        if model.status.movie.is_some()
+            || self
+                .compare
+                .as_ref()
+                .is_some_and(|view| view.locked.is_some())
+        {
+            list.player(Tools, t!("shell-roll-title"), true, ShellCommand::InputRoll);
+        }
         if model.status.can_record_movie {
             list.player(
                 Tools,

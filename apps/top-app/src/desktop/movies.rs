@@ -16,7 +16,7 @@ use std::{
 use top_i18n::t;
 use top_runtime::{
     Command, Event, input,
-    movie::{BenchMovie, MovieCommand, MovieEvent, MovieMode, Outcome},
+    movie::{BenchMovie, MovieCommand, MovieEvent, MovieMode, Outcome, RollCommand},
 };
 use top_ui::settings::DataFolder;
 
@@ -44,10 +44,30 @@ fn recording(game: &Running) -> bool {
         .runtime
         .status()
         .movie
-        .is_some_and(|movie| movie.mode == MovieMode::Recording)
+        .is_some_and(|movie| matches!(movie.mode, MovieMode::Recording | MovieMode::Editing))
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn open_input_roll(&mut self) -> io::Result<()> {
+        if let Some(bench) = self.bench_mut() {
+            bench.observe_fields(true)?;
+            self.bench_fields.open();
+            return Ok(());
+        }
+        self.send_roll(MovieCommand::Roll(RollCommand::Open))
+    }
+
+    pub(super) fn send_roll(&mut self, command: MovieCommand) -> io::Result<()> {
+        let Some(game) = &mut self.game else {
+            return Ok(());
+        };
+        if !game.pending.values().any(|p| matches!(p, Pending::Movie)) {
+            let tag = game.core.send(Command::Movie(command))?;
+            game.pending.insert(tag, Pending::Movie);
+        }
+        Ok(())
+    }
+
     /// Record from the present field on, or end the movie. A recording is
     /// written; after a playback the game goes on live.
     pub(super) fn toggle_movie(&mut self) -> io::Result<()> {
@@ -269,6 +289,84 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             "shell-notice-movie-not-saved",
             error = error.to_string()
         ));
+    }
+}
+
+pub(super) fn roll_action(action: top_ui::input_roll::Action) -> MovieCommand {
+    use top_runtime::movie::{Fill, PadColumn, RollEdit, SeatIndex};
+    use top_ui::input_roll::Action;
+    let edit = match action {
+        Action::Close => return MovieCommand::Stop,
+        Action::Page(turn) => return MovieCommand::Roll(RollCommand::Page(turn)),
+        Action::Seek(turn) => return MovieCommand::Roll(RollCommand::Seek(turn)),
+        Action::Paint {
+            turns,
+            pad,
+            mask,
+            pressed,
+        } => RollEdit::Paint {
+            turns,
+            pad: PadColumn {
+                seat: SeatIndex(pad.seat),
+                port: pad.port,
+            },
+            mask,
+            pressed,
+        },
+        Action::Insert { at, count, hold } => RollEdit::Insert {
+            at,
+            count,
+            fill: if hold { Fill::Hold } else { Fill::Blank },
+        },
+        Action::Delete(turns) => RollEdit::Delete { turns },
+        Action::Marker(turn, label) => RollEdit::Marker { turn, label },
+        Action::Sample { turn, index, kind } => RollEdit::Sample { turn, index, kind },
+    };
+    MovieCommand::Roll(RollCommand::Edit(edit))
+}
+
+pub(super) fn roll_page(page: top_runtime::movie::RollPage) -> top_ui::input_roll::Page {
+    use top_ui::input_roll::{Column, Pad, Page, Row, Sample};
+    Page {
+        turns: page.turns,
+        focus: page.focus,
+        current: page.current,
+        rerecords: page.rerecords,
+        columns: page
+            .pads
+            .into_iter()
+            .map(|pad| Column {
+                pad: Pad {
+                    seat: pad.column.seat.0,
+                    port: pad.column.port,
+                },
+                buttons: pad.buttons,
+            })
+            .collect(),
+        rows: page
+            .rows
+            .into_iter()
+            .map(|row| Row {
+                turn: row.turn,
+                pads: row.pads.into_iter().map(|cell| cell.buttons).collect(),
+                others: row.others,
+            })
+            .collect(),
+        samples: page
+            .samples
+            .into_iter()
+            .map(|sample| Sample {
+                turn: sample.turn,
+                index: sample.index,
+                kind: sample.kind,
+            })
+            .collect(),
+        markers: page
+            .markers
+            .into_iter()
+            .map(|m| (m.turn, m.label))
+            .collect(),
+        keyframes: page.keyframes,
     }
 }
 

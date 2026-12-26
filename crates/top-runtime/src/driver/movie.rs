@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Recording and playing a movie in the driver of a single game (ADR-0042
 //! §2.10). A turn is a complete field.
+mod roll;
+
 use top_session::{GuardError, slot_file, xxh64};
 use top_workbench::{
     ANCHOR_INTERVAL, BenchFile, BenchIdentity, BenchMovie, Cue, InputRouter, LAW_REVISION,
@@ -41,6 +43,19 @@ impl Driver<'_> {
     /// boundary is written before the command can add a record.
     pub(super) fn enter(&mut self, command: &Command) -> Result<(), MovieRefusal> {
         let door = movie::door(command);
+        if matches!(self.movie.deck, Deck::Editing(_))
+            && (door != Door::Open
+                || matches!(
+                    command,
+                    Command::Resume
+                        | Command::RunField
+                        | Command::Step(_)
+                        | Command::BreakAtLabel(_)
+                        | Command::Save { .. }
+                ))
+        {
+            return Err(MovieRefusal::Active);
+        }
         if door == Door::Open {
             return Ok(());
         }
@@ -65,7 +80,9 @@ impl Driver<'_> {
                 }
                 Ok(())
             }
-            (Deck::Recording(_) | Deck::Playing(_), _) => Err(MovieRefusal::Active),
+            (Deck::Recording(_) | Deck::Playing(_) | Deck::Editing(_), _) => {
+                Err(MovieRefusal::Active)
+            }
         }
     }
 
@@ -73,6 +90,10 @@ impl Driver<'_> {
         match command {
             MovieCommand::RecordFromPowerOn { system } => self.record(&system, false)?,
             MovieCommand::RecordFromHere { system } => self.record(&system, true)?,
+            MovieCommand::Roll(command) => return self.roll_command(command),
+            MovieCommand::Stop if matches!(self.movie.deck, Deck::Editing(_)) => {
+                return self.close_roll();
+            }
             MovieCommand::Stop => return Ok(self.stop_movie()?),
             MovieCommand::Play { movie, unchecked } => self.play(*movie, unchecked)?,
             MovieCommand::Verify { movie } => self.verify(*movie)?,
@@ -165,6 +186,11 @@ impl Driver<'_> {
             Recorder::new(manifest, start, ANCHOR_INTERVAL).map_err(MovieRefusal::Defect)?;
         recorder.anchor(marks, None).map_err(MovieRefusal::Defect)?;
         self.set_rewinding(false);
+        self.movie.power_on = if here {
+            None
+        } else {
+            crate::session::checkpoint(&mut *self.session).ok()
+        };
         self.movie.begin(Deck::Recording(Box::new(recorder)));
         // What ran before the movie is out of its reach.
         self.configure_rewind();
@@ -173,11 +199,19 @@ impl Driver<'_> {
 
     fn cut_file(&mut self, manifest: &Manifest) -> Result<BenchFile, MovieRefusal> {
         let identity = manifest.identity().ok_or(MovieRefusal::CannotRecord)?;
+        self.movie_file(identity.clone(), self.field)
+    }
+
+    fn movie_file(
+        &mut self,
+        identity: BenchIdentity,
+        turns: u64,
+    ) -> Result<BenchFile, MovieRefusal> {
         let image = crate::session::checkpoint(&mut *self.session).map_err(MovieRefusal::Hash)?;
         let edge = self.session.cut().edge;
         Ok(BenchFile {
-            identity: identity.clone(),
-            turns: self.field,
+            identity,
+            turns,
             router: routes(),
             seats: vec![Some(SeatState {
                 edge,
@@ -190,12 +224,13 @@ impl Driver<'_> {
     }
 
     fn stop_movie(&mut self) -> Result<Reply, MovieRefusal> {
+        self.movie.power_on = None;
         if self.movie.playing() {
             self.go_live();
             return Ok(Reply::Done);
         }
         match std::mem::take(&mut self.movie.deck) {
-            Deck::Idle | Deck::Playing(_) => Err(MovieRefusal::Idle),
+            Deck::Idle | Deck::Playing(_) | Deck::Editing(_) => Err(MovieRefusal::Idle),
             Deck::Recording(recorder) => {
                 // Inside a field there is no state of a position to hash.
                 let marks = if self.movie.turn_open() {
@@ -295,6 +330,11 @@ impl Driver<'_> {
             player.stop_comparing();
         }
         self.set_rewinding(false);
+        self.movie.power_on = if start.is_none() && !unchecked {
+            crate::session::checkpoint(&mut *self.session).ok()
+        } else {
+            None
+        };
         if let Some(image) = start {
             self.movie.fresh = false;
             self.settle_save();
@@ -368,6 +408,10 @@ impl Driver<'_> {
         let Some(patches) = self.movie.cheats() else {
             return;
         };
+        self.apply_movie_cheats(patches);
+    }
+
+    fn apply_movie_cheats(&mut self, patches: top_cheats::Patches) {
         let same = match &self.cheats {
             None => patches.is_empty(),
             Some(Cheats::Patches(live)) => *live == patches,
@@ -466,7 +510,9 @@ impl Driver<'_> {
         let Deck::Playing(playback) = std::mem::take(&mut self.movie.deck) else {
             return Err(MovieRefusal::Idle);
         };
+        let power_on = self.movie.power_on.take();
         self.go_live();
+        self.movie.power_on = power_on;
         let Playback {
             player, diverged, ..
         } = *playback;
@@ -504,6 +550,7 @@ impl Driver<'_> {
     /// Leave the playback. The controls of the player send their state again.
     fn go_live(&mut self) {
         self.leave_claim();
+        self.movie.power_on = None;
         self.movie.begin(Deck::Idle);
         if let Some(input) = &mut self.io.input {
             input.loaded();

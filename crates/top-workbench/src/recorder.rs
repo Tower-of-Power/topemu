@@ -87,6 +87,21 @@ impl Recorder {
         self.movie.end_position()
     }
 
+    /// Cache this boundary before the next record, under the roll's budget.
+    ///
+    /// # Errors
+    /// As [`crate::InputRoll::capture`].
+    pub fn capture(
+        &mut self,
+        file: &crate::BenchFile,
+        marks: Vec<Option<Mark>>,
+        budget: usize,
+    ) -> Result<(), crate::RollError> {
+        self.movie.capture(self.position(), file, marks)?;
+        self.movie.thin(budget);
+        Ok(())
+    }
+
     /// The movie as far as it is recorded.
     #[must_use]
     pub const fn movie(&self) -> &BenchMovie {

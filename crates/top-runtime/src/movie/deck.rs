@@ -47,7 +47,9 @@ use top_workbench::{
     TaintReason,
 };
 
-use super::{BadManifest, Claim, Mismatch, Verification, VerifyRefusal};
+use super::{
+    BadManifest, Claim, Editor, Mismatch, RollCommand, RollError, Verification, VerifyRefusal,
+};
 use crate::Command;
 
 /// The only seat of a single game.
@@ -61,6 +63,8 @@ pub enum MovieCommand {
     RecordFromPowerOn { system: String },
     /// Record from the present field boundary. The movie holds the state.
     RecordFromHere { system: String },
+    /// Pause a movie for editing. Stop returns the whole edited movie.
+    Roll(RollCommand),
     /// End a recording and get [`crate::Reply::Movie`], or end a playback and
     /// go on live.
     Stop,
@@ -99,6 +103,7 @@ pub enum MovieEvent {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MovieMode {
+    Editing,
     Recording,
     Playing,
     /// Played to its end, and paused there until the game is resumed.
@@ -168,6 +173,7 @@ pub enum MovieRefusal {
     Manifest(BadManifest),
     Mismatch(Mismatch),
     Defect(MovieDefect),
+    Roll(RollError),
     /// The movie cannot be played under the claim.
     Verify(VerifyRefusal),
 }
@@ -195,6 +201,7 @@ impl fmt::Display for MovieRefusal {
             Self::Hash(error) => return write!(f, "the machine cannot be hashed: {error:?}"),
             Self::Manifest(error) => return error.fmt(f),
             Self::Mismatch(mismatch) => return mismatch.fmt(f),
+            Self::Roll(error) => return write!(f, "input roll: {error:?}"),
             Self::Defect(defect) => return write!(f, "the movie is damaged: {defect:?}"),
             Self::Verify(refusal) => return refusal.fmt(f),
         })
@@ -320,6 +327,7 @@ pub(crate) enum Deck {
     Idle,
     Recording(Box<Recorder>),
     Playing(Box<Playback>),
+    Editing(Box<Editor>),
 }
 
 /// The turn that ran last.
@@ -338,6 +346,9 @@ pub(crate) enum Turn {
 /// The movie of a driver, and where its machine stands for one.
 pub(crate) struct MovieState {
     pub(crate) deck: Deck,
+    /// The driver cannot power-cycle its session. Keep its actual boot cut
+    /// apart from the evictable cache, never from a file being verified.
+    pub(crate) power_on: Option<Vec<u8>>,
     /// The machine is as it was built.
     pub(crate) fresh: bool,
     pub(crate) turn: Turn,
@@ -359,6 +370,7 @@ impl MovieState {
     pub(crate) const fn new(origin: Time) -> Self {
         Self {
             deck: Deck::Idle,
+            power_on: None,
             fresh: true,
             turn: Turn::Complete,
             tainted: false,
@@ -373,7 +385,7 @@ impl MovieState {
     }
 
     pub(crate) const fn playing(&self) -> bool {
-        matches!(self.deck, Deck::Playing(_))
+        matches!(self.deck, Deck::Playing(_) | Deck::Editing(_))
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -384,14 +396,14 @@ impl MovieState {
     pub(crate) fn hold(&self) -> Option<&VerifyHold> {
         match &self.deck {
             Deck::Playing(playback) => playback.claim.hold(),
-            Deck::Idle | Deck::Recording(_) => None,
+            Deck::Idle | Deck::Recording(_) | Deck::Editing(_) => None,
         }
     }
 
     pub(crate) fn recorder(&mut self) -> Option<&mut Recorder> {
         match &mut self.deck {
             Deck::Recording(recorder) => Some(recorder),
-            Deck::Idle | Deck::Playing(_) => None,
+            Deck::Idle | Deck::Playing(_) | Deck::Editing(_) => None,
         }
     }
 
@@ -400,6 +412,7 @@ impl MovieState {
             Deck::Idle => None,
             Deck::Recording(recorder) => Some(recorder.movie()),
             Deck::Playing(playback) => Some(playback.player.movie()),
+            Deck::Editing(editor) => Some(editor.roll.movie()),
         };
         self.tainted = movie.is_some_and(tainted);
         self.deck = deck;
@@ -418,33 +431,40 @@ impl MovieState {
             Deck::Idle => None,
             Deck::Recording(recorder) => Some(recorder.movie()),
             Deck::Playing(playback) => Some(playback.player.movie()),
+            Deck::Editing(editor) => Some(editor.roll.movie()),
         }
     }
 
-    fn position(&self) -> Option<Position> {
+    pub(crate) fn position(&self) -> Option<Position> {
         match &self.deck {
             Deck::Idle => None,
             Deck::Recording(recorder) => Some(recorder.position()),
             Deck::Playing(playback) => Some(playback.player.position()),
+            Deck::Editing(editor) => editor.live,
         }
     }
 
     /// The cheats in force where the movie stands. Every movie starts without
     /// any. `None` without a movie.
     pub(crate) fn cheats(&self) -> Option<Patches> {
-        let (movie, at) = (self.movie()?, self.position()?);
-        let fed = usize::try_from(at.records).unwrap_or(usize::MAX);
-        let mut records = movie.log.records().iter().take(fed).rev();
-        let codes = records.find_map(|record| match record {
-            Record::Input { event, .. } => match &event.kind {
-                HostEventKind::Cheats { codes } => Some(codes),
-                _ => None,
-            },
-            _ => None,
-        });
-        Some(codes.and_then(|codes| patches(codes)).unwrap_or_default())
+        Some(cheats_at(self.movie()?, self.position()?))
     }
+}
 
+pub(crate) fn cheats_at(movie: &BenchMovie, at: Position) -> Patches {
+    let fed = usize::try_from(at.records).unwrap_or(usize::MAX);
+    let mut records = movie.log.records().iter().take(fed).rev();
+    let codes = records.find_map(|record| match record {
+        Record::Input { event, .. } => match &event.kind {
+            HostEventKind::Cheats { codes } => Some(codes),
+            _ => None,
+        },
+        _ => None,
+    });
+    codes.and_then(|codes| patches(codes)).unwrap_or_default()
+}
+
+impl MovieState {
     /// The machine stands at the cut `edge`, which the rewind history may now
     /// hold.
     pub(crate) fn note_cut(&mut self, edge: u64) {
@@ -483,6 +503,7 @@ impl MovieState {
     pub(crate) fn move_to(&mut self, at: Position) -> bool {
         let moved = match &mut self.deck {
             Deck::Idle => return true,
+            Deck::Editing(_) => return false,
             Deck::Recording(recorder) => recorder.go_back(at).is_ok(),
             Deck::Playing(playback) => playback.player.seek(at).is_ok(),
         };
@@ -529,7 +550,7 @@ impl MovieState {
     /// The machine is somewhere that the movie does not have.
     fn lost(&mut self) {
         match &mut self.deck {
-            Deck::Idle => {}
+            Deck::Idle | Deck::Editing(_) => {}
             Deck::Recording(recorder) => {
                 recorder.taint(SEAT, TaintReason::OTHER);
                 self.tainted = true;
@@ -556,6 +577,16 @@ impl MovieState {
         };
         match &self.deck {
             Deck::Idle => None,
+            Deck::Editing(editor) => Some(MovieStatus {
+                mode: MovieMode::Editing,
+                turn: editor.live.map_or(editor.focus, |at| at.turns),
+                end: editor.roll.rows().end,
+                rerecords: rerecords(editor.roll.movie()),
+                tainted: self.tainted,
+                unchecked: editor.live.is_none(),
+                outcome: None,
+                verification: None,
+            }),
             Deck::Recording(recorder) => {
                 let turn = recorder.position().turns;
                 Some(MovieStatus {

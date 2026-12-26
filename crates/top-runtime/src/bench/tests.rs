@@ -1724,3 +1724,36 @@ fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
     assert_eq!(replayed_right, *seen_right.lock().unwrap());
     drop((left_rt, right_rt));
 }
+
+#[test]
+fn input_roll_reports_real_fields_of_each_seat_without_consuming_the_log() {
+    let rig = Rig::new(&[60, 50], &[], both(), |_, _| Duration::ZERO);
+    rig.run(BenchCommand::ObserveFields(true));
+    let mut next = [0_u64; 2];
+    for turn in 0..12 {
+        rig.bench.send(4, BenchCommand::Step).unwrap();
+        let mut observed = false;
+        loop {
+            match rig.bench.notices().recv().unwrap() {
+                BenchNotice::Field(row) => {
+                    let seat = usize::from(row.seat.0);
+                    assert_eq!((row.turn, row.field), (turn, next[seat]));
+                    next[seat] += 1;
+                    observed = true;
+                }
+                BenchNotice::Command { tag: 4, result } => {
+                    assert!(result.is_ok());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(observed);
+    }
+    assert_eq!(next.as_slice(), rig.fields());
+    rig.run(BenchCommand::ObserveFields(false));
+    let Ok(BenchReply::Log(log)) = rig.command(BenchCommand::TakeLog) else {
+        panic!("no log");
+    };
+    assert!(!log.records().is_empty());
+}

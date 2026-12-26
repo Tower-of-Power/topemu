@@ -316,3 +316,67 @@ fn a_seek_replays_from_the_nearest_keyframe() {
     roll.discard_keyframe(0);
     assert_eq!(roll.seek_plan(90, None).unwrap().load, SeekFrom::Start);
 }
+
+#[test]
+fn roll_paint_is_one_edit_and_preserves_every_other_bit() {
+    let mut roll = roll();
+    roll.paint(0..5, P0, 8, true).unwrap();
+    assert_eq!(shown(&roll, P0), [9, 11, 11, 11, 12, 4]);
+    assert_eq!(roll.movie().counters.as_ref().unwrap().rerecords, 1);
+    assert_eq!(roll.take_stale(), Some(0));
+    roll.paint(0..5, P0, 8, true).unwrap();
+    assert_eq!(roll.take_stale(), None);
+    assert_eq!(roll.paint(4..7, P0, 8, false), Err(RollError::Turn));
+    assert_eq!(roll.page(3..4)[0].others, 1);
+}
+
+#[test]
+fn roll_peripheral_edits_preserve_the_device_and_neighbouring_events() {
+    let mouse = |port, dx| HostEventKind::Mouse {
+        port,
+        dx,
+        dy: 3,
+        buttons: 1,
+    };
+    let event = HostEvent {
+        at: None,
+        kind: mouse(0, 2),
+    };
+    let records = vec![
+        reset(1),
+        Record::Input {
+            turn: 1,
+            seat: A,
+            event,
+        },
+        reset(1),
+    ];
+    let mut roll = InputRoll::new(movie(Manifest::Unbound, 3, records)).unwrap();
+    assert_eq!(
+        roll.replace_sample(1, 0, mouse(0, 7)),
+        Err(RollError::OtherRecords { turn: 1 })
+    );
+    assert_eq!(
+        roll.replace_sample(1, 1, mouse(1, 7)),
+        Err(RollError::OtherRecords { turn: 1 })
+    );
+    assert_eq!(roll.take_stale(), None);
+    roll.replace_sample(1, 1, mouse(0, 7)).unwrap();
+    assert_eq!(roll.take_stale(), Some(1));
+    let event = HostEvent {
+        at: None,
+        kind: mouse(0, 7),
+    };
+    assert_eq!(
+        roll.movie().log.records(),
+        [
+            reset(1),
+            Record::Input {
+                turn: 1,
+                seat: A,
+                event
+            },
+            reset(1)
+        ]
+    );
+}

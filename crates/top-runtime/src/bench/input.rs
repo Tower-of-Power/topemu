@@ -274,6 +274,16 @@ impl Controls {
         }
     }
 
+    pub(super) fn profile(&self, seat: usize, port: u32) -> Option<crate::input::Profile> {
+        let seat = self.seats.get(seat)?;
+        let device = *seat
+            .view
+            .as_ref()?
+            .devices
+            .get(usize::try_from(port).ok()?)?;
+        seat.input.as_ref()?.attached_profile(device)
+    }
+
     pub(super) fn observe(&mut self, seat: usize, view: View) {
         if let Some(seat) = self.seats.get_mut(seat) {
             seat.view = Some(view);

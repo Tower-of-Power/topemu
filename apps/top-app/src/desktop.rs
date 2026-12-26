@@ -993,6 +993,8 @@ struct Desktop<I = SdlInput> {
     /// The open adjustments of a declared control.
     declared_adjust: Option<declared_controls::Adjusting>,
     /// The switches and knobs of the running machine.
+    input_roll: top_ui::input_roll::Panel,
+    bench_fields: top_ui::input_roll::Fields,
     console_panel: top_ui::console_panel::ConsolePanel,
     start_hint: declared_controls::StartHint,
     /// The families that declare their ports and saves.
@@ -1335,6 +1337,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             declared_choice: None,
             move_watch: None,
             declared_adjust: None,
+            input_roll: top_ui::input_roll::Panel::default(),
+            bench_fields: top_ui::input_roll::Fields::default(),
             console_panel: top_ui::console_panel::ConsolePanel::default(),
             start_hint: declared_controls::StartHint::default(),
             families: top_runtime::family::FAMILIES,
@@ -2053,6 +2057,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
             ShellCommand::ApplyPatchFile(id) => self.choose_patch_file(id, window)?,
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
+            ShellCommand::InputRoll => self.open_input_roll()?,
             ShellCommand::ToggleMovie => self.toggle_movie()?,
             ShellCommand::PlayMovie => self.choose_movie(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
