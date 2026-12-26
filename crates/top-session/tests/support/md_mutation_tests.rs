@@ -700,13 +700,11 @@ fn z80_shared_edge_patch_reaches_the_outstanding_opcode_read() {
     assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 2), [7, 6]);
 }
 
-#[test]
-fn z80_rejects_a_patch_between_the_two_writes_of_one_instruction() {
+fn z80_store_stop(program: &[u8]) -> (DebugSession, Sink) {
     use top_host_api::{AccessKind, AccessPhase, AccessSpace, RuleAction};
 
-    // LD HL,$1234 / LD ($1000),HL / HALT.
     let mut rom = fixture::header();
-    fixture::sound_boot(&mut rom, &[0x21, 0x34, 0x12, 0x22, 0, 0x10, 0x76]);
+    fixture::sound_boot(&mut rom, program);
     fixture::emit(&mut rom, &[0x60fe]);
     let mut session = debug_session(&rom, 1);
     session
@@ -734,12 +732,45 @@ fn z80_rejects_a_patch_between_the_two_writes_of_one_instruction() {
     ));
     assert_eq!(session.location(crate::Z80).unwrap().pc, 3);
     assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 2), [0x34, 0]);
+    (session, audio)
+}
+
+#[test]
+fn z80_rejects_a_patch_between_the_two_writes_of_one_instruction() {
+    // LD HL,$1234 / LD ($1000),HL / HALT.
+    let (mut session, mut audio) = z80_store_stop(&[0x21, 0x34, 0x12, 0x22, 0, 0x10, 0x76]);
     let before = (counts(&session), hash(&mut session));
     assert_eq!(
         session.edit_memory(Z80_RAM_SP, 2, &[0, 0]),
         Err(DebugError::Unavailable)
     );
+    // Both address bytes have already been sampled. A mirror of just
+    // the operand is as much a patch as changing the first opcode.
+    assert_eq!(
+        session.edit_memory(Z80_SPACE, 0x2004, &[1, 0x11]),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(peek(&session, Z80_RAM_SP, 3, 3), [0x22, 0, 0x10]);
     assert_eq!((counts(&session), hash(&mut session)), before);
+    assert_eq!(frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 2), [0x34, 0x12]);
+}
+
+#[test]
+fn z80_rejects_consumed_opcode_and_address_bytes_after_a_prefix() {
+    // LD BC,$1234 / LD ($1000),BC / HALT. ED 43 is a two-byte opcode.
+    let (mut session, mut audio) = z80_store_stop(&[1, 0x34, 0x12, 0xed, 0x43, 0, 0x10, 0x76]);
+    let cut = session.cut();
+    let before = (counts(&session), hash(&mut session));
+    for at in 3..7 {
+        assert_eq!(
+            session.write_bytes(Z80_SPACE, 0x2000 + at, &[0xff], cut),
+            Err(DebugError::Unavailable)
+        );
+    }
+    assert_eq!((counts(&session), hash(&mut session)), before);
+    // The following byte remains editable.
+    session.edit_memory(Z80_RAM_SP, 7, &[0, 0x76]).unwrap();
     assert_eq!(frame(&mut session, &mut audio), RunOutcome::FrameDone);
     assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 2), [0x34, 0x12]);
 }

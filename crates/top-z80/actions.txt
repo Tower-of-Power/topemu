@@ -1,6 +1,6 @@
 # Z80 action, revision and allowed conditions (ADR-0003 §6.2)
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 341f486026ec506f A read-only debugger query identifies a consumed opcode. No execution phase or saved continuation changes.
+behaviour_rev 2 6d70938f6d07ff20 A read-only debugger query identifies consumed instruction bytes. No execution phase or saved continuation changes.
 AdcByteDataStep2 1 Next
 AdcByteDataStep4 1 Next
 AdcByteDisplacementStep2 1 Next

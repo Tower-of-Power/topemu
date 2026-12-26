@@ -127,6 +127,18 @@ impl Cpu {
         let patched = overlay(first, 0);
         let opcode = edits[0].is_some() || edits[1].is_some();
         let extension = edits[2].is_some() || edits[3].is_some();
+        // Before decode, an aligned cache fill can already contain both
+        // halfwords. Editing only the second one would otherwise be lost
+        // when the CPU installs the delivered word.
+        if extension
+            && self.s.phase == Phase::First
+            && self.s.pc & 2 == 0
+            && self.s.transfer.is_some_and(|t| {
+                t.use_ == Use::FillFirst && t.delivered.is_some() && (!t.split || t.high)
+            })
+        {
+            return false;
+        }
         if opcode || (extension && instruction_len(first) == 4) {
             match self.s.phase {
                 Phase::Boundary => {}

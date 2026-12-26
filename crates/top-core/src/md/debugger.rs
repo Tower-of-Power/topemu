@@ -247,8 +247,8 @@ impl MdMachine {
         self.island.main.debug_apply_prefetch_edit(edit);
     }
 
-    pub(crate) fn debug_consumed_z80_pc(&self) -> Option<u32> {
-        self.island.sound.debug_consumed_opcode_pc().map(u32::from)
+    pub(crate) fn debug_consumed_z80_bytes(&self) -> impl Iterator<Item = u32> {
+        self.island.sound.debug_consumed_bytes().map(u32::from)
     }
 
     pub(crate) fn debug_md_pc(&self, master: crate::MasterSlot, owed: bool) -> Option<u32> {
@@ -706,8 +706,10 @@ impl System<Md> {
                 .find(|byte| byte.phys == phys && byte.offset == offset)
                 .map(|byte| byte.after)
         };
-        if let Some(pc) = self.machine().debug_consumed_z80_pc()
-            && changed_byte(MasterSlot::Z80, pc).is_some()
+        if self
+            .machine()
+            .debug_consumed_z80_bytes()
+            .any(|at| changed_byte(MasterSlot::Z80, at).is_some())
         {
             return Err(DebugWriteMemoryError::Unavailable);
         }

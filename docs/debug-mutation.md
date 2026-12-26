@@ -524,20 +524,23 @@ Bytes outside the edit retain their latched values. The CPU keeps its
 original interrupt sample and bus transaction. The trace of the original
 start remains part of the history before the edit.
 
-An incompatible opcode edit returns `Unavailable` before any byte or
-CPU changes. For example, a predecrement may already have changed an
-address register. Validate every CPU that sees a changed byte, including
-through mirrors. An unchanged byte still follows the no-op rule in §2.
+An incompatible edit returns `Unavailable` before any byte or CPU changes.
+For example, a predecrement may already have changed an address register.
+After further bus cycles the 68000 still guards the original two words
+and subsequent sequential refills, including consumed extensions.
+Validate every CPU that sees a changed byte, including through mirrors.
+An unchanged byte still follows the no-op rule in §2.
 
 - **Z80.** The instruction probe precedes the first M1 read. That read
   samples edited RAM even when issued on the previous store's commit
-  edge. Once the first byte has been sampled, changing it is unavailable,
-  including during a subsequent prefix fetch.
+  edge. Each sampled instruction byte becomes unavailable for editing,
+  including prefixes, the opcode, displacements and immediates.
 - **PC-FX V810.** An unsampled fetch reads edited storage. Update hits in
   the instruction cache and rebuild an unexecuted decode from the edited
   halfwords. Preserve an outstanding extension fetch if still required.
   Refuse an edit that would discard an issued transfer, overwrite a
-  delivered beat or undo partially executed work.
+  delivered beat or undo partially executed work. A conflicting freeze
+  skips that application and retries at the next field boundary.
 
 These are debugger storage edits. Guest stores and scheduled host bus
 writes keep the machine's ordinary prefetch and cache behaviour.

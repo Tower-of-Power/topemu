@@ -339,12 +339,13 @@ impl NeoGeoDebugExt for System<NeoGeo> {
             }
         }
         let sys = self.machine();
-        if let Some(pc) = sys.sound.debug_consumed_opcode_pc()
-            && let Ok(target) = resolve_write(self, NeoGeoWriteSpace::Sound, u64::from(pc))
-            && moved
-                .iter()
-                .any(|&(block, offset, _)| (block, offset) == target)
-        {
+        if sys.sound.debug_consumed_bytes().any(|at| {
+            resolve_write(self, NeoGeoWriteSpace::Sound, u64::from(at)).is_ok_and(|target| {
+                moved
+                    .iter()
+                    .any(|&(block, offset, _)| (block, offset) == target)
+            })
+        }) {
             return Err(DebugWriteMemoryError::Unavailable);
         }
         let refill = sys

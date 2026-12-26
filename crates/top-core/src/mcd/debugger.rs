@@ -175,7 +175,7 @@ impl System<MdCd> {
     /// Between instructions the 68000 gets the edited prefetch window. At a
     /// shared-edge stop the first fetch may already be in flight. A compatible
     /// staged opcode can reuse it (debug-mutation §4.1.2). An incompatible
-    /// opcode edit refuses the entire write on both CPUs.
+    /// instruction edit refuses the entire write across all three CPUs.
     ///
     /// # Errors
     /// Returns the refusal; nothing is applied on error.
@@ -233,8 +233,11 @@ impl System<MdCd> {
             let &(_, value) = writes.iter().find(|(byte, _)| *byte == target)?;
             (self.debug_cpu_byte(master, at) != Some(value)).then_some(value)
         };
-        if let Some(pc) = self.machine().md.debug_consumed_z80_pc()
-            && changed_byte(MasterSlot::Z80 as u8, pc).is_some()
+        if self
+            .machine()
+            .md
+            .debug_consumed_z80_bytes()
+            .any(|at| changed_byte(MasterSlot::Z80 as u8, at).is_some())
         {
             return Err(DebugWriteMemoryError::Unavailable);
         }

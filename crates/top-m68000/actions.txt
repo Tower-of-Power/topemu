@@ -1,6 +1,6 @@
 # Action name, continuation revision, comma-separated Cond values
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 555e43536c623f4b Debugger instruction edits are validated before storage changes. No execution phase or saved continuation changes.
+behaviour_rev 2 377f7874a573cc01 Debugger instruction edits are validated before storage changes. No execution phase or saved continuation changes.
 AbcdPreStep1Idle 2 Next
 AbcdPreStep2ReadByte 2 Next
 AbcdPreStep3ReadByte 2 Next

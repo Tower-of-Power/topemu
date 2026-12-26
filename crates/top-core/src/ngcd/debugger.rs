@@ -211,12 +211,13 @@ impl NgcdDebugExt for System<Ngcd> {
         // A byte of the 68000's four-byte instruction window needs the window
         // image after the edit, read before anything moves.
         let sys = self.machine();
-        if let Some(pc) = sys.sound.debug_consumed_opcode_pc()
-            && let Ok(target) = resolve_write(self, NgcdWriteSpace::Sound, u64::from(pc))
-            && moved
-                .iter()
-                .any(|&(block, offset, _)| (block, offset) == target)
-        {
+        if sys.sound.debug_consumed_bytes().any(|at| {
+            resolve_write(self, NgcdWriteSpace::Sound, u64::from(at)).is_ok_and(|target| {
+                moved
+                    .iter()
+                    .any(|&(block, offset, _)| (block, offset) == target)
+            })
+        }) {
             return Err(DebugWriteMemoryError::Unavailable);
         }
         let refill = sys

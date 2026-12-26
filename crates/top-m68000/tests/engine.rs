@@ -528,6 +528,35 @@ fn debugger_fetch_replacement_matches_the_original_grant_and_saved_cpu() {
 }
 
 #[test]
+fn debugger_rejects_latched_words_after_the_first_bus_cycle() {
+    use top_m68000::DebugPokeError;
+
+    for (opcode, irc) in [
+        (0x33fc, 0x1234), // MOVE.W #$1234,($ff2000).L consumed the immediate.
+        (0x2080, 0x7601), // MOVE.L D0,(A0) already holds the following MOVEQ.
+    ] {
+        let mut chip = cpu(opcode, irc, 0x2000);
+        let mut pins = Pins::new();
+        pins.words.insert(0x1004, 0xff);
+        pins.words.insert(0x1006, 0x2000);
+        run(&mut chip, &mut pins, &Inputs::default(), 5);
+        assert!(pins.requests.len() >= 2);
+        assert_eq!(chip.debug_instruction_pc(), Some(0x1000));
+        for at in [0x1002, 0x1003] {
+            assert!(matches!(
+                chip.debug_prefetch_edit(|addr| (addr == at).then_some(0), |_| unreachable!()),
+                Err(DebugPokeError::Unavailable)
+            ));
+        }
+        assert!(
+            chip.debug_prefetch_edit(|addr| (addr == 0x3000).then_some(1), |_| unreachable!())
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn grant_anchored_sample_stays_taken_when_the_open_wait_is_resolved() {
     let mut cpu = cpu(0x4e71, 0x4e71, 0x2000);
     let mut bus = OpenWait {

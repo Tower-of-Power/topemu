@@ -163,6 +163,14 @@ fn v810_rejects_an_opcode_patch_after_the_operand_read() {
     code.op32(0x33, 1, 2, 8); // LD.W 8[r1],r2
     code.op16(0x1a, 0, 0); // HALT
     let mut session = ram_program(false, &code.finish());
+    rule(&mut session, RuleSelector::Instruction { pc: RAM });
+    stop(&mut session);
+    // Freeze the original opcode, then change the destination to r3
+    // while the first fetch is still outstanding.
+    session.add_freeze(PCFX_DRAM, u64::from(RAM), 1).unwrap();
+    session
+        .edit_memory(PCFX_DRAM, u64::from(RAM), &[0x61])
+        .unwrap();
     rule(
         &mut session,
         RuleSelector::Access {
@@ -184,12 +192,18 @@ fn v810_rejects_an_opcode_patch_after_the_operand_read() {
         session.edit_memory(PCFX_DRAM, u64::from(RAM - 1), &[0xaa, 0x47, 0x40]),
         Err(DebugError::Unavailable)
     );
+    // A periodic freeze must also leave this transaction alone. It can
+    // retry on the next field once the load has completed.
+    session.debugger_apply_freezes().unwrap();
+    assert_eq!(peek(&session, PCFX_DRAM, RAM), 0x61);
     assert_eq!(session.cut(), hit.cut);
     assert_eq!(session.state_hash().unwrap(), hash);
     assert_eq!(
         session.mutation_transcript().unwrap().entries.len(),
         history
     );
+    field(&mut session);
+    assert_eq!(peek(&session, PCFX_DRAM, RAM), 0x41);
 }
 
 fn install_access_rules(session: &mut PcfxSession) -> [u64; 5] {

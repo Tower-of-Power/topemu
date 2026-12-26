@@ -1,7 +1,7 @@
-behaviour_rev 1 2411b1c9d4544b77 Debugger edits update stopped instruction bytes only. No ordinary execution phase, cache operation or saved continuation changes.
+behaviour_rev 1 f25bda75267fdca0 Debugger edits update stopped instruction bytes only. No ordinary execution phase, cache operation or saved continuation changes.
 Decode 1 Short,Long,Illegal 599f6d98e8feecdb The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock.
 Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance eb4c2a84f9495f19 Binary32 floating-point arithmetic moved from private float.rs onto top-softfloat with identical rounding, flags, traps, overflow wrap, and underflow flush. Before that: System registers of one profile live in an associated type, which is empty for the PC-FX. The PC-FX profile keeps every value, phase and clock.
-Transfer 1 Clock,Request,Grant,Complete,NextBeat 5e0e7778702b6fed Debugger edits update stopped instruction bytes only. No ordinary execution phase, cache operation or saved continuation changes.
+Transfer 1 Clock,Request,Grant,Complete,NextBeat 019fa4cc297c5fec Debugger edits update stopped instruction bytes only. No ordinary execution phase, cache operation or saved continuation changes.
 String 1 Clock,Read,Write,Progress,Commit,Abort c1ea663a3dba885c The core is generic over the processor profile. The PC-FX profile keeps every value, phase and clock.
 Cache 1 Hit,Refill,Bypass,Clear,Dump,Restore 6b659c07b7e9f666 Debugger edits update stopped instruction bytes only. No ordinary execution phase, cache operation or saved continuation changes.
-Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset 011fb7f5c5044dcd Debugger edits update stopped instruction bytes only. No ordinary execution phase, cache operation or saved continuation changes.
+Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset 1bfec82a6b73a942 Debugger edits update stopped instruction bytes only. No ordinary execution phase, cache operation or saved continuation changes.

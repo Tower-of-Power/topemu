@@ -492,21 +492,27 @@ impl M68000 {
         let Some(pc) = boundary.or_else(|| self.debug_instruction_pc()) else {
             return Ok(None);
         };
+        if boundary.is_none() && !self.has_staged_fetch() {
+            // The original IRC may already be an operand or have shifted
+            // into IR. Keep guarding it after the first access. Sequential
+            // refills can also have consumed further extension words. Each
+            // completed access advances AU by at most one word unless the
+            // instruction redirected the fetch stream.
+            let advance = self.st.au.wrapping_sub(self.st.instr_pc);
+            let bytes = if (4..=4 + 2 * u32::from(self.st.accesses)).contains(&advance) {
+                advance
+            } else {
+                4
+            };
+            if (0..bytes).any(|i| changed(pc.wrapping_add(i) & 0xff_ffff).is_some()) {
+                return Err(DebugPokeError::Unavailable);
+            }
+            return Ok(None);
+        }
         let window = [0, 1, 2, 3].map(|i| pc.wrapping_add(i) & 0xff_ffff);
         let edits = window.map(&mut changed);
         if edits.iter().all(Option::is_none) {
             return Ok(None);
-        }
-        if boundary.is_none() && !self.has_staged_fetch() {
-            // The first extension may have been used by the initial
-            // action even when neither byte of the opcode changed.
-            return if edits[..2].iter().any(Option::is_some)
-                || (self.st.accesses == 0 && self.st.au == self.st.instr_pc.wrapping_add(4))
-            {
-                Err(DebugPokeError::Unavailable)
-            } else {
-                Ok(None)
-            };
         }
         let [op_hi, op_lo] = self.st.ir.to_be_bytes();
         let [next_hi, next_lo] = self.st.irc.to_be_bytes();
