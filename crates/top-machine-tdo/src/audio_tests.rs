@@ -269,6 +269,86 @@ fn the_retail_boot_word_runs_the_dspp_at_44100_frames_per_second() {
 }
 
 #[test]
+fn looping_stereo_dma_reuses_gain_and_delivers_contiguous_pcm_in_both_profiles() {
+    use super::{TdoAudioState, TdoExecutionProfile, video_tests::build_rom};
+
+    // One big-endian stereo pair per AUDWS. Multiply the first EI0 word
+    // by 0.5 and reuse MULT1 for the second word, writing both DACs.
+    const STEREO: &[u16] = &[
+        0x8280, 0x7c00, 0xe800, 0x80f0, 0x83fe, 0x8290, 0x5c00, 0x80f0, 0x83ff, 0x8380,
+    ];
+    // Two opposite, unequal triangles. The loop crosses zero, the FIFO
+    // wraps every four pairs and the last DMA burst crosses the loop end.
+    fn pair(index: u64) -> [i16; 2] {
+        let step = i16::try_from(index % 32).unwrap();
+        let level = (8 - (step - 16).abs()) * 1024;
+        [level, -level / 2]
+    }
+
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        let config = TdoConfig {
+            execution,
+            ..TdoConfig::stock(TdoProfile::Fz1Usa)
+        };
+        let firmware = TdoFirmware::synthetic(build_rom(IDLE_ROM), None).unwrap();
+        let mut sys = System::<Tdo>::tdo_power_on(config, firmware, INSTANCE).unwrap();
+        let tb = sys.tdo_timebase();
+        let dac = u64::from(tb.cdda_pair());
+        let output = u64::from(tb.output_pair());
+        load_dspp_program(&mut sys, STEREO);
+        for i in 0..32_u32 {
+            let [left, right] = pair(u64::from(i));
+            let [a, b] = (left * 2).to_be_bytes();
+            let [c, d] = (right * 2).to_be_bytes();
+            write_dram_word(&mut sys, 0x400 + 4 * i, u32::from_be_bytes([a, b, c, d]));
+        }
+        tamper(&mut sys, |m| {
+            for base in [0x0400, 0x0408] {
+                m.bus.madam.write_word(base, 0x400);
+                m.bus.madam.write_word(base + 4, 32 * 4 - 4);
+            }
+            let _ = m.bus.clio.write_word(0x0304, 1);
+            let _ = m.bus.clio.write_word(0x0024, 0xC005_0F0F);
+            m.bus.dspp.set_audlock(true);
+            m.bus.sync_dspp_to_clio();
+        });
+        let mut pcm = PcmCollector::default();
+        // Let DMA prime the FIFO before starting the instrument.
+        run_audio_to(&mut sys, 128 * u64::from(tb.dspp()), &mut pcm);
+        assert_eq!(sys.tdo_dspp().peek_ei_status(0), Some(6));
+        tamper(&mut sys, |m| {
+            m.bus.dspp.set_running(true);
+            m.bus.sync_dspp_to_clio();
+        });
+        // Split across a common edge, then run through two field ends
+        // to a turn boundary exactly 40 ms from power-on.
+        let edge = 147 * dac;
+        for cut in [edge - 1, edge, edge + 1, tb.ticks_per_second() / 25] {
+            run_audio_to(&mut sys, cut, &mut pcm);
+        }
+        assert_eq!(sys.tdo_dspp().fifo_errors(), 0);
+        assert_eq!(sys.tdo_clio().dspp_gw() & (1 << 4), 0);
+        assert_eq!(pcm.first, Some(0));
+        assert_eq!(pcm.frames.len(), 1920);
+        // Feed the ideal DAC sequence directly to the filter. At ties
+        // shift first, independently of the scheduler's output-first order.
+        let mut reference = TdoAudioState::power_on(tb);
+        for (index, &actual) in (0_u64..).zip(&pcm.frames) {
+            let at = index * output;
+            while reference.next_dac_tick <= at {
+                let tick = reference.next_dac_tick;
+                reference.push_dac_sample(tick, dac, pair(tick / dac - 1));
+            }
+            assert_eq!(
+                actual,
+                reference.emit_sample(at),
+                "{execution:?} PCM {index}"
+            );
+        }
+    }
+}
+
+#[test]
 fn end_to_end_arm_dspp_ei_eo_dma_and_48khz_aud1_pcm() {
     let mut sys = boot_synthetic(TdoProfile::Fz1Usa, ROM_END_TO_END_AUDIO);
     let dac_p = u64::from(sys.tdo_timebase().cdda_pair());

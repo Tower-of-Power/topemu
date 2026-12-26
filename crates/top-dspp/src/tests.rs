@@ -287,6 +287,18 @@ fn operand_pack_order_indirection_writeback_and_reuse() {
 }
 
 #[test]
+fn operand_mask_selects_latches_from_multiplier_to_shift() {
+    // Two multiplier inputs, ALU1 and a dynamic shift. A masked shift
+    // consumes no extra operand. ALU2 has its own independent mask bit.
+    let multiply_add = alu::Arithmetic(0x7d28);
+    assert_eq!(multiply_add.requests(0x10), (0b1_0110, 4));
+    assert_eq!(multiply_add.requests(0x08), (0b1_0101, 4));
+    assert_eq!(multiply_add.requests(0x04), (0b1_0011, 4));
+    assert_eq!(multiply_add.requests(0x01), (0b0_0111, 3));
+    assert_eq!(alu::Arithmetic(0x4620).requests(0x02), (0b0_0100, 2));
+}
+
+#[test]
 fn zero_count_with_alu_operand_and_dynamic_shift_loads_five_operands() {
     let mut chip = program(DYNAMIC_SHIFT);
     step(&mut chip, 15);

@@ -1090,7 +1090,58 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
     }
 }
 
-/// `HDELAY` 0 starts the picture at dot 120, left of the window.
+#[test]
+fn a_static_vdl_keeps_the_same_row_pair_and_audio_grid_across_fields() {
+    for execution in [TdoExecutionProfile::Exact, TdoExecutionProfile::Play] {
+        let config = TdoConfig {
+            execution,
+            ..TdoConfig::stock(TdoProfile::Fz1Usa)
+        };
+        let mut session = TdoSession::boot(
+            config,
+            reference_line_firmware(false, 32, 13, 240),
+            None,
+            NonZeroU64::MIN,
+            None,
+        )
+        .unwrap();
+        show_picture(&mut session);
+        // Enable vertical interpolation in the picture entry and darken
+        // row 11 at column zero (low half of the sixth LR pair).
+        let system = &mut session.system;
+        assert!(system.tdo_write_host_ram(0x0025_007c, &0xc000_0008_u32.to_be_bytes()));
+        assert!(system.tdo_write_host_ram(0x0020_0002 + 5 * 320 * 4, &[0, 0]));
+        let mut next = system.tdo_audio().output_index;
+        let period = u64::from(system.tdo_timebase().output_pair());
+        let mut previous = None;
+        for _ in 0..4 {
+            let (_, pcm) = run(&mut session, ExecutionPhase::Retained);
+            assert_eq!(pcm.first, Some(next));
+            next += pcm.pcm.len() as u64;
+            assert_eq!(next, session.cut().edge.div_ceil(period));
+            let picture = session.retained_picture().unwrap();
+            let field = picture.field.unwrap();
+            assert!(field.complete && field.aligned && field.start_cut.is_none());
+            if let Some(index) = previous {
+                assert_eq!(field.index, index + 1);
+            }
+            previous = Some(field.index);
+            let levels = [10, 11, 12, 13].map(|row| {
+                let offset = row * picture.pitch as usize;
+                let dot = picture.pixels[offset..offset + 4].try_into().unwrap();
+                u32::from_ne_bytes(dot) & 255
+            });
+            if field.index % 2 == 1 {
+                assert_eq!(field.parity, Parity::Even);
+                assert_eq!(levels, [255, 127, 127, 255]);
+            } else {
+                assert_eq!(field.parity, Parity::Odd);
+                assert_eq!(levels, [255, 0, 255, 255]);
+            }
+        }
+    }
+}
+
 /// `F0` starts at 0 and changes with each field, so it is 1 in the fields with
 /// an odd index. The field with `F0` = 1
 /// holds the upper row of each pair (module header of `presentation.rs`).
@@ -1106,6 +1157,7 @@ fn the_field_that_clio_counts_as_odd_is_the_upper_one() {
     }
 }
 
+/// `HDELAY` 0 starts the picture at dot 120, left of the window.
 #[test]
 fn a_picture_that_starts_early_loses_only_the_dots_left_of_the_window() {
     let mut session = TdoSession::boot(
