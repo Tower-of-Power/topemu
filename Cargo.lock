@@ -3627,6 +3627,7 @@ dependencies = [
 name = "top-coleco"
 version = "0.1.0"
 dependencies = [
+ "top-cart",
  "top-state",
 ]
 

@@ -1733,10 +1733,10 @@ fn a5200_extension(name: FileName<'_>) -> bool {
 }
 
 /// The two bytes the console's firmware looks for at the start of a cartridge
-/// of the original board, in an image of a size that board can hold.
+/// of an original or Activision board, in an image that fits.
 fn coleco_header(name: FileName<'_>, head: &[u8], len: u64) -> bool {
     cart_raw_name(name)
-        && (0x1000..=0x8000).contains(&len)
+        && ((0x1000..=0x8000).contains(&len) || len == 0x1_0000)
         && (head.starts_with(&[0xaa, 0x55]) || head.starts_with(&[0x55, 0xaa]))
 }
 
@@ -2236,6 +2236,24 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn activision_header_is_weak_evidence_only_at_the_board_size() {
+        let name = FileName {
+            base: None,
+            extension: Some("bin"),
+        };
+        let mut bytes = vec![0; 65536];
+        bytes[..2].copy_from_slice(&[0x55, 0xaa]);
+        let resolution = identify_family(name, &bytes, 65536, None)
+            .unwrap()
+            .resolve(FamilyChoice::Auto)
+            .unwrap();
+        assert_eq!(resolution.family, Family::Coleco);
+        assert_eq!(resolution.provenance, FamilyProvenance::Header);
+        assert!(!super::coleco_header(name, &bytes, 65535));
+        assert!(!super::coleco_header(name, &bytes, 65537));
+    }
+
     #[test]
     fn raw_nes_and_atari7800_bin_require_a_complete_catalogue_match() {
         let mut nes = vec![0xab; 32 * 1024];

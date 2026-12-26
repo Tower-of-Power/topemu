@@ -793,7 +793,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         (page.in_use, page.problem) =
                             launch::jag::cartridge_status(config, &key, &bytes, &source);
                     } else if resolution.family == Family::Coleco {
-                        (page.in_use, page.problem) = launch::coleco::cartridge_status(&bytes);
+                        (page.in_use, page.problem) =
+                            launch::coleco::cartridge_status(config, &key, &bytes);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);

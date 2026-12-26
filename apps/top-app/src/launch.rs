@@ -3590,8 +3590,9 @@ impl Staged {
                     "A ColecoVision cartridge cannot start with a companion disc.",
                 )));
             }
+            let saves = save_path.and_then(|file| Some(file.parent()?.to_owned()));
             return start
-                .spawn(clock, options, bytes)
+                .spawn(clock, saves, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }

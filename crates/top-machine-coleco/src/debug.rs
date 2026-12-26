@@ -63,7 +63,15 @@ impl Board {
             Region::Ram(offset) => Some(self.memory().read_ram(offset)),
             Region::Expansion(_) => None,
             Region::ModuleRam(address) => self.module().map(|module| module.read_ram(address)),
-            Region::Cartridge(address) => self.cartridge().peek(address),
+            Region::Cartridge(address) => {
+                let byte = self.cartridge().peek(address)?;
+                if address == top_coleco::cart::Activision::EEPROM_READ
+                    && let Some(data) = self.eeprom_line()
+                {
+                    return Some((byte & 0xfe) | u8::from(data));
+                }
+                Some(byte)
+            }
         }
     }
 

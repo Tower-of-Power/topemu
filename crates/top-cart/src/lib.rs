@@ -210,7 +210,7 @@ pub use board::{
     Board, HeaderRule, Lane, Mapper, ParallelKind, ParallelSave, ProfileReason, Provenance, Save,
     SaveGate, Selection, SelectionError,
 };
-pub use eeprom::{Eeprom, Part, Wiring};
+pub use eeprom::{Eeprom, Part, Serial, SerialConfig, Wiring};
 pub use flash::{Flash, FlashBank, SectorRegion};
 pub use image::{
     Format, HEADER_PREFIX, Header, Image, ImageError, Territories, header_from_prefix,
@@ -222,7 +222,6 @@ pub use meganet::QUEUE as MEGANET_QUEUE;
 pub use slot::SlotPath;
 pub use xband::XBAND_GAME_PATH;
 
-use eeprom::Serial;
 use mapper::{APERTURE, Latches};
 use slot::CartSlot;
 use transport::{BUFFER, TRANSPORT_LEN, Transport};

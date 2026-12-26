@@ -4,7 +4,11 @@
 //! The board follows from the image's size and header position. The console's
 //! ROM is always needed.
 
-use std::{io, num::NonZeroU64, path::Path};
+use std::{
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
 
 use top_content::{Family, FamilyResolution, Source, firmware::Slot};
 use top_i18n::t;
@@ -16,7 +20,10 @@ use top_runtime::{
 use top_session::ColecoSession;
 use top_ui::settings::DataFolder;
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    unfit_save::{self, UnfitSave},
+};
 use crate::{
     folders::Folders,
     load_error::{self, Problem},
@@ -30,23 +37,25 @@ fn firmware(config: &Config, key: &str, bios_dir: &Path) -> Result<SelectedFirmw
         .map_err(Problem::coleco_firmware)
 }
 
-/// The cartridge board in plain words, or why the image fits none.
-#[allow(clippy::result_large_err)] // Cold launch-error path.
-fn board_label(image: &[u8]) -> Result<String, Problem> {
-    let board = rt::cartridge(image).map_err(Problem::coleco_cartridge)?;
-    let size = image.len().div_ceil(1024).to_string();
-    Ok(match board.kind() {
+fn hardware(config: &Config, key: &str) -> rt::Hardware {
+    rt::Hardware::from_options(|name| super::pbc_option(config, key, name))
+}
+
+/// The cartridge board in plain words.
+fn board_label(board: &rt::Cartridge, len: usize) -> String {
+    let size = len.div_ceil(1024).to_string();
+    match board.kind() {
         Some(BoardKind::MegaCart) => t!("coleco-board-megacart", size = size.as_str()),
         Some(BoardKind::Activision) => t!("coleco-board-activision", size = size.as_str()),
         Some(BoardKind::Standard) | None => t!("coleco-board-standard", size = size.as_str()),
-    })
+    }
 }
 
 /// Cartridge summary for the Game settings page.
-pub(crate) fn cartridge_status(image: &[u8]) -> (String, bool) {
-    match board_label(image) {
-        Ok(label) => (label, false),
-        Err(problem) => (problem.summary, true),
+pub(crate) fn cartridge_status(config: &Config, key: &str, image: &[u8]) -> (String, bool) {
+    match hardware(config, key).cartridge(image) {
+        Ok(board) => (board_label(&board, image.len()), false),
+        Err(error) => (Problem::coleco_cartridge(error).summary, true),
     }
 }
 
@@ -54,6 +63,8 @@ pub(crate) fn cartridge_status(image: &[u8]) -> (String, bool) {
 #[derive(Clone)]
 pub(crate) struct ColecoStart {
     firmware: SelectedFirmware,
+    hardware: rt::Hardware,
+    pub(super) unfit: Option<UnfitSave>,
 }
 
 impl ColecoStart {
@@ -62,17 +73,27 @@ impl ColecoStart {
     }
 
     fn boot(&self, image: &[u8]) -> io::Result<ColecoSession> {
-        rt::boot_session(image, &self.firmware, NonZeroU64::MIN)
+        Ok(rt::open(image, &self.firmware, self.hardware, None, NonZeroU64::MIN)?.session)
     }
 
     pub(super) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
+        saves: Option<PathBuf>,
         options: RuntimeOptions,
         image: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let start = self.clone();
-        Runtime::spawn_with(clock, None, options, move |_| start.boot(&image))
+        let saves = saves.map(|path| unfit_save::folder(path, self.unfit.as_ref()));
+        Runtime::spawn_with(clock, None, options, move |_| {
+            rt::open(
+                &image,
+                &start.firmware,
+                start.hardware,
+                saves,
+                NonZeroU64::MIN,
+            )
+        })
     }
 }
 
@@ -86,8 +107,20 @@ pub(super) fn stage(
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
-    let label = board_label(&bytes).map_err(refuse)?;
+    let hardware = hardware(config, &key);
+    let board = hardware
+        .cartridge(&bytes)
+        .map_err(|error| refuse(Problem::coleco_cartridge(error)))?;
+    let label = board_label(&board, bytes.len());
+    let part = board.eeprom();
+    let files = super::own_save_files(folders, config, Family::Coleco, &key);
     let start = ColecoStart {
+        hardware,
+        unfit: match part {
+            Some(part) => UnfitSave::find(&files.save, part.capacity())
+                .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?,
+            None => None,
+        },
         firmware: firmware(config, &key, &folders.path(DataFolder::Bios, config))
             .map_err(refuse)?,
     };
@@ -98,7 +131,6 @@ pub(super) fn stage(
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
-    let files = super::own_save_files(folders, config, Family::Coleco, &key);
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,
@@ -119,8 +151,7 @@ pub(super) fn stage(
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Coleco(Box::new(start)),
-        // The EEPROM of one board is not kept in a file yet.
-        save_enabled: false,
+        save_enabled: part.is_some(),
         bytes,
     })
 }
@@ -131,9 +162,17 @@ pub(super) fn stage(
 /// Returns cartridge, firmware or boot errors.
 pub(crate) fn headless(config: &Config, image: &[u8]) -> io::Result<ColecoSession> {
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
-    let firmware = firmware(config, &crate::game_key(image), bios_dir)
-        .map_err(|problem| io::Error::other(problem.summary))?;
-    ColecoStart { firmware }.boot(image)
+    let key = crate::game_key(image);
+    let firmware =
+        firmware(config, &key, bios_dir).map_err(|problem| io::Error::other(problem.summary))?;
+    Ok(rt::open(
+        image,
+        &firmware,
+        hardware(config, &key),
+        None,
+        NonZeroU64::MIN,
+    )?
+    .session)
 }
 
 #[cfg(test)]

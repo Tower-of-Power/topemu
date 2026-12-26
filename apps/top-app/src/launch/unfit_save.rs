@@ -49,6 +49,7 @@ impl Staged {
     fn unfit(&mut self) -> Option<&mut UnfitSave> {
         match &mut self.launch {
             Launch::Family(launch) => launch.unfit.as_mut(),
+            Launch::Coleco(start) => start.unfit.as_mut(),
             Launch::Vb(start) => start.unfit.as_mut(),
             _ => None,
         }

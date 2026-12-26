@@ -70,6 +70,7 @@ fn every_instance_is_registered_in_path_order() {
             ([2, 0, 0, 0], *b"TIVD"),
             ([3, 0, 0, 0], *b"PSG "),
             ([4, 0, 0, 0], *b"CLCT"),
+            ([4, 1, 0, 0], *b"CLEE"),
             ([5, 1, 0, 0], *b"CLSG"),
             ([5, 1, 1, 0], *b"CLAY"),
             ([6, 0, 0, 0], *b"CLCN"),
@@ -114,6 +115,26 @@ fn a_state_of_another_machine_is_refused() {
         let _ = sixteen.access(0xffc8, top_coleco::cart::Access::Read);
         s.cartridge.mega = Some(sixteen.state());
     });
+}
+
+#[test]
+fn activision_identity_includes_the_part_and_requires_matching_pins() {
+    let fitted = |part| {
+        let board = top_coleco::cart::Activision::new(vec![0; 4 * BANK].into(), part).unwrap();
+        machine(Expansion::None, Cartridge::Activision(board), 0)
+    };
+    let mut cart = fitted(Some(EepromPart::C24c08));
+    for other in [None, Some(EepromPart::C24c02), Some(EepromPart::C24c256)] {
+        assert_ne!(
+            cart.identity().fingerprint,
+            fitted(other).identity().fingerprint
+        );
+    }
+    cart.board
+        .write_memory(top_coleco::cart::Activision::SDA_LOW, 0);
+    refused(&cart, |s| s.eeprom = EepromState::cold());
+    let active = cart.scalars().eeprom;
+    refused(&fitted(None), |s| s.eeprom = active);
 }
 
 #[test]
