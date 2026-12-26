@@ -10,8 +10,11 @@ use top_bus::{
 use top_state::Slot;
 use top_time::Time;
 
-use super::{Jag, JagMachine};
-use crate::{Exec, Rewind, RunOutcome, System};
+use super::{Jag, JagMachine, stages::Samples};
+use crate::{
+    Exec, ProfiledPlay, Rewind, RunOutcome, System,
+    profile::{Callbacks, Hooks, Stage},
+};
 
 #[derive(Default)]
 pub(super) struct AvCapture {
@@ -104,6 +107,28 @@ impl AudioSink for AudioCapture {
 }
 
 impl System<Jag> {
+    /// Profile the ordinary retained run. Sampled captures count flat component
+    /// scopes in pairs. Exhaustive captures still see every transition.
+    pub fn jag_run_profiled_until_av(
+        &mut self,
+        hooks: Callbacks,
+        target: Time,
+        recovery: &mut Slot<JagMachine>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> RunOutcome<core::convert::Infallible> {
+        let _scheduler = hooks.scope(Stage::Scheduler);
+        if let Some(callbacks) = hooks.sampling {
+            let samples = Samples::new(callbacks);
+            let result =
+                self.jag_run_until_av(&mut ProfiledPlay(&samples), target, recovery, video, audio);
+            samples.finish();
+            result
+        } else {
+            self.jag_run_until_av(&mut ProfiledPlay(hooks), target, recovery, video, audio)
+        }
+    }
+
     /// Advance to an exclusive cut and deliver only the scheduler's retained
     /// spans and canonical PCM. A replay of a shorter accepted prefix replaces
     /// the provisional pass's capture.
