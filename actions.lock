@@ -1,6 +1,6 @@
 # m68000 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 2 44a5b4c297a3950a
+behaviour_rev 2 57686bf5ec7eaa04
 AbcdPreStep1Idle 2 a2229d5553da4a08
 AbcdPreStep2ReadByte 2 801de563d6d8a22a
 AbcdPreStep3ReadByte 2 81605564ac656c58
@@ -1126,7 +1126,7 @@ UnlkStep2ReadLow 2 ed64543942fcdc6a
 UnlkStep3Fetch 2 011bbddd8d167e7e
 # scc68070 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 4 0fac3a510691989c
+behaviour_rev 4 6c6138c49eb89b2e
 ChkShortFrameIr 1 70ad0192fea145e7
 ChkShortFramePcLow 1 e77fd07a20d6c436
 ClrAddressFetch 1 7598d24343c3acc2
@@ -1230,7 +1230,7 @@ WriteIdxIndexIdle1Idle 1 83c5d54f9445e154
 WritePreIndexIdle1Idle 1 0f765d8b6b89ea66
 # z80 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 2 1ebdc2fa1d0372c9
+behaviour_rev 2 6d70938f6d07ff20
 AdcByteDataStep2 1 884b29fb997c770a
 AdcByteDataStep4 1 52a0d7510d29144c
 AdcByteDisplacementStep2 1 b29f9bbe2c1782b0
@@ -1592,13 +1592,13 @@ Decode 1 c1e735393b960dc0
 Execute 1 16a4eedb9a528d4a
 # v810 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 b747e7fff5b55903
-Cache 1 169e74ca4408f46a
+behaviour_rev 1 f25bda75267fdca0
+Cache 1 6b659c07b7e9f666
 Decode 1 599f6d98e8feecdb
-Exception 1 5525403b6411c5ed
+Exception 1 1bfec82a6b73a942
 Execute 1 eb4c2a84f9495f19
 String 1 c1ea663a3dba885c
-Transfer 1 2fdf5cc94772954d
+Transfer 1 019fa4cc297c5fec
 # huc6280 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
 behaviour_rev 1 70300481bd369741

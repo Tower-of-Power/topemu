@@ -595,7 +595,13 @@ impl PcfxSession {
             }
         }
         if !changes.is_empty() {
-            self.apply_edits(&changes)?;
+            // A stopped instruction may have already consumed a frozen
+            // byte. Leave the batch pending for the next field and keep
+            // the refused transaction out of the mutation history.
+            match self.apply_edits(&changes) {
+                Err(DebugError::Unavailable) => return Ok(()),
+                result => result?,
+            }
             self.record_edits(changes, MutationOrigin::Freeze, EntryKind::Normal);
         }
         Ok(())

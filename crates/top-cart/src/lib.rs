@@ -1253,6 +1253,19 @@ impl Cartridge {
         }
     }
 
+    /// Physical byte of this cartridge's debugger SRAM visible to an
+    /// instruction fetch, with the current mapper, gate and lane selection.
+    #[must_use]
+    pub fn debug_sram_offset(&self, address: u32) -> Option<usize> {
+        let bus = address & !1;
+        if self.selected_unit(bus).is_some() || self.debug_port(address) {
+            return None;
+        }
+        let lane = self.logical_address(bus)? | (address & 1);
+        let (save, _) = self.parallel(lane)?;
+        (save.kind == ParallelKind::Sram).then(|| save.index(lane))?
+    }
+
     /// Debug parallel-SRAM byte write through the write barrier. `None`
     /// when no parallel SRAM is fitted (absent, flash or EEPROM save), or
     /// the offset is outside it; `Some(false)` on a no-op.
