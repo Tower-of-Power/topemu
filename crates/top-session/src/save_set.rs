@@ -445,7 +445,19 @@ impl SaveSet {
     /// bytes. A [`Lineage::Foreign`] one with other bytes than the last
     /// confirmed ones detaches it.
     pub fn restored(&mut self, id: SaveId, image: &[u8], lineage: Lineage) {
-        self.restored_parts(id, image, None, lineage);
+        self.restored_parts(id, image, None, false, lineage);
+    }
+
+    /// A clock beside the memory belongs to the same medium. Its state can
+    /// differ even on a board whose memory image is empty (ADR-0070 C8).
+    pub(crate) fn restored_with_clock(
+        &mut self,
+        id: SaveId,
+        image: &[u8],
+        lineage: Lineage,
+        clock_changed: bool,
+    ) {
+        self.restored_parts(id, image, None, clock_changed, lineage);
     }
 
     /// Says that the machine went to a state in which the medium has these
@@ -464,7 +476,7 @@ impl SaveSet {
         sidecar: &[u8],
         lineage: Lineage,
     ) {
-        self.restored_parts(id, image, Some(sidecar), lineage);
+        self.restored_parts(id, image, Some(sidecar), false, lineage);
     }
 
     fn restored_parts(
@@ -472,6 +484,7 @@ impl SaveSet {
         id: SaveId,
         image: &[u8],
         sidecar: Option<&[u8]>,
+        clock_changed: bool,
         lineage: Lineage,
     ) {
         if lineage == Lineage::Retained {
@@ -484,7 +497,7 @@ impl SaveSet {
         };
         let same_image = medium.image() == image;
         let same_sidecar = sidecar.is_none_or(|bytes| medium.sidecar() == bytes);
-        if same_image && same_sidecar {
+        if !clock_changed && same_image && same_sidecar {
             return;
         }
         if let Some(detached) = &mut medium.detached {

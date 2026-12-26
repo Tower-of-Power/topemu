@@ -309,6 +309,7 @@ mod board;
 mod cart;
 mod cdunit;
 mod device;
+mod draw;
 mod drive;
 mod firmware;
 mod gpu;

@@ -201,6 +201,15 @@ mod tests {
                 assert!(matches!(error, StartError::Content(_)));
                 continue;
             }
+            if family == Family::Wswan {
+                let mut image = vec![0; 0x1_0000];
+                image[0xfff0] = 0xf4; // HLT at the reset vector
+                let start = prepare(family, &image, folder.path()).unwrap();
+                let mut session = start.session().unwrap();
+                let frame = run_frame(session.as_mut(), &Frame::default()).unwrap();
+                assert_eq!((frame.width, frame.height), (224, 144));
+                continue;
+            }
             if family == Family::Arcade {
                 let start = prepare(family, top_content::arcade::MARKER, folder.path()).unwrap();
                 let mut session = start.session().unwrap();

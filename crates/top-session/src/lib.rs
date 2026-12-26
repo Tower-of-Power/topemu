@@ -97,6 +97,8 @@ pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z
 mod effects;
 mod float_mode;
 pub use float_mode::{FloatMode, WrongFloatMode, thread_float_mode_holds};
+pub mod wswan;
+pub use wswan::WswanSession;
 pub mod gamecom;
 pub use gamecom::{
     GAMECOM_FIELD_TICKS, GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware,
@@ -122,6 +124,9 @@ pub use dc::DcSession;
 pub mod intv;
 pub use intv::IntvSession;
 mod hd;
+#[cfg(test)]
+#[path = "../tests/support/mcd.rs"]
+mod mcd_fixture;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
 pub mod psx;

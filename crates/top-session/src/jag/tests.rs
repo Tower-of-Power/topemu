@@ -582,6 +582,14 @@ fn bus_timeline_subscription_shares_writers_without_leaving_capture_armed() {
 /// Boot a CD board that copies stubs over the CD BIOS jump table and then runs
 /// `title` from `TITLE`. A stub is placed by its DRAM address, below `$3200`.
 fn cd_bios(stubs: &[(usize, &[u16])], title: &[u16]) -> JagSession {
+    cd_bios_with_discs(stubs, title, Arc::from([]))
+}
+
+fn cd_bios_with_discs(
+    stubs: &[(usize, &[u16])],
+    title: &[u16],
+    discs: Arc<[CdMedia]>,
+) -> JagSession {
     const IMAGE: usize = 0x200;
     let mut rom = alloc::vec![0x4e71_u16; IMAGE];
     let setup = [
@@ -609,7 +617,7 @@ fn cd_bios(stubs: &[(usize, &[u16])], title: &[u16]) -> JagSession {
     JagSession::boot_with_discs(
         Firmware::synthetic_cd(&console, &[]),
         None,
-        Arc::from([]),
+        discs,
         0,
         NonZeroU64::MIN,
         "Jaguar CD",
@@ -658,6 +666,31 @@ fn cd_bios_trace_names_every_call_and_leaves_the_machine_alone() {
     let calls = cd_bios_calls(&traced);
     let names: Vec<_> = calls.iter().map(|row| row.call).collect();
     assert_eq!(names, JagCdBiosCall::ALL);
+    // Independent of the enum and ALL, in ascending address order.
+    assert_eq!(
+        calls.iter().map(|row| row.call.name()).collect::<Vec<_>>(),
+        [
+            "CD_init",
+            "CD_mode",
+            "CD_ack",
+            "CD_jeri",
+            "CD_spin",
+            "CD_stop",
+            "CD_mute",
+            "CD_umute",
+            "CD_paus",
+            "CD_upaus",
+            "CD_read",
+            "CD_uread",
+            "CD_setup",
+            "CD_ptr",
+            "CD_osamp",
+            "CD_getoc",
+            "CD_initm",
+            "CD_initf",
+            "CD_switch",
+        ]
+    );
     let mut last = 0;
     for (index, row) in (0..).zip(&calls) {
         assert_eq!(row.return_pc, Some(TITLE + 20 + 6 * (index + 1)));
@@ -686,6 +719,114 @@ fn cd_bios_trace_names_every_call_and_leaves_the_machine_alone() {
     traced.set_jag_device_capture(None).unwrap();
     assert!(!traced.debug.active());
     assert!(traced.jag_ext().unwrap().jag_cd_bios_view().is_none());
+}
+
+fn boot_cd_player() -> JagSession {
+    let disc = CdMedia::new(
+        alloc::vec![top_core::CdTrack {
+            start: 0,
+            index_one: 150,
+            data: false,
+        }]
+        .into_boxed_slice(),
+        152,
+    )
+    .unwrap();
+    cd_bios_with_discs(
+        &[
+            (0x3012, &[0x4ef9, 0, 0x3100]), // CD_jeri: JMP $3100
+            (
+                0x3100,
+                &[
+                    0x33fc, 3, 0x00df, 0xff12, // Route to Jerry.
+                    0x33fc, 0x00f2, 0x00df, 0xff16, // Arm Q.
+                    0x4ef9, 0, 0x300c, // Tail jump to CD_ack.
+                ],
+            ),
+        ],
+        &[
+            0x7001, 0x4eb9, 0, 0x3012, // MOVEQ #1,D0; JSR CD_jeri
+            0x33fc, 6, 0x00df, 0xff00, // Hold the drive in reset with I2CNTRL still set.
+            0x4eb9, 0, 0x3048, // JSR CD_setup
+            0x33fc, 4, 0x00df, 0xff00, // Release the drive.
+            0x33fc, 0, 0x00df, 0xff12, // Disconnect Jerry.
+            0x33fc, 1, 0x00df, 0xff04, // Enable DSA.
+            0x33fc, 0x5180, 0x00df, 0xff0a, // Set drive volume.
+            0x60fe,
+        ],
+        Arc::from([disc]),
+    )
+}
+
+#[test]
+fn cd_bios_player_snapshots_follow_tail_jumps_without_changing_time_or_saves() {
+    use top_host_api::{JagCdTransport, JagDeviceCapture, JagDsaWord};
+
+    let mut reference = boot_cd_player();
+    let mut traced = boot_cd_player();
+    let initial = image(&mut traced, StateContext::SameBinary);
+    traced
+        .set_jag_device_capture(Some(JagDeviceCapture::CdBios))
+        .unwrap();
+    let view = |s: &JagSession| s.jag_ext().unwrap().jag_cd_bios_view().unwrap();
+    assert_eq!(view(&traced).live.transport, JagCdTransport::SpinUp);
+    assert_eq!(image(&mut traced, StateContext::SameBinary), initial);
+    frame(&mut reference);
+    frame(&mut traced);
+    let first = view(&traced);
+    let calls = &first.calls.entries;
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].call.name(), "CD_jeri");
+    assert_eq!(calls[1].call.name(), "CD_ack");
+    assert_eq!(calls[0].return_pc, Some(TITLE + 8));
+    assert_eq!(calls[0].return_pc, calls[1].return_pc);
+    assert!(calls[0].start < calls[1].start);
+    assert!(calls[0].end.at().unwrap() > calls[1].start);
+    assert_eq!(calls[0].end.at(), calls[1].end.at());
+    assert!(!calls[0].player.to_jerry);
+    assert_eq!(calls[0].player.sub_control, 0);
+    assert!(calls[1].player.to_jerry);
+    assert_eq!(calls[1].player.sub_control, 0xf2);
+    assert_eq!(calls[1].player.volume, 255);
+    assert_eq!(calls[2].call.name(), "CD_setup");
+    assert_eq!(calls[2].player.transport, JagCdTransport::Reset);
+    assert!(!calls[2].player.to_jerry);
+    assert!(calls[2].end.at().is_some());
+    assert_ne!(first.live.transport, JagCdTransport::Reset);
+    assert!(!first.live.to_jerry);
+    assert_eq!(first.live.volume, 128);
+    assert_eq!(first.live.position, None);
+    assert!(matches!(
+        first.dsa.entries.as_slice(),
+        [
+            (_, JagDsaWord::Command(0x5180)),
+            (_, JagDsaWord::Response(0x5180))
+        ]
+    ));
+    assert_eq!(traced.cut(), reference.cut());
+    assert_eq!(traced.replay_identity(), reference.replay_identity());
+    assert_eq!(native(&traced), native(&reference));
+    for context in [
+        StateContext::SameBinary,
+        StateContext::File,
+        StateContext::Netplay,
+    ] {
+        assert_eq!(image(&mut traced, context), image(&mut reference, context));
+    }
+
+    traced
+        .load_state(StateContext::SameBinary, StateSource::Bytes(&initial))
+        .unwrap();
+    let restored = view(&traced);
+    assert!(restored.calls.entries.is_empty() && restored.dsa.entries.is_empty());
+    assert_eq!(restored.live.volume, 255);
+    frame(&mut traced);
+    let replay = view(&traced);
+    assert_eq!(replay.calls.entries, *calls);
+    assert_eq!(replay.live, first.live);
+    assert_eq!(replay.dsa.entries, first.dsa.entries);
+    assert_eq!(traced.cut(), reference.cut());
+    assert_eq!(native(&traced), native(&reference));
 }
 
 #[test]
@@ -1203,5 +1344,206 @@ fn skunkboard_typed_line_file_and_console_survive_state_and_movie() {
             live.jag_skunkboard_line("extra"),
             Err(DebugError::QueueFull)
         );
+    }
+}
+
+mod objects {
+    use super::*;
+    use top_core::jag::ExecutionProfile;
+
+    // Two rows of four RGB16 texels. The native samples are red and
+    // green, so both of the skipped colours have a witness on that line.
+    fn scene(profile: ExecutionProfile, scale: u16, mode: u16) -> JagSession {
+        let mut code = Vec::from([0, 0x20, 0, 0, 0, 0xe0, 0, 8]);
+        let mut store = |address: u32, value: u16| {
+            code.extend([0x33, 0xfc]);
+            code.extend(value.to_be_bytes());
+            code.extend(address.to_be_bytes());
+        };
+        store(0xf0_0000, 0x001b);
+        store(0xf0_0002, 0x100c);
+        let header = (0x1200_u64 << 40) | ((0x1120 / 8) << 24) | (2 << 14) | 1;
+        let attributes = (1_u64 << 28) | (1 << 18) | (1 << 15) | (4 << 12);
+        for (addr, phrase) in [
+            (0x1100, header),
+            (0x1108, attributes),
+            (0x1110, u64::from(scale)),
+            (0x1120, 4),
+            (0x1200, 0xf800_003f_003f_f800),
+            (0x1208, 0x003f_f800_f800_003f),
+        ] {
+            for (offset, pair) in (0..8).step_by(2).zip(phrase.to_be_bytes().chunks_exact(2)) {
+                store(addr + offset, u16::from_be_bytes([pair[0], pair[1]]));
+            }
+        }
+        store(0xf0_0020, 0x1100);
+        store(0xf0_002e, 255);
+        store(0xf0_003c, 48);
+        store(0xf0_003e, 63);
+        store(0xf0_0048, 8);
+        store(0xf0_0028, mode);
+        code.extend([0x60, 0xfe]);
+        JagSession::boot_with_options(
+            Firmware::synthetic(&code),
+            None,
+            Arc::from([]),
+            0,
+            NonZeroU64::MIN,
+            ("Jaguar", &Default::default()),
+            JagOptions {
+                execution: profile,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn set(session: &mut JagSession, value: &str) -> Result<(), EventError> {
+        session.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: OBJECT_RESOLUTION_KEY.into(),
+                value: value.into(),
+            },
+        })
+    }
+
+    #[test]
+    fn object_resolution_is_live_default_off_and_refused_for_all_claims() {
+        let mut session = boot(JagOptions::default());
+        let schema = session
+            .schema()
+            .iter()
+            .find(|row| row.key == OBJECT_RESOLUTION_KEY)
+            .unwrap();
+        assert_eq!(schema.default, "off");
+        assert!(!schema.takes_effect_on_load);
+        assert_eq!(
+            schema.enhancement,
+            Some(EnhancementClass::InformedPresentation)
+        );
+        assert_eq!(session.value(OBJECT_RESOLUTION_KEY), Some("off"));
+        let original = session.integrity();
+        assert!(
+            !original
+                .options
+                .iter()
+                .any(|(key, _)| key == OBJECT_RESOLUTION_KEY)
+        );
+        let peer = session.netplay_identity().unwrap();
+        let initial = image(&mut session, StateContext::File);
+        assert_eq!(set(&mut session, "3x"), Err(EventError::Unsupported));
+        for value in ["2x", "4x"] {
+            set(&mut session, value).unwrap();
+            assert_eq!(session.value(OBJECT_RESOLUTION_KEY), Some(value));
+            assert_eq!(session.check_peer(&peer), Ok(()));
+            assert_eq!(initial, image(&mut session, StateContext::File));
+            let report = session.integrity();
+            assert!(
+                report
+                    .enhancements
+                    .contains(&EnhancementClass::InformedPresentation)
+            );
+            assert!(
+                report
+                    .options
+                    .iter()
+                    .any(|(key, v)| key == OBJECT_RESOLUTION_KEY && v == value)
+            );
+            for claim in [
+                IntegrityClaim::Hardcore,
+                IntegrityClaim::Ranked,
+                IntegrityClaim::Verify,
+            ] {
+                assert_eq!(
+                    session.enter_integrity_claim(claim),
+                    Err(top_host_api::DebugError::IntegrityOption(
+                        OBJECT_RESOLUTION_CLAIM_REFUSAL
+                    ))
+                );
+            }
+        }
+        set(&mut session, "off").unwrap();
+        assert_eq!(session.integrity().options, original.options);
+        assert_eq!(session.integrity().enhancements, original.enhancements);
+    }
+
+    struct Effects;
+    impl top_host_api::EffectSink for Effects {
+        fn stage(&mut self, _: top_host_api::Effect) {}
+    }
+
+    fn display(session: &mut JagSession) -> crate::HostedRewindPicture {
+        let mut output = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Discard,
+            effects: &mut Effects,
+        };
+        assert_eq!(
+            session.run_frame(
+                RunControl {
+                    video: true,
+                    ..CONTROL
+                },
+                &mut output
+            ),
+            RunOutcome::FrameDone
+        );
+        let VideoOut::Software(frame) = output.video else {
+            panic!("expected Jaguar picture")
+        };
+        crate::HostedRewindPicture::copy_of(&frame)
+    }
+
+    #[test]
+    fn scaled_object_frame_recovers_skipped_texels_in_both_profiles() {
+        for profile in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+            let mut plain = scene(profile, 0x1010, 0x87);
+            let normal = display(&mut plain);
+            let pitch = normal.pitch as usize;
+            let red = &normal.pixels[pitch..pitch + 4];
+            let green = &normal.pixels[pitch + 4..pitch + 8];
+            assert_ne!(red, green);
+            for (value, n) in [("2x", 2_u32), ("4x", 4)] {
+                let mut session = scene(profile, 0x1010, 0x87);
+                set(&mut session, value).unwrap();
+                let picture = display(&mut session);
+                assert_eq!(session.execution(), plain.execution());
+                assert_eq!(native(&plain), native(&session));
+                assert_eq!(picture.width, normal.width * n);
+                assert_eq!(picture.height, normal.height * n);
+                assert_eq!(picture.aspect, normal.aspect);
+                let pitch = picture.pitch as usize;
+                let side = n as usize;
+                let first = side * pitch;
+                assert_eq!(&picture.pixels[first..first + 4], red);
+                let right = first + side * 2;
+                let below = first + side / 2 * pitch;
+                assert_eq!(&picture.pixels[right..right + 4], green);
+                assert_eq!(&picture.pixels[below..below + 4], green);
+                assert_eq!(
+                    session.video.native_frame().unwrap().pixels,
+                    normal.pixels.as_ref()
+                );
+                let mut checkpoint = session.checkpoint().unwrap();
+                session.restore_checkpoint(&mut checkpoint).unwrap();
+                assert_eq!(session.retained_picture().unwrap().width, normal.width);
+                assert_eq!(session.value(OBJECT_RESOLUTION_KEY), Some(value));
+            }
+        }
+    }
+
+    #[test]
+    fn object_resolution_leaves_unsupported_and_unscaled_fields_native() {
+        for (scale, mode) in [(0x2020, 0x87), (0x1010, 7), (0x2000, 0x87), (16, 0x87)] {
+            let mut plain = scene(ExecutionProfile::Exact, scale, mode);
+            let mut enabled = scene(ExecutionProfile::Exact, scale, mode);
+            set(&mut enabled, "4x").unwrap();
+            let a = display(&mut plain);
+            let b = display(&mut enabled);
+            assert_eq!((a.width, a.height), (b.width, b.height));
+            assert_eq!(a.pixels, b.pixels);
+            assert_eq!(native(&plain), native(&enabled));
+        }
     }
 }

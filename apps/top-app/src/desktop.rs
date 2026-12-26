@@ -2207,6 +2207,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if !self.show_debugger {
                     self.toggle_debugger()?;
                 }
+                if self.show_debugger {
+                    self.settings_window.close();
+                }
                 self.debugger.apply_preset(preset);
                 if let Some(game) = &mut self.game {
                     game.refresh = true;
@@ -2276,6 +2279,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game.refresh = true;
         }
         self.show_debugger = !self.show_debugger;
+        if self.show_debugger {
+            self.settings_window.close();
+        }
         Ok(())
     }
 }

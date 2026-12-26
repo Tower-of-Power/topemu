@@ -11,6 +11,48 @@ use top_host_api::{
 
 use super::{JagSession, RUN_AHEAD_KEY};
 use crate::{IntegrityClaim, execution::PeerEvidence, state::Buffer};
+use top_enhance::Scale;
+
+pub const OBJECT_RESOLUTION_KEY: &str = "jag_object_resolution";
+pub const OBJECT_RESOLUTION_CLAIM_REFUSAL: &str =
+    "Higher Jaguar object resolution uses informed presentation.";
+
+/// Host-only samples per Object Processor dot. Never part of `JagOptions`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectResolution {
+    #[default]
+    Native,
+    Two,
+    Four,
+}
+
+impl ObjectResolution {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(Self::Native),
+            "2x" => Some(Self::Two),
+            "4x" => Some(Self::Four),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn key(self) -> &'static str {
+        match self {
+            Self::Native => "off",
+            Self::Two => "2x",
+            Self::Four => "4x",
+        }
+    }
+
+    pub(super) const fn scale(self) -> Option<Scale> {
+        match self {
+            Self::Native => None,
+            Self::Two => Some(Scale::Two),
+            Self::Four => Some(Scale::Four),
+        }
+    }
+}
 
 pub const CD_SPEED_KEY: &str = "jag_cd_speed";
 pub const CLOCK_SCALE_KEY: &str = "jag_clock_scale";
@@ -46,6 +88,21 @@ pub struct JagReplayIdentity {
 }
 
 impl JagSession {
+    /// Change the presentation of the next whole field.
+    ///
+    /// # Errors
+    /// An integrity epoch forbids informed presentation.
+    pub fn set_object_resolution(
+        &mut self,
+        resolution: ObjectResolution,
+    ) -> Result<(), DebugError> {
+        if resolution != ObjectResolution::Native && self.integrity_mode() {
+            return Err(DebugError::IntegrityOption(OBJECT_RESOLUTION_CLAIM_REFUSAL));
+        }
+        self.object_resolution = resolution;
+        Ok(())
+    }
+
     pub(super) fn initial_save_digests(&self) -> [[u8; 32]; 3] {
         self.saves
             .each_ref()
@@ -124,7 +181,9 @@ impl JagSession {
     /// active machine-altering option, or the missing qualification.
     pub fn enter_integrity_claim(&self, _claim: IntegrityClaim) -> Result<(), DebugError> {
         Err(DebugError::IntegrityOption(
-            if self.system.jag_is_sideload() {
+            if self.object_resolution != ObjectResolution::Native {
+                OBJECT_RESOLUTION_CLAIM_REFUSAL
+            } else if self.system.jag_is_sideload() {
                 SIDELOAD_CLAIM_REFUSAL
             } else if development_board(self.system.jag_cartridge_board()).is_some() {
                 DEVELOPMENT_BOARD_CLAIM_REFUSAL
@@ -246,6 +305,22 @@ pub(super) fn schema(
             })
             .collect(),
         default: "0".into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::InformedPresentation),
+    });
+    defs.push(OptionDef {
+        key: OBJECT_RESOLUTION_KEY.into(),
+        label: "Scaled object resolution".into(),
+        description: "Draw scaled Object Processor sprites at a higher resolution. Unverified lines keep their native pixels. Unavailable for integrity claims.".into(),
+        category: Some(MACHINES_CATEGORY.into()),
+        values: [("off", "Off"), ("2x", "2×"), ("4x", "4×")]
+            .into_iter()
+            .map(|(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: "off".into(),
         takes_effect_on_load: false,
         enhancement: Some(EnhancementClass::InformedPresentation),
     });

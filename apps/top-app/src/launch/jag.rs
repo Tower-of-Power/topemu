@@ -1145,6 +1145,9 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         device_labels: device_labels(),
         ports: ports(config, &key),
         run_ahead: run_ahead(config, &key),
+        object_resolution: option(config, &key, top_session::jag::OBJECT_RESOLUTION_KEY)
+            .and_then(top_session::jag::ObjectResolution::parse)
+            .unwrap_or_default(),
     };
     Ok(Staged {
         trace: Trace::start(),
@@ -1667,6 +1670,7 @@ impl Args {
                     device_labels: device_labels(),
                     ports: [1, 1],
                     run_ahead: 0,
+                    object_resolution: top_session::jag::ObjectResolution::Native,
                 },
                 discs: Arc::from([]),
                 boot: None,

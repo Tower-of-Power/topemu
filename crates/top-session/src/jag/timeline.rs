@@ -60,7 +60,7 @@ impl JagSession {
         // The retained raster and its open prefix stay on the live timeline.
         prediction.video.copy_prefix_from(&self.video);
         mem::swap(&mut self.video, &mut prediction.video);
-        let complete = (0..depth.get()).all(|_| {
+        let complete = (0..depth.get()).all(|index| {
             self.advance_field(
                 RunControl {
                     video: true,
@@ -70,6 +70,7 @@ impl JagSession {
                 },
                 &mut Discard,
                 true,
+                index + 1 == depth.get(),
             ) == RunOutcome::FrameDone
         });
         self.system

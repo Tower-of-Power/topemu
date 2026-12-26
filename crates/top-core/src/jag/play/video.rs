@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Schedule HDB passes and scanout spans on the same raster used by Exact.
 
-use top_bus::CycleKind;
-use top_tom::{op::Interrupt, raster::Raster};
+use top_bus::{CycleKind, Observer};
+use top_tom::{
+    op::{self, Interrupt, LineBus},
+    raster::Raster,
+};
 
 use crate::{
+    exec::{Exec, Execution},
     jag::{
         av::VideoCapture,
         board::Board,
@@ -49,13 +53,14 @@ pub(in crate::jag) fn advance(
     board.state.next_system = at;
 }
 
-pub(in crate::jag) fn handoff(
+pub(in crate::jag) fn handoff<X: Exec>(
     board: &mut Board,
     bus: &mut Arbiter,
     at: u64,
     signals: &mut Signals,
-    hooks: impl Hooks,
+    run: &mut Execution<'_, X>,
 ) {
+    let hooks = run.exec.hooks();
     if !board.op.can_draw_inline(at) || !bus.can_inline_op(at) {
         #[cfg(feature = "jag-play-stats")]
         if let Some(stats) = &mut board.play_counters
@@ -80,7 +85,73 @@ pub(in crate::jag) fn handoff(
     // Leave the next HDB free for arbitration even if every pass overruns.
     #[cfg(feature = "jag-play-stats")]
     let mut device_target = false;
-    let (clocks, irq) = engine.play_line(&mut raster, at, clocks - 1, |slot, remaining| {
+    let adapter = Inline {
+        board,
+        bus,
+        run,
+        at,
+        hooks,
+        #[cfg(feature = "jag-play-stats")]
+        device_target: &mut device_target,
+    };
+    let (clocks, irq) = engine.play_line(&mut raster, at, clocks - 1, adapter);
+    #[cfg(feature = "jag-play-stats")]
+    if !engine.idle()
+        && let Some(stats) = &mut board.play_counters
+    {
+        let count = if device_target {
+            &mut stats.object_processor.bus_target
+        } else {
+            &mut stats.object_processor.hdb_budget
+        };
+        *count = count.saturating_add(1);
+    }
+    board.tom.raster = raster;
+    board.op.engine = engine;
+    bus.charge_play(at, clocks);
+    match irq {
+        Some(Interrupt::Gpu) => signals.gpu |= 1 << 3,
+        Some(Interrupt::Host) => signals.tom |= 1 << 2,
+        None => {}
+    }
+}
+
+struct Inline<'a, 'b, H, X: Exec> {
+    board: &'a mut Board,
+    bus: &'a mut Arbiter,
+    run: &'a mut Execution<'b, X>,
+    at: u64,
+    hooks: H,
+    #[cfg(feature = "jag-play-stats")]
+    device_target: &'a mut bool,
+}
+
+impl<H: Hooks, X: Exec> LineBus for Inline<'_, '_, H, X> {
+    const DRAW: bool = X::Obs::DRAW_LIST;
+
+    fn latched(&mut self, engine: &op::ObjectProcessor, raster: &Raster, stage: op::Stage) {
+        self.run.present(|obs| {
+            super::super::draw::latched(
+                obs,
+                self.board,
+                self.bus.state.memcon1,
+                engine,
+                raster,
+                stage,
+            );
+        });
+    }
+
+    fn written(&mut self, word: usize, data: &[u16]) {
+        self.run
+            .present(|obs| super::super::draw::written(obs, word, data));
+    }
+
+    fn transfer(&mut self, slot: op::Transfer, remaining: u64) -> Option<(u64, u64)> {
+        let board = &mut *self.board;
+        let bus = &mut *self.bus;
+        let at = self.at;
+        let hooks = self.hooks;
         let kind = if slot.write.is_some() {
             CycleKind::Write
         } else {
@@ -111,7 +182,7 @@ pub(in crate::jag) fn handoff(
         ) {
             #[cfg(feature = "jag-play-stats")]
             {
-                device_target = true;
+                *self.device_target = true;
             }
             return None;
         }
@@ -120,24 +191,5 @@ pub(in crate::jag) fn handoff(
             hooks.work(Stage::JagObjects, 1);
         }
         reply
-    });
-    #[cfg(feature = "jag-play-stats")]
-    if !engine.idle()
-        && let Some(stats) = &mut board.play_counters
-    {
-        let count = if device_target {
-            &mut stats.object_processor.bus_target
-        } else {
-            &mut stats.object_processor.hdb_budget
-        };
-        *count = count.saturating_add(1);
-    }
-    board.tom.raster = raster;
-    board.op.engine = engine;
-    bus.charge_play(at, clocks);
-    match irq {
-        Some(Interrupt::Gpu) => signals.gpu |= 1 << 3,
-        Some(Interrupt::Host) => signals.tom |= 1 << 2,
-        None => {}
     }
 }

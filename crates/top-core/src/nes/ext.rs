@@ -132,6 +132,12 @@ pub trait NesExt: Sized {
     #[must_use]
     fn nes_internal_battery_ram(&self) -> Option<&[u8]>;
 
+    /// Feed the Datach reader 1–128 D3 levels starting at this cut, each
+    /// held for a nonzero number of M2 cycles. Returns false if the reader
+    /// is absent, a scan is in progress or the input is invalid.
+    #[must_use]
+    fn nes_datach_scan(&mut self, levels: &[bool], m2_per_level: u16) -> bool;
+
     /// Apply a console warm reset (`S-NES-SYS` §6).
     ///
     /// `Nes001` and `PalNes` reset CPU, APU, and PPU; `Nes101`, `FamicomRf`,

@@ -74,7 +74,7 @@ impl Limits {
 /// Counter limits of a mapper, or `None` when the board has no counter here.
 const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
     Some(match mapper {
-        16 | 153 | 159 => Limits::M2,
+        16 | 153 | 157 | 159 => Limits::M2,
         18 => Limits {
             width: 0x0e,
             ..Limits::M2
@@ -556,7 +556,7 @@ impl Irq {
                     self.clock_rambo(1);
                 }
             }
-            16 | 153 | 159 if self.has(ENABLED) => {
+            16 | 153 | 157 | 159 if self.has(ENABLED) => {
                 if self.counter == 0 {
                     self.flags |= PENDING;
                 }

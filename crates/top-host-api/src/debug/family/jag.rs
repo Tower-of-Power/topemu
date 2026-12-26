@@ -7,7 +7,7 @@ use crate::{DebugError, JagDsaWord, JagHistory, JagSector, Probe};
 
 /// Debugger methods of the Atari Jaguar and Jaguar CD.
 pub trait JagProbeExt: Probe {
-    /// The retained CD BIOS calls, while
+    /// The retained CD BIOS calls and current player hardware, while
     /// [`JagDeviceCapture::CdBios`](crate::JagDeviceCapture::CdBios) is on.
     fn jag_cd_bios_view(&self) -> Option<JagCdBiosView>;
 
@@ -158,6 +158,50 @@ impl JagCdBiosEnd {
     }
 }
 
+/// CD mechanism activity, including both audio and data transfers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum JagCdTransport {
+    Reset,
+    TrayOpen,
+    #[default]
+    NoDisc,
+    SpinUp,
+    Stopped,
+    Seeking,
+    Playing,
+    Paused,
+}
+
+/// Program position reported by the staged sector's Q subchannel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JagCdPosition {
+    pub track: u8,
+    pub index: u8,
+    pub data: bool,
+    /// Time in the track in 75 Hz frames, counting down in the pregap.
+    pub relative: u32,
+    /// Absolute disc position in 75 Hz frames.
+    pub absolute: u32,
+}
+
+/// Hardware used by the CD player and VLM, independent of the ROM revision.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct JagCdPlayer {
+    pub transport: JagCdTransport,
+    /// Drive gain, 0 to 255.
+    pub volume: u8,
+    /// Butch routes the serial stream to Jerry.
+    pub to_jerry: bool,
+    /// Raw SBCNTRL and the low word of SUBDATA. The latch can outlive a sector.
+    pub sub_control: u32,
+    pub sub_data: u16,
+    /// Only present for a valid position block, independent of the byte latch.
+    pub position: Option<JagCdPosition>,
+    /// Next word to consume on each processor, absent while halted.
+    pub dsp_pc: Option<u32>,
+    pub gpu_pc: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct JagCdBiosRow {
     pub start: u64,
@@ -169,11 +213,15 @@ pub struct JagCdBiosRow {
     pub address: [u32; 2],
     /// The raw version word at `$3004`.
     pub version: Option<u16>,
+    /// Hardware at the start tick, before the entry instruction executes.
+    pub player: JagCdPlayer,
     pub end: JagCdBiosEnd,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct JagCdBiosView {
+    /// Current hardware, available even when no calls have been recorded.
+    pub live: JagCdPlayer,
     pub calls: JagHistory<JagCdBiosRow>,
     pub dsa: JagHistory<(u64, JagDsaWord)>,
     pub sectors: JagHistory<JagSector>,
