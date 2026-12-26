@@ -140,9 +140,9 @@ enum Panel {
 
 impl Panel {
     fn for_game(game: &GameDef) -> Result<Self, StateError> {
-        if core::ptr::eq(game, &RACING) {
+        if core::ptr::eq(game, &raw const RACING) {
             Ok(Self::Driving)
-        } else if core::ptr::eq(game, &FIGHTING) {
+        } else if core::ptr::eq(game, &raw const FIGHTING) {
             Ok(Self::TwoPlayer)
         } else {
             Err(StateError::Identity)

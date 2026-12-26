@@ -114,7 +114,7 @@ impl Arcade {
                 };
                 let params =
                     Parameters::new(test_board::GAME.driver, &[dips], regions, Hardware::Test);
-                Machine::TestBoard(test_board::TestBoard::new(params, nvram))
+                Machine::TestBoard(test_board::TestBoard::new(&params, nvram))
             }
         };
         Self::start(machine, instance)
