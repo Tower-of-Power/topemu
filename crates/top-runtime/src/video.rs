@@ -127,14 +127,29 @@ impl FrameReceiver {
             }
             Picture::Frame(_) => {}
         };
+        let mut overtaken = None;
         let Delivery {
             mut picture,
             serial,
             ticket,
             timing,
             input,
-        } = self.mailbox.take(|packet| reclaim(packet.picture))?;
+        } = self.mailbox.take(|packet| overtaken = Some(packet))?;
         let taken = clock.map(crate::Clock::now);
+        if let Some(older) = overtaken {
+            // Both fields can arrive between two presents. Keep the older
+            // one as weave history before returning its buffer. Only the
+            // newest delivery supplies a picture, timing, input and ticket.
+            if self.interlace == Interlace::Weave
+                && self.taken < older.serial
+                && older.serial < serial
+                && let Picture::Frame(FramePacket::Software(field)) = &older.picture
+            {
+                self.deinterlacer
+                    .deinterlace(field.as_frame(), self.interlace);
+            }
+            reclaim(older.picture);
+        }
         if serial < self.taken {
             // The core took this picture back for a ticket while the shell
             // took a newer one. Only the ticket still counts.
@@ -167,8 +182,8 @@ impl FrameReceiver {
         Some((frame, ticket))
     }
 
-    /// Join a field to the one taken before it. The mailbox keeps the newest
-    /// picture only, and a gap in the field numbers makes this one stand alone.
+    /// Join a field to the preceding field when available. A gap in the
+    /// field numbers makes this one stand alone.
     fn weave(&mut self, field: OwnedFrame) -> OwnedFrame {
         let view = field.as_frame();
         if self.interlace != Interlace::Weave
@@ -455,6 +470,63 @@ mod tests {
             },
             field: None,
         }
+    }
+
+    #[test]
+    fn queued_3do_fields_weave_a_steady_picture_across_a_missed_present() {
+        use top_host_api::{Aperture, FieldInfo, Time, VideoStandard};
+
+        let (mut video, mut receiver) = frames();
+        receiver.interlace = Interlace::Weave;
+        let mut post = |index: u64| {
+            // The 3DO blends with the row above on F0=1 (upper field).
+            let upper = index % 2 == 1;
+            let info = FieldInfo {
+                index,
+                start: Time::tdo(index),
+                end: Time::tdo(index + 1),
+                parity: if upper { Parity::Even } else { Parity::Odd },
+                aligned: true,
+                start_cut: None,
+                complete: true,
+                standard: VideoStandard::Ntsc,
+                aperture: Aperture::FullRaster,
+            };
+            let levels = if upper { [0, 40, 60] } else { [0, 80, 40] };
+            let pixels = levels.map(|level| [level; 4]);
+            let field = video.copy(FrameRef {
+                pixels: pixels.as_flattened(),
+                pitch: 4,
+                width: 1,
+                height: 3,
+                field: Some(&info),
+                ..row(&[0; 16])
+            });
+            video.post(Picture::Frame(FramePacket::Software(field)), None, None);
+        };
+        let mut show = |index| {
+            let Some(FramePacket::Software(frame)) = receiver.take() else {
+                panic!("missing field");
+            };
+            let view = frame.as_frame();
+            assert_eq!(view.field.unwrap().index, index);
+            assert_eq!(view.height, 6);
+            let levels: Vec<_> = view.pixels.chunks_exact(4).map(|p| p[0]).collect();
+            receiver.recycle(frame);
+            levels
+        };
+        post(0);
+        assert_eq!(show(0), [0, 0, 80, 80, 40, 40]);
+        post(1);
+        post(2);
+        let woven = show(2);
+        assert_eq!(woven, [0, 0, 40, 80, 60, 40]);
+        post(3);
+        assert_eq!(show(3), woven);
+        // A genuine gap still bobs, even with opposite parity.
+        post(6);
+        assert_eq!(show(6), [0, 0, 80, 80, 40, 40]);
+        assert_eq!(receiver.dropped(), 1);
     }
 
     #[test]
