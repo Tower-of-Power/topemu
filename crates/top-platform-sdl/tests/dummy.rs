@@ -666,6 +666,7 @@ mod desktop {
         platform.set_typing(Some(TypingTarget {
             path: DevicePath::CONSOLE,
             keys: TypingKeys::for_sc_keyboard(&ProfileBindings::default()),
+            characters: &[],
         }));
         let provider = platform.input_provider();
         let key = Control::Key(4);

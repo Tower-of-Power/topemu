@@ -114,7 +114,7 @@ impl fmt::Display for ReplayLaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unsupported => f.write_str("the movie is not of a single Atari 7800 console"),
-            Self::Content(error) => write!(f, "Atari 7800 content: {error:?}"),
+            Self::Content(error) => write!(f, "Atari 7800 content: {error}"),
             Self::Launch(error) => error.fmt(f),
             Self::Manifest(error) => error.fmt(f),
             Self::Mismatch(mismatch) => mismatch.fmt(f),
@@ -1348,7 +1348,7 @@ impl Prepared {
             .map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("Atari 7800 content: {error:?}"),
+                    format!("Atari 7800 content: {error}"),
                 )
             })?;
         let region = resolved.board().region;
@@ -1577,7 +1577,7 @@ fn boot(
             prepared.hsc.expansion(),
             prepared.music.is_some(),
         )
-        .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error:?}")))?;
+        .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error}")))?;
         A7800Session::boot_with_saves(
             &resolved,
             prepared.settings.power,

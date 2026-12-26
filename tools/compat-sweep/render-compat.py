@@ -24,7 +24,7 @@ STATUS = {
 # appears in older result files.
 HACKS = {
     "U-0292": "HACK-0004", "U-0109": "HACK-0006", "U-0003": "HACK-0009",
-    "U-0002": "HACK-0013",
+    "U-0002": "HACK-0013", "U-0197": "HACK-0010",
 }
 # Idle controls in the sweep triage cleared these five black-tail flags (reference 369).
 INPUT_SENSITIVE = {
@@ -55,6 +55,22 @@ def cell(value):
     return value.replace("\n", " ").replace("\r", " ")
 
 
+def md_status(row):
+    if "idle" not in row:
+        if row["class"] not in STATUS:
+            raise ValueError(f"unsupported class: {row['class']}")
+        return STATUS[row["class"]]
+    idle = row["idle"]["class"]
+    classes = {"ok", "stuck", "no_picture", "black", "silent", "panic",
+               "device_stop", "run_error", "load_error", "needs_board_profile"}
+    if idle not in classes | {"no_picture_yet"} or row["class"] not in classes | {"strict_stop", "hypotheses"}:
+        raise ValueError("unsupported MD class")
+    if "environment" in row:
+        return {"exercise_peripheral": "Needs exercise peripheral",
+                "receiver_service": "Needs receiver service"}[row["environment"]]
+    return "Idle " + idle.replace("_", " ")
+
+
 def notes(row, build):
     hacks = set()
     for event in row.get("strict", {}).get("hypotheses", []):
@@ -66,7 +82,14 @@ def notes(row, build):
             else:
                 hacks.add(HACKS[unknown])
     parts = sorted(hacks)
-    if build == "fec6b405" and row["class"] == "black" and row["sha1"] in INPUT_SENSITIVE:
+    if "idle" in row:
+        mode = "Scripted" if row["scripted"] else "Normal"
+        parts.append(f"{mode} {row['class']}")
+        if row["input_sensitive"]:
+            parts.append("Input-sensitive flag (idle control clears it)")
+        if "environment" in row:
+            parts.append(f"Idle {row['idle']['class']}")
+    elif build == "fec6b405" and row["class"] == "black" and row["sha1"] in INPUT_SENSITIVE:
         parts.append("Input-sensitive flag (idle control clears it)")
     return "; ".join(parts) or "—"
 
@@ -85,8 +108,7 @@ def render(inputs, build):
             titles[digest] = min(titles.get(digest, title), title)
         for row in records(results):
             digest = row["sha1"]
-            if row["class"] not in STATUS:
-                raise ValueError(f"unsupported class: {row['class']}")
+            md_status(row)
             title = titles[digest]  # Missing titles must fail, never silently omit a game.
             if digest not in games:
                 games[digest] = {"title": title, "sets": set(), "row": row}
@@ -100,24 +122,39 @@ def render(inputs, build):
             game["title"] = min(game["title"], title)
             game["sets"].add(label)
         counts.setdefault(label, Counter())
+    totals = Counter()
     for game in games.values():
+        status = md_status(game["row"])
+        totals[status] += 1
         for label in game["sets"]:
-            counts[label][STATUS[game["row"]["class"]]] += 1
+            counts[label][status] += 1
     labels = sorted(counts)
+    if any("idle" in game["row"] for game in games.values()):
+        statuses = sorted(totals)
+        description = [
+            f"Automated sweep of build `{cell(build)}`. Idle results describe boot coverage.",
+            "Notes give the requested run's class and strict replay hypotheses.",
+            "Rows without an idle control retain their historical status. Playability is unverified.",
+        ]
+    else:
+        statuses = list(dict.fromkeys(STATUS.values()))
+        description = [
+            f"Automated sweep: build `{cell(build)}` (stale). Budget: 2,700 fields (~45 s), early NTSC.", "",
+            "Runs means picture and audio were detected during the automated run; playability is unverified.",
+            "Results will be regenerated after the current fixes. Notes list the registered hacks needed by strict replay.",
+            "Input-sensitive flags retain the original sweep status and link to the control-run investigation.",
+        ]
     lines = [
         "# Mega Drive / Genesis compatibility", "", "[Compatibility index and legend](README.md)", "",
-        f"Automated sweep: build `{cell(build)}` (stale). Budget: 2,700 fields (~45 s), early NTSC.", "",
-        "Runs means picture and audio were detected during the automated run; playability is unverified.",
-        "Results will be regenerated after the current fixes. Notes list the registered hacks needed by strict replay.",
-        "Input-sensitive flags retain the original sweep status and link to the control-run investigation.", "",
+        *description, "",
         f"{len(games):,} distinct SHA-1 hashes. One row per hash; aliases use the alphabetically first title.", "",
         "| Status | " + " | ".join(map(cell, labels)) + " | Total |",
         "| --- | " + " | ".join("---:" for _ in labels) + " | ---: |",
     ]
-    for status in dict.fromkeys(STATUS.values()):
+    for status in statuses:
         values = [counts[label][status] for label in labels]
         # Cross-set hashes count in each set, but only once in the total.
-        total = sum(STATUS[g["row"]["class"]] == status for g in games.values())
+        total = totals[status]
         lines.append(f"| {status} | " + " | ".join(map(str, values)) + f" | {total} |")
     lines += [
         "| **Total** | " + " | ".join(str(sum(counts[label].values())) for label in labels)
@@ -129,7 +166,7 @@ def render(inputs, build):
     )):
         row = game["row"]
         lines.append(f"| {cell(game['title'])} | {cell(', '.join(sorted(game['sets'])))} | "
-                     f"{STATUS[row['class']]} | {notes(row, build)} | `{digest[:12]}` |")
+                     f"{md_status(row)} | {notes(row, build)} | `{digest[:12]}` |")
     return "\n".join(lines) + "\n"
 
 

@@ -3,7 +3,8 @@
 //! ADR-0059 §3, and their validation.
 
 use sha2::{Digest, Sha256};
-use top_joybus::{Clock, Controller};
+use top_core::gb::cart::{GbCart, GbCartScalars, MapperKind};
+use top_joybus::{Clock, Controller, TransferPak};
 use top_n64::ai::Ai;
 use top_n64::board::{Board, Stop};
 use top_n64::cartridge::{Chips, SaveKind};
@@ -28,12 +29,12 @@ use top_vr4300::{CPU_CHUNK, CPU_VERSION, Cpu};
 
 use crate::machine::{Machine, timebase};
 use crate::output::{Beam, Converter};
-use crate::plugs::PakState;
+use crate::plugs::{PORTS, PakState, TransferSlot};
 use crate::schedule::{NEVER, Schedule, Unit};
 use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG, TIE_REVISION};
 
 const BOARD_CHUNK: [u8; 4] = *b"N6BD";
-const BOARD_VERSION: u16 = 2;
+const BOARD_VERSION: u16 = 3;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Nintendo 64; VR4300, RCP, RDRAM, PIF, cartridge slot, four controller ports; no expansion port device";
 
@@ -287,6 +288,56 @@ struct ClockScalars {
     time: u64,
 }
 
+/// A state that needs another Game Boy cartridge in a controller.
+pub const OTHER_TRANSFER: &str = "Transfer Pak cartridge";
+
+/// The immutable cartridge stays with the host. A state names it separately
+/// from its save unit, since two units can hold saves of the same game.
+#[derive(Clone, Copy, Default, Pod)]
+struct TransferState {
+    #[id(1)]
+    powered: bool,
+    #[id(2)]
+    bank: u8,
+    #[id(3)]
+    access_mode: bool,
+    #[id(4)]
+    resetting: bool,
+    #[id(5)]
+    identity: Option<[u8; 32]>,
+    #[id(6)]
+    unit: Option<[u8; 32]>,
+}
+
+impl TransferState {
+    fn capture(slot: &TransferSlot) -> Option<Self> {
+        let pak = slot.pak?;
+        Some(Self {
+            powered: pak.powered,
+            bank: pak.bank,
+            access_mode: pak.access_mode,
+            resetting: pak.resetting,
+            identity: slot.identity,
+            unit: slot.unit,
+        })
+    }
+
+    fn registers(self) -> TransferPak {
+        TransferPak {
+            powered: self.powered,
+            bank: self.bank,
+            access_mode: self.access_mode,
+            resetting: self.resetting,
+        }
+    }
+
+    fn valid(self) -> bool {
+        self.bank < 4
+            && (self.powered || self.registers() == TransferPak::new())
+            && (self.unit.is_none() || self.identity.is_some())
+    }
+}
+
 /// Every scalar of the machine, one instance per unit.
 #[derive(Clone, Copy, Pod)]
 pub struct Scalars {
@@ -326,6 +377,18 @@ pub struct Scalars {
     pak_four: PakState,
     #[id(18)]
     clock: ClockScalars,
+    #[id(19)]
+    transfers: [Option<TransferState>; PORTS],
+    #[id(20)]
+    carts: [GbCartScalars; PORTS],
+}
+
+impl Scalars {
+    /// Unit tags for an explanation of a refused file (ADR-0070 T3).
+    #[must_use]
+    pub fn transfer_units(&self) -> [Option<[u8; 32]>; PORTS] {
+        self.transfers.map(|state| state.and_then(|pak| pak.unit))
+    }
 }
 
 macro_rules! instances {
@@ -361,6 +424,14 @@ macro_rules! instances {
         );
         $visit!(pak_one, PakState, [8, 1, 1, 0], *b"N6PK", 2_u16);
         $visit!(
+            transfers[0],
+            Option<TransferState>,
+            [8, 1, 2, 0],
+            *b"N6TP",
+            1_u16
+        );
+        $visit!(carts[0], GbCartScalars, [8, 1, 2, 1], *b"N6GB", 1_u16);
+        $visit!(
             controller_two,
             Option<Controller>,
             [8, 2, 0, 0],
@@ -368,6 +439,14 @@ macro_rules! instances {
             1_u16
         );
         $visit!(pak_two, PakState, [8, 2, 1, 0], *b"N6PK", 2_u16);
+        $visit!(
+            transfers[1],
+            Option<TransferState>,
+            [8, 2, 2, 0],
+            *b"N6TP",
+            1_u16
+        );
+        $visit!(carts[1], GbCartScalars, [8, 2, 2, 1], *b"N6GB", 1_u16);
         $visit!(
             controller_three,
             Option<Controller>,
@@ -377,6 +456,14 @@ macro_rules! instances {
         );
         $visit!(pak_three, PakState, [8, 3, 1, 0], *b"N6PK", 2_u16);
         $visit!(
+            transfers[2],
+            Option<TransferState>,
+            [8, 3, 2, 0],
+            *b"N6TP",
+            1_u16
+        );
+        $visit!(carts[2], GbCartScalars, [8, 3, 2, 1], *b"N6GB", 1_u16);
+        $visit!(
             controller_four,
             Option<Controller>,
             [8, 4, 0, 0],
@@ -384,6 +471,14 @@ macro_rules! instances {
             1_u16
         );
         $visit!(pak_four, PakState, [8, 4, 1, 0], *b"N6PK", 2_u16);
+        $visit!(
+            transfers[3],
+            Option<TransferState>,
+            [8, 4, 2, 0],
+            *b"N6TP",
+            1_u16
+        );
+        $visit!(carts[3], GbCartScalars, [8, 4, 2, 1], *b"N6GB", 1_u16);
     };
 }
 
@@ -402,7 +497,7 @@ impl Machine {
 
     /// Captures every scalar of the machine.
     #[must_use]
-    pub const fn scalars(&self) -> Scalars {
+    pub fn scalars(&self) -> Scalars {
         let board = &self.board;
         let [
             controller_one,
@@ -456,6 +551,13 @@ impl Machine {
             pak_three,
             controller_four,
             pak_four,
+            transfers: self.plugs.transfers.each_ref().map(TransferState::capture),
+            carts: core::array::from_fn(|port| {
+                self.plugs.transfers[port]
+                    .cart
+                    .as_deref()
+                    .map_or_else(|| GbCartScalars::cold(MapperKind::RomOnly), GbCart::scalars)
+            }),
             clock: ClockScalars {
                 chip: self.plugs.clock,
                 cycles: self.plugs.clock_cycles,
@@ -518,24 +620,48 @@ impl Stateful for Machine {
             s.controller_four,
         ];
         self.plugs.paks = [s.pak_one, s.pak_two, s.pak_three, s.pak_four];
-    }
-
-    fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        let incoming = [s.pak_one, s.pak_two, s.pak_three, s.pak_four];
-        let conflict = self
-            .plugs
-            .transfer_mounted
-            .iter()
-            .zip(incoming)
-            .any(|(&mounted, pak)| mounted && pak.has_pak());
-        if conflict {
-            Err(StateError::InvalidScalar)
-        } else {
-            Ok(())
+        for (port, slot) in self.plugs.transfers.iter_mut().enumerate() {
+            slot.pak = s.transfers[port].map(TransferState::registers);
+            if let Some(cart) = &mut slot.cart {
+                if let Some(block) = cart.ram_block_mut() {
+                    let _ = block.write(0, &slot.memory.bytes()[..block.len()]);
+                }
+                cart.load_scalars(&s.carts[port]);
+            }
         }
     }
 
+    fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
+        for (port, slot) in self.plugs.transfers.iter().enumerate() {
+            if slot.identity != s.transfers[port].and_then(|pak| pak.identity) {
+                return Err(StateError::IncompatibleOption(OTHER_TRANSFER));
+            }
+            if let Some(cart) = &slot.cart {
+                GbCart::validate(&s.carts[port], &cart.config())?;
+            } else if s.carts[port] != GbCartScalars::cold(MapperKind::RomOnly) {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        Ok(())
+    }
+
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
+        let controllers = [
+            s.controller_one,
+            s.controller_two,
+            s.controller_three,
+            s.controller_four,
+        ];
+        let paks = [s.pak_one, s.pak_two, s.pak_three, s.pak_four];
+        for ((controller, pak), transfer) in controllers.into_iter().zip(paks).zip(s.transfers) {
+            if !pak.is_valid()
+                || transfer.is_some_and(|state| !state.valid() || pak.has_pak())
+                || controller.is_some_and(|pad| pad.pak_present)
+                    != (pak.has_pak() || transfer.is_some())
+            {
+                return Err(StateError::InvalidScalar);
+            }
+        }
         let cut = s.audio.converter.time();
         let schedule = &s.board.schedule;
         let drawn = match schedule.get(Unit::Display) {
@@ -551,9 +677,6 @@ impl Stateful for Machine {
             && u64::from(s.clock.cycles) < top_n64::clock::RCP_HZ
             && s.video.beam.is_valid(cut)
             && s.audio.converter.is_valid(params.time())
-            && [s.pak_one, s.pak_two, s.pak_three, s.pak_four]
-                .iter()
-                .all(|pak| pak.is_valid())
         {
             Ok(())
         } else {
@@ -575,8 +698,9 @@ impl Stateful for Machine {
             f(block);
         }
         f(&self.plugs.save);
-        for block in &self.plugs.pak_memory {
+        for (block, transfer) in self.plugs.pak_memory.iter().zip(&self.plugs.transfers) {
             f(block);
+            f(&transfer.memory);
         }
     }
 
@@ -585,14 +709,20 @@ impl Stateful for Machine {
             f(block);
         }
         f(&mut self.plugs.save);
-        for block in &mut self.plugs.pak_memory {
+        for (block, transfer) in self
+            .plugs
+            .pak_memory
+            .iter_mut()
+            .zip(&mut self.plugs.transfers)
+        {
             f(block);
+            f(&mut transfer.memory);
         }
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
         macro_rules! describe {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            ($field:ident $([$port:literal])?, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 w.put(&$path);
                 w.put(&$tag);
                 $version.put(w);
@@ -610,8 +740,8 @@ impl Stateful for Machine {
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         macro_rules! hash {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
+            ($field:ident $([$port:literal])?, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field $([$port])?));
             };
         }
         instances!(hash);
@@ -619,9 +749,16 @@ impl Stateful for Machine {
 }
 
 impl FileMachine for Machine {
+    fn admits_file(&self, s: &Scalars) -> Result<(), StateError> {
+        if self.plugs.transfers.each_ref().map(|slot| slot.unit) != s.transfer_units() {
+            return Err(StateError::IncompatibleOption(OTHER_TRANSFER));
+        }
+        Ok(())
+    }
+
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
         macro_rules! visit {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            ($field:ident $([$port:literal])?, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 visitor.instance(
                     $path,
                     &Schema::<$ty> {
@@ -629,7 +766,7 @@ impl FileMachine for Machine {
                         version: $version,
                         previous: None,
                     },
-                    &mut s.$field,
+                    &mut s.$field $([$port])?,
                 )?;
             };
         }

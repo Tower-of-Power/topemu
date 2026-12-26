@@ -24,7 +24,7 @@ use crate::{
     gba_sensors::GbaSensorSample,
     input::{
         A8Observed, A7800Observed, Control, ControlChange, Declared, HOST_BUTTONS, HostRumble,
-        Input, InputProvider, Sticks, Triggers, apply_change,
+        Input, InputProvider, Sticks, Triggers, TypedKey, apply_change,
     },
 };
 
@@ -50,7 +50,7 @@ pub(super) struct View {
 #[derive(Default)]
 struct Feed {
     changes: VecDeque<ControlChange>,
-    keys: VecDeque<ControlChange>,
+    keys: VecDeque<TypedKey>,
     typing: Option<top_host_api::DevicePath>,
     gun: Option<GunInput>,
     mouse: TrackballInput,
@@ -83,6 +83,10 @@ impl InputProvider for SharedFeed {
     }
 
     fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+        self.keyboard_typed(capacity, &mut |edge| change(edge.edge()));
+    }
+
+    fn keyboard_typed(&mut self, capacity: usize, change: &mut dyn FnMut(TypedKey)) {
         let mut feed = self.lock();
         let count = feed.keys.len().min(capacity);
         feed.keys.drain(..count).for_each(change);
@@ -301,12 +305,15 @@ impl Controls {
             } else {
                 let mut feed = seat.feed.lock();
                 feed.keys
-                    .extend(std::mem::take(&mut seat.down).into_iter().map(|control| {
-                        ControlChange {
-                            control,
-                            pressed: false,
-                        }
-                    }));
+                    .extend(
+                        std::mem::take(&mut seat.down)
+                            .into_iter()
+                            .map(|control| TypedKey {
+                                control,
+                                pressed: false,
+                                character: None,
+                            }),
+                    );
             }
         }
         let room = typing
@@ -314,9 +321,9 @@ impl Controls {
             .map(|seat| TYPED.saturating_sub(seat.feed.lock().keys.len()))
             .min()
             .unwrap_or(0);
-        host.keyboard(room, &mut |change| {
+        host.keyboard_typed(room, &mut |change| {
             for seat in &mut typing {
-                apply_change(&mut seat.down, change);
+                apply_change(&mut seat.down, change.edge());
                 seat.feed.lock().keys.push_back(change);
             }
         });

@@ -39,6 +39,15 @@ pub(super) struct PendingConflict {
     message: String,
 }
 
+/// One keyboard device of the running game eligible for typing mode
+/// (ADR-0067 §4.2 H4, §4.4 H13).
+pub(super) struct TypingEntry {
+    pub(super) device: top_ui::shell::TypingDevice,
+    pub(super) keys: input::TypingKeys,
+    pub(super) characters: &'static [top_host_api::keys::Stroke],
+    pub(super) start: bool,
+}
+
 /// The controller each player port's pad rows name: the first one found
 /// on the port, by binding order.
 fn port_slots(bindings: &[input::Binding]) -> [Option<u8>; 2] {
@@ -339,11 +348,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Every keyboard device of the running game that can take typing mode
-    /// (ADR-0067 §4.2 H4), together with its bound host keys and whether
-    /// **Type when the game starts** (H11) is enabled.
-    pub(super) fn typing_devices(
-        &self,
-    ) -> Vec<(top_ui::shell::TypingDevice, input::TypingKeys, bool)> {
+    /// (ADR-0067 §4.2 H4), together with its bound host keys, active character
+    /// table (H13), and whether **Type when the game starts** (H11) is enabled.
+    pub(super) fn typing_devices(&self) -> Vec<TypingEntry> {
         use top_ui::shell::TypingDevice;
 
         let Some(game) = &self.game else {
@@ -351,7 +358,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let status = game.core.runtime.status();
         let profiles = crate::desktop::input_profiles::bindings(&self.config.settings, &game.key);
-        let mut out: Vec<(TypingDevice, input::TypingKeys, bool)> = Vec::new();
+        let mut out = Vec::new();
 
         // 1. Declared keyboard devices (with at least one non-quick key, H2/H4).
         if let Some(runtime) = top_runtime::family::of(game.family) {
@@ -376,17 +383,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 let table =
                     input::TypingKeys::for_declared(&plugged, path, keys, &profiles.declared);
+                let characters = if profiles.declared.key_layout(path, keys.key)
+                    == input::KeyLayout::Character
+                {
+                    keys.characters
+                } else {
+                    &[]
+                };
                 let start =
                     profiles.declared.typing_start(path, keys.key) == input::TypingStart::Start;
-                out.push((
-                    TypingDevice {
+                out.push(TypingEntry {
+                    device: TypingDevice {
                         path,
                         label: device.label.into(),
                         plain_escape: !table.has_escape(),
                     },
-                    table,
+                    keys: table,
+                    characters,
                     start,
-                ));
+                });
             }
         }
 
@@ -400,25 +415,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         family: top_content::Family,
         status: &top_runtime::Status,
         profiles: &input::ProfileBindings,
-        out: &mut Vec<(top_ui::shell::TypingDevice, input::TypingKeys, bool)>,
+        out: &mut Vec<TypingEntry>,
     ) {
         use top_host_api::DevicePath;
         use top_ui::shell::TypingDevice;
 
-        let has_path = |list: &[(TypingDevice, input::TypingKeys, bool)], path: DevicePath| {
-            list.iter().any(|(dev, ..)| dev.path == path)
+        let has_path = |list: &[TypingEntry], path: DevicePath| {
+            list.iter().any(|entry| entry.device.path == path)
         };
         let mut push = |path: DevicePath, label: String, table: input::TypingKeys| {
             if !has_path(out, path) {
-                out.push((
-                    TypingDevice {
+                out.push(TypingEntry {
+                    device: TypingDevice {
                         path,
                         label,
                         plain_escape: !table.has_escape(),
                     },
-                    table,
-                    false,
-                ));
+                    keys: table,
+                    characters: &[],
+                    start: false,
+                });
             }
         };
         if family == top_content::Family::Sc3000 {
@@ -513,10 +529,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let active = self.game.as_ref()?.typing?;
         self.typing_devices()
             .into_iter()
-            .find(|(dev, ..)| dev.path == active)
-            .map(|(dev, keys, _)| input::TypingTarget {
-                path: dev.path,
-                keys,
+            .find(|entry| entry.device.path == active)
+            .map(|entry| input::TypingTarget {
+                path: entry.device.path,
+                keys: entry.keys,
+                characters: entry.characters,
             })
     }
 
@@ -529,7 +546,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let devices: Vec<_> = self
             .typing_devices()
             .into_iter()
-            .map(|(dev, ..)| dev)
+            .map(|entry| entry.device)
             .collect();
         let active = self
             .game
@@ -543,7 +560,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let valid = target.filter(|path| {
             self.typing_devices()
                 .iter()
-                .any(|(dev, ..)| dev.path == *path)
+                .any(|entry| entry.device.path == *path)
         });
         if let Some(game) = &mut self.game {
             game.typing = valid;

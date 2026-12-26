@@ -1097,6 +1097,26 @@ pub struct ControlChange {
     pub pressed: bool,
 }
 
+/// One captured keyboard transition in typing mode, carrying the character the
+/// host produced on press for layout by character (ADR-0067 §4.4, H13).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TypedKey {
+    pub control: Control,
+    pub pressed: bool,
+    pub character: Option<char>,
+}
+
+impl TypedKey {
+    /// Drop the character, keeping the physical control transition.
+    #[must_use]
+    pub const fn edge(self) -> ControlChange {
+        ControlChange {
+            control: self.control,
+            pressed: self.pressed,
+        }
+    }
+}
+
 /// One change of a game control, on the runtime's host clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InputChange {
@@ -1141,6 +1161,17 @@ pub trait InputProvider: Send {
     /// Captured physical keyboard transitions in host order, including short taps.
     /// Admit at most `capacity` transitions; retain the rest until later fields.
     fn keyboard(&mut self, _capacity: usize, _change: &mut dyn FnMut(ControlChange)) {}
+    /// Captured keyboard transitions with the host character on press
+    /// (ADR-0067 §4.4). Defaults to [`Self::keyboard`] with `character: None`.
+    fn keyboard_typed(&mut self, capacity: usize, change: &mut dyn FnMut(TypedKey)) {
+        self.keyboard(capacity, &mut |edge| {
+            change(TypedKey {
+                control: edge.control,
+                pressed: edge.pressed,
+                character: None,
+            });
+        });
+    }
     /// Drop buffered typing while paused; synchronize currently held keys on resume.
     fn set_suspended(&self, _suspended: bool) {
         self.clear_gun_pulses();
@@ -1427,13 +1458,17 @@ impl Input {
 
     pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
         self.set_bindings(bindings);
-        self.declared.bind(&profiles.declared);
+        if self.declared.bind(&profiles.declared) {
+            self.typing_pressed.clear();
+        }
         self.profiles = profiles;
         self.active_pads = None;
     }
 
     pub fn set_profiles(&mut self, profiles: ProfileBindings) {
-        self.declared.bind(&profiles.declared);
+        if self.declared.bind(&profiles.declared) {
+            self.typing_pressed.clear();
+        }
         self.profiles = profiles;
         self.active_pads = None;
     }

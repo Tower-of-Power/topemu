@@ -848,3 +848,94 @@ fn restore_rejects_pak_conflict_with_transfer_pak() {
     );
     assert!(sys.machine().has_transfer_pak(connector));
 }
+
+#[test]
+fn transfer_pak_slot_restores_mapper_ram_and_pending_reset() {
+    use top_core::gb::cart::GbCart;
+    use top_joybus::Request;
+
+    let mut program = Program::default();
+    program.idle();
+    let mut sys = system(&program);
+    let connector = DevicePath {
+        port: 0,
+        sockets: [CONNECTOR, 0, 0],
+    };
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 3; // MBC1 with battery
+    rom[0x149] = 2;
+    let id = top_state::MemId {
+        path: [8, 1, 2, 0],
+        key: 1,
+    };
+    let cart = GbCart::new(rom.into(), None, id).unwrap();
+    let mut slot = sys.slot();
+    sys.n64_set_transfer_pak(connector, Some(cart)).unwrap();
+    sys.access(&owner::KEY)
+        .admit(|machine| {
+            let mut reply = [0; 63];
+            machine.plugs.answer(0, Request::Command(&[0]), &mut reply);
+            for (addr, value) in [
+                (0x8000, crate::POWER_ON),
+                (0xb000, 1),
+                (0xc000, 0x0a),
+                (0xa000, 2),
+                (0xe000, 0x7b),
+            ] {
+                let frame = pak_write_frame(addr, value);
+                machine
+                    .plugs
+                    .answer(0, Request::Command(&frame[2..37]), &mut reply);
+            }
+            Ok::<_, HostError>(())
+        })
+        .unwrap();
+    let expected = hash(&mut sys);
+    sys.save(&mut slot).unwrap();
+    let mut cart = sys.n64_take_transfer_pak(connector).unwrap().unwrap();
+    assert_eq!(cart.read_ram(0xa01f, 0xff), 0x7b);
+    cart.write_ram(0xa01f, 0);
+    cart.write_rom(0, 0);
+    sys.n64_set_transfer_pak(connector, Some(cart)).unwrap();
+    assert_ne!(hash(&mut sys), expected);
+    sys.load(&mut slot).unwrap();
+    assert_eq!(hash(&mut sys), expected);
+    let cart = sys.machine().transfer_pak_cartridge(connector).unwrap();
+    assert_eq!(cart.read_ram(0xa01f, 0xff), 0x7b);
+    let pak = sys.machine().plugs.transfers[0].pak.unwrap();
+    assert!(pak.powered && pak.access_mode && pak.resetting);
+    assert_eq!(pak.bank, 2);
+    let cycled = N64::power_cycle(&sys, NonZeroU64::MIN).unwrap();
+    assert_eq!(
+        cycled.machine().plugs.transfers[0].pak,
+        Some(crate::TransferPak::new())
+    );
+    let cart = cycled.machine().transfer_pak_cartridge(connector).unwrap();
+    assert_eq!(cart.read_ram(0xa01f, 0xff), 0xff);
+    assert_eq!(cart.ram_bytes()[31], 0x7b);
+    let (other, _) = synthetic_gb_cart();
+    sys.n64_set_transfer_pak(connector, Some(other)).unwrap();
+    let changed = hash(&mut sys);
+    assert!(sys.load(&mut slot).is_err());
+    assert_eq!(hash(&mut sys), changed);
+}
+
+#[test]
+fn empty_transfer_pak_survives_power_and_restore() {
+    let mut program = Program::default();
+    program.idle();
+    let mut sys = system(&program);
+    let connector = DevicePath {
+        port: 0,
+        sockets: [CONNECTOR, 0, 0],
+    };
+    sys.n64_set_transfer_pak(connector, None).unwrap();
+    let mut cycled = N64::power_cycle(&sys, NonZeroU64::MIN).unwrap();
+    assert!(cycled.machine().has_transfer_pak(connector));
+    let mut slot = cycled.slot();
+    cycled.save(&mut slot).unwrap();
+    cycled.n64_set_pak(connector, None).unwrap();
+    cycled.load(&mut slot).unwrap();
+    assert!(cycled.machine().has_transfer_pak(connector));
+    assert!(cycled.machine().transfer_pak_cartridge(connector).is_none());
+}

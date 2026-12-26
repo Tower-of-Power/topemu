@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Arcade kernel composition. Tick targets are exclusive and the synthetic
+//! board can stop at every tick without speculative execution.
+
+use crate::{
+    ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
+    test_board,
+};
+use core::num::NonZeroU64;
+use top_core::{
+    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
+    RunOutcome, System, TableKind,
+};
+use top_state::{
+    Form, Scratch, Slot, StateError, Synced,
+    file::{self, Directory, LoadReport, MediaPolicy, SessionChunk},
+    xxh64,
+};
+use top_time::{DomainId, Time};
+
+static TABLE: ResourceTable =
+    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
+        xxh64(seed, b"ARCD single board master v1")
+    });
+
+pub struct Arcade;
+
+impl Arcade {
+    /// Start a driver on its own time grid with verified regions and battery.
+    ///
+    /// # Errors
+    /// Rejects invalid DIP bits, an incompatible battery or an invalid state layout.
+    pub fn power_on(
+        board: BoardId,
+        regions: &LoadedRegions,
+        dips: u8,
+        kept: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        let params = Parameters::new(board, dips, regions);
+        let machine = match board {
+            BoardId::TestBoard => {
+                if !test_board::DIPS.accepts(dips) {
+                    return Err(StateError::InvalidScalar);
+                }
+                let nvram = match kept {
+                    Some(bytes) => bytes.try_into().map_err(|_| StateError::InvalidScalar)?,
+                    None => [0; test_board::NVRAM_LEN],
+                };
+                Machine::TestBoard(test_board::TestBoard::new(params, nvram))
+            }
+        };
+        let identity = machine.identity();
+        let mut synced = Synced::new(machine, instance, &identity)?;
+        synced.set_cut(Time::arcade(0));
+        Ok(System::from_synced(synced))
+    }
+}
+
+impl Composition for Arcade {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Arcade;
+    fn table(_: TableKind) -> &'static ResourceTable {
+        &TABLE
+    }
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.scalars()
+    }
+    fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
+        machine.advance(exec, &mut ());
+    }
+}
+
+mod owner {
+    pub struct Key(());
+    pub(super) const KEY: Key = Key(());
+}
+impl MachineOwner for Arcade {
+    type Key = owner::Key;
+}
+impl Machine {
+    #[must_use]
+    pub const fn resource_table() -> &'static ResourceTable {
+        &TABLE
+    }
+}
+/// Host access to a Arcade system at its published cut.
+pub trait ArcadeExt {
+    /// What the player holds from the cut on.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or undefined player bits.
+    fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError>;
+
+    /// Presses the reset button.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn arcade_reset(&mut self) -> Result<(), StateError>;
+
+    /// Runs to the exclusive target and gives picture and sound to `sink`.
+    fn run_arcade_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        sink: &mut impl Sink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// Buffer length and directory entries of a state file.
+    ///
+    /// # Errors
+    /// Returns the file codec's capacity or layout error.
+    fn arcade_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error>;
+
+    /// Writes a state file with the chunks of the session after the
+    /// machine's, and returns its length.
+    ///
+    /// # Errors
+    /// Refuses a short buffer, a provisional machine or a chunk key that is
+    /// not a session's.
+    fn arcade_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+        chunks: &[SessionChunk<'_>],
+    ) -> Result<usize, file::Error>;
+
+    /// Replaces the machine's state with a state file.
+    ///
+    /// # Errors
+    /// Refuses an incompatible or invalid state and leaves the machine
+    /// alone.
+    fn arcade_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error>;
+
+    /// Digest of the launch: model, media, wiring and behaviour epoch.
+    fn arcade_fingerprint(&self) -> [u8; 16];
+
+    /// Length of the state image of [`ArcadeExt::arcade_encode`].
+    fn arcade_positional_len(&self) -> usize;
+
+    /// Writes the state in the compact form of this build, for rewind.
+    ///
+    /// # Errors
+    /// Refuses a short buffer or a provisional machine.
+    fn arcade_encode(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError>;
+
+    /// Replaces the machine's state with a compact image.
+    ///
+    /// # Errors
+    /// Refuses an incompatible or invalid image and leaves the machine
+    /// alone.
+    fn arcade_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError>;
+}
+
+impl ArcadeExt for System<Arcade> {
+    fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| machine.set_inputs(inputs))
+    }
+
+    fn arcade_reset(&mut self) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.reset();
+            Ok(())
+        })
+    }
+
+    fn run_arcade_with_output<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        sink: &mut impl Sink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let from = self.cut();
+        if Arcade::reference_bounds(self.machine(), from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if exec.stopping() {
+            return RunOutcome::InvalidPolicy;
+        }
+        if let Err(error) = self
+            .state()
+            .canonical()
+            .and_then(|()| recovery.check(self.state()))
+        {
+            return RunOutcome::StateError(error);
+        }
+        if from == target {
+            return RunOutcome::Reached(from);
+        }
+        let mut access = self.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let mut run = Execution::new_reference(exec, target, &TABLE);
+        pass.machine_mut().advance(&mut run, sink);
+        pass.commit(target);
+        RunOutcome::Reached(target)
+    }
+
+    fn arcade_file_requirements(
+        &self,
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(usize, usize), file::Error> {
+        self.machine()
+            .params()
+            .with_file_identity(|id| file::buffer_requirements(self.state(), id, scratch))
+    }
+
+    fn arcade_save_file(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+        chunks: &[SessionChunk<'_>],
+    ) -> Result<usize, file::Error> {
+        self.machine().params().with_file_identity(|id| {
+            file::encode_with_session(self.state(), id, output, scratch, chunks)
+        })
+    }
+
+    fn arcade_load_file(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, file::Error> {
+        let params = *self.machine().params();
+        params.with_file_identity(|id| {
+            self.access(&owner::KEY).replace_state(|state| {
+                file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
+            })
+        })
+    }
+
+    fn arcade_fingerprint(&self) -> [u8; 16] {
+        self.machine().identity().fingerprint
+    }
+
+    fn arcade_positional_len(&self) -> usize {
+        top_state::size_bound(self.state())
+    }
+
+    fn arcade_encode(
+        &self,
+        output: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(self.state(), Form::Positional, output, scratch)
+    }
+
+    fn arcade_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY)
+            .replace_state(|state| top_state::decode(state, Form::Positional, input, scratch))
+    }
+}

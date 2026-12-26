@@ -1418,14 +1418,17 @@ impl State {
         }
     }
 
-    pub(super) fn bind(&mut self, bindings: &DeclaredBindings) {
+    /// Apply new bindings. Returns `true` when any declared keyboard changed
+    /// its key layout (ADR-0067 §4.4 H16), so held typing keys are released.
+    pub(super) fn bind(&mut self, bindings: &DeclaredBindings) -> bool {
         if self.bindings != *bindings {
             self.bindings.clone_from(bindings);
             for device in &mut self.devices {
                 device.bind(&self.bindings, &self.older);
             }
-            self.keys.bind(&self.bindings);
+            return self.keys.bind(&self.bindings);
         }
+        false
     }
 
     /// Follow the older binding table. Only a device whose defaults come from it

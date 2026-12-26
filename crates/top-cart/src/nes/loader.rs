@@ -164,7 +164,9 @@ impl fmt::Display for LoadError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidImage(error) => fmt::Display::fmt(error, out),
-            Self::ForeignUnidentified => out.write_str("unrecognized NES cartridge payload"),
+            Self::ForeignUnidentified => out.write_str(
+                "NES cartridge needs an iNES, NES 2.0 or UNIF header or a known payload SHA-256",
+            ),
             Self::UnsupportedConsole(UnsupportedConsole::VsSystem { .. }) => {
                 out.write_str("Nintendo Vs. System is unsupported (#315)")
             }
@@ -1091,18 +1093,19 @@ const fn nrom_ram_shift(bytes: usize) -> u8 {
 /// # Errors
 /// Returns a typed invalid image, unsupported hardware, or unmatched headerless image.
 pub fn load<'a>(bytes: &'a [u8], explicit: &HardwareFields) -> Result<Load<'a>, LoadError> {
-    load_with_table(bytes, explicit, corrections::TABLE)
+    load_with_tables(bytes, explicit, corrections::TABLE, corrections::HEADERLESS)
 }
 
-pub(super) fn load_with_table<'a>(
+pub(super) fn load_with_tables<'a>(
     bytes: &'a [u8],
     explicit: &HardwareFields,
-    table: &'static [Correction],
+    headered: &'static [Correction],
+    headerless: &'static [Correction],
 ) -> Result<Load<'a>, LoadError> {
     let input = match container::parse(bytes).map_err(LoadError::InvalidImage)? {
         Container::Other(route) => return Ok(Load::Other(route)),
-        Container::Cartridge(image) => Parsed::from_cartridge(*image, table)?,
-        Container::Headerless(raw) => Parsed::from_headerless(raw, table)?,
+        Container::Cartridge(image) => Parsed::from_cartridge(*image, headered)?,
+        Container::Headerless(raw) => Parsed::from_headerless(raw, headerless)?,
     };
     resolve(input, explicit, Sha256::digest(bytes).into())
         .map(|cart| Load::Cartridge(Box::new(cart)))

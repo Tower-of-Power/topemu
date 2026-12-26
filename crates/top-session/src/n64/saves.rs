@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What keeps its contents without power: the save memory of the cartridge and
-//! one Controller Pak for each port (ADR-0070).
+//! the Controller Paks and Game Boy cartridges (ADR-0070).
 //!
 //! Each port has a card of its own (ADR-0070 U6). It lies beside the console
 //! while the controller holds something else or is not there, and comes back
@@ -58,7 +58,7 @@ const CARD: u8 = 3;
 
 /// The save media of the console. The order is that of the file names: a new
 /// row goes behind the others.
-pub const SAVES: [SaveDecl; 4] = [
+pub const SAVES: [SaveDecl; 5] = [
     cartridge(
         "eeprom",
         "Cartridge EEPROM",
@@ -82,6 +82,17 @@ pub const SAVES: [SaveDecl; 4] = [
         clock: ClockPart::None,
         extension: "mpk",
         first: FirstImage::Fill(0),
+    },
+    SaveDecl {
+        key: "transfer-pak",
+        label: "Transfer Pak",
+        owner: SaveOwner::Unit,
+        // Includes the ROM digest and the largest battery (MBC6).
+        size: SaveSize::UpTo(0x11_0000),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "tpk",
+        first: FirstImage::Generated,
     },
 ];
 
@@ -161,6 +172,9 @@ impl N64Session {
                 self.saves.confirm(card_medium(port), bytes);
             }
         }
+        for port in 0..PORTS {
+            self.update_transfer(port, None);
+        }
     }
 
     /// Tells the set what a state brought. The card of a port that has none in
@@ -174,6 +188,9 @@ impl N64Session {
             if let Some(bytes) = machine.pak(connector(port)) {
                 self.saves.restored(card_medium(port), bytes, lineage);
             }
+        }
+        for port in 0..PORTS {
+            self.update_transfer(port, Some(lineage));
         }
     }
 
@@ -199,6 +216,7 @@ impl N64Session {
         if port >= PORTS {
             return Err(ControlError::Invalid);
         }
+        self.remove_transfer(port)?;
         if choice == self.choice(port) {
             return Ok(());
         }

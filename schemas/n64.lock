@@ -25,3 +25,7 @@
 # Machine chunk bumped to v2 when the cartridge clock instance (N6CK) was added.
 4e364244 2 acadb1956aa12c64
 4e36434b 1 e01c86527bf1ea0d
+# Transfer Pak registers, cartridge identity and GBCT v2 mapper state.
+4e364244 3 acadb1956aa12c64
+4e365450 1 115d7cf5f8eb09e0
+4e364742 1 4c038f7dfc904484

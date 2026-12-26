@@ -27,10 +27,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use top_host_api::{DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, KeySet, Time};
-use top_host_api::{controls::Hint, keys::KeySpec};
+use top_host_api::{
+    controls::Hint,
+    keys::{KeySpec, Stroke},
+};
 
-use super::super::{Control, ControlChange, HOST_BUTTONS, Input, apply_change};
-use super::{Declared, DeclaredBindings, HostSource, players, row_key};
+use super::super::{Control, ControlChange, HOST_BUTTONS, Input, TypedKey, apply_change};
+use super::{Declared, DeclaredBindings, HostSource, KeyLayout, players, row_key};
 
 /// Transitions that wait for one serial device.
 const WAITING: usize = 64;
@@ -44,6 +47,11 @@ struct Device {
     columns: [bool; 2],
     /// The host controls of each key, in declaration order.
     lines: Vec<Vec<Control>>,
+    /// Layout mode (`Position` or `Character`, ADR-0067 §4.4 H12–H15).
+    layout: KeyLayout,
+    /// Active character strokes held in `KeyLayout::Character` mode, in press
+    /// order so the last stroke owns the guest's modifiers (H13, H14).
+    strokes: Vec<(u16, Stroke)>,
     host: KeySet,
     panel: KeySet,
     /// The keys held by either.
@@ -66,6 +74,8 @@ impl Device {
             player: 0,
             columns: [false; 2],
             lines: Vec::new(),
+            layout: KeyLayout::Position,
+            strokes: Vec::new(),
             host: KeySet::EMPTY,
             panel: KeySet::EMPTY,
             level: KeySet::EMPTY,
@@ -76,7 +86,16 @@ impl Device {
         }
     }
 
-    fn bind(&mut self, bindings: &DeclaredBindings) {
+    /// Apply stored bindings and layout. Returns `true` if `layout` changed
+    /// (H16), in which case held keys are released before the next field.
+    fn bind(&mut self, bindings: &DeclaredBindings) -> bool {
+        let next_layout = if self.keys.characters.is_empty() {
+            KeyLayout::Position
+        } else {
+            bindings.key_layout(self.path, self.keys.key)
+        };
+        let layout_changed = self.layout != next_layout;
+        self.layout = next_layout;
         self.lines = self
             .keys
             .keys
@@ -102,27 +121,82 @@ impl Device {
                 }
             })
             .collect();
+        if layout_changed {
+            self.strokes.clear();
+            self.left.clear();
+            self.waiting.clear();
+            self.host = KeySet::EMPTY;
+            self.settle();
+        }
+        layout_changed
     }
 
-    /// Take the host controls that are held.
+    /// Take the host controls that are held, plus one optional typed key event
+    /// for layout-by-character stroke latching (ADR-0067 §4.4, H13–H15).
     fn hear(
         &mut self,
         held: &BTreeSet<Control>,
         typing_held: &BTreeSet<Control>,
         typing: Option<DevicePath>,
+        typed: Option<TypedKey>,
     ) {
         let is_target = typing == Some(self.path);
         let any_typing = typing.is_some();
-        self.host = self
+        let character_mode =
+            is_target && self.layout == KeyLayout::Character && !self.keys.characters.is_empty();
+        if character_mode {
+            if let Some(TypedKey {
+                control: Control::Key(usage),
+                pressed,
+                character,
+            }) = typed
+            {
+                self.strokes.retain(|&(held_usage, _)| held_usage != usage);
+                if pressed
+                    && let Some(stroke) = character.and_then(|ch| {
+                        self.keys
+                            .characters
+                            .iter()
+                            .find(|stroke| stroke.character == ch)
+                            .copied()
+                    })
+                {
+                    self.strokes.push((usage, stroke));
+                    // A new stroke owns the guest's modifiers (H14): drop any
+                    // expiring tap hold on another modifier so it cannot leak.
+                    for key in self.keys.keys {
+                        if key.modifier && Some(key.code) != stroke.with {
+                            self.left.remove(&key.code);
+                        }
+                    }
+                }
+            }
+        } else {
+            self.strokes.clear();
+        }
+
+        let has_strokes = character_mode && !self.strokes.is_empty();
+        let mut host = self
             .keys
             .keys
             .iter()
             .zip(&self.lines)
             .filter(|(key, line)| {
                 line.iter().any(|control| {
-                    if control.is_key() {
+                    if let Control::Key(usage) = *control {
                         if is_target {
-                            typing_held.contains(control)
+                            // In character mode the host's Shift is never passed
+                            // along, and active strokes own their physical keys
+                            // and guest modifiers (ADR-0067 §4.4, H13–H14).
+                            if (character_mode && matches!(usage, 0xe1 | 0xe5))
+                                || (has_strokes
+                                    && (key.modifier
+                                        || self.strokes.iter().any(|&(u, _)| u == usage)))
+                            {
+                                false
+                            } else {
+                                typing_held.contains(control)
+                            }
                         } else if !any_typing && key.quick {
                             held.contains(control)
                         } else {
@@ -134,6 +208,17 @@ impl Device {
                 })
             })
             .fold(KeySet::EMPTY, |set, (key, _)| set.with(key.code));
+        if has_strokes {
+            for &(_, stroke) in &self.strokes {
+                host = host.with(stroke.code);
+            }
+            if let Some(&(_, last)) = self.strokes.last()
+                && let Some(modifier) = last.with
+            {
+                host = host.with(modifier);
+            }
+        }
+        self.host = host;
         self.settle();
     }
 
@@ -293,10 +378,12 @@ impl State {
         self.devices.is_empty()
     }
 
-    pub(super) fn bind(&mut self, bindings: &DeclaredBindings) {
+    pub(super) fn bind(&mut self, bindings: &DeclaredBindings) -> bool {
+        let mut layout_changed = false;
         for device in &mut self.devices {
-            device.bind(bindings);
+            layout_changed |= device.bind(bindings);
         }
+        layout_changed
     }
 
     pub(super) fn loaded(&mut self) {
@@ -383,38 +470,41 @@ impl Input {
         let typing = self.provider.typing_target();
         if self.typing_path != typing {
             self.typing_pressed.clear();
+            for device in &mut self.declared.keys.devices {
+                device.strokes.clear();
+            }
             if typing.is_none() {
-                self.provider.keyboard(256, &mut |_| {});
+                self.provider.keyboard_typed(256, &mut |_| {});
             }
             self.typing_path = typing;
         }
         let mut typing_changes = Vec::new();
         if typing.is_some() {
             self.provider
-                .keyboard(256, &mut |change| typing_changes.push(change));
+                .keyboard_typed(256, &mut |change| typing_changes.push(change));
         }
         let mut result = Ok(());
         // Sample the pre-change held level under `previous_typing` so a key
         // silenced during typing mode and released on the exit field never
         // registers a phantom press on another device.
         for device in &mut self.declared.keys.devices {
-            device.hear(&held, &self.typing_pressed, previous_typing);
+            device.hear(&held, &self.typing_pressed, previous_typing, None);
         }
         for &change in changes {
             apply_change(&mut held, change);
             for device in &mut self.declared.keys.devices {
-                device.hear(&held, &self.typing_pressed, typing);
+                device.hear(&held, &self.typing_pressed, typing, None);
             }
         }
         if previous_typing != typing && changes.is_empty() {
             for device in &mut self.declared.keys.devices {
-                device.hear(&held, &self.typing_pressed, typing);
+                device.hear(&held, &self.typing_pressed, typing, None);
             }
         }
         for &change in &typing_changes {
-            apply_change(&mut self.typing_pressed, change);
+            apply_change(&mut self.typing_pressed, change.edge());
             for device in &mut self.declared.keys.devices {
-                device.hear(&held, &self.typing_pressed, typing);
+                device.hear(&held, &self.typing_pressed, typing, Some(change));
             }
         }
         for device in &mut self.declared.keys.devices {

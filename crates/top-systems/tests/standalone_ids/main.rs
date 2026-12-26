@@ -3,6 +3,7 @@
 
 mod a2600;
 mod a8;
+mod arcade;
 mod cd32;
 mod coleco;
 mod common;

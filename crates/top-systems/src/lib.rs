@@ -7,6 +7,7 @@
 
 pub use top_core::*;
 pub use top_machine_a8 as a8;
+pub use top_machine_arcade as arcade;
 pub use top_machine_cd32 as cd32;
 pub use top_machine_cdi as cdi;
 pub use top_machine_channelf as channelf;

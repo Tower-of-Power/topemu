@@ -147,7 +147,7 @@ impl PortSet for Machine {
 struct DeskState {
     changes: Vec<ControlChange>,
     typing: Option<DevicePath>,
-    keyboard: Vec<ControlChange>,
+    keyboard: Vec<TypedKey>,
 }
 
 #[derive(Clone, Default)]
@@ -164,6 +164,10 @@ impl InputProvider for Desk {
     }
 
     fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+        self.keyboard_typed(capacity, &mut |edge| change(edge.edge()));
+    }
+
+    fn keyboard_typed(&mut self, capacity: usize, change: &mut dyn FnMut(TypedKey)) {
         let mut state = self.0.lock().unwrap();
         let count = state.keyboard.len().min(capacity);
         let drained: Vec<_> = state.keyboard.drain(..count).collect();
@@ -220,9 +224,14 @@ impl Rig {
     }
 
     fn type_key(&self, usage: u16, pressed: bool) {
-        self.desk.0.lock().unwrap().keyboard.push(ControlChange {
+        self.type_char(usage, None, pressed);
+    }
+
+    fn type_char(&self, usage: u16, character: Option<char>, pressed: bool) {
+        self.desk.0.lock().unwrap().keyboard.push(TypedKey {
             control: Control::Key(usage),
             pressed,
+            character,
         });
     }
 
@@ -611,4 +620,263 @@ fn typing_mode_preserves_key_order_for_a_serial_keyboard() {
     rig.type_key(0x05, true);
     assert_eq!(rig.field(), [(PORT, vec![10])]);
     assert_eq!(rig.field(), [(PORT, vec![10, 11])]);
+}
+
+/// US-layout guest keyboard used to verify ADR-0067 §4.4 (H12–H16).
+const US_SHIFT: u8 = 0;
+const US_1: u8 = 1;
+const US_2: u8 = 2;
+const US_3: u8 = 3;
+const US_A: u8 = 4;
+const US_Z: u8 = 5;
+const US_COMMA: u8 = 6;
+const US_ENTER: u8 = 7;
+
+const US_STROKES: &[Stroke] = &[
+    Stroke {
+        character: '1',
+        code: US_1,
+        with: None,
+    },
+    Stroke {
+        character: '!',
+        code: US_1,
+        with: Some(US_SHIFT),
+    },
+    Stroke {
+        character: '2',
+        code: US_2,
+        with: None,
+    },
+    Stroke {
+        character: '"',
+        code: US_2,
+        with: Some(US_SHIFT),
+    },
+    Stroke {
+        character: '3',
+        code: US_3,
+        with: None,
+    },
+    Stroke {
+        character: 'a',
+        code: US_A,
+        with: None,
+    },
+    Stroke {
+        character: 'A',
+        code: US_A,
+        with: Some(US_SHIFT),
+    },
+    Stroke {
+        character: 'z',
+        code: US_Z,
+        with: None,
+    },
+    Stroke {
+        character: ',',
+        code: US_COMMA,
+        with: None,
+    },
+    Stroke {
+        character: '<',
+        code: US_COMMA,
+        with: Some(US_SHIFT),
+    },
+];
+
+const US_GUEST: DeviceKeys = DeviceKeys {
+    key: "us-guest",
+    size: KeySize::Wide,
+    rows: &[&[
+        cap(US_SHIFT),
+        cap(US_1),
+        cap(US_2),
+        cap(US_3),
+        cap(US_A),
+        cap(US_Z),
+        cap(US_COMMA),
+        cap(US_ENTER),
+    ]],
+    keys: &[
+        KeySpec {
+            modifier: true,
+            ..key(US_SHIFT, "shift", [LEFT_SHIFT, 0], false)
+        },
+        key(US_1, "digit-1", [0x1e, 0], false),
+        key(US_2, "digit-2", [0x1f, 0], false),
+        key(US_3, "digit-3", [0x20, 0], false),
+        key(US_A, "a", [0x04, 0], false),
+        key(US_Z, "z", [0x1d, 0], false),
+        key(US_COMMA, "comma", [0x36, 0], false),
+        key(US_ENTER, "enter", [0x28, 0], false),
+    ],
+    characters: US_STROKES,
+    serial: false,
+    tap: 1,
+};
+
+const US_SERIAL: DeviceKeys = DeviceKeys {
+    key: "us-serial",
+    serial: true,
+    ..US_GUEST
+};
+
+#[test]
+fn french_host_layout_types_sentence_on_us_guest_table() {
+    assert_eq!(US_GUEST.validate(), Ok(()));
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &US_GUEST)]);
+    rig.rebind(&[("input.us-guest.console.layout", "character")]);
+    rig.set_typing(Some(DevicePath::CONSOLE));
+
+    // French AZERTY -> US guest:
+    // 1. Shift + physical Q (0x14) produces 'A' -> guest {SHIFT, A}
+    rig.type_char(LEFT_SHIFT, None, true);
+    rig.type_char(0x14, Some('A'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_SHIFT, US_A])]);
+    rig.type_char(0x14, None, false);
+    rig.type_char(LEFT_SHIFT, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // 2. Unshifted physical 3 (0x20) produces '"' -> guest {SHIFT, 2} (H14)
+    rig.type_char(0x20, Some('"'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_SHIFT, US_2])]);
+    rig.type_char(0x20, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // 3. Shift + physical 3 (0x20) produces '3' -> guest {3} (host Shift NOT passed, H14)
+    rig.type_char(LEFT_SHIFT, None, true);
+    rig.type_char(0x20, Some('3'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_3])]);
+    rig.type_char(0x20, None, false);
+    rig.type_char(LEFT_SHIFT, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // 4. Unshifted physical / (0x38) produces '!' -> guest {SHIFT, 1}
+    rig.type_char(0x38, Some('!'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_SHIFT, US_1])]);
+    rig.type_char(0x38, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // 5. ISO NonUsBackslash (0x64) produces '<' -> guest {SHIFT, COMMA}
+    rig.type_char(0x64, Some('<'), true);
+    assert_eq!(
+        rig.field(),
+        [(DevicePath::CONSOLE, vec![US_SHIFT, US_COMMA])]
+    );
+    rig.type_char(0x64, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // 6. Physical W (0x1a) produces 'z' -> guest {Z}
+    rig.type_char(0x1a, Some('z'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_Z])]);
+    rig.type_char(0x1a, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // 7. Key without character (Enter, 0x28) goes by position (H15).
+    rig.type_char(0x28, None, true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_ENTER])]);
+    rig.type_char(0x28, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // 8. Unmapped character ('é' on physical 2 = 0x1f) falls back to position (H15).
+    rig.type_char(0x1f, Some('é'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_2])]);
+    rig.type_char(0x1f, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+}
+
+#[test]
+fn shift_released_early_leaves_no_key_down() {
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &US_GUEST)]);
+    rig.rebind(&[("input.us-guest.console.layout", "character")]);
+    rig.set_typing(Some(DevicePath::CONSOLE));
+
+    // Hold host Shift, press French Q -> 'A' ({SHIFT, A}).
+    rig.type_char(LEFT_SHIFT, None, true);
+    rig.type_char(0x14, Some('A'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_SHIFT, US_A])]);
+
+    // Release host Shift while 0x14 is still held: stroke stays {SHIFT, A} (H13).
+    rig.type_char(LEFT_SHIFT, None, false);
+    assert_eq!(rig.field(), []);
+
+    // Release 0x14: every guest key is released (no key left down).
+    rig.type_char(0x14, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+}
+
+#[test]
+fn overlapping_strokes_let_last_stroke_own_guest_modifiers() {
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &US_GUEST)]);
+    rig.rebind(&[("input.us-guest.console.layout", "character")]);
+    rig.set_typing(Some(DevicePath::CONSOLE));
+
+    // Press '"' ({SHIFT, 2}), then press 'a' ({A}, no modifier) while '"' stays held.
+    rig.type_char(0x20, Some('"'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_SHIFT, US_2])]);
+
+    rig.type_char(0x14, Some('a'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_2, US_A])]);
+
+    // Releasing 'a' returns modifier ownership to still-held '"'.
+    rig.type_char(0x14, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_SHIFT, US_2])]);
+
+    rig.type_char(0x20, None, false);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+}
+
+#[test]
+fn serial_keyboard_in_character_mode_sends_modifier_before_key() {
+    assert_eq!(US_SERIAL.validate(), Ok(()));
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &US_SERIAL)]);
+    rig.rebind(&[("input.us-serial.console.layout", "character")]);
+    rig.set_typing(Some(DevicePath::CONSOLE));
+
+    rig.type_char(0x20, Some('"'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_SHIFT])]);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_SHIFT, US_2])]);
+}
+
+#[test]
+fn layout_change_releases_held_keys_before_next_field() {
+    let mut rig = Rig::new(&[(DevicePath::CONSOLE, &US_GUEST)]);
+    rig.set_typing(Some(DevicePath::CONSOLE));
+    // Hold US 'a' (0x04) in default Position mode.
+    rig.type_char(0x04, Some('q'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_A])]);
+
+    // Switching to Character mode releases held keys first (H16).
+    rig.rebind(&[("input.us-guest.console.layout", "character")]);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![])]);
+
+    // Next press uses Character mode immediately without restarting the game.
+    rig.type_char(0x14, Some('a'), true);
+    assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![US_A])]);
+}
+
+#[test]
+fn character_mode_emits_same_guest_events_as_position_mode_for_movie_replay() {
+    // Record French AZERTY typing '"' in Character mode.
+    let mut french = Rig::new(&[(DevicePath::CONSOLE, &US_GUEST)]);
+    french.rebind(&[("input.us-guest.console.layout", "character")]);
+    french.set_typing(Some(DevicePath::CONSOLE));
+    french.type_char(0x20, Some('"'), true);
+    let french_down = french.field();
+    french.type_char(0x20, None, false);
+    let french_up = french.field();
+
+    // Compare against US QWERTY typing Shift+2 in default Position mode.
+    let mut us = Rig::new(&[(DevicePath::CONSOLE, &US_GUEST)]);
+    us.set_typing(Some(DevicePath::CONSOLE));
+    us.type_key(LEFT_SHIFT, true);
+    us.type_key(0x1f, true);
+    let us_down = us.field();
+    us.type_key(0x1f, false);
+    us.type_key(LEFT_SHIFT, false);
+    let us_up = us.field();
+
+    assert_eq!(french_down, us_down);
+    assert_eq!(french_up, us_up);
 }

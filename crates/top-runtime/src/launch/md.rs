@@ -8,11 +8,13 @@ use std::{fmt, num::NonZeroU64};
 
 use sha2::{Digest as _, Sha256};
 use top_core::{
-    Board, MdMediumRole, PbcHost, PbcLoadError, PbcMedia,
-    cartridge::{Format, sms},
+    Board, CdRegion, MdMediumRole, PbcHost, PbcLoadError, PbcMedia,
+    cartridge::{Format, Image, LockOnMedia, sms},
 };
 use top_host_api::{EnhancementClass, OptionSet, entry_binds};
-use top_session::{DebugSession, MdComposition, MdLoadError, MdSettings, PbcLaunch};
+use top_session::{
+    DebugSession, MdComposition, MdLoadError, MdSettings, PbcLaunch, XbandSaveImages,
+};
 use top_workbench::{
     BenchMovie, Console, DigestScheme, DurableImage, Manifest, Medium, SeatManifest,
 };
@@ -166,20 +168,19 @@ pub(crate) fn console(session: &DebugSession) -> Option<Console> {
             bytes: fitted_save.to_vec(),
         });
     }
-    let boot = match composition {
-        MdComposition::Cartridge => vec![
-            (
-                BOARD.into(),
-                session.settings().cartridge_board().key.into(),
-            ),
-            (STRAPS.into(), straps(session.board_straps())),
-        ],
+    let mut boot = match composition {
+        MdComposition::Cartridge => vec![(
+            BOARD.into(),
+            session.settings().cartridge_board().key.into(),
+        )],
+        MdComposition::Xband => vec![(COMPOSITION.into(), COMPOSITION_XBAND.to_vec())],
+        MdComposition::LockOn => vec![(COMPOSITION.into(), COMPOSITION_LOCK_ON.to_vec())],
         MdComposition::Pbc(board) => vec![
             (COMPOSITION.into(), COMPOSITION_PBC.to_vec()),
             (PBC_BOARD.into(), board.identity_bytes().to_vec()),
-            (STRAPS.into(), straps(session.board_straps())),
         ],
     };
+    boot.push((STRAPS.into(), straps(session.board_straps())));
     Some(Console {
         name: "md".into(),
         media,
@@ -230,6 +231,12 @@ pub fn from_manifest(
     };
     let mut session = match boot_value(&console.boot, COMPOSITION) {
         None => launch_single(row, console, media, user)?,
+        Some(COMPOSITION_XBAND) => {
+            launch_pass_through(row, console, media, user, MdComposition::Xband)?
+        }
+        Some(COMPOSITION_LOCK_ON) => {
+            launch_pass_through(row, console, media, user, MdComposition::LockOn)?
+        }
         Some(COMPOSITION_PBC) => launch_pbc(row, console, media, user)?,
         Some(_) => return Err(ReplayLaunchError::Unsupported),
     };
@@ -281,6 +288,79 @@ fn launch_single(
             save,
         )
         .map_err(ReplayLaunchError::Load)
+}
+
+fn launch_pass_through(
+    row: &SeatManifest,
+    console: &Console,
+    media: MdMedia<'_>,
+    user: &MdSettings,
+    composition: MdComposition,
+) -> Result<DebugSession, ReplayLaunchError> {
+    let image = |role, bytes: &[u8]| {
+        if bytes.is_empty() {
+            return Err(ReplayLaunchError::MissingMedia(role));
+        }
+        Image::load(bytes, Format::Auto)
+            .map_err(|error| ReplayLaunchError::Load(MdLoadError::Image(error)))
+    };
+    let Some((base, rest)) = console.media.split_first() else {
+        return Err(ReplayLaunchError::MissingMedia(CARTRIDGE));
+    };
+    if base.role != CARTRIDGE {
+        return Err(ReplayLaunchError::Unsupported);
+    }
+    let cartridge = image(CARTRIDGE, media.cartridge)?;
+    let fitted = match rest {
+        [] => None,
+        [top] if top.role == FITTED_CARTRIDGE => {
+            Some(image(FITTED_CARTRIDGE, media.fitted_cartridge)?)
+        }
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    let mut settings = user.clone();
+    if composition == MdComposition::Xband {
+        // This option only exists while configuring an XBAND pair.
+        settings.add_xband_hack();
+    }
+    // With automatic region, neither cartridge header alone necessarily
+    // describes the original console. Use the recorded export and PAL straps.
+    let region = match boot_value(&console.boot, STRAPS) {
+        Some([_, _, 1, ..]) => CdRegion::Europe,
+        Some([_, 0, 0, ..]) => CdRegion::Japan,
+        Some([_, 1, 0, ..]) => CdRegion::Usa,
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
+    settings.detect_region(Some(region));
+    for entry in row.entries.iter().filter(|entry| entry_binds(entry)) {
+        let _ = settings.select(&entry.id, &entry.value);
+    }
+    let tmss = named(console, TMSS, media.tmss).into();
+    let (game, remaining) = match console.durable.as_slice() {
+        [rest @ .., save] if fitted.is_some() && save.role == FITTED_SAVE => {
+            (Some(save.bytes.as_slice()), rest)
+        }
+        images => (None, images),
+    };
+    match (composition, remaining) {
+        (MdComposition::Xband, [save]) if save.role == SAVE => settings.load_xband(
+            cartridge,
+            fitted.ok_or(ReplayLaunchError::MissingMedia(FITTED_CARTRIDGE))?,
+            tmss,
+            NonZeroU64::MIN,
+            XbandSaveImages {
+                modem: Some(&save.bytes),
+                game,
+            },
+        ),
+        (MdComposition::LockOn, []) => {
+            let unit = LockOnMedia::new(cartridge, None)
+                .map_err(|error| ReplayLaunchError::Load(MdLoadError::Cartridge(error)))?;
+            settings.load_lock_on(unit, fitted, tmss, NonZeroU64::MIN, game)
+        }
+        _ => return Err(ReplayLaunchError::Unsupported),
+    }
+    .map_err(ReplayLaunchError::Load)
 }
 
 fn launch_pbc(

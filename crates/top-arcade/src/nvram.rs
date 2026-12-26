@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Board-local persistent storage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NvramKind {
+    BatterySram,
+    Eeprom93c46,
+    Flash,
+    RtcNvram,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NvramDecl {
+    pub key: &'static str,
+    pub kind: NvramKind,
+    pub length: usize,
+    pub erased: u8,
+}
