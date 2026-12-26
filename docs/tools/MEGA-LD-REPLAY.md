@@ -13,6 +13,9 @@ Use a machine with a verified US Sega PAC BIOS and a US Mega LD MMI. Set
 directory with space for the uncompressed members if the archive is deflated.
 The test starts on the first side with default settings and fresh backup RAM.
 It keeps the portable state in memory and never writes a player save.
+As on the desktop, a Japanese region tag selects a different board and
+conflicts with this run. An absent or unrecognized tag falls back to the
+selected US profile and prints a reminder to verify the release by hash.
 
 Set `TOP_MLD_BOOT` to a JSON array of `[field count, held buttons]` pairs for
 the first pad. Each pair replaces the whole pad. Use the host button names
@@ -43,7 +46,8 @@ TOP_MLD_BOOT='[[300,[]],[4,["Start"]],[120,[]]]' \
    must request LaserDisc video during the segment.
 3. Every field must match in cut, state hash, MLD1, AUD1, resolved RGB digest
    and delivered stereo samples. A missing track, decode fault or stopped
-   field fails the run.
+   field fails the run. The one-time host notice for a 32X search is
+   independent of the emulated state and can occur on just one pass.
 
 Record the commit, printed BIOS and ordered-set hashes, boot script, first
 response field and endpoint checkpoints. Confirm separately that the hashes

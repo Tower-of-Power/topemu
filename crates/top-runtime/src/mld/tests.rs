@@ -104,13 +104,17 @@ struct Sample {
 }
 
 fn run(session: &mut MldSession, video: bool) -> Sample {
+    run_with_effects(session, video, &mut NoEffects)
+}
+
+fn run_with_effects(session: &mut MldSession, video: bool, effects: &mut dyn EffectSink) -> Sample {
     let mut pcm = Pcm(Vec::new());
     let outcome = session.run_frame(
         RunControl { video, ..RETAINED },
         &mut FrameOutputs {
             video: VideoOut::None,
             audio: &mut pcm,
-            effects: &mut NoEffects,
+            effects,
         },
     );
     assert_eq!(outcome, RunOutcome::FrameDone);

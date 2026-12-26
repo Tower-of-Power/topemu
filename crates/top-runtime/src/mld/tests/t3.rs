@@ -16,6 +16,7 @@ use super::*;
 use crate::{content_key::hex, input::Button};
 use std::{env, path::PathBuf};
 use top_content::mmi::LdSystem;
+use top_host_api::{EffectKind, SourceId};
 
 const CONTROL_LIMIT: usize = 3_600;
 const SEGMENT: usize = 600;
@@ -53,6 +54,16 @@ fn pattern(offset: usize) -> u16 {
     (1 << (direction as u8)) | fire
 }
 
+// A 32X search is a once-per-session host notice. The fresh session can
+// issue it even if the original already did so before the save.
+struct ReplayEffects;
+
+impl EffectSink for ReplayEffects {
+    fn stage(&mut self, effect: Effect) {
+        assert_eq!(effect.kind, EffectKind::X32Sought);
+    }
+}
+
 fn step(session: &mut MldSession, buttons: u16, video: bool) -> Sample {
     session
         .push_event(HostEvent {
@@ -60,7 +71,7 @@ fn step(session: &mut MldSession, buttons: u16, video: bool) -> Sample {
             kind: HostEventKind::Pad { port: 0, buttons },
         })
         .unwrap();
-    let sample = run(session, video);
+    let sample = run_with_effects(session, video, &mut ReplayEffects);
     let cut = sample.checkpoint.cut;
     assert!(
         sample.checkpoint.evidence.is_some_and(Evidence::complete),
@@ -194,6 +205,32 @@ fn boot_cannot_consume_the_control_budget() {
 }
 
 #[test]
+fn replay_sink_accepts_the_session_local_32x_notice() {
+    ReplayEffects.stage(Effect {
+        time: Time::md(42),
+        source: SourceId(0),
+        ordinal: 0,
+        kind: EffectKind::X32Sought,
+    });
+}
+
+// As in the desktop's pac_region, only U and J override the selected
+// board. The verified US firmware and settings supply the fallback here.
+fn accepts_us_profile(system: LdSystem, region: Option<&str>) -> bool {
+    system == LdSystem::MegaLd && region != Some("J")
+}
+
+#[test]
+fn us_profile_allows_missing_region_but_refuses_a_conflict_or_another_pac() {
+    for region in [Some("U"), None, Some("USA")] {
+        assert!(accepts_us_profile(LdSystem::MegaLd, region));
+    }
+    assert!(!accepts_us_profile(LdSystem::MegaLd, Some("J")));
+    assert!(!accepts_us_profile(LdSystem::LdRom2, Some("U")));
+    assert!(!accepts_us_profile(LdSystem::Generic, None));
+}
+
+#[test]
 #[ignore = "requires owner-supplied US Sega PAC firmware and Mega LD MMI"]
 fn us_mega_ld_replay() {
     let bios = PathBuf::from(env::var_os("TOP_MLD_BIOS").expect("set TOP_MLD_BIOS"));
@@ -203,8 +240,14 @@ fn us_mega_ld_replay() {
     let (bios, _) = crate::firmware::sega_pac_bios(&bios, CdRegion::Usa).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let media = MmiSet::open(&image, dir.path()).unwrap();
-    assert_eq!(media.system, LdSystem::MegaLd);
-    assert_eq!(media.region_code.as_deref(), Some("U"));
+    let region = media.region_code.as_deref();
+    assert!(
+        accepts_us_profile(media.system, region),
+        "expected Mega LD media compatible with the US profile"
+    );
+    if region != Some("U") {
+        eprintln!("No recognized region tag. Using the US profile. Verify the release by hash.");
+    }
     println!(
         "PAC SHA-256 {}, ordered MMI SHA-256 {}, boot {script}",
         hex("", &bios.identity().sha256),
