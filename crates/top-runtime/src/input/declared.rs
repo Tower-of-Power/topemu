@@ -56,6 +56,8 @@ use crate::HostPointer;
 
 pub mod edit;
 mod keys;
+pub(crate) use keys::PickingSlots;
+pub use keys::{KeyPickerState, KeyPickers};
 
 /// The first player's keys for a second direction pad: T, G, F and H, in the
 /// order up, down, left, right. They are no key of either player's pad and no
@@ -200,7 +202,7 @@ pub enum HostSource {
 
 impl HostSource {
     /// The host controller that it reads.
-    fn slot(self) -> Option<u8> {
+    pub(super) fn slot(self) -> Option<u8> {
         match self {
             Self::Control(control) => control.slot(),
             Self::Axis(binding) => match binding.source {
@@ -213,6 +215,17 @@ impl HostSource {
                 | AxisSource::MouseButton(_)
                 | AxisSource::PointerLight
                 | AxisSource::PointerPress => None,
+            },
+        }
+    }
+
+    /// Whether this source reads the exact host control `target`.
+    pub(super) fn uses(self, target: Control) -> bool {
+        match self {
+            Self::Control(control) => control == target,
+            Self::Axis(binding) => match binding.source {
+                AxisSource::Controls { low, high } => low == Some(target) || high == Some(target),
+                _ => false,
             },
         }
     }
@@ -396,6 +409,10 @@ impl DeclaredBindings {
             let Ok(picker) = serde_json::from_str::<Option<Control>>(value) else {
                 return false;
             };
+            // South confirms the picked key, so it cannot be the hold button.
+            if matches!(picker, Some(Control::Gamepad(_, Button::B))) {
+                return false;
+            }
             self.settings
                 .insert(name.to_owned(), DeviceSetting::Picker(picker));
             return true;
@@ -881,6 +898,8 @@ struct Host<'a> {
     probe: Probe,
     calibrations: &'a Calibrations,
     controllers: Controllers,
+    /// Controller slots currently holding a key picker open stay neutral (§5.3).
+    picking: PickingSlots,
 }
 
 /// The host controller in each slot. A route of the bench may put any
@@ -921,6 +940,9 @@ impl Host<'_> {
         match binding.source {
             AxisSource::None => Reading::Lean(0.0),
             AxisSource::Stick { slot, stick, axis } => {
+                if self.picking.contains(slot) {
+                    return Reading::Lean(0.0);
+                }
                 let [lx, ly, rx, ry] = self
                     .sticks
                     .get(usize::from(slot))
@@ -945,6 +967,9 @@ impl Host<'_> {
                 Reading::Lean((value * scale).clamp(-1.0, 1.0))
             }
             AxisSource::Trigger { slot, side } => {
+                if self.picking.contains(slot) {
+                    return Reading::Pull(0.0);
+                }
                 let [left, right] = self
                     .triggers
                     .get(usize::from(slot))
@@ -1426,7 +1451,9 @@ impl State {
             for device in &mut self.devices {
                 device.bind(&self.bindings, &self.older);
             }
-            return self.keys.bind(&self.bindings);
+            let layout_changed = self.keys.bind(&self.bindings);
+            self.refresh_pickers();
+            return layout_changed;
         }
         false
     }
@@ -1443,11 +1470,51 @@ impl State {
                 device.bind(&self.bindings, &self.older);
             }
         }
+        self.refresh_pickers();
     }
 
     /// Whether a device has keys.
     pub(super) fn has_keys(&self) -> bool {
         !self.keys.is_empty()
+    }
+
+    /// Host controller slots that currently hold a key-picker button open.
+    pub(super) fn picking_controllers(
+        &self,
+        held: &BTreeSet<Control>,
+        typing_active: bool,
+    ) -> PickingSlots {
+        self.keys.picking_slots(held, typing_active)
+    }
+
+    /// Open in-play key pickers for [`crate::Status`].
+    pub(super) fn key_pickers(&self) -> KeyPickers {
+        self.keys.key_pickers()
+    }
+
+    /// Update each keyed device's resolved picker button (ADR-0067 §5.3).
+    fn refresh_pickers(&mut self) {
+        let slots: Vec<(u8, bool)> = self
+            .keys
+            .device_players()
+            .into_iter()
+            .map(|(path, player)| {
+                let slot = self
+                    .controller(path)
+                    .or_else(|| self.keys.controller(path))
+                    .unwrap_or(player);
+                let r3 = Control::Gamepad(slot, Button::R3);
+                let r3_used = self
+                    .devices
+                    .iter()
+                    .flat_map(|device| device.lines.iter().flatten())
+                    .any(|line| line.source.uses(r3))
+                    || self.keys.uses_control(r3)
+                    || self.older.iter().any(|binding| binding.control == r3);
+                (slot, r3_used)
+            })
+            .collect();
+        self.keys.bind_pickers(&self.bindings, &slots);
     }
 
     /// The host controller of the device at `at`. A unit without controls has
@@ -1527,6 +1594,7 @@ impl State {
                 device.recall(seen.state);
             }
         }
+        self.refresh_pickers();
     }
 }
 
@@ -1546,6 +1614,20 @@ pub(super) fn edges(mut held: BTreeSet<Control>, changes: &[ControlChange]) -> B
 pub(crate) fn sees_picture(seen: &[Declared]) -> bool {
     seen.iter()
         .any(|device| device.controls.is_some_and(has_light_probe))
+}
+
+fn filter_host_controls(
+    set: &BTreeSet<Control>,
+    typing_active: bool,
+    picking: PickingSlots,
+) -> BTreeSet<Control> {
+    set.iter()
+        .copied()
+        .filter(|control| {
+            !(typing_active && control.is_key()
+                || control.slot().is_some_and(|slot| picking.contains(slot)))
+        })
+        .collect()
 }
 
 impl Input {
@@ -1629,13 +1711,16 @@ impl Input {
         let probe = self.declared.probe.take();
         // While typing mode is active on any keyboard, pad bindings on the
         // host keyboard stay silent; controllers and mouse keep working (H5).
+        // While a controller holds its key picker open, that controller's
+        // controls, sticks and triggers stay neutral for the guest (§5.3).
+        let typing_active = self.provider.typing_target().is_some();
+        let picking = self
+            .declared
+            .picking_controllers(&self.pressed, typing_active);
         let (filtered_pressed, filtered_edges);
-        let (pressed, edges) = if self.provider.typing_target().is_some() {
-            let non_key = |set: &BTreeSet<Control>| -> BTreeSet<Control> {
-                set.iter().copied().filter(|c| !c.is_key()).collect()
-            };
-            filtered_pressed = non_key(&self.pressed);
-            filtered_edges = non_key(edges);
+        let (pressed, edges) = if typing_active || !picking.is_empty() {
+            filtered_pressed = filter_host_controls(&self.pressed, typing_active, picking);
+            filtered_edges = filter_host_controls(edges, typing_active, picking);
             (&filtered_pressed, &filtered_edges)
         } else {
             (&self.pressed, edges)
@@ -1649,6 +1734,7 @@ impl Input {
             probe: probe.unwrap_or_default(),
             calibrations: &self.declared.bindings.calibrations,
             controllers: self.declared.controllers,
+            picking,
         };
         let mut result = Ok(());
         for device in &mut self.declared.devices {

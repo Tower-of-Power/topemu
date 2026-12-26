@@ -721,6 +721,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     profiles,
                     labels: staged.a5200_labels(),
                 }),
+            key_names: staged
+                .content_id(self.library.declared(&staged.locator))
+                .and_then(|content_id| {
+                    let family = staged.hardware_family();
+                    self.families
+                        .iter()
+                        .find(|(listed, _)| *listed == family)
+                        .map(|(_, runtime)| runtime.key_names(&content_id))
+                })
+                .unwrap_or_default(),
             typing: None,
             cd,
             palette_notice_seen: false,

@@ -2936,6 +2936,12 @@ impl Driver<'_> {
             .zip(self.io.input.as_ref())
             .map(|(levels, input)| input.rumble(levels))
             .unwrap_or_default();
+        self.status.key_pickers = self
+            .io
+            .input
+            .as_ref()
+            .map(crate::input::Input::key_pickers)
+            .unwrap_or_default();
         let status = live_status(&mut *self.session, &self.status);
         *self
             .io

@@ -430,7 +430,7 @@ A card has names and a picture. They have different owners.
   optionally one port, since a game can give each player another card:
 
   ```rust
-  fn key_names(&self, _content: &Content) -> Vec<KeyNames> { Vec::new() }
+  fn key_names(&self, _content: &ContentId) -> Vec<KeyNames> { Vec::new() }
   pub struct KeyNames {
       pub device: &'static str,
       pub port: Option<u32>,

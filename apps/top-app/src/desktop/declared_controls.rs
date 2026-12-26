@@ -23,7 +23,7 @@ use top_platform_sdl::key_label;
 use top_runtime::{
     PortStatus,
     config::Config,
-    family::{DeviceDecl, FamilyRuntime, PortDecl},
+    family::{DeviceDecl, FamilyRuntime, KeyNames, PortDecl, key_name},
     input::{
         Binding, Button, Control, DeclaredBindings, HostSource, InputProvider, KeyLayout,
         TypingStart,
@@ -119,13 +119,27 @@ impl Section {
             .collect()
     }
 
-    /// The control or key row targeted by `row` on the Controls page.
+    /// The in-play key picker binding row for this device, when it declares any
+    /// quick keys (ADR-0067 §5.3, §7).
+    fn picker_line(&self) -> Option<Line> {
+        self.device()
+            .keys
+            .filter(|device| device.keys.iter().any(|key| key.quick))
+            .map(|device| Line::Picker { device })
+    }
+
+    /// The control, key, or picker row targeted by `row` on the Controls page.
     fn line_at(&self, row: usize) -> Option<Line> {
         let controls = self.lines();
         if let Some(&line) = controls.get(row) {
             return Some(line);
         }
-        self.key_lines().get(row - controls.len()).copied()
+        let keys = self.key_lines();
+        let after = row - controls.len();
+        if let Some(&line) = keys.get(after) {
+            return Some(line);
+        }
+        (after == keys.len()).then(|| self.picker_line()).flatten()
     }
 
     fn declared(&self) -> bool {
@@ -153,6 +167,9 @@ enum Line {
         place: usize,
         key: &'static KeySpec,
     },
+    Picker {
+        device: &'static DeviceKeys,
+    },
 }
 
 impl Line {
@@ -162,6 +179,7 @@ impl Line {
                 device, control, ..
             } => option_key(path, device.key, control.key),
             Self::Key { device, key, .. } => option_key(path, device.key, key.key),
+            Self::Picker { device } => picker_key(path, device.key),
         }
     }
 
@@ -181,14 +199,15 @@ impl Line {
                     key.label.into()
                 }
             }
+            Self::Picker { .. } => t!("controls-key-picker"),
         }
     }
 
-    /// A key is pressed like a button.
+    /// A key or picker button is pressed like a button.
     const fn kind(self) -> ControlKind {
         match self {
             Self::Control { control, .. } => control.kind,
-            Self::Key { .. } => ControlKind::Action {
+            Self::Key { .. } | Self::Picker { .. } => ControlKind::Action {
                 bit: 0,
                 latching: false,
             },
@@ -198,35 +217,41 @@ impl Line {
     const fn way(self) -> Way {
         match self {
             Self::Control { way, .. } => way,
-            Self::Key { .. } => Way::High,
+            Self::Key { .. } | Self::Picker { .. } => Way::High,
         }
     }
 }
 
-/// The default sources of a device: of its controls, and of its keys.
+/// The default sources of a device: of its controls, of its keys, and of its
+/// key picker.
 struct Defaults {
     controls: Vec<Vec<HostSource>>,
     keys: Vec<Vec<HostSource>>,
+    picker: Option<Control>,
 }
 
 impl Defaults {
     /// The sources of a line: the stored ones, else the default ones.
     fn sources(&self, rows: &DeclaredBindings, path: DevicePath, line: Line) -> Vec<HostSource> {
-        let (stored, default) = match line {
+        match line {
             Line::Control {
                 device,
                 place,
                 control,
                 ..
-            } => (
-                rows.row(path, device.key, control.key),
-                &self.controls[place],
-            ),
-            Line::Key { device, place, key } => {
-                (rows.row(path, device.key, key.key), &self.keys[place])
-            }
-        };
-        stored.map_or_else(|| default.clone(), <[HostSource]>::to_vec)
+            } => rows
+                .row(path, device.key, control.key)
+                .map_or_else(|| self.controls[place].clone(), <[HostSource]>::to_vec),
+            Line::Key { device, place, key } => rows
+                .row(path, device.key, key.key)
+                .map_or_else(|| self.keys[place].clone(), <[HostSource]>::to_vec),
+            Line::Picker { device } => rows
+                .picker(path, device.key)
+                .unwrap_or(self.picker)
+                .into_iter()
+                .map(HostSource::Control)
+                .collect(),
+        }
     }
 }
 
@@ -655,11 +680,51 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         edit::default_sources(&with(sections, section), section.port.path, older)
     }
 
-    fn line_defaults(older: &[Binding], sections: &[Section], section: Section) -> Defaults {
+    fn line_defaults(
+        older: &[Binding],
+        sections: &[Section],
+        section: Section,
+        rows: &DeclaredBindings,
+    ) -> Defaults {
+        let plugged = with(sections, section);
         Defaults {
             controls: Self::declared_defaults(older, sections, section),
-            keys: edit::default_key_sources(&with(sections, section), section.port.path),
+            keys: edit::default_key_sources(&plugged, section.port.path),
+            picker: edit::default_picker(&plugged, section.port.path, older, rows),
         }
+    }
+
+    /// Declared printed-card key names for the Controls page of a single game
+    /// (ADR-0067 C1, C2). Empty on the global Controls page. Running titles use
+    /// their staged `ContentId`; non-running library lookup hashes `"cartridge"`
+    /// media (matching all current keypad families).
+    fn game_key_names(&self, scope: &Scope) -> Vec<KeyNames> {
+        let Some(game_key) = scope.game.as_deref() else {
+            return Vec::new();
+        };
+        if let Some(running) = self.game.as_ref().filter(|game| game.key == game_key) {
+            return running.key_names.clone();
+        }
+        if let Some((cached_key, cached_names)) = self.key_names_cache.borrow().as_ref()
+            && cached_key == game_key
+        {
+            return cached_names.clone();
+        }
+        let names = self
+            .declared_family(scope.system)
+            .and_then(|family| {
+                let source = self.known.get(game_key)?;
+                let profile = top_content::Profile::from_key(scope.system.info().key)?;
+                let read = top_runtime::attachment::read_image("cartridge", source).ok()?;
+                let content_id = top_content::ContentId {
+                    profile,
+                    media: vec![read.medium],
+                };
+                Some(family.key_names(&content_id))
+            })
+            .unwrap_or_default();
+        *self.key_names_cache.borrow_mut() = Some((game_key.to_owned(), names.clone()));
+        names
     }
 
     fn declared_section_rows(
@@ -672,8 +737,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut raw_lines = section.lines();
         let control_count = raw_lines.len();
         raw_lines.extend(section.key_lines());
-        let mut all = self.rows_for_lines(scope, sections, section, raw_lines);
-        let key_rows = all.split_off(control_count);
+        let picker_line = section.picker_line();
+        if let Some(line) = picker_line {
+            raw_lines.push(line);
+        }
+        let card_names = if section.device().keys.is_some() {
+            self.game_key_names(scope)
+        } else {
+            Vec::new()
+        };
+        let mut all = self.rows_for_lines(scope, sections, section, raw_lines, &card_names);
+        let mut key_rows = all.split_off(control_count);
+        let picker = picker_line.and_then(|_| key_rows.pop());
         let key_section = section.device().keys.map(|device| {
             let rows = stored(&self.config.settings, scope.game.as_deref());
             let typing_start = has_non_quick_keys(device)
@@ -691,6 +766,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 row_offset: control_count,
                 typing_start,
                 layout,
+                picker,
             }
         });
         (all, key_section)
@@ -703,24 +779,35 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         sections: &[Section],
         section: Section,
         raw_lines: Vec<Line>,
+        card_names: &[KeyNames],
     ) -> Vec<BindingRow> {
         let path = section.port.path;
         let config = &self.config.settings;
         let [every, older] = &scope.older;
-        let defaults = Self::line_defaults(older, sections, section);
-        let defaults_for_every = Self::line_defaults(every, sections, section);
         let global = stored(config, None);
         let own = scope
             .game
             .as_deref()
             .map(|game| (game, stored(config, Some(game))));
+        let active_rows = own.as_ref().map_or(&global, |(_, rows)| rows);
+        let defaults = Self::line_defaults(older, sections, section, active_rows);
+        let defaults_for_every = Self::line_defaults(every, sections, section, &global);
         let lines: Vec<_> = raw_lines
             .into_iter()
             .map(|of| {
-                let rows = own.as_ref().map_or(&global, |(_, rows)| rows);
-                let now = defaults.sources(rows, path, of);
+                let now = defaults.sources(active_rows, path, of);
                 let moves = edit::moves(&now, of.way());
-                (of, now, of.name(), moves)
+                let label = match of {
+                    Line::Key { device, key, .. } => {
+                        let base = of.name();
+                        match key_name(card_names, device.key, path, key.key) {
+                            Some(card) => format!("{base} · {card}"),
+                            None => base,
+                        }
+                    }
+                    _ => of.name(),
+                };
+                (of, now, label, moves)
             })
             .collect();
         lines
@@ -815,7 +902,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         return Some(pad);
                     }
                 }
-                let defaults = Self::line_defaults(&scope.older[1], sections, section);
+                let defaults = Self::line_defaults(&scope.older[1], sections, section, &rows);
                 section.key_lines().into_iter().find_map(|line| {
                     defaults
                         .sources(&rows, section.port.path, line)
@@ -902,7 +989,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     .keys
                     .iter()
                     .find(|keys| keys.port == card.port)
-                    .is_some_and(|keys| keys.rows.iter().any(|row| row.pressed));
+                    .is_some_and(|keys| {
+                        keys.rows.iter().any(|row| row.pressed)
+                            || keys.picker.as_ref().is_some_and(|row| row.pressed)
+                    });
                 card.active =
                     rows.is_some_and(|rows| rows.iter().any(|row| row.pressed)) || keys_pressed;
                 replace_card(&mut page.players, card);
@@ -967,7 +1057,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             let keys_pressed = keys
                 .iter()
                 .find(|section| section.port == keys_port)
-                .is_some_and(|section| section.rows.iter().any(|row| row.pressed));
+                .is_some_and(|section| {
+                    section.rows.iter().any(|row| row.pressed)
+                        || section.picker.as_ref().is_some_and(|row| row.pressed)
+                });
             card.active = shown.rows.iter().any(|row| row.pressed) || keys_pressed;
         }
         ControlsPage {
@@ -1058,9 +1151,39 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             _ => {}
         }
         let path = section.port.path;
-        let defaults =
-            Self::line_defaults(&scope.older[1], &self.declared_sections(scope), section);
         let rows = stored(&self.config.settings, scope.game.as_deref());
+        if let Line::Picker { device } = line {
+            let key = picker_key(path, device.key);
+            if by == HostMove::Control(Control::Key(0x4c)) {
+                self.store_options(scope, [(key, "null".into())]);
+                return t!("controls-row-unbound", row = row);
+            }
+            let control = match by {
+                // South confirms the selected key inside the picker, so it
+                // cannot be bound as the hold button itself.
+                HostMove::Control(Control::Gamepad(_, Button::B)) => {
+                    return t!("controls-row-cancelled", row = row);
+                }
+                HostMove::Control(control) => control,
+                HostMove::Trigger { slot, side } => Control::Gamepad(
+                    slot,
+                    match side {
+                        Side::Left => Button::L2,
+                        Side::Right => Button::R2,
+                    },
+                ),
+                _ => return t!("controls-row-cancelled", row = row),
+            };
+            let value = serde_json::to_string(&Some(control)).expect("serializable control");
+            self.store_options(scope, [(key, value)]);
+            return t!("controls-row-bound", control = move_name(by), row = row);
+        }
+        let defaults = Self::line_defaults(
+            &scope.older[1],
+            &self.declared_sections(scope),
+            section,
+            &rows,
+        );
         let mut now = defaults.sources(&rows, path, line);
         let before = now.clone();
         let outcome = if by == HostMove::Control(Control::Key(0x4c)) {
@@ -1363,6 +1486,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let sections = self.declared_sections(scope);
         let rows = stored(&self.config.settings, scope.game.as_deref());
         let mut moved = Vec::new();
+        let mut moved_pickers = Vec::new();
         for (section, pads) in sections.iter().zip(before.iter().zip(after)) {
             let (Some(from), Some(to)) = pads else {
                 continue;
@@ -1373,7 +1497,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             let path = section.port.path;
             for device in 0..section.port.devices.len() {
                 let section = Section { device, ..*section };
-                let defaults = Self::line_defaults(&scope.older[1], &sections, section);
+                let defaults = Self::line_defaults(&scope.older[1], &sections, section, &rows);
                 let mut seen = std::collections::BTreeSet::new();
                 for line in section.lines().into_iter().chain(section.key_lines()) {
                     let option = line.option(path);
@@ -1389,9 +1513,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         moved.push((option, new));
                     }
                 }
+                if let Some(Line::Picker { device: keys }) = section.picker_line() {
+                    let current = rows.picker(path, keys.key).unwrap_or(defaults.picker);
+                    if let Some(Control::Gamepad(slot, button)) = current
+                        && slot == *from
+                    {
+                        let next = Some(Control::Gamepad(*to, button));
+                        moved_pickers.push((
+                            picker_key(path, keys.key),
+                            serde_json::to_string(&next).expect("serializable control"),
+                        ));
+                    }
+                }
             }
         }
         self.store_declared(scope, moved);
+        if !moved_pickers.is_empty() {
+            self.store_options(scope, moved_pickers);
+        }
     }
 
     /// The running game's players for the quick menu.

@@ -98,6 +98,10 @@ pub struct KeySection {
     /// When the device declares a character table (ADR-0067 §4.4 H13), whether
     /// host keys are mapped by position or by character. `None` otherwise.
     pub layout: Option<KeyLayoutChoice>,
+    /// The binding row for this device's in-play key picker (ADR-0067 §5.3, §7),
+    /// at row index `row_offset + rows.len()`. `None` when the device has no
+    /// quick keys.
+    pub picker: Option<BindingRow>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -658,7 +662,16 @@ impl State {
             if !game {
                 self.reset_button(ui, port, &bindings.title, edits);
             }
-            self.rows_table(ui, port, &bindings.title, &bindings.rows, 0, game, edits);
+            self.rows_table(
+                ui,
+                port,
+                &bindings.title,
+                &bindings.rows,
+                None,
+                0,
+                game,
+                edits,
+            );
         });
     }
 
@@ -727,6 +740,7 @@ impl State {
                 section.port,
                 port_title,
                 &section.rows,
+                section.picker.as_ref(),
                 section.row_offset,
                 game,
                 edits,
@@ -764,14 +778,15 @@ impl State {
         port: usize,
         port_title: &str,
         rows: &[BindingRow],
+        extra: Option<&BindingRow>,
         row_offset: usize,
         game: bool,
         edits: &mut Vec<SettingsEdit>,
     ) {
-        let adjusts = rows.iter().any(|row| row.adjust);
+        let adjusts = rows.iter().chain(extra).any(|row| row.adjust);
         let widths = columns(ui.available_width(), game, adjusts);
         header(ui, &widths, game);
-        for (index, binding) in rows.iter().enumerate() {
+        for (index, binding) in rows.iter().chain(extra).enumerate() {
             let target = BindingTarget {
                 port,
                 row: row_offset + index,

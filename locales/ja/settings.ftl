@@ -693,6 +693,8 @@ controls-key-layout = キー配列
 controls-key-layout-position = 物理位置
 # Context: Choice in the keyboard layout selector: character produced by host layout (ADR-0067 H13). Room: ~18 characters.
 controls-key-layout-character = 文字入力
+# Context: Controls tab, binding row name for holding a button to open the in-play key picker (ADR-0067 §5.3). Room: ~16 characters.
+controls-key-picker = キーピッカー
 # Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
 controls-binding-none = なし
 # Context: Controls tab, a binding row's accessible description. $keyboard and $controller are bindings or "None". Read by screen readers only.
