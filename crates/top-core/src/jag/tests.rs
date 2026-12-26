@@ -2306,8 +2306,11 @@ fn sampled_jaguar_stages_preserve_output_and_count_every_component_with_sparse_c
             assert_eq!(WORK[i].swap(0, Relaxed), work, "{stage:?}");
             assert_eq!(TIMED[i].swap(false, Relaxed), segments > 0, "{stage:?}");
         }
-        let calls = CALLS.swap(0, Relaxed);
-        assert!(calls * 16 < visits, "{calls} callbacks for {visits} visits");
+        let callbacks = CALLS.swap(0, Relaxed);
+        assert!(
+            callbacks * 16 < visits,
+            "{callbacks} callbacks for {visits} visits"
+        );
     }
 }
 
