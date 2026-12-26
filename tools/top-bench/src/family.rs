@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Retained frames of a declared family, with a cartridge of the corpus.
+//! Retained frames of a declared family or a project-authored Channel F program.
 
 use std::{collections::BTreeMap, hint::black_box, path::Path};
 
@@ -34,13 +34,50 @@ fn frames(session: &mut dyn CoreSession, count: u32) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::cast_precision_loss)] // Host-only reporting of measured performance.
 pub(super) fn run(family: Family, opts: &Options, cpu: Option<usize>) -> Result<(), String> {
     let image = cartridge(&opts.workload)?;
     let firmware = opts.firmware.as_deref().unwrap_or(Path::new(""));
     let start = tool::prepare(family, &image, firmware).map_err(|error| error.to_string())?;
     let mut session = start.session().map_err(|error| error.to_string())?;
-    let session = session.as_mut();
+    measure(family, session.as_mut(), &image, opts, cpu)
+}
+
+/// A moving diagonal. The counter drives both coordinate ports, including
+/// the tone selector. Hold the latches for at least one whole line per dot.
+const PROGRAM: &[u8] = &[
+    0x20, 0x40, 0xb1, // LI $40, OUTS 1 (red)
+    0x43, 0x1f, 0x53, // loop: LR A,3, INC, LR 3,A
+    0xb4, 0xb5, // OUTS 4, OUTS 5
+    0x20, 0x20, 0xb0, 0x70, 0xb0, // raise and release the strobe
+    0x78, 0x51, 0x31, 0x94, 0xfe, // LIS 8, LR 1,A, DS 1, BNZ back to DS
+    0x29, 0x00, 0x03, // JMP loop
+];
+
+fn console() -> Result<top_session::ChannelFSession, String> {
+    use top_core::channelf::{Firmware, Model};
+    use top_session::channelf::{ChannelFBoot, ChannelFSession};
+
+    let boot = ChannelFBoot {
+        model: Model::FirstNtsc,
+        firmware: Firmware::authored(PROGRAM),
+        cartridge: None,
+    };
+    ChannelFSession::boot(boot, std::num::NonZeroU64::MIN)
+        .map_err(|error| format!("Channel F benchmark launch: {error:?}"))
+}
+
+pub(super) fn channelf(opts: &Options, cpu: Option<usize>) -> Result<(), String> {
+    measure(Family::Channelf, &mut console()?, PROGRAM, opts, cpu)
+}
+
+#[allow(clippy::cast_precision_loss)] // Host-only reporting of measured performance.
+fn measure(
+    family: Family,
+    session: &mut dyn CoreSession,
+    image: &[u8],
+    opts: &Options,
+    cpu: Option<usize>,
+) -> Result<(), String> {
     frames(session, opts.warmup)?;
     let info = session.av_info();
     let (result, meter) = performance::measure(!opts.wall_only, Stage::Presentation, |_| {
@@ -70,7 +107,7 @@ pub(super) fn run(family: Family, opts: &Options, cpu: Option<usize>) -> Result<
         version: 1,
         target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         cpu,
-        sha1: format!("{:x}", sha1::Sha1::digest(&image)),
+        sha1: format!("{:x}", sha1::Sha1::digest(image)),
         firmware_sha1: None,
         warmup: opts.warmup,
         fields: opts.fields,
@@ -97,3 +134,21 @@ pub(super) fn run(family: Family, opts: &Options, cpu: Option<usize>) -> Result<
 }
 
 use sha1::Digest as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channelf_synthetic_workload_repeats_video_sound_and_state() {
+        let sample = || {
+            let mut session = console().unwrap();
+            frames(&mut session, 4).unwrap();
+            let frame = tool::run_frame(&mut session, &Frame::default()).unwrap();
+            assert!(frame.visible && frame.peak > 0);
+            assert_eq!(session.cut().edge, 5 * 2_661_120);
+            (frame.picture, frame.sound, session.state_hash().unwrap())
+        };
+        assert_eq!(sample(), sample());
+    }
+}

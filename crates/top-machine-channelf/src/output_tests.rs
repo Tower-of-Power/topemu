@@ -74,14 +74,18 @@ impl Picture {
 
 /// Runs to the end of the field in steps of about `step` ticks.
 fn field(system: &mut System<ChannelF>, step: u64, pcm: &mut Vec<(u64, [i16; 2])>) -> Picture {
-    let mut lines = vec![SourceLine::default(); FIELD];
-    let mut spans = vec![SourceSpan::default(); FIELD];
-    let mut codes = vec![PixelCode(0); FIELD * LINE_CODES];
+    let count = system.machine().timing().lines_per_frame() as usize;
+    let mut lines = vec![SourceLine::default(); count];
+    let mut spans = vec![SourceSpan::default(); count];
+    let mut codes = vec![PixelCode(0); count * LINE_CODES];
     let mut video = FieldWriter::new(&mut lines, &mut spans, &mut codes);
     let mut recovery = system.slot();
     let field = system.channelf_field_target().unwrap();
     while system.cut() != field.target {
-        let to = Time::md((system.cut().edge + step).min(field.target.edge));
+        let to = Time {
+            edge: (system.cut().edge + step).min(field.target.edge),
+            ..field.target
+        };
         let mut sink = Sink {
             video: &mut video,
             pcm,
@@ -203,7 +207,7 @@ fn a_restored_state_delivers_the_rest_of_the_field() {
     let expected = field(&mut whole, WHOLE, &mut pcm);
     // At the start of a line, inside one, and in the last line.
     for (line, clock) in [(0, 1), (21, 0), (21, 50), (263, 111)] {
-        let cut = Time::md(line * LINE_TICKS + clock * TICKS_PER_PHI);
+        let cut = Time::md(line * 10_080 + clock * 90);
         let mut early = power_on(0x40);
         let mut recovery = early.slot();
         assert!(matches!(
@@ -233,5 +237,35 @@ fn a_restored_state_delivers_the_rest_of_the_field() {
         }
         // The last clock of the field may hold no sample.
         assert!(rest == pcm[played..], "line {line}, clock {clock}");
+    }
+}
+
+#[test]
+fn single_source_pal_raster_and_sound_survive_irregular_cuts() {
+    for model in [Model::FirstPal, Model::SecondPal] {
+        let capture = |step| {
+            let mut system = ChannelF::power_on(
+                model,
+                Firmware::authored(&[0x20, 0x40, 0xb5, 0x90, 0xff]),
+                None,
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+            let mut pcm = Vec::new();
+            for index in 0..2 {
+                let picture = field(&mut system, step, &mut pcm);
+                assert!(picture.info.complete);
+                assert_eq!(picture.info.standard, VideoStandard::Pal);
+                assert_eq!(picture.info.end, (index + 1) * 319_488);
+                assert_eq!(picture.lines.len(), 312);
+                for (line, source) in picture.lines.iter().enumerate() {
+                    assert_eq!(source.origin, index * 319_488 + line as u64 * 1024);
+                }
+            }
+            assert!(pcm.iter().any(|(_, frame)| frame[0] > 0));
+            assert!((1916..=1917).contains(&pcm.len()));
+            pcm
+        };
+        assert_eq!(capture(997), capture(WHOLE));
     }
 }

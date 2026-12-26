@@ -22,6 +22,7 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod attach;
+mod channelf;
 mod gb;
 mod gb_link;
 pub(crate) mod light;

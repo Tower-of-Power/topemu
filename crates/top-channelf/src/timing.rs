@@ -28,8 +28,8 @@ pub struct Timing {
     pub phi_per_line: u32,
     /// Scanlines that show one frame-buffer row.
     pub lines_per_row: u32,
-    /// Rows the vertical counter runs through before it resets.
-    pub rows_per_frame: u32,
+    /// Scanlines per frame, including a possible partial final row.
+    pub lines_per_frame: u32,
 }
 
 impl Timing {
@@ -42,7 +42,17 @@ impl Timing {
         ticks_per_phi: 90,
         phi_per_line: 112,
         lines_per_row: 4,
-        rows_per_frame: 66,
+        lines_per_frame: 264,
+    };
+
+    /// Both PAL generations, single-source (MAME, U-4080). The existing
+    /// 16 MHz grid holds four ticks per half-dot.
+    pub const PAL: Self = Self {
+        tick_rate: 16_000_000,
+        ticks_per_phi: 8,
+        phi_per_line: 128,
+        lines_per_row: 5,
+        lines_per_frame: 312,
     };
 
     #[must_use]
@@ -52,7 +62,7 @@ impl Timing {
 
     #[must_use]
     pub const fn lines_per_frame(self) -> u32 {
-        self.lines_per_row * self.rows_per_frame
+        self.lines_per_frame
     }
 
     #[must_use]
@@ -74,13 +84,12 @@ const _: () = {
 };
 
 impl Model {
-    /// The model's timing, or `None` while its video timing is not sourced
-    /// (U-4080): only the first NTSC board is documented by a schematic.
+    /// The running contract of this profile (U-4080).
     #[must_use]
-    pub const fn timing(self) -> Option<Timing> {
+    pub const fn timing(self) -> Timing {
         match self {
-            Self::FirstNtsc => Some(Timing::FIRST_NTSC),
-            Self::SecondNtsc | Self::FirstPal | Self::SecondPal => None,
+            Self::FirstNtsc | Self::SecondNtsc => Timing::FIRST_NTSC,
+            Self::FirstPal | Self::SecondPal => Timing::PAL,
         }
     }
 }

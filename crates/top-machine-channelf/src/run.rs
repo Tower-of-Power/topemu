@@ -23,12 +23,21 @@ use top_time::{DomainId, Time};
 
 use crate::{
     Firmware, LaunchError, Machine,
-    machine::{TICKS_PER_PHI, TIMING},
     output::{self, Batches, BoardSink, FieldTarget},
     state::Scalars,
 };
 
-const _: () = assert!(TIMING.tick_rate == 161_079_525, "the Md domain's rate");
+const _: () = {
+    assert!(crate::Timing::FIRST_NTSC.tick_rate == top_time::md_ticks_per_second(false));
+    assert!(crate::Timing::PAL.tick_rate == top_time::LynxTimebase::TICKS_PER_SECOND);
+};
+
+pub(crate) const fn domain(model: Model) -> DomainId {
+    match model {
+        Model::FirstNtsc | Model::SecondNtsc => DomainId::Md,
+        Model::FirstPal | Model::SecondPal => DomainId::Lynx,
+    }
+}
 
 /// Room kept after the last cut, so that no tick of a machine cycle
 /// overflows.
@@ -45,8 +54,8 @@ static TABLE: ResourceTable =
     });
 
 /// Whether a cut leaves room for a machine cycle.
-pub(crate) const fn valid_cut(cut: Time) -> bool {
-    matches!(cut.domain, DomainId::Md) && cut.edge <= MAX_CUT
+pub(crate) fn valid_cut(model: Model, cut: Time) -> bool {
+    cut.domain == domain(model) && cut.edge <= MAX_CUT
 }
 
 /// Why a console could not be powered on.
@@ -83,7 +92,7 @@ impl ChannelF {
     /// Powers a console on at tick zero, at the start of the reset sequence.
     ///
     /// # Errors
-    /// Refuses a model that cannot run yet and a state layout the kernel
+    /// Refuses incompatible firmware and a state layout the kernel
     /// cannot represent.
     pub fn power_on(
         model: Model,
@@ -95,7 +104,10 @@ impl ChannelF {
             Machine::power_on(model, firmware, cartridge).map_err(PowerOnError::Launch)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
-        synced.set_cut(Time::md(0));
+        synced.set_cut(Time {
+            domain: domain(model),
+            edge: 0,
+        });
         Ok(System::from_synced(synced))
     }
 
@@ -122,6 +134,10 @@ impl Composition for ChannelF {
     type Machine = Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Md;
 
+    fn reference_domain(machine: &Machine) -> DomainId {
+        domain(machine.model())
+    }
+
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE
     }
@@ -131,12 +147,16 @@ impl Composition for ChannelF {
     }
 
     /// A cut is the first CPU clock at or after the tick the host asks for.
-    fn normalize_target(_: &Machine, target: Time) -> Option<Time> {
-        if !valid_cut(target) {
+    fn normalize_target(machine: &Machine, target: Time) -> Option<Time> {
+        if !valid_cut(machine.model(), target) {
             return None;
         }
-        let cut = Time::md(target.edge.next_multiple_of(TICKS_PER_PHI));
-        valid_cut(cut).then_some(cut)
+        let period = u64::from(machine.timing().ticks_per_phi);
+        let cut = Time {
+            edge: target.edge.next_multiple_of(period),
+            ..target
+        };
+        valid_cut(machine.model(), cut).then_some(cut)
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
@@ -201,6 +221,19 @@ pub trait ChannelFExt {
     /// # Errors
     /// Refuses a button that does not exist and a provisional machine.
     fn channelf_set_panel(&mut self, panel: Panel) -> Result<(), StateError>;
+
+    /// Write one byte at a cut. `cartridge` selects physical cartridge RAM
+    /// (one byte per bit on the 2102) instead of the processor scratchpad.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, absent RAM, invalid offset or non-bit
+    /// value on a 2102 board.
+    fn channelf_write_ram(
+        &mut self,
+        cartridge: bool,
+        offset: usize,
+        value: u8,
+    ) -> Result<(), StateError>;
 
     /// The reset button.
     ///
@@ -282,6 +315,29 @@ impl ChannelFExt for System<ChannelF> {
             }
             machine.panel = panel;
             Ok(())
+        })
+    }
+
+    fn channelf_write_ram(
+        &mut self,
+        cartridge: bool,
+        offset: usize,
+        value: u8,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).edit(|machine| {
+            if cartridge {
+                if machine.slot.smi().is_none() && value > 1 {
+                    return Err(StateError::InvalidScalar);
+                }
+                let ram = machine.slot.ram_mut().ok_or(StateError::InvalidScalar)?;
+                if !ram.set(offset, value) {
+                    return Err(StateError::InvalidScalar);
+                }
+            } else {
+                let ram = &mut machine.board.cpu_mut().registers_mut().scratchpad;
+                *ram.get_mut(offset).ok_or(StateError::InvalidScalar)? = value;
+            }
+            Ok(((), true))
         })
     }
 

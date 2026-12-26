@@ -2722,7 +2722,10 @@ impl Staged {
                 info.region = Some(start.model_label().into());
                 info.firmware.extend(start.diagnostic_firmware());
             }
-            Launch::Channelf(start) => info.firmware.extend(start.diagnostic_firmware()),
+            Launch::Channelf(start) => {
+                info.region = Some(start.model_label().into());
+                info.firmware.extend(start.diagnostic_firmware());
+            }
             Launch::N64(start) => {
                 info.region = Some(start.standard_label().into());
                 info.firmware.extend(start.diagnostic_firmware());
@@ -3224,6 +3227,12 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
+            Launch::Channelf(_) if !self.bytes.is_empty() => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::ChannelF,
+                bytes: &self.bytes,
+                path_hint,
+                is_patched,
+            }),
             Launch::Vb(_) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::VirtualBoy,
                 bytes: &self.bytes,
@@ -3270,6 +3279,10 @@ impl Staged {
     /// Start the machine of `movie` instead. False if this is no cartridge
     /// that a movie can hold.
     pub fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> bool {
+        if let Launch::Channelf(start) = &mut self.launch {
+            start.movie = Some(std::sync::Arc::new(movie));
+            return true;
+        }
         if self.family != Family::MegaDrive || self.mdplus.is_some() {
             return false;
         }
@@ -3285,6 +3298,9 @@ impl Staged {
 
     /// The movie that this start is to play.
     pub fn movie(&self) -> Option<&top_runtime::movie::BenchMovie> {
+        if let Launch::Channelf(start) = &self.launch {
+            return start.movie.as_deref();
+        }
         self.md().and_then(|md| md.movie.as_deref())
     }
 

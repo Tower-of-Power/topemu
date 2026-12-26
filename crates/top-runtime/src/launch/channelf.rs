@@ -9,25 +9,29 @@ use std::{
 
 use top_content::firmware::{
     Folder, Slot,
-    channelf::{SLOTS, images},
+    channelf::{self, SLOTS},
 };
-use top_core::channelf::Firmware;
+use top_core::channelf::{Firmware, Model};
 
 /// Why the firmware could not be read. The text names the images by length
 /// and digest and never by a file path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirmwareError {
     /// No image was found for these chips.
-    Missing(Vec<Slot>),
+    Missing { model: Model, slots: Vec<Slot> },
     /// The file chosen for a chip is not one of its images, or cannot be read.
-    Unusable { slot: Slot, detail: String },
+    Unusable {
+        model: Model,
+        slot: Slot,
+        detail: String,
+    },
 }
 
 /// The images a chip takes, without a word to translate:
 /// `SL31253 (SHA-1 ...) / SL90025 (SHA-1 ...)`.
 #[must_use]
-pub fn accepted(slot: Slot) -> String {
-    let images: Vec<_> = images(slot)
+pub fn accepted(model: Model, slot: Slot) -> String {
+    let images: Vec<_> = channelf::accepted(model, slot)
         .map(|image| format!("{} (SHA-1 {})", image.name, image.sha1))
         .collect();
     images.join(" / ")
@@ -35,18 +39,22 @@ pub fn accepted(slot: Slot) -> String {
 
 impl fmt::Display for FirmwareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = |f: &mut fmt::Formatter<'_>, slot: Slot| {
+        let name = |f: &mut fmt::Formatter<'_>, model: Model, slot: Slot| {
             let (key, bytes) = (slot.key(), slot.size());
-            write!(f, " {key} ({bytes} bytes, {})", accepted(slot))
+            write!(f, " {key} ({bytes} bytes, {})", accepted(model, slot))
         };
         match self {
-            Self::Missing(slots) => {
+            Self::Missing { model, slots } => {
                 f.write_str("Missing Channel F firmware:")?;
-                slots.iter().try_for_each(|&slot| name(f, slot))
+                slots.iter().try_for_each(|&slot| name(f, *model, slot))
             }
-            Self::Unusable { slot, detail } => {
+            Self::Unusable {
+                model,
+                slot,
+                detail,
+            } => {
                 f.write_str("Unusable Channel F firmware:")?;
-                name(f, *slot)?;
+                name(f, *model, *slot)?;
                 write!(f, ": {detail}")
             }
         }
@@ -61,6 +69,7 @@ impl std::error::Error for FirmwareError {}
 /// # Errors
 /// Lists every chip without an image, or says why a chosen file is refused.
 pub fn resolve_firmware<'a>(
+    model: Model,
     explicit: impl Fn(Slot) -> Option<&'a Path>,
     bios_dir: &Path,
 ) -> Result<(Firmware, [PathBuf; 2]), FirmwareError> {
@@ -68,27 +77,70 @@ pub fn resolve_firmware<'a>(
     let paths = SLOTS.map(|slot| {
         explicit(slot)
             .map(Path::to_owned)
-            .or_else(|| folder.detected(slot).map(|dump| dump.path.clone()))
+            .or_else(|| channelf::detected(&folder, model, slot).map(|dump| dump.path.clone()))
     });
     let [Some(first), Some(second)] = paths else {
         let missing = SLOTS.into_iter().zip(paths);
-        return Err(FirmwareError::Missing(
-            missing
+        return Err(FirmwareError::Missing {
+            model,
+            slots: missing
                 .filter_map(|(slot, path)| path.is_none().then_some(slot))
                 .collect(),
-        ));
+        });
     };
     let read = |slot: Slot, path: &Path| {
-        slot.read(path).map_err(|error| FirmwareError::Unusable {
-            slot,
-            detail: error.to_string(),
-        })
+        let (bytes, dump) =
+            slot.read_identified(path)
+                .map_err(|error| FirmwareError::Unusable {
+                    model,
+                    slot,
+                    detail: error.to_string(),
+                })?;
+        if !channelf::accepted(model, slot).any(|image| image.sha1 == dump.sha1) {
+            return Err(FirmwareError::Unusable {
+                model,
+                slot,
+                detail: format!("SHA-1 {}", dump.sha1),
+            });
+        }
+        Ok(bytes)
     };
     let chips = [read(SLOTS[0], &first)?, read(SLOTS[1], &second)?];
     // Each slot has verified its image, so the console takes both.
     Firmware::new(Some(&chips[0]), Some(&chips[1]))
         .map(|firmware| (firmware, [first, second]))
-        .map_err(|_| FirmwareError::Missing(SLOTS.to_vec()))
+        .map_err(|_| FirmwareError::Missing {
+            model,
+            slots: SLOTS.to_vec(),
+        })
+}
+
+/// Bind replay to the same hardware and media as a state file (ADR-0042).
+/// The cartridge digest covers the resolved payload. Geometry also binds
+/// the board type and RAM range, including for two identical payloads.
+pub(crate) fn console(machine: &top_core::channelf::Machine) -> top_workbench::Console {
+    use top_workbench::{Console, DigestScheme, Medium};
+
+    let [first, second, cart] = machine.media();
+    let medium = |role: &str, (digest, size)| Medium {
+        role: role.into(),
+        scheme: DigestScheme::Sha256,
+        digest,
+        size,
+    };
+    Console {
+        name: "channelf".into(),
+        media: (cart.1 != 0)
+            .then(|| medium("cartridge", cart))
+            .into_iter()
+            .collect(),
+        firmware: vec![
+            medium(SLOTS[0].key(), first),
+            medium(SLOTS[1].key(), second),
+        ],
+        boot: vec![("geometry".into(), machine.geometry().into())],
+        ..Console::default()
+    }
 }
 
 #[cfg(test)]
@@ -98,7 +150,7 @@ pub(crate) mod tests {
         sync::{Arc, Mutex},
     };
 
-    use top_core::channelf::Model;
+    use top_content::firmware::channelf::images;
     use top_host_api::{
         CoreSession as _, DevicePath, ExecutionPhase, FrameOutputs, RunControl, RunOutcome,
         VideoOut,
@@ -110,9 +162,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refusal_names_every_image_a_chip_takes() {
+        let model = Model::FirstNtsc;
         let dir = tempfile::tempdir().unwrap();
-        let error = resolve_firmware(|_| None, dir.path()).err().unwrap();
-        assert_eq!(error, FirmwareError::Missing(SLOTS.to_vec()));
+        let error = resolve_firmware(model, |_| None, dir.path()).err().unwrap();
+        assert_eq!(
+            error,
+            FirmwareError::Missing {
+                model,
+                slots: SLOTS.to_vec()
+            }
+        );
         let text = error.to_string();
         for image in SLOTS.into_iter().flat_map(images) {
             assert!(text.contains(image.sha1) && text.contains(image.name));
@@ -124,20 +183,37 @@ pub(crate) mod tests {
         let path = dir.path().join("private-name.bin");
         std::fs::write(&path, [0; 1024]).unwrap();
         assert_eq!(
-            resolve_firmware(|_| None, dir.path()).err().unwrap(),
-            FirmwareError::Missing(SLOTS.to_vec())
+            resolve_firmware(model, |_| None, dir.path()).err().unwrap(),
+            FirmwareError::Missing {
+                model,
+                slots: SLOTS.to_vec()
+            }
         );
         let [first, second] = SLOTS;
         let one = |slot| (slot == first).then_some(path.as_path());
         assert_eq!(
-            resolve_firmware(one, dir.path()).err().unwrap(),
-            FirmwareError::Missing(vec![second])
+            resolve_firmware(model, one, dir.path()).err().unwrap(),
+            FirmwareError::Missing {
+                model,
+                slots: vec![second]
+            }
         );
-        let error = resolve_firmware(|_| Some(path.as_path()), dir.path())
+        let error = resolve_firmware(model, |_| Some(path.as_path()), dir.path())
             .err()
             .unwrap();
         assert!(matches!(&error, FirmwareError::Unusable { slot, .. } if *slot == first));
         assert!(!error.to_string().contains("private-name"), "{error}");
+    }
+
+    #[test]
+    fn system_ii_diagnostics_only_offer_sl90025_and_sl31254() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = resolve_firmware(Model::SecondNtsc, |_| None, dir.path())
+            .err()
+            .unwrap();
+        let detail = error.to_string();
+        assert!(detail.contains("SL90025") && detail.contains("SL31254"));
+        assert!(!detail.contains("SL31253"));
     }
 
     /// What a player holds down.
@@ -262,7 +338,7 @@ pub(crate) mod tests {
         let folder = std::env::var_os("TOP_CORPUS_DIR")
             .map(|corpus| Path::new(&corpus).join("bios/channel-f"));
         let Some((firmware, _)) =
-            folder.and_then(|folder| resolve_firmware(|_| None, &folder).ok())
+            folder.and_then(|folder| resolve_firmware(Model::FirstNtsc, |_| None, &folder).ok())
         else {
             eprintln!("skipped: no Channel F firmware in TOP_CORPUS_DIR");
             return;

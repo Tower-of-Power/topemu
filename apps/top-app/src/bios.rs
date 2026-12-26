@@ -1247,12 +1247,20 @@ fn page_with_sms_rows(
             Some(format!("Could not scan the BIOS folder. {error}")),
         ),
     };
+    let channel_f = top_runtime::family::channelf::model(
+        config
+            .options
+            .get(top_runtime::family::channelf::MODEL_KEY)
+            .map(String::as_str),
+    );
     let mut rows: Vec<_> = Slot::ALL
         .iter()
         .copied()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
             let detail = match slot {
+                Slot::ChannelfFirst => Cow::Owned(t!("settings-bios-detail-channelf-1")),
+                Slot::ChannelfSecond => Cow::Owned(t!("settings-bios-detail-channelf-2")),
                 Slot::ColecoBios => Cow::Owned(top_i18n::t!("settings-bios-detail-coleco-bios")),
                 Slot::ColecoPalBios => {
                     Cow::Owned(top_i18n::t!("settings-bios-detail-coleco-pal-bios"))
@@ -1294,10 +1302,19 @@ fn page_with_sms_rows(
                     row.warning = true;
                     None
                 }
+                None if slot == Slot::ChannelfFirst => {
+                    top_content::firmware::channelf::detected(&folder, channel_f, slot)
+                }
                 None => folder.detected(slot),
             };
             if let Some(dump) = dump {
-                if let Err(error) = dump.check_cd_supported() {
+                if slot == Slot::ChannelfFirst
+                    && !top_content::firmware::channelf::accepted(channel_f, slot)
+                        .any(|image| image.sha1 == dump.sha1)
+                {
+                    row.status = t!("settings-bios-channelf-system2");
+                    row.warning = true;
+                } else if let Err(error) = dump.check_cd_supported() {
                     row.status = format!("Unavailable · {} · {error}", dump.path.display());
                     row.warning = true;
                 } else {

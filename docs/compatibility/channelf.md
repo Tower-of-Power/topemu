@@ -43,16 +43,34 @@ without them is refused and names each missing image.
 | `channelf-1` | 1,024 | SL90025 | `759e2ed31fbde4a2d8daf8b9f3e0dffebc90dae2` |
 | `channelf-2` | 1,024 | SL31254 | `8f70d1b74483ba3a37e86cf16c849d601a8c3d2c` |
 
-Either image fits the first slot.
+Choose **Console** in the Channel F settings. The default is the original
+NTSC console. System II (NTSC) requires SL90025. The other profiles accept
+either first chip. Automatic selection prefers SL31253 on first-generation
+boards and SL90025 on second-generation boards. An explicit file takes
+precedence. PAL firmware assignments are provisional.
+
+## Memory and recordings
+
+- Channel F cartridges use RetroAchievements console 57. RAM codes use
+  hexadecimal `address:byte` in the same address space. The 3850 scratchpad
+  is `0000–003F`. For cartridge RAM add `0840` to the bus address, so
+  `3040:05` writes `05` at `2800` on the chess board. On 2102 boards use
+  `10840–10C3F` with values `00` or `01`. ROM and video writes are refused.
+- Movies record both controllers and the console buttons. Replay needs
+  the same model, firmware, cartridge board and program. A recording
+  started during play includes the starting state. In the input roll,
+  select a device sample to edit its buttons and seek to a later field
+  to see the effect.
+- `top-bench channelf` measures a synthetic F8 drawing and tone loop
+  without external firmware or a cartridge.
 
 ## Known limits
 
-- Only the first American console is emulated. The timing of System II and of
-  the PAL consoles is not known
+- System II and both PAL generations follow MAME timing pending measurements
+  of the clocks and tone taps
   ([U-4080](../unknowns/U-4080-channelf-second-board-and-pal-timing.md)).
 - A cartridge with its own memory needs the `.chf` format, which says so. A plain
   image is taken as program only.
-- There is no debugger or cheat engine for this console.
 
 ## How to report
 

@@ -18,6 +18,10 @@ const LEFT: DevicePath = DevicePath::port(1);
 /// palette column 126 of row 5, which gives that row a light grey background.
 /// Then it copies ports 0, 1 and 4 to registers 0 to 2 for ever.
 fn session() -> ChannelFSession {
+    console(Model::FirstNtsc, None)
+}
+
+fn console(model: Model, cartridge: Option<Image>) -> ChannelFSession {
     let program = [
         0x43, 0x1f, 0x53, // LR A,3; INC; LR 3,A
         0x20, 0x40, 0xb1, // LI $40; OUTS 1: red
@@ -31,9 +35,9 @@ fn session() -> ChannelFSession {
     ];
     ChannelFSession::boot(
         ChannelFBoot {
-            model: Model::FirstNtsc,
+            model,
             firmware: Firmware::authored(&program),
-            cartridge: None,
+            cartridge,
         },
         NonZeroU64::MIN,
     )
@@ -276,4 +280,136 @@ fn the_reset_button_keeps_the_registers_and_the_power_switch_does_not() {
     assert!(session.retained_picture().is_none() && session.digests().is_none());
     run(&mut session);
     assert_eq!(register(&session, 3), count);
+}
+
+#[test]
+fn pal_keeps_five_lines_per_row_and_restores_the_pcm_phase() {
+    for model in [Model::FirstPal, Model::SecondPal] {
+        let mut session = console(model, None);
+        let info = session.av_info();
+        assert_eq!(info.fps.numerator, 16_000_000);
+        assert_eq!(info.fps.denominator.get(), 319_488);
+        let start = session.cut();
+        let (size, _, first) = run(&mut session);
+        assert_eq!(size, [102, 290]);
+        let field = session.capture.field().unwrap();
+        assert_eq!(field.info.start, start);
+        assert_eq!(field.info.end, session.cut());
+        assert_eq!(field.lines.len(), 312);
+        for (index, line) in field.lines.iter().enumerate() {
+            assert_eq!(line.origin.domain, start.domain);
+            assert_eq!(line.origin.edge, index as u64 * 1024);
+        }
+        assert!((958..=959).contains(&first.frames.len()));
+        let saved = session.save_bytes(StateContext::File).unwrap();
+        let (_, pixels, sound) = run(&mut session);
+        for (line, row) in pixels.chunks_exact(102).enumerate() {
+            let colour = if line / 5 == 1 {
+                0x00e0_e0e0
+            } else {
+                0x0010_1010
+            };
+            assert!(row.iter().all(|pixel| *pixel == colour));
+        }
+        let expected = session.state_hash().unwrap();
+        session.load_bytes(StateContext::File, &saved).unwrap();
+        let (_, again, audio) = run(&mut session);
+        assert!(pixels == again && sound.frames == audio.frames);
+        assert_eq!(session.state_hash().unwrap(), expected);
+        assert!(session.digests().is_some());
+    }
+}
+
+fn codes(texts: &[&str]) -> top_cheats::Patches {
+    use top_cheats::{Kind, Patches, System, decode};
+
+    Patches::from_patches(
+        texts
+            .iter()
+            .map(|text| decode(System::ChannelF, Kind::Ram, text).unwrap()),
+    )
+}
+
+#[test]
+fn achievements_follow_the_bus_and_cheats_only_write_mounted_ram() {
+    use top_core::channelf::CartridgeBoard;
+    use top_host_api::{AchievementConsole, AchievementMemory, EnhancementClass};
+
+    let image = Image {
+        board: CartridgeBoard::RomRam {
+            ram_base: 0x2800,
+            ram_len: 0x800,
+            light: true,
+        },
+        rom: vec![0x5a; 0x800],
+    };
+    let mut session = console(Model::SecondNtsc, Some(image));
+    let clean = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(
+        session.achievement_console(),
+        Some(AchievementConsole::ChannelF)
+    );
+    session
+        .set_patches(codes(&["3f:12", "3040:34", "383f:56"]))
+        .unwrap();
+    for invalid in ["1040:ab", "3840:01", "10840:01", "40:01"] {
+        assert!(session.set_patches(codes(&["3f:78", invalid])).is_err());
+    }
+    assert!(
+        session
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+    assert_eq!(session.read_achievement_byte(0x3f), Some(0));
+    run(&mut session);
+    let before = (session.cut(), session.state_hash().unwrap());
+    let mut seam = [0; 2];
+    assert_eq!(session.read_achievement_memory(0x3f, &mut seam), 2);
+    assert_eq!(seam, [0x12, 0]);
+    assert_eq!(session.read_achievement_byte(0x40 + 5 * 128 + 126), Some(2));
+    assert_eq!(session.read_achievement_byte(0x840), Some(0x43));
+    assert_eq!(session.read_achievement_byte(0x1040), Some(0x5a));
+    assert_eq!(session.read_achievement_byte(0x3040), Some(0x34));
+    assert_eq!(session.read_achievement_byte(0x383f), Some(0x56));
+    assert_eq!(session.read_achievement_byte(0x1_0840), None);
+    assert_eq!(session.read_achievement_byte(u32::MAX), None);
+    assert_eq!(session.view(0).unwrap()[63], 0x12);
+    assert_eq!(session.view(1).unwrap()[0], 0x34);
+    assert_eq!((session.cut(), session.state_hash().unwrap()), before);
+    session.load_bytes(StateContext::File, &clean).unwrap();
+    assert_eq!(session.read_achievement_byte(0x3040), Some(0));
+    run(&mut session);
+    assert_eq!(session.read_achievement_byte(0x3040), Some(0x34));
+    session.set_patches(codes(&[])).unwrap();
+    assert!(session.integrity().enhancements.is_empty());
+}
+
+#[test]
+fn both_2102_boards_expose_one_byte_per_bit_and_stop_at_the_last_bit() {
+    use top_core::channelf::CartridgeBoard;
+    use top_host_api::AchievementMemory;
+
+    let mut empty = session();
+    assert!(empty.set_patches(codes(&["10840:01"])).is_err());
+    assert_eq!(empty.descriptors().len(), 1);
+    for board in [CartridgeBoard::RamAt20, CartridgeBoard::RamAt24] {
+        let mut session = console(
+            Model::FirstPal,
+            Some(Image {
+                board,
+                rom: vec![0; 1024],
+            }),
+        );
+        session
+            .set_patches(codes(&["10840:01", "10c3f:01"]))
+            .unwrap();
+        assert!(session.set_patches(codes(&["10840:02"])).is_err());
+        assert!(session.set_patches(codes(&["3040:ff"])).is_err());
+        run(&mut session);
+        assert_eq!(session.read_achievement_byte(0x1_0840), Some(1));
+        let mut tail = [9; 3];
+        assert_eq!(session.read_achievement_memory(0x1_0c3e, &mut tail), 2);
+        assert_eq!(tail, [0, 1, 9]);
+    }
 }

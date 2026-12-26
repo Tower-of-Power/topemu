@@ -13,21 +13,13 @@ use top_channelf::{
 use top_core::System;
 use top_time::Time;
 
-use crate::{
-    ChannelF,
-    machine::{TICKS_PER_PHI, TIMING},
-    run::valid_cut,
-};
+use crate::{ChannelF, Model, Timing, run::valid_cut};
 
 const SOURCE: SourceId = SourceId::ChannelfCells;
 /// Codes of a line, one for each cell.
 pub const LINE_CODES: usize = COLUMNS;
-/// Lines of a field.
-pub const LINES: u32 = TIMING.lines_per_frame();
-
-const LINE_TICKS: u64 = TIMING.ticks_per_line() as u64;
-const FRAME_TICKS: u64 = TIMING.ticks_per_frame() as u64;
-const TICKS_PER_SECOND: u64 = TIMING.tick_rate;
+/// Lines of an NTSC field. Size captures from the running machine's timing.
+pub const LINES: u32 = Timing::FIRST_NTSC.lines_per_frame();
 /// Divides the 16-bit level of the tone circuit (lib.rs note 7).
 const LEVEL_DIVISOR: u16 = 6;
 const LEVEL_LIMIT: u16 = u16::MAX / LEVEL_DIVISOR;
@@ -55,10 +47,10 @@ impl Sound {
         next: 0,
     };
 
-    pub(crate) fn new(mixer: PsgMixer) -> Self {
+    pub(crate) fn new(mixer: PsgMixer, rate: u64) -> Self {
         Self {
             mixer,
-            next: mixer.next_tick(TICKS_PER_SECOND),
+            next: mixer.next_tick(rate),
         }
     }
 
@@ -67,37 +59,40 @@ impl Sound {
     }
 
     /// An interval that ends on `tick` is complete.
-    fn hold_until(&mut self, tick: u64, level: i16, sink: &mut impl BoardSink) {
+    fn hold_until(&mut self, tick: u64, level: i16, rate: u64, sink: &mut impl BoardSink) {
         while self.next <= tick {
             self.mixer.hold_until(self.next, [level; 2]);
             let index = self.mixer.index();
-            sink.frame(index, self.mixer.sample(TICKS_PER_SECOND));
-            self.next = self.mixer.next_tick(TICKS_PER_SECOND);
+            sink.frame(index, self.mixer.sample(rate));
+            self.next = self.mixer.next_tick(rate);
         }
         self.mixer.hold_until(tick, [level; 2]);
     }
 }
 
 /// Whether a saved mixer belongs to a machine at a cut.
-pub(crate) fn mixer_valid(mixer: &PsgMixer, cut: u64) -> bool {
-    mixer.at() == cut && mixer.valid_with_level_limit(TICKS_PER_SECOND, LEVEL_LIMIT)
+pub(crate) fn mixer_valid(mixer: &PsgMixer, cut: u64, rate: u64) -> bool {
+    mixer.at() == cut && mixer.valid_with_level_limit(rate, LEVEL_LIMIT)
 }
 
 /// The board's output on the machine's clock, through the mixer.
 pub(crate) struct Wired<'a, S> {
+    pub(crate) timing: Timing,
     pub(crate) sound: &'a mut Sound,
     pub(crate) sink: &'a mut S,
 }
 
 impl<S: BoardSink> Output for Wired<'_, S> {
     fn line(&mut self, clock: u64, video: &Video) {
-        self.sink.line(clock * TICKS_PER_PHI, video);
+        self.sink
+            .line(clock * u64::from(self.timing.ticks_per_phi), video);
     }
 
     fn sound_until(&mut self, clock: u64, level: u16) {
         let level = i16::try_from(level / LEVEL_DIVISOR).unwrap_or(i16::MAX);
+        let tick = clock * u64::from(self.timing.ticks_per_phi);
         self.sound
-            .hold_until(clock * TICKS_PER_PHI, level, self.sink);
+            .hold_until(tick, level, self.timing.tick_rate, self.sink);
     }
 }
 
@@ -177,8 +172,12 @@ pub struct FieldTarget {
 
 pub(crate) fn field_target(system: &System<ChannelF>) -> Option<FieldTarget> {
     let start = system.cut();
-    let target = Time::md((start.edge / FRAME_TICKS + 1).checked_mul(FRAME_TICKS)?);
-    valid_cut(target).then_some(FieldTarget { target, start })
+    let ticks = u64::from(system.machine().timing().ticks_per_frame());
+    let target = Time {
+        edge: (start.edge / ticks + 1).checked_mul(ticks)?,
+        ..start
+    };
+    valid_cut(system.machine().model(), target).then_some(FieldTarget { target, start })
 }
 
 pub(crate) fn finish_field<'a>(
@@ -189,30 +188,36 @@ pub(crate) fn finish_field<'a>(
     if system.cut() != field.target {
         return None;
     }
+    let timing = system.machine().timing();
+    let frame_ticks = u64::from(timing.ticks_per_frame());
+    let line_ticks = u64::from(timing.ticks_per_line());
     let start = field.start.edge;
-    let entered = start % FRAME_TICKS;
+    let entered = start % frame_ticks;
     let aligned = entered == 0;
-    let raster = u16::try_from(entered / LINE_TICKS).expect("a line of the frame");
+    let raster = u16::try_from(entered / line_ticks).expect("a line of the frame");
     let mut captured = writer.finish(FieldInfo {
-        index: start / FRAME_TICKS,
+        index: start / frame_ticks,
         complete: aligned,
         aperture: Aperture::FullRaster,
-        standard: VideoStandard::Ntsc,
+        standard: match system.machine().model() {
+            Model::FirstNtsc | Model::SecondNtsc => VideoStandard::Ntsc,
+            Model::FirstPal | Model::SecondPal => VideoStandard::Pal,
+        },
         start,
         end: field.target.edge,
         parity: Parity::Progressive,
         aligned,
         start_cut: (!aligned).then_some(FieldCut {
             raster,
-            offset: entered % LINE_TICKS,
-            line_ticks: LINE_TICKS,
+            offset: entered % line_ticks,
+            line_ticks,
         }),
     });
     captured.source = SOURCE;
-    captured.info.complete &= captured.lines.len() == LINES as usize
+    captured.info.complete &= captured.lines.len() == timing.lines_per_frame() as usize
         && captured.lines.iter().zip(0_u16..).all(|(line, raster)| {
             line.raster == raster
-                && line.origin == start + u64::from(raster) * LINE_TICKS
+                && line.origin == start + u64::from(raster) * line_ticks
                 && line.span_count == 1
                 && captured
                     .spans

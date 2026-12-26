@@ -24,3 +24,21 @@ error-channelf-cart-damaged = Este arquivo de cartucho está danificado ou incom
 error-channelf-cart-board = Este arquivo de cartucho pede uma placa de cartucho que não é emulada.
 # Context: Library, title of the Fairchild Channel F with no cartridge in it: the two games in its firmware. The names are those of the games: keep them. Room: ~60 characters, cut at the end if longer.
 game-channelf-empty = Jogos do console: Tennis, Hockey
+
+# Context: Channel F General tab, board and television standard. Room: ~24 characters.
+option-channelf-model = Console
+    .help = O System II requer o SL90025. As alterações entram em vigor na próxima inicialização.
+# Context: Original console, product name. Room: ~32 characters.
+option-channelf-model-ntsc = Channel F (NTSC)
+# Context: Second console, product name. Room: ~32 characters.
+option-channelf-model-system2 = Channel F System II (NTSC)
+# Context: First PAL model. Room: ~32 characters.
+option-channelf-model-pal = Primeira geração (PAL)
+# Context: Second PAL model. Room: ~32 characters.
+option-channelf-model-pal2 = Segunda geração (PAL)
+# Context: BIOS page, accepted first firmware chip. Room: a line.
+settings-bios-detail-channelf-1 = Use o SL31253 ou o SL90025. O System II requer o SL90025.
+# Context: BIOS page, shared second firmware chip. Room: a line.
+settings-bios-detail-channelf-2 = Todos os modelos exigem o SL31254.
+# Context: BIOS page, incompatible first chip selected. Room: a line.
+settings-bios-channelf-system2 = O System II requer o SL90025.
