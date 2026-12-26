@@ -15,7 +15,7 @@ Which mirrors, reset values and undriven bus values occur on original boards?
 
 ## Why it matters
 
-CPU probes and invalid GFX pointers depend on this behaviour.
+A startup probe can read the wrong value. An invalid base must never escape allocated RAM.
 
 ## What the references say
 

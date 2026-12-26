@@ -15,7 +15,7 @@ How do expanded objects and colliding stars compete for display?
 
 ## Why it matters
 
-Busy scenes, clipping and twinkle depend on this behaviour.
+Dense scenes can lose the wrong objects or flicker differently after restoring a state.
 
 ## What the references say
 

@@ -74,8 +74,11 @@ Keep them separate pending [U-5603](../../unknowns/U-5603-cps1-changer-boards.md
    and SHA-1. Let Arcade resolve merged, split and non-merged sets, including explicit
    clone selection, parent lookup and device dependencies. Use the host's supported
    archives and loose directories. These profiles require no CHD.
-2. Write recipes from board evidence. For `ffight`, interleave two even/odd pairs
-   into the first 512 KiB, then swap bytes within words of the next 512 KiB.
+2. Review these proposed layer-2 recipes against each member’s pinned size, CRC32
+   and SHA-1.
+   They follow `single-source (MAME)` loader evidence [D 5556–5577, 14427–14461].
+   For `ffight`, interleave two even/odd pairs into the first 512 KiB, then swap
+   bytes within words of the next 512 KiB.
    For `sfzch`, assemble four consecutive word-swapped 512 KiB parts. Interleave
    graphics per §7. Preserve the fixed and continued audio halves and separate
    sample region. Identify any derived star window by a slice of the assembled region.
@@ -91,7 +94,7 @@ Keep them separate pending [U-5603](../../unknowns/U-5603-cps1-changer-boards.md
    that switches banks, polls both latches and acknowledges YM timer IRQ. Verify
    the byte/word asymmetry in §3 and repeat a read before overwriting a command.
 2. **Time.** Schedule to the next bus or device event. Before a visible register
-   change, advance affected devices to that tick. Test 262 lines, the 240→241
+   change, advance affected devices to that tick. Test 262 lines, the 239→240
    and 261→0 boundaries and the blank-to-active transition. After 15,625 lines
    expect 3,579,545 standard Z80 clocks. Track uncertain edge ordering in U-5601.
 3. **Video.** Start with four one-plane patterns, alternate Scroll 1 columns and
@@ -166,8 +169,8 @@ Keep them separate pending [U-5603](../../unknowns/U-5603-cps1-changer-boards.md
 ## 6. Review and merge
 
 This research change is documentation only. Verify Markdown, links, ledger,
-formatting and architecture lint. Require one read-only `muse-spark-1.3` review at
-high reasoning effort for citations, clean-room compliance and unresolved assumptions.
+formatting and architecture lint. Require a read-only review of the citations,
+clean-room compliance and unresolved assumptions.
 Resolve blockers and require a passing GitHub Actions [merge gate](../../process/MERGE-GATE.md)
 on the current merge with main. Later implementation changes add focused tests
 for their own milestone.

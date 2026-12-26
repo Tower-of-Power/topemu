@@ -15,7 +15,7 @@ When do IRQ, OBJ capture and palette writes take effect against CPU cycles?
 
 ## Why it matters
 
-One-frame errors and mid-display effects depend on this behaviour.
+A late OBJ capture shifts a whole frame. Palette changes can move to the wrong scanline.
 
 ## What the references say
 

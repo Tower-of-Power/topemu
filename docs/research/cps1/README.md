@@ -41,7 +41,8 @@ an enclosed game PCB to a domestic TV and Super Famicom controllers. The adapter
 the control and A/V interface (composite, S-video and mono line output). The game unit
 contains the processing hardware. Changing games can therefore change CPU speed, sound
 board, video decoding and software. Use the set to select these and `Cps1Variant::Changer`
-to select home I/O. No separate adapter boot ROM appears in these sets.
+to select home I/O. **Inferred** from the [D] inventories above, these sets should
+start without an additional adapter boot ROM (U-5603).
 
 ## 2. Clocks, raster and interrupts
 
@@ -63,7 +64,7 @@ assignments. The right column is **inferred** arithmetic.
 y = 16..239 for **384 × 224**. A line takes 64 µs (15,625 Hz). A frame takes
 134,144 dots or 16.768 ms, so the rate is **15,625/262 = 59.637404580… Hz**.
 The 38 blank lines wrap through zero. Retain the fraction across frames. The 12 MHz
-standard-audio board (89626A-4 DASH for `sf2ce`) and `sfzch` still have FM and ADPCM [D 15076, 15185].
+89626A-4 DASH in `sf2ce` retains FM and ADPCM, as does `sfzch` [V 8–12], [D 15076, 15185].
 
 **Documented** [D 345–420, 3944–3961, 4007–4015], [V 307–315, 2187–2199,
 2212–2228, 3108–3124]. Entry to vertical blank at line 240 requests level 2 (INT2)
@@ -143,12 +144,12 @@ On `sf2` and `sf2ce`, the three main actions are punches. B+36 (800176) bits
 extra lockouts on those cabinets. Preserve three raw 8-bit DIP banks with per-set
 labels and defaults. [D] supplies FF for each home bank with no identified function.
 Home Start and Select are separate inputs. Never turn Select into an automatic credit,
-force a free-play DIP or send a kick-harness write. Let the program handle starts.
+force a free-play DIP or route actions through the kick harness. Let the program handle starts.
 
-**Verified for the pad only** [S, official/consensus]. The standard controller shifts
-B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R and four ID bits. **Unknown**
+**Documented for the pad only** [S 59–75]. The standard controller shifts
+B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R and four trailing zero bits. **Unknown**
 (U-5602) is the adapter's permutation of B/Y/A/X/L/R onto actions 1..6, its sampling
-phase and any cabinet straps. [D] gives numbers, not legends. Expose both players'
+phase and any cabinet straps. [D] gives only numbers. Expose both players'
 numbered actions as bindable inputs until a continuity check or manual establishes
 the labels.
 
@@ -279,10 +280,11 @@ program does not discriminate enables and [V] flags `qad` as uncertain (U-5610).
 
 ## 7. From sockets to pixels
 
-**Documented** [D 3862–3911, 5556–5577, 7094–7125, 10016–10042, 14427–14461],
-[R 20–27, 295–314], [V 370–421, 2410–2450, 2460–2538]. Assemble graphics as
-64-bit fetches in increasing byte-address order. Four 16-bit sockets contribute
-pairs at offsets 0, 2, 4 and 6, or eight byte sockets contribute one byte each.
+**Documented** [D 3862–3911, 4119–4145, 5556–5577, 7094–7125, 10016–10042, 14427–14461],
+[R 20–27, 295–314], [V 370–421, 2410–2450, 2460–2538]. These are single-source MAME
+loader conventions. Assemble graphics as 64-bit fetches in increasing byte-address
+order. Four word lanes contribute pairs at offsets 0, 2, 4 and 6. Each lane can
+also come from two byte-wide parts, as in the mixed layout of `forgottn`.
 In each four-byte group the first byte supplies pen bit 0, the last bit 3. Read
 bit 7 first across each byte. Thus a single high bit in the third byte lights
 only the leftmost pixel with pen 4. Adjacent nibbles of one byte are not pixels.
@@ -338,9 +340,10 @@ The reference makes the transfer visible on the write. Completion time and conte
 are **unknown** (U-5601).
 
 A word is `IIII RRRR GGGG BBBB` from most to least significant, with intensity I.
-**Inferred** [V 2661–2669]. The reference's linear estimate for a channel c is
-`floor(17 × c × (15 + 2 × I) / 45)`. Full red goes from 85 to 255 as I goes
-from 0 to 15. Zero intensity alone cannot produce a fade to black in this model.
+**Inferred** [V 2661–2669], provisional `single-source (MAME)`. For comparison,
+expand a channel to eight bits by repeating its nibble. Scale linearly from one
+third at I = 0 to unity at I = 15, rounding down. Full red goes from 85 to 255.
+Zero intensity alone cannot produce a fade to black in this model.
 The backdrop uses index BFF. Keep the digital word available to the debugger.
 The actual DAC curve needs measurement (U-5610).
 
@@ -453,7 +456,7 @@ with `sfzch` but requires this entire audio path.
 
 ## References
 
-The numbers after each letter are source lines. All MAME citations use tag
+Numbers after a letter refer to lines in the named source. All MAME citations use tag
 `mame0280`, commit `ec9abd86c6c9029f67e9cf4908ef5426b78d3eab`.
 Source observations describe that revision only.
 
@@ -464,7 +467,8 @@ Source observations describe that revision only.
   [Capcom Ships “CP Changer”](https://onitama.tv/gamemachine/pdf/19950215p.pdf#page=12).
 - [C] Wikipedia, [CP System, Capcom Power System Changer](https://en.wikipedia.org/w/index.php?title=CP_System&oldid=1393180004#Capcom_Power_System_Changer),
   secondary description of adapter ports.
-- [S] TopEmu, [standard Super Famicom pad](../../../crates/top-snes/src/sys.rs#L316-L324), including its sources.
+- [S] SourMesen, Mesen2, [SnesController.cpp](https://github.com/SourMesen/Mesen2/blob/20ba206cef5ba207c21203176d02cb9f43dda9fb/Core/SNES/Input/SnesController.cpp#L59-L75).
+  [TopEmu's pad note](../../../crates/top-snes/src/sys.rs#L316-L324) was a lead only.
 - [Y] TopEmu, [YM2151 ports and timers](../../../crates/top-ym2151/src/lib.rs#L31-L75).
 - [N] Conversion Desk, `knowledge/platforms/cps1.md:5–25,67–77` and
   `knowledge/platforms/cps2.md:169–173`, consulted 2026-12-26 as leads only.

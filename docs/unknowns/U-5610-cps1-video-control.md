@@ -15,7 +15,7 @@ Which enable combinations, palette base bits and intensity levels work on each A
 
 ## Why it matters
 
-Layer dropout, palette updates and brightness depend on this behaviour.
+A wrong enable can erase a layer. Incorrect scaling can obscure a partial fade.
 
 ## What the references say
 

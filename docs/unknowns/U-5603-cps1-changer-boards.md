@@ -15,7 +15,7 @@ Which home program revisions and graphics decoders were shipped?
 
 ## Why it matters
 
-Identifying home boards without aliasing arcade programs depend on this behaviour.
+An arcade alias can launch the wrong program or select the wrong graphics bank.
 
 ## What the references say
 
@@ -28,6 +28,7 @@ sets for Final Fight, Captain Commando or Knights of the Round.
 
 Record PCB and PAL markings and program hashes from identified home units. Check graphics chip
 selects on both sides of each bank boundary, then compare with the arcade recipe.
+Check the reset-vector source with the adapter attached to test the boot-ROM assumption.
 
 ## Current implementation choice
 

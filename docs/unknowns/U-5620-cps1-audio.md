@@ -15,7 +15,7 @@ What are the measured latch, SS, analogue mix and Dash handshake timings?
 
 ## Why it matters
 
-Sound synchronisation, pitch and stereo playback depend on this behaviour.
+An early read can lose a sound command. Incorrect SS timing changes sample pitch.
 
 ## What the references say
 
