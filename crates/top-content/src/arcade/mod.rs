@@ -259,7 +259,7 @@ fn named(registry: &DriverRegistry, path: &Path) -> Option<&'static GameDef> {
 /// A Neo Geo inventory may contain machine records as well as games.
 #[must_use]
 pub fn support_archive(path: &Path) -> bool {
-    if !container(path) {
+    if ArchiveFormat::from_extension(path).is_none() {
         return false;
     }
     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -352,8 +352,7 @@ pub fn merged_games(
     registry: &'static DriverRegistry,
     path: &Path,
 ) -> io::Result<Vec<&'static GameDef>> {
-    let Some(base) = named(registry, path).filter(|_| extension(path, "zip") || path.is_dir())
-    else {
+    let Some(base) = named(registry, path).filter(|_| container(path) || path.is_dir()) else {
         return Ok(Vec::new());
     };
     let layouts = registry

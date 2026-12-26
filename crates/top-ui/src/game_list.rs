@@ -365,6 +365,7 @@ impl Sort {
 
 struct Entry {
     header_name: Option<String>,
+    set_code: Option<String>,
     /// The title the host gave: of the file, its header or the catalogue.
     source_title: String,
     /// The region whose name the row shows.
@@ -392,6 +393,12 @@ impl From<Game> for Entry {
             name_region: None,
             other_titles: Vec::new(),
             header_name: game.details.header_name.as_ref().map(|s| s.to_lowercase()),
+            set_code: game
+                .details
+                .code
+                .as_ref()
+                .filter(|_| game.catalogue_system == System::Arcade)
+                .map(|code| code.to_lowercase()),
             system: game.system.as_ref().map(|s| s.to_lowercase()),
             region: game.region.as_ref().map(|s| s.to_lowercase()),
             game,
@@ -488,13 +495,10 @@ impl Entry {
     fn matches(&self, query: &str) -> bool {
         query.split_whitespace().all(|word| {
             self.title_contains(word)
-                || (self.game.catalogue_system == System::Arcade
-                    && self
-                        .game
-                        .details
-                        .code
-                        .as_ref()
-                        .is_some_and(|code| code.contains(word)))
+                || self
+                    .set_code
+                    .as_ref()
+                    .is_some_and(|code| code.contains(word))
                 || self.header_name.as_ref().is_some_and(|s| s.contains(word))
                 || self.system.as_ref().is_some_and(|s| s.contains(word))
                 || self.region.as_ref().is_some_and(|s| s.contains(word))
@@ -1131,7 +1135,7 @@ impl GameList {
             };
             if self.focus.has_focus(ui) {
                 self.focus.enter();
-            } else if systems::Sidebar::focused(ui, systems, previous_system) {
+            } else if systems::Sidebar::focused(ui, systems, previous_system, &self.counts) {
                 self.sidebar.enter(ui, systems, self.filter.system);
             }
         }
@@ -1649,6 +1653,7 @@ impl GameList {
                 sidebar_id
             },
             self.filter.system,
+            &self.counts,
         );
         let header = self.header_focused(ui);
         if crate::bridge::pad_active(ui)
@@ -3439,7 +3444,7 @@ mod tests {
     #[test]
     fn arcade_list_columns_clone_disclosure_orphans_and_search() {
         let parent = cabinet(1, "sf2ce", None, "cps1");
-        let mut clone = cabinet(2, "sf2m7", Some("sf2ce"), "cps1");
+        let mut clone = cabinet(2, "SF2M7", Some("sf2ce"), "cps1");
         clone.title = "Champion Edition (M7)".into();
         for mode in [ViewMode::Table, ViewMode::List] {
             let mut list = GameList::default();

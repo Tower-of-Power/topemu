@@ -114,8 +114,16 @@ impl Sidebar {
         id.with(system.info().key)
     }
 
-    pub fn focused(ui: &Ui, id: Id, system: System) -> bool {
-        ui.memory(|m| m.has_focus(id.with("fold")) || m.has_focus(Self::row_id(id, system)))
+    pub fn focused(ui: &Ui, id: Id, system: System, counts: &Counts) -> bool {
+        ui.memory(|m| {
+            m.has_focus(id.with("fold"))
+                || m.has_focus(Self::row_id(id, system))
+                || m.has_focus(id.with("boards"))
+                || counts
+                    .boards
+                    .keys()
+                    .any(|board| m.has_focus(id.with(board)))
+        })
     }
 
     pub fn recent_id(id: Id) -> Id {
@@ -131,7 +139,7 @@ impl Sidebar {
         (system, recent): (System, bool),
         rail: bool,
     ) -> Option<Action> {
-        let (selected, mut action) = self.navigate(ui, id, counts, system);
+        let (selected, mut action) = self.navigate(ui, id, counts, system, rail);
         let fold = id.with("fold");
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0, DARK.surface);
@@ -204,7 +212,7 @@ impl Sidebar {
                     &label,
                     Some(active),
                 );
-                draw_row(ui, &response, row, count, active, rail);
+                draw_row(ui, &response, row, count, active, rail, boards);
                 if boards {
                     let hit = Rect::from_min_size(rect.min, vec2(24., rect.height()));
                     if super::arcade::disclosure(
@@ -263,8 +271,53 @@ impl Sidebar {
             Some(Action::Select(row)) => *row,
             _ => selected,
         };
-        self.was_focused = Self::focused(ui, id, focused_row);
+        self.was_focused = Self::focused(ui, id, focused_row, counts);
         action
+    }
+
+    // The expanded boards sit between Arcade and the next system. At
+    // either boundary the usual system and pane shortcuts take over.
+    fn navigate_boards(&mut self, ui: &Ui, id: Id, counts: &Counts) -> Option<Action> {
+        let parent = Self::row_id(id, System::Arcade);
+        let disclosure = id.with("boards");
+        let focused = ui.memory(egui::Memory::focused)?;
+        let current = counts.boards.keys().position(|key| id.with(key) == focused);
+        if focused != parent && focused != disclosure && current.is_none() {
+            return None;
+        }
+        let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+        if focused == disclosure && take(Key::Enter) {
+            self.boards_open = !self.boards_open;
+            ui.ctx().request_repaint();
+        }
+        let destination = if current.is_some() && take(Key::ArrowLeft) {
+            None
+        } else if self.boards_open && current.is_some() && take(Key::ArrowUp) {
+            current.and_then(|index| index.checked_sub(1))
+        } else if self.boards_open && !counts.boards.is_empty() && take(Key::ArrowDown) {
+            Some(current.map_or(0, |index| index + 1))
+        } else {
+            return None;
+        };
+        let (target, action) = if let Some(index) = destination {
+            if let Some(&key) = counts.boards.keys().nth(index) {
+                (id.with(key), Action::Board(key))
+            } else {
+                let next = counts.step(System::Arcade, true);
+                if next == System::Arcade {
+                    return None;
+                }
+                (Self::row_id(id, next), Action::Select(next))
+            }
+        } else {
+            (parent, Action::Select(System::Arcade))
+        };
+        ui.memory_mut(|m| {
+            m.move_focus(FocusDirection::None);
+            m.request_focus(target);
+        });
+        self.fold_focus = false;
+        Some(action)
     }
 
     fn navigate(
@@ -273,8 +326,9 @@ impl Sidebar {
         id: Id,
         counts: &Counts,
         system: System,
+        rail: bool,
     ) -> (System, Option<Action>) {
-        let focused = Self::focused(ui, id, system);
+        let focused = Self::focused(ui, id, system, counts);
         // egui surrenders focus at the start of a pass carrying Escape.
         let escape = ui.input(|input| input.key_pressed(Key::Escape));
         let has_keyboard = ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
@@ -286,6 +340,13 @@ impl Sidebar {
         let mut action = None;
         let fold = id.with("fold");
         if has_keyboard {
+            if !rail && let Some(action) = self.navigate_boards(ui, id, counts) {
+                let selected = match action {
+                    Action::Select(row) => row,
+                    _ => System::Arcade,
+                };
+                return (selected, Some(action));
+            }
             let at_fold = ui.memory(|m| m.has_focus(fold));
             let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
             let tab = self.drawer_is_open()
@@ -515,6 +576,7 @@ fn draw_row(
     count: usize,
     selected: bool,
     rail: bool,
+    expandable: bool,
 ) {
     let rect = response.rect;
     let painter = ui.painter();
@@ -563,7 +625,7 @@ fn draw_row(
             text::semibold(text::XS),
             ink,
         );
-    } else {
+    } else if !expandable {
         painter.circle_filled(at, 4., color);
     }
     if !rail {
@@ -574,7 +636,8 @@ fn draw_row(
             text::regular(text::SM),
             DARK.muted,
         );
-        let left = at.x + 4. + space::LG;
+        // The Arcade disclosure takes the place of the system dot.
+        let left = at.x + 4. + space::LG - if expandable { 24. } else { 0. };
         let mut job = LayoutJob::default();
         let font = if system == System::All {
             text::semibold(text::BASE)

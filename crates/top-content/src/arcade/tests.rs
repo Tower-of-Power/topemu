@@ -405,6 +405,31 @@ fn arcade_large_merged_zip_selects_parent_and_clone_after_unrelated_namesakes() 
 }
 
 #[test]
+fn arcade_merged_seven_zip_discovers_and_loads_a_complete_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.7z");
+    let mut writer = ArchiveWriter::new(File::create(&path).unwrap()).unwrap();
+    for (name, data) in [
+        ("program", b"main"),
+        ("clone/program", b"copy"),
+        ("common", b"both"),
+        ("bios", b"boot"),
+        ("chip", b"part"),
+    ] {
+        writer
+            .push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    let children = merged_games(registry(), &path).unwrap();
+    assert_eq!(children.len(), 1);
+    let name = children[0].set.set_name;
+    assert_eq!(name, "clone");
+    let set = resolve(registry(), &path, dir.path(), Some(name)).unwrap();
+    assert!(set.members.iter().any(|(_, b)| b.as_ref() == b"copy"));
+}
+
+#[test]
 fn arcade_anonymous_set_requires_all_local_program_sockets() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("unrelated.zip");
@@ -423,6 +448,7 @@ fn arcade_anonymous_set_requires_all_local_program_sockets() {
 fn arcade_bios_and_device_archives_are_not_cartridges() {
     for name in [
         "NEOGEO.ZIP",
+        "neogeo.rar",
         "aes.7z",
         "ng_mv1.zip",
         "qsound.zip",

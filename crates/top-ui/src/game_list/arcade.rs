@@ -82,7 +82,7 @@ impl Tree {
             return;
         }
         let mut roots = BTreeMap::new();
-        for &id in rows.iter() {
+        for &id in rows.as_slice() {
             let details = &entries[&id].game.details;
             if details.parent_set.is_none()
                 && let Some(code) = &details.code
@@ -91,7 +91,7 @@ impl Tree {
             }
         }
         let mut children = BTreeMap::<GameId, Vec<GameId>>::new();
-        for &id in rows.iter() {
+        for &id in rows.as_slice() {
             let details = &entries[&id].game.details;
             if let Some(&parent) = details.parent_set.as_ref().and_then(|code| roots.get(code)) {
                 children.entry(parent).or_default().push(id);
@@ -190,20 +190,27 @@ pub(super) fn board_row(ui: &mut Ui, id: Id, board: &str, count: usize, active: 
         );
     }
     let ink = if active { DARK.accent_text } else { DARK.text };
-    painter.text(
-        rect.left_center() + vec2(44., 0.),
-        Align2::LEFT_CENTER,
-        name,
-        design::text::regular(design::text::BASE),
-        ink,
-    );
-    painter.text(
+    let number = painter.text(
         rect.right_center() - vec2(design::space::LG, 0.),
         Align2::RIGHT_CENTER,
         count.to_string(),
         design::text::regular(design::text::SM),
         DARK.muted,
     );
+    let mut label = rect;
+    label.min.x += 52.;
+    label.max.x = number.left() - design::space::MD;
+    crate::i18n::paint_text(
+        &painter.with_clip_rect(label.intersect(ui.clip_rect())),
+        label.left_center(),
+        Align2::LEFT_CENTER,
+        name,
+        design::text::regular(design::text::BASE),
+        ink,
+    );
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     design::focus_ring(ui, &response);
     response.clicked()
 }

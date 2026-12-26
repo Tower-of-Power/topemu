@@ -216,7 +216,10 @@ pub(super) fn selected(source: &Source) -> Option<super::SetInfo> {
     let parent = game.set.archive_parent.or(game.set.parent)?;
     let stem = if source.path.is_dir() {
         source.path.file_name()?
-    } else if source.path.extension()?.eq_ignore_ascii_case("zip") {
+    } else if matches!(
+        top_content::ArchiveFormat::from_extension(&source.path),
+        Some(top_content::ArchiveFormat::Zip | top_content::ArchiveFormat::SevenZip)
+    ) {
         source.path.file_stem()?
     } else {
         return None;

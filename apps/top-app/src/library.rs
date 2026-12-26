@@ -622,6 +622,38 @@ fn set_size(path: &Path, nested: bool) -> io::Result<u64> {
     Ok(size)
 }
 
+// A loose child may duplicate a verified member of a merged parent. Only
+// suppress that revision when the parent actually supplies all its sockets.
+fn sibling_sets(game: &Listed, directory: bool, has_children: bool) -> io::Result<HashSet<String>> {
+    let mut siblings = HashSet::new();
+    let Some(parent) = game.source.path.parent() else {
+        return Ok(siblings);
+    };
+    for file in fs::read_dir(parent)? {
+        let path = file?.path();
+        if !matches!(
+            ArchiveFormat::from_extension(&path),
+            Some(ArchiveFormat::Zip | ArchiveFormat::SevenZip)
+        ) || !path.is_file()
+        {
+            continue;
+        }
+        let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        siblings.insert(name.to_ascii_lowercase());
+        let matches = |code: &str| name.eq_ignore_ascii_case(code);
+        if directory
+            && (game.details.parent_set.as_deref().is_some_and(matches)
+                || (has_children && game.details.code.as_deref().is_some_and(matches)))
+            && let Ok(merged) = top_runtime::family::arcade::merged_sets(&path)
+        {
+            siblings.extend(merged.into_iter().map(|(_, set)| set.set_name.to_owned()));
+        }
+    }
+    Ok(siblings)
+}
+
 fn list_sets(found: &mut FileEntry, game: Listed) {
     let path = &game.source.path;
     let directory = path.is_dir();
@@ -640,31 +672,9 @@ fn list_sets(found: &mut FileEntry, game: Listed) {
         found
             .dependencies
             .push(cache::Dependency::new(parent.to_owned()));
-        if let Ok(files) = fs::read_dir(parent) {
-            for file in files.flatten() {
-                let other = file.path();
-                if matches!(
-                    ArchiveFormat::from_extension(&other),
-                    Some(ArchiveFormat::Zip | ArchiveFormat::SevenZip)
-                ) && other.is_file()
-                    && let Some(name) = other.file_stem().and_then(|s| s.to_str())
-                {
-                    siblings.insert(name.to_ascii_lowercase());
-                    // A second unpacked revision can share the parent name.
-                    // Suppress only children verified in both containers.
-                    if directory
-                        && !children.is_empty()
-                        && game
-                            .details
-                            .code
-                            .as_ref()
-                            .is_some_and(|base| name.eq_ignore_ascii_case(base))
-                        && let Ok(merged) = top_runtime::family::arcade::merged_sets(&other)
-                    {
-                        siblings.extend(merged.into_iter().map(|(_, set)| set.set_name.to_owned()));
-                    }
-                }
-            }
+        match sibling_sets(&game, directory, !children.is_empty()) {
+            Ok(names) => siblings = names,
+            Err(_) => found.stamp = None,
         }
     }
     // A folder cannot use its inode length as game size. Its chips can
