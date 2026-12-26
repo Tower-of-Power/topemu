@@ -235,13 +235,16 @@ impl MdMachine {
         }
     }
 
-    /// Address of the next main 68000 instruction once it is prefetched.
-    pub(crate) fn debug_boundary_pc(&self) -> Option<u32> {
-        self.island.main.debug_boundary_running_pc()
+    pub(crate) fn debug_main_prefetch_edit(
+        &self,
+        changed: impl FnMut(u32) -> Option<u8>,
+        peek: impl FnMut(u32) -> Option<u8>,
+    ) -> Result<Option<(u16, u16)>, top_m68000::DebugPokeError> {
+        self.island.main.debug_prefetch_edit(changed, peek)
     }
 
     pub(crate) fn debug_refill_main(&mut self, ir_ird: u16, irc: u16) {
-        self.island.main.debug_refill_prefetch(ir_ird, irc);
+        self.island.main.debug_apply_prefetch_edit(ir_ird, irc);
     }
 
     pub(crate) fn debug_md_pc(&self, master: crate::MasterSlot, owed: bool) -> Option<u32> {
@@ -397,6 +400,8 @@ impl System<Md> {
     /// prevalidated side-effect-free first; an unreadable non-aliased
     /// byte refuses the batch with `Unavailable`. After the writes,
     /// `ir`/`ird`/`irc` are refilled from the prevalidated image.
+    /// A compatible edit of an opcode whose first fetch is still outstanding
+    /// reuses that fetch (see §4.1.2). Other started instructions finish unchanged.
     /// Writes in one batch must not overlap the same stored byte.
     ///
     /// # Errors
@@ -667,49 +672,22 @@ impl System<Md> {
         }
 
         // Aliased-prefetch prevalidation (§4.1.2), before any write.
-        let mut refill: Option<(u16, u16)> = None;
-        let pc = self.machine().island.main.debug_boundary_running_pc();
-        if let Some(pc) = pc {
-            let window: [u32; 4] = [
-                pc & 0xff_ffff,
-                pc.wrapping_add(1) & 0xff_ffff,
-                pc.wrapping_add(2) & 0xff_ffff,
-                pc.wrapping_add(3) & 0xff_ffff,
-            ];
-            let mut post: [Option<u8>; 4] = [None; 4];
-            for byte in &raw {
-                if !matches!(byte.phys, Phys::Work | Phys::Sound) {
-                    continue;
-                }
-                for (i, waddr) in window.iter().enumerate() {
-                    let hit = match (byte.phys, self.debug_ram_offset(MasterSlot::M68000, *waddr)) {
-                        (Phys::Work, Some((MdRam::Work, off)))
-                        | (Phys::Sound, Some((MdRam::Sound, off))) => {
-                            usize::from(off) == byte.offset
-                        }
-                        _ => false,
+        let refill = self
+            .machine()
+            .debug_main_prefetch_edit(
+                |address| {
+                    let (ram, offset) = self.debug_ram_offset(MasterSlot::M68000, address)?;
+                    let phys = match ram {
+                        MdRam::Work => Phys::Work,
+                        MdRam::Sound => Phys::Sound,
                     };
-                    if hit {
-                        post[i] = Some(byte.after);
-                    }
-                }
-            }
-            if post.iter().any(Option::is_some) {
-                let mut image = [0u8; 4];
-                for (i, slot) in post.iter().enumerate() {
-                    image[i] = match slot {
-                        Some(byte) => *byte,
-                        None => self
-                            .debug_storage_byte(MasterSlot::M68000, window[i])
-                            .map_err(|_| DebugWriteMemoryError::Unavailable)?,
-                    };
-                }
-                refill = Some((
-                    u16::from_be_bytes([image[0], image[1]]),
-                    u16::from_be_bytes([image[2], image[3]]),
-                ));
-            }
-        }
+                    raw.iter()
+                        .find(|byte| byte.phys == phys && byte.offset == usize::from(offset))
+                        .map(|byte| byte.after)
+                },
+                |address| self.debug_storage_byte(MasterSlot::M68000, address).ok(),
+            )
+            .map_err(|_| DebugWriteMemoryError::Unavailable)?;
 
         // Apply. Every range was validated above, so no write can fail
         // partway through the batch. Work/sound RAM goes in by whole
@@ -775,7 +753,7 @@ impl System<Md> {
                     }
                 }
                 if let Some((ir_ird, irc)) = refill {
-                    m.island.main.debug_refill_prefetch(ir_ird, irc);
+                    m.debug_refill_main(ir_ird, irc);
                 }
                 let edited = !changes.is_empty();
                 Ok((changes, edited))

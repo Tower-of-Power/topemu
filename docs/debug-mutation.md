@@ -480,9 +480,8 @@ contract (design choice, built on that verified invariant):
 
 #### 4.1.2 Memory pokes that alias the prefetch window
 
-A memory poke admitted in the same transaction (or any earlier one) that
-changes bytes at `pc..pc+4` does not retroactively change the already
-prefetched `ir`/`irc`. Contract (design choice):
+A memory poke can affect a queued instruction or a compatible first
+fetch. The following rules cover the full refill between instructions.
 
 1. **Scope:** Prefetch re-derivation runs **only** when the 68000 stands
    at `Boundary`×`Running` *and* at least one resolved target byte of the
@@ -510,10 +509,25 @@ prefetched `ir`/`irc`. Contract (design choice):
    post-transaction image (`au` and `instr_pc` already describe that PC
    and do not move).
 
-A conforming B6 implementation therefore never leaves stale prefetch
-behind an admitted poke, and never fails partway after mutating storage;
-the transcript (§5) records the memory change only, the refill being a
-derived consequence, not a separate change.
+The transcript (§5) records the memory change only. The refill follows
+from the edit.
+
+**Already started at a breakpoint (#2343).** When a bus commit and an
+instruction start share an edge, ADR-0013 §3 keeps the commit visible.
+The stop has `pending = false`. On Mega Drive, Mega CD (both CPUs),
+Neo Geo and Neo Geo CD, a debugger RAM write changing an opcode byte can
+still replace the instruction on the first continue if both instructions
+are `NOP`, `MOVEQ`, or register-source `MULU.W` or `MULS.W`. Their first
+fetch must still be outstanding, with identical request and sampling
+flags. Only the staged result, flags and multiply count are recomputed.
+Bytes outside the edit retain their latched values. The CPU keeps its
+original interrupt sample and bus transaction. The trace of the original
+start remains part of the history before the edit.
+
+Other started instructions finish as started. For example, a predecrement
+may already have changed an address register. An incompatible replacement
+takes effect when fetched again. The Z80 and V810 also keep any opcode
+already consumed. A write to memory alone never restarts either CPU.
 
 ### 4.2 The Z80
 

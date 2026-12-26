@@ -555,6 +555,61 @@ fn poking_prefetch_window_refills_ir_ird_irc() {
 }
 
 #[test]
+fn shared_edge_opcode_edits_reuse_only_compatible_first_fetches() {
+    // MOVEA.L #$ff0101,A0 ; JMP $ff1000. The NOP in work RAM ends
+    // on the edge where the instruction at $ff1002 starts.
+    let rom = bra_rom(&[0x207c, 0x00ff, 0x0101, 0x4ef9, 0x00ff, 0x1000]);
+    for (old, new, expected_d3) in [
+        (0x7601_u16, 0x7605_u16, 5), // MOVEQ #1,D3 -> MOVEQ #5,D3
+        (0x7601, 0x4e71, 0),         // NOP discards the staged result
+        (0x7601, 0x1220, 1),         // incompatible replacement
+        (0x1220, 0x7605, 0),         // MOVE.B -(A0),D1 already decremented A0
+    ] {
+        let mut session = debug_session(&rom, 1);
+        let [hi, lo] = old.to_be_bytes();
+        session
+            .edit_memory(WORK_RAM_SP, 0x1000, &[0x4e, 0x71, hi, lo, 0x60, 0xfe])
+            .unwrap();
+        session.edit_memory(WORK_RAM_SP, 0x100, &[0x42]).unwrap();
+        let mut audio = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        for pc in [0xff_1002, 0xff_1004] {
+            session
+                .set_rule(Rule {
+                    source: M68K,
+                    selector: RuleSelector::Instruction { pc },
+                })
+                .unwrap();
+        }
+        let RunOutcome::Stopped(stop) = frame(&mut session, &mut audio) else {
+            panic!("missing shared-edge stop");
+        };
+        assert_eq!(stop.cut.edge, stop.stops[0].at.edge + 1);
+        assert!(!stop.stops[0].pending);
+        assert_eq!(session.system.main_debug_pc(), 0xff_1002);
+        let a0 = if old == 0x1220 { 0xff_0100 } else { 0xff_0101 };
+        assert_eq!(session.system.main_registers().a[0], a0);
+        session
+            .edit_memory(WORK_RAM_SP, 0x1002, &new.to_be_bytes())
+            .unwrap();
+        assert_eq!(peek(&session, M68K_SPACE, 0xff_1002, 2), new.to_be_bytes());
+        assert!(matches!(
+            frame(&mut session, &mut audio),
+            RunOutcome::Stopped(_)
+        ));
+        assert_eq!(session.system.main_debug_pc(), 0xff_1004);
+        let regs = session.system.main_registers();
+        assert_eq!(regs.d[3], expected_d3);
+        assert_eq!(regs.a[0], a0);
+        if old == 0x1220 {
+            assert_eq!(regs.d[1] & 0xff, 0x42);
+        }
+    }
+}
+
+#[test]
 fn aliased_window_park_unrelated_poke_succeeds() {
     // MOVE.W #$0100,$A11100.L (assert Z80 bus request) ;
     // MOVE.W #$0100,$A11200.L (release Z80 reset) ; poll busack;

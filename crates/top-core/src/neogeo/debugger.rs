@@ -338,34 +338,20 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                 });
             }
         }
-        let mut refill = None;
-        if let Some(pc) = self.machine().main.debug_boundary_running_pc() {
-            let mut window = [0u8; 4];
-            let mut touched = false;
-            for (i, slot) in (0..4u32).zip(window.iter_mut()) {
-                let address = pc.wrapping_add(i) & 0xff_ffff;
-                let work = self.neogeo_debug_work_offset(address);
-                let edited = work.and_then(|offset| {
+        let sys = self.machine();
+        let refill = sys
+            .main
+            .debug_prefetch_edit(
+                |address| {
+                    let offset = self.neogeo_debug_work_offset(address)?;
                     moved
                         .iter()
                         .find(|&&(b, o, _)| b == WORK && o == offset)
                         .map(|&(.., after)| after)
-                });
-                touched |= edited.is_some();
-                *slot = match edited {
-                    Some(byte) => byte,
-                    None => self
-                        .neogeo_debug_main_byte(address)
-                        .ok_or(DebugWriteMemoryError::Unavailable)?,
-                };
-            }
-            if touched {
-                refill = Some((
-                    u16::from_be_bytes([window[0], window[1]]),
-                    u16::from_be_bytes([window[2], window[3]]),
-                ));
-            }
-        }
+                },
+                |address| self.neogeo_debug_main_byte(address),
+            )
+            .map_err(|_| DebugWriteMemoryError::Unavailable)?;
         self.access(&owner::KEY).edit_with(
             |_| DebugWriteMemoryError::Provisional,
             |machine| {
@@ -374,7 +360,7 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                     assert!(ok, "a validated debugger write stays inside its block");
                 }
                 if let Some((ir_ird, irc)) = refill {
-                    machine.main.debug_refill_prefetch(ir_ird, irc);
+                    machine.main.debug_apply_prefetch_edit(ir_ird, irc);
                 }
                 let edited = !changes.is_empty();
                 Ok((changes, edited))
