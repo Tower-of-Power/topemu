@@ -375,7 +375,8 @@ impl AuxAudioBuffer {
         }
     }
 
-    /// Whether every batch pushed since the last drain or clear was valid.
+    /// Whether every batch pushed since the last drain or clear was valid and
+    /// monotonic per path.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.complete
@@ -429,13 +430,37 @@ impl AuxAudioBuffer {
         }
     }
 
-    /// Discard all buffered batches for `path` (for example on hot-unplug or
-    /// unit replacement). Other paths keep their buffered samples.
+    /// Discard all buffered batches for `path` (for example at a cut on
+    /// hot-unplug or unit replacement). Other paths keep their buffered
+    /// samples, compacted so the sample-tail invariant stays intact.
+    ///
+    /// Hot-plug events happen only at cuts (ADR-0002), never inside a
+    /// tentative mid-frame run segment; calling `discard_path` invalidates any
+    /// earlier [`AuxAudioMark`].
     pub fn discard_path(&mut self, path: DevicePath) {
-        self.chunks.retain(|chunk| chunk.path != path);
-        if self.chunks.is_empty() {
-            self.samples.clear();
+        if !self.chunks.iter().any(|chunk| chunk.path == path) {
+            return;
         }
+        let mut new_samples = Vec::with_capacity(self.samples.len());
+        let mut new_chunks = Vec::with_capacity(self.chunks.len());
+        for chunk in &self.chunks {
+            if chunk.path == path {
+                continue;
+            }
+            if let Some(slice) = chunk
+                .offset
+                .checked_add(chunk.len)
+                .and_then(|end| self.samples.get(chunk.offset..end))
+            {
+                let offset = new_samples.len();
+                new_samples.extend_from_slice(slice);
+                new_chunks.push(AuxAudioChunk { offset, ..*chunk });
+            } else {
+                self.complete = false;
+            }
+        }
+        self.chunks = new_chunks;
+        self.samples = new_samples;
     }
 
     /// Append one auxiliary speaker batch, coalescing contiguous samples for
@@ -479,6 +504,7 @@ impl AuxAudioBuffer {
             if last.path == batch.path
                 && last.rate == batch.rate
                 && expected_first == batch.first
+                && last.offset.checked_add(last.len) == Some(self.samples.len())
                 && u32::try_from(new_len).is_ok()
             {
                 last.len = new_len;
@@ -558,29 +584,33 @@ impl AuxAudioBuffer {
                 j += 1;
             }
             if j == i + 1 {
-                if let Some(slice) = head
+                let Some(slice) = head
                     .offset
                     .checked_add(head.len)
                     .and_then(|slice_end| self.samples.get(head.offset..slice_end))
-                {
-                    sink(AuxAudioBatch {
-                        path: head.path,
-                        first: head.first,
-                        rate: head.rate,
-                        samples: slice,
-                    });
-                }
+                else {
+                    self.clear();
+                    return false;
+                };
+                sink(AuxAudioBatch {
+                    path: head.path,
+                    first: head.first,
+                    rate: head.rate,
+                    samples: slice,
+                });
             } else {
                 scratch.clear();
                 scratch.reserve(total_len);
                 for chunk in &self.chunks[i..j] {
-                    if let Some(slice) = chunk
+                    let Some(slice) = chunk
                         .offset
                         .checked_add(chunk.len)
                         .and_then(|slice_end| self.samples.get(chunk.offset..slice_end))
-                    {
-                        scratch.extend_from_slice(slice);
-                    }
+                    else {
+                        self.clear();
+                        return false;
+                    };
+                    scratch.extend_from_slice(slice);
                 }
                 sink(AuxAudioBatch {
                     path: head.path,
@@ -1150,23 +1180,30 @@ mod tests {
         assert!(!buf.drain_ordered(|batch| emitted.push(batch.first)));
         assert!(emitted.is_empty());
 
-        // discard_path drops only the targeted path's buffered audio.
-        buf.push(AuxAudioBatch {
-            path: VMU_PATH_A,
-            first: 0,
-            rate: 48_000,
-            samples: &[1, 2],
-        });
+        // discard_path compacts remaining samples so subsequent contiguous pushes
+        // coalesce with the right PCM rather than reading discarded bytes.
         buf.push(AuxAudioBatch {
             path: VMU_PATH_B,
             first: 0,
             rate: 48_000,
-            samples: &[3, 4],
+            samples: &[10, 11],
+        });
+        buf.push(AuxAudioBatch {
+            path: VMU_PATH_A,
+            first: 0,
+            rate: 48_000,
+            samples: &[20, 21],
         });
         buf.discard_path(VMU_PATH_A);
+        buf.push(AuxAudioBatch {
+            path: VMU_PATH_B,
+            first: 2,
+            rate: 48_000,
+            samples: &[12],
+        });
         let mut kept = Vec::new();
         assert!(buf.drain_ordered(|batch| kept.push((batch.path, batch.samples.to_vec()))));
-        assert_eq!(kept, vec![(VMU_PATH_B, vec![3, 4])]);
+        assert_eq!(kept, vec![(VMU_PATH_B, vec![10, 11, 12])]);
 
         buf.resume(mark);
         assert!(buf.is_complete());

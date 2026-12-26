@@ -52,8 +52,8 @@ when undocked:
 
 Today the kernel has no shared contract for such a part:
 
-- `AvSink` (`crates/top-bus/src/av.rs:365`) carries one `FrameSink` and one
-  `AudioSink` per machine; `Field` (`crates/top-bus/src/av.rs:581`) has one
+- `AvSink` (`crates/top-bus/src/av.rs:390`) carries one `FrameSink` and one
+  `AudioSink` per machine; `Field` (`crates/top-bus/src/av.rs:650`) has one
   `SourceId` and one raster interval.
 - `FrameSet` / `ViewId` (ADR-0063 §2, `crates/top-bus/src/av/views.rs`) models
   multiple eyes of one synchronous console frame sharing one `FieldInfo`, one

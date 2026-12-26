@@ -795,5 +795,17 @@ mod tests {
         collected.0.clear();
         assert!(bank.drain_audio(&mut collected));
         assert_eq!(collected.0, vec![(PATH_1_1, 3, vec![88])]);
+
+        // Replacing an attached part at the same path also discards its pending audio.
+        bank.audio_buffer().push(AuxAudioBatch {
+            path: PATH_1_1,
+            first: 4,
+            rate: 48_000,
+            samples: &[99],
+        });
+        assert_eq!(bank.attach(info_b, AuxMonoPalette::HIGH_CONTRAST), Ok(()));
+        collected.0.clear();
+        assert!(bank.drain_audio(&mut collected));
+        assert!(collected.0.is_empty());
     }
 }

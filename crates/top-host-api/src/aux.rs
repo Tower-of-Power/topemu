@@ -88,7 +88,7 @@ pub enum AuxDeclarationError {
     /// The part key breaks the stable key rule (lowercase ASCII, digits, `-`,
     /// at least one letter, and not a reserved settings word).
     Key,
-    /// The English label is empty.
+    /// The English label is empty or whitespace-only.
     Label,
     /// The [`AuxScreenDesc`] has zero dimensions, more than 32 icons, or an
     /// overflowing byte size.
