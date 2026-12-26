@@ -37,7 +37,7 @@ use super::super::{
     TypedKey, apply_change,
 };
 use super::{
-    Calibrations, Controllers, Declared, DeclaredBindings, HostSource, KeyLayout, players, row_key,
+    Calibrations, Controllers, Declared, DeclaredBindings, HostSource, KeyLayout, row_key,
 };
 
 /// Transitions that wait for one serial device.
@@ -297,6 +297,9 @@ struct Device {
     path: DevicePath,
     keys: &'static DeviceKeys,
     player: u8,
+    /// True when this device has no declared `DeviceControls` and lives on a
+    /// non-console port/socket whose pad slot comes from `older` bindings.
+    follows_older: bool,
     /// The columns of default host keys that play it.
     columns: [bool; 2],
     /// The host controls of each key, in declaration order.
@@ -334,6 +337,7 @@ impl Device {
             path,
             keys,
             player: 0,
+            follows_older: false,
             columns: [false; 2],
             lines: Vec::new(),
             layout: KeyLayout::Position,
@@ -804,14 +808,24 @@ fn default_controls(key: &KeySpec, player: u8, columns: [bool; 2]) -> Vec<Contro
 /// The default sources of the keys of the device at `path`, in declaration
 /// order. Non-quick keys keep both of their host keys so a keyboard's mapping
 /// page shows its default layout (ADR-0067 §7).
-pub(super) fn defaults(seen: &[Declared], path: DevicePath) -> Vec<Vec<HostSource>> {
+pub(super) fn defaults(
+    seen: &[Declared],
+    path: DevicePath,
+    older: &[super::Binding],
+) -> Vec<Vec<HostSource>> {
+    let players = super::key_players(seen, older);
+    let ranks = super::key_column_ranks(seen, older);
     let keyed: Vec<_> = seen
         .iter()
-        .zip(players(seen))
-        .filter_map(|(seen, player)| Some((seen.path, (seen.keys?, player))))
+        .zip(players)
+        .zip(ranks)
+        .filter_map(|((seen, player), rank)| Some((seen.path, (seen.keys?, player, rank))))
         .collect();
-    let devices: Vec<_> = keyed.iter().map(|&(_, device)| device).collect();
-    let Some((&(_, (keys, player)), columns)) = keyed
+    let devices: Vec<_> = keyed
+        .iter()
+        .map(|&(_, (keys, _, rank))| (keys, rank))
+        .collect();
+    let Some((&(_, (keys, player, _)), columns)) = keyed
         .iter()
         .zip(columns(&devices))
         .find(|((at, _), _)| *at == path)
@@ -988,42 +1002,62 @@ impl State {
         }
     }
 
+    pub(super) fn follow_older(&mut self, older: &[super::Binding], bindings: &DeclaredBindings) {
+        if older.is_empty() {
+            return;
+        }
+        for device in &mut self.devices {
+            if !device.follows_older {
+                continue;
+            }
+            let next = super::older_key_slot(device.path, older);
+            if device.player != next {
+                device.player = next;
+                device.bind(bindings);
+            }
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         seen: &[Declared],
         players: &[u8],
+        ranks: &[u8],
         bindings: &DeclaredBindings,
     ) {
-        let (paths, seen): (Vec<_>, Vec<_>) = seen
+        let mut keyed = Vec::new();
+        for ((seen, &player), &rank) in seen.iter().zip(players).zip(ranks) {
+            if let Some(keys) = seen.keys {
+                let follows_older = seen.controls.is_none() && seen.path != DevicePath::CONSOLE;
+                keyed.push((seen.path, keys, player, rank, follows_older));
+            }
+        }
+        let col_input: Vec<_> = keyed
             .iter()
-            .zip(players)
-            .filter_map(|(seen, &player)| Some((seen.path, (seen.keys?, player))))
-            .unzip();
+            .map(|&(_, keys, _, rank, _)| (keys, rank))
+            .collect();
         let columns = match &self.columns_override {
-            Some(map) => paths
+            Some(map) => keyed
                 .iter()
-                .map(|path| map.get(path).copied().unwrap_or([false; 2]))
+                .map(|(path, ..)| map.get(path).copied().unwrap_or([false; 2]))
                 .collect(),
-            None => columns(&seen),
+            None => columns(&col_input),
         };
-        let same = self.devices.len() == seen.len()
-            && self
-                .devices
-                .iter()
-                .zip(&paths)
-                .zip(&seen)
-                .zip(&columns)
-                .all(|(((device, path), &(keys, player)), columns)| {
-                    device.path == *path
+        let same = self.devices.len() == keyed.len()
+            && self.devices.iter().zip(&keyed).zip(&columns).all(
+                |((device, &(path, keys, player, _, follows_older)), columns)| {
+                    device.path == path
                         && device.keys == keys
                         && device.player == player
+                        && device.follows_older == follows_older
                         && device.columns == *columns
-                });
+                },
+            );
         if same {
             return;
         }
         let mut old = std::mem::take(&mut self.devices);
-        for ((path, (keys, player)), columns) in paths.into_iter().zip(seen).zip(columns) {
+        for ((path, keys, player, _, follows_older), columns) in keyed.into_iter().zip(columns) {
             let mut device = old
                 .iter()
                 .position(|device| device.path == path && device.keys == keys)
@@ -1036,6 +1070,7 @@ impl State {
                 };
             }
             device.player = player;
+            device.follows_older = follows_older;
             device.columns = columns;
             device.bind(bindings);
             self.devices.push(device);

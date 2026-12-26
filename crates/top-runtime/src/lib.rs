@@ -183,12 +183,6 @@ pub enum Command {
     },
     /// Press or flip an Atari 2600 console switch from the next field cut.
     Console(input::ConsoleAction),
-    /// The keys the Jaguar on-screen keypad holds on one port, one bit per
-    /// key in [`input::JAG_KEYPAD_LEGENDS`] order.
-    JagKeypad {
-        port: u8,
-        keys: u16,
-    },
     /// The keys that the panel of a device with declared keys holds, until the
     /// next command for that device.
     PanelKeys {

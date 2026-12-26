@@ -123,7 +123,7 @@ impl TypingKeys {
         keys: &'static DeviceKeys,
         bindings: &DeclaredBindings,
     ) -> Self {
-        let defaults = declared::edit::default_key_sources(plugged, path);
+        let defaults = declared::edit::default_key_sources(plugged, path, &[]);
         let mut table = Self::EMPTY;
         if keys.key == top_session::a8::KEYBOARD.key {
             for usage in a8::FUNCTION_KEYS {

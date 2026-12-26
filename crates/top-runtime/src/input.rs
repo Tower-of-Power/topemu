@@ -35,7 +35,6 @@ pub use declared::{
 pub(crate) use declared::{
     Declared, declared_devices, neutral_device_input, older_controls, older_pairs, sees_picture,
 };
-pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
 pub use profiles::{Profile, ProfileBindings};
 pub use rumble::{HostRumble, scaled as scaled_rumble};
 pub use typing::{ESCAPE_USAGE, TypingKeys, TypingTarget, has_non_quick_keys, is_system_key};
@@ -1341,7 +1340,6 @@ pub struct Input {
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
     a7800: a7800::State,
-    jaguar: jaguar::State,
     a8: a8::State,
     declared: declared::State,
     start_keys: StartKeys,
@@ -1414,7 +1412,6 @@ impl Input {
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
             a7800: a7800::State::default(),
-            jaguar: jaguar::State::default(),
             a8: a8::State::default(),
             declared,
             start_keys: StartKeys::Waiting,
@@ -1565,7 +1562,6 @@ impl Input {
     fn forget_older(&mut self) {
         self.atari.loaded();
         self.a7800.loaded();
-        self.jaguar.release();
     }
 
     pub(crate) fn attached_profile(&self, device: Option<u32>) -> Option<Profile> {

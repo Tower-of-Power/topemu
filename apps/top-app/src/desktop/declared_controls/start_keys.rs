@@ -50,7 +50,7 @@ fn summary(
     let rows = stored(config, Some(game));
     let mut controls = BTreeSet::new();
     for (path, keys) in starts {
-        let defaults = edit::default_key_sources(&devices, path);
+        let defaults = edit::default_key_sources(&devices, path, &[]);
         for (key, default) in keys.keys.iter().zip(&defaults) {
             if key.hint.starts() {
                 let sources = rows.row(path, keys.key, key.key).unwrap_or(default);

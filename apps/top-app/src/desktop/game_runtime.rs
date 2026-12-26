@@ -1102,15 +1102,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ToggleKeypad
             | ShellCommand::OpenKeypadForPad
             | ShellCommand::CalibrateStick => {
-                let Some((kind, ..)) = game.keypad() else {
+                if game.keypad().is_none() {
                     return Ok(());
-                };
+                }
                 let Some(top_ui::keypad::KeypadAction::Keys { path, keys }) =
                     self.a5200.command(&command)
                 else {
                     return Ok(());
                 };
-                (super::a5200::keys_command(kind, path, keys), None)
+                (super::a5200::keys_command(path, keys), None)
             }
             ShellCommand::ToggleConsolePanel | ShellCommand::OpenConsolePanelForPad => {
                 super::declared_controls::console_command(&mut self.console_panel, &command);
