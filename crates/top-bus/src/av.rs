@@ -1363,6 +1363,32 @@ mod tests {
         start_cut: None,
     };
 
+    /// Mega CD detail observes individual VDP dots. A native H40 line must
+    /// still fit the same single span and have the same VID2 as plain Play.
+    #[test]
+    fn h40_layer_observation_preserves_the_native_span_and_digest() {
+        let codes: Vec<_> = (0..320).map(|x| PixelCode((x / 8 + x) & 63)).collect();
+        let digest = |batch: usize| {
+            let (mut lines, mut spans, mut pixels) = arenas(1, 1, codes.len());
+            let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut pixels);
+            for (i, chunk) in codes.chunks(batch).enumerate() {
+                writer.span(
+                    Span {
+                        raster: 64,
+                        start: 960 + 24 * (i * batch) as u64,
+                        period: 24,
+                    },
+                    chunk,
+                );
+            }
+            let field = writer.finish(INFO);
+            assert_eq!(field.spans[0].count, 320);
+            assert_eq!(field.codes, codes);
+            field.digest().unwrap()
+        };
+        assert_eq!(digest(1), digest(320));
+    }
+
     #[test]
     fn batched_video_matches_scalar_bytes_at_span_and_buffer_edges() {
         struct Bytes(Vec<u8>);
