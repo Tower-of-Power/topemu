@@ -5,6 +5,8 @@ This reading covers the 15 kHz modes of [the Saturn plan](plan.md).
 It uses [the clean-room confidence levels](../../process/CLEAN-ROOM.md#confidence-levels).
 Sega's explicit rules are **official**. Where they leave a gap, D1 selects
 Mednafen (**single-source**) and we compare Ymir and the MiSTer core.
+Each implementation's timing is **single-source** unless explicitly
+marked **consensus**.
 The [source pins](#sources) identify the exact readings. No console
 measurement is claimed.
 
@@ -83,10 +85,10 @@ and adds one in the even field (M2, M3, **single-source**).
 **Comparison.** Ymir also starts H-blank at 320/352. It clears HBLANK
 and advances the line at the left border, dot 400/432. It clears the
 vertical status and signals V-blank-out together on entry to the last
-line with DISP enabled (Y2, Y3). MiSTer's TVSTAT HBLANK transitions
-correspond to counter values 324/356 and 4. It has a separate pipeline
-for the horizontal output (F2). These are conflicting models. Equating
-the status read with an interrupt pin would hide the disagreement.
+line with DISP enabled (**single-source**, Y2, Y3). MiSTer's TVSTAT
+HBLANK transitions correspond to counter values 324/356 and 4. It has a
+separate pipeline for the horizontal output (**single-source**, F2).
+Equating the status read with an interrupt pin would hide the disagreement.
 
 ### Timers
 
