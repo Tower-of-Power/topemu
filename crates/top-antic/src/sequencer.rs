@@ -195,6 +195,11 @@ impl Antic {
 }
 
 impl AnticState {
+    pub(super) fn refresh(&mut self) {
+        self.refresh_pending = false;
+        self.refresh_row = self.refresh_row.wrapping_add(1);
+    }
+
     pub(super) const fn mode(&self) -> u8 {
         self.ir & 15
     }
@@ -355,6 +360,16 @@ impl AnticState {
     pub(super) fn charset_geometry(&self, small: bool) -> (u16, u16) {
         let (mask, size) = if small { (0xfe, 0x200) } else { (0xfc, 0x400) };
         (u16::from(self.chbase & mask) << 8, size)
+    }
+
+    #[inline]
+    pub(super) fn fetch_address(&self, plan: u8) -> u16 {
+        // A bitmap or name-only transfer drives the scan counter directly.
+        if plan & GLYPH == 0 {
+            self.scan
+        } else {
+            self.playfield_mask(plan, self.cycle < 7)
+        }
     }
 
     pub(super) fn playfield_mask(&self, plan: u8, early_read: bool) -> u16 {
