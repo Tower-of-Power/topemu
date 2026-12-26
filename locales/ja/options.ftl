@@ -227,6 +227,43 @@ option-md-psg-tone-2 = PSG トーン 2
 # Context: Mega Drive Audio tab (advanced), switch that mutes or plays the PSG noise channel. Room: ~24 characters.
 option-md-psg-noise = PSG ノイズ
 
+## Auto HDR
+
+# Context: Global Video page and living room. Feature name for extending game highlights on HDR displays.
+option-auto-hdr = 自動 HDR
+# Context: Auto HDR mode that keeps the SDR output.
+option-auto-hdr-off = オフ
+# Context: Gentlest Auto HDR mode.
+option-auto-hdr-subtle = 控えめ
+# Context: Medium Auto HDR mode.
+option-auto-hdr-balanced = 標準
+# Context: Strongest Auto HDR mode.
+option-auto-hdr-vivid = 鮮やか
+# Context: Auto HDR control on the global Video page. The picture stays SDR when the display has no usable headroom.
+option-auto-hdr-help = HDR ディスプレイで、暗部や中間調を変えずにゲームの明るい部分を強調します。
+# Context: Reference brightness of white in ordinary SDR content.
+option-auto-hdr-white = 基準白
+# Context: Brightness reference for SDR. On macOS the system controls the absolute brightness.
+option-auto-hdr-white-help = 自動では 203 nit を使用します。macOS では 203 がシステムの SDR 基準白に相当します。
+# Context: Upper limit on highlight brightness in nits.
+option-auto-hdr-peak = ピーク輝度
+# Context: The brightness cap can only reduce the live display peak.
+option-auto-hdr-peak-help = 自動ではディスプレイの上限に合わせます。光の点滅がまぶしい場合は上限を下げてください。
+# Context: Default reference white or live display peak, depending on the row.
+option-auto-hdr-auto = 自動
+# Context: Brightness choice. $nits is the numeric luminance in cd/m².
+option-auto-hdr-nits = { $nits } nit
+# Context: Auto HDR was requested but the chosen white, display or renderer has no usable HDR output.
+option-auto-hdr-sdr = SDR · 現在のディスプレイ、レンダラー、基準白の設定では HDR を使用できません。
+# Context: An OpenGL preset takes precedence over Auto HDR.
+option-auto-hdr-shader = SDR · 自動 HDR を使うには OpenGL シェーダーのプリセットをオフにしてください。
+# Context: The user set the peak at or below reference white.
+option-auto-hdr-limit = SDR · HDR を有効にするには、ピーク輝度を基準白より高く設定してください。
+# Context: Negotiated floating-point output. $headroom is the peak divided by reference white.
+option-auto-hdr-linear = 拡張リニア HDR · 基準白の最大 { $headroom } 倍
+# Context: Negotiated HDR10 output. $headroom is the peak divided by reference white.
+option-auto-hdr-pq = HDR10 PQ · 基準白の最大 { $headroom } 倍
+
 ## Desktop rows: shader presets, dither blending, diagnostics.
 
 # Context: Video tab of every system, the shader preset drawn over the game picture. Room: ~24 characters.

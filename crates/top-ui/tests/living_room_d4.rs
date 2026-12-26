@@ -208,6 +208,7 @@ impl Room {
                 vsync: true,
                 vsync_note: None,
                 shader_file: None,
+                ..VideoPage::default()
             },
         }
     }
@@ -742,6 +743,43 @@ fn a_keyboard_types_into_search() {
     let out = room.press(&[PadAction::Confirm]);
     assert!(out.commands.is_empty());
     assert_eq!(room.target(), result(3));
+}
+
+#[test]
+fn pad_changes_auto_hdr_and_calibration_on_the_video_page() {
+    use top_gfx::hdr::AutoHdrMode;
+    use top_ui::settings::HdrEdit;
+    let mut room = Room::new();
+    room.pass(&[]);
+    room.shell.living_room.open_settings();
+    room.pass(&[]);
+    room.press(&[PadAction::Down, PadAction::Down, PadAction::Right]);
+    let out = room.press(&[
+        PadAction::Down,
+        PadAction::Right,
+        PadAction::Down,
+        PadAction::Right,
+        PadAction::Down,
+        PadAction::Right,
+    ]);
+    assert_eq!(
+        out.edits,
+        [
+            SettingsEdit::Hdr(HdrEdit::Mode(AutoHdrMode::Subtle)),
+            SettingsEdit::Hdr(HdrEdit::PaperWhite(Some(80))),
+            SettingsEdit::Hdr(HdrEdit::Peak(Some(300))),
+        ]
+    );
+    room.video.hdr.mode = AutoHdrMode::Vivid;
+    room.video.hdr_note = Some("SDR fallback".into());
+    room.press(&[PadAction::Up, PadAction::Up]);
+    let (_, tree) = room.pass(&[]);
+    check(&room, &tree, "settings, Auto HDR");
+    let out = room.press(&[PadAction::Right]);
+    assert_eq!(
+        out.edits,
+        [SettingsEdit::Hdr(HdrEdit::Mode(AutoHdrMode::Off))]
+    );
 }
 
 #[test]

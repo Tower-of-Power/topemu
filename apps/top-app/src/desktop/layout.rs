@@ -354,11 +354,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Vec::new()
         };
         let (living_integer, living_shader) = self.living_room_display();
+        let hdr_note = if living_game && self.session.quick_menu_open() {
+            self.hdr_output_note()
+        } else {
+            None
+        };
         let living_model = LivingRoomModel {
             players: &living_players,
             display: DisplayModel {
                 integer_scaling: living_integer,
                 shader: Some(&living_shader),
+                auto_hdr: Some(self.config.settings.auto_hdr),
+                hdr_note: hdr_note.as_deref(),
             },
             ..self.living_room_model()
         };
@@ -1019,6 +1026,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.play_nav_sounds(&living_output.sounds);
         for hook in std::mem::take(&mut living_output.hooks) {
             output.commands.extend(self.living_room_hook(hook));
+        }
+        if !living_output.edits.is_empty() {
+            self.settings_edits(living_output.edits);
         }
         if output.game_only {
             // Discard any fading popup meshes, but deliver the atlas updates
