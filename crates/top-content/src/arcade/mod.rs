@@ -19,9 +19,14 @@ pub mod mvs;
 mod tests;
 pub use top_core::arcade::RomError;
 
-/// The sole synthetic boot medium. A filename alone cannot start the board.
+/// A filename alone cannot start a synthetic board.
 pub const MARKER: &[u8] = top_families::Family::Arcade.claims().marks[0].bytes;
 const TEST: &str = "test_board";
+pub const CPS3_MARKER: &[u8] = b"TopEmu Arcade cps3_test\n";
+const CPS3_TEST: &str = "cps3_test";
+fn marker_length(size: u64) -> bool {
+    size == MARKER.len() as u64 || size == CPS3_MARKER.len() as u64
+}
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -30,6 +35,7 @@ pub enum Error {
     Rom(RomError),
     UnknownSet(String),
     InvalidMarker,
+    UnsupportedCartridge(&'static str),
     MissingDisk(&'static str),
     WrongDisk(&'static str),
 }
@@ -44,6 +50,9 @@ impl fmt::Display for Error {
             Self::Rom(e) => write!(f, "Invalid ROM set: {e:?}"),
             Self::UnknownSet(name) => write!(f, "Unknown ROM set: {name}"),
             Self::InvalidMarker => f.write_str("Invalid Arcade test board marker"),
+            Self::UnsupportedCartridge(set) => {
+                write!(f, "Unsupported security cartridge for {set}")
+            }
             Self::MissingDisk(name) => write!(f, "Missing disk {name}.chd"),
             Self::WrongDisk(name) => write!(f, "Wrong disk {name}.chd"),
         }
@@ -79,6 +88,7 @@ struct Pool {
     members: Vec<Member>,
     total: u64,
     marker: bool,
+    cps3_marker: bool,
 }
 impl MemberSource for Pool {
     fn find(&self, name: &str, sig: Signature) -> Option<&[u8]> {
@@ -97,7 +107,7 @@ impl Pool {
     fn read(&mut self, path: &Path, accept: impl Fn(&str, u64) -> bool) -> io::Result<()> {
         let mut add = |name: &str, size: u64, reader: &mut dyn Read| {
             let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-            if size != MARKER.len() as u64 && !accept(name, size) {
+            if !marker_length(size) && !accept(name, size) {
                 return Ok(());
             }
             if size > MAX_BYTES - self.total {
@@ -111,6 +121,9 @@ impl Pool {
             }
             if bytes == MARKER {
                 self.marker = true;
+            }
+            if bytes == CPS3_MARKER {
+                self.cps3_marker = true;
             }
             if accept(name, size) {
                 self.members.push(Member {
@@ -141,7 +154,7 @@ impl Pool {
                     let size = entry.metadata()?.len();
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
-                    if size == MARKER.len() as u64 || accept(&name, size) {
+                    if marker_length(size) || accept(&name, size) {
                         add(&name, size, &mut File::open(entry.path())?)?;
                     }
                 }
@@ -150,7 +163,7 @@ impl Pool {
         } else if let Some(format) = ArchiveFormat::from_extension(path) {
             let candidate = |name: &str, size: u64| {
                 let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-                size == MARKER.len() as u64 || accept(base, size)
+                marker_length(size) || accept(base, size)
             };
             format.visit_set(File::open(path)?, &candidate, add)
         } else {
@@ -188,7 +201,9 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     if !container(path) && !extension(path, "arc") && !path.is_dir() {
         return None;
     }
-    if let Some(game) = named(registry, path).filter(|g| g.set.set_name != TEST) {
+    if let Some(game) =
+        named(registry, path).filter(|g| !matches!(g.set.set_name, TEST | CPS3_TEST))
+    {
         return Some(game);
     }
     if path.is_dir() && named(registry, path).is_none() {
@@ -208,6 +223,11 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
         })
         .collect();
     pool.read(path, |_, len| lengths.contains(&len)).ok()?;
+    if pool.cps3_marker
+        && let Some(game) = registry.game(CPS3_TEST)
+    {
+        return (!pool.marker).then_some(game);
+    }
     if pool.marker
         && let Some(game) = registry.game(TEST)
     {
@@ -289,6 +309,7 @@ pub fn resolve(
     };
     let layout = registry.resolve(game.set)?;
     if let Some(base) = base
+        && game.set.archive_parent != Some(base.set.set_name)
         && !layout.sets.iter().any(|s| s.set_name == base.set.set_name)
     {
         return Err(Error::UnknownSet(game.set.set_name.into()));
@@ -303,17 +324,18 @@ pub fn resolve(
         })
     };
     pool.read(path, wanted)?;
-    if game.set.set_name == TEST && !pool.marker {
+    if (game.set.set_name == TEST && !pool.marker)
+        || (game.set.set_name == CPS3_TEST && !pool.cps3_marker)
+    {
         return Err(Error::InvalidMarker);
     }
-    for set in layout.sets.iter().rev().skip(1) {
+    let parents = game.set.archive_parent.into_iter();
+    for name in parents.chain(layout.sets.iter().rev().skip(1).map(|s| s.set_name)) {
         let folders = std::iter::once(root).chain(
-            (registry.game(set.set_name).is_none()
-                && firmware != root
-                && !firmware.as_os_str().is_empty())
-            .then_some(firmware),
+            (registry.game(name).is_none() && firmware != root && !firmware.as_os_str().is_empty())
+                .then_some(firmware),
         );
-        for other in folders.flat_map(|dir| lookup(dir, set.set_name)) {
+        for other in folders.flat_map(|dir| lookup(dir, name)) {
             if complete(&pool, &layout) {
                 break;
             }
@@ -347,7 +369,8 @@ fn disks(root: &Path, game: &GameDef, layout: &Layout) -> Result<Vec<PathBuf>, E
             continue;
         }
         let file = format!("{}.chd", disk.name);
-        let mut candidates = [Some(game.set.set_name), game.set.parent, Some("")]
+        let parent = game.set.archive_parent.or(game.set.parent);
+        let mut candidates = [Some(game.set.set_name), parent, Some("")]
             .into_iter()
             .flatten()
             .map(|dir| root.join(dir).join(&file));

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use top_content::{Locator, MemberId, Source};
-use top_host_api::{SaveDecl, saves::SaveOwner};
+use top_host_api::saves::SaveOwner;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
     Command, RuntimeOptions,
@@ -33,6 +33,38 @@ use crate::{
 /// What a test runs between a switch's hold and its answer.
 #[cfg(test)]
 pub(super) type AfterHoldSent = Box<dyn FnOnce(&top_runtime::Runtime)>;
+
+fn shares_saves(
+    runtime: &dyn top_runtime::family::FamilyRuntime,
+    config: &top_runtime::config::Config,
+    running: &str,
+    next: &str,
+) -> bool {
+    runtime.saves().iter().any(|decl| match decl.owner {
+        SaveOwner::Content { .. } => false,
+        SaveOwner::Unit => true,
+        // A family can include boards with no console memory. Retain the
+        // existing lock precaution if both starts can own console files.
+        SaveOwner::Console => {
+            !runtime.console(config, running).is_empty()
+                && !runtime.console(config, next).is_empty()
+        }
+    })
+}
+
+#[test]
+fn cps3_cabinet_memory_is_not_shared_with_other_arcade_boards() {
+    use top_content::arcade::{CPS3_MARKER, MARKER};
+    use top_runtime::{config::Config, content_key::image, family::runtime};
+    let arcade = runtime(top_content::Family::Arcade).unwrap();
+    let config = Config::default();
+    let test = image(MARKER);
+    let cps3 = image(CPS3_MARKER);
+    assert!(shares_saves(arcade, &config, &cps3, &cps3));
+    assert!(!shares_saves(arcade, &config, &test, &cps3));
+    assert!(!shares_saves(arcade, &config, &cps3, &test));
+    assert!(!shares_saves(arcade, &config, &test, &test));
+}
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Say why a file did not start, in a dialog that waits for the player.
@@ -325,19 +357,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // time (ADR-0070 O4).
             self.close()?;
         }
-        let shares_saves = self.families.iter().any(|(family, runtime)| {
-            let shared = |decl: &SaveDecl| !matches!(decl.owner, SaveOwner::Content { .. });
-            *family == staged.family && runtime.saves().iter().any(shared)
-        });
-        if shares_saves
-            && self
-                .game
-                .as_ref()
-                .is_some_and(|game| game.family == staged.family)
+        if let Some(game) = &self.game
+            && game.family == staged.family
+            && self.families.iter().any(|(family, runtime)| {
+                *family == staged.family
+                    && shares_saves(*runtime, &self.config.settings, &game.key, &staged.key)
+            })
         {
-            // Every game of the family has the same console memory, or the same
-            // cards in the slots, and each belongs to one console at a time
-            // (ADR-0070 O4).
+            // Console memory and cards each have one owner at a time (ADR-0070 O4).
             self.close()?;
         }
         let n64 = top_content::Family::N64;

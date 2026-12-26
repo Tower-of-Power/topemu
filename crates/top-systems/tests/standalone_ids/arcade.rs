@@ -348,3 +348,77 @@ fn system32_board_six_identities_and_cabinet_files() {
         assert_eq!(file[..len], second[..used]);
     }
 }
+
+#[test]
+fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
+    use top_systems::arcade::{CabinetInput, CabinetSwitches, PlayerInput, drivers::cps3};
+    let game = REGISTRY.game("cps3_test").unwrap();
+    assert_eq!((BoardId::Cps3 as u16, BoardId::Cps3.key()), (5, "cps3"));
+    assert_eq!(game.driver.board_id, BoardId::Cps3);
+    assert_eq!(game.driver.epoch, 1);
+    let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
+    let boot = |battery: Option<&[u8]>| Arcade::from_game(game, &regions, &[], battery, INSTANCE);
+    assert!(boot(Some(&[0; 127])).is_err());
+    let mut system = boot(None).unwrap();
+    let mut other = boot(Some(&[0x5a; 128])).unwrap();
+    assert_eq!(system.arcade_fingerprint(), other.arcade_fingerprint());
+    assert_eq!(
+        u128::from_be_bytes(system.arcade_fingerprint()),
+        0xf7b3_906a_3317_90a9_0c48_0b48_ba23_c45f
+    );
+    let mut input = CabinetInput::IDLE;
+    input.players[0].bits = PlayerInput::LEFT | PlayerInput::BUTTONS;
+    input.players[1].bits = PlayerInput::START;
+    input.switches.bits = CabinetSwitches::COIN2 | CabinetSwitches::SERVICE1;
+    system.arcade_set_inputs(input).unwrap();
+    let mut recovery = system.slot();
+    let cut = Time::arcade(314_219);
+    assert_eq!(
+        system.run_until(&mut Play, cut, &mut recovery),
+        RunOutcome::Reached(cut)
+    );
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    file.truncate(len);
+    for chunk in [b"ARC0", b"AC3B", b"SH2 ", b"AC3V", b"AC3A", b"AC3F"] {
+        assert!(file.windows(4).any(|tag| tag == chunk));
+    }
+    let mut dir = Directory::new(count);
+    other
+        .arcade_load_file(&file, &mut scratch, &mut dir)
+        .unwrap();
+    assert_eq!(other.cut(), cut);
+    assert_eq!(other.machine().inputs(), input);
+    assert_eq!(other.machine().frame_rgb(), system.machine().frame_rgb());
+    assert_eq!(other.machine().nvram(), system.machine().nvram());
+    let foreign = blank_regions(game.set);
+    let mut wrong = Arcade::from_game(game, &foreign, &[], None, INSTANCE).unwrap();
+    assert_ne!(wrong.arcade_fingerprint(), system.arcade_fingerprint());
+    assert!(
+        wrong
+            .arcade_load_file(&file, &mut scratch, &mut dir)
+            .is_err()
+    );
+    assert_eq!(wrong.cut(), Time::arcade(0));
+    assert_eq!(wrong.machine().nvram(), &[0; 128]);
+    let ArcadeMachine::Cps3(board) = system.machine() else {
+        unreachable!()
+    };
+    let patch = board.simms();
+    assert!(
+        Arcade::from_cps3(
+            game,
+            &foreign,
+            cps3::Saves {
+                simms: Some(&patch),
+                ..Default::default()
+            },
+            INSTANCE,
+        )
+        .is_err()
+    );
+}

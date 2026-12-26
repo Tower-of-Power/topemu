@@ -75,12 +75,37 @@ impl Arcade {
                 Machine::Cps2(crate::drivers::cps2::Cabinet::new(game, regions, kept)?),
                 instance,
             ),
+            (BoardId::Cps3, []) => Self::from_cps3(
+                game,
+                regions,
+                crate::drivers::cps3::Saves {
+                    eeprom: kept,
+                    ..Default::default()
+                },
+                instance,
+            ),
             (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
                 Machine::Frogger(frogger::Frogger::new(game, regions, *bank)?),
                 instance,
             ),
             _ => Err(StateError::InvalidScalar),
         }
+    }
+
+    /// Mount the cabinet settings and cartridge images before the first SH-2 edge.
+    ///
+    /// # Errors
+    /// Rejects unsupported cartridges, mismatched regions and invalid saves.
+    pub fn from_cps3(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        saves: crate::drivers::cps3::Saves<'_>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        Self::start(
+            Machine::Cps3(crate::drivers::cps3::Cabinet::new(game, regions, saves)?),
+            instance,
+        )
     }
 
     /// Start a driver on its own time grid with verified regions and battery.
@@ -95,7 +120,7 @@ impl Arcade {
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         let machine = match board {
-            BoardId::Cps1 | BoardId::Cps2 | BoardId::System32 => {
+            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Frogger => {
@@ -132,6 +157,13 @@ impl Arcade {
 impl Composition for Arcade {
     type Machine = Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Arcade;
+    fn reference_bounds(machine: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        (from.domain == DomainId::Arcade
+            && target.domain == DomainId::Arcade
+            && from.edge <= target.edge
+            && (!matches!(machine, Machine::Cps3(_)) || target.edge <= top_arcade_cps3::HORIZON))
+            .then_some((from.edge, target.edge))
+    }
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE
     }

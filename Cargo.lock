@@ -4261,6 +4261,7 @@ dependencies = [
  "top-arcade",
  "top-arcade-cps1",
  "top-arcade-cps2",
+ "top-arcade-cps3",
  "top-arcade-frogger",
  "top-arcade-system32",
  "top-core",

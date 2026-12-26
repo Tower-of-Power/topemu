@@ -15,3 +15,5 @@
 41433256 1 c01e106df7860252
 # System 32 board registers, bus receipts and cabinet I/O.
 41533332 1 46d8f4802e2a3e98
+# CPS-3 cabinet reset pulse at the exclusive cut.
+41433342 2 79bf2e1545380161

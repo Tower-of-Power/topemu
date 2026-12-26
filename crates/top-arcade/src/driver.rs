@@ -11,6 +11,7 @@ pub enum BoardId {
     Cps1 = 2,
     Frogger = 3,
     Cps2 = 4,
+    Cps3 = 5,
     System32 = 6,
 }
 
@@ -22,6 +23,7 @@ impl BoardId {
             Self::Cps1 => "cps1",
             Self::Frogger => "frogger",
             Self::Cps2 => "cps2",
+            Self::Cps3 => "cps3",
             Self::System32 => "system32",
         }
     }
@@ -52,7 +54,11 @@ impl DriverInfo {
     #[must_use]
     pub fn frames_at(&self, tick: u64) -> u64 {
         let (period, rate) = self.frame_ratio();
-        u64::try_from(u128::from(tick).saturating_mul(rate) / period).unwrap_or(u64::MAX)
+        let elapsed = u128::from(tick).saturating_mul(rate);
+        // CPS-3 samples the independent crystal strictly before the cut.
+        // A coincident edge is still pending (CPS-3 board contract §1).
+        let pending = u128::from(self.board_id == BoardId::Cps3);
+        u64::try_from(elapsed.saturating_sub(pending) / period).unwrap_or(u64::MAX)
     }
 
     /// First cut completing a new frame, if representable on the time grid.
@@ -60,7 +66,13 @@ impl DriverInfo {
     pub fn next_frame(&self, tick: u64) -> Option<u64> {
         let (period, rate) = self.frame_ratio();
         let next = u128::from(self.frames_at(tick)) + 1;
-        u64::try_from(next.checked_mul(period)?.div_ceil(rate)).ok()
+        let boundary = next.checked_mul(period)?;
+        let cut = if self.board_id == BoardId::Cps3 {
+            (boundary / rate).checked_add(1)?
+        } else {
+            boundary.div_ceil(rate)
+        };
+        u64::try_from(cut).ok()
     }
 }
 

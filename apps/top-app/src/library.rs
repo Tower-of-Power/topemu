@@ -2769,6 +2769,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cps3_diagnostic_launches_as_one_arcade_cabinet() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cps3_test");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("cabinet.arc"), top_content::arcade::CPS3_MARKER).unwrap();
+        let roots = [directory.path().to_owned()];
+        let found = scan(&roots, &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.games.len(), 1);
+        let row = &found.games[0];
+        assert_eq!(row.family, Some(Family::Arcade));
+        assert_eq!(row.source, Source::file(&folder));
+        let config = top_runtime::config::Config::default();
+        let staged = crate::launch::stage(&config, directory.path(), &folder).unwrap();
+        assert_eq!(staged.system_label(), "Arcade");
+        assert_eq!(
+            staged.key,
+            crate::launch::cartridge_key(&row.source).unwrap().unwrap()
+        );
+        assert!(
+            crate::launch::family::headless_set(&config, &folder)
+                .unwrap()
+                .is_ok()
+        );
+        let protected = directory.path().join("sfiii3n");
+        fs::create_dir(&protected).unwrap();
+        fs::write(
+            protected.join("diagnostic.arc"),
+            top_content::arcade::CPS3_MARKER,
+        )
+        .unwrap();
+        assert!(crate::launch::stage(&config, directory.path(), &protected).is_err());
+    }
+
+    #[test]
     fn arcade_set_directory_is_one_playable_library_row() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("test_board");

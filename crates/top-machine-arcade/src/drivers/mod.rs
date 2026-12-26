@@ -3,6 +3,7 @@
 
 pub mod cps1;
 pub mod cps2;
+pub mod cps3;
 pub mod frogger;
 pub mod system32;
 pub mod test_board;
@@ -24,6 +25,11 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         cps1::SF2UE,
         cps1::SF2CE,
         cps2::GAME,
+        cps3::TEST,
+        cps3::SFIII3,
+        cps3::SFIII3N,
+        cps3::JOJOBA,
+        cps3::JOJOBAR1,
         frogger::GAME,
         frogger::SEGA_1,
         frogger::SEGA_2,
@@ -56,6 +62,7 @@ pub enum ArcadeMachine {
     TestBoard(test_board::TestBoard),
     Cps1(alloc::boxed::Box<cps1::Cabinet>),
     Cps2(alloc::boxed::Box<cps2::Cabinet>),
+    Cps3(alloc::boxed::Box<cps3::Cabinet>),
     Frogger(alloc::boxed::Box<frogger::Frogger>),
     System32(alloc::boxed::Box<system32::Cabinet>),
 }
@@ -67,6 +74,7 @@ impl ArcadeMachine {
             Self::TestBoard(_) => &test_board::GAME,
             Self::Cps1(c) => c.game,
             Self::Cps2(_) => &cps2::GAME,
+            Self::Cps3(_) => &cps3::TEST,
             Self::Frogger(c) => c.game,
             Self::System32(c) => c.game,
         }
@@ -77,6 +85,7 @@ impl ArcadeMachine {
             Self::TestBoard(board) => Time::arcade(board.now),
             Self::Cps1(c) => Time::arcade(c.board.tick()),
             Self::Cps2(c) => Time::arcade(c.board.tick()),
+            Self::Cps3(c) => Time::arcade(c.board.tick()),
             Self::Frogger(c) => Time::arcade(c.board.tick()),
             Self::System32(c) => Time::arcade(c.board.tick()),
         }
@@ -87,6 +96,7 @@ impl ArcadeMachine {
             Self::TestBoard(_) => None,
             Self::Cps1(c) => Some(c.board.frame_rgb()),
             Self::Cps2(c) => Some(c.board.frame_rgb()),
+            Self::Cps3(c) => Some(c.board.frame_rgb()),
             Self::Frogger(c) => Some(c.board.frame_rgb()),
             Self::System32(c) => Some(c.board.frame_rgb()),
         }
@@ -97,6 +107,7 @@ impl ArcadeMachine {
             Self::TestBoard(board) => &board.state.nvram,
             Self::Cps1(_) | Self::Frogger(_) => &[],
             Self::Cps2(c) => c.board.nvram(),
+            Self::Cps3(c) => c.board.settings(),
             Self::System32(c) => c.board.eeprom(),
         }
     }
@@ -106,6 +117,7 @@ impl ArcadeMachine {
             Self::TestBoard(board) => board.state.input,
             Self::Cps1(c) => c.inputs(),
             Self::Cps2(c) => c.inputs(),
+            Self::Cps3(c) => c.inputs(),
             Self::Frogger(c) => c.input,
             Self::System32(c) => c.inputs(),
         }
@@ -115,6 +127,7 @@ impl ArcadeMachine {
             Self::TestBoard(board) => &board.params,
             Self::Cps1(c) => &c.params,
             Self::Cps2(c) => &c.params,
+            Self::Cps3(c) => &c.params,
             Self::Frogger(c) => &c.params,
             Self::System32(c) => &c.params,
         }
@@ -127,6 +140,7 @@ impl ArcadeMachine {
             Self::TestBoard(board) => board.state.input = inputs,
             Self::Cps1(c) => c.set_inputs(inputs),
             Self::Cps2(c) => c.set_inputs(inputs),
+            Self::Cps3(c) => c.set_inputs(inputs),
             Self::Frogger(c) => c.set_inputs(inputs),
             Self::System32(c) => c.set_inputs(inputs),
         }
@@ -137,6 +151,7 @@ impl ArcadeMachine {
             Self::TestBoard(board) => board.reset(),
             Self::Cps1(c) => c.board.reset(),
             Self::Cps2(c) => c.board.reset(),
+            Self::Cps3(c) => c.board.reset(),
             Self::Frogger(c) => c.board.reset(),
             Self::System32(c) => c.board.reset(),
         }
@@ -146,6 +161,7 @@ impl ArcadeMachine {
             Self::TestBoard(board) => board.advance(exec, sink),
             Self::Cps1(c) => c.advance(exec, sink),
             Self::Cps2(c) => c.advance(exec, sink),
+            Self::Cps3(c) => c.advance(exec, sink),
             Self::Frogger(c) => c.advance(exec, sink),
             Self::System32(c) => c.advance(exec, sink),
         }

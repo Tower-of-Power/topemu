@@ -6,6 +6,7 @@ pub enum NvramKind {
     Eeprom93c46,
     Flash,
     RtcNvram,
+    Fram,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -119,11 +119,14 @@ pub(crate) const fn no_integrity_gate<T>(_: &T) -> bool {
 }
 
 macro_rules! runtime_rewind {
-    ($session:ty, $integrity:expr $(, const $profile:ident: bool)?) => {
+    ($session:ty, $integrity:expr $(, const $profile:ident: bool)? $(, default = $default:expr)?) => {
         impl $(<const $profile: bool>)? RuntimeRewind for $session {
             fn integrity_mode(&self) -> bool {
                 $integrity(self)
             }
+            $(fn rewind_by_default(&self) -> bool {
+                $default(self)
+            })?
             fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
                 <$session>::configure_rewind(self, bytes, fields)
             }
