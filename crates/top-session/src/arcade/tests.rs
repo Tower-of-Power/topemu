@@ -129,6 +129,7 @@ fn frogger_portrait_raw_dips_and_pcm_follow_rewind() {
     let mut session = ArcadeSession::boot(game, &regions, &[0x85], None, NonZeroU64::MIN).unwrap();
     assert_eq!(session.ticks_per_second().get(), 6_144_000);
     let av = session.av_info();
+    assert_eq!((av.max_width, av.max_height), (224, 256));
     assert_eq!(
         (av.width, av.height, av.aspect, av.fps),
         (224, 256, ratio(7, 8), ratio(2000, 33))
@@ -207,4 +208,141 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     let replay = run(&mut session, 1);
     assert_eq!(next.first, replay.first);
     assert_eq!(next.frames, replay.frames);
+}
+
+fn synthetic(name: &str) -> ArcadeSession {
+    use alloc::boxed::Box;
+    use top_core::arcade::{LoadOp, RegionId, RomEntry, RomFlags, RomSetDef, Signature};
+
+    let game = REGISTRY.game(name).unwrap();
+    // Jump from reset to a narrow raster with a blue last line, then halt.
+    let mut code = [0; 256];
+    code[0xf0..0xf6].copy_from_slice(&[0xd6, 0xf3, 0, 0xff, 0x0f, 0]);
+    let writes = [
+        (0x31_ff01_u32, 0),
+        (0x31_ff02, 63),
+        (0x31_ff5f, 0x80),
+        (0x60_01bf, 0x7c),
+        (0xc0_001c, 2),
+    ];
+    for (op, (addr, value)) in code.chunks_exact_mut(9).zip(writes) {
+        op[..5].copy_from_slice(&[0x09, 0x80, 0xf4, value, 0xf3]);
+        op[5..].copy_from_slice(&addr.to_le_bytes());
+    }
+    let sig = Signature::of(&code);
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: game.set.regions,
+        entries: Box::leak(Box::new([RomEntry {
+            name: "test",
+            region: RegionId::MainCpu,
+            offset: 0xf_ff00,
+            length: code.len(),
+            op: LoadOp::Raw,
+            crc32: sig.crc32,
+            sha1: sig.sha1,
+            flags: RomFlags::NONE,
+        }])),
+        ..RomSetDef::empty("synthetic")
+    }));
+    let regions =
+        assemble_regions(&REGISTRY.resolve(set).unwrap(), &[("test", &code[..])][..]).unwrap();
+    ArcadeSession::boot(game, &regions, &[15], None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn holo_reflects_at_presentation_only_and_keeps_the_narrow_crop() {
+    let mut session = synthetic("holo");
+    run(&mut session, 1);
+    let rgb = session.system.machine().frame_rgb().unwrap();
+    assert_eq!(&rgb[223 * 416 * 3..][..3], &[0, 0, 248]);
+    let frame = session.retained_picture();
+    assert_eq!(
+        (frame.width, frame.height, frame.pitch),
+        (320, 224, 416 * 4)
+    );
+    let pixels = frame.pixels.to_vec();
+    let pixel = |i: usize| &pixels[4 * i..4 * i + 4];
+    assert_eq!(pixel(0), 0xff00_00f8_u32.to_ne_bytes());
+    assert_eq!(pixel(319), 0xff00_00f8_u32.to_ne_bytes());
+    assert_eq!(pixel(320), 0xff00_0000_u32.to_ne_bytes());
+    assert_eq!(pixel(223 * 416), 0xff00_0000_u32.to_ne_bytes());
+    let bytes = session.save_named_slot("mirror").unwrap();
+    session.video.pixels.fill(0);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&bytes))
+        .unwrap();
+    assert_eq!(session.retained_picture().pixels, pixels);
+}
+
+#[test]
+fn radm_device_samples_crop_and_audio_continue_after_restore() {
+    devices::DRIVING.validate().unwrap();
+    devices::ARCADE_CABINET.validate().unwrap();
+    let mut session = synthetic("radm");
+    let path = DevicePath::port(0);
+    assert_eq!(session.frame_number(), 0);
+    assert_eq!(session.device(0), Some(WHEEL));
+    assert!(session.set_device(0, JOYSTICK).is_err());
+    assert!(session.set_device(1, JOYSTICK).is_err());
+    assert_eq!(session.set_device(0, WHEEL), Ok(()));
+    assert!(session.controls(DevicePath::port(1)).is_none());
+    assert_eq!(session.device_state(path).unwrap().axes[0], 128);
+    let mut input = DeviceInput {
+        actions: 48,
+        ..DeviceInput::default()
+    };
+    input.axes[..3].copy_from_slice(&[121, 255, 17]);
+    push(&mut session, HostEventKind::Device { path, input }).unwrap();
+    let switches = (1 << devices::BOARD_TEST) | 256 | 1;
+    push(&mut session, device(DevicePath::CONSOLE, switches)).unwrap();
+    assert_eq!(session.device_state(path).unwrap(), input);
+    let mut bad = input;
+    bad.axes[1] = 256;
+    assert!(push(&mut session, HostEventKind::Device { path, input: bad }).is_err());
+    assert_eq!(session.device_state(path).unwrap(), input);
+    let sound = run(&mut session, 3);
+    assert_eq!(session.cut().edge, 1_610_795);
+    assert_eq!(session.frame_number(), 2);
+    assert_eq!(sound.first, [0, 800, 1600]);
+    assert_eq!(sound.frames.len(), 2400);
+    let image = session.retained_picture();
+    assert_eq!(
+        (image.width, image.height, image.pitch),
+        (320, 224, 416 * 4)
+    );
+    assert_eq!(session.av_info().max_width, 416);
+    let bytes = session.save_named_slot("panel").unwrap();
+    push(&mut session, device(path, 0)).unwrap();
+    session.reset(ResetKind::Soft).unwrap();
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&bytes))
+        .unwrap();
+    assert_eq!(session.retained_picture().width, 320);
+    assert_eq!(session.device_state(path).unwrap(), input);
+    assert_eq!(
+        session.device_state(DevicePath::CONSOLE).unwrap().actions,
+        switches
+    );
+    assert_eq!(run(&mut session, 1).first, [2400]);
+}
+
+#[test]
+fn system32_expansion_ports_and_four_independent_starts() {
+    let mut session = synthetic("spidmanu");
+    for port in 0..4 {
+        let path = DevicePath::port(port);
+        session.controls(path).unwrap().validate().unwrap();
+        push(&mut session, device(path, 1 << port)).unwrap();
+    }
+    let buttons = 0xf0f;
+    push(&mut session, device(DevicePath::CONSOLE, buttons)).unwrap();
+    for port in 0..4 {
+        let state = session.device_state(DevicePath::port(port)).unwrap();
+        assert_eq!(state.actions, 1 << port);
+    }
+    assert_eq!(
+        session.device_state(DevicePath::CONSOLE).unwrap().actions,
+        buttons
+    );
+    assert!(session.controls(DevicePath::port(4)).is_none());
 }

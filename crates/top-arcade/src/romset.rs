@@ -6,6 +6,7 @@
 
 pub mod cps1;
 pub mod cps2;
+pub mod system32;
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use sha1::Sha1;

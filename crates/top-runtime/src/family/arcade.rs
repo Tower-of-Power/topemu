@@ -15,7 +15,7 @@ use top_content::{
     Profile,
     arcade::{self, Error, MARKER},
 };
-use top_core::arcade::{GameDef, LoadedRegions, REGISTRY, assemble_regions};
+use top_core::arcade::{BoardId, GameDef, LoadedRegions, REGISTRY, assemble_regions};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, OptionDef, PortSet, SaveDecl, StateError, Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
@@ -23,8 +23,8 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, JOYSTICK, board_options, cabinet_save,
-        devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2},
+        BANK_KEYS, JOYSTICK, WHEEL, board_options, cabinet_save,
+        devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
     save_set::SaveSet,
@@ -54,7 +54,8 @@ const SAVES: &[SaveDecl] = &[
         form: SaveForm::Raw,
         clock: ClockPart::None,
         extension: "eep",
-        first: FirstImage::Fill(0xff),
+        // Rad Mobile supplies a factory image. Other cabinets start erased.
+        first: FirstImage::Generated,
     },
 ];
 const PORTS: &[PortDecl] = &[
@@ -88,6 +89,45 @@ const PORTS: &[PortDecl] = &[
             keys: None,
         }],
     },
+];
+
+// MVS keeps the two original JAMMA ports. Native boards choose the
+// connected seats and the device attached at the first port at power-on.
+const NATIVE_PORTS: &[PortDecl] = &[
+    PortDecl {
+        devices: &[
+            PORTS[0].devices[0],
+            DeviceDecl {
+                id: WHEEL,
+                label: "Driving panel",
+                controls: Some(&DRIVING),
+                keys: None,
+            },
+        ],
+        ..PORTS[0]
+    },
+    PORTS[1],
+    PortDecl {
+        path: DevicePath::port(2),
+        label: "Player 3",
+        devices: &[DeviceDecl {
+            id: JOYSTICK,
+            label: "JAMMA",
+            controls: Some(&ARCADE_P3),
+            keys: None,
+        }],
+    },
+    PortDecl {
+        path: DevicePath::port(3),
+        label: "Player 4",
+        devices: &[DeviceDecl {
+            id: JOYSTICK,
+            label: "JAMMA",
+            controls: Some(&ARCADE_P4),
+            keys: None,
+        }],
+    },
+    PORTS[2],
 ];
 
 fn refused(error: Error) -> StartError {
@@ -205,7 +245,7 @@ fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError>
                 .switches
                 .iter()
                 .filter_map(|s| {
-                    let key = if game.driver.board_id == top_core::arcade::BoardId::Cps1 {
+                    let key = if matches!(game.driver.board_id, BoardId::Cps1 | BoardId::System32) {
                         format!("arcade_{}_{}", BANK_KEYS[index], s.key)
                     } else {
                         format!("arcade_{}", s.key)
@@ -220,7 +260,7 @@ fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError>
 }
 impl FamilyRuntime for Cabinets {
     fn ports(&self) -> &'static [PortDecl] {
-        PORTS
+        NATIVE_PORTS
     }
     fn saves(&self) -> &'static [SaveDecl] {
         SAVES
@@ -228,7 +268,7 @@ impl FamilyRuntime for Cabinets {
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
         rows.extend(dip_options());
-        rows.extend(board_options(top_core::arcade::BoardId::Frogger));
+        rows.extend(board_options(BoardId::Frogger));
         rows.extend(mvs_options());
         rows
     }
@@ -433,6 +473,71 @@ mod tests {
         }
     }
 
+    fn synthetic_system32(name: &str) -> Start {
+        use top_core::arcade::{RegionId, RomSetDef};
+        let game = REGISTRY.game(name).unwrap();
+        let mut sockets = game.set.regions.to_vec();
+        for socket in &mut sockets {
+            socket.erased = if socket.id == RegionId::NvramDefault {
+                0x37
+            } else {
+                0
+            };
+        }
+        let empty = Box::leak(Box::new(RomSetDef {
+            regions: Box::leak(sockets.into_boxed_slice()),
+            ..RomSetDef::empty("synthetic")
+        }));
+        Start {
+            game,
+            regions: Arc::new(
+                assemble_regions(&REGISTRY.resolve(empty).unwrap(), &[][..]).unwrap(),
+            ),
+            dips: vec![13],
+            digest: image_medium("cartridge", descriptor(game)).digest,
+        }
+    }
+
+    #[test]
+    fn system32_native_rows_and_per_cabinet_eeprom_files() {
+        let root = Scratch::new();
+        let mut names = Vec::new();
+        for key in ["radm", "spidman", "spidmanu", "holo"] {
+            let folder = root.0.join(key);
+            std::fs::create_dir(&folder).unwrap();
+            let row = RUNTIME.scan_set(&folder).unwrap();
+            assert_eq!(row.descriptor, key.as_bytes());
+            assert_eq!(
+                game_options(&crate::content_key::image(row.descriptor)).len(),
+                4
+            );
+            assert!(
+                RUNTIME
+                    .whole_set(&folder, &root.0, &Config::default(), false)
+                    .unwrap()
+                    .is_err()
+            );
+            let start = synthetic_system32(key);
+            let id = cabinet_save(start.game).unwrap();
+            let (name, len) = start.expected_save().unwrap().unwrap();
+            assert_eq!(len, 128);
+            assert!(name.ends_with("-eeprom.eep"));
+            assert!(!names.contains(&name));
+            names.push(name.clone());
+            let mut first = start.boot(None).unwrap();
+            check_ports(NATIVE_PORTS, &first.session).unwrap();
+            let erased = if key == "radm" { 0x37 } else { 0xff };
+            assert_eq!(first.session.saves().image(id).unwrap(), &[erased; 128]);
+            assert_eq!(
+                first.session.options().value("arcade_dip_a_sw2"),
+                Some("on")
+            );
+            std::fs::write(root.0.join(name), [0x6d; 128]).unwrap();
+            let mut loaded = start.boot(Some(root.0.clone().into())).unwrap();
+            assert_eq!(loaded.session.saves().image(id).unwrap(), &[0x6d; 128]);
+        }
+    }
+
     #[test]
     fn cps2_cabinet_attaches_only_a_128_byte_eeprom() {
         let scratch = Scratch::new();
@@ -473,7 +578,7 @@ mod tests {
         let start = board();
         let open = || start.boot(Some(scratch.0.clone().into())).unwrap();
         let mut console = open();
-        check_ports(PORTS, &console.session).unwrap();
+        check_ports(NATIVE_PORTS, &console.session).unwrap();
         check_saves("arcade", SAVES).unwrap();
         console
             .session

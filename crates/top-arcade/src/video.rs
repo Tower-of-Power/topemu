@@ -2,13 +2,15 @@
 //! Driver video geometry before cabinet rotation.
 pub use top_time::ClockRatio;
 
-/// Counterclockwise rotation from scan order into the upright cabinet.
+/// Cabinet presentation from scan order. Rotations are counterclockwise.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScreenOrientation {
     Rot0,
     Rot90,
     Rot180,
     Rot270,
+    /// The cabinet reflects the image about its horizontal midline.
+    FlipY,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

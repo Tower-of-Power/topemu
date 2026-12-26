@@ -13,3 +13,5 @@
 # CPS-2 board registers and video control. Chip layouts live in shared.lock.
 41433242 1 007ea08f64297b16
 41433256 1 c01e106df7860252
+# System 32 board registers, bus receipts and cabinet I/O.
+41533332 1 46d8f4802e2a3e98

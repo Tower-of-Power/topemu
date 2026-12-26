@@ -603,6 +603,23 @@ repetition. It is a check on revision selection, never a whole-set signature.
 Use distinct regions for main program, audio, tiles, sprites, samples,
 factory settings and optional devices.
 
+The [socket inventory](inventory.tsv) records the four launch sets.
+**Documented, single-source** [D 4089–4114, 4525–4558, 4901–4929,
+4943–4971]. Only declarative region and member metadata was used.
+`source_line` refers to [D] at the pinned revision below. Sizes, offsets,
+strides and copy counts are decimal bytes or counts. Erase values and
+digests are hexadecimal. Each copy starts after `length × stride` bytes.
+The loader uses FF as the initial fill. All populated regions cover every
+byte. The empty `holo` tile region explicitly requires FF.
+
+`radm` repeats the 128 KiB reset socket eight times, then interleaves a
+pair of 512 KiB sockets. The audio sockets at 1 and 3 MiB share a digest.
+Both addresses must be populated even when the archive has a single copy.
+The 32 KiB auxiliary image participates in set identity. Its device is
+outside the single-board model. The 128-byte factory image seeds the
+serial array only on first use. The two four-player inventories differ
+only at the first two program sockets. Their coin harnesses differ too.
+
 - `spidman` fills the first MiB with two 128 KiB parts repeated four
   times each in their respective halves. The second MiB repeats an
   interleaved even/odd 128 KiB pair four times. Audio has four 1 MiB

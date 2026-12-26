@@ -11,6 +11,7 @@ pub enum BoardId {
     Cps1 = 2,
     Frogger = 3,
     Cps2 = 4,
+    System32 = 6,
 }
 
 impl BoardId {
@@ -21,6 +22,7 @@ impl BoardId {
             Self::Cps1 => "cps1",
             Self::Frogger => "frogger",
             Self::Cps2 => "cps2",
+            Self::System32 => "system32",
         }
     }
 }
@@ -33,6 +35,33 @@ pub struct DriverInfo {
     pub screen: ScreenSpec,
     pub dips: &'static [DipBank],
     pub nvram: &'static [NvramDecl],
+}
+
+impl DriverInfo {
+    // Both ratios are fixed at launch. Round the absolute boundary, never
+    // the frame duration. Some crystals do not divide into whole frames.
+    fn frame_ratio(&self) -> (u128, u128) {
+        let refresh = self.screen.refresh;
+        (
+            u128::from(self.clock.numerator.get()) * u128::from(refresh.denominator.get()),
+            u128::from(self.clock.denominator.get()) * u128::from(refresh.numerator.get()),
+        )
+    }
+
+    /// Number of complete frames at this crystal cut.
+    #[must_use]
+    pub fn frames_at(&self, tick: u64) -> u64 {
+        let (period, rate) = self.frame_ratio();
+        u64::try_from(u128::from(tick).saturating_mul(rate) / period).unwrap_or(u64::MAX)
+    }
+
+    /// First cut completing a new frame, if representable on the time grid.
+    #[must_use]
+    pub fn next_frame(&self, tick: u64) -> Option<u64> {
+        let (period, rate) = self.frame_ratio();
+        let next = u128::from(self.frames_at(tick)) + 1;
+        u64::try_from(next.checked_mul(period)?.div_ceil(rate)).ok()
+    }
 }
 
 #[derive(Debug)]
