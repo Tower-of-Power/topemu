@@ -144,6 +144,11 @@ impl Board {
     }
 
     #[must_use]
+    pub const fn inputs(&self) -> Inputs {
+        self.regs.inputs
+    }
+
+    #[must_use]
     pub fn nvram(&self) -> &[u8] {
         self.eeprom.bytes()
     }

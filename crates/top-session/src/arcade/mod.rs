@@ -13,7 +13,7 @@ use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
     arcade::{
-        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, PlayerInput,
+        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, NvramKind, PlayerInput,
         test_board::RATE,
     },
 };
@@ -36,6 +36,17 @@ pub const NVRAM: SaveId = SaveId {
     decl: 0,
     at: DevicePath::CONSOLE,
 };
+
+/// Arcade save declarations are append-only. A cabinet presents one
+/// fitted part, either the original battery RAM or the serial EEPROM.
+#[must_use]
+pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
+    let part = game.driver.nvram.first()?;
+    Some(SaveId {
+        decl: u8::from(part.kind == NvramKind::Eeprom93c46),
+        ..NVRAM
+    })
+}
 pub const JOYSTICK: u32 = 1;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
@@ -86,8 +97,8 @@ impl ArcadeSession {
     ) -> Result<Self, top_state::StateError> {
         let system = Arcade::from_game(game, regions, dips, kept, instance)?;
         let mut saves = SaveSet::new();
-        if !game.driver.nvram.is_empty() {
-            saves.add(NVRAM, system.machine().nvram());
+        if let Some(id) = cabinet_save(game) {
+            saves.add(id, system.machine().nvram());
         }
         let screen = game.driver.screen;
         let width = screen.visible.width;
@@ -95,7 +106,7 @@ impl ArcadeSession {
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
         let frame_ticks = clock.get() * refresh.denominator.get() / refresh.numerator.get();
-        let cps = game.driver.board_id == BoardId::Cps1;
+        let cps = matches!(game.driver.board_id, BoardId::Cps1 | BoardId::Cps2);
         Ok(Self {
             recovery: system.slot(),
             system,
@@ -154,11 +165,10 @@ impl ArcadeSession {
         } else {
             self.video.restore(picture);
         }
-        if self.system.machine().nvram().is_empty() {
-            return;
+        if let Some(id) = cabinet_save(self.system.machine().game()) {
+            self.saves
+                .restored(id, self.system.machine().nvram(), lineage);
         }
-        self.saves
-            .restored(NVRAM, self.system.machine().nvram(), lineage);
     }
 
     fn advance(&mut self) -> Result<(), StopReason> {
@@ -270,17 +280,24 @@ impl CoreSession for ArcadeSession {
         let result = self.advance();
         let pcm = &self.video.samples;
         if ctl.audio && !pcm.is_empty() {
+            let scaled = u128::from(cut.edge) * u128::from(RATE);
+            let clock = u128::from(self.clock.get());
+            // CPS-2 samples on edge zero. Count edges strictly before
+            // this cut, including the first one of a partial period.
+            let first = match self.system.machine().game().driver.board_id {
+                BoardId::Cps2 => scaled.div_ceil(clock),
+                _ => scaled / clock,
+            };
             out.audio.push(PcmBatch {
-                first: u64::try_from(
-                    u128::from(cut.edge) * u128::from(RATE) / u128::from(self.clock.get()),
-                )
-                .unwrap_or(u64::MAX),
+                first: u64::try_from(first).unwrap_or(u64::MAX),
                 rate: PCM_RATE,
                 frames: pcm,
             });
         }
-        if ctl.phase != ExecutionPhase::Speculative && !self.system.machine().nvram().is_empty() {
-            self.saves.confirm(NVRAM, self.system.machine().nvram());
+        if ctl.phase != ExecutionPhase::Speculative
+            && let Some(id) = cabinet_save(self.system.machine().game())
+        {
+            self.saves.confirm(id, self.system.machine().nvram());
         }
         if let Err(stop) = result {
             return RunOutcome::Stopped(stop);
@@ -352,6 +369,7 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 => dip_options(),
+        BoardId::Cps2 => Vec::new(),
     }
 }
 

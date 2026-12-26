@@ -5,6 +5,7 @@
 use crate::{ArcadeMachine, BoardId, DriverInfo, LoadedRegions, MACHINE_TAG, test_board};
 use sha2::{Digest, Sha256};
 use top_arcade_cps1::{Board, Config, Scalars as CpsState};
+use top_arcade_cps2::{Board as Cps2Board, Scalars as Cps2State};
 use top_state::Get;
 use top_state::{
     MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
@@ -15,11 +16,18 @@ use top_state::{
 use top_time::Time;
 
 #[derive(Clone, Copy)]
+pub(crate) enum BoardConfig {
+    Test,
+    Cps1(Config, u8),
+    Cps2(top_arcade_cps2::Config),
+}
+
+#[derive(Clone, Copy)]
 pub struct Parameters {
     board: BoardId,
     pub(crate) dips: u8,
     banks: [u8; 3],
-    cps: Option<(Config, u8)>,
+    config: BoardConfig,
     continuations: [u64; 2],
     digest: [u8; 32],
     length: u64,
@@ -32,7 +40,7 @@ impl Parameters {
         driver: &DriverInfo,
         switches: &[u8],
         regions: &LoadedRegions,
-        cps: Option<(Config, u8)>,
+        config: BoardConfig,
     ) -> Self {
         let board = driver.board_id;
         let mut banks = [0; 3];
@@ -46,8 +54,10 @@ impl Parameters {
         hash.update(driver.clock.denominator.get().to_be_bytes());
         hash.update(ArcadeMachine::resource_table().fingerprint().to_be_bytes());
         hash.update(switches);
-        if let Some((_, profile)) = cps {
-            hash.update([profile]);
+        match config {
+            BoardConfig::Test => {}
+            BoardConfig::Cps1(_, profile) => hash.update([profile]),
+            BoardConfig::Cps2(cfg) => hash.update(cfg.wiring()),
         }
         hash.update(regions.digest);
         let mut fingerprint = [0; 16];
@@ -56,11 +66,12 @@ impl Parameters {
             board,
             dips,
             banks,
-            cps,
-            continuations: if cps.is_some() {
-                top_core::cpu_identity::continuation_identity()
-            } else {
-                [0; 2]
+            config,
+            continuations: match config {
+                BoardConfig::Test => [0; 2],
+                BoardConfig::Cps1(..) | BoardConfig::Cps2(_) => {
+                    top_core::cpu_identity::continuation_identity()
+                }
             },
             digest: regions.digest,
             length: regions.byte_len(),
@@ -70,6 +81,24 @@ impl Parameters {
     }
 
     pub(crate) fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        let wiring;
+        let controls = match self.config {
+            BoardConfig::Test => IdentityField {
+                name: "dips",
+                bytes: &self.banks[..1],
+            },
+            BoardConfig::Cps1(..) => IdentityField {
+                name: "dips",
+                bytes: &self.banks,
+            },
+            BoardConfig::Cps2(cfg) => {
+                wiring = cfg.wiring();
+                IdentityField {
+                    name: "wiring",
+                    bytes: &wiring,
+                }
+            }
+        };
         f(&Identity {
             major: 0,
             release: self.epoch,
@@ -86,14 +115,7 @@ impl Parameters {
                     name: "board",
                     bytes: self.board.key().as_bytes(),
                 },
-                IdentityField {
-                    name: "dips",
-                    bytes: if self.cps.is_some() {
-                        &self.banks
-                    } else {
-                        &self.banks[..1]
-                    },
-                },
+                controls,
             ],
             manifest: &[Medium {
                 hash: self.digest,
@@ -126,6 +148,7 @@ pub struct Scalars {
 enum Driver {
     Test(test_board::State),
     Cps1(CpsState),
+    Cps2(Cps2State),
 }
 
 impl Scalars {
@@ -134,6 +157,7 @@ impl Scalars {
         match &self.driver {
             Driver::Test(s) => s.put(w),
             Driver::Cps1(s) => s.put(w),
+            Driver::Cps2(s) => s.put(w),
         }
     }
     fn get_active<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
@@ -141,6 +165,7 @@ impl Scalars {
         match &mut self.driver {
             Driver::Test(s) => s.get(r),
             Driver::Cps1(s) => s.get(r),
+            Driver::Cps2(s) => s.get(r),
         }
     }
     fn len(&self) -> usize {
@@ -148,6 +173,7 @@ impl Scalars {
             + match self.driver {
                 Driver::Test(_) => test_board::State::WIRE_LEN,
                 Driver::Cps1(_) => CpsState::WIRE_LEN,
+                Driver::Cps2(_) => Cps2State::WIRE_LEN,
             }
     }
 }
@@ -155,7 +181,12 @@ impl Scalars {
 // Pod also requires a fixed-width form. Pad only this form, never the
 // configuration-specific positional codec or a stable file.
 impl Pod for Scalars {
-    const WIRE_LEN: usize = Header::WIRE_LEN + CpsState::WIRE_LEN;
+    const WIRE_LEN: usize = Header::WIRE_LEN
+        + if CpsState::WIRE_LEN > Cps2State::WIRE_LEN {
+            CpsState::WIRE_LEN
+        } else {
+            Cps2State::WIRE_LEN
+        };
     fn put<W: Put>(&self, w: &mut W) {
         self.put_active(w);
         for _ in self.len()..Self::WIRE_LEN {
@@ -175,6 +206,7 @@ impl Pod for Scalars {
         Header::describe(w);
         test_board::State::describe(w);
         CpsState::describe(w);
+        Cps2State::describe(w);
     }
 }
 
@@ -192,10 +224,9 @@ impl Parameters {
             fingerprint: p.fingerprint,
             behaviour_epoch: p.epoch,
             tables: ArcadeMachine::resource_table().fingerprint(),
-            continuations: if p.cps.is_some() {
-                &p.continuations
-            } else {
-                &[]
+            continuations: match p.config {
+                BoardConfig::Test => &[],
+                BoardConfig::Cps1(..) | BoardConfig::Cps2(_) => &p.continuations,
             },
             host_event_capacity: 0,
         }
@@ -216,6 +247,7 @@ impl ArcadeMachine {
             driver: match self {
                 Self::TestBoard(b) => Driver::Test(b.state),
                 Self::Cps1(b) => Driver::Cps1(b.board.scalars()),
+                Self::Cps2(b) => Driver::Cps2(b.board.scalars()),
             },
         }
     }
@@ -239,6 +271,7 @@ impl Stateful for ArcadeMachine {
                 b.state = *state;
             }
             (Self::Cps1(b), Driver::Cps1(state)) => b.board.load_scalars(state),
+            (Self::Cps2(b), Driver::Cps2(state)) => b.board.load_scalars(state),
             _ => unreachable!("validated board"),
         }
     }
@@ -246,10 +279,13 @@ impl Stateful for ArcadeMachine {
         if s.header.board != p.board as u16 || s.header.dips != p.dips {
             return Err(StateError::InvalidScalar);
         }
-        match (&s.driver, &p.cps) {
-            (Driver::Test(t), None) if t.valid() => Ok(()),
-            (Driver::Cps1(c), Some((cfg, _))) => {
+        match (&s.driver, &p.config) {
+            (Driver::Test(t), BoardConfig::Test) if t.valid() => Ok(()),
+            (Driver::Cps1(c), BoardConfig::Cps1(cfg, _)) => {
                 Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
+            }
+            (Driver::Cps2(c), BoardConfig::Cps2(cfg)) => {
+                Cps2Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
             }
             _ => Err(StateError::InvalidScalar),
         }
@@ -261,13 +297,17 @@ impl Stateful for ArcadeMachine {
         Self::validate(s, p)
     }
     fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
-        if let Self::Cps1(b) = self {
-            b.board.blocks(f);
+        match self {
+            Self::TestBoard(_) => {}
+            Self::Cps1(b) => b.board.blocks(f),
+            Self::Cps2(b) => b.board.blocks(f),
         }
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
-        if let Self::Cps1(b) = self {
-            b.board.blocks_mut(f);
+        match self {
+            Self::TestBoard(_) => {}
+            Self::Cps1(b) => b.board.blocks_mut(f),
+            Self::Cps2(b) => b.board.blocks_mut(f),
         }
     }
     // This static hook describes the original test board only. The positional
@@ -285,6 +325,10 @@ impl Stateful for ArcadeMachine {
                 describe::<Header>(w, 0, Self::CHUNK);
                 describe::<CpsState>(w, 1, Board::CHUNK);
             }
+            Self::Cps2(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                describe::<Cps2State>(w, 1, Cps2Board::CHUNK);
+            }
         }
     }
     fn positional_scalar_len(&self) -> usize {
@@ -292,6 +336,7 @@ impl Stateful for ArcadeMachine {
             + match self {
                 Self::TestBoard(_) => test_board::State::WIRE_LEN,
                 Self::Cps1(_) => CpsState::WIRE_LEN,
+                Self::Cps2(_) => Cps2State::WIRE_LEN,
             }
     }
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -312,6 +357,7 @@ impl Stateful for ArcadeMachine {
                 f(path, *b"ARCT", top_state::scalar_hash(path, *b"ARCT", t));
             }
             Driver::Cps1(c) => c.hashes(Board::CHUNK, f),
+            Driver::Cps2(c) => c.hashes(f),
         }
     }
 }
@@ -338,6 +384,7 @@ impl FileMachine for ArcadeMachine {
                 t,
             ),
             Driver::Cps1(c) => c.visit_file(Board::CHUNK, v),
+            Driver::Cps2(c) => c.visit_file(v),
         }
     }
 }

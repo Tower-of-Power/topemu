@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 pub enum BoardId {
     TestBoard = 1,
     Cps1 = 2,
+    Cps2 = 4,
 }
 
 impl BoardId {
@@ -17,6 +18,7 @@ impl BoardId {
         match self {
             Self::TestBoard => "test_board",
             Self::Cps1 => "cps1",
+            Self::Cps2 => "cps2",
         }
     }
 }
