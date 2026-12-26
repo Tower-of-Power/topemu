@@ -17,6 +17,10 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
   and references. Keep source `file:line` citations in the reference list.
 - Hacks are allowed only when registered in
   [docs/process/HACKS.md](docs/process/HACKS.md).
+- Model first, fast second ([docs/VISION.md](docs/VISION.md)). Anything that
+  trades the exact model for speed, high-level emulation included, is a fast
+  path and follows [docs/process/FAST-PATHS.md](docs/process/FAST-PATHS.md):
+  derived from the model, guarded, tested against it, never keyed by title.
 - When the behaviour is not known, record an unknown
   ([docs/unknowns/README.md](docs/unknowns/README.md)) instead of guessing:
   add only its `U-NNNN-<slug>.md` file, with the metadata header, numbered
